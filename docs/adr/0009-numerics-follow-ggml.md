@@ -171,6 +171,24 @@ frink uses.
   by `x`. `qwen2moe_tiny` is bit-exact against a native libllama with the
   default cache and flash attention. At a logit of exactly 0 that division
   is NaN in ggml; frink keeps the limit, one half.
+- The state-space scan of the Mamba blocks
+  (`frink_core::mamba2::scan_rows`, #945) and the window of their conv
+  are rounded as the reference's compiler builds them. The source has
+  plain products and sums, so the compiler picks what fuses, and the
+  claim is for the builds read: Apple clang on arm64, and GCC 13.3 on
+  x86 with AVX2 and FMA and with SSE4.2 only (CI's oracle), at the pin
+  with its own flags. A libllama built otherwise may round differently.
+  Clang fuses the state update in the scalar loops and not in Mamba-2's
+  whole steps of 16 states; GCC fuses both where the build has FMA, the
+  AVX intrinsics included. On arm64 the sum of a batch's first token is
+  rounded apart from that of its later tokens, because ggml scans those
+  in place and clang's loop takes another path then. So there a decode
+  is not its prefill to the bit, in libllama either: on `mamba2_tiny`
+  both are 6.258e-6 apart over 32 steps. `mamba_tiny`,
+  `mamba_dtbcrms_tiny` and `mamba2_tiny` are bit for bit a native
+  libllama's at every node, for one token and for six, and over the
+  decode steps, on an M5 Max. An arm64 build with SVE has another scan,
+  which frink does not run.
 - A SiLU that a recurrent block runs is `ggml_vec_silu_f32` on the CPU
   (`frink_core::ggml_f32::vec_silu`, #927): `ggml_v_silu` for whole
   groups of the host's lanes and libm `expf` for the values left over,
@@ -376,6 +394,5 @@ enter: the pin gives the same logits at 64 and 512
 | One golden for every host | libllama's own answers differ by host where an int8 step amplifies a kernel's summation order: on the usual 6-token prompt, `nemochonk_mxfp4_tiny`'s x86 and arm64 decodes agree to 4.8e-7 for three steps, part by 0.12 at step 3 and choose another token at step 16 | each host's own kernels, so frink follows the libllama beside it | on that prompt frink equals an x86 AVX2 build of the pin bit for bit over all 32 steps (both under emulation). `tools/oracle/parity.py` compares the prompt with the host's own libllama; the golden is taken on one of the 153 in 200 random prompts where the two hosts agree over 32 steps (#885) |
 | BF16, F16 and Q8_0 `tinyBLAS` on an ARM host with i8mm or SVE | never: `ggml-cpu.c` undefines `GGML_USE_LLAMAFILE` in such a build, so these products are `vec_dot`s or repacked kernels | the default Apple build's choice on every ARM host (`ggml_q8_0_mul_mat::takes_sgemm`, the vision tower's `HalfTinyBlas`), which is what CI's oracle runs. F32 products follow the host (`ggml_f32::takes_sgemm`, #918), and no ARM build has a BF16 arm | not measured |
 | `ggml_soft_max` and `ggml_vec_dot_f32` on AVX-512 and SVE, `ggml_norm` on AVX-512 | sixteen lanes, or the SVE vector length, with the last scores under a predicate; `ggml_norm`'s variance in sixteen lanes with AVX512F and AVX512DQ (its ARM form is NEON on SVE builds too) | the AVX2 and NEON forms (`ggml_f32::SoftMaxBody`) | not measured: no build here has either |
-| The state-space scan of the Mamba blocks (`frink_core::mamba2::scan_rows_state`) | `ggml_compute_forward_ssm_scan_f32` | frink's own scan | once there is a state to carry. Against a native libllama on an M5 Max, `mamba_tiny`, `mamba_dtbcrms_tiny` and `mamba2_tiny` are exact at every node for one token and part at `l_out-0` at 6 tokens, by 8.9e-8 to 2.4e-7. The cause is not confirmed; a multiply and add that the compiler fuses in ggml's loop is the first thing to check (#945) |
 | CPU dense FFN of a 2 or 3 token prefill, and every FFN of a continuous batch or verify block | one batch product from 2 rows, so `tinyBLAS` for an F32 weight where it fits and the repacked GEMM for a K-quant from 4 rows | row by row (`dense_ffn_batch`'s floor of 4, `BatchedFfnKernels::PerRow`), so the one-column kernels | not measured. The floors are speed choices, so changing them needs a benchmark (#928) |
 | `deepseek41`'s indexer scores over an f32 cache (`--ctk f32`) | with flash attention off, separate `mul_mat`, `relu` and `ggml_sum_rows` nodes | the fused `ggml_lightning_indexer` fold, which llama.cpp runs over its default f16 cache | the f32-cache goldens, which take the unfused nodes, match bit for bit over 32 steps on an M5 Max, so no selection there depended on it |

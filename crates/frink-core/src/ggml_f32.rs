@@ -45,6 +45,17 @@ fn hadd8(l: [f32; 8]) -> f32 {
     (t[0] + t[1]) + (t[2] + t[3])
 }
 
+/// The close of one register: [`hadd8`] over eight lanes, over four
+/// `_mm_hadd_ps` twice, which is [`vaddvq`]'s order.
+#[inline(always)]
+pub(crate) fn hadd_pairs<const EPR: usize>(l: [f32; EPR]) -> f32 {
+    match EPR {
+        8 => hadd8_any(&l),
+        4 => vaddvq_any(&l),
+        _ => l.iter().sum(),
+    }
+}
+
 /// `ggml_vec_dot_f32(n, &s, x, y)` as the host's ggml computes it.
 pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
@@ -155,16 +166,9 @@ pub fn vec_dot_sse3(x: &[f32], y: &[f32]) -> f32 {
             }
         }
     }
-    for off in [4, 2, 1] {
-        for i in 0..off {
-            for l in 0..EPR {
-                sum[i][l] += sum[off + i][l];
-            }
-        }
-    }
     // `_mm_hadd_ps(x0, x0)` is `[x0+x1, x2+x3, ..]`; the second `hadd`'s
     // lane 0 adds those two.
-    let r = sum[0];
+    let r = fold(sum);
     let mut sumf = (r[0] + r[1]) + (r[2] + r[3]);
     for (a, b) in x[np..].iter().zip(&y[np..]) {
         sumf += a * b;
@@ -225,14 +229,23 @@ pub(crate) fn lanes<const EPR: usize>(
             }
         }
     }
-    for l in 0..EPR {
-        sum[0][l] += sum[2][l];
-        sum[1][l] += sum[3][l];
+    (fold(sum), np)
+}
+
+/// `GGML_F32_VEC_REDUCE`'s registers down to one: the upper half added
+/// onto the lower until one is left.
+#[inline(always)]
+pub(crate) fn fold<const EPR: usize, const ARR: usize>(mut sum: [[f32; EPR]; ARR]) -> [f32; EPR] {
+    let mut off = ARR / 2;
+    while off > 0 {
+        for i in 0..off {
+            for l in 0..EPR {
+                sum[i][l] += sum[off + i][l];
+            }
+        }
+        off /= 2;
     }
-    for l in 0..EPR {
-        sum[0][l] += sum[1][l];
-    }
-    (sum[0], np)
+    sum[0]
 }
 
 /// `ggml_vec_sum_f32` (`ggml_sum_rows`): `vDSP_sve` where ggml is built
@@ -270,6 +283,13 @@ pub fn scalar_loop_dot(x: &[f32], y: &[f32]) -> f32 {
     tail(0.0, x, y, LOOP_VF, loop_contracts())
 }
 
+/// [`scalar_loop_dot`] of `n` pairs that do not stand in two slices: the
+/// conv's window, whose channel is a column of its rows.
+#[inline(always)]
+pub fn scalar_loop_dot_at(n: usize, at: impl Fn(usize) -> (f32, f32)) -> f32 {
+    tail_at(0.0, n, LOOP_VF, loop_contracts(), at)
+}
+
 /// The granule below which a strict float reduction loop is left
 /// scalar: four, on both hosts the reference is built on.
 ///
@@ -280,7 +300,7 @@ pub fn scalar_loop_dot(x: &[f32], y: &[f32]) -> f32 {
 ///   order, so the split is the same as four's. Clang's x86 width of
 ///   eight is NOT what the oracle runs (#759: `ggml_vec_dot_f32`'s
 ///   leftovers over the depth mix past the loop parted from libllama).
-const LOOP_VF: usize = 4;
+pub(crate) const LOOP_VF: usize = 4;
 
 /// The leftover loop `sumf += x[i]*y[i]` as the reference's compiler
 /// builds it: vectorized with the products rounded and added in order
@@ -292,14 +312,29 @@ const LOOP_VF: usize = 4;
 /// 2-element one fused), on x86 under GCC (#759), and on x86 without
 /// FMA, where nothing contracts (the qemu Nehalem job, #811).
 #[inline(always)]
-fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize, fused: bool) -> f32 {
-    let split = x.len() - x.len() % vf;
-    for (a, b) in x[..split].iter().zip(&y[..split]) {
+fn tail(sumf: f32, x: &[f32], y: &[f32], vf: usize, fused: bool) -> f32 {
+    let y = &y[..x.len()];
+    tail_at(sumf, x.len(), vf, fused, |i| (x[i], y[i]))
+}
+
+/// [`tail`] over `n` pairs, wherever they stand.
+#[inline(always)]
+fn tail_at(
+    mut sumf: f32,
+    n: usize,
+    vf: usize,
+    fused: bool,
+    at: impl Fn(usize) -> (f32, f32),
+) -> f32 {
+    let split = n - n % vf;
+    for i in 0..split {
+        let (a, b) = at(i);
         sumf += a * b;
     }
-    for (a, b) in x[split..].iter().zip(&y[split..]) {
+    for i in split..n {
+        let (a, b) = at(i);
         sumf = if fused {
-            a.mul_add(*b, sumf)
+            a.mul_add(b, sumf)
         } else {
             sumf + a * b
         };

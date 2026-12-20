@@ -317,6 +317,15 @@ fn row_against_batch_tol(n: usize, one_kernel: f32) -> f32 {
     }
 }
 
+/// Fixtures whose decode is further than [`GRAPH_TOL`] from their prefill
+/// on arm64, with their line. ggml's state-space scan there rounds a
+/// batch's first token apart from its later ones (`frink_core::mamba2`,
+/// #945), so a decode is not its prefill in libllama either: over these
+/// 32 steps and on an M5 Max, its own gap on `granitehybrid` is 9.7e-5 and
+/// frink's 5.5e-5. On `mamba2`, which has no attention beside the scan,
+/// the two gaps are one number, 6.258e-6 at step 25.
+const SCAN_GAPS: [(&str, f32); 1] = [("granitehybrid", 1e-4)];
+
 /// Continuous batching: the same generation twice in one batch, the
 /// second sequence admitted [`LAG`] steps late, so every batch holds two
 /// rows at DIFFERENT positions with caches of different lengths. Both
@@ -547,6 +556,11 @@ fn decode_equals_prefill_over_the_generated_sequence() {
             "{name}: fixture missing"
         );
         let d = load_graph_fixture(name);
+        let gap = SCAN_GAPS.iter().find(|(n, _)| *n == name);
+        let tol = match gap {
+            Some((_, line)) if cfg!(target_arch = "aarch64") => tol.max(*line),
+            _ => tol,
+        };
         let prompt = common::GRAPH_PROMPT;
         let decoded = row_only(&d, &prompt);
         let mut sequence = prompt.to_vec();

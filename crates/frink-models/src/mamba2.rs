@@ -340,6 +340,7 @@ impl Mamba2 {
                 stride: w,
                 dt: &dt_all,
                 rows,
+                before: 0,
             },
             Decay::PerHead(&self.a),
             &mut ys,

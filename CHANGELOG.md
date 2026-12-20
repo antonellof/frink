@@ -32,6 +32,10 @@ are the ones worth reading twice.
   root of the query and key norm. Both are the pin's now, the norm on
   Metal and Vulkan too. Small Qwen3.5, Qwen3-Next and Clover MoE files
   are bit-exact against a native libllama on the CPU now.
+- **Mamba's state-space scan rounds as ggml's** (#945). On the CPU it was
+  up to 2.4e-7 off once it had a state to carry. It now fuses its products
+  where the reference's compilers do, on arm64 and x86, and the small
+  Mamba and Mamba-2 files are bit-exact against a native libllama.
 
 ## [0.80.0] - 2026-12-20
 

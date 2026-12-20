@@ -180,6 +180,44 @@ static void one_row(enum row_op op, int n) {
     ggml_backend_free(cpu);
 }
 
+// ggml_ssm_scan (#945): two heads, three tokens, a state to start from.
+// Mamba-2 has one decay a head and two channels, Mamba-1 one decay a
+// state and one channel. Prints the outputs, then the states left.
+static struct ggml_tensor * drawn(struct ggml_tensor * t, bool negative) {
+    float * v = t->data;
+    for (int64_t i = 0; i < ggml_nelements(t); i++) {
+        v[i] = rnd();
+        if (negative && v[i] > 0) v[i] = -v[i];
+    }
+    return t;
+}
+static void ssm_scan(int n, bool per_state) {
+    enum { H = 2, R = 3 };
+    const int dim = per_state ? 1 : 2;
+    st = 4242u + (uint32_t) n + 1000u * per_state;
+    struct ggml_context * ctx = ggml_init((struct ggml_init_params) { 1 << 22, NULL, false });
+    struct ggml_tensor * s  = drawn(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, dim, H), false);
+    struct ggml_tensor * x  = drawn(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, dim, H, R), false);
+    struct ggml_tensor * dt = drawn(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, H, R), false);
+    struct ggml_tensor * A  = drawn(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, per_state ? n : 1, H), true);
+    struct ggml_tensor * B  = drawn(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, 1, R), false);
+    struct ggml_tensor * C  = drawn(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, 1, R), false);
+    struct ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+    *(int32_t *) ids->data = 0;
+    // The output stands away from every input, as in a graph: clang's
+    // loop turns scalar, and fuses, where they are within 64 bytes.
+    ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1024);
+    struct ggml_tensor * out = ggml_ssm_scan(ctx, s, x, dt, A, B, C, ids, 1);
+    struct ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, out);
+    if (ggml_graph_compute_with_ctx(ctx, gf, 1) != GGML_STATUS_SUCCESS) exit(1);
+    printf("ssm_scan n=%d decay=%s\n", n, per_state ? "state" : "head");
+    const uint32_t * bits = out->data;
+    const int len = (int) ggml_nelements(out);
+    for (int i = 0; i < len; i++) printf("0x%08x%c", bits[i], (i % 8 == 7 || i + 1 == len) ? '\n' : ' ');
+    ggml_free(ctx);
+}
+
 int main(void) {
     for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
         // Three super-blocks (24 blocks of 32): an odd count of one and
@@ -224,5 +262,11 @@ int main(void) {
     // SiLU: the same, and a head of 3 that no register covers.
     const int silus[] = { 3, 5, 8, 12, 15, 64, 100, 250 };
     for (size_t i = 0; i < sizeof(silus) / sizeof(silus[0]); i++) one_row(SILU, silus[i]);
+    // The scan: whole steps of 16 and 32 states, whole groups of four
+    // past them, and one to three states past those.
+    const int states[] = { 1, 3, 4, 7, 8, 13, 16, 18, 21, 32, 37, 64, 77 };
+    for (int p = 0; p < 2; p++) {
+        for (size_t i = 0; i < sizeof(states) / sizeof(states[0]); i++) ssm_scan(states[i], p == 1);
+    }
     return 0;
 }

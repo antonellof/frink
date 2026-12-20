@@ -351,6 +351,7 @@ impl Mamba1 {
                 stride: width,
                 dt: &dt,
                 rows,
+                before: 0,
             },
             Decay::PerState(&self.a),
             &mut ys,
