@@ -84,7 +84,8 @@
 // line stops being true the moment they are wired up.
 #![allow(dead_code)]
 
-use crate::stream_events::{with_keepalive, ReplyReader};
+use crate::reply_reader::{Had, ReplyReader, Start};
+use crate::stream_events::{events_of, with_keepalive};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -244,6 +245,10 @@ pub(crate) struct ResponsesRequest {
     #[serde(default)]
     #[allow(dead_code)]
     metadata: Option<Value>,
+    /// llama.cpp's `echo`, copied onto the chat body like the budget: a
+    /// stream that continues a message sends that message too.
+    #[serde(default)]
+    echo: Option<bool>,
     /// `false` returns at most one function call, as on chat.
     #[serde(default)]
     parallel_tool_calls: Option<bool>,
@@ -737,7 +742,10 @@ fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiE
         reasoning_format: req.reasoning_format,
         logprobs: None,
         top_logprobs: None,
-        unimplemented: Default::default(),
+        unimplemented: crate::unimplemented_fields::UnimplementedFields {
+            echo: req.echo,
+            ..Default::default()
+        },
         presence_penalty: None,
         frequency_penalty: None,
         response_format: None,
@@ -962,13 +970,8 @@ pub(crate) enum GenEvent {
         index: usize,
         arguments: String,
     },
-    /// A whole call from a path that never streamed it (the
-    /// continuous-batching fallback, which returns one string).
-    WholeCall {
-        index: usize,
-        name: String,
-        arguments: String,
-    },
+    /// More of what the stream goes on from ([`ResponsesStream::start`]).
+    Had(Had),
     Done {
         finish: &'static str,
         usage: Usage,
@@ -999,6 +1002,9 @@ impl crate::stream_events::StreamEvent for GenEvent {
     }
     fn call_end(index: usize, arguments: String) -> Self {
         GenEvent::CallEnd { index, arguments }
+    }
+    fn had(had: Had) -> Option<Self> {
+        Some(GenEvent::Had(had))
     }
 }
 
@@ -1060,6 +1066,12 @@ pub(crate) struct ResponsesStream {
     /// `completed` and only the final one is `incomplete`.
     finish: &'static str,
     usage: Option<Usage>,
+    /// What the stream goes on from. The deltas leave it out; the items
+    /// hold it, as llama-server's do.
+    start: Start,
+    /// How many of its parts are items by now: its thought, its text, and
+    /// the calls the reader does not open again.
+    settled: usize,
 }
 
 impl ResponsesStream {
@@ -1074,6 +1086,72 @@ impl ResponsesStream {
             current: None,
             finish: "stop",
             usage: None,
+            start: Start::default(),
+            settled: 0,
+        }
+    }
+
+    /// The same stream, going on from `start`.
+    pub(crate) fn continuing(self, start: Start) -> Self {
+        ResponsesStream { start, ..self }
+    }
+
+    /// Items for the parts of [`Self::start`] before part `until` that the
+    /// model added nothing to.
+    fn settle(&mut self, until: usize) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        while self.settled < until.min(self.start.calls_left_out() + 2) {
+            let item = match self.settled {
+                0 if self.start.reasoning.is_empty() => None,
+                0 => Some(reasoning_item(
+                    &new_id("rs_"),
+                    Some(&self.start.reasoning),
+                    "completed",
+                )),
+                1 if self.start.content.is_empty() => None,
+                1 => Some(message_item(
+                    &new_id("msg_"),
+                    Some(&self.start.content),
+                    "completed",
+                )),
+                part => {
+                    let call = &self.start.calls[part - 2];
+                    Some(function_call_item(
+                        &new_id("fc_"),
+                        &new_id("call_"),
+                        &call.name,
+                        &call.arguments,
+                        "completed",
+                    ))
+                }
+            };
+            self.settled += 1;
+            let Some(item) = item else {
+                continue;
+            };
+            let output_index = self.output_index;
+            for name in ["response.output_item.added", "response.output_item.done"] {
+                frames.push(self.frame(
+                    name,
+                    json!({"output_index": output_index, "item": item.clone()}),
+                ));
+            }
+            self.output.push(item);
+            self.output_index += 1;
+        }
+        frames
+    }
+
+    /// Part `part` of [`Self::start`], once, for the item that goes on
+    /// from it.
+    fn resume(&mut self, part: usize) -> String {
+        if self.settled > part {
+            return String::new();
+        }
+        self.settled = part + 1;
+        match part {
+            0 => self.start.reasoning.clone(),
+            _ => self.start.content.clone(),
         }
     }
 
@@ -1201,6 +1279,7 @@ impl ResponsesStream {
 
     fn open_call(&mut self, name: &str, ordinal: usize) -> Vec<Frame> {
         let mut frames = self.close_current();
+        frames.extend(self.settle(ordinal + 2));
         let id = new_id("fc_");
         let call_id = new_id("call_");
         let item = function_call_item(&id, &call_id, name, "", "in_progress");
@@ -1209,7 +1288,7 @@ impl ResponsesStream {
             id,
             call_id,
             name: name.to_string(),
-            args: String::new(),
+            args: self.start.arguments_of(ordinal).to_string(),
             ordinal,
         });
         frames.push(self.frame(
@@ -1256,13 +1335,11 @@ impl ResponsesStream {
                 let mut frames = Vec::new();
                 if !matches!(self.current, Some(Current::Reasoning { .. })) {
                     frames.extend(self.close_current());
+                    let text = self.resume(0);
                     let id = new_id("rs_");
                     let item = reasoning_item(&id, None, "in_progress");
                     let output_index = self.output_index;
-                    self.current = Some(Current::Reasoning {
-                        id,
-                        text: String::new(),
-                    });
+                    self.current = Some(Current::Reasoning { id, text });
                     frames.push(self.frame(
                         "response.output_item.added",
                         json!({"output_index": output_index, "item": item}),
@@ -1293,12 +1370,14 @@ impl ResponsesStream {
                 let mut frames = Vec::new();
                 if !matches!(self.current, Some(Current::Message { .. })) {
                     frames.extend(self.close_current());
+                    frames.extend(self.settle(1));
+                    let text = self.resume(1);
                     let id = new_id("msg_");
                     let item = message_item(&id, None, "in_progress");
                     let output_index = self.output_index;
                     self.current = Some(Current::Message {
                         id: id.clone(),
-                        text: String::new(),
+                        text,
                     });
                     frames.push(self.frame(
                         "response.output_item.added",
@@ -1333,6 +1412,11 @@ impl ResponsesStream {
                 ));
                 frames
             }
+            GenEvent::Had(had) => {
+                self.start.reasoning += &had.reasoning;
+                self.start.content += &had.content;
+                Vec::new()
+            }
             GenEvent::CallStart { index, name } => self.open_call(&name, index),
             GenEvent::CallArguments { fragment, .. } => {
                 self.arguments_delta(&fragment).into_iter().collect()
@@ -1363,18 +1447,6 @@ impl ResponsesStream {
                 frames.extend(self.close_current());
                 frames
             }
-            GenEvent::WholeCall {
-                index,
-                name,
-                arguments,
-            } => {
-                // Open, deliver, close immediately, so codex persists
-                // the item even if the stream dies straight after.
-                let mut frames = self.open_call(&name, index);
-                frames.extend(self.arguments_delta(&arguments));
-                frames.extend(self.close_current());
-                frames
-            }
             GenEvent::Done { finish, usage } => {
                 // Set before `close_current`, which is the whole of rule
                 // 4: the item still open when the budget ran out is the
@@ -1383,6 +1455,7 @@ impl ResponsesStream {
                 let usage_value = usage_json(&usage);
                 self.usage = Some(usage);
                 let mut frames = self.close_current();
+                frames.extend(self.settle(usize::MAX));
                 if finish == "length" {
                     let snapshot =
                         self.snapshot("incomplete", Some(usage_value), Some("max_output_tokens"));
@@ -1639,13 +1712,11 @@ async fn responses_stream(
     let batcher = active.batcher.clone();
     let ceiling = active.ceiling.clone();
     let metal_private_decode_gate = state.metal_private_decode_gate.clone();
-    // Continuous batching returns one string, so there is no
-    // incremental stream to ride on and the whole answer is parsed at
-    // the end instead.
-    let overlap = true;
     let stats_state = Arc::clone(&state);
     let stats_request_id = request_id.clone();
 
+    let mut reader = ReplyReader::new(&posture, &offered);
+    let start = reader.start().clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<GenEvent>(64);
     let gone = crate::cancel::cancel_when_gone(&tx, &cancel_token);
     tokio::task::spawn_blocking(move || {
@@ -1660,7 +1731,6 @@ async fn responses_stream(
                 cancel_token.cancel();
             }
         };
-        let mut reader = ReplyReader::new(&posture, &offered);
         let result = run_generation_emit(
             &model,
             crate::prompt_input::Prompt::Chat(&prompt),
@@ -1673,10 +1743,10 @@ async fn responses_stream(
             metal_private_decode_gate.as_deref(),
             Some(&stats_state.serving),
             |_choice, chunk| {
-                if !overlap || chunk.is_empty() {
+                if chunk.is_empty() {
                     return;
                 }
-                reader.push(chunk).into_iter().for_each(&send);
+                events_of(reader.push(chunk)).into_iter().for_each(&send);
             },
         );
         match result {
@@ -1689,25 +1759,8 @@ async fn responses_stream(
                     .into_iter()
                     .next()
                     .expect("a generation produces at least one choice");
-                let (finish, full_text) = (one.finish, one.text);
-                if overlap {
-                    reader.finish().into_iter().for_each(&send);
-                } else {
-                    let parsed = output::parse_output(&full_text, &offered, posture);
-                    if let Some(thought) = parsed.reasoning.filter(|r| !r.is_empty()) {
-                        send(GenEvent::Reasoning(thought));
-                    }
-                    if !parsed.content.is_empty() {
-                        send(GenEvent::Content(parsed.content));
-                    }
-                    for (index, call) in parsed.calls.into_iter().enumerate() {
-                        send(GenEvent::WholeCall {
-                            index,
-                            name: call.name,
-                            arguments: call.arguments,
-                        });
-                    }
-                }
+                let finish = one.finish;
+                events_of(reader.finish()).into_iter().for_each(&send);
                 stats_state.record_request(stats::Record {
                     request_id: &stats_request_id,
                     route: ROUTE,
@@ -1748,7 +1801,8 @@ async fn responses_stream(
         }
     });
 
-    let mut machine = ResponsesStream::new(new_id("resp_"), unix_seconds(), chat.model.clone());
+    let mut machine =
+        ResponsesStream::new(new_id("resp_"), unix_seconds(), chat.model.clone()).continuing(start);
     let queue: VecDeque<Frame> = machine.opening().into();
     // Boxed because `StreamExt::next` needs `Unpin` and an `unfold`
     // over an async block is not.
@@ -1800,14 +1854,15 @@ pub(crate) fn frames_for(
     let mut reader = ReplyReader::new(posture, offered);
     let mut events: Vec<GenEvent> = turn
         .chars()
-        .flat_map(|c| reader.push(&c.to_string()))
+        .flat_map(|c| events_of(reader.push(&c.to_string())))
         .collect();
-    events.extend(reader.finish::<GenEvent>());
+    events.extend(events_of(reader.finish()));
     events.push(GenEvent::Done {
         finish,
         usage: Usage::new(0, 0),
     });
-    let mut machine = ResponsesStream::new("resp_test".to_string(), 0, "m".to_string());
+    let mut machine = ResponsesStream::new("resp_test".to_string(), 0, "m".to_string())
+        .continuing(reader.start().clone());
     events
         .into_iter()
         .flat_map(|event| machine.push(event))
@@ -2386,9 +2441,12 @@ mod tests {
     fn only_the_final_message_item_is_marked_incomplete_by_a_truncation() {
         let frames = run(vec![
             GenEvent::Content("before".to_string()),
-            GenEvent::WholeCall {
+            GenEvent::CallStart {
                 index: 0,
                 name: "t".to_string(),
+            },
+            GenEvent::CallEnd {
+                index: 0,
                 arguments: "{}".to_string(),
             },
             GenEvent::Content("after".to_string()),
@@ -2688,9 +2746,12 @@ mod tests {
     fn text_after_a_call_opens_a_second_message_item() {
         let frames = run(vec![
             GenEvent::Content("before".to_string()),
-            GenEvent::WholeCall {
+            GenEvent::CallStart {
                 index: 0,
                 name: "t".to_string(),
+            },
+            GenEvent::CallEnd {
+                index: 0,
                 arguments: "{}".to_string(),
             },
             GenEvent::Content("after".to_string()),

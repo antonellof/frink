@@ -1,0 +1,208 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        },
+        "b": {
+         "type": "array",
+         "items": {
+          "type": "integer"
+         }
+        }
+       }
+      }
+     },
+     "required": [
+      "text"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "go",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {}
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "hermes",
+   "template": "Qwen-Qwen3-0.6B",
+   "format": "qwen25",
+   "reasoning": "qwen3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.\n<tool_call>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}\n</tool_call>\n<tool_call>\n{\"name\": \"put\", \"arguments\": {\"text\": \"b\"}}\n</tool_call>"
+  },
+  {
+   "name": "llama3",
+   "template": "meta-llama-Llama-3.1-8B-Instruct",
+   "format": "llama3",
+   "in": "content",
+   "text": "{\"name\": \"put\", \"parameters\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}"
+  },
+  {
+   "name": "nemo",
+   "template": "mistralai-Mistral-Nemo-Instruct-2407",
+   "format": "mistral",
+   "in": "content",
+   "text": "[TOOL_CALLS][{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}, \"id\": \"abcdefghi\"}, {\"name\": \"put\", \"arguments\": {\"text\": \"b\"}, \"id\": \"abcdefghj\"}]"
+  },
+  {
+   "name": "gemma4",
+   "template": "google-gemma-4-31B-it",
+   "format": "gemma4",
+   "reasoning": "gemma4",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<|tool_call>call:put{obj:{a:<|\"|>x<|\"|>,b:[1,2]},ok:true,text:<|\"|>a \"q\"\n<|\"|>}<tool_call|>"
+  },
+  {
+   "name": "gemma4, in the thought",
+   "template": "google-gemma-4-31B-it",
+   "format": "gemma4",
+   "reasoning": "gemma4",
+   "in": "reasoning_content",
+   "text": "Hm.<|tool_call>call:put{text:<|\"|>a<|\"|>}<tool_call|>"
+  },
+  {
+   "name": "glm",
+   "template": "GLM-4.7-Flash",
+   "format": "glm47",
+   "reasoning": "qwen3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<tool_call>put<arg_key>text</arg_key><arg_value> a \"q\"\n</arg_value><arg_key>ok</arg_key><arg_value>true</arg_value><arg_key>obj</arg_key><arg_value>{\"a\": \"x\", \"b\": [1, 2]}</arg_value></tool_call>"
+  },
+  {
+   "name": "glm, in the thought",
+   "template": "GLM-4.7-Flash",
+   "format": "glm47",
+   "reasoning": "qwen3",
+   "in": "reasoning_content",
+   "text": "Hm.<tool_call>put<arg_key>text</arg_key><arg_value>a</arg_value></tool_call>"
+  },
+  {
+   "name": "glm, with newlines",
+   "template": "GLM-4.6",
+   "format": "glm47",
+   "reasoning": "qwen3",
+   "in": "content",
+   "text": "Ok.\n<tool_call>put\n<arg_key>text</arg_key>\n<arg_value>a</arg_value>\n<arg_key>ok</arg_key>\n<arg_value>true</arg_value>\n</tool_call>"
+  },
+  {
+   "name": "glm, two calls",
+   "template": "GLM-4.7-Flash",
+   "format": "glm47",
+   "reasoning": "qwen3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "<tool_call>put<arg_key>text</arg_key><arg_value>a</arg_value></tool_call><tool_call>put<arg_key>text</arg_key><arg_value>b</arg_value></tool_call>"
+  },
+  {
+   "name": "minimax, in the thought",
+   "template": "MiniMax-M2",
+   "format": "minimax",
+   "reasoning": "minimax",
+   "in": "reasoning_content",
+   "text": "Hm.\n<minimax:tool_call>\n<invoke name=\"put\">\n<parameter name=\"text\">a</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "minimax-m3",
+   "template": "MiniMax-M3",
+   "format": "minimax_m3",
+   "in": "content",
+   "text": "Ok.]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"put\">]<]minimax[>[<text>a \"q\"\n]<]minimax[>[</text>]<]minimax[>[<obj>]<]minimax[>[<a>x]<]minimax[>[</a>]<]minimax[>[<b>]<]minimax[>[<item>1]<]minimax[>[</item>]<]minimax[>[<item>2]<]minimax[>[</item>]<]minimax[>[</b>]<]minimax[>[</obj>]<]minimax[>[<ok>true]<]minimax[>[</ok>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>",
+   "reasoning": "minimax_m3"
+  },
+  {
+   "name": "deepseek-v3.2, in the thought",
+   "template": "deepseek-ai-DeepSeek-V3.2",
+   "format": "deepseekv32",
+   "reasoning": "deepseekv32",
+   "in": "reasoning_content",
+   "text": "Hm.\n\n<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"put\">\n<｜DSML｜parameter name=\"text\" string=\"true\">a</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>"
+  },
+  {
+   "name": "qwen3-coder",
+   "template": "Qwen3-Coder",
+   "format": "qwen3_coder",
+   "in": "content",
+   "text": "Ok.\n<tool_call>\n<function=put>\n<parameter=text>\n\n a \"q\"\n\n</parameter>\n<parameter=ok>\ntrue\n</parameter>\n<parameter=obj>\n{\"a\": \"x\", \"b\": [1, 2]}\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "qwen3.5, in the thought",
+   "template": "Qwen3.5-4B",
+   "format": "qwen3_coder",
+   "reasoning": "qwen3_coder",
+   "in": "reasoning_content",
+   "text": "Hm.\n<tool_call>\n<function=put>\n<parameter=text>\na\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "ministral3",
+   "template": "mistralai-NemoChonk",
+   "format": "ministral3",
+   "reasoning": "ministral3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.[TOOL_CALLS]put[ARGS]{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}"
+  },
+  {
+   "name": "ministral3, in the thought",
+   "template": "mistralai-NemoChonk",
+   "format": "ministral3",
+   "reasoning": "ministral3",
+   "in": "reasoning_content",
+   "text": "Hm.[/THINK]Ok.[TOOL_CALLS]put[ARGS]{\"text\": \"a\"}"
+  },
+  {
+   "name": "a thought and an answer",
+   "template": "Qwen-Qwen3-0.6B",
+   "format": "qwen25",
+   "reasoning": "qwen3",
+   "in": "reasoning_content",
+   "text": "Hm, yes.</think>\n\nIt is four."
+  },
+  {
+   "name": "the thought left in the text",
+   "template": "Qwen-Qwen3-0.6B",
+   "format": "qwen25",
+   "reasoning": "qwen3",
+   "reasoning_format": "none",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok. <tool_call>\n{\"name\": \"go\", \"arguments\": {}}\n</tool_call>"
+  },
+  {
+   "name": "text that could begin a marker",
+   "template": "Qwen-Qwen3-0.6B",
+   "format": "qwen25",
+   "reasoning": "qwen3",
+   "in": "reasoning_content",
+   "text": "1 < 2 </t>.</think>\n\nIf a <b or [0] <too, it is."
+  }
+ ]
+}

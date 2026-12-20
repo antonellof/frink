@@ -94,6 +94,9 @@ pub struct ToolCall {
     /// by the end of the reply keeps what it had, its JSON open, as in
     /// llama.cpp (`cut.rs`).
     pub arguments: String,
+    /// Whether the model wrote the call an id, and the id is whole. Only
+    /// where [`ToolCallFormat::calls_bring_an_id`].
+    pub has_id: bool,
 }
 
 /// What a streaming parse produced, in wire order.
@@ -343,6 +346,28 @@ impl ToolCallFormat {
                 | ToolCallFormat::GptOss
                 | ToolCallFormat::Ministral3
         )
+    }
+
+    /// Whether the model writes an id into each call, as the template does
+    /// (`"id": "abcdefghi"`), and llama.cpp takes it for the call's. A
+    /// message continued after such a call does not announce it again: the
+    /// id says that it is the same one.
+    pub fn calls_bring_an_id(self) -> bool {
+        match self {
+            ToolCallFormat::Mistral => true,
+            ToolCallFormat::Qwen25
+            | ToolCallFormat::Llama3
+            | ToolCallFormat::Ministral3
+            | ToolCallFormat::Qwen3Coder
+            | ToolCallFormat::Glm47
+            | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::MiniMax
+            | ToolCallFormat::MiniMaxM3
+            | ToolCallFormat::GptOss
+            | ToolCallFormat::Gemma4
+            | ToolCallFormat::MuseGlimmer
+            | ToolCallFormat::Inkling => false,
+        }
     }
 
     /// Whether this format's reader is upstream's own grammar for the
@@ -613,6 +638,9 @@ pub struct ToolCallParser {
     buffer: String,
     /// Calls emitted so far, which is also the next call's index.
     emitted: usize,
+    /// Whether the last call of the finished reply brought its own id
+    /// ([`ToolCall::has_id`]).
+    last_has_id: bool,
     /// Set while a streamed call is open.
     open: Option<OpenCall>,
     /// MiniMax-M3 only: whether the buffer's head is a wrapper that has
@@ -703,6 +731,7 @@ impl ToolCallParser {
                 String::new()
             },
             emitted: 0,
+            last_has_id: false,
             open: None,
             m3_in_block: false,
             header_open,
@@ -738,6 +767,11 @@ impl ToolCallParser {
             });
         }
         events
+    }
+
+    /// See [`ToolCall::has_id`], of the last call once the reply ended.
+    pub(crate) fn last_has_id(&self) -> bool {
+        self.last_has_id
     }
 
     pub fn format(&self) -> ToolCallFormat {
@@ -925,6 +959,7 @@ impl ToolCallParser {
         // the buffer here because it "looks like a call" would lose
         // every call those two families make.
         let (text, calls) = self.parse_complete(&rest);
+        self.last_has_id = calls.last().is_some_and(|call| call.has_id);
         // A held bare-JSON head that names no offered tool was an
         // answer that happened to be JSON: it goes out as written.
         if calls.is_empty() && self.held_bare {
@@ -1448,6 +1483,7 @@ impl ToolCallParser {
                         index: calls.len(),
                         name,
                         arguments,
+                        has_id: false,
                     }),
                     Ok(_) => {}
                     Err(()) => normal.push_str(&text[start..]),
@@ -1466,6 +1502,7 @@ impl ToolCallParser {
                             index: calls.len(),
                             name: name.to_string(),
                             arguments: cut::gemma_whole(args),
+                            has_id: false,
                         });
                     }
                 }
@@ -1522,6 +1559,7 @@ impl ToolCallParser {
                                 index: calls.len(),
                                 name,
                                 arguments,
+                                has_id: false,
                             });
                         }
                     }
@@ -1590,6 +1628,8 @@ impl ToolCallParser {
             index,
             name,
             arguments: serde_json::to_string(&arguments).unwrap_or_else(|_| "{}".into()),
+            has_id: self.format.calls_bring_an_id()
+                && value.get("id").is_some_and(Value::is_string),
         })
     }
 
@@ -1750,6 +1790,7 @@ impl ToolCallParser {
                     index: calls.len(),
                     name,
                     arguments,
+                    has_id: false,
                 });
             }
             match closer {

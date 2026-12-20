@@ -281,6 +281,7 @@ pub(crate) fn prompt_continuing_final_message(
     let rendered = crate::prompt_from_messages(head, template, tools, extra)?;
     let generation_at = rendered.generation_at();
     let mut prompt = rendered.into_text();
+    let mut continued_at = prompt.len();
     if let Some((_, (start, end))) = markers {
         // The template may already have written the block, opened or
         // opened and closed, in its generation prompt. Cut the
@@ -294,6 +295,7 @@ pub(crate) fn prompt_continuing_final_message(
             prompt.truncate(generation_at + at);
         }
         prompt.push_str(start);
+        continued_at = prompt.len();
         prompt.push_str(reasoning);
         if mode == Continuation::Content {
             prompt.push_str(end);
@@ -306,7 +308,7 @@ pub(crate) fn prompt_continuing_final_message(
     // this request's generation prompt, as llama.cpp's is
     // (`chat-auto-parser-generator.cpp:45-62`): whether the block is
     // open is read off it, and nothing before it.
-    Ok(RenderedPrompt::new(prompt, generation_at))
+    Ok(RenderedPrompt::new(prompt, generation_at).with_continued(continued_at))
 }
 
 #[cfg(test)]

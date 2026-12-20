@@ -100,6 +100,9 @@ impl RequestMedia {
 pub(crate) struct RenderedPrompt {
     text: String,
     generation_at: usize,
+    /// Where the text of a continued message begins, past the opener of
+    /// its thought.
+    continued_at: Option<usize>,
     media: Option<Arc<RequestMedia>>,
 }
 
@@ -112,7 +115,27 @@ impl RenderedPrompt {
         RenderedPrompt {
             text,
             generation_at,
+            continued_at: None,
             media: None,
+        }
+    }
+
+    /// The same render, whose text from `at` on is a message the model
+    /// continues.
+    pub(crate) fn with_continued(self, at: usize) -> Self {
+        debug_assert!(at >= self.generation_at && self.text.is_char_boundary(at));
+        RenderedPrompt {
+            continued_at: Some(at),
+            ..self
+        }
+    }
+
+    /// The generation prompt in two: what stands before the model's reply,
+    /// and the part of that reply the client wrote, when it continues one.
+    pub(crate) fn reply_parts(&self) -> (&str, Option<&str>) {
+        match self.continued_at {
+            Some(at) => (&self.text[self.generation_at..at], Some(&self.text[at..])),
+            None => (self.generation_prompt(), None),
         }
     }
 

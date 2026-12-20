@@ -36,6 +36,21 @@
 // reading; a cut the finished parse reads otherwise has a second row,
 // which starts with "whole".
 //
+//   chat_parse --continued <template> <bos> <eos> < continued.json > stops.json
+//
+// The reply to a request whose last message is the assistant's. A case
+// names its "template" and that message's "text", "in" its "content"
+// (after the "thought" it names) or its "reasoning_content". The message
+// is stopped after each character of the text in turn, and the model
+// writes the rest. `rows` has one row a stop, [bytes, start, rest]:
+// `start` is the message a stream goes on from, and `rest` what its
+// deltas add up to at the end. `echo` is what they add up to under
+// "echo": true, and `whole` the finished message, both the same wherever
+// it stopped. `prompt` is the generation prompt up to the text. Every stop
+// is run to every cut after it, with and without "echo"; a finished
+// message that depends on the stop, or deltas that do not add up to it
+// less `start`, are an error.
+//
 // llama.cpp logs to stdout, so stdout is pointed at stderr until the
 // answer is written.
 #include "chat.h"
@@ -93,6 +108,30 @@ static size_t char_len(unsigned char lead) {
     return lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
 }
 
+// What a client adds up from the deltas of a stream.
+struct added_up {
+    common_chat_msg last;
+    common_chat_msg sent;
+
+    void add(const common_chat_msg & now) {
+        for (const auto & diff : common_chat_msg_diff::compute_diffs(last, now)) {
+            sent.reasoning_content += diff.reasoning_content_delta;
+            sent.content += diff.content_delta;
+            if (diff.tool_call_index != std::string::npos) {
+                sent.tool_calls.resize(std::max(sent.tool_calls.size(), diff.tool_call_index + 1));
+                auto & call = sent.tool_calls[diff.tool_call_index];
+                // A call whose own id arrives after its name is announced
+                // twice, by the whole name.
+                if (!diff.tool_call_delta.name.empty()) {
+                    call.name = diff.tool_call_delta.name;
+                }
+                call.arguments += diff.tool_call_delta.arguments;
+            }
+        }
+        last = now;
+    }
+};
+
 static common_chat_templates_inputs one_turn() {
     common_json user     = common_json::object();
     user["role"]         = "user";
@@ -146,15 +185,144 @@ static common_json grammar_of(const common_chat_templates * tmpls, const common_
     return out;
 }
 
+// `text` without `start`, which a client already has; nullptr where it
+// does not begin with it.
+static const char * less(const std::string & text, const std::string & start) {
+    return text.compare(0, start.size(), start) == 0 ? text.c_str() + start.size() : nullptr;
+}
+
+// What the deltas from `start` to `end` add up to: the new text, and each
+// call that gained something or was the last, by its whole name.
+static bool is_rest(const common_chat_msg & sent, const common_chat_msg & start, const common_chat_msg & end) {
+    const char * thought = less(end.reasoning_content, start.reasoning_content);
+    const char * content = less(end.content, start.content);
+    if (!thought || !content || sent.reasoning_content != thought || sent.content != content) {
+        return false;
+    }
+    const size_t had = start.tool_calls.size();
+    for (size_t i = 0; i < end.tool_calls.size(); i++) {
+        const common_chat_tool_call got  = i < sent.tool_calls.size() ? sent.tool_calls[i] : common_chat_tool_call();
+        const char *                rest = less(end.tool_calls[i].arguments, i < had ? start.tool_calls[i].arguments : "");
+        // One that came with its own id and is whole is not announced.
+        if (i + 1 == had && got.name.empty() && !start.tool_calls[i].id.empty() && *rest == '\0') {
+            continue;
+        }
+        if (i + 1 < had ? !got.name.empty() || !got.arguments.empty() :
+                          !rest || got.name != end.tool_calls[i].name || got.arguments != rest) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static std::string continued(const common_chat_templates * tmpls, const common_json & spec, const common_json & test) {
+    const std::string text  = test.at("text").get<std::string>();
+    const std::string field = test.at("in").get<std::string>();
+    std::vector<size_t> ends;
+    for (size_t at = 0; at < text.size();) {
+        at += char_len((unsigned char) text[at]);
+        ends.push_back(at);
+    }
+    const auto session_at = [&](size_t stop, bool echo) {
+        auto        inputs  = one_turn();
+        common_json partial = common_json::object();
+        partial["role"]     = "assistant";
+        partial["content"]  = "";
+        if (test.contains("thought")) {
+            partial["reasoning_content"] = test.at("thought");
+        }
+        partial[field]      = text.substr(0, stop);
+        common_json messages = common_json::array();
+        messages.push_back(partial);
+        inputs.messages.push_back(common_chat_msgs_parse_oaicompat(messages).back());
+        inputs.tools                  = common_chat_tools_parse_oaicompat(spec.at("tools"));
+        inputs.tool_choice            = COMMON_CHAT_TOOL_CHOICE_AUTO;
+        inputs.parallel_tool_calls    = test.value("parallel_tool_calls", true);
+        inputs.reasoning_format       =
+            common_reasoning_format_from_name(test.value("reasoning_format", std::string("auto")));
+        inputs.add_generation_prompt  = false;
+        inputs.continue_final_message = common_chat_continuation_parse(common_json(field));
+        common_chat_session_params params;
+        params.echo = echo;
+        return common_chat_session(tmpls, nullptr, inputs, params);
+    };
+    // The finished message at each cut, read after the first stop.
+    std::vector<std::string> finished(ends.size());
+    std::string              rows, echoed, prompt;
+    for (size_t s = 0; s < ends.size(); s++) {
+        common_json row = common_json::array();
+        row.push_back(ends[s]);
+        for (const bool echo : { false, true }) {
+            std::string at_end;
+            auto session = session_at(ends[s], echo);
+            if (s == 0 && !echo) {
+                prompt = session.generation_prompt();
+                prompt.resize(prompt.size() - ends[0]);
+            }
+            const common_chat_msg start = session.msg();
+            if (!echo) {
+                row.push_back(row_of(ends[s], &start));
+            }
+            added_up client;
+            client.last = start;
+            // The server gives a call without an id one, on every
+            // message but the first, so a call that was there is
+            // announced again.
+            const auto numbered = [](common_chat_msg msg) {
+                for (auto & call : msg.tool_calls) {
+                    call.id = call.id.empty() ? "new" : call.id;
+                }
+                return msg;
+            };
+            for (size_t c = s; c < ends.size(); c++) {
+                if (c > s) {
+                    client.add(numbered(session.feed(common_chat_input(text.substr(ends[c - 1], ends[c] - ends[c - 1])))));
+                }
+                added_up    now = client;
+                std::string one;
+                bool        rest = true;
+                try {
+                    auto       ended = session;
+                    const auto msg   = ended.finish(common_chat_input(""));
+                    one              = row_of(ends[c], &msg).dump();
+                    now.add(numbered(msg));
+                    rest = is_rest(now.sent, start, msg);
+                } catch (const std::exception & e) {
+                    one = failure(e).dump();
+                }
+                if (s == 0 && !echo) {
+                    finished[c] = one;
+                }
+                if (one != finished[c] || !rest) {
+                    throw std::runtime_error("stopped at " + std::to_string(ends[s]) + (echo ? " with echo" : "") +
+                                             ", cut at " + std::to_string(ends[c]) + ": finished as " + one +
+                                             ", at first as " + finished[c] + ", sent " +
+                                             row_of(ends[c], &now.sent).dump());
+                }
+                at_end = row_of(ends[c], &now.sent).dump();
+            }
+            if (!echo) {
+                row.push_back(common_json::parse(at_end));
+            } else {
+                echoed = at_end;
+            }
+        }
+        rows += (s ? ",\n" : "") + row.dump();
+    }
+    return "{\"prompt\": " + common_json(prompt).dump() + ",\n\"whole\": " + finished.back() + ",\n\"echo\": " +
+           echoed + ",\n\"rows\": [\n" + rows + "\n]}";
+}
+
 int main(int argc, char ** argv) {
     const bool grammars = argc > 1 && std::string(argv[1]) == "--grammars";
-    const bool cuts     = argc > 1 && std::string(argv[1]) == "--cuts";
+    const bool stops    = argc > 1 && std::string(argv[1]) == "--continued";
+    const bool cuts     = stops || (argc > 1 && std::string(argv[1]) == "--cuts");
     if (grammars || cuts) {
         argv++;
         argc--;
     }
     if (argc != 4) {
-        fprintf(stderr, "usage: chat_parse [--grammars | --cuts] <template> <bos> <eos> < spec.json\n");
+        fprintf(stderr, "usage: chat_parse [--grammars | --cuts | --continued] <template> <bos> <eos> < spec.json\n");
         return 2;
     }
     const int answer = dup(STDOUT_FILENO);
@@ -182,6 +350,11 @@ int main(int argc, char ** argv) {
         for (const auto & test : spec.at("cases")) {
             if (cuts && std::string(argv[1]).find("/" + test.at("template").get<std::string>() + ".jinja") ==
                             std::string::npos) {
+                continue;
+            }
+            if (stops) {
+                rows += (rows.empty() ? "" : ",\n") + common_json(test.at("name")).dump() + ": " +
+                        continued(tmpls.get(), spec, test);
                 continue;
             }
             auto inputs = one_turn();
@@ -234,31 +407,17 @@ int main(int argc, char ** argv) {
             }
             {
                 common_chat_session session(tmpls.get(), nullptr, inputs, common_chat_session_params());
-                common_chat_msg     sent;
-                common_chat_msg     last;
-                const auto          send = [&](const common_chat_msg & now) {
-                    for (const auto & diff : common_chat_msg_diff::compute_diffs(last, now)) {
-                        sent.reasoning_content += diff.reasoning_content_delta;
-                        sent.content += diff.content_delta;
-                        if (diff.tool_call_index != std::string::npos) {
-                            sent.tool_calls.resize(std::max(sent.tool_calls.size(), diff.tool_call_index + 1));
-                            auto & call = sent.tool_calls[diff.tool_call_index];
-                            call.name += diff.tool_call_delta.name;
-                            call.arguments += diff.tool_call_delta.arguments;
-                        }
-                    }
-                    last = now;
-                };
+                added_up            client;
                 try {
                     for (size_t at = 0; at < output.size();) {
                         const size_t len = char_len((unsigned char) output[at]);
-                        send(session.feed(common_chat_input(output.substr(at, len))));
+                        client.add(session.feed(common_chat_input(output.substr(at, len))));
                         at += len;
                     }
-                    send(session.finish(common_chat_input("")));
-                    reply["streamed"] = message(sent);
+                    client.add(session.finish(common_chat_input("")));
+                    reply["streamed"] = message(client.sent);
                 } catch (const std::exception & e) {
-                    reply["streamed"]          = message(sent);
+                    reply["streamed"]          = message(client.sent);
                     reply["streamed"]["error"] = failure(e)["error"];
                 }
             }

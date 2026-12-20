@@ -99,8 +99,9 @@ pub(crate) struct UnimplementedFields {
     /// scores prompt tokens in `frink perplexity` but exposes nothing
     /// for them over HTTP.
     pub(crate) prompt_logprobs: Option<Value>,
-    /// Prepend the prompt to the returned text. SERVED on
-    /// `/v1/completions`, which is the wire that has it.
+    /// On `/v1/completions`, prepend the prompt to the returned text. On
+    /// the chat wires, llama.cpp's field: a stream that continues an
+    /// assistant message sends that message too.
     pub(crate) echo: Option<bool>,
     /// Beam search instead of the sampler chain.
     pub(crate) use_beam_search: Option<bool>,
@@ -284,15 +285,15 @@ impl UnimplementedFields {
                 "logprobs for the PROMPT's own tokens on this wire, which has no field for them",
             ));
         }
-        // Served on `/v1/completions` and nowhere else: the chat wire
-        // returns a message rather than a continuation of the prompt,
-        // and llama.cpp's native `/completion` has no such field.
-        if echo == &Some(true) && route != frink_api::routes::V1_COMPLETIONS {
+        // On `/v1/completions` the prompt comes back before the text, and
+        // on the chat wire a stream sends the message it continues
+        // (`crate::reply_reader`). llama.cpp's native `/completion` has no
+        // such field.
+        if echo == &Some(true) && route == frink_api::routes::COMPLETION {
             return Err(refusal(
                 route,
                 "echo",
-                "prepending the prompt to the completion on this wire, which returns a message \
-                 rather than a continuation of the prompt",
+                "prepending the prompt to the completion on this wire",
             ));
         }
         if use_beam_search == &Some(true) {
@@ -529,7 +530,7 @@ mod tests {
     /// reading the error should not have to guess which one refused.
     #[test]
     fn the_message_names_the_route() {
-        let err = parse(serde_json::json!({ "echo": true }))
+        let err = parse(serde_json::json!({ "use_beam_search": true }))
             .refuse("/v1/chat/completions")
             .expect_err("refuses");
         assert!(format!("{err:?}").contains("/v1/chat/completions"));

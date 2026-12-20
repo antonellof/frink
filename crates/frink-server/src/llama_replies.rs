@@ -12,6 +12,7 @@
 //! chat stream's [`ChoiceEmitter`] in pieces.
 
 mod coder;
+mod continued;
 mod cuts;
 mod gemma;
 mod harmony;
@@ -125,10 +126,7 @@ fn streamed<'a>(
     (posture, tools): &(OutputPosture, Vec<ToolDef>),
     pieces: impl Iterator<Item = &'a str>,
 ) -> Reply {
-    let mut emitter = ChoiceEmitter::new(
-        posture.reasoning_parser(),
-        (!tools.is_empty()).then(|| posture.tool_call_parser(tools)),
-    );
+    let mut emitter = ChoiceEmitter::new(posture, tools);
     let mut deltas: Vec<_> = pieces.map(|piece| emitter.push(piece)).collect();
     deltas.push(emitter.flush());
     let mut reply = Reply::default();
@@ -280,10 +278,7 @@ fn the_arguments_stream_before_the_call_ends() {
     let (spec, _) = oracle();
     let case = spec.cases.iter().find(|c| c.name == "one call").unwrap();
     let (posture, tools) = posture(&spec, case);
-    let mut emitter = ChoiceEmitter::new(
-        posture.reasoning_parser(),
-        Some(posture.tool_call_parser(&tools)),
-    );
+    let mut emitter = ChoiceEmitter::new(&posture, &tools);
     let sent = |delta: crate::chat_stream_choice::Delta| {
         delta
             .tool_calls

@@ -35,10 +35,15 @@ impl SessionStore {
 
     /// Appends the assistant's reply to `id`'s stored history, so the
     /// *next* request (which sends only its own new message) sees it
-    /// too.
-    pub fn store_reply(&self, id: &str, reply: ChatMessage) {
+    /// too. A reply that `continued` the last message holds it, and takes
+    /// its place.
+    pub fn store_reply(&self, id: &str, reply: ChatMessage, continued: bool) {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        sessions.entry(id.to_string()).or_default().push(reply);
+        let history = sessions.entry(id.to_string()).or_default();
+        if continued && history.last().is_some_and(|m| m.role == "assistant") {
+            history.pop();
+        }
+        history.push(reply);
     }
 }
 
@@ -62,7 +67,7 @@ mod tests {
         let first = store.extend_and_get("s1", &[msg("user", "hi")]);
         assert_eq!(first.len(), 1);
 
-        store.store_reply("s1", msg("assistant", "hello"));
+        store.store_reply("s1", msg("assistant", "hello"), false);
 
         let second = store.extend_and_get("s1", &[msg("user", "how are you")]);
         assert_eq!(second.len(), 3);

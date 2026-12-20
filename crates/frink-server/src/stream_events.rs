@@ -24,8 +24,8 @@
 //!
 //! # One reading of a reply
 //!
-//! [`ReplyReader`] is the reasoning split feeding the tool-call parser,
-//! the loop both routes run over the generated pieces.
+//! [`events_of`] turns what [`crate::reply_reader::ReplyReader`] reads of
+//! each generated piece into either protocol's events.
 //!
 //! # The keepalive, and why the receiver rides in the state
 //!
@@ -38,6 +38,8 @@
 use std::time::Duration;
 
 use futures_util::Stream;
+
+use crate::reply_reader::{Had, Piece};
 
 /// What a protocol's own event enum must be able to construct for the
 /// shared rules to build it.
@@ -54,66 +56,27 @@ pub(crate) trait StreamEvent: Send + 'static {
     fn call_start(index: usize, name: String) -> Self;
     fn call_arguments(index: usize, fragment: String) -> Self;
     fn call_end(index: usize, arguments: String) -> Self;
+    /// Thought or text that the client already has, for a protocol whose
+    /// closing events repeat the whole of it.
+    fn had(_: Had) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
-/// One streamed reply's parsers, from the posture its request resolved.
-pub(crate) struct ReplyReader {
-    reasoning: Option<crate::output::ReasoningReader>,
-    tools: Option<crate::policy::parser::ToolCallParser>,
-}
-
-impl ReplyReader {
-    /// `offered` is empty when the request has no live tools.
-    pub(crate) fn new(posture: &crate::output::OutputPosture, offered: &[crate::ToolDef]) -> Self {
-        ReplyReader {
-            reasoning: posture.reasoning_parser(),
-            tools: (!offered.is_empty()).then(|| posture.tool_call_parser(offered)),
-        }
+/// One piece of a reply, as protocol events.
+pub(crate) fn events_of<E: StreamEvent>(piece: Piece) -> Vec<E> {
+    let mut out = Vec::new();
+    if piece.had != Had::default() {
+        out.extend(E::had(piece.had));
     }
-
-    /// One generated piece, as protocol events.
-    pub(crate) fn push<E: StreamEvent>(&mut self, chunk: &str) -> Vec<E> {
-        let delta = match self.reasoning.as_mut() {
-            Some(parser) => parser.push(chunk),
-            None => crate::policy::parser::reasoning::ReasoningDelta {
-                reasoning: String::new(),
-                content: chunk.to_string(),
-            },
-        };
-        self.events(delta, false)
+    if !piece.reasoning.is_empty() {
+        out.push(E::reasoning(piece.reasoning));
     }
-
-    /// Whatever both parsers still withhold when the reply ends. A run
-    /// that could have become a marker and did not is ordinary output;
-    /// dropping it truncates every answer whose tail looks like half a
-    /// `</think>`.
-    pub(crate) fn finish<E: StreamEvent>(&mut self) -> Vec<E> {
-        let tail = self.reasoning.as_mut().map(|p| p.flush());
-        self.events(tail.unwrap_or_default(), true)
-    }
-
-    fn events<E: StreamEvent>(
-        &mut self,
-        delta: crate::policy::parser::reasoning::ReasoningDelta,
-        at_end: bool,
-    ) -> Vec<E> {
-        let mut out = Vec::new();
-        if !delta.reasoning.is_empty() {
-            out.push(E::reasoning(delta.reasoning));
-        }
-        match self.tools.as_mut() {
-            Some(parser) => {
-                let mut events = parser.push(&delta.content);
-                if at_end {
-                    events.extend(parser.finish());
-                }
-                out.extend(events.into_iter().flat_map(map_tool_event));
-            }
-            None if !delta.content.is_empty() => out.push(E::content(delta.content)),
-            None => {}
-        }
-        out
-    }
+    out.extend(piece.events.into_iter().flat_map(map_tool_event));
+    out
 }
 
 /// Maps one parser event to zero or more protocol events.

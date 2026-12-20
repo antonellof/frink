@@ -178,10 +178,7 @@ fn a_value_is_held_until_its_end_is_certain() {
             r#"{"path":"a.xml</parameter>b"}"#,
         ),
     ] {
-        let mut emitter = ChoiceEmitter::new(
-            posture.reasoning_parser(),
-            Some(posture.tool_call_parser(&tools)),
-        );
+        let mut emitter = ChoiceEmitter::new(&posture, &tools);
         let sent = |delta: crate::chat_stream_choice::Delta| -> String {
             delta
                 .tool_calls

@@ -102,7 +102,7 @@ carries no keys decodes greedily.
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
 | `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order before sampling, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Any value, `null` and `{}` included, replaces the server's `-l` list and the bans `--ignore-eos` adds, as upstream's handler clears that list first. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, masked before the draw, also under a grammar. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
-| `echo` | On `/v1/completions`; **501** on the two message wires. Prompt and completion come back as one `text`; with `logprobs` the arrays cover both. After truncation it echoes the kept tokens |
+| `echo` | On `/v1/completions`, prompt and completion come back as one `text`; with `logprobs` the arrays cover both, and after truncation it echoes the kept tokens. On `/v1/chat/completions`, `/v1/responses` and `/v1/messages` it is llama.cpp's field for a continued message: a stream sends that message too (see `continue_final_message`), and it changes nothing else. llama-server drops it on `/v1/messages`. **501** on `/completion` |
 | `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` see the truncated prompt. Below 1 is a **400** |
 | `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. A single-token `stop` string still stops before the token |
 | `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged |
@@ -121,7 +121,7 @@ carries no keys decodes greedily.
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
 | `ignore_eos` | llama.cpp's field, on all three generation wires: `true` biases every end-of-generation token to `-inf` and runs past them, to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer. Absent, the server's `--ignore-eos` |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
-| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off |
+| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off. See [Continuing a message](#continuing-a-message) for what comes back |
 | `reasoning_budget_tokens` / `thinking_budget_tokens` | llama.cpp's sampler-level budget (`common/reasoning-budget.cpp`). `-1` or absent takes `--reasoning-budget` (default `-1`, unrestricted); `N` allows N tokens of thought after the opener, then forces the closer, so the answer still ends with `finish_reason: "stop"`; `0` forces the closer immediately. The closer is not counted, waits for a split UTF-8 character, and a second block gets a fresh budget. Below `-1` is a 400. Also accepted at the top level of a `/v1/responses` body. No effect on a checkpoint with no reasoning format; the harmony and ATEM channel formats and Inkling's block format are 501 by name |
 
 ### Where a completion stops
@@ -1189,6 +1189,29 @@ closes it (Qwen3 with thinking off) leaves the model only the answer. A
 `<think>` in a user or system message opens nothing. A continued
 assistant message (`continue_final_message`) cuts the generation prompt
 at its first opener and writes the block there, as llama.cpp does.
+
+### Continuing a message
+
+The message and what the model adds to it are read as one reply, as in
+llama-server, so a thought or a tool call may stop in the message and go
+on in the reply.
+
+- **Without `stream`, the reply is the whole message**: the continued
+  thought, text and calls, and the new part. Replace your message with
+  it; do not append it.
+- **With `stream`, the deltas hold only the new part.** A call the message
+  had begun goes on under the index it has there. Its first delta names it
+  again, with the arguments from where the message stopped; so does the
+  last call of a message that ends after one. A call that the model wrote
+  an id of its own into (Mistral Nemo) is not named again once the id is
+  whole. Add `"echo": true` to receive the message as well.
+- The closing events of a `/v1/responses` stream hold whole items, also of
+  the parts the model added nothing to. A `/v1/messages` stream opens
+  blocks only for what is new, and counts them from 0.
+- Where the message ends in text that could begin a marker (a `<`) and it
+  turns out to be text, llama-server's stream sends it a second time.
+  frink's does not.
+- A `session_id` keeps the reply in the message's place.
 
 On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
 just before it as that turn's `reasoning_content`, replacing any it had,

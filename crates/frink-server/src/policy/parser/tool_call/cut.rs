@@ -40,12 +40,13 @@ fn open_object(arguments: &str) -> String {
     }
 }
 
-/// One call object that has not closed: its name, if that is whole, and
-/// its arguments. `Err` is an object that is no call.
-fn json_call(text: &str) -> Result<Option<(String, String)>, ()> {
+/// One call object that has not closed: its name, if that is whole, its
+/// arguments, and whether it has an id that is whole. `Err` is an object
+/// that is no call.
+fn json_call(text: &str) -> Result<Option<(String, String, bool)>, ()> {
     const KEYS: [&str; 5] = ["name", "arguments", "parameters", "id", "type"];
     let mut rest = text.strip_prefix('{').ok_or(())?;
-    let (mut name, mut arguments) = (None, String::new());
+    let (mut name, mut arguments, mut has_id) = (None, String::new(), false);
     loop {
         rest = rest.trim_start().trim_start_matches(',').trim_start();
         let (key, whole) = json_prefix(rest);
@@ -75,6 +76,7 @@ fn json_call(text: &str) -> Result<Option<(String, String)>, ()> {
                 name = Some(value);
             }
             "arguments" | "parameters" => arguments = value.to_string(),
+            "id" => has_id = whole,
             _ => {}
         }
         if !whole {
@@ -82,7 +84,7 @@ fn json_call(text: &str) -> Result<Option<(String, String)>, ()> {
         }
         rest = &rest[value.len()..];
     }
-    Ok(name.map(|name| (name, open_object(&arguments))))
+    Ok(name.map(|name| (name, open_object(&arguments), has_id)))
 }
 
 /// Gemma 4's arguments, from past their `{`, as JSON up to where they
@@ -291,12 +293,13 @@ impl ToolCallParser {
                 Err(()) if calls.len() > first => Tail::Read,
                 Err(()) => Tail::Text,
                 Ok(None) => Tail::Unnamed,
-                Ok(Some((name, arguments))) => {
+                Ok(Some((name, arguments, has_id))) => {
                     if self.known(&name) {
                         calls.push(ToolCall {
                             index: calls.len(),
                             name,
                             arguments,
+                            has_id: has_id && self.format.calls_bring_an_id(),
                         });
                     }
                     Tail::Read
