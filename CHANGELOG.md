@@ -155,6 +155,14 @@ are the ones worth reading twice.
   penalty could draw other tokens. The scores match libllama's bit for bit on
   the new golden. A `repeat_penalty` of 0 or below, which would undo a ban
   made of a bias, is a 400 on every route and an error in the CLI.
+- **`/completion` and `/infill` ignore no field llama-server reads (#955).**
+  `max_tokens`, `max_completion_tokens` and `repetition_penalty` are served
+  as its other names for `n_predict` and `repeat_penalty`; a request that
+  sent one ran to the end of the context, or without the penalty.
+  `n_discard`, `backend_sampling`, `grammar_lazy`, `grammar_triggers`,
+  `preserved_tokens`, `reasoning_control` and `reasoning_budget_tokens` are a
+  501 where they ask for something. A negative `t_max_predict_ms`,
+  llama-server's default, is no longer refused.
 
 ## [0.80.0] - 2026-12-20
 

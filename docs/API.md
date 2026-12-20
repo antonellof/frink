@@ -1474,12 +1474,13 @@ grammar and stop machinery as `/v1/completions`.
 ### What it honours
 
 `prompt` (string, or `{"prompt_string": "…"}`, with `multimodal_data`
-for [images](#image-input)) · `n_predict` ·
+for [images](#image-input)) · `n_predict` (or `max_completion_tokens`, or
+`max_tokens`) ·
 `stream` · `stop` · `temperature` · `top_p` · `min_p` · `top_k` ·
 `typical_p` · `top_n_sigma` · `xtc_probability` · `xtc_threshold` ·
 `dry_multiplier` · `dry_base` · `dry_allowed_length` ·
 `dry_penalty_last_n` · `dry_sequence_breakers` · `dynatemp_range` ·
-`dynatemp_exponent` · `repeat_penalty` ·
+`dynatemp_exponent` · `repeat_penalty` (or `repetition_penalty`) ·
 `repeat_last_n` · `presence_penalty` · `frequency_penalty` · `samplers`
 · `seed` (`-1` draws one) · `ignore_eos` · `grammar` · `json_schema` ·
 `logit_bias` · `lora` · `cache_prompt` · `priority`.
@@ -1491,6 +1492,8 @@ for [images](#image-input)) · `n_predict` ·
   vocabulary (llama.cpp's `get_overlapping_token_sequences`). With no
   real vocabulary (synthetic weights) `dry_multiplier` is refused; send
   `dry_sequence_breakers: []` to run DRY with no breakers on purpose.
+- Of a field's names, the first in the order above that is sent wins, as
+  in llama-server. `null` is the same as absent.
 - `n_predict` absent is `-1`, resolved against the context ceiling
   minus the prompt, its images' rows included. With no ceiling (model
   not priced), `-1` is a 501
@@ -1528,15 +1531,25 @@ field at any other value:
 `mirostat` · `n_probs` (and `logprobs`, its other name) and `post_sampling_probs` ·
 `min_keep` · `return_tokens` · `n_indent` · `n_keep` (frink refuses an
 oversized request rather than shifting context) · `n_cmpl` ·
-`n_cache_reuse` · `t_max_predict_ms` · `id_slot` ·
+`n_discard` · `n_cache_reuse` · `t_max_predict_ms` · `id_slot` ·
 `response_fields` · `return_progress` · `timings_per_token` ·
-`sse_ping_interval` (the keepalive is fixed at 15 s).
+`sse_ping_interval` (the keepalive is fixed at 15 s) · `backend_sampling` ·
+`grammar_lazy` · `grammar_triggers` · `preserved_tokens` ·
+`reasoning_control` · `reasoning_budget_tokens`.
 
 Also refused: token-id prompts, multiple prompts, and the fields the
 chat table marks as 501 on this route, such as `n`
-above 1. Parameters of a switched-off sampler (`mirostat_tau`,
-`mirostat_eta`) are accepted. A field llama.cpp
-does not define is ignored, as upstream.
+above 1.
+
+Accepted without effect, because they change nothing in llama-server's
+native answer either, or only under an option refused above:
+`mirostat_tau` · `mirostat_eta` · `adaptive_target` · `adaptive_decay` ·
+`verbose` · `stream_options` · `reasoning_format` ·
+`continue_final_message` · `reasoning_budget_start_tag` ·
+`reasoning_budget_end_tags` (and `reasoning_budget_end_tag`) ·
+`reasoning_budget_message`. A field llama.cpp does not define is ignored,
+as upstream. `completion::schema_tests` holds every name in llama-server's
+schema at the pin to one of these lists.
 
 ### Response fields
 
