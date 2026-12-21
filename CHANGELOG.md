@@ -74,6 +74,14 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`FRINK_CUDA_GQA=1` applies the attention logit softcap** (#962). The
+  CUDA `gqa_decode` kernel went from the scaled score straight to the
+  softmax, so a capped model's full-attention layers ran uncapped on
+  decode, with nothing to say so. On `grok_tiny.gguf` at its own cap of 30,
+  13 of 32 greedy tokens differed from the host kernel. The kernel now caps
+  each score as the host and `decode_attn` do, and matches the host to
+  within 5e-7 on that fixture on an NVIDIA GB10. A silent wrong answer, off
+  by default.
 - **A tool call that a continued message had begun is returned as a call**
   (#941). When an assistant message stopped inside a call, the rest came
   back as text in `content`. A stream now sends the rest of the arguments

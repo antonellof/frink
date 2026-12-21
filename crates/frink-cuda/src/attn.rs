@@ -18,7 +18,10 @@ use crate::drv::{CudaSlice, LaunchAsync, LaunchConfig};
 use std::sync::Mutex;
 
 /// Online-softmax GQA decode: `q` [n_heads * head_dim],
-/// `k_cache`/`v_cache` [seq_len * n_kv_heads * head_dim].
+/// `k_cache`/`v_cache` [seq_len * n_kv_heads * head_dim]. `softcap` is
+/// the attention logit softcap, `0` for none (#962: the kernel used to
+/// go from the scaled dot product straight to the softmax, so a capped
+/// model ran uncapped under `FRINK_CUDA_GQA=1`).
 pub const GQA_DECODE_KERNEL_SRC: &str = concat!(
     crate::warp::warp_prelude!(),
     r#"
@@ -41,7 +44,8 @@ extern "C" __global__ void gqa_decode(
     int n_heads,
     int n_kv_heads,
     int head_dim,
-    int seq_len
+    int seq_len,
+    float softcap
 ) {
     int h = blockIdx.x;
     if (h >= n_heads || seq_len <= 0) return;
@@ -67,6 +71,10 @@ extern "C" __global__ void gqa_decode(
         // of a shuffle-down tree's lane 0 gave.
         float dot = frink_warp_sum(pdot);
         float score = dot * scale;
+        // Gemma 2 / Grok attention logit softcap, after the scale and
+        // before the softmax, as `causal_gqa_attention_row` and
+        // `decode_attn` apply it. 0 means no cap.
+        if (softcap > 0.f) score = softcap * tanhf(score / softcap);
         float m2 = fmaxf(m, score);
         float a = (m == -frink_inf()) ? 0.f : expf(m - m2);
         float b = expf(score - m2);
@@ -215,7 +223,7 @@ pub fn clear_layer_kv() {
 /// length after appending the latest token, uses the device cache. If the
 /// resident seq drifts from the host cache, falls back to a full-cache
 /// upload via [`launch_gqa_decode`].
-#[allow(clippy::too_many_arguments)] // mirror launch_gqa_decode + layer + host_seq
+#[allow(clippy::too_many_arguments)] // mirror launch_gqa_decode + layer
 pub fn launch_gqa_decode_resident(
     layer: usize,
     q: &[f32],
@@ -225,6 +233,7 @@ pub fn launch_gqa_decode_resident(
     n_kv_heads: usize,
     head_dim: usize,
     host_seq: usize,
+    softcap: Option<f32>,
 ) -> Result<Vec<f32>, CudaError> {
     let row = n_kv_heads * head_dim;
     if host_seq == 0 {
@@ -240,7 +249,9 @@ pub fn launch_gqa_decode_resident(
 
     let mut guard = LAYER_KV.lock().unwrap();
     let Some(layers) = guard.as_mut() else {
-        return launch_gqa_decode(q, k_cache, v_cache, n_heads, n_kv_heads, head_dim, host_seq);
+        return launch_gqa_decode(
+            q, k_cache, v_cache, n_heads, n_kv_heads, head_dim, host_seq, softcap,
+        );
     };
     let buf = layers
         .get_mut(layer)
@@ -290,6 +301,7 @@ pub fn launch_gqa_decode_resident(
                 n_kv_heads as i32,
                 head_dim as i32,
                 seq_len as i32,
+                kernel_softcap(softcap),
             ),
         )
         .map_err(|e| CudaError::Launch(format!("gqa_decode launch: {e:?}")))?;
@@ -297,7 +309,14 @@ pub fn launch_gqa_decode_resident(
     crate::xfer::dtoh(&dev, "gqa download", &d_out)
 }
 
+/// The kernel's `softcap` argument: `0` for none, as `decode_attn`
+/// passes it, so a non-positive cap is no cap on either side.
+fn kernel_softcap(softcap: Option<f32>) -> f32 {
+    softcap.filter(|c| *c > 0.0).unwrap_or(0.0)
+}
+
 /// Launches [`GQA_DECODE_KERNEL_SRC`]. Requires `head_dim <= 256`.
+#[allow(clippy::too_many_arguments)] // q, K, V, three widths, length, cap
 pub fn launch_gqa_decode(
     q: &[f32],
     k_cache: &[f32],
@@ -306,6 +325,7 @@ pub fn launch_gqa_decode(
     n_kv_heads: usize,
     head_dim: usize,
     seq_len: usize,
+    softcap: Option<f32>,
 ) -> Result<Vec<f32>, CudaError> {
     if head_dim == 0 || head_dim > 256 {
         return Err(CudaError::Launch(format!(
@@ -358,6 +378,7 @@ pub fn launch_gqa_decode(
                 n_kv_heads as i32,
                 head_dim as i32,
                 seq_len as i32,
+                kernel_softcap(softcap),
             ),
         )
         .map_err(|e| CudaError::Launch(format!("gqa_decode launch: {e:?}")))?;
@@ -385,9 +406,106 @@ mod tests {
         let q = vec![0.01f32; n_heads * head_dim];
         let k = vec![0.02f32; seq_len * n_kv_heads * head_dim];
         let v = vec![0.03f32; seq_len * n_kv_heads * head_dim];
-        let out =
-            launch_gqa_decode(&q, &k, &v, n_heads, n_kv_heads, head_dim, seq_len).expect("gpu gqa");
+        let out = launch_gqa_decode(&q, &k, &v, n_heads, n_kv_heads, head_dim, seq_len, None)
+            .expect("gpu gqa");
         assert_eq!(out.len(), n_heads * head_dim);
         assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    /// Plain two-pass attention in f64 for one query: the definition the
+    /// kernel and `frink_core::attention::causal_gqa_attention_row` both
+    /// compute, with the cap after the scale and before the softmax.
+    #[allow(clippy::too_many_arguments)]
+    fn naive(
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        n_heads: usize,
+        n_kv_heads: usize,
+        hd: usize,
+        seq_len: usize,
+        softcap: Option<f32>,
+    ) -> Vec<f32> {
+        let group = n_heads / n_kv_heads;
+        let scale = 1.0 / (hd as f64).sqrt();
+        let mut out = vec![0f32; n_heads * hd];
+        for h in 0..n_heads {
+            let kv_h = h / group;
+            let qh = &q[h * hd..(h + 1) * hd];
+            let s: Vec<f64> = (0..seq_len)
+                .map(|t| {
+                    let kt = &k[(t * n_kv_heads + kv_h) * hd..][..hd];
+                    let mut x = qh.iter().zip(kt).map(|(a, b)| (a * b) as f64).sum::<f64>() * scale;
+                    if let Some(c) = softcap.filter(|c| *c > 0.0) {
+                        x = c as f64 * (x / c as f64).tanh();
+                    }
+                    x
+                })
+                .collect();
+            let mx = s.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let e: Vec<f64> = s.iter().map(|x| (x - mx).exp()).collect();
+            let z: f64 = e.iter().sum();
+            for (t, et) in e.iter().enumerate() {
+                let vt = &v[(t * n_kv_heads + kv_h) * hd..][..hd];
+                for d in 0..hd {
+                    out[h * hd + d] += (et / z * vt[d] as f64) as f32;
+                }
+            }
+        }
+        out
+    }
+
+    fn wave(n: usize, seed: f32, amp: f32) -> Vec<f32> {
+        (0..n)
+            .map(|i| amp * ((i as f32) * 0.173 + seed).sin())
+            .collect()
+    }
+
+    /// #962: the kernel applies the attention logit softcap. The cap of
+    /// 0.5 binds (the scaled scores reach about ±4 here), and the check
+    /// that capped and uncapped outputs differ keeps the comparison from
+    /// passing on data the cap does not touch. A non-positive cap is no
+    /// cap, as in `decode_attn` and the host kernel.
+    #[test]
+    #[ignore = "needs NVIDIA GPU"]
+    fn gqa_decode_applies_the_softcap_on_hardware() {
+        for (n_heads, n_kv, hd) in [
+            (4usize, 2usize, 64usize),
+            (3, 1, 128),
+            (2, 2, 256),
+            (2, 1, 12),
+        ] {
+            for seq_len in [1usize, 7, 130] {
+                let q = wave(n_heads * hd, 0.3, 2.0);
+                let k = wave(seq_len * n_kv * hd, 0.7, 2.0);
+                let v = wave(seq_len * n_kv * hd, 1.1, 1.0);
+                let run = |cap| {
+                    launch_gqa_decode(&q, &k, &v, n_heads, n_kv, hd, seq_len, cap).expect("gpu gqa")
+                };
+                for cap in [None, Some(0.5f32), Some(30.0), Some(0.0), Some(-1.0)] {
+                    let got = run(cap);
+                    let want = naive(&q, &k, &v, n_heads, n_kv, hd, seq_len, cap);
+                    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                        assert!(
+                            (g - w).abs() <= 1e-4 * w.abs().max(1.0),
+                            "heads={n_heads}/{n_kv} hd={hd} seq={seq_len} cap={cap:?} \
+                             [{i}]: gpu {g} want {w}"
+                        );
+                    }
+                }
+                if seq_len > 1 {
+                    let (capped, plain) = (run(Some(0.5)), run(None));
+                    let moved = capped
+                        .iter()
+                        .zip(&plain)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0f32, f32::max);
+                    assert!(
+                        moved > 1e-3,
+                        "hd={hd} seq={seq_len}: the cap moved the output by only {moved}"
+                    );
+                }
+            }
+        }
     }
 }

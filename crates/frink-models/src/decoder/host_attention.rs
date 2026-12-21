@@ -151,6 +151,9 @@ impl Decoder {
     /// portable [`causal_gqa_attention`]. With residency enabled the
     /// K/V append stays in [`frink_cuda::attn::CudaKvBuffers`] so only
     /// Q crosses the bus per call (plus a prefix refresh on append).
+    /// `softcap` is the layer's attention logit softcap as the caller
+    /// resolved it for the host kernel, so both sides apply the same cap
+    /// (#962).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn gqa_attention(
         &self,
@@ -162,6 +165,7 @@ impl Decoder {
         n_kv_heads: usize,
         head_dim: usize,
         seq_len: usize,
+        softcap: Option<f32>,
     ) -> Vec<f32> {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
@@ -173,7 +177,7 @@ impl Decoder {
                     && self.alibi_slopes.is_none()
                 {
                     match frink_cuda::attn::launch_gqa_decode_resident(
-                        layer, q, k, v, n_heads, n_kv_heads, head_dim, seq_len,
+                        layer, q, k, v, n_heads, n_kv_heads, head_dim, seq_len, softcap,
                     ) {
                         Ok(out) => return out,
                         Err(e) => {
@@ -183,7 +187,7 @@ impl Decoder {
                         }
                     }
                     match frink_cuda::attn::launch_gqa_decode(
-                        q, k, v, n_heads, n_kv_heads, head_dim, seq_len,
+                        q, k, v, n_heads, n_kv_heads, head_dim, seq_len, softcap,
                     ) {
                         Ok(out) => return out,
                         Err(e) => {
@@ -194,15 +198,6 @@ impl Decoder {
             }
         }
         let _ = layer;
-        causal_gqa_attention_softcap(
-            q,
-            k,
-            v,
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            seq_len,
-            self.config.attn_logit_softcap,
-        )
+        causal_gqa_attention_softcap(q, k, v, n_heads, n_kv_heads, head_dim, seq_len, softcap)
     }
 }
