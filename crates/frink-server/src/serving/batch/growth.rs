@@ -77,6 +77,9 @@ impl Reservation {
             || slides
             || preemptions >= MAX_PREEMPTIONS
             || !job.prompt.recomputable()
+            // Several answers are seated together or not at all, so the
+            // fork at the end of the prefill cannot come up short.
+            || job.params.choices() > 1
         {
             return Self::whole(job);
         }

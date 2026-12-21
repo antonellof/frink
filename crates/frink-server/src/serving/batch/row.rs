@@ -12,8 +12,9 @@ use std::sync::mpsc::Sender;
 use frink_core::cache::KvCache;
 use frink_models::mmproj::cursor::{CacheRows, Cursor, RopePos};
 use frink_models::tokenizer::StopTokens;
+use frink_models::Decoder;
 
-use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedLease};
+use crate::generate::{DecodeError, FinishReason, ForkRefused, GenerationParams, PagedLease};
 
 use super::answer::Answer;
 use super::block_budget::BlockBudget;
@@ -62,6 +63,25 @@ impl RowKv {
             RowKv::Paged(lease) => lease.at(),
         }
     }
+
+    /// `n` more sequences that go on from here: copies of contiguous KV,
+    /// and on a paged store the same pages up to the part-written one
+    /// ([`PagedLease::fork_held`]).
+    pub(super) fn forks(&mut self, decoder: &Decoder, n: usize) -> Result<Vec<RowKv>, ForkRefused> {
+        // Copying nothing would still bring a device's rows down.
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        match self {
+            RowKv::Contiguous(caches) => {
+                let copies = decoder.fork_kv(caches, n);
+                Ok(copies.into_iter().map(RowKv::Contiguous).collect())
+            }
+            RowKv::Paged(lease) => (0..n)
+                .map(|_| lease.fork_held().map(RowKv::Paged))
+                .collect(),
+        }
+    }
 }
 
 pub(super) struct Job {
@@ -71,7 +91,8 @@ pub(super) struct Job {
     pub(super) reply: Sender<BatcherEvent>,
     /// Cancellation handle for this job, from submission onwards.
     pub(super) abort: AbortId,
-    /// KV blocks this job will need for its whole lifetime, computed
+    /// KV blocks this job will need for its whole lifetime, every answer
+    /// of it together ([`GenerationParams::choices`]), computed
     /// once by the submitter (which already knows the prompt length and
     /// `max_tokens`) so the worker's admission check is a comparison
     /// rather than arithmetic.

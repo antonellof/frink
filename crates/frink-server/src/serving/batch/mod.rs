@@ -36,6 +36,9 @@
 //! two types, because an image can move them apart
 //! ([`frink_models::mmproj::cursor`]).
 //!
+//! **Several answers.** A request with `n` above 1 is one job and one
+//! prefill, and a row per answer from there on ([`fork`]).
+//!
 //! **Keyed row state.** In-flight rows live in a `HashMap<Uid, Slot>`
 //! with a separate admission-ordered `Vec<Uid>`, never in a `Vec<Slot>`
 //! addressed by batch position. Batch membership changes on almost
@@ -171,6 +174,7 @@ pub(super) mod cache_aware;
 mod clock;
 mod config;
 mod counters;
+mod fork;
 mod growth;
 mod preempt;
 mod prefill;
@@ -187,5 +191,6 @@ pub(crate) mod tests;
 
 pub(crate) use batcher::ContinuousBatcher;
 pub(crate) use config::BatcherConfig;
+pub(crate) use fork::Batched;
 pub(crate) use prompt::BatchPrompt;
 pub(crate) use status::PoolUsage;

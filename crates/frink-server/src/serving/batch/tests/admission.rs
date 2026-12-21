@@ -20,7 +20,9 @@ fn blocks_are_counted_in_positions_and_always_round_up() {
 #[test]
 fn an_unconfigured_budget_admits_everything() {
     let budget = budget(4, None);
-    assert!(budget.immovable_refusal(usize::MAX, usize::MAX).is_none());
+    assert!(budget
+        .immovable_refusal(usize::MAX, usize::MAX, 1)
+        .is_none());
     assert!(budget.try_reserve(1_000_000));
     budget.release(1_000_000);
 }
@@ -249,7 +251,7 @@ fn the_context_ceiling_is_reported_before_the_device_ceiling() {
 #[test]
 fn without_ceilings_nothing_is_refused_as_too_large() {
     let budget = BlockBudget::new(4, None, Arc::new(ContextCeiling::new(None, test_shape())));
-    assert!(budget.immovable_refusal(1_000_000, 1_000_000).is_none());
+    assert!(budget.immovable_refusal(1_000_000, 1_000_000, 1).is_none());
     assert_eq!(budget.rejected_too_large.load(Ordering::Relaxed), 0);
     assert_eq!(budget.ceiling.refused(), 0);
 }
