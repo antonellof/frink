@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use frink_gguf::ShardedGguf;
 use frink_models::expert_fit::{expert_budget, Weights};
-use frink_models::tokenizer::{SpecialTokens, StopTokens};
+use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
@@ -243,22 +243,25 @@ fn tokenizer_from_gguf(file: &ShardedGguf) -> anyhow::Result<ServerTokenizer> {
     }
 }
 
-/// What a GGUF's header says that the decode never reads, kept from the
+/// What a GGUF's header says that the decoder never reads, kept from the
 /// load so the routes that report or need it do not reopen the file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GgufFacts {
     /// The vocabulary's fill-in-the-middle tokens, for `/infill`.
     pub fim: frink_models::tokenizer::FimTokens,
     /// `general.file_type`, for `/props`' `model_ftype`.
     pub file_type: Option<u64>,
+    /// The tokens it is never to sample.
+    pub suppressed: SuppressedTokens,
 }
 
 impl GgufFacts {
-    pub fn from_gguf(file: &impl frink_gguf::TensorSource) -> Self {
-        GgufFacts {
+    pub fn from_gguf(file: &impl frink_gguf::TensorSource) -> anyhow::Result<Self> {
+        Ok(GgufFacts {
             fim: frink_models::tokenizer::FimTokens::from_gguf(file),
             file_type: file.metadata_u64("general.file_type"),
-        }
+            suppressed: SuppressedTokens::from_gguf(file)?,
+        })
     }
 }
 
@@ -295,6 +298,8 @@ pub struct EngineLoaded<E> {
     pub engine: E,
     pub tokenizer: ServerTokenizer,
     pub stop_tokens: StopTokens,
+    /// The tokens the checkpoint is never to sample.
+    pub suppressed: SuppressedTokens,
     pub bos_id: Option<usize>,
     pub name: String,
     pub chat_template: crate::chat_template::PromptTemplate,
@@ -522,6 +527,7 @@ fn load_engine_checkpoint<E>(
         engine,
         tokenizer,
         stop_tokens,
+        suppressed: SuppressedTokens::from_gguf(file)?,
         bos_id,
         name,
         chat_template,
@@ -704,7 +710,7 @@ fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<G
         tokenizer,
         stop_tokens,
         bos_id,
-        facts: GgufFacts::from_gguf(file),
+        facts: GgufFacts::from_gguf(file)?,
         is_synthetic: false,
         chat_template,
     })

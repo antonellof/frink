@@ -20,7 +20,8 @@
 #    and the grammars it samples tool calls with, under
 #    crates/frink-server/tests/llama_grammars. Regenerates libllama's
 #    draws under a grammar, crates/frink-models/tests/llama_draws, its
-#    scores after a bias and the penalties, tests/llama_bias, and
+#    scores after a bias and the penalties, tests/llama_bias, its
+#    decode of a file that suppresses tokens, tests/llama_suppress, and
 #    its stop set for a vocabulary per rule, tests/llama_stops;
 # 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
 #    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
@@ -172,6 +173,12 @@ BIAS=crates/frink-models/tests/llama_bias
   < "$BIAS/cases.json" > "$WORK/bias.json" 2> "$WORK/bias_penalties.log" &&
   cp "$WORK/bias.json" "$BIAS/golden.json" ||
   { tail -3 "$WORK/bias_penalties.log" >&2; status=1; }
+# A checkpoint that bans tokens of its own (tools/oracle/suppress_decode.cpp).
+SUPPRESS=crates/frink-models/tests/llama_suppress
+"$WORK/suppress_decode" crates/frink-models/tests/fixtures/llama_suppress_tiny.gguf \
+  < "$SUPPRESS/cases.json" > "$WORK/suppress.json" 2> "$WORK/suppress_decode.log" &&
+  cp "$WORK/suppress.json" "$SUPPRESS/golden.json" ||
+  { tail -3 "$WORK/suppress_decode.log" >&2; status=1; }
 bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.

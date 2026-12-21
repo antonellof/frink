@@ -184,6 +184,11 @@ are the ones worth reading twice.
   `preserved_tokens`, `reasoning_control` and `reasoning_budget_tokens` are a
   501 where they ask for something. A negative `t_max_predict_ms`,
   llama-server's default, is no longer refused.
+- **Tokens a checkpoint says never to sample are never sampled (#958).**
+  `tokenizer.ggml.suppress_tokens`, which llama.cpp's converter writes for
+  Gemma 4 Unified, MiniMax-Text-01 and MiniMax-M1, was not read, so frink
+  could answer with one. `frink` and the server now ban them where llama.cpp
+  does, with the logit bias. A malformed key refuses the file.
 - **A replayed turn with text and a tool call reaches the template as
   llama.cpp sends it (#967).** LFM2.5 lost the thought. gpt-oss and LLM-jp 4.1,
   whose templates refuse the three together, got the text and lost the

@@ -25,10 +25,15 @@ Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_kquant_fixture.py OUT.gguf --kind Q4_K
 
+`--kind F16` is for a fixture that must decode the same whether or not the
+integer dot is on (`FRINK_CPU_INT_DOT`), as in a library test, where it is off.
+`--suppress=7,9` also writes `tokenizer.ggml.suppress_tokens` (#958) and a
+vocabulary a text prompt can be written in; neither changes a logit.
+
 The parity rows read libllama at run time; there is no golden file.
 """
 
-import sys
+import argparse
 
 import numpy as np
 
@@ -41,6 +46,7 @@ N_HEAD_KV = 2
 HEAD_DIM = 8
 N_FF = 24
 N_VOCAB = 44
+LETTERS = "\u2581abcdefghijklmnopqrstuvwxyz0123456789.,!?"
 
 # Per kind: byte offsets of `d` and of the min (or None), and the min that
 # centres uniformly random codes, in units of `d`. The K-quant min is
@@ -78,9 +84,8 @@ def blocks(rng, kind: str, rows: int, std: float) -> np.ndarray:
     return raw.reshape(rows, -1)
 
 
-def main(out_path: str, kind: str) -> None:
+def main(out_path: str, kind: str, suppress: list[int]) -> None:
     rng = np.random.default_rng(0x0895)
-    qtype = gguf.GGMLQuantizationType[kind]
 
     def f32(*shape: int, std: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * std).astype(np.float32)
@@ -100,7 +105,9 @@ def main(out_path: str, kind: str) -> None:
     w.add_rope_dimension_count(HEAD_DIM)
 
     w.add_tokenizer_model("llama")
-    w.add_token_list(["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)])
+    # Single characters where a prompt has to be text (`--suppress`).
+    words = LETTERS if suppress else [f"tok{i}" for i in range(3, N_VOCAB)]
+    w.add_token_list(["<unk>", "<s>", "</s>"] + list(words))
     w.add_token_scores([0.0] * N_VOCAB)
     w.add_token_types(
         [int(gguf.TokenType.CONTROL if i < 3 else gguf.TokenType.NORMAL) for i in range(N_VOCAB)]
@@ -110,9 +117,15 @@ def main(out_path: str, kind: str) -> None:
     w.add_unk_token_id(0)
     w.add_add_bos_token(False)
     w.add_add_eos_token(False)
+    if suppress:
+        w.add_suppress_tokens(suppress)
 
     def quantized(name: str, rows: int, std: float) -> None:
-        w.add_tensor(name, blocks(rng, kind, rows, std), raw_dtype=qtype)
+        if kind == "F16":
+            w.add_tensor(name, f32(rows, N_EMBD, std=std).astype(np.float16))
+        else:
+            qtype = gguf.GGMLQuantizationType[kind]
+            w.add_tensor(name, blocks(rng, kind, rows, std), raw_dtype=qtype)
 
     w.add_tensor("token_embd.weight", f32(N_VOCAB, N_EMBD).astype(np.float16))
     for il in range(N_LAYER):
@@ -137,6 +150,9 @@ def main(out_path: str, kind: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[2] != "--kind" or sys.argv[3] not in KINDS:
-        sys.exit(f"usage: {sys.argv[0]} OUT.gguf --kind {{{','.join(KINDS)}}}")
-    main(sys.argv[1], sys.argv[3])
+    args = argparse.ArgumentParser()
+    args.add_argument("out")
+    args.add_argument("--kind", required=True, choices=[*KINDS, "F16"])
+    args.add_argument("--suppress", default="", help="ids for tokenizer.ggml.suppress_tokens, 3,7")
+    a = args.parse_args()
+    main(a.out, a.kind, [int(i) for i in a.suppress.split(",") if i])
