@@ -1,0 +1,8 @@
+〈|EOS|〉<system>Be brief.</system>
+<user>one
+
+two</user>
+<assistant><think></think>Hello
+</assistant>
+<user>four</user>
+<assistant><think>

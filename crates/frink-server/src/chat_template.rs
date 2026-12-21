@@ -708,12 +708,16 @@ fn message_json(m: &ChatMessage, structured: bool) -> Value {
         .as_ref()
         .map(crate::MessageContent::as_text)
         .unwrap_or_default();
+    let content = || match &m.content {
+        Some(content) => content.as_json(),
+        None => json!(""),
+    };
     // Keys in llama.cpp's order (`common_chat_msg::to_json_oaicompat`):
     // role, content, the reasoning, `tool_call_id`, `tool_calls`. A
     // template that prints a message, or walks its items, shows it.
     let tool_calls = match (&m.tool_calls, structured) {
         (Some(calls), true) => {
-            obj.insert("content".into(), json!(text));
+            obj.insert("content".into(), content());
             Some(Value::Array(calls.iter().map(tool_call_json).collect()))
         }
         (Some(_), false) => {
@@ -721,7 +725,7 @@ fn message_json(m: &ChatMessage, structured: bool) -> Value {
             None
         }
         (None, _) => {
-            obj.insert("content".into(), json!(text));
+            obj.insert("content".into(), content());
             None
         }
     };

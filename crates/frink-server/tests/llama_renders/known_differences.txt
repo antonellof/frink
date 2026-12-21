@@ -5,7 +5,8 @@
 # deviation:string-plus-undefined in CLI.md's chat template notes,
 # deviation:continued-thought-refused, deviation:continued-message-refused,
 # deviation:block-opened-once and deviation:eos-before-the-reply under
-# API.md's Continuing a message).
+# API.md's Continuing a message, the rest under its Messages of several
+# parts).
 # src/llama_renders.rs fails on a difference that is not here, and on a
 # line here that now matches, so this list only shrinks. The full census
 # (every template llama.cpp bundles) runs in CI's oracle job,
@@ -139,3 +140,34 @@ unsloth-Apriel-1.5/continued_answer deviation:continued-thought-refused
 unsloth-Apriel-1.5/continued_thought deviation:continued-thought-refused
 upstage-Solar-Open-100B/continued_answer deviation:continued-thought-refused
 upstage-Solar-Open-100B/continued_thought deviation:continued-thought-refused
+CohereForAI-c4ai-command-r-plus-tool_use/image_parts_tool deviation:string-plus-undefined
+CohereForAI-c4ai-command-r-plus-tool_use/text_parts_tool deviation:string-plus-undefined
+GLM-4.6/text_parts_tool deviation:printed-parts
+GLM-4.7-Flash/text_parts_tool deviation:printed-parts
+HuggingFaceTB-SmolLM3-3B/image_parts_tool deviation:tool-preamble
+HuggingFaceTB-SmolLM3-3B/text_parts_tool deviation:tool-preamble
+Mistral-Small-3.2-24B-Instruct-2506/image_parts_tool deviation:equal-lists
+Mistral-Small-3.2-24B-Instruct-2506/text_parts_tool deviation:equal-lists
+Qwen3-ASR/image_parts_tool deviation:tool-preamble
+Qwen3-ASR/text_parts_tool deviation:tool-preamble
+deepseek-ai-DeepSeek-R1-Distill-Llama-8B/image_parts_tool deviation:tool-preamble
+deepseek-ai-DeepSeek-R1-Distill-Llama-8B/text_parts_tool deviation:tool-preamble
+deepseek-ai-DeepSeek-R1-Distill-Qwen-32B/image_parts_tool deviation:tool-preamble
+deepseek-ai-DeepSeek-R1-Distill-Qwen-32B/text_parts_tool deviation:tool-preamble
+deepseek-ai-DeepSeek-V3.1/image_parts_tool deviation:tool-preamble
+deepseek-ai-DeepSeek-V3.1/text_parts_tool deviation:tool-preamble
+fireworks-ai-llama-3-firefunction-v2/image_parts deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/image_parts_tool deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/text_part_single deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/text_parts deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/text_parts_empty deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/text_parts_tool deviation:string-plus-undefined
+google-translategemma-4b-it/text_part_single deviation:translate-gemma-parts
+google-translategemma-4b-it/text_parts deviation:translate-gemma-parts
+google-translategemma-4b-it/text_parts_empty deviation:translate-gemma-parts
+llama-cpp-rwkv-world/text_parts_tool deviation:tool-preamble
+microsoft-Phi-3.5-mini-instruct/text_parts_tool deviation:tool-preamble
+moonshotai-Kimi-K2/text_parts_tool deviation:printed-parts
+swiss-ai-Apertus-v1.5/text_parts_tool deviation:printed-parts
+thinkingmachines-Inkling-2-Small/image_parts deviation:inkling-image-blocks
+thinkingmachines-Inkling/image_parts deviation:inkling-image-blocks

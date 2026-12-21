@@ -115,6 +115,8 @@ mod stop;
 mod stream_events;
 mod tasks;
 mod text_lead;
+#[cfg(test)]
+mod text_part_tests;
 mod thought_tags;
 mod token_mask;
 mod token_probs;
@@ -912,14 +914,36 @@ pub(crate) struct ContentPart {
 }
 
 impl MessageContent {
+    /// The content as one string, joined as llama.cpp joins parts for a
+    /// template that reads a string (`content::join_parts`).
     fn as_text(&self) -> String {
         match self {
             Self::Text(s) => s.clone(),
-            Self::Parts(parts) => parts
-                .iter()
-                .filter_map(|p| p.text.as_deref())
-                .collect::<Vec<_>>()
-                .join(""),
+            Self::Parts(parts) => {
+                frink_models::chat_template::content::join_parts(ContentPart::pairs(parts))
+            }
+        }
+    }
+
+    /// The content as the model continues it, where llama.cpp joins parts
+    /// another way (`content::continued_text`).
+    fn as_continued_text(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Parts(parts) => {
+                frink_models::chat_template::content::continued_text(ContentPart::pairs(parts))
+            }
+        }
+    }
+
+    /// The content as it goes to the chat template's `Reshape`, which joins
+    /// a list for a template that does not read one.
+    fn as_json(&self) -> serde_json::Value {
+        match self {
+            Self::Text(s) => serde_json::json!(s),
+            Self::Parts(parts) => ContentPart::pairs(parts)
+                .map(|(kind, text)| serde_json::json!({"type": kind, "text": text}))
+                .collect(),
         }
     }
 }
@@ -931,6 +955,22 @@ impl ContentPart {
             text: Some(text),
             image_url: None,
         }
+    }
+
+    /// Where an image goes, once [`crate::media`] holds its bytes.
+    pub(crate) fn media_marker(marker: String) -> Self {
+        ContentPart {
+            kind: frink_models::chat_template::content::MEDIA_MARKER.to_string(),
+            text: Some(marker),
+            image_url: None,
+        }
+    }
+
+    /// Each part's type and text.
+    fn pairs(parts: &[Self]) -> impl Iterator<Item = (&str, &str)> {
+        parts
+            .iter()
+            .map(|p| (p.kind.as_str(), p.text.as_deref().unwrap_or_default()))
     }
 
     /// A part that carries only its type, for [`crate::media`] to refuse
@@ -3075,6 +3115,13 @@ fn inject_json_object_system_hint(messages: &mut Vec<ChatMessage>) {
             Some(MessageContent::Text(s)) if !s.contains("JSON") => {
                 s.push_str("\n\n");
                 s.push_str(HINT);
+            }
+            // A part of its own, joined with one newline: the blank line
+            // the hint has after a string.
+            Some(content @ MessageContent::Parts(_)) if !content.as_text().contains("JSON") => {
+                if let MessageContent::Parts(parts) = content {
+                    parts.push(ContentPart::text(format!("\n{HINT}")));
+                }
             }
             None => {
                 sys.content = Some(MessageContent::Text(HINT.to_string()));

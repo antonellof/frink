@@ -43,26 +43,6 @@ fn base64_decodes_as_llama_server_decodes_it() {
     assert_eq!(base64_decode("+/+/"), [0xfb, 0xff, 0xbf]);
 }
 
-/// `concat_content_parts`: a newline between parts, none on either
-/// side of a marker.
-///
-/// Sabotage: drop the `!last_was_marker` test; `M` then `b` gets a
-/// newline between them.
-#[test]
-fn parts_join_with_newlines_but_not_around_a_marker() {
-    let p = |m: bool, t: &str| (m, t.to_string());
-    assert_eq!(join_parts(&[p(false, "a"), p(false, "b")]), "a\nb");
-    assert_eq!(
-        join_parts(&[p(false, "a"), p(true, "M"), p(false, "b")]),
-        "aMb"
-    );
-    assert_eq!(
-        join_parts(&[p(true, "M"), p(false, "b"), p(false, "c")]),
-        "Mb\nc"
-    );
-    assert_eq!(join_parts(&[p(false, ""), p(false, "b")]), "b");
-}
-
 /// `fs_validate_filename(name, true)`: subdirectories are allowed,
 /// `..`, the characters Windows forbids, control characters, and a
 /// leading or trailing space or trailing dot are not.
@@ -145,7 +125,7 @@ fn message(content: serde_json::Value) -> ChatMessage {
     serde_json::from_value(json!({"role": "user", "content": content})).unwrap()
 }
 
-fn png_data_uri(name: &str) -> String {
+pub(crate) fn png_data_uri(name: &str) -> String {
     use base64::Engine;
     let bytes = std::fs::read(fixtures().join(format!("images/{name}.png"))).unwrap();
     format!(

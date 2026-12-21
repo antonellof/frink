@@ -1,0 +1,8 @@
+〈|EOS|〉<system>Look.<__media__>Be brief.</system>
+<user>one<__media__>two
+three</user>
+<assistant><think></think>A
+cat<__media__>sits</assistant>
+<user><__media__>four
+five</user>
+<assistant><think>

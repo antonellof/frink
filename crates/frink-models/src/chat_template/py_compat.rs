@@ -205,7 +205,7 @@ fn is_float(value: &JinjaValue) -> bool {
 }
 
 /// `str(value)` for a list, a map or a float.
-fn py_str(value: &JinjaValue) -> String {
+pub(super) fn py_str(value: &JinjaValue) -> String {
     let mut out = String::new();
     py_repr(value, &mut out);
     out

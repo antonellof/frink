@@ -247,6 +247,53 @@ from its on. When it is `false`, a `none` gear is only the template's
 lowest effort level, and the model may still think at it. A checkpoint
 that says nothing about thinking carries none of these fields.
 
+### Messages of several parts
+
+A `content` that is a list of text parts reaches the chat template as
+llama-server gives it, on every chat route:
+
+- A template that reads a list gets the list. Which ones do is learned at
+  load by rendering one, and held to llama.cpp's answer for every template
+  it bundles.
+- Any other template gets one string, the parts joined with a newline. An
+  image's place has no newline around it.
+- The last assistant message, when it is continued, has a blank line between
+  its parts, as in llama-server.
+
+The other wires make the parts as llama-server's conversions do:
+
+| Wire | Several text parts |
+|---|---|
+| `/v1/responses` message or `function_call_output` | a list, as above |
+| `/v1/messages` text blocks of a turn | a list, as above |
+| `/v1/messages` `system` blocks, `tool_result` text blocks, `thinking` blocks | one string, nothing between them |
+
+Responses' `instructions` and its system and developer items still become
+one system message with a blank line between the items, and so do Messages'
+`system` and its `system`-role messages: a strict template refuses a second
+one. llama-server sends each on its own.
+
+Four differences from llama-server, by the names the render census lists
+them under:
+
+- `deviation:printed-parts`: GLM-4.6, GLM-4.7-Flash, Kimi-K2 and Apertus 1.5
+  print a tool result sent as a list without reading its parts. llama.cpp's
+  template engine prints nothing there, so the model never sees the result.
+  frink prints the list as Python does, which is what the template's author
+  saw. Send such a result as a string.
+- `deviation:equal-lists`: Mistral Small 3.2 shows the tools beside the last
+  user message, which it finds with `==`. In llama.cpp's engine a message
+  holding a list equals nothing, itself included, so its tools vanish when
+  the last user message is a list. frink shows them.
+- `deviation:translate-gemma-parts`: TranslateGemma with a system message in
+  parts is an error in llama-server, and is joined here.
+- `deviation:inkling-image-blocks`: llama-server gives an image in an Inkling
+  message a block of its own. DeepSeek V4.1 has a rule of its own there too:
+  an image stays a text part beside the others, because its template puts a
+  blank line around one (`render_message_to_json_deepseek_v4_1`), and llama.cpp
+  bundles no V4.1 template for the census to check. frink has no projector for
+  either, so no such request is served; a projector for one brings its rule.
+
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at
 load by rendering with and without a tool; see
