@@ -1,0 +1,9 @@
+{
+ "prompt": "hello world",
+ "n_predict": 16,
+ "cases": [
+  {"name": "greedy", "bias": []},
+  {"name": "a repeat penalty", "bias": [], "repeat": 1.3},
+  {"name": "a bias on a suppressed token", "bias": ["39+50"]}
+ ]
+}
