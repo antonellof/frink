@@ -35,6 +35,7 @@ use frink_api::Usage;
 /// matches llama-server: the rate a caller cares about is the rate its
 /// own request was served at, not a rate the row would have reached
 /// alone.
+#[derive(Clone)]
 pub(super) struct RowClock {
     /// Start of this row's prefill, set when the job is admitted to the
     /// worker rather than when it was enqueued: queue wait belongs to

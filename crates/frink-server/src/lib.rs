@@ -2444,7 +2444,8 @@ pub(crate) fn unsupported_feature(message: &str) -> ApiError {
 
 pub(crate) fn decode_error_response(e: generate::DecodeError) -> ApiError {
     let status = match e {
-        generate::DecodeError::TokenOutOfVocab { .. } => StatusCode::BAD_REQUEST,
+        generate::DecodeError::TokenOutOfVocab { .. }
+        | generate::DecodeError::TooManyChoices { .. } => StatusCode::BAD_REQUEST,
         // Well-formed, and this deployment cannot serve it: 501, the
         // same answer `crate::unimplemented_fields` gives a field this
         // server does not implement.
@@ -2561,7 +2562,7 @@ fn run_generation_emit(
                 .to_string(),
         ));
     }
-    field_support::refuse_unserved(model, continuous_batcher.is_some(), params)?;
+    field_support::refuse_unserved(model, continuous_batcher, params)?;
     if prompt.holds_images() && params.truncate_prompt_tokens.is_some() {
         return Err(generate::DecodeError::Unsupported(
             "truncate_prompt_tokens with an image in the prompt is not implemented \
@@ -2589,7 +2590,7 @@ fn run_generation_emit(
             let rows = key.rows();
             let max = params.max_tokens;
             let seat = continuous_batcher
-                .map(|batcher| batcher.reserve(rows, true, max))
+                .map(|batcher| batcher.reserve(rows, true, max, params.choices()))
                 .transpose()?;
             // Any other model was refused with its image already.
             let Some(decoder) = model.gguf_decoder() else {
@@ -2752,7 +2753,12 @@ fn run_generation_emit(
                     // An image prompt took its place before the encode.
                     let seat = match seat.take() {
                         Some(seat) => seat,
-                        None => batcher.reserve(batched.rows(), false, params.max_tokens)?,
+                        None => batcher.reserve(
+                            batched.rows(),
+                            false,
+                            params.max_tokens,
+                            params.choices(),
+                        )?,
                     };
                     batcher
                         .generate_seated(
@@ -2760,31 +2766,37 @@ fn run_generation_emit(
                             batched,
                             params.clone(),
                             m.stop_tokens.clone(),
-                            (!synthetic).then_some(|chunk: &str| {
+                            (!synthetic).then_some(|choice: usize, chunk: &str| {
                                 if !chunk.is_empty() {
-                                    chunks[0].push(chunk.to_string());
-                                    emit(0, chunk);
+                                    chunks[choice].push(chunk.to_string());
+                                    emit(choice, chunk);
                                 }
                             }),
                         )
                         .map(|batched| {
-                            if !batched.text.is_empty() && chunks[0].is_empty() {
-                                chunks[0].push(batched.text);
-                            }
+                            let serving::batch::Batched { choices, usage } = batched;
+                            let ids: Vec<&[usize]> =
+                                choices.iter().map(|c| c.ids.as_slice()).collect();
                             // Priced here, beside the tokenizer and the rendered
                             // prompt the worker thread never sees, by the same
                             // counter the private loop uses.
                             let usage = reasoning_tokens::priced(
-                                batched.usage,
+                                usage,
                                 params.reasoning,
                                 prompt.generation_prompt(),
-                                &batched.ids,
+                                &ids,
                                 |ids| m.tokenizer.decode(ids),
                             );
-                            // One answer and no prompt rows: more are
-                            // refused above (`field_support`).
-                            let answer = (batched.finish, batched.probs);
-                            (vec![answer], Vec::new(), Vec::new(), usage)
+                            let mut answers = Vec::with_capacity(choices.len());
+                            for (sent, choice) in chunks.iter_mut().zip(choices) {
+                                if !choice.text.is_empty() && sent.is_empty() {
+                                    sent.push(choice.text);
+                                }
+                                answers.push((choice.finish, choice.probs));
+                            }
+                            // No prompt rows: they are refused above
+                            // (`field_support`).
+                            (answers, Vec::new(), Vec::new(), usage)
                         })
                 } else {
                     generate::generate(
@@ -2820,7 +2832,9 @@ fn run_generation_emit(
                         let rows = stale.key.rows();
                         let images = rendered.media().expect("an image prompt's images");
                         let place = continuous_batcher
-                            .map(|batcher| batcher.reserve_again(rows, params.max_tokens))
+                            .map(|batcher| {
+                                batcher.reserve_again(rows, params.max_tokens, params.choices())
+                            })
                             .transpose()?;
                         let cancel = params.cancel.as_ref();
                         match stale.encoded_whole(encoder, images, place, cancel)? {
@@ -3492,7 +3506,7 @@ async fn chat_completions_stream(
     // observe, and the interleaved schedule costs it the drafter.
     params.interleave_choices = params.n > 1;
     // Asked here too, while the refusal can still be the status.
-    field_support::refuse_unserved(&model, batcher.is_some(), &params)
+    field_support::refuse_unserved(&model, batcher.as_ref(), &params)
         .map_err(decode_error_response)?;
     let stats_state = Arc::clone(&state);
     // Read now, off the handle this stream will decode against. Read

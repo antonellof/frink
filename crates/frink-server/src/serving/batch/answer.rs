@@ -27,6 +27,9 @@ use super::clock::RowClock;
 use super::config::{send_finished, BatcherEvent, Finished};
 
 pub(super) struct Answer {
+    /// Which of the request's answers this is (`super::fork`): the index
+    /// every message about it carries.
+    pub(super) choice: usize,
     /// The sampler, the stop rules, the ids and what `logprobs` reports of
     /// them: the same type the private loop holds per answer.
     pub(super) tokens: AnswerTokens,
@@ -55,13 +58,10 @@ pub(super) struct Answer {
     /// [`super::preempt::MAX_PREEMPTIONS`], which is what makes the
     /// policy terminate.
     pub(super) preemptions: u32,
-    /// Forwards this row took part in, and the tokens its drafter
-    /// proposed and had accepted: `usage`'s speculation fields, which
-    /// the private loop reports from the same three counts.
-    pub(super) forwards: usize,
-    pub(super) drafted: usize,
-    pub(super) accepted: usize,
-    pub(super) positions: crate::draft_tally::PositionTally,
+    /// Forwards this row took part in, and what its drafter proposed and
+    /// had accepted: `usage`'s speculation fields, as the private loop
+    /// reports them.
+    pub(super) rounds: crate::draft_tally::Rounds,
 }
 
 impl Answer {
@@ -73,16 +73,25 @@ impl Answer {
         cached_tokens: Option<usize>,
     ) -> Self {
         Answer {
+            choice: 0,
             tokens: AnswerTokens::new(params),
             visible: String::new(),
             clock: RowClock::start(),
             prompt_tokens,
             cached_tokens,
             preemptions: 0,
-            forwards: 0,
-            drafted: 0,
-            accepted: 0,
-            positions: crate::draft_tally::PositionTally::default(),
+            rounds: crate::draft_tally::Rounds::default(),
+        }
+    }
+
+    /// Answer `choice` of the same request, with nothing produced yet:
+    /// one prompt was read for all of them, on one clock. `params` are
+    /// that answer's own ([`GenerationParams::for_choice`]).
+    pub(super) fn for_choice(&self, choice: usize, params: &GenerationParams) -> Self {
+        Answer {
+            choice,
+            clock: self.clock.clone(),
+            ..Answer::fresh(params, self.prompt_tokens, self.cached_tokens)
         }
     }
 
@@ -96,12 +105,13 @@ impl Answer {
         finish: FinishReason,
         error: Option<DecodeError>,
     ) {
+        let choice = self.choice;
         // A row that failed reports the failure, not the partial text it
         // had produced: the caller asked for output under a constraint,
         // and text that stops short of satisfying it is not a shorter
         // answer to that question.
         if let Some(error) = error {
-            send_finished(reply, Err(error));
+            send_finished(reply, choice, Err(error));
             return;
         }
         let Answer {
@@ -109,31 +119,24 @@ impl Answer {
         } = &mut self;
         tokens.flush(&mut |text: &str| {
             visible.push_str(text);
-            let _ = reply.send(BatcherEvent::Chunk(text.to_string()));
+            let text = text.to_string();
+            let _ = reply.send(BatcherEvent::Chunk { choice, text });
         });
-        let mut usage = self.clock.usage(
+        let usage = self.clock.usage(
             self.prompt_tokens,
             self.tokens.generated_ids.len(),
             self.cached_tokens,
         );
-        // Absent for a row that never drafted, as on the private loop: a
-        // zero would read as "the drafter was useless".
-        if self.drafted > 0 {
-            usage = usage.with_speculation(
-                self.forwards,
-                self.accepted,
-                self.drafted,
-                self.positions.rates(),
-            );
-        }
         send_finished(
             reply,
+            choice,
             Ok(Finished {
                 finish,
                 ids: self.tokens.generated_ids,
                 text: self.visible,
                 probs: self.tokens.probs,
-                usage,
+                usage: self.rounds.reported_in(usage),
+                rounds: self.rounds,
             }),
         );
     }

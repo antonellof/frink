@@ -58,10 +58,17 @@ are the ones worth reading twice.
   need more blocks than the whole store has was a 503 "retry shortly",
   which no retry could satisfy. Under `FRINK_CB_PREEMPT_AFTER_TICKS` a
   batched text request is refused only when its prompt alone cannot fit.
+- **`n` and `best_of` under continuous batching** (#971), on both KV stores
+  and for image prompts. The prompt is prefilled once and each answer is a
+  row of its own, with the private loop's seeds, so the answers are the
+  same on both. A request waits for a seat and the KV of every answer at
+  once, and each is cut to the length that lets them all fit. More answers
+  than `-np` are a 400 that names it, as on llama-server, and so is a
+  prompt that leaves one of them no room. Until now the batch answered with
+  one choice and a 200.
 - **What continuous batching cannot serve is a 501 that names it** (#911):
-  `n` and `best_of` above 1, `prompt_logprobs`, and `echo` with `logprobs`.
-  Until now the batch answered `n` and `best_of` with one choice, left the
-  prompt's scores empty, and said 200.
+  `prompt_logprobs`, and `echo` with `logprobs`. Until now the batch left
+  the prompt's scores empty and said 200.
 - **Fields no loop honoured are a 501 too** (#911): `logprobs` on a chat
   stream, whose chunks never carried it; `best_of` above `n` on a chat
   stream, which streamed every candidate unranked; `logprobs` on
@@ -96,6 +103,9 @@ are the ones worth reading twice.
   the reasoning budget and `reasoning_tokens` did not apply. It now comes
   from the chat template, as in llama.cpp, and from the name only where the
   template shows nothing.
+- **`reasoning_tokens` covers every answer** (#971). With `n` or `best_of`
+  above 1 it counted the first answer's thought only, beside a
+  `completion_tokens` that counts them all.
 - **An answer can be continued on MiniMax-M2, DeepSeek V3.2 and V4**
   (#963). It was a 501 under the model's own name. With thinking off,
   their whole answer also came back as `reasoning_content`; whether a reply

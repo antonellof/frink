@@ -328,6 +328,70 @@ fn the_running_gauge_returns_to_zero_after_a_failed_prefill() {
     super::cancel::assert_nothing_seated(&batcher);
 }
 
+/// Pages held for an image prompt's forks come back when its prefill
+/// fails (`super::forks` has the other ways out).
+///
+/// Sabotage: leave `for_forks` out of `PagedLease::drop`.
+#[test]
+fn a_refused_image_prompt_gives_its_forks_pages_back() {
+    let (fixture, attention) = TEXT;
+    let decoder = decoder(fixture);
+    let good = prompt(&decoder, attention, 1);
+    let ends: Arc<[Chunk]> = good[..2].to_vec().into();
+    let store = super::speculate::paged_store(&decoder);
+    let free = store.store.free_groups();
+    let batcher = ContinuousBatcher::spawn_with_config_paged(
+        Arc::clone(&decoder),
+        identity_decode(),
+        budget_config(4, 64),
+        Some(store.clone()),
+    );
+    let three = GenerationParams { n: 3, ..params() };
+    let none = None::<fn(usize, &str)>;
+    match batcher.generate_choices(ends, three, StopTokens::default(), none) {
+        Err(DecodeError::Unsupported(why)) => assert_eq!(why, ENDS_WITH_AN_IMAGE),
+        other => panic!("not refused: {other:?}"),
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while (store.store.free_groups(), batcher.stats().kv_blocks_free) != (free, 64) {
+        assert!(std::time::Instant::now() < deadline, "kept");
+        thread::yield_now();
+    }
+}
+
+/// Several answers to one image prompt, on both stores: greedy, so each
+/// must be the one answer, and the image's rows are billed once.
+///
+/// Sabotage: `at: Cursor::default()` for a fork in `fork::seat`.
+#[test]
+fn several_answers_to_an_image_prompt_go_on_from_its_rows() {
+    for (fixture, attention) in [MROPE, TEXT, NON_CAUSAL] {
+        let decoder = decoder(fixture);
+        let chunks = prompt(&decoder, attention, 1);
+        let want = alone(&decoder, &chunks);
+        for paged in [false, true] {
+            let store = paged.then(|| super::speculate::paged_store(&decoder));
+            let batcher = ContinuousBatcher::spawn_with_config_paged(
+                Arc::clone(&decoder),
+                identity_decode(),
+                config(5),
+                store,
+            );
+            let three = GenerationParams { n: 3, ..params() };
+            let none = None::<fn(usize, &str)>;
+            let chunks = Arc::clone(&chunks);
+            let out = batcher
+                .generate_choices(chunks, three, StopTokens::default(), none)
+                .unwrap();
+            for choice in &out.choices {
+                assert_eq!(choice.ids, want, "{fixture}, paged {paged}");
+            }
+            assert_eq!(out.choices.len(), 3);
+            assert_eq!(out.usage.prompt_tokens, 17);
+        }
+    }
+}
+
 /// Its client gone by the time it is queued, an image request ends
 /// `cancelled` with its blocks back and no token generated.
 #[test]

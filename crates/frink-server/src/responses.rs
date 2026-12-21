@@ -827,6 +827,7 @@ fn failure_code(error: &DecodeError) -> &'static str {
     match error {
         DecodeError::KvBudgetExceeded { binding, .. } => binding,
         DecodeError::TokenOutOfVocab { .. } => "invalid_prompt",
+        DecodeError::TooManyChoices { .. } => "too_many_choices",
         // A valid request this server cannot serve, which is the same
         // thing the 501 on the wire says.
         DecodeError::Unsupported(_) => "unsupported",
