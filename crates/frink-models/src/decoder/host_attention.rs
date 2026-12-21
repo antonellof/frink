@@ -173,6 +173,7 @@ impl Decoder {
             // host kernel below rather than being widened per token.
             if let (KvRows::F32(k), KvRows::F32(v)) = (k, v) {
                 if cuda_gqa_enabled()
+                    && head_dim <= frink_cuda::attn::GQA_DECODE_MAX_HEAD_DIM
                     && self.config.cache_geometry_uniform()
                     && self.alibi_slopes.is_none()
                 {
