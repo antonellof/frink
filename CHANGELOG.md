@@ -74,6 +74,10 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`FRINK_CUDA_GQA=1` sends a head wider than 256 to the host kernel.**
+  `gqa_decode` accumulates into 8 values per lane, which is 256 per head.
+  The full-upload launcher refused a wider head; the resident one, tried
+  first, launched it and wrote past the array.
 - **`FRINK_CUDA_GQA=1` applies the attention logit softcap** (#962). The
   CUDA `gqa_decode` kernel went from the scaled score straight to the
   softmax, so a capped model's full-attention layers ran uncapped on

@@ -219,10 +219,30 @@ pub fn clear_layer_kv() {
     }
 }
 
+/// The widest head `gqa_decode` serves: its per-lane accumulator holds 8
+/// values, one per warp-width stride of the head. A wider head would
+/// write past it, so both launchers refuse one, and the decoder sends it
+/// to the host kernel.
+pub const GQA_DECODE_MAX_HEAD_DIM: usize = 8 * crate::warp::WARP_SIZE;
+
+/// The query shape both launchers require before they touch the device.
+fn check_query(q: &[f32], n_heads: usize, head_dim: usize) -> Result<(), CudaError> {
+    if head_dim == 0 || head_dim > GQA_DECODE_MAX_HEAD_DIM {
+        return Err(CudaError::Launch(format!(
+            "gqa_decode head_dim={head_dim} out of range (1..={GQA_DECODE_MAX_HEAD_DIM})"
+        )));
+    }
+    if q.len() != n_heads * head_dim {
+        return Err(CudaError::Launch("gqa_decode q length mismatch".into()));
+    }
+    Ok(())
+}
+
 /// Run GQA against resident KV. When `host_seq` matches the buffer's
 /// length after appending the latest token, uses the device cache. If the
 /// resident seq drifts from the host cache, falls back to a full-cache
-/// upload via [`launch_gqa_decode`].
+/// upload via [`launch_gqa_decode`]. Requires `head_dim` of at most
+/// [`GQA_DECODE_MAX_HEAD_DIM`].
 #[allow(clippy::too_many_arguments)] // mirror launch_gqa_decode + layer
 pub fn launch_gqa_decode_resident(
     layer: usize,
@@ -235,6 +255,7 @@ pub fn launch_gqa_decode_resident(
     host_seq: usize,
     softcap: Option<f32>,
 ) -> Result<Vec<f32>, CudaError> {
+    check_query(q, n_heads, head_dim)?;
     let row = n_kv_heads * head_dim;
     if host_seq == 0 {
         return Ok(vec![0.0; n_heads * head_dim]);
@@ -315,7 +336,8 @@ fn kernel_softcap(softcap: Option<f32>) -> f32 {
     softcap.filter(|c| *c > 0.0).unwrap_or(0.0)
 }
 
-/// Launches [`GQA_DECODE_KERNEL_SRC`]. Requires `head_dim <= 256`.
+/// Launches [`GQA_DECODE_KERNEL_SRC`]. Requires `head_dim` of at most
+/// [`GQA_DECODE_MAX_HEAD_DIM`].
 #[allow(clippy::too_many_arguments)] // q, K, V, three widths, length, cap
 pub fn launch_gqa_decode(
     q: &[f32],
@@ -327,14 +349,7 @@ pub fn launch_gqa_decode(
     seq_len: usize,
     softcap: Option<f32>,
 ) -> Result<Vec<f32>, CudaError> {
-    if head_dim == 0 || head_dim > 256 {
-        return Err(CudaError::Launch(format!(
-            "gqa_decode head_dim={head_dim} out of range (1..=256)"
-        )));
-    }
-    if q.len() != n_heads * head_dim {
-        return Err(CudaError::Launch("gqa_decode q length mismatch".into()));
-    }
+    check_query(q, n_heads, head_dim)?;
     if k_cache.len() != seq_len * n_kv_heads * head_dim
         || v_cache.len() != seq_len * n_kv_heads * head_dim
     {
@@ -394,6 +409,32 @@ mod tests {
     fn ensure_layer_kv_shape_helpers_are_callable() {
         // No GPU required: just ensure the static starts empty and clear is safe.
         clear_layer_kv();
+    }
+
+    /// The kernel's accumulator and the width the launchers admit are one
+    /// number.
+    #[test]
+    fn the_widest_head_fills_the_kernels_accumulator() {
+        let lanes = GQA_DECODE_MAX_HEAD_DIM / crate::warp::WARP_SIZE;
+        assert!(GQA_DECODE_KERNEL_SRC.contains(&format!("float acc[{lanes}];")));
+    }
+
+    /// Both launchers refuse a head the accumulator cannot hold, before
+    /// they touch the device. The resident one used to launch it. An
+    /// empty layer list keeps it off its full-upload fallback, whose own
+    /// check would hide a missing one.
+    #[test]
+    fn both_launchers_refuse_a_head_wider_than_the_accumulator() {
+        let hd = GQA_DECODE_MAX_HEAD_DIM + 1;
+        let row = vec![0f32; hd];
+        *LAYER_KV.lock().unwrap() = Some(Vec::new());
+        let resident = launch_gqa_decode_resident(0, &row, &row, &row, 1, 1, hd, 1, None);
+        *LAYER_KV.lock().unwrap() = None;
+        let full = launch_gqa_decode(&row, &row, &row, 1, 1, hd, 1, None);
+        for got in [resident, full] {
+            let err = format!("{:?}", got.expect_err("too wide"));
+            assert!(err.contains("out of range"), "{err}");
+        }
     }
 
     #[test]
