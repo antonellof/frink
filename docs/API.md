@@ -273,7 +273,7 @@ one system message with a blank line between the items, and so do Messages'
 `system` and its `system`-role messages: a strict template refuses a second
 one. llama-server sends each on its own.
 
-Four differences from llama-server, by the names the render census lists
+Five differences from llama-server, by the names the render census lists
 them under:
 
 - `deviation:printed-parts`: GLM-4.6, GLM-4.7-Flash, Kimi-K2 and Apertus 1.5
@@ -293,6 +293,15 @@ them under:
   blank line around one (`render_message_to_json_deepseek_v4_1`), and llama.cpp
   bundles no V4.1 template for the census to check. frink has no projector for
   either, so no such request is served; a projector for one brings its rule.
+
+- `deviation:reasoning-key`: a replayed thought reaches the template as
+  `reasoning_content`, `reasoning` and `thinking`; llama-server sends the
+  first, and `thinking` to the families that read it. Solar-Open reads only
+  `reasoning`, so it sees the thought here and not there.
+
+A replayed turn with a thought, text and a tool call keeps all three, except
+on gpt-oss and LLM-jp 4.1: their templates refuse that, and the text goes, as
+in llama-server.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at

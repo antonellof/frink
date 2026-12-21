@@ -1,0 +1,10 @@
+<s><|turn>system
+<|think|>
+[{'type': 'text', 'text': ''}, {'type': 'text', 'text': 'Be brief.'}]<turn|>
+<|turn>user
+onetwo<turn|>
+<|turn>model
+Hello<turn|>
+<|turn>user
+four<turn|>
+<|turn>model
