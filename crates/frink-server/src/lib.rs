@@ -113,6 +113,8 @@ mod sse;
 mod stats;
 mod stop;
 mod stream_events;
+#[cfg(test)]
+mod suppress_tests;
 mod tasks;
 mod text_lead;
 #[cfg(test)]
@@ -149,7 +151,7 @@ pub use cli::{ServerArgs, BUILT_WITH_CUDA, BUILT_WITH_METAL};
 use frink_core::cache::KvBlockPool;
 use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
-use frink_models::tokenizer::{SpecialTokens, StopTokens};
+use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
 use frink_models::{
     Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
     PrefixCache, Scope,
@@ -223,6 +225,7 @@ pub(crate) struct EngineView<'a> {
     chat_template: &'a chat_template::PromptTemplate,
     vocab_size: usize,
     stop_tokens: &'a StopTokens,
+    suppressed: &'a SuppressedTokens,
 }
 
 impl<E: frink_models::Engine> model::EngineLoaded<E> {
@@ -234,6 +237,7 @@ impl<E: frink_models::Engine> model::EngineLoaded<E> {
             chat_template: &self.chat_template,
             vocab_size: frink_models::Engine::vocab_size(&self.engine),
             stop_tokens: &self.stop_tokens,
+            suppressed: &self.suppressed,
         }
     }
 }
@@ -282,6 +286,16 @@ impl Model {
             ModelView::Gguf(m) => m.stop_tokens.sorted_ids(),
             ModelView::Kimi(m) => m.stop_tokens.sorted_ids(),
             ModelView::Engine(m) => m.stop_tokens.sorted_ids(),
+        }
+    }
+
+    /// The tokens the checkpoint is never to sample. `None` for a Kimi
+    /// directory, which has no GGUF header to list them.
+    fn suppressed_tokens(&self) -> Option<&SuppressedTokens> {
+        match self.view() {
+            ModelView::Gguf(m) => Some(&m.facts.suppressed),
+            ModelView::Kimi(_) => None,
+            ModelView::Engine(m) => Some(m.suppressed),
         }
     }
 
@@ -2661,6 +2675,11 @@ fn run_generation_emit(
             |text| model.encode(text, SpecialTokens::AsText),
             &model.end_of_generation(),
         );
+        // After the request's own, as upstream, and whatever it says.
+        if let Some(suppressed) = model.suppressed_tokens() {
+            let bias = &mut resolved.sampling.logit_bias;
+            *bias = suppressed.after(std::mem::take(bias));
+        }
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
         // and whether the template opened the block is a fact about its

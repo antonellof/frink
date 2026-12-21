@@ -41,6 +41,7 @@ mod pretokenize;
 mod regex_split;
 mod scored_vocab;
 mod special;
+mod suppress;
 mod ugm_charsmap;
 mod unicode;
 mod unicode_case_data;
@@ -54,6 +55,7 @@ pub use plamo2::GgufPlamo2Tokenizer;
 use scored_vocab::ScoredVocab;
 pub use special::SpecialTokens;
 pub(crate) use special::{SpecialKind, SpecialTokenTable, TextOrSpecial};
+pub use suppress::SuppressedTokens;
 pub use unigram::GgufUnigramTokenizer;
 pub use wordpiece::{GgufWordPieceTokenizer, NormalizerOptions};
 
@@ -400,6 +402,11 @@ pub enum TokenizerLoadError {
          past the vocabulary, so a character no entry covers would have no id"
     )]
     UnigramNoUnknownToken { vocab: usize },
+    #[error(
+        "tokenizer.ggml.suppress_tokens is not an array of INT32: llama.cpp refuses the file for \
+         the same reason (llama-vocab.cpp:3092-3095)"
+    )]
+    SuppressTokensNotInt32Array,
     #[error("tokenizer.ggml.precompiled_charsmap is malformed: {reason}")]
     BadPrecompiledCharsmap { reason: String },
 }
