@@ -161,7 +161,7 @@ fn an_encode_that_ends_early_gives_the_queue_slot_back() {
 
     let s = served_by(ONE, BatcherConfig::default());
     let depth = || s.batcher.stats().queue_depth;
-    let seat = || s.batcher.reserve(CacheRows(5), true, 4).unwrap();
+    let seat = || s.batcher.reserve(CacheRows(5), true, 4, 1).unwrap();
     let turns = &s.encoder.turns;
 
     let token = crate::cancel::CancelToken::new();

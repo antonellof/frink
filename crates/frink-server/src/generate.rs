@@ -30,7 +30,7 @@ pub(crate) mod kv_pool;
 mod paged_admit;
 mod paged_swap;
 use kv_pool::acquire_pooled_caches;
-pub(crate) use paged_admit::PagedRoom;
+pub(crate) use paged_admit::{for_choices, PagedRoom};
 pub(crate) use paged_swap::check_swap as check_paged_swap;
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +60,11 @@ pub enum DecodeError {
     /// "too many clients" from "one request too big".
     #[error("server is at capacity: {queued} requests are already queued for the batch scheduler (limit {cap}); retry shortly")]
     QueueFull { queued: usize, cap: usize },
+    /// More answers than the batch decodes sequences at once. Not a wait:
+    /// every answer of a request is seated together, so an idle server
+    /// refuses it too.
+    #[error("`n` (or `best_of`) asks for {choices} answers, and this server decodes at most {limit} sequences at once (-np, FRINK_CB_MAX_SEQS): ask for 1 to {limit}")]
+    TooManyChoices { choices: usize, limit: usize },
     /// The request cannot fit a ceiling that will not move: a typed
     /// refusal rather than an out-of-memory kill somewhere downstream.
     ///
@@ -118,6 +123,7 @@ impl DecodeError {
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {
             DecodeError::TokenOutOfVocab { .. } => None,
+            DecodeError::TooManyChoices { .. } => None,
             // A feature this deployment does not have does not appear
             // on a retry.
             DecodeError::Unsupported(_) => None,
@@ -302,6 +308,12 @@ pub enum ForkRefused {
     StoreExhausted,
 }
 
+impl From<ForkRefused> for DecodeError {
+    fn from(why: ForkRefused) -> Self {
+        DecodeError::Unsupported(format!("`n` > 1 on the paged KV store: {why}"))
+    }
+}
+
 impl std::fmt::Display for ForkRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -353,6 +365,11 @@ pub struct PagedLease {
     /// which is the larger saving anyway, and one that a refusal can
     /// still be returned from.
     spare: Vec<PageGroup>,
+    /// Groups [`Self::fork_held`] will take, acquired with the rest so
+    /// that a fork at the end of the prefill cannot find the store empty
+    /// ([`acquire_paged_choices`]). Whatever ends the request before the
+    /// fork gives them back with the lease.
+    for_forks: Vec<PageGroup>,
     /// How many leading groups came from the radix tree rather than
     /// from a fresh allocation, and the node they were matched at.
     ///
@@ -392,7 +409,7 @@ impl Drop for PagedLease {
         for group in self.groups.drain(..).flatten() {
             self.store.release_group(group);
         }
-        for group in self.spare.drain(..) {
+        for group in self.spare.drain(..).chain(self.for_forks.drain(..)) {
             self.store.release_group(group);
         }
     }
@@ -465,6 +482,41 @@ impl PagedLease {
     /// `Err` names which of the three reasons applies, because they
     /// send an operator to different places.
     pub fn fork(&self) -> Result<PagedLease, ForkRefused> {
+        self.fork_onto(|needed| {
+            let mut fresh: Vec<PageGroup> = Vec::with_capacity(needed);
+            for _ in 0..needed {
+                let Some(group) = self.store.acquire_group() else {
+                    // Hand back what this attempt took: a partial fork
+                    // would hold pages nothing will ever release.
+                    for group in fresh {
+                        self.store.release_group(group);
+                    }
+                    return Err(ForkRefused::StoreExhausted);
+                };
+                fresh.push(group);
+            }
+            Ok(fresh)
+        })
+    }
+
+    /// [`Self::fork`] onto pages this lease has held since admission
+    /// ([`acquire_paged_choices`]), so the store is not asked again.
+    pub(crate) fn fork_held(&mut self) -> Result<PagedLease, ForkRefused> {
+        let mut held = std::mem::take(&mut self.for_forks);
+        let fork = self.fork_onto(|needed| {
+            let rest = held.len().checked_sub(needed);
+            rest.map(|rest| held.split_off(rest))
+                .ok_or(ForkRefused::StoreExhausted)
+        });
+        self.for_forks = held;
+        fork
+    }
+
+    /// The one body of both: `fresh` supplies the groups the fork writes.
+    fn fork_onto(
+        &self,
+        fresh: impl FnOnce(usize) -> Result<Vec<PageGroup>, ForkRefused>,
+    ) -> Result<PagedLease, ForkRefused> {
         if self.window.is_some() {
             // A fork would slide on its own schedule, and the slide
             // recycles groups into a PRIVATE spare list. Two sequences
@@ -481,19 +533,7 @@ impl PagedLease {
         if shared > self.groups.len() {
             return Err(ForkRefused::SlidingWindow);
         }
-        let fresh_needed = self.groups.len() - shared;
-        let mut fresh: Vec<PageGroup> = Vec::with_capacity(fresh_needed);
-        for _ in 0..fresh_needed {
-            let Some(group) = self.store.acquire_group() else {
-                // Hand back what this attempt took: a partial fork
-                // would hold pages nothing will ever release.
-                for group in fresh {
-                    self.store.release_group(group);
-                }
-                return Err(ForkRefused::StoreExhausted);
-            };
-            fresh.push(group);
-        }
+        let fresh = fresh(self.groups.len() - shared)?;
         let mut groups: Vec<Option<PageGroup>> = Vec::with_capacity(self.groups.len());
         for slot in &self.groups[..shared] {
             let Some(group) = *slot else {
@@ -533,6 +573,7 @@ impl PagedLease {
             store: Arc::clone(&self.store),
             groups,
             spare: Vec::new(),
+            for_forks: Vec::new(),
             // NOT inherited. The lock is one holder's, released by that
             // lease's `Drop`, and a fork that copied the field would
             // unlock a node it never locked. The adopted pages stay
@@ -840,6 +881,20 @@ pub(crate) fn acquire_paged_caches(
     config: &PagedKvConfig,
     prompt: impl Into<PromptKey>,
     max_seq_len: usize,
+    intent: PrefixIntent<'_>,
+) -> Result<PagedLease, PagedStoreExhausted> {
+    acquire_paged_choices(decoder, config, prompt, max_seq_len, 1, intent)
+}
+
+/// [`acquire_paged_caches`] for a prompt that `choices` sequences will go
+/// on from: the lease also holds what its forks will write
+/// ([`PagedLease::fork_held`]), or nothing is taken at all.
+pub(crate) fn acquire_paged_choices(
+    decoder: &Decoder,
+    config: &PagedKvConfig,
+    prompt: impl Into<PromptKey>,
+    max_seq_len: usize,
+    choices: usize,
     // Which prefix namespace of `decoder` this request may match in,
     // and whether it may match at all.
     intent: PrefixIntent<'_>,
@@ -896,7 +951,9 @@ pub(crate) fn acquire_paged_caches(
     // Only what the adopted prefix does not already cover.
     let total_groups =
         paged_groups_needed(max_seq_len, prompt.rows().0, block_size, policy.as_ref());
-    let need = total_groups.saturating_sub(adopted_groups.len());
+    let own = total_groups.saturating_sub(adopted_groups.len());
+    let forks = paged_admit::fork_groups(total_groups, prompt.rows().0, block_size, choices);
+    let need = own.saturating_add(forks);
     let make_window = || {
         policy.map(|policy| WindowSlide {
             policy,
@@ -912,7 +969,7 @@ pub(crate) fn acquire_paged_caches(
     };
 
     loop {
-        let mut fresh: Vec<PageGroup> = Vec::with_capacity(need);
+        let mut fresh: Vec<PageGroup> = Vec::new();
         while fresh.len() < need {
             match config.store.acquire_group() {
                 Some(g) => fresh.push(g),
@@ -920,6 +977,7 @@ pub(crate) fn acquire_paged_caches(
             }
         }
         if fresh.len() == need {
+            let for_forks = fresh.split_off(own);
             let mut groups = adopted_groups;
             groups.extend(fresh);
             let caches = seed_caches(decoder, config, &groups, &prompt, cached_len);
@@ -928,6 +986,7 @@ pub(crate) fn acquire_paged_caches(
                 store: Arc::clone(&config.store),
                 groups: groups.into_iter().map(Some).collect(),
                 spare: Vec::new(),
+                for_forks,
                 adopted: node.map(|n| (cached_len / block_size, n)),
                 radix: config.radix.clone(),
                 scope,
@@ -982,6 +1041,7 @@ pub(crate) fn acquire_paged_caches(
                 store: Arc::clone(&config.store),
                 groups: adopted_groups.into_iter().map(Some).collect(),
                 spare: Vec::new(),
+                for_forks: Vec::new(),
                 adopted: node.map(|n| (cached_len / block_size, n)),
                 radix: config.radix.clone(),
                 scope,
@@ -1780,6 +1840,24 @@ pub struct GenerationParams {
 }
 
 impl GenerationParams {
+    /// How many answers this generates: `n`, and one for a zero.
+    pub(crate) fn choices(&self) -> usize {
+        self.n.max(1)
+    }
+
+    /// The parameters answer `choice` is drawn under, on both loops.
+    ///
+    /// Its seed is DERIVED, not drawn: `n: 4, seed: 7` is stable across
+    /// runs and across `n`, so choice 0 of four is byte-identical to the
+    /// single answer of one.
+    pub(crate) fn for_choice(&self, choice: usize) -> Self {
+        GenerationParams {
+            n: 1,
+            seed: self.seed.wrapping_add(choice as u64),
+            ..self.clone()
+        }
+    }
+
     /// Whether a constraint on this generation waits for the reasoning
     /// block to close: a grammar that did not come from the caller's own
     /// `grammar` field (`crate::grammar_request::GrammarType`), JSON
@@ -1974,10 +2052,7 @@ struct ServerEngine<'a> {
     /// the next step: a rejection, and a stop inside the block after
     /// it, both roll back through it.
     checkpoint: Option<BlockCheckpoint>,
-    accepted: usize,
-    drafted: usize,
-    positions: crate::draft_tally::PositionTally,
-    /// FORWARD PASSES, not speculative rounds.
+    /// `forwards` counts FORWARD PASSES, not speculative rounds.
     ///
     /// `acceptance_length` divides the answer by this, and a round
     /// that drafted nothing still costs a forward. Counting only the
@@ -1986,7 +2061,7 @@ struct ServerEngine<'a> {
     /// than that -- a number that flatters the drafter. Tokens per
     /// forward is both honest and the speedup itself: 1.0 means
     /// speculation bought nothing.
-    forwards: usize,
+    rounds: crate::draft_tally::Rounds,
 }
 
 impl ServerEngine<'_> {
@@ -2001,12 +2076,12 @@ impl ServerEngine<'_> {
             // Rows a rejection undoes are rolled back with the target
             // (`truncate`).
             d.observe_target(pos, &features);
-            self.forwards += 1;
+            self.rounds.forwards += 1;
             self.sync_after_step();
             return Some(rows);
         }
         let rows = self.kv.step_batch(self.decoder, tokens, pos)?;
-        self.forwards += 1;
+        self.rounds.forwards += 1;
         self.sync_after_step();
         Some(rows)
     }
@@ -2036,7 +2111,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
         if let Kv::Paged(lease) = &mut *self.kv {
             lease.observe_sampled(next, lease.at().rows.0 + 1, false);
         }
-        self.forwards += 1;
+        self.rounds.forwards += 1;
         if let Some(ServerDrafter::DFlash(d)) = self.drafter.as_mut() {
             let layers = d.config().target_layers.clone();
             if let Some((l, features)) = self.kv.step_tapped(self.decoder, next, pos, &layers) {
@@ -2101,7 +2176,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
         if let Some(block) = self.checkpoint.as_ref() {
             self.kv.restore_and_replay(self.decoder, block, pos);
             if pos > block.start {
-                self.forwards += 1;
+                self.rounds.forwards += 1;
             }
         } else {
             // `step_batch` refused the stores that cannot do this, so a
@@ -2127,9 +2202,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
     }
 
     fn observe(&mut self, accepted: usize, drafted: usize) {
-        self.accepted += accepted;
-        self.drafted += drafted;
-        self.positions.record(drafted, accepted);
+        self.rounds.accepted += accepted;
+        self.rounds.drafted += drafted;
+        self.rounds.positions.record(drafted, accepted);
     }
 }
 
@@ -2616,7 +2691,7 @@ pub fn generate<'p>(
     // `n` completions of ONE prompt, which is the whole reason the
     // field exists: the prefill above ran once and the forks below
     // start from it (`bc5074aa:docs/plans/done/several-completions-per-request.md`).
-    let n = params.n.max(1);
+    let n = params.choices();
     // The forks are taken from the POST-PREFILL state, before choice 0
     // decodes into `kv` and mutates it. Cloning after would give
     // choices 1.. a cache that already holds choice 0's tokens, which
@@ -2640,16 +2715,9 @@ pub fn generate<'p>(
                 // part-written tail is copied, so the prompt is held
                 // ONCE however many choices were asked for.
                 for _ in 1..n {
-                    match lease.fork() {
-                        Ok(fork) => forks.push(Kv::Paged(fork)),
-                        // The forks taken so far drop here, returning
-                        // their groups, so a refusal costs nothing.
-                        Err(why) => {
-                            return Err(DecodeError::Unsupported(format!(
-                                "`n` > 1 on the paged KV store: {why}"
-                            )))
-                        }
-                    }
+                    // The forks taken so far drop on a refusal, returning
+                    // their groups, so it costs nothing.
+                    forks.push(Kv::Paged(lease.fork()?));
                 }
             }
         }
@@ -2661,30 +2729,16 @@ pub fn generate<'p>(
     // ask for logprobs, which is every request until a route wires
     // `wants_logprobs`.
     let mut choice_logprobs: Vec<crate::token_probs::PerTokenProbs> = Vec::with_capacity(n);
-    let mut completion_tokens = 0usize;
-    let mut speculation = (
-        0usize,
-        0usize,
-        0usize,
-        crate::draft_tally::PositionTally::default(),
-    );
+    let mut speculation = crate::draft_tally::Rounds::default();
     // Choice 0's ids and final logits are what the request tail
     // publishes: the prefix cache stores ONE continuation, and choice 0
     // is the one a later `n = 1` with the same seed reproduces.
-    let mut first_generated_ids: Vec<usize> = Vec::new();
+    let mut answers: Vec<Vec<usize>> = Vec::with_capacity(n);
     let mut first_logits: Vec<f32> = Vec::new();
 
-    // Derived, not drawn: `n: 4, seed: 7` is stable across runs and
-    // across `n`, so choice 0 of four is byte-identical to the single
-    // answer of one. Built once here because both schedules below read
-    // the same list.
-    let per_choice_params: Vec<GenerationParams> = (0..n)
-        .map(|choice| {
-            let mut p = params.clone();
-            p.seed = params.seed.wrapping_add(choice as u64);
-            p
-        })
-        .collect();
+    // Built once here because both schedules below read the same list.
+    let per_choice_params: Vec<GenerationParams> =
+        (0..n).map(|choice| params.for_choice(choice)).collect();
 
     if n > 1 && params.interleave_choices {
         // A client reading `choices[].index` asked for the choices
@@ -2704,10 +2758,7 @@ pub fn generate<'p>(
                 kv_offload,
                 drafter: None,
                 checkpoint: None,
-                accepted: 0,
-                drafted: 0,
-                positions: Default::default(),
-                forwards: 0,
+                rounds: Default::default(),
             })
             .collect();
         let contexts: Vec<crate::choice_stream::StepContext<'_>> = per_choice_params
@@ -2737,20 +2788,16 @@ pub fn generate<'p>(
             )?
         };
         for engine in &engines {
-            speculation.0 += engine.forwards;
-            speculation.1 += engine.accepted;
-            speculation.2 += engine.drafted;
-            speculation.3.merge(&engine.positions);
+            speculation.merge(&engine.rounds);
         }
         drop(engines);
         for (choice, (finish, generated_ids, final_logits, choice_probs)) in
             outcomes.into_iter().enumerate()
         {
-            completion_tokens += generated_ids.len();
             finishes.push(finish);
             choice_logprobs.push(choice_probs);
+            answers.push(generated_ids);
             if choice == 0 {
-                first_generated_ids = generated_ids;
                 first_logits = final_logits;
             }
         }
@@ -2786,10 +2833,7 @@ pub fn generate<'p>(
                     })
                     .flatten(),
                 checkpoint: None,
-                accepted: 0,
-                drafted: 0,
-                positions: Default::default(),
-                forwards: 0,
+                rounds: Default::default(),
             };
             let (finish, generated_ids, final_logits, choice_probs) =
                 crate::sampling_loop::sample_until_stop(
@@ -2807,21 +2851,16 @@ pub fn generate<'p>(
             // Read the counters out BEFORE the borrow ends, because this is
             // the engine's last use and it borrows `kv` and
             // `first_token_at` mutably.
-            speculation.0 += engine.forwards;
-            speculation.1 += engine.accepted;
-            speculation.2 += engine.drafted;
-            speculation.3.merge(&engine.positions);
-            completion_tokens += generated_ids.len();
+            speculation.merge(&engine.rounds);
             finishes.push(finish);
             choice_logprobs.push(choice_probs);
+            answers.push(generated_ids);
             if choice == 0 {
-                first_generated_ids = generated_ids;
                 first_logits = final_logits;
             }
         }
     }
     let decode_secs = decode_start.elapsed().as_secs_f64();
-    let generated_ids = first_generated_ids;
     logits = first_logits;
     // Everything after the last token -- the usage block and the three
     // places this request's KV may be published -- is
@@ -2835,8 +2874,7 @@ pub fn generate<'p>(
         params,
         generation_prompt,
         tokens,
-        generated_ids,
-        completion_tokens,
+        answers,
         logits,
         kv,
         prompt_tokens,
@@ -2969,7 +3007,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
         usage,
         params.reasoning,
         prompt.generation_prompt(),
-        &generated_ids,
+        &[&generated_ids],
         |ids| tokenizer.decode(ids),
     );
     Ok((vec![(finish, probs)], Vec::new(), Vec::new(), usage))
@@ -3056,6 +3094,7 @@ mod tests {
                 .map(|d| d.reasoning_tokens)
         };
         assert!(reasoning(&private).is_some(), "{private:?}");
+        assert_eq!(reasoning(&private), Some(private.completion_tokens));
         assert_eq!(engine.completion_tokens, private.completion_tokens);
         assert_eq!(reasoning(&engine), reasoning(&private), "{engine:?}");
     }

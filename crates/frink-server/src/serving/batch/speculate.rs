@@ -68,6 +68,20 @@ impl RowDrafter {
         }
     }
 
+    /// One more like this for another answer to the same prompt. A DFlash
+    /// draft's copy has read the prompt already; the others read the
+    /// row's own tokens when they first draft.
+    pub(super) fn another(
+        &self,
+        draft: Option<&ServerDraft>,
+        decoder: &Arc<Decoder>,
+    ) -> Option<Self> {
+        match self {
+            RowDrafter::DFlash(d) => Some(RowDrafter::DFlash(d.clone())),
+            RowDrafter::Lookup(_) | RowDrafter::Model(..) => Self::for_row(draft, decoder),
+        }
+    }
+
     pub(super) fn max_len(&self) -> usize {
         match self {
             RowDrafter::Lookup(_) => DEFAULT_DRAFT_MAX,
@@ -188,16 +202,16 @@ pub(super) fn settle(slot: &mut Slot, rows: &[Vec<f32>], draft: &[usize], decode
     debug_assert_eq!(rows.len(), draft.len() + 1, "one row per fed token");
     // The newest token, fed by this forward.
     slot.at.advance_tokens(1);
-    slot.answer.forwards += 1;
-    slot.answer.drafted += draft.len();
+    slot.answer.rounds.forwards += 1;
+    slot.answer.rounds.drafted += draft.len();
     // The private loop's rule, from the same function: a draft is kept
     // while the draw at its position equals it, and nothing is drawn after
     // the token that ended the answer.
     let Ok(Accepted { agreed, kept, next }) = accept_draft(draft, |i| {
         Ok::<_, std::convert::Infallible>(draw(slot, &rows[i], decode))
     });
-    slot.answer.accepted += agreed;
-    slot.answer.positions.record(draft.len(), agreed);
+    slot.answer.rounds.accepted += agreed;
+    slot.answer.rounds.positions.record(draft.len(), agreed);
     // Their rows are in the KV, written by this forward from the same
     // tokens.
     slot.at.advance_tokens(kept);

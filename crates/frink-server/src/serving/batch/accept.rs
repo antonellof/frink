@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use frink_models::{Decoder, PromptKey};
 
-use crate::generate::{acquire_paged_caches, DecodeError, PagedKvConfig};
+use crate::generate::{acquire_paged_choices, DecodeError, PagedKvConfig};
 
 use super::answer::Answer;
-use super::config::send_finished;
+use super::config::send_refused;
 use super::growth::Reservation;
 use super::prefill::{Prefill, PrefillState};
 use super::row::Job;
@@ -48,12 +48,10 @@ pub(super) fn accept(
 ) -> Accepted {
     let vocab_size = decoder.config.vocab_size;
     if let Some(&bad) = job.prompt.ids().iter().find(|&&t| t >= vocab_size) {
-        send_finished(
+        let token = bad;
+        send_refused(
             &job.reply,
-            Err(DecodeError::TokenOutOfVocab {
-                token: bad,
-                vocab_size,
-            }),
+            DecodeError::TokenOutOfVocab { token, vocab_size },
         );
         return Accepted::Refused;
     }
@@ -86,7 +84,7 @@ pub(super) fn accept(
             "computing an image prompt's KV again is not implemented (docs/plans/multimodal.md)"
                 .into(),
         );
-        send_finished(&reply, Err(e));
+        send_refused(&reply, e);
         return Accepted::Refused;
     }
     let mut run = prompt.ids().to_vec();
@@ -124,7 +122,7 @@ pub(super) fn accept(
             } else {
                 config
             };
-            match acquire_paged_caches(
+            match acquire_paged_choices(
                 decoder,
                 config,
                 match &media {
@@ -132,6 +130,9 @@ pub(super) fn accept(
                     None => PromptKey::from(&run),
                 },
                 max_seq_len,
+                // With the pages its other answers will write, so the fork
+                // at the end of the prefill has them (`super::fork`).
+                params.choices(),
                 crate::generate::PrefixIntent::of(&params),
             ) {
                 Ok(lease) => {
@@ -142,7 +143,7 @@ pub(super) fn accept(
                         .as_ref()
                         .is_some_and(|m| lease.at().rows < m.start.rows)
                     {
-                        send_finished(&reply, Err(DecodeError::PrefixEvicted));
+                        send_refused(&reply, DecodeError::PrefixEvicted);
                         return Accepted::Refused;
                     }
                     if config.radix.is_some() {
@@ -181,7 +182,7 @@ pub(super) fn accept(
                     // retryable error, rather than admit one with no
                     // pages. The two counts are meant to agree, and the
                     // store is the one holding real memory.
-                    send_finished(&reply, Err(DecodeError::KvPoolExhausted));
+                    send_refused(&reply, DecodeError::KvPoolExhausted);
                     return Accepted::Refused;
                 }
             }

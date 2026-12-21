@@ -19,7 +19,7 @@ use frink_models::tokenizer::StopTokens;
 use frink_models::Decoder;
 use std::sync::Arc;
 
-use crate::generate::{DecodeError, GenerationParams, PagedLease};
+use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedLease};
 
 use super::answer::Answer;
 use super::config::BatcherEvent;
@@ -386,17 +386,20 @@ impl Prefill {
         // decode row goes through this function. Only the first one
         // counts, so a re-admitted row keeps the TTFT it was served at.
         answer.clock.prefill_finished();
+        let max_tokens = params.max_tokens;
         Slot {
             kv,
             at,
             logits,
             answer,
             prompt,
-            max_tokens: params.max_tokens,
+            max_tokens,
             stop_tokens,
             params,
             reply,
-            finish: None,
+            // No token to draw, so it ends here: the length is checked
+            // after a forward, and this row would never run one.
+            finish: (max_tokens == 0).then_some(FinishReason::Length),
             error: None,
             abort,
             blocks,

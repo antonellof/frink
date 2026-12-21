@@ -65,9 +65,8 @@ use crate::{unsupported_feature, ApiError};
 
 /// The routes whose response shape can carry more than one answer.
 ///
-/// Which loop the request runs on is a separate question: the continuous
-/// batch and the dedicated engines serve one answer
-/// (`crate::field_support`).
+/// Which loop the request runs on is a separate question: the dedicated
+/// engines serve one answer (`crate::field_support`).
 ///
 /// Not "every OpenAI route": llama.cpp's native `/completion` returns a
 /// single `content` string, and neither the Anthropic nor the Responses

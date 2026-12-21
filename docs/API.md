@@ -95,7 +95,7 @@ carries no keys decodes greedily.
 | `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
 | `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
 | `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the token was drawn from, so the penalties are in it. A grammar's mask is in it only when the grammar refused the first choice and the token was drawn again, as in llama.cpp. A candidate the chain removed is omitted, not `null`. llama-server's default is the model's own distribution, before the samplers (#915). Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache. **501** on a chat stream, whose chunks do not carry it (llama-server's do), and on `/completion` |
-| `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. Streamed on chat, choices are interleaved and each chunk carries its index. **501** on `/completion`, under continuous batching and on a dedicated engine |
+| `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. The sum is 64 bits wide: llama-server's seed is 32, and a choice whose seed lands on 4294967295 draws a random one there (`seed: 4294967294`, choice 1), which here stays reproducible. Streamed on chat, choices are interleaved and each chunk carries its index. Under continuous batching each choice takes a seat, so more than `-np` is a **400**, as upstream. **501** on `/completion`, on a dedicated engine, and on a paged store whose model slides one window over every layer |
 | `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400, and `best_of > n` on a chat stream a **501**: the best are known only at the end |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `priority` | All three generation wires. Signed 32-bit integer (`-2147483648..=2147483647`); non-integers and values outside that range are a **400** naming `priority` (never clamped). Higher values are admitted first and evicted last in the continuous batcher; absent or `null` is `0` (arrival order). Never changes the answer and is not part of the response cache key. Above the limit of the request's API key (`FRINK_API_KEY_MAX_PRIORITY`) it is a **400** naming `priority`, never lowered. Under a limit below `0`, a request without `priority` runs at the limit. With no limit set, any client with a key can claim the top slot |
@@ -734,7 +734,7 @@ Two ceilings do not move with load. Hitting one is a `400`, never a
 | `code` | When | Fix |
 |---|---|---|
 | `context_length_exceeded` | The prompt alone reaches the per-request ceiling (`FRINK_CB_MAX_CONTEXT`, or the one derived from device memory at load). The message reads `prompt is too long: N tokens > M maximum`, the wording Claude Code and OpenClaw match on (the Anthropic wire has no code for it). A `prompt + max_tokens` that overflows the position counter gets the same code | A shorter prompt. `max_tokens` is already clamped |
-| `device_memory_budget_exceeded` | The prompt plus the clamped `max_tokens` needs more KV than the whole budget (`FRINK_CB_KV_BLOCKS` under continuous batching, `FRINK_KV_POOL_BLOCKS` on the private loop) | A lower `max_tokens` or a shorter prompt; server side, more KV blocks or a smaller model |
+| `device_memory_budget_exceeded` | The prompt plus the clamped `max_tokens` (with several choices under continuous batching, the prompt and one token for each) needs more KV than the whole budget (`FRINK_CB_KV_BLOCKS` under continuous batching, `FRINK_KV_POOL_BLOCKS` on the private loop) | A lower `max_tokens`, fewer choices or a shorter prompt; server side, more KV blocks or a smaller model |
 
 `estimated_bytes` and `limit_bytes` are the KV cost of the request and
 of the ceiling, priced as `frink inspect-plan` prints. The per-request
@@ -880,10 +880,21 @@ also keeps requests on the private loop; the paged KV store lifts that
 the same SSE shape.
 
 A request field means the same in the batch as on the private loop, or is
-refused by name. The batch runs one answer per request and keeps no logits
-for the prompt's positions, so `n` and `best_of` above 1, `prompt_logprobs`,
-and `echo` with `logprobs` are a 501 there (llama-server gives each of `n`
-answers a slot of its own).
+refused by name. The batch keeps no logits for the prompt's positions, so
+`prompt_logprobs`, and `echo` with `logprobs`, are a 501 there.
+
+`n` and `best_of` are one request in the queue and one prefill. It is
+admitted once there is a seat, and the KV of a whole answer, for every
+choice; each is then a row of its own, which samples, stops and is
+preempted alone. `max_tokens`, sent or left out, is cut so that every
+choice fits: to the room after the prompt in an equal share of the KV
+blocks, and on the paged store in its share of the pages, where whole
+pages of the prompt are counted once. With one choice only the context
+limit cuts it. An error in one choice fails the request, and a cancel
+ends them all. More choices than `-np` (`FRINK_CB_MAX_SEQS`) are a `400`
+that names it, and so is a prompt that leaves a choice no room for a
+token (`device_memory_budget_exceeded`). Choices draft as any row does,
+streamed or not; on the private loop streamed ones do not.
 
 Prefill is chunked. Each tick runs one prefill chunk (round-robin across
 waiting prompts) plus one decode step over every in-flight row. The
@@ -892,7 +903,7 @@ to what is left of `FRINK_CB_MAX_BATCH_TOKENS` (default 256) after the
 decoding rows, with a floor of 16 prompt tokens per tick.
 
 `FRINK_CB_MAX_SEQS` caps in-flight sequences, counting prompts still
-prefilling. `FRINK_CB_MAX_QUEUE` (default 512) caps requests waiting for
+prefilling, each once per choice. `FRINK_CB_MAX_QUEUE` (default 512) caps requests waiting for
 admission; past it a request gets a `503` with `Retry-After`, and the
 body names the queue depth, the cap and `retry_after_seconds`.
 Admission is first in, first out, except that a job whose prompt the

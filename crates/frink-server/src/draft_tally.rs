@@ -6,6 +6,8 @@
 //! drafts and accepted `a` offered positions `0..d` and accepted exactly
 //! positions `0..a`, and the two counts are all a round needs to say.
 
+use frink_api::Usage;
+
 /// Offered and accepted counts per draft position, summed over rounds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PositionTally {
@@ -48,6 +50,39 @@ impl PositionTally {
             .zip(&self.accepted)
             .map(|(&o, &a)| a as f64 / o as f64)
             .collect()
+    }
+}
+
+/// What speculation did for one answer, or for every answer of a request.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rounds {
+    pub(crate) forwards: usize,
+    pub(crate) drafted: usize,
+    pub(crate) accepted: usize,
+    pub(crate) positions: PositionTally,
+}
+
+impl Rounds {
+    /// Adds another choice's rounds to these.
+    pub(crate) fn merge(&mut self, other: &Self) {
+        self.forwards += other.forwards;
+        self.drafted += other.drafted;
+        self.accepted += other.accepted;
+        self.positions.merge(&other.positions);
+    }
+
+    /// `usage` with its speculation fields. They stay ABSENT where nothing
+    /// was drafted: a zero would read as "the drafter was useless".
+    pub(crate) fn reported_in(&self, usage: Usage) -> Usage {
+        if self.drafted == 0 {
+            return usage;
+        }
+        usage.with_speculation(
+            self.forwards,
+            self.accepted,
+            self.drafted,
+            self.positions.rates(),
+        )
     }
 }
 

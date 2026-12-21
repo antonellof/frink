@@ -113,7 +113,7 @@ pub(crate) fn fitted_max_tokens(
     // tunes the wrong knob.
     let refusal = pool
         .and_then(|p| pool_immovable_refusal(decoder, p, prompt, max_seq_len))
-        .or_else(|| PagedRoom::of(decoder, paged?).refusal(prompt, max_seq_len));
+        .or_else(|| PagedRoom::of(decoder, paged?).refusal(prompt, max_seq_len, 1));
     match refusal {
         Some(refusal) => Err(refusal),
         None => Ok(fitted),

@@ -39,6 +39,7 @@ use super::worker::{admit, apply_aborts, batch_status};
 mod admission;
 mod batching;
 mod cancel;
+mod forks;
 mod growth;
 mod images;
 mod preempt;
@@ -177,8 +178,8 @@ fn finished_result(
     event: BatcherEvent,
 ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
     match event {
-        BatcherEvent::Finished(result) => result.map(|f| (f.finish, f.ids, f.text, f.usage)),
-        BatcherEvent::Chunk(_) => panic!("expected finished event, got chunk"),
+        BatcherEvent::Finished { result, .. } => result.map(|f| (f.finish, f.ids, f.text, f.usage)),
+        BatcherEvent::Chunk { .. } => panic!("expected finished event, got chunk"),
     }
 }
 

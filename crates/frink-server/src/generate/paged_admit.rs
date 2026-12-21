@@ -48,6 +48,37 @@ impl PagedKvConfig {
     }
 }
 
+/// The groups a prompt of `prompt_rows` rows needs beside its own `whole`
+/// for `choices` sequences to go on from it: each fork shares the pages
+/// the prompt filled and writes the rest of the answer into its own
+/// (`PagedLease::fork`).
+pub(super) fn fork_groups(
+    whole: usize,
+    prompt_rows: usize,
+    block_size: usize,
+    choices: usize,
+) -> usize {
+    // An empty prompt still runs one token.
+    let shared = prompt_rows.max(1) / block_size;
+    (choices - 1).saturating_mul(whole.saturating_sub(shared))
+}
+
+/// [`fork_groups`] the other way round: the most groups each of `choices`
+/// sequences can span in a store of `total`, the prompt's whole pages held
+/// once.
+fn groups_each(total: usize, prompt_rows: usize, block_size: usize, choices: usize) -> usize {
+    let shared = prompt_rows.max(1) / block_size;
+    total.saturating_add((choices - 1).saturating_mul(shared)) / choices
+}
+
+/// What a refusal by size adds when the request asked for several answers.
+pub(crate) fn for_choices(choices: usize) -> String {
+    match choices {
+        1 => String::new(),
+        n => format!(", for {n} answers"),
+    }
+}
+
 impl From<PagedStoreExhausted> for DecodeError {
     fn from(_: PagedStoreExhausted) -> Self {
         DecodeError::KvPoolExhausted
@@ -73,17 +104,32 @@ impl PagedRoom {
         }
     }
 
+    /// The positions each of `choices` answers to a prompt of `prompt` rows
+    /// may hold when they share the whole store. A store that slides forks
+    /// nothing, so it is not asked.
+    pub(crate) fn share(&self, prompt: usize, choices: usize) -> usize {
+        groups_each(self.total_groups, prompt, self.block_size, choices) * self.block_size
+    }
+
     /// The refusal of a request that needs more pages than there are, or
     /// `None` when it would fit once enough come back: the paged twin of
     /// `kv_pool::pool_immovable_refusal`, and a 400 for the same reason.
-    pub(crate) fn refusal(&self, prompt: usize, max_seq_len: usize) -> Option<DecodeError> {
+    pub(crate) fn refusal(
+        &self,
+        prompt: usize,
+        max_seq_len: usize,
+        choices: usize,
+    ) -> Option<DecodeError> {
         let (block_size, total) = (self.block_size, self.total_groups);
         let window = self.window.as_ref();
-        let needed = paged_groups_needed(max_seq_len, prompt, block_size, window);
+        let one = paged_groups_needed(max_seq_len, prompt, block_size, window);
+        let forks = fork_groups(one, prompt, block_size, choices);
+        let needed = one.saturating_add(forks);
         if needed <= total {
             return None;
         }
-        let positions = paged_hold_positions(max_seq_len, prompt, block_size, window);
+        let positions = paged_hold_positions(max_seq_len, prompt, block_size, window)
+            .saturating_add(forks.saturating_mul(block_size));
         let positions_limit = total * block_size;
         Some(DecodeError::KvBudgetExceeded {
             binding: Ceiling::DeviceMemory.code(),
@@ -93,8 +139,9 @@ impl PagedRoom {
             positions_limit,
             detail: format!(
                 "request needs {needed} paged KV blocks per layer ({positions} token positions \
-                 at {block_size} per block) but the whole store is {total} \
-                 (FRINK_PAGED_KV_BLOCKS); an idle server would refuse it identically"
+                 at {block_size} per block{}) but the whole store is {total} \
+                 (FRINK_PAGED_KV_BLOCKS); an idle server would refuse it identically",
+                for_choices(choices)
             ),
         })
     }

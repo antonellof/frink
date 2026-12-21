@@ -9,7 +9,7 @@ fn partial_draft() -> ServerDraft {
 }
 
 /// One layer of the decoder `cfg` makes.
-fn partial_draft_of(cfg: frink_models::ModelConfig) -> ServerDraft {
+pub(super) fn partial_draft_of(cfg: frink_models::ModelConfig) -> ServerDraft {
     let vocab = cfg.vocab_size;
     ServerDraft {
         kind: DraftKind::Model(frink_models::DraftWeights::new(Decoder::new_random_small(
@@ -20,7 +20,7 @@ fn partial_draft_of(cfg: frink_models::ModelConfig) -> ServerDraft {
     }
 }
 
-fn paged_store(decoder: &Decoder) -> PagedKvConfig {
+pub(super) fn paged_store(decoder: &Decoder) -> PagedKvConfig {
     PagedKvConfig {
         store: Arc::new(frink_core::cache::SharedPagedKv::new(
             decoder.layers.len(),
@@ -36,7 +36,7 @@ fn paged_store(decoder: &Decoder) -> PagedKvConfig {
     }
 }
 
-fn sampled_params(max_tokens: usize, seed: u64) -> GenerationParams {
+pub(super) fn sampled_params(max_tokens: usize, seed: u64) -> GenerationParams {
     let mut p = greedy_params(max_tokens, seed);
     p.sampling.temperature = 0.8;
     p
@@ -167,13 +167,8 @@ fn fixture(name: &str) -> String {
     )
 }
 
-/// A DFlash draft in the continuous batch: each row taps the target's
-/// layer inputs on its prompt and on every verify forward, and drafts
-/// from the context before its newest token. The answers are each
-/// request's alone, greedy and seeded, on the pair `dflash_graphs.rs`
-/// holds to libllama.
-#[test]
-fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
+/// The target and draft `dflash_graphs.rs` holds to libllama.
+fn dflash_pair() -> (Arc<Decoder>, ServerDraft) {
     let path = fixture("dflash_target");
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
     let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
@@ -189,6 +184,17 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
     .expect("loads")
     .expect("configured");
     assert!(matches!(draft.kind, DraftKind::DFlash(_)));
+    (decoder, draft)
+}
+
+/// A DFlash draft in the continuous batch: each row taps the target's
+/// layer inputs on its prompt and on every verify forward, and drafts
+/// from the context before its newest token. The answers are each
+/// request's alone, greedy and seeded, on the pair `dflash_graphs.rs`
+/// holds to libllama.
+#[test]
+fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
+    let (decoder, draft) = dflash_pair();
 
     // `dflash_graphs.rs`'s ACCEPTING_PROMPT first: the random fixture
     // draft is right on it at least once.
@@ -255,6 +261,46 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
         cut,
         "no request both accepted and rejected a DFlash draft, so this proves nothing"
     );
+}
+
+/// Several answers to one prompt each draft from a DFlash context that has
+/// read it.
+///
+/// Sabotage: `for_row` for a DFlash drafter in `RowDrafter::another`; the
+/// copies have not read the prompt and draft nothing.
+#[test]
+fn every_answer_of_a_prompt_drafts_with_dflash() {
+    let (decoder, draft) = dflash_pair();
+    let params = GenerationParams {
+        n: 3,
+        ..greedy_params(40, 7)
+    };
+    let prompt = vec![21usize, 22, 11, 16, 47, 20];
+    let want = sequential_ids(&decoder, &prompt, &params);
+    let config = BatcherConfig {
+        prefill_chunk: 2,
+        ..BatcherConfig::default()
+    };
+    let shape = frink_models::KvShape::host(&decoder.config);
+    let batcher = ContinuousBatcher::spawn_with_ceiling(
+        Arc::clone(&decoder),
+        identity_decode(),
+        config,
+        Arc::new(ContextCeiling::new(None, shape)),
+        None,
+        Some(draft),
+    );
+    let none = None::<fn(usize, &str)>;
+    let out = batcher
+        .generate_choices(prompt, params, StopTokens::default(), none)
+        .unwrap();
+    for (i, choice) in out.choices.iter().enumerate() {
+        assert_eq!(choice.ids, want, "answer {i}");
+        // Greedy rows are one row three times, drafts included.
+        let drafted = |c: &super::super::config::Finished| (c.rounds.drafted, c.rounds.accepted);
+        assert_eq!(drafted(choice), drafted(&out.choices[0]), "answer {i}");
+        assert!(choice.rounds.accepted > 0, "answer {i}");
+    }
 }
 
 /// The id the grammar tests end a turn on.

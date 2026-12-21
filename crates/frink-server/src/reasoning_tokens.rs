@@ -58,7 +58,8 @@ use frink_api::usage::Usage;
 
 use crate::policy::parser::reasoning::{BlockState, PromptBlock, ReasoningFormat, ReasoningParser};
 
-/// `usage` with `completion_tokens_details.reasoning_tokens` filled in.
+/// `usage` with `completion_tokens_details.reasoning_tokens` filled in,
+/// over every answer the request generated, as `completion_tokens` is.
 ///
 /// The one place every decode path prices its thinking: the private
 /// loop (`request_tail`), the continuous batcher and the dedicated
@@ -77,13 +78,19 @@ pub(crate) fn priced(
     usage: Usage,
     format: Option<ReasoningFormat>,
     generation_prompt: &str,
-    ids: &[usize],
-    decode: impl FnMut(&[usize]) -> String,
+    answers: &[&[usize]],
+    mut decode: impl FnMut(&[usize]) -> String,
 ) -> Usage {
     let block = format
         .map(|f| f.prompt_block(generation_prompt))
         .unwrap_or(PromptBlock::Absent);
-    match count(format, block, ids, decode) {
+    // Each answer starts where the prompt left the block, so each is
+    // replayed on its own.
+    let reasoning: Option<usize> = answers
+        .iter()
+        .map(|ids| count(format, block, ids, &mut decode))
+        .sum();
+    match reasoning {
         Some(reasoning) => usage.with_reasoning_tokens(reasoning),
         None => usage,
     }
@@ -172,6 +179,24 @@ mod tests {
         // closing marker are reasoning, "answer" is not.
         let n = count_pieces(&["<think>", "a", "b", "</think>", "answer"]);
         assert_eq!(n, Some(4));
+    }
+
+    /// Several answers are counted one by one, each from where the prompt
+    /// left the block: run together, the second would start inside the
+    /// first's unclosed thought.
+    #[test]
+    fn every_answer_is_counted_from_the_prompt() {
+        let pieces = &["<think>", "a", "</think>", "x"];
+        let (thinks, answers) = ([0, 1, 1], [3, 3]);
+        let usage = priced(
+            Usage::new(1, 5),
+            Some(ReasoningFormat::Think),
+            "",
+            &[&thinks, &answers],
+            decoder(pieces),
+        );
+        let details = usage.completion_tokens_details.expect("counted");
+        assert_eq!(details.reasoning_tokens, 3);
     }
 
     /// The regression the prefix rule exists for: a parser that buffers
