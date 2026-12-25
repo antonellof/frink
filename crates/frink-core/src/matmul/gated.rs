@@ -1,8 +1,8 @@
 //! The gated-activation kernels behind [`super::geglu`] and
-//! [`super::swiglu`]: `gelu(gate) * up` and `silu(gate) * up` over a
-//! slice, one vector exponential per lane group.
+//! [`super::swiglu`]: `gelu(gate) * up` from ggml's table, and
+//! `silu(gate) * up` with one vector exponential per lane group.
 //!
-//! Three vector arms, each the `ggml_v_expf` shape ggml uses on that
+//! The SiLU has three vector arms, each the `ggml_v_expf` shape ggml uses on that
 //! ISA (`ggml/src/ggml-cpu/vec.h`): NEON and AVX2 with FMA, and SSE2
 //! with separate multiply and add, which is `MADD128` on a build without
 //! `__FMA__` and the arm every x86_64 host without AVX2 runs. Each arm's
@@ -12,42 +12,16 @@
 // The libm forms are the fallback only where no vector arm exists; every
 // x86_64 host has at least SSE2.
 #[cfg(not(target_arch = "x86_64"))]
-use super::{gelu, silu};
+use super::silu;
+use crate::ggml_gelu::GeluTable;
 
-/// `out[i] = gelu(gate[i]) * up[i]`, vectorized where there is a vector
-/// exponential and falling back to the scalar [`super::gelu`] where there
-/// is not.
-///
-/// Every x86_64 host has one: without AVX2 and FMA it runs the SSE2 arm,
-/// as ggml's x86 build without AVX2 does for SwiGLU. Falling back to the
-/// libm form there instead (as this did until #733) left those hosts on
-/// the tanh GELU that loses every significant bit for large negative
-/// inputs, the one the vector arms exist to replace.
+/// `out[i] = gelu(gate[i]) * up[i]`, the GELU from ggml's f16 table
+/// ([`crate::ggml_gelu`]) on every ISA, as `ggml_vec_geglu_f32` does.
 pub(super) fn gelu_mul(gate: &[f32], up: &[f32], out: &mut [f32]) {
     debug_assert_eq!(gate.len(), up.len());
-    debug_assert_eq!(gate.len(), out.len());
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            // SAFETY: NEON was detected on this CPU just above.
-            unsafe { gelu_mul_neon(gate, up, out) };
-            return;
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            // SAFETY: AVX2 and FMA were detected on this CPU just above.
-            unsafe { gelu_mul_avx2(gate, up, out) };
-        } else {
-            // SAFETY: SSE2 is part of the x86_64 baseline, so every
-            // x86_64 CPU has it.
-            unsafe { gelu_mul_sse2(gate, up, out) };
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    for ((o, g), u) in out.iter_mut().zip(gate.iter()).zip(up.iter()) {
-        *o = gelu(*g) * *u;
+    GeluTable::host().map(gate, out);
+    for (o, u) in out.iter_mut().zip(up) {
+        *o *= u;
     }
 }
 
@@ -104,8 +78,7 @@ mod exp_consts {
     /// This kernel drops `ggml_v_expf`'s overflow branch, which is only
     /// sound while `|n| <= 126`. A softmax argument is `score - row_max`,
     /// hence never positive, so the softmax copy clamps from below alone.
-    /// A gated-activation argument is `-x` (SiLU) or `-2u` (GELU) and has
-    /// no sign at all, so an upper clamp is required or a large negative
+    /// SiLU's argument is `-x` and can have either sign, so an upper clamp is required or a large negative
     /// input walks `bits(z) << 23` straight out of the exponent field and
     /// returns garbage rather than infinity.
     ///
@@ -121,17 +94,8 @@ mod exp_consts {
     /// should be nothing. So the vector arms do not merely clamp on the
     /// high side, they *select*: `t >= EXP_CLAMP` yields zero. That is
     /// exact to within `1.5e-37`, because `t >= 87` only happens where the
-    /// activation itself has collapsed (`x <= -10` for GELU, `x <= -87`
-    /// for SiLU) and it collapses far faster than `|x|` grows.
+    /// activation itself has collapsed (`x <= -87`) and it collapses far faster than `|x|` grows.
     pub const EXP_CLAMP: f32 = 87.0;
-    /// `sqrt(2/pi)`, the GELU tanh approximation's outer constant.
-    pub const GELU_K: f32 = 0.797_884_6;
-    /// `-2 · GELU_K`: `gelu(x) = x / (1 + exp(x·(A + B·x²)))` with
-    /// `A = -2K` and `B = -2KC`, which is `0.5·x·(1 + tanh(K·(x + C·x³)))`
-    /// rearranged so no cancellation is left in it.
-    pub const GELU_A: f32 = -2.0 * GELU_K;
-    /// `-2 · GELU_K · 0.044715`.
-    pub const GELU_B: f32 = -2.0 * GELU_K * 0.044_715;
 }
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use exp_consts::*;
@@ -287,45 +251,6 @@ fn gate_by_exp_scalar<const FMA: bool>(x: f32, t: f32) -> f32 {
     }
 }
 
-/// `t = -2·K·(g + C·g³)`, written as `g·(A + B·g²)` so it is one multiply
-/// and one multiply-add. GELU's exponent argument.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-#[inline]
-fn gelu_exp_arg<const FMA: bool>(g: f32) -> f32 {
-    g * madd::<FMA>(GELU_B, g * g, GELU_A)
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn gelu_mul_neon(gate: &[f32], up: &[f32], out: &mut [f32]) {
-    use std::arch::aarch64::*;
-    let n = out.len();
-    let nv = n & !3;
-    let one = vdupq_n_f32(1.0);
-    let zero = vdupq_n_f32(0.0);
-    let a = vdupq_n_f32(GELU_A);
-    let b = vdupq_n_f32(GELU_B);
-    let sat = vdupq_n_f32(EXP_CLAMP);
-    let mut i = 0;
-    while i < nv {
-        let g = vld1q_f32(gate.as_ptr().add(i));
-        // `t = g * (A + B*g^2)`, i.e. `-2*K*(g + C*g^3)`.
-        let t = vmulq_f32(g, vfmaq_f32(a, b, vmulq_f32(g, g)));
-        let y = vdivq_f32(g, vaddq_f32(one, expf_neon(t)));
-        let y = vbslq_f32(vcgeq_f32(t, sat), zero, y);
-        vst1q_f32(
-            out.as_mut_ptr().add(i),
-            vmulq_f32(y, vld1q_f32(up.as_ptr().add(i))),
-        );
-        i += 4;
-    }
-    for j in nv..n {
-        let g = *gate.get_unchecked(j);
-        *out.get_unchecked_mut(j) =
-            gate_by_exp_scalar::<true>(g, gelu_exp_arg::<true>(g)) * *up.get_unchecked(j);
-    }
-}
-
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn silu_mul_neon(gate: &[f32], up: &[f32], out: &mut [f32]) {
@@ -350,36 +275,6 @@ unsafe fn silu_mul_neon(gate: &[f32], up: &[f32], out: &mut [f32]) {
     for j in nv..n {
         let g = *gate.get_unchecked(j);
         *out.get_unchecked_mut(j) = gate_by_exp_scalar::<true>(g, -g) * *up.get_unchecked(j);
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn gelu_mul_avx2(gate: &[f32], up: &[f32], out: &mut [f32]) {
-    use std::arch::x86_64::*;
-    let n = out.len();
-    let nv = n & !7;
-    let one = _mm256_set1_ps(1.0);
-    let zero = _mm256_setzero_ps();
-    let a = _mm256_set1_ps(GELU_A);
-    let b = _mm256_set1_ps(GELU_B);
-    let sat = _mm256_set1_ps(EXP_CLAMP);
-    let mut i = 0;
-    while i < nv {
-        let g = _mm256_loadu_ps(gate.as_ptr().add(i));
-        let t = _mm256_mul_ps(g, _mm256_fmadd_ps(b, _mm256_mul_ps(g, g), a));
-        let y = _mm256_div_ps(g, _mm256_add_ps(one, expf_avx2(t)));
-        let y = _mm256_blendv_ps(y, zero, _mm256_cmp_ps::<_CMP_GE_OQ>(t, sat));
-        _mm256_storeu_ps(
-            out.as_mut_ptr().add(i),
-            _mm256_mul_ps(y, _mm256_loadu_ps(up.as_ptr().add(i))),
-        );
-        i += 8;
-    }
-    for j in nv..n {
-        let g = *gate.get_unchecked(j);
-        *out.get_unchecked_mut(j) =
-            gate_by_exp_scalar::<true>(g, gelu_exp_arg::<true>(g)) * *up.get_unchecked(j);
     }
 }
 
@@ -458,41 +353,6 @@ unsafe fn expf_sse2(x: std::arch::x86_64::__m128) -> std::arch::x86_64::__m128 {
     madd(j, k, k)
 }
 
-/// [`gelu_mul_avx2`] for a CPU without AVX2: four lanes, no FMA, and a
-/// select built from `andnot` because `blendv` is SSE4.1. The vector
-/// argument is `g·(B·g² + A)` with the multiply-add rounded twice, which
-/// is what [`gelu_exp_arg::<false>`](gelu_exp_arg) computes for the tail.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse2")]
-unsafe fn gelu_mul_sse2(gate: &[f32], up: &[f32], out: &mut [f32]) {
-    use std::arch::x86_64::*;
-    let n = out.len();
-    let nv = n & !3;
-    let one = _mm_set1_ps(1.0);
-    let a = _mm_set1_ps(GELU_A);
-    let b = _mm_set1_ps(GELU_B);
-    let sat = _mm_set1_ps(EXP_CLAMP);
-    let mut i = 0;
-    while i < nv {
-        let g = _mm_loadu_ps(gate.as_ptr().add(i));
-        let t = _mm_mul_ps(g, _mm_add_ps(_mm_mul_ps(b, _mm_mul_ps(g, g)), a));
-        let y = _mm_div_ps(g, _mm_add_ps(one, expf_sse2(t)));
-        // Zero where `t >= EXP_CLAMP`; `cmpge` is false for NaN, as
-        // AVX2's `_CMP_GE_OQ` is, so a NaN gate passes through on both.
-        let y = _mm_andnot_ps(_mm_cmpge_ps(t, sat), y);
-        _mm_storeu_ps(
-            out.as_mut_ptr().add(i),
-            _mm_mul_ps(y, _mm_loadu_ps(up.as_ptr().add(i))),
-        );
-        i += 4;
-    }
-    for j in nv..n {
-        let g = *gate.get_unchecked(j);
-        *out.get_unchecked_mut(j) =
-            gate_by_exp_scalar::<false>(g, gelu_exp_arg::<false>(g)) * *up.get_unchecked(j);
-    }
-}
-
 /// [`silu_mul_avx2`] for a CPU without AVX2; the SSE2 loop of ggml's
 /// `ggml_vec_swiglu_f32`, with the clamp and the select of the other
 /// arms here.
@@ -526,33 +386,26 @@ unsafe fn silu_mul_sse2(gate: &[f32], up: &[f32], out: &mut [f32]) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{geglu, gelu, silu, swiglu, GATED_PAR_MIN};
+    use super::super::{geglu, silu, swiglu, GATED_PAR_MIN};
     use super::*;
 
-    /// `out = act(gate) * up` over a slice: one arm of [`gelu_mul`] or
-    /// [`silu_mul`].
+    /// `out = act(gate) * up` over a slice: one arm of [`silu_mul`].
     type Kernel = fn(&[f32], &[f32], &mut [f32]);
 
-    /// Every gated-activation arm this host can run, as `(name, GELU,
-    /// SiLU)`: the dispatched pair, and on x86_64 the SSE2 pair as well.
-    /// SSE2 is in every x86_64 CPU, so an AVX2 CI runner still checks the
-    /// arm a host without AVX2 dispatches to (#733), not only the one it
-    /// would pick itself.
-    fn arms() -> Vec<(&'static str, Kernel, Kernel)> {
+    /// Every SiLU arm this host can run: the dispatched one, and on x86_64
+    /// the SSE2 one as well. SSE2 is in every x86_64 CPU, so an AVX2 CI
+    /// runner still checks the arm a host without AVX2 dispatches to
+    /// (#733), not only the one it would pick itself.
+    fn arms() -> Vec<(&'static str, Kernel)> {
         #[allow(unused_mut)]
-        let mut arms: Vec<(&'static str, Kernel, Kernel)> =
-            vec![("dispatched", gelu_mul, silu_mul)];
+        let mut arms: Vec<(&'static str, Kernel)> = vec![("dispatched", silu_mul)];
         #[cfg(target_arch = "x86_64")]
         {
-            fn gelu_sse2(g: &[f32], u: &[f32], o: &mut [f32]) {
-                // SAFETY: SSE2 is part of the x86_64 baseline.
-                unsafe { gelu_mul_sse2(g, u, o) }
-            }
             fn silu_sse2(g: &[f32], u: &[f32], o: &mut [f32]) {
                 // SAFETY: SSE2 is part of the x86_64 baseline.
                 unsafe { silu_mul_sse2(g, u, o) }
             }
-            arms.push(("sse2", gelu_sse2, silu_sse2));
+            arms.push(("sse2", silu_sse2));
         }
         arms
     }
@@ -565,9 +418,8 @@ mod tests {
     /// every x86_64 host whatever it dispatches to.
     ///
     /// The inputs cross every branch: both saturating sides of the clamp,
-    /// signed zeros, the `t >= EXP_CLAMP` select for each activation
-    /// (`x <= -10` for GELU, `x <= -87` for SiLU), and a smooth sweep in
-    /// between, with a length that leaves a ragged tail.
+    /// signed zeros, the `t >= EXP_CLAMP` select (`x <= -87`), and a
+    /// smooth sweep in between, with a length that leaves a ragged tail.
     #[test]
     fn every_arm_is_bit_identical_to_its_scalar_twin() {
         let mut gate: Vec<f32> = vec![
@@ -579,21 +431,19 @@ mod tests {
             .map(|i| ((i as f32) * 0.0041 + 1.0).cos() * 2.5)
             .collect();
         assert_ne!(gate.len() % 4, 0, "the sweep must leave a scalar tail");
-        for (arm, gelu_k, silu_k) in arms() {
-            for (what, k) in [("GELU", gelu_k), ("SiLU", silu_k)] {
-                let mut whole = vec![0f32; gate.len()];
-                k(&gate, &up, &mut whole);
-                for (i, w) in whole.iter().enumerate() {
-                    let mut one = [0f32; 1];
-                    k(&gate[i..i + 1], &up[i..i + 1], &mut one);
-                    assert_eq!(
-                        w.to_bits(),
-                        one[0].to_bits(),
-                        "{arm} {what} at gate {}: vector {w:e} vs scalar twin {:e}",
-                        gate[i],
-                        one[0]
-                    );
-                }
+        for (arm, k) in arms() {
+            let mut whole = vec![0f32; gate.len()];
+            k(&gate, &up, &mut whole);
+            for (i, w) in whole.iter().enumerate() {
+                let mut one = [0f32; 1];
+                k(&gate[i..i + 1], &up[i..i + 1], &mut one);
+                assert_eq!(
+                    w.to_bits(),
+                    one[0].to_bits(),
+                    "{arm} at gate {}: vector {w:e} vs scalar twin {:e}",
+                    gate[i],
+                    one[0]
+                );
             }
         }
     }
@@ -607,9 +457,9 @@ mod tests {
     ///
     /// The reference is the kernel applied to one element at a time, which
     /// puts every lane through the scalar tail. It is deliberately NOT
-    /// `silu(g) * u`: the scalar [`silu`] and [`gelu`] keep libm and are
+    /// `silu(g) * u`: the scalar [`silu`] keeps libm and is
     /// still the reference for the CUDA and Metal ports and for `kda` /
-    /// `gdn`, while these two run the vector exponential. The distance
+    /// `gdn`, while this kernel runs the vector exponential. The distance
     /// between them is what the accuracy test below measures.
     #[test]
     fn parallel_gated_activations_are_bit_identical_to_the_serial_form() {
@@ -648,116 +498,46 @@ mod tests {
 
     /// The bar for replacing a libm call in a hot loop is not "the output
     /// did not change" -- it did change -- but "the output is no less
-    /// accurate than what it replaced", measured against a reference
-    /// neither side can flatter.
+    /// accurate than what it replaced", against an `f64` reference.
     ///
-    /// **The obvious reference is the wrong one, and finding that out is
-    /// half of what this test is for.** Evaluating
-    /// `0.5·x·(1 + tanh(u))` in `f64` cancels for the same reason the
-    /// `f32` version does: `tanh(u) → -1` for `x` negative, so `1 + tanh(u)`
-    /// is a difference of nearly equal numbers in `f64` too, and past
-    /// `x ≈ -7` the "reference" is itself noise. It scored the vector form
-    /// at `1.97e22` relative error against a value that had already
-    /// collapsed. The reference here is therefore the algebraically
-    /// identical `x / (1 + exp(-2u))` in `f64`, which has no subtraction
-    /// in it at all.
-    ///
-    /// Two metrics, because they answer different questions and the
-    /// rewrite does not win both.
-    ///
-    /// 1. Scaled by `|x|` -- how much absolute error this contributes to
-    ///    the sum it feeds. GELU: `1.13e-7` vs `9.74e-8`, so the vector
-    ///    form is 1.16x behind, both at one to two ulp of `|x|`; the extra
-    ///    rounding is the divide. SiLU: identical to the last digit.
-    /// 2. Scaled by `|gelu(x)|` -- whether the returned number is itself
-    ///    right. Here the rewrite is not marginally better but categorically
-    ///    so: over 240001 samples the tanh form loses more than 0.1% of the
-    ///    value at 5047 of them, up to and including every significant bit,
-    ///    and the new form at none.
-    ///
-    /// So the assertions are: nobody may lose a value (metric 2), and the
-    /// absolute contribution may not slip by more than a quarter ulp
-    /// (metric 1). Both numbers above are what the code measures today, so
-    /// a regression in either direction fires.
-    ///
-    /// Every arm in [`arms`] is held to it, and the FMA arms and the SSE2
-    /// arm measure the same worst cases to the digits quoted. Before #733
-    /// a host without AVX2 ran the libm forms themselves here, so it lost
-    /// the 5047 values this test exists to forbid.
+    /// Two metrics: the error scaled by `|x|`, which is what it adds to the
+    /// sum it feeds, and the error scaled by `|silu(x)|`, which says whether
+    /// the number itself is right. No arm may lose more than 0.1% of a
+    /// value, and the first may not slip by more than a quarter. (GELU was
+    /// held to this too until #969; it is ggml's table now, whose accuracy
+    /// is f16's by design.)
     #[test]
-    fn geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace() {
-        /// Worst error under both metrics, plus how many samples lost more
-        /// than 0.1% of the value.
-        ///
-        /// The `1e-30` floor on metric 2 is not a fudge: below it the
-        /// activation cannot change any `f32` sum it participates in, and
-        /// both forms flush to zero there anyway, which would otherwise
-        /// score as 100% error for both and hide the real difference.
-        ///
-        /// The kernel runs over the whole sweep at once, so every sample
-        /// but the ragged last one goes through the vector body.
-        fn sweep(
-            reference: fn(f64) -> f64,
-            kernel: Kernel,
-            libm: fn(f32) -> f32,
-        ) -> (f64, f64, u32, u32) {
-            let xs: Vec<f32> = (-120_000i32..=120_000).map(|i| i as f32 * 0.001).collect();
+    fn swiglu_is_no_less_accurate_than_the_libm_form_it_replaces() {
+        let xs: Vec<f32> = (-120_000i32..=120_000).map(|i| i as f32 * 0.001).collect();
+        for (arm, kernel) in arms() {
+            // The whole sweep at once, so every sample but the ragged last
+            // one goes through the vector body.
             let mut vector = vec![0f32; xs.len()];
             kernel(&xs, &vec![1.0; xs.len()], &mut vector);
             let (mut v_abs, mut l_abs) = (0f64, 0f64);
-            let (mut v_lost, mut l_lost) = (0u32, 0u32);
             for (&x, &y) in xs.iter().zip(&vector) {
-                let want = reference(x as f64);
-                let (v, l) = (y as f64 - want, libm(x) as f64 - want);
-                let scale = (x as f64).abs().max(1e-30);
+                let want = silu_f64(x);
+                let (v, l) = (f64::from(y) - want, f64::from(silu(x)) - want);
+                let scale = f64::from(x).abs().max(1e-30);
                 v_abs = v_abs.max(v.abs() / scale);
                 l_abs = l_abs.max(l.abs() / scale);
-                if want.abs() >= 1e-30 {
-                    v_lost += u32::from(v.abs() / want.abs() > 1e-3);
-                    l_lost += u32::from(l.abs() / want.abs() > 1e-3);
-                }
+                // Below 1e-30 the value cannot change any f32 sum.
+                assert!(
+                    want.abs() < 1e-30 || v.abs() / want.abs() <= 1e-3,
+                    "{arm} silu({x}) = {y:e}, want {want:e}"
+                );
             }
-            (v_abs, l_abs, v_lost, l_lost)
+            assert!(
+                v_abs <= l_abs * 1.25,
+                "{arm} contributes more absolute error than the form it \
+                 replaces: {v_abs:e} vs {l_abs:e}"
+            );
         }
+    }
 
-        /// The tanh-approximation GELU rearranged so it does not cancel,
-        /// with `sqrt(2/pi)` to full precision rather than the `f32`
-        /// constant either implementation rounds it to.
-        fn gelu_f64(x: f64) -> f64 {
-            const K: f64 = 0.797_884_560_802_865_4;
-            let u = K * (x + 0.044_715 * x * x * x);
-            x / (1.0 + (-2.0 * u).exp())
-        }
-        fn silu_f64(x: f64) -> f64 {
-            x / (1.0 + (-x).exp())
-        }
-        for (arm, gelu_k, silu_k) in arms() {
-            for (what, reference, kernel, libm) in [
-                (
-                    "GELU",
-                    gelu_f64 as fn(f64) -> f64,
-                    gelu_k,
-                    gelu as fn(f32) -> f32,
-                ),
-                ("SiLU", silu_f64, silu_k, silu),
-            ] {
-                let (v_abs, l_abs, v_lost, l_lost) = sweep(reference, kernel, libm);
-                assert_eq!(
-                    v_lost, 0,
-                    "{arm} {what} lost more than 0.1% of the value at {v_lost} samples \
-                     (the form it replaces: {l_lost})"
-                );
-                assert!(
-                    v_lost <= l_lost,
-                    "{arm} {what} loses values the form it replaces kept: {v_lost} vs {l_lost}"
-                );
-                assert!(
-                    v_abs <= l_abs * 1.25,
-                    "{arm} {what} contributes more absolute error than the form it \
-                     replaces: {v_abs:e} vs {l_abs:e}"
-                );
-            }
-        }
+    fn silu_f64(x: f32) -> f64 {
+        let x = f64::from(x);
+        x / (1.0 + (-x).exp())
     }
 
     /// The clamp is only free where [`EXP_CLAMP`] says it is, and the
@@ -766,65 +546,31 @@ mod tests {
     /// Without it a large negative input walks `bits(z) << 23` out of the
     /// exponent field, or -- worse, because it looks like an answer --
     /// divides an unbounded numerator by a saturated exponential and
-    /// returns `-1.6e-8` for `gelu(-1e30)`, which should be `-0`. The
+    /// returns `-1.6e-8` for `silu(-1e30)`, which should be `-0`. The
     /// tolerance is absolute rather than relative because everything here
     /// is either exactly the input or smaller than any `f32` sum can
     /// notice.
     #[test]
     fn the_two_sided_clamp_leaves_the_saturating_tails_correct() {
-        fn gelu_f64(x: f64) -> f64 {
-            const K: f64 = 0.797_884_560_802_865_4;
-            let u = K * (x + 0.044_715 * x * x * x);
-            x / (1.0 + (-2.0 * u).exp())
-        }
-        for (x, (arm, gelu_k, silu_k)) in [
+        for x in [
             -1e30f32, -1e10, -1000.0, -120.0, -88.0, -12.0, -10.0, 10.0, 12.0, 20.0, 120.0, 1000.0,
             1e30,
-        ]
-        .into_iter()
-        .flat_map(|x| arms().into_iter().map(move |a| (x, a)))
-        {
-            // Nine copies, so element 0 goes through the vector body of
-            // every arm (eight lanes on AVX2); a single element would only
-            // ever reach the scalar tail.
-            let mut g = [0f32; 9];
-            gelu_k(&[x; 9], &[1.0; 9], &mut g);
-            let mut s = [0f32; 9];
-            silu_k(&[x; 9], &[1.0; 9], &mut s);
-            assert!(
-                g[0].is_finite() || x.abs() > 1e20,
-                "{arm} gelu({x}) = {}",
-                g[0]
-            );
-            assert!(
-                s[0].is_finite() || x.abs() > 1e20,
-                "{arm} silu({x}) = {}",
-                s[0]
-            );
-
-            // A `f64` reference that does not cancel; anything past the
-            // clamp has collapsed far below what an `f32` sum resolves.
-            let want_g = gelu_f64(x as f64);
-            let want_s = (x as f64) / (1.0 + (-(x as f64)).exp());
-            assert!(
-                (g[0] as f64 - want_g).abs() <= 1e-30 + 1e-6 * want_g.abs(),
-                "{arm} gelu({x}) = {} want {want_g:e}",
-                g[0]
-            );
-            assert!(
-                (s[0] as f64 - want_s).abs() <= 1e-30 + 1e-6 * want_s.abs(),
-                "{arm} silu({x}) = {} want {want_s:e}",
-                s[0]
-            );
-            // The two saturate to the identity at different places, and
-            // the gap is the point of the `-2·K·(x + C·x³)` argument:
-            // GELU's exponent runs away cubically, so it is already `x`
-            // by 10, while SiLU's is linear and still `9.9995` there.
-            if x >= 10.0 {
-                assert_eq!(g[0], x, "{arm} gelu should saturate to the identity at {x}");
-            }
-            if x >= 20.0 {
-                assert_eq!(s[0], x, "{arm} silu should saturate to the identity at {x}");
+        ] {
+            for (arm, kernel) in arms() {
+                // Nine copies, so element 0 goes through the vector body of
+                // every arm (eight lanes on AVX2); a single element would
+                // only ever reach the scalar tail.
+                let mut s = [0f32; 9];
+                kernel(&[x; 9], &[1.0; 9], &mut s);
+                let want = silu_f64(x);
+                assert!(
+                    (f64::from(s[0]) - want).abs() <= 1e-30 + 1e-6 * want.abs(),
+                    "{arm} silu({x}) = {} want {want:e}",
+                    s[0]
+                );
+                if x >= 20.0 {
+                    assert_eq!(s[0], x, "{arm} silu should saturate to the identity at {x}");
+                }
             }
         }
     }

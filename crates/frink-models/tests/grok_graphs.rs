@@ -41,13 +41,9 @@
 //! `arctic` closed on the same seam, and `grok_dense_ffn_tiny.gguf` is
 //! checked in `tests/parallel_dense_ffn_graphs.rs`.
 //!
-//! **Tolerance.** This is a GeGLU row (`:165`, `LLM_FFN_GELU`), so it
-//! is compared at [`GELU_TABLE_TOL`]: llama.cpp's CPU GELU is a 65536
-//! entry f16 lookup table and frink's is exact. Measured rather than
-//! assumed: with frink's GELU temporarily made to emulate the table
-//! (round the input to f16, look up, round the output to f16) both
-//! files agree with libllama to **1.0e-7 / 1.5e-7** (KL 7e-16 / 2e-15),
-//! so the whole of the 6.3e-5 / 4.0e-5 gap below is the table.
+//! **Tolerance.** This is a GeGLU row (`:165`, `LLM_FFN_GELU`), and
+//! frink's gate goes through ggml's f16 table (`frink_core::ggml_gelu`,
+//! #969), so it is held to `GRAPH_TOL`. The formula was 6.3e-5 off.
 //!
 //! **Where the numbers come from.** Both goldens were produced by
 //! running llama.cpp's own graph over the fixtures through
@@ -69,8 +65,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match_within, graph_caches, graph_fixture_path, kl_vs_golden,
-    load_graph_fixture, worst_vs, GELU_TABLE_TOL, GRAPH_PROMPT,
+    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_gguf::TensorSource;
 use frink_models::{FfnActivation, ModelConfig, NormOp, RopeLayout};
@@ -188,14 +184,14 @@ const GROK_DECLARED_GOLDEN: [f32; 48] = [
 /// nothing, scaled by every default.
 #[test]
 fn grok_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(GROK, &GROK_GOLDEN, GELU_TABLE_TOL);
+    assert_all_three_paths_match(GROK, &GROK_GOLDEN);
 }
 
 /// The file declaring every key, on all three paths: the file wins over
 /// the defaults.
 #[test]
 fn a_grok_file_declaring_every_key_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within("grok_declared", &GROK_DECLARED_GOLDEN, GELU_TABLE_TOL);
+    assert_all_three_paths_match("grok_declared", &GROK_DECLARED_GOLDEN);
 }
 
 /// The numbers in the report, so they can be regenerated rather than

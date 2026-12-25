@@ -143,7 +143,7 @@ def main(
         # its argument. Amplifying the attention amplifies the residual
         # stream the FFN reads, and at x4 over four layers the
         # reference's own approximation moves the logits by 1.8e-3 --
-        # nine times `GELU_TABLE_TOL`, which would have meant either a
+        # nine times the 2e-4 line of its day, which would have meant either a
         # weaker tolerance for this row or a golden that hides a real
         # defect behind the table. The gate weights below stay wide:
         # they feed a SIGMOID, which ggml computes exactly.

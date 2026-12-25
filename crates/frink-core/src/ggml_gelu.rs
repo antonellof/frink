@@ -7,11 +7,13 @@
 //! and answer both carry f16's eleven bits. ggml's CUDA and Metal kernels
 //! run the formula in f32, and frink's do too.
 //!
-//! [`crate::matmul::geglu`] still runs the formula on the CPU (ADR 0009).
+//! A gated GELU ([`crate::matmul::geglu`]) looks its gate up here as well,
+//! as `ggml_vec_geglu_f32` does.
 
 use std::sync::OnceLock;
 
 use half::f16;
+use half::slice::HalfFloatSliceExt;
 
 /// The table, one f16 answer for every f16 input.
 pub struct GeluTable(Box<[f16]>);
@@ -41,6 +43,30 @@ impl GeluTable {
             self.0[usize::from(f16::from_f32(x).to_bits())].to_f32()
         }
     }
+
+    /// [`Self::at`] of every value of `x`, into `out`. The conversions to
+    /// f16 and back run a block at a time, so the CPU's own are looked for
+    /// once a block and not once a value.
+    pub fn map(&self, x: &[f32], out: &mut [f32]) {
+        const BLOCK: usize = 64;
+        assert_eq!(x.len(), out.len());
+        let mut halves = [f16::ZERO; BLOCK];
+        for (x, out) in x.chunks(BLOCK).zip(out.chunks_mut(BLOCK)) {
+            let halves = &mut halves[..x.len()];
+            halves.convert_from_f32_slice(x);
+            for h in halves.iter_mut() {
+                *h = self.0[usize::from(h.to_bits())];
+            }
+            halves.convert_to_f32_slice(out);
+            for (o, &x) in out.iter_mut().zip(x) {
+                if x <= -10.0 {
+                    *o = 0.0;
+                } else if x >= 10.0 {
+                    *o = x;
+                }
+            }
+        }
+    }
 }
 
 /// `ggml_gelu_f32`. Its `1 + A*x*x` is the one sum a compiler can fuse.
@@ -59,8 +85,12 @@ fn formula(x: f32, fused: bool) -> f32 {
 /// `ggml_gelu` of every value, in place.
 pub fn vec_gelu(x: &mut [f32]) {
     let table = GeluTable::host();
-    for v in x {
-        *v = table.at(*v);
+    const BLOCK: usize = 256;
+    let mut out = [0.0; BLOCK];
+    for x in x.chunks_mut(BLOCK) {
+        let out = &mut out[..x.len()];
+        table.map(x, out);
+        x.copy_from_slice(out);
     }
 }
 

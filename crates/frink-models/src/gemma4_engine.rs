@@ -12,7 +12,8 @@ use frink_core::attention::{
     apply_rope, apply_rope_with_freq_factors, causal_gqa_attention_row, FlashAttn,
 };
 use frink_core::cache::KvCache;
-use frink_core::matmul::{geglu, gelu, rms_norm, rms_norm_per_head, softcap_inplace};
+use frink_core::ggml_gelu::vec_gelu;
+use frink_core::matmul::{geglu, rms_norm, rms_norm_per_head, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::engine::Engine;
@@ -484,9 +485,7 @@ impl Gemma4Engine {
             ) {
                 let pe_in = cur.clone();
                 let mut g = gate_w.apply(&cur);
-                for x in g.iter_mut() {
-                    *x = gelu(*x);
-                }
+                vec_gelu(&mut g);
                 for (gx, p) in g.iter_mut().zip(pl_in[il].iter()) {
                     *gx *= *p;
                 }

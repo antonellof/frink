@@ -38,10 +38,7 @@ fn a_geglu_moe_layer_runs_geglu_in_its_routed_experts_not_swiglu() {
         .map(|i| (i as f32 * 0.37).sin() * 12.0)
         .collect();
 
-    let gelu = |x: f32| {
-        let t = (0.797_884_6f32 * (x + 0.044_715 * x * x * x)).tanh();
-        0.5 * x * (1.0 + t)
-    };
+    let gelu = |x: f32| frink_core::ggml_gelu::GeluTable::host().at(x);
     let silu = |x: f32| x / (1.0 + (-x).exp());
     let expert_ref = |ex: &ExpertWeights, f: &dyn Fn(f32) -> f32| -> Vec<f32> {
         let g = ex.gate.apply(&normed2);

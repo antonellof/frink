@@ -153,31 +153,6 @@ pub const GRAPH_PROMPT: [usize; 6] = [3, 7, 11, 19, 23, 5];
 /// magnitude more.
 pub const GRAPH_TOL: f32 = 3e-5;
 
-/// The tolerance for a row whose FFN is **GeGLU**, where the reference
-/// itself is the approximate side.
-///
-/// ggml defines `GGML_GELU_FP16` (`ggml/src/ggml-cpu/vec.h:46`), so
-/// llama.cpp's CPU GELU is a 65536-entry **f16 lookup table**: the input
-/// is rounded to f16 to index it and the stored value is f16 too
-/// (`vec.h:1414-1425`). `GGML_SILU_FP16` is NOT defined, so SiLU is
-/// exact SIMD -- which is exactly why every SwiGLU row in these suites
-/// agrees to ~1e-6 and the one GeGLU row does not.
-///
-/// This is the same shape as the K-quant `vec_dot_type` divergence in
-/// `1ebda4fc:docs/plans/llama-cpp-gap-inventory.md` §10: two defensible
-/// implementations, one of them the reference's, and the gap is not a
-/// frink bug. It was measured rather than assumed. An independent numpy
-/// forward pass over the same fixture
-/// (`scripts/gemma_fixture_numpy_ref.py`) reproduces llama.cpp's logits
-/// to **1.19e-7** when its GELU goes through ggml's table and to
-/// **3.93e-5** when its GELU is exact -- the second number being, to the
-/// digit, what frink shows.
-///
-/// 2e-4 is therefore ~5x the measured gap and still orders of magnitude
-/// under every sabotage in these suites, each of which moves the logits
-/// by more than 1e-2.
-pub const GELU_TABLE_TOL: f32 = 2e-4;
-
 /// The line for four fixtures with a plain GELU: `bloom`, `codeshell`,
 /// `codeshell_notokenembd` and `falcon_40b`.
 ///
@@ -332,12 +307,11 @@ pub fn assert_all_three_paths_match(name: &str, golden: &[f32]) {
     assert_all_three_paths_match_within(name, golden, GRAPH_TOL);
 }
 
-/// The same three paths at a stated tolerance, for the rows where the
-/// REFERENCE is the approximate side.
+/// The same three paths at a stated tolerance.
 ///
 /// Parameterised rather than copied: two bodies would be two standards,
-/// and the weaker one would be invisible. Only [`GELU_TABLE_TOL`] is
-/// ever passed here, and only by the GeGLU rows.
+/// and the weaker one would be invisible. A row that
+/// passes another line than [`GRAPH_TOL`] says why at its constant.
 pub fn assert_all_three_paths_match_within(name: &str, golden: &[f32], tol: f32) {
     assert_decoder_matches_on_all_three_paths(&load_graph_fixture(name), golden, tol, name);
 }

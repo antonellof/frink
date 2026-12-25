@@ -26,15 +26,14 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`.
-//! Grok is compared at [`GELU_TABLE_TOL`] for the reason
-//! `tests/grok_graphs.rs` gives: llama.cpp's f16 GELU table is the
-//! approximate side.
+//! Grok's gated GELU is ggml's f16 table (`frink_core::ggml_gelu`, #969),
+//! so it is held to `GRAPH_TOL` like the others.
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
 //! | `arctic` | 6.23e-14 | 7.75e-07 |
 //! | `arctic_wscale` | same golden, same numbers | |
-//! | `grok_dense_ffn` | 3.28e-10 | 4.96e-05 (GELU table) |
+//! | `grok_dense_ffn` | 8.24e-16 | 8.94e-08 |
 //!
 //! One thing the Grok-2 golden cannot show: `grok.cpp:180` scales the
 //! sum by `sqrt(2)/2` and `:186` RMS-norms the result, and an RMSNorm
@@ -56,9 +55,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, assert_all_three_paths_match_within,
-    assert_decoder_matches_on_all_three_paths, graph_caches, kl_vs_golden, load_graph_fixture,
-    worst_vs, GELU_TABLE_TOL, GRAPH_PROMPT, GRAPH_TOL,
+    assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths, graph_caches,
+    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_gguf::TensorSource;
 use frink_models::parallel_dense_ffn::{parallel_dense_ffn, DensePresence};
@@ -195,7 +193,7 @@ fn arctic_ignores_expert_weights_scale_as_llama_cpp_does() {
 
 #[test]
 fn grok2_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(GROK2, &GROK2_GOLDEN, GELU_TABLE_TOL);
+    assert_all_three_paths_match(GROK2, &GROK2_GOLDEN);
 }
 
 #[test]
