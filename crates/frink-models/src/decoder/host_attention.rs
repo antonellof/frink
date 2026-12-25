@@ -202,18 +202,7 @@ impl Decoder {
         }
         let _ = layer;
         causal_gqa_attention_row(
-            q,
-            k,
-            v,
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            head_dim,
-            seq_len,
-            None,
-            None,
-            softcap,
-            None,
+            q, k, v, n_heads, n_kv_heads, head_dim, head_dim, seq_len, None, None, softcap, None,
             graph,
         )
     }
