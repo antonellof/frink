@@ -40,7 +40,7 @@ pub fn attention_scale_override(
     _n_heads: usize,
     head_dim: usize,
 ) -> Option<f32> {
-    (head_dim != 0).then(|| 1.0 / head_dim as f32)
+    (head_dim != 0).then_some(1.0 / head_dim as f32)
 }
 
 pub const FACTS: ArchFacts = ArchFacts {
