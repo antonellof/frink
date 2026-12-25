@@ -21,9 +21,7 @@ use half::f16;
 use frink_core::attention::ggml_fa::bidirectional::bidirectional_attention;
 
 use super::config::{MmprojError, Qkv};
-use super::ops::{
-    gelu, gelu_quick_row, mul_mat_f16, Cols, Linear, Matrix, Norm, NormKind, VisionRope,
-};
+use super::ops::{gelu_quick_row, mul_mat_f16, Cols, Linear, Matrix, Norm, NormKind, VisionRope};
 
 #[cfg(doc)]
 use super::graph::PatchGrid;
@@ -305,9 +303,7 @@ impl VisionOps for Host {
     }
 
     fn gelu(&mut self, x: &mut Vec<f32>) -> Result<(), MmprojError> {
-        for v in x.iter_mut() {
-            *v = gelu(*v);
-        }
+        frink_core::ggml_gelu::vec_gelu(x);
         Ok(())
     }
 

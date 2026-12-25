@@ -94,6 +94,11 @@ are the ones worth reading twice.
   that reaches it ends with an error while the others go on. The rules may
   unroll to 64 MiB, and left recursion behind a rule that is only
   indirectly empty is refused. `docs/API.md` lists the limits.
+- **A plain GELU is ggml's on the CPU** (#969). ggml looks it up in an f16
+  table and frink computed the tanh formula. GPT-2, GPT-NeoX, MPT, Phi-2,
+  Falcon, StarCoder, StarCoder2, CodeShell, BLOOM and the BERT encoders now
+  take the table's answer, as the vision towers did. Gemma's and Grok's
+  gated GELU still runs the formula.
 - **`FRINK_CUDA_GQA=1` sends a head wider than 256 to the host kernel.**
   `gqa_decode` accumulates into 8 values per lane, which is 256 per head.
   The full-upload launcher refused a wider head; the resident one, tried

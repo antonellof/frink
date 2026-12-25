@@ -249,6 +249,21 @@ frink uses.
   f32. `cohere2` over an f16 cache showed it: on x86
   its prefill and its decode parted by 2.4e-4, where libllama's part by
   1.9e-7.
+- A plain GELU is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
+  the input rounded to f16 and looked up in a table of the tanh form, 0 at
+  or below -10 and the input itself at or above 10. The decoders with an
+  ungated GELU, the BERT encoders (their gated GELU too) and the vision
+  towers take it. Each ggml build fills its table with its own contraction
+  and the host's `tanhf`, so all 65536 f16 inputs are held to libggml's
+  answers per build (`tools/oracle/gelu_vectors.sh`); on Apple's libm the
+  contraction moves one entry. Against a native arm64 libllama under the
+  default cache and flash attention, the first-token KL of 14 fixtures went
+  from at most 3.8e-6 to at most 1.4e-10. The rounding makes it a step: an
+  input next to the middle of two f16 values reads the other entry when its
+  last bits differ, so an arm64 host without i8mm moves `falcon_40b`'s
+  logits by 5.9e-5 where the products alone move them by 1e-6. Gemma 4's per-layer gate and the
+  gated FFN (the table below) still run the formula. Metal and CUDA run it
+  too, as ggml's kernels do.
 - A parallel-residual layer adds its three terms in its graph's order
   (`parallel_residual::SumOrder`, #932): `(ffn + x) + attn` in `cohere2`,
   `cohere2moe`, `command-r` and `gptneox`, `(ffn + attn) + x` in
