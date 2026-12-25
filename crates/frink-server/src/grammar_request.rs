@@ -76,9 +76,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::Json;
 use frink_models::grammar::json_schema::json_schema_to_grammar_value;
-use frink_models::grammar::{Grammar, SchemaError};
+use frink_models::grammar::{Grammar, GrammarError, SchemaError};
 use serde::Deserialize;
 
+use crate::off_worker::OffWorker;
 use crate::ApiError;
 
 /// The root rule name every grammar here starts from. llama.cpp's
@@ -125,7 +126,9 @@ struct JsonSchemaSpec {
 /// A 400: a grammar that does not parse is a fact about the request,
 /// and the message carries the position the parser stopped at, which is
 /// the only thing that makes one debuggable from the client side.
-pub(crate) fn compile(src: &str) -> Result<Arc<Grammar>, ApiError> {
+fn compile(src: &str, _off: &OffWorker) -> Result<Arc<Grammar>, ApiError> {
+    #[cfg(test)]
+    crate::off_worker::hold(src);
     Grammar::from_str_with_root(src, ROOT)
         .map(Arc::new)
         .map_err(|e| {
@@ -149,9 +152,12 @@ pub(crate) fn compile(src: &str) -> Result<Arc<Grammar>, ApiError> {
 /// `/v1/chat/completions` spells it `response_format.json_schema.schema`
 /// and llama.cpp's `/completion` spells it `json_schema`.
 pub(crate) fn from_schema(
+    off: &OffWorker,
     schema: &serde_json::Value,
     param: &str,
 ) -> Result<Arc<Grammar>, ApiError> {
+    // Asked for, not used: see `crate::off_worker`.
+    let _ = off;
     let text = json_schema_to_grammar_value(schema).map_err(|e| schema_refused(&e, param))?;
     // The converter re-parses its own output before returning it, so a
     // failure here is a defect in the converter and not a fact about
@@ -161,7 +167,11 @@ pub(crate) fn from_schema(
     Grammar::from_str_with_root(&text, ROOT)
         .map(Arc::new)
         .map_err(|e| match SchemaError::from(e) {
-            e @ SchemaError::SelfReference { .. } => schema_refused(&e, param),
+            // The second is a limit, which is a fact about the request too.
+            e @ (SchemaError::SelfReference { .. }
+            | SchemaError::Emitted(GrammarError::TooManyStacks { .. })) => {
+                schema_refused(&e, param)
+            }
             e => internal(format!("{param}: {e}")),
         })
 }
@@ -175,17 +185,18 @@ pub(crate) fn from_schema(
 /// 400, the same way a forced `tool_choice` beside a `grammar` already
 /// is.
 pub(crate) fn for_request(
+    off: &OffWorker,
     grammar: Option<&str>,
     response_format: Option<&serde_json::Value>,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
     let gbnf = user_gbnf(grammar);
     let from_format = match response_format {
-        Some(fmt) => schema_grammar(fmt)?,
+        Some(fmt) => schema_grammar(off, fmt)?,
         None => None,
     };
     match (gbnf, from_format) {
         (Some(_), Some(_)) => Err(two_constraints()),
-        (Some(src), None) => compile(src).map(Some),
+        (Some(src), None) => compile(src, off).map(Some),
         (None, from_format @ Some(_)) => Ok(from_format),
         (None, None) => Ok(None),
     }
@@ -238,7 +249,10 @@ pub(crate) fn type_for(grammar: Option<&str>) -> GrammarType {
 /// Every type this server accepts states a grammar, so this never
 /// returns `Ok(None)` today; the `Option` is the shape `for_request`
 /// composes.
-fn schema_grammar(fmt: &serde_json::Value) -> Result<Option<Arc<Grammar>>, ApiError> {
+fn schema_grammar(
+    off: &OffWorker,
+    fmt: &serde_json::Value,
+) -> Result<Option<Arc<Grammar>>, ApiError> {
     let parsed: ResponseFormat = serde_json::from_value(fmt.clone())
         .map_err(|e| invalid(format!("response_format: {e}"), "response_format"))?;
     let ResponseFormat { kind, json_schema } = parsed;
@@ -262,8 +276,12 @@ fn schema_grammar(fmt: &serde_json::Value) -> Result<Option<Arc<Grammar>>, ApiEr
             // character mask this replaced forbade every piece holding
             // `<`, which is how every rendered EOG is spelled, so a
             // finished object could never end the turn (#682).
-            return from_schema(&serde_json::json!({"type": "object"}), "response_format")
-                .map(Some);
+            return from_schema(
+                off,
+                &serde_json::json!({"type": "object"}),
+                "response_format",
+            )
+            .map(Some);
         }
         Some(other) => {
             return Err(invalid(
@@ -320,7 +338,7 @@ fn schema_grammar(fmt: &serde_json::Value) -> Result<Option<Arc<Grammar>>, ApiEr
             "response_format.json_schema.schema",
         )
     })?;
-    from_schema(&schema, "response_format.json_schema.schema").map(Some)
+    from_schema(off, &schema, "response_format.json_schema.schema").map(Some)
 }
 
 /// A schema the converter will not compile, reported as what it refused.
@@ -390,19 +408,29 @@ mod tests {
 
     #[test]
     fn a_gbnf_grammar_compiles_and_starts_at_root() {
-        let g = for_request(Some(r#"root ::= "a"+"#), None)
-            .expect("a valid grammar is not an error")
-            .expect("a grammar was asked for");
+        let g = for_request(
+            crate::off_worker::OffWorker::TEST,
+            Some(r#"root ::= "a"+"#),
+            None,
+        )
+        .expect("a valid grammar is not an error")
+        .expect("a grammar was asked for");
         assert!(!g.stacks().is_empty(), "the machine has a live stack");
     }
 
     #[test]
     fn no_grammar_field_means_no_grammar() {
-        assert!(for_request(None, None).unwrap().is_none());
+        assert!(for_request(crate::off_worker::OffWorker::TEST, None, None)
+            .unwrap()
+            .is_none());
         // Whitespace is not a grammar. Left as `None` rather than sent
         // to the parser, which would 400 on an empty string a client
         // library sent by defaulting the field.
-        assert!(for_request(Some("   "), None).unwrap().is_none());
+        assert!(
+            for_request(crate::off_worker::OffWorker::TEST, Some("   "), None)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -410,8 +438,12 @@ mod tests {
         // An unterminated string literal. Note that `root ::=` alone is
         // NOT this case: an empty alternate is legal GBNF, and it
         // compiles to a grammar that is satisfied before it starts.
-        let (status, Json(body)) =
-            for_request(Some(r#"root ::= "a"#), None).expect_err("this does not parse");
+        let (status, Json(body)) = for_request(
+            crate::off_worker::OffWorker::TEST,
+            Some(r#"root ::= "a"#),
+            None,
+        )
+        .expect_err("this does not parse");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "grammar");
     }
@@ -420,8 +452,12 @@ mod tests {
     /// too, rather than starting from whichever rule came first.
     #[test]
     fn a_grammar_with_no_root_rule_is_refused() {
-        let (status, _) =
-            for_request(Some(r#"start ::= "a""#), None).expect_err("there is no root rule");
+        let (status, _) = for_request(
+            crate::off_worker::OffWorker::TEST,
+            Some(r#"start ::= "a""#),
+            None,
+        )
+        .expect_err("there is no root rule");
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -439,7 +475,7 @@ mod tests {
             "required": ["city", "hot"],
             "additionalProperties": false,
         }));
-        let g = for_request(None, Some(&fmt))
+        let g = for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
             .expect("this schema converts")
             .expect("and it states a grammar");
 
@@ -471,7 +507,9 @@ mod tests {
             "type": "object",
             "properties": {"x": {"allOf": [{"type": "string"}]}},
         }));
-        let (status, Json(body)) = for_request(None, Some(&fmt)).expect_err("allOf has no grammar");
+        let (status, Json(body)) =
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
+                .expect_err("allOf has no grammar");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let message = body["error"]["message"].as_str().expect("a message");
         assert!(
@@ -486,17 +524,29 @@ mod tests {
     #[test]
     fn a_grammar_and_a_schema_together_are_refused() {
         let fmt = schema_format(serde_json::json!({"type": "string"}));
-        let (status, Json(body)) = for_request(Some(r#"root ::= "a""#), Some(&fmt))
-            .expect_err("two constraints, one generation");
+        let (status, Json(body)) = for_request(
+            crate::off_worker::OffWorker::TEST,
+            Some(r#"root ::= "a""#),
+            Some(&fmt),
+        )
+        .expect_err("two constraints, one generation");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let message = body["error"]["message"].as_str().expect("a message");
         assert!(message.contains("two different constraints"), "{message}");
 
         // Each alone is still fine, so the refusal is about the pair.
-        assert!(for_request(Some(r#"root ::= "a""#), None)
-            .unwrap()
-            .is_some());
-        assert!(for_request(None, Some(&fmt)).unwrap().is_some());
+        assert!(for_request(
+            crate::off_worker::OffWorker::TEST,
+            Some(r#"root ::= "a""#),
+            None
+        )
+        .unwrap()
+        .is_some());
+        assert!(
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// `strict: false` asks for best-effort guidance, which this server
@@ -507,7 +557,8 @@ mod tests {
         let mut fmt = schema_format(serde_json::json!({"type": "string"}));
         fmt["json_schema"]["strict"] = serde_json::json!(false);
         let (status, Json(body)) =
-            for_request(None, Some(&fmt)).expect_err("best-effort is not a mode here");
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
+                .expect_err("best-effort is not a mode here");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "response_format.json_schema.strict");
 
@@ -515,9 +566,17 @@ mod tests {
         // default -- which is why the table in the module docs says so
         // out loud rather than leaving it to be discovered.
         fmt["json_schema"]["strict"] = serde_json::json!(true);
-        assert!(for_request(None, Some(&fmt)).unwrap().is_some());
+        assert!(
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
+                .unwrap()
+                .is_some()
+        );
         let absent = schema_format(serde_json::json!({"type": "string"}));
-        assert!(for_request(None, Some(&absent)).unwrap().is_some());
+        assert!(
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&absent))
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// Anything inside `json_schema` this server does not act on is
@@ -528,17 +587,19 @@ mod tests {
         let mut fmt = schema_format(serde_json::json!({"type": "string"}));
         fmt["json_schema"]["max_depth"] = serde_json::json!(3);
         let (status, Json(body)) =
-            for_request(None, Some(&fmt)).expect_err("nothing honours max_depth");
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
+                .expect_err("nothing honours max_depth");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let message = body["error"]["message"].as_str().expect("a message");
         assert!(message.contains("max_depth"), "{message}");
 
         // And the same at the top level of `response_format`.
         let stray = serde_json::json!({"type": "json_object", "schema": {"type": "string"}});
-        let (status, Json(body)) = for_request(None, Some(&stray)).expect_err(
-            "`schema` is not a \
+        let (status, Json(body)) =
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&stray)).expect_err(
+                "`schema` is not a \
              member of response_format",
-        );
+            );
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body["error"]["message"]
             .as_str()
@@ -563,7 +624,9 @@ mod tests {
             },
         });
         for fmt in [&bare, &labelled] {
-            let g = for_request(None, Some(fmt)).unwrap().expect("a grammar");
+            let g = for_request(crate::off_worker::OffWorker::TEST, None, Some(fmt))
+                .unwrap()
+                .expect("a grammar");
             assert!(feed(&g, &["true"]).unwrap());
             assert!(
                 feed(&g, &["\"true\""]).is_err(),
@@ -578,7 +641,8 @@ mod tests {
     fn a_json_schema_format_with_no_schema_is_refused() {
         let empty = serde_json::json!({"type": "json_schema"});
         let (status, Json(body)) =
-            for_request(None, Some(&empty)).expect_err("there is no schema here");
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&empty))
+                .expect_err("there is no schema here");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "response_format.json_schema");
 
@@ -587,7 +651,8 @@ mod tests {
             "json_schema": {"name": "answer"},
         });
         let (status, Json(body)) =
-            for_request(None, Some(&no_schema)).expect_err("still nothing to enforce");
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&no_schema))
+                .expect_err("still nothing to enforce");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "response_format.json_schema.schema");
     }
@@ -603,7 +668,7 @@ mod tests {
     #[test]
     fn json_object_is_the_any_object_grammar() {
         let fmt = serde_json::json!({"type": "json_object"});
-        let g = for_request(None, Some(&fmt))
+        let g = for_request(crate::off_worker::OffWorker::TEST, None, Some(&fmt))
             .unwrap()
             .expect("json_object states a grammar");
         assert!(feed(&g, &[r#"{"a": 5}"#]).unwrap(), "a closed object ends");
@@ -616,8 +681,12 @@ mod tests {
         );
         // Two constraints now, so a `grammar` beside it is refused the
         // way a `grammar` beside a `json_schema` is.
-        let (status, _) = for_request(Some(r#"root ::= "a""#), Some(&fmt))
-            .expect_err("a grammar and json_object are two constraints");
+        let (status, _) = for_request(
+            crate::off_worker::OffWorker::TEST,
+            Some(r#"root ::= "a""#),
+            Some(&fmt),
+        )
+        .expect_err("a grammar and json_object are two constraints");
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -628,7 +697,8 @@ mod tests {
     fn an_unknown_response_format_type_is_refused_by_name() {
         let text = serde_json::json!({"type": "text"});
         let (status, Json(body)) =
-            for_request(None, Some(&text)).expect_err("chat has no text arm");
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&text))
+                .expect_err("chat has no text arm");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body["error"]["message"]
             .as_str()
@@ -637,7 +707,8 @@ mod tests {
 
         let typeless = serde_json::json!({});
         let (status, Json(body)) =
-            for_request(None, Some(&typeless)).expect_err("there is no type");
+            for_request(crate::off_worker::OffWorker::TEST, None, Some(&typeless))
+                .expect_err("there is no type");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body["error"]["message"]
             .as_str()
@@ -654,7 +725,8 @@ mod tests {
         let schema = serde_json::json!({"$ref": "#/$defs/x", "$defs": {
             "x": {"anyOf": [{"$ref": "#/$defs/x"}, {"type": "integer"}]},
         }});
-        let (status, Json(body)) = from_schema(&schema, "json_schema").unwrap_err();
+        let (status, Json(body)) =
+            from_schema(OffWorker::TEST, &schema, "json_schema").unwrap_err();
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"]["param"], "json_schema");
         let message = body["error"]["message"].as_str().unwrap();
@@ -663,11 +735,16 @@ mod tests {
 
     #[test]
     fn the_bare_schema_entry_point_names_the_callers_own_field() {
-        let good = from_schema(&serde_json::json!({"type": "integer"}), "json_schema")
-            .expect("integers have a grammar");
+        let good = from_schema(
+            crate::off_worker::OffWorker::TEST,
+            &serde_json::json!({"type": "integer"}),
+            "json_schema",
+        )
+        .expect("integers have a grammar");
         assert!(feed(&good, &["42"]).unwrap());
 
         let (status, Json(body)) = from_schema(
+            crate::off_worker::OffWorker::TEST,
             &serde_json::json!({"type": "object", "minProperties": 1}),
             "json_schema",
         )

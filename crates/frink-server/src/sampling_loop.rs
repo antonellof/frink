@@ -507,6 +507,7 @@ mod tests {
         let params = GenerationParams {
             max_tokens: 16,
             grammar: crate::grammar_request::for_request(
+                crate::off_worker::OffWorker::TEST,
                 None,
                 Some(&serde_json::json!({"type": "json_object"})),
             )

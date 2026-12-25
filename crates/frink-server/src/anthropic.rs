@@ -76,6 +76,7 @@
 //! authoritative arguments before it closes. [`MessagesStream`] owns
 //! all of that and is driven from tests with no model and no socket.
 
+use crate::off_worker::{off_worker, OffWorker};
 use crate::reply_reader::{ReplyReader, Start};
 use crate::stream_events::{events_of, with_keepalive};
 use std::collections::VecDeque;
@@ -864,7 +865,7 @@ fn prepare_prompt(
 }
 
 /// The whole request conversion for `/v1/messages`.
-fn to_chat_request(req: &MessagesRequest) -> Result<Prepared, ApiError> {
+fn to_chat_request(off: &OffWorker, req: &MessagesRequest) -> Result<Prepared, ApiError> {
     let mut prepared = prepare_prompt(&req.prompt, req.model.clone(), req.max_tokens)?;
     prepared.chat.temperature = req.temperature;
     prepared.chat.top_p = req.top_p;
@@ -879,7 +880,7 @@ fn to_chat_request(req: &MessagesRequest) -> Result<Prepared, ApiError> {
     // an OpenAI-shaped body as an unreadable protocol failure.
     prepared
         .chat
-        .validate_supported_fields()
+        .validate_supported_fields(off)
         .map_err(anthropic_shape)?;
     Ok(prepared)
 }
@@ -1484,7 +1485,9 @@ pub async fn messages(
         crate::cache_admin::check_admission(&state).map_err(anthropic_shape)?;
         let req = parsed?;
         let _ = &req.metadata;
-        let prepared = to_chat_request(&req)?;
+        // Neither wire states a grammar. The calls' is made with the
+        // parameters.
+        let prepared = off_worker(false, move |off| to_chat_request(off, &req)).await?;
         if stream {
             messages_stream(
                 Arc::clone(&state),
@@ -1557,7 +1560,7 @@ async fn messages_full(
     // Cloned once, up front: this request decodes against exactly this
     // model even if `/admin/models/load` swaps another one in halfway.
     let active = state.require_active().map_err(anthropic_shape)?;
-    let chat = prepared.chat;
+    let chat = Arc::new(prepared.chat);
     let template = active
         .generative()
         .map_err(anthropic_shape)?
@@ -1576,13 +1579,9 @@ async fn messages_full(
     // The client's own list, kept apart from `params.stop`, which the
     // template adds its end-of-turn marker to. See `caller_stop`.
     let caller_stops = chat.stop_sequences();
-    let params = chat.generation_params_for_template(
-        &template,
-        active.name(),
-        prompt.generation_prompt(),
-        active.sampler_model(),
-        attribution.priority_cap,
-    )?;
+    let params = chat
+        .served_params(&active, &prompt, attribution.priority_cap)
+        .await?;
 
     let produced = crate::decode_task::buffered(
         crate::decode_task::DecodeHandles::take(&state, &active).map_err(anthropic_shape)?,
@@ -1637,7 +1636,7 @@ async fn messages_stream(
     // runs against it, so a mid-stream model swap cannot splice two
     // checkpoints into one answer.
     let active = state.require_active().map_err(anthropic_shape)?;
-    let chat = prepared.chat;
+    let chat = Arc::new(prepared.chat);
     let template = active
         .generative()
         .map_err(anthropic_shape)?
@@ -1656,13 +1655,9 @@ async fn messages_stream(
     let posture = chat.posture_for(&active, &prompt);
     // See `messages_full`: the client's list, not the template's.
     let caller_stops = chat.stop_sequences();
-    let mut params = chat.generation_params_for_template(
-        &template,
-        &served_model,
-        prompt.generation_prompt(),
-        active.sampler_model(),
-        attribution.priority_cap,
-    )?;
+    let mut params = chat
+        .served_params(&active, &prompt, attribution.priority_cap)
+        .await?;
 
     // The same two-tier cancellation the chat stream has: the guard
     // rides with the generation task and deregisters however that task
@@ -1956,7 +1951,10 @@ pub(crate) fn frames_for(
 /// The chat request a Messages body becomes, for `text_part_tests`.
 #[cfg(test)]
 pub(crate) fn chat_request(body: Value) -> ChatCompletionRequest {
-    let prepared = to_chat_request(&serde_json::from_value(body).expect("a body"));
+    let prepared = to_chat_request(
+        crate::off_worker::OffWorker::TEST,
+        &serde_json::from_value(body).expect("a body"),
+    );
     prepared.expect("it converts").chat
 }
 
@@ -1973,7 +1971,8 @@ mod tests {
     }
 
     fn converted(value: Value) -> Prepared {
-        to_chat_request(&messages_request(value)).expect("the fixture converts")
+        to_chat_request(crate::off_worker::OffWorker::TEST, &messages_request(value))
+            .expect("the fixture converts")
     }
 
     fn text_of(message: &ChatMessage) -> String {
@@ -2524,7 +2523,8 @@ mod tests {
             "max_tokens": 0,
             "messages": [{"role": "user", "content": "hi"}],
         }));
-        let Err((status, Json(body))) = to_chat_request(&req) else {
+        let Err((status, Json(body))) = to_chat_request(crate::off_worker::OffWorker::TEST, &req)
+        else {
             panic!("max_tokens: 0 must be refused");
         };
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2604,7 +2604,7 @@ mod tests {
             "messages": [{"role": "user", "content": "hi"}],
         }))
         .unwrap();
-        let Err((status, body)) = to_chat_request(&bad) else {
+        let Err((status, body)) = to_chat_request(crate::off_worker::OffWorker::TEST, &bad) else {
             panic!("out of range");
         };
         assert_eq!(status, StatusCode::BAD_REQUEST);

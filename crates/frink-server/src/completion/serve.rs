@@ -142,14 +142,18 @@ pub(crate) async fn serve(
     state: Arc<AppState>,
     active: Arc<ActiveModel>,
     handles: DecodeHandles,
-    req: CompletionRequest,
+    req: Arc<CompletionRequest>,
     mut prompt: CompletionPrompt,
     arrival: Arrival,
 ) -> Result<Response, ApiError> {
+    let checked = Arc::clone(&req);
+    let own =
+        crate::off_worker::off_worker(req.is_constrained(), move |off| checked.constraint(off))
+            .await?;
     let defaults = active.sampler_model();
     // The request's `grammar` / `json_schema`, else the server's
     // `--grammar` / `-j` (`crate::request_defaults`).
-    let (grammar, grammar_type) = match req.constraint()? {
+    let (grammar, grammar_type) = match own {
         // No reasoning format on a raw completion, so the type gates
         // nothing here; stated for what it is (`json_schema` is
         // upstream's OUTPUT_FORMAT, `grammar` its USER).

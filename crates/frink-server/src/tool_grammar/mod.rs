@@ -103,8 +103,9 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::Json;
 use frink_models::grammar::json_schema::GrammarBuilder;
-use frink_models::grammar::{Grammar, SchemaError};
+use frink_models::grammar::{Grammar, GrammarError, SchemaError};
 
+use crate::off_worker::OffWorker;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -130,6 +131,7 @@ pub(crate) struct ToolSpec<'a> {
 /// `prompt` is the generation prompt the reply follows
 /// (`crate::prompt_input::RenderedPrompt::generation_prompt`).
 pub(crate) fn build(
+    _off: &OffWorker,
     forced: Forced<'_>,
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
@@ -174,6 +176,10 @@ fn compile(
                 .find_map(|tool| compile(std::slice::from_ref(tool), format, turn).err())
                 .unwrap_or_else(|| internal(format!("no tool alone is refused: {e}"))),
         }),
+        // A limit of the whole grammar, which is a fact about the request.
+        Err(SchemaError::Emitted(e @ GrammarError::TooManyStacks { .. })) => {
+            Err(invalid(format!("tools: {e}"), "tools"))
+        }
         // Any other is a defect in this module rather than anything the
         // caller sent.
         Err(e) => Err(internal(format!("tool-call grammar failed to build: {e}"))),
@@ -211,6 +217,10 @@ impl Compiled {
         let from = prompt.find(turn).unwrap_or(0);
         match grammar.accept_str(&prompt[from..]) {
             Ok(()) if !grammar.is_dead() => Ok(Arc::new(grammar)),
+            Err(e @ GrammarError::TooManyStacks { .. }) => Err(invalid(
+                format!("tools, read against the reply the prompt already holds: {e}"),
+                "tools",
+            )),
             _ => {
                 let tail: Vec<char> = prompt.chars().rev().take(80).collect();
                 let tail: String = tail.into_iter().rev().collect();

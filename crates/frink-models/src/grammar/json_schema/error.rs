@@ -161,6 +161,9 @@ impl From<GrammarError> for SchemaError {
                 "A \"maxLength\", \"minLength\", \"maxItems\" or \"minItems\" of 2000 or more \
                  does this, and so do some hundred optional properties in one object"
             }
+            GrammarError::TooManyRules { .. } => {
+                "Each \"maxLength\", \"maxItems\" and the like counts as many rules as it says"
+            }
             GrammarError::NestedTooDeep { .. } => {
                 "A very long property name beside \"additionalProperties\" does this, and so do \
                  more than 1000 optional properties in one object of a Gemma 4 tool"

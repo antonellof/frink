@@ -13,13 +13,19 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::Json;
 
+use crate::off_worker::off_worker;
 use crate::{ApiError, AppState, ChatCompletionRequest};
 
 pub(crate) async fn apply_template(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChatCompletionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    req.validate_supported_fields()?;
+    let req = Arc::new(req);
+    let checked = Arc::clone(&req);
+    off_worker(req.is_constrained(), move |off| {
+        checked.validate_supported_fields(off)
+    })
+    .await?;
     let active = state.require_active()?;
     let history = crate::resolve_history(&state, &req);
     let template = active.generative()?.chat_template();

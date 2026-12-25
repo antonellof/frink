@@ -81,6 +81,7 @@ mod mcp;
 mod media;
 mod metrics;
 mod model;
+mod off_worker;
 mod openai_extra;
 mod output;
 mod policy;
@@ -127,6 +128,7 @@ mod unimplemented_fields;
 mod unsupported_sampling;
 mod utf8_stream;
 
+use crate::off_worker::{off_worker, OffWorker};
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -1722,7 +1724,7 @@ impl ChatCompletionRequest {
 
     /// Reject OpenAI fields we do not implement, and `tool_choice`
     /// values that would silently lie (required / named function).
-    fn validate_supported_fields(&self) -> Result<(), ApiError> {
+    fn validate_supported_fields(&self, off: &OffWorker) -> Result<(), ApiError> {
         // An explicit zero is a client error, not "unset". Serde already
         // told them apart -- an absent field became
         // `DEFAULT_CHAT_MAX_TOKENS` -- so a 0 here is one the caller
@@ -1813,8 +1815,11 @@ impl ChatCompletionRequest {
         // `response_format` beside it. The one that used to be here
         // answered `json_schema` with "only json_object is supported"
         // and had to be kept in step with the module by hand.
-        let stated_grammar =
-            grammar_request::for_request(self.grammar.as_deref(), self.response_format.as_ref())?;
+        let stated_grammar = grammar_request::for_request(
+            off,
+            self.grammar.as_deref(),
+            self.response_format.as_ref(),
+        )?;
         // A forced `tool_choice` is served by compiling the offered tools
         // into a grammar (`tool_grammar`). What can be checked without
         // knowing which checkpoint is loaded is checked here, so the
@@ -3197,9 +3202,15 @@ async fn chat_completions(
     // "not now" whichever fields the body carries, and admitting a
     // request into a pool that is being rebuilt under it is worse than
     // refusing one that would have 400'd anyway.
-    let refusal = cache_admin::check_admission(&state)
-        .err()
-        .or_else(|| req.validate_supported_fields().err());
+    let req = Arc::new(req);
+    let refusal = match cache_admin::check_admission(&state) {
+        Err(closed) => Some(closed),
+        Ok(_) => {
+            let checked = Arc::clone(&req);
+            let check = move |off: &OffWorker| checked.validate_supported_fields(off);
+            off_worker(req.is_constrained(), check).await.err()
+        }
+    };
     if let Some(err) = refusal {
         state
             .request_errors_total
@@ -3267,7 +3278,7 @@ async fn chat_completions(
 
 async fn chat_completions_full(
     state: Arc<AppState>,
-    req: ChatCompletionRequest,
+    req: Arc<ChatCompletionRequest>,
     request_id: String,
     started: std::time::Instant,
     attribution: attribution::Attribution,
@@ -3288,13 +3299,9 @@ async fn chat_completions_full(
     // completion (#35). It also means an unparseable grammar is a 400
     // for the second caller too, rather than a 200 carrying prose
     // generated under no grammar at all.
-    let mut params = req.generation_params_for_template(
-        &template,
-        active.name(),
-        prompt.generation_prompt(),
-        active.sampler_model(),
-        attribution.priority_cap,
-    )?;
+    let mut params = req
+        .served_params(&active, &prompt, attribution.priority_cap)
+        .await?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
     let fixed_seed = active.sampler_model().request.fixed_seed(req.seed);
     // A prompt holding an image is keyed by nothing: its text carries a
@@ -3456,7 +3463,7 @@ async fn chat_completions_full(
         id: request_id.clone(),
         request_id,
         object: "chat.completion",
-        model: req.model,
+        model: req.model.clone(),
         choices: rendered,
         usage: completion.usage,
         frink_cache: cache_status,
@@ -3465,7 +3472,7 @@ async fn chat_completions_full(
 
 async fn chat_completions_stream(
     state: Arc<AppState>,
-    req: ChatCompletionRequest,
+    req: Arc<ChatCompletionRequest>,
     request_id: String,
     started: std::time::Instant,
     attribution: attribution::Attribution,
@@ -3491,13 +3498,9 @@ async fn chat_completions_stream(
     let batcher = active.batcher.clone();
     let ceiling = active.ceiling.clone();
     let metal_private_decode_gate = state.metal_private_decode_gate.clone();
-    let mut params = req.generation_params_for_template(
-        &template,
-        active.name(),
-        prompt.generation_prompt(),
-        active.sampler_model(),
-        attribution.priority_cap,
-    )?;
+    let mut params = req
+        .served_params(&active, &prompt, attribution.priority_cap)
+        .await?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
     // A client reading `choices[].index` asked for the choices
     // together, so they are decoded a token at a time rather than one
@@ -10049,7 +10052,11 @@ pub(crate) mod tests {
         let cacheable = |body: &serde_json::Value, model: crate::sampling_knobs::SamplerModel| {
             let req: ChatCompletionRequest = serde_json::from_value(body.clone()).unwrap();
             let params = req
-                .generation_params(model, crate::api_keys::PriorityCap::NONE)
+                .generation_params(
+                    crate::off_worker::OffWorker::TEST,
+                    model,
+                    crate::api_keys::PriorityCap::NONE,
+                )
                 .expect("params");
             req.is_cacheable(&params, model.request.fixed_seed(req.seed))
         };
@@ -10145,7 +10152,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let req = chat_request(body);
-            req.validate_supported_fields()
+            req.validate_supported_fields(crate::off_worker::OffWorker::TEST)
                 .map(|()| req.output_budget())
         };
         assert_eq!(
@@ -10177,6 +10184,7 @@ pub(crate) mod tests {
         }));
         let params = req
             .generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &graded_template(),
                 "Qwen3-8B",
                 "",
@@ -10300,10 +10308,11 @@ pub(crate) mod tests {
             "messages": [{"role": "user", "content": "hi"}],
             "grammar": "root ::= \"a\"+",
         }));
-        req.validate_supported_fields()
+        req.validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect("a valid grammar is a valid request");
         let params = req
             .generation_params(
+                crate::off_worker::OffWorker::TEST,
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -10324,6 +10333,7 @@ pub(crate) mod tests {
         }));
         assert!(plain
             .generation_params(
+                crate::off_worker::OffWorker::TEST,
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE
             )
@@ -10351,10 +10361,11 @@ pub(crate) mod tests {
             serde_json::json!({"type": "function", "function": {"name": "get_weather"}}),
         ] {
             let req = tool_request(choice.clone());
-            req.validate_supported_fields()
+            req.validate_supported_fields(crate::off_worker::OffWorker::TEST)
                 .unwrap_or_else(|e| panic!("{choice} is a valid request: {e:?}"));
             let params = req
                 .generation_params_for_template(
+                    crate::off_worker::OffWorker::TEST,
                     &graded_template(),
                     "Qwen3-8B",
                     "",
@@ -10395,8 +10406,10 @@ pub(crate) mod tests {
     fn an_unforced_tool_choice_leaves_the_generation_unconstrained() {
         for choice in [serde_json::json!("auto"), serde_json::json!("none")] {
             let req = tool_request(choice.clone());
-            req.validate_supported_fields().expect("still supported");
+            req.validate_supported_fields(crate::off_worker::OffWorker::TEST)
+                .expect("still supported");
             let params = match req.generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &graded_template(),
                 "Qwen3-8B",
                 "",
@@ -10424,20 +10437,24 @@ pub(crate) mod tests {
             "tool_choice": "required",
         }));
         let (status, _) = req
-            .validate_supported_fields()
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect_err("nothing to call");
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         // A name that is not on offer.
         let req =
             tool_request(serde_json::json!({"type": "function", "function": {"name": "nope"}}));
-        let (status, Json(body)) = req.validate_supported_fields().expect_err("no such tool");
+        let (status, Json(body)) = req
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+            .expect_err("no such tool");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "tool_choice");
 
         // An object that names nothing at all.
         let req = tool_request(serde_json::json!({"type": "function"}));
-        let (status, _) = req.validate_supported_fields().expect_err("names nothing");
+        let (status, _) = req
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+            .expect_err("names nothing");
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         // Two constraints on one generation.
@@ -10449,7 +10466,7 @@ pub(crate) mod tests {
             "grammar": "root ::= \"a\"+",
         }));
         let (status, _) = req
-            .validate_supported_fields()
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect_err("a grammar and a forced call are two constraints");
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
@@ -10460,6 +10477,7 @@ pub(crate) mod tests {
         // refuses, and the refusal says which format and why.
         let req = tool_request(serde_json::json!("required"));
         let (status, Json(body)) = match req.generation_params_for_template(
+            crate::off_worker::OffWorker::TEST,
             &graded_template(),
             "muse-glimmer-8b",
             "",
@@ -10486,6 +10504,7 @@ pub(crate) mod tests {
         let req = tool_request(serde_json::json!("required"));
         let params = req
             .generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &graded_template(),
                 "gemma-4-E2B-it",
                 "",
@@ -10509,12 +10528,13 @@ pub(crate) mod tests {
             "grammar": "root ::= \"a",
         }));
         let (status, Json(body)) = req
-            .validate_supported_fields()
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect_err("this does not parse");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "grammar");
         assert!(
             req.generation_params(
+                crate::off_worker::OffWorker::TEST,
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE
             )
@@ -10539,10 +10559,11 @@ pub(crate) mod tests {
                 "json_schema": {"name": "x", "schema": {"type": "boolean"}},
             },
         }));
-        req.validate_supported_fields()
+        req.validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect("a boolean schema converts");
         let params = req
             .generation_params(
+                crate::off_worker::OffWorker::TEST,
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -10567,7 +10588,7 @@ pub(crate) mod tests {
             },
         }));
         let (status, Json(body)) = req
-            .validate_supported_fields()
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect_err("minimum has no grammar in this port");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(
@@ -10579,6 +10600,7 @@ pub(crate) mod tests {
         );
         assert!(
             req.generation_params(
+                crate::off_worker::OffWorker::TEST,
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE
             )
@@ -10608,7 +10630,7 @@ pub(crate) mod tests {
             },
         }));
         let (status, Json(body)) = req
-            .validate_supported_fields()
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
             .expect_err("two constraints, one generation");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "tool_choice");
@@ -10677,6 +10699,7 @@ pub(crate) mod tests {
             let req = chat_request(body);
             let params = req
                 .generation_params(
+                    crate::off_worker::OffWorker::TEST,
                     crate::sampling_knobs::SamplerModel::absent(),
                     crate::api_keys::PriorityCap::NONE,
                 )
@@ -10727,6 +10750,7 @@ pub(crate) mod tests {
             let req = chat_request(body);
             let params = req
                 .generation_params(
+                    crate::off_worker::OffWorker::TEST,
                     crate::sampling_knobs::SamplerModel::absent(),
                     crate::api_keys::PriorityCap::NONE,
                 )
@@ -10772,7 +10796,9 @@ pub(crate) mod tests {
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 0,
         }));
-        let (status, body) = req.validate_supported_fields().expect_err("rejected");
+        let (status, body) = req
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+            .expect_err("rejected");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], serde_json::json!("max_tokens"));
     }
@@ -10842,7 +10868,9 @@ pub(crate) mod tests {
             "messages": [{"role": "user", "content": "hi"}],
             "thinking": {"type": "disable"},
         }));
-        let (status, _) = req.validate_supported_fields().expect_err("rejected");
+        let (status, _) = req
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+            .expect_err("rejected");
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -11094,7 +11122,7 @@ pub(crate) mod tests {
                 "messages": [{"role": "user", "content": "hi"}],
                 "chat_template_kwargs": {"enable_thinking": value},
             }))
-            .validate_supported_fields()
+            .validate_supported_fields(crate::off_worker::OffWorker::TEST)
         };
         for string in ["false", "true", ""] {
             let (status, Json(body)) = validate(serde_json::json!(string)).expect_err("refused");
@@ -11204,6 +11232,7 @@ pub(crate) mod tests {
             "reasoning_format": "none",
         }));
         let Err((status, Json(body))) = req.generation_params_for_template(
+            crate::off_worker::OffWorker::TEST,
             &harmony,
             "gpt-oss-20b",
             "",

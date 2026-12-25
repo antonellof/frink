@@ -524,6 +524,7 @@ mod tests {
     fn json_object_params(temperature: f32) -> GenerationParams {
         let mut p = params(temperature);
         p.grammar = crate::grammar_request::for_request(
+            crate::off_worker::OffWorker::TEST,
             None,
             Some(&serde_json::json!({"type": "json_object"})),
         )

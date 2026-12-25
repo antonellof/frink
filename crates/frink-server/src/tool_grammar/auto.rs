@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use super::wire::{parameters, Turn, HERMES_AUTO_OPEN};
 use super::{compile, invalid, ToolSpec, SELF_REFERENCE, TOO_LARGE};
+use crate::off_worker::OffWorker;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -170,6 +171,7 @@ fn refused_upstream(e: &SchemaError) -> bool {
 /// llama-server answers with, but for Gemma 4: there llama.cpp's rule
 /// takes any arguments for a schema it cannot read, and so does this one.
 pub(crate) fn build(
+    _off: &OffWorker,
     auto: AutoCalls,
     tools: &[ToolSpec<'_>],
     parallel: bool,
@@ -251,6 +253,7 @@ mod tests {
         }
         let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
         request.generation_params_for_template(
+            crate::off_worker::OffWorker::TEST,
             &PromptTemplate::as_served(source, "<s>", "</s>", serde_json::Map::new()),
             "m",
             "",
