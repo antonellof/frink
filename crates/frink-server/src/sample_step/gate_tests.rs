@@ -342,7 +342,12 @@ fn a_forced_open_template_thinks_before_the_schema_and_before_json_mode() {
 /// through the same two functions the chat route calls.
 fn json_mode(mut p: GenerationParams) -> GenerationParams {
     let format = serde_json::json!({"type": "json_object"});
-    p.grammar = crate::grammar_request::for_request(None, Some(&format)).expect("compiles");
+    p.grammar = crate::grammar_request::for_request(
+        crate::off_worker::OffWorker::TEST,
+        None,
+        Some(&format),
+    )
+    .expect("compiles");
     p.grammar_type = crate::grammar_request::type_for(None);
     p
 }

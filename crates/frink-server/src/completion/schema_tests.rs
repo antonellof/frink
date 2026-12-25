@@ -160,9 +160,13 @@ fn the_names_are_tried_in_llama_cpps_order() {
     }
 
     let mut body = json!({"prompt": "hi", "logprobs": 5, "n_probs": 0});
-    assert!(request(body.clone()).validate(false).is_ok());
+    assert!(request(body.clone())
+        .validate(crate::off_worker::OffWorker::TEST, false)
+        .is_ok());
     body["n_probs"] = Value::Null;
-    assert!(request(body).validate(false).is_err());
+    assert!(request(body)
+        .validate(crate::off_worker::OffWorker::TEST, false)
+        .is_err());
 }
 
 /// What asks for nothing upstream is served: every refused field at
@@ -172,9 +176,17 @@ fn a_field_that_asks_for_nothing_is_served() {
     for option in UNSUPPORTED {
         let mut body = json!({"prompt": "hi"});
         body[option.field] = Value::Null;
-        assert!(request(body).validate(false).is_ok(), "{}", option.field);
+        assert!(
+            request(body)
+                .validate(crate::off_worker::OffWorker::TEST, false)
+                .is_ok(),
+            "{}",
+            option.field
+        );
     }
     let body = json!({"prompt": "hi", "t_max_predict_ms": -1, "reasoning_budget_tokens": -1,
         "preserved_tokens": [], "grammar_triggers": [], "grammar_lazy": false});
-    assert!(request(body).validate(false).is_ok());
+    assert!(request(body)
+        .validate(crate::off_worker::OffWorker::TEST, false)
+        .is_ok());
 }

@@ -34,7 +34,15 @@ pub(super) fn build_one(
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
 ) -> Result<std::sync::Arc<Grammar>, ApiError> {
-    super::build(forced, tools, format, None, false, prompt_of(format))
+    super::build(
+        crate::off_worker::OffWorker::TEST,
+        forced,
+        tools,
+        format,
+        None,
+        false,
+        prompt_of(format),
+    )
 }
 
 /// Drive `text` through the grammar the way a decode loop would, one
@@ -771,4 +779,46 @@ fn a_harmony_call_is_held_to_its_schema_wherever_its_header_names_it() {
         }
         assert!(feed(grammar, &[thought, " to=functions.delete"]).is_err());
     }
+}
+
+/// A continued reply that is too much work for the grammar is refused for
+/// that, and not as one that no call can follow.
+///
+/// Sabotage: leave `TooManyStacks` out of `Compiled::start`; red.
+#[test]
+fn a_continued_reply_over_the_limit_names_the_limit() {
+    let words: Vec<String> = (0..100_000)
+        .map(|i| format!("{}{i}", "a".repeat(40)))
+        .collect();
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"word": {"enum": words}},
+        "required": ["word"],
+    });
+    let offered = [ToolSpec {
+        name: "say",
+        parameters: Some(&schema),
+    }];
+    let start = |word: &str| {
+        let call = "<|channel|>commentary to=functions.say<|message|>{\"word\": \"";
+        super::build(
+            crate::off_worker::OffWorker::TEST,
+            Forced::Any,
+            &offered,
+            ToolCallFormat::GptOss,
+            None,
+            false,
+            &format!("{}{call}{word}", harmony::PROMPT),
+        )
+        .map_err(|(status, body)| (status, body.0["error"]["message"].to_string()))
+    };
+    start("aa").expect("the call can go on");
+    let (status, why) = start(&"a".repeat(40)).expect_err("each letter keeps 100,000 ways open");
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    assert!(why.contains("too many ways open"), "{why}");
+    let (_, why) = start("b").expect_err("no word starts so");
+    assert!(
+        why.contains("no tool call of this request can follow"),
+        "{why}"
+    );
 }

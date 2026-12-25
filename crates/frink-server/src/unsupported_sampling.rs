@@ -253,9 +253,18 @@ mod tests {
                 }))
                 .expect("completion request");
 
-            let chat_status = chat.validate_supported_fields().err().map(|(s, _)| s);
-            let completions_status = completions.validate().err().map(|(s, _)| s);
-            let native_status = native.validate(false).err().map(|(s, _)| s);
+            let chat_status = chat
+                .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+                .err()
+                .map(|(s, _)| s);
+            let completions_status = completions
+                .validate(crate::off_worker::OffWorker::TEST)
+                .err()
+                .map(|(s, _)| s);
+            let native_status = native
+                .validate(crate::off_worker::OffWorker::TEST, false)
+                .err()
+                .map(|(s, _)| s);
             assert_eq!(
                 chat_status, completions_status,
                 "chat and /v1/completions disagree about {samplers}"
@@ -302,8 +311,14 @@ mod tests {
                 }))
                 .expect("completions request");
 
-            let chat_status = chat.validate_supported_fields().err().map(|(s, _)| s);
-            let completion_status = completion.validate().err().map(|(s, _)| s);
+            let chat_status = chat
+                .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+                .err()
+                .map(|(s, _)| s);
+            let completion_status = completion
+                .validate(crate::off_worker::OffWorker::TEST)
+                .err()
+                .map(|(s, _)| s);
             assert_eq!(
                 chat_status, completion_status,
                 "the two routes disagree about logit_bias {bias}"

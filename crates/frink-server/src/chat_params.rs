@@ -15,6 +15,9 @@
 use crate::chat_template;
 use crate::continuation;
 use crate::generate::GenerationParams;
+use std::sync::Arc;
+
+use crate::off_worker::{off_worker, OffWorker};
 use crate::policy;
 use crate::reasoning_budget;
 use crate::response_cache::{self, CacheKey};
@@ -93,12 +96,14 @@ impl ChatCompletionRequest {
     /// asked for.
     pub(crate) fn generation_params(
         &self,
+        off: &OffWorker,
         model: crate::sampling_knobs::SamplerModel<'_>,
         cap: crate::api_keys::PriorityCap,
     ) -> Result<GenerationParams, ApiError> {
         // The request's own constraint, else the server's `--grammar` /
         // `-j` (`crate::request_defaults`).
         let (grammar, grammar_type) = match grammar_request::for_request(
+            off,
             self.grammar.as_deref(),
             self.response_format.as_ref(),
         )? {
@@ -182,6 +187,35 @@ impl ChatCompletionRequest {
         })
     }
 
+    /// Whether its grammar is the request's to choose
+    /// ([`crate::off_worker::off_worker`]).
+    pub(crate) fn is_constrained(&self) -> bool {
+        self.grammar.is_some() || self.response_format.is_some() || !self.tools.is_empty()
+    }
+
+    /// [`Self::generation_params_for_template`] for the model a handler has
+    /// pinned and the prompt it has rendered, off the async workers.
+    pub(crate) async fn served_params(
+        self: &Arc<Self>,
+        active: &Arc<crate::ActiveModel>,
+        prompt: &crate::prompt_input::RenderedPrompt,
+        cap: crate::api_keys::PriorityCap,
+    ) -> Result<GenerationParams, ApiError> {
+        let (req, active) = (Arc::clone(self), Arc::clone(active));
+        let reply = prompt.generation_prompt().to_string();
+        off_worker(self.is_constrained(), move |off| {
+            req.generation_params_for_template(
+                off,
+                &active.generative()?.chat_template(),
+                active.name(),
+                &reply,
+                active.sampler_model(),
+                cap,
+            )
+        })
+        .await
+    }
+
     /// Like [`Self::generation_params`], plus architecture-default stop
     /// strings (Gemma IT emits `<end_of_turn>` before `<eos>`) and, for a
     /// forced `tool_choice`, the grammar that makes it forced.
@@ -199,13 +233,14 @@ impl ChatCompletionRequest {
     /// grammar of the calls starts where that message stops.
     pub(crate) fn generation_params_for_template(
         &self,
+        off: &OffWorker,
         template: &chat_template::PromptTemplate,
         served_model: &str,
         generation_prompt: &str,
         model: crate::sampling_knobs::SamplerModel<'_>,
         cap: crate::api_keys::PriorityCap,
     ) -> Result<GenerationParams, ApiError> {
-        let mut params = self.generation_params(model, cap)?;
+        let mut params = self.generation_params(off, model, cap)?;
         // The served model, not the request's `model` field -- see this
         // function's doc. Same name `OutputPosture::resolve` reads the
         // answer back with, so the count and the split cannot disagree
@@ -266,6 +301,7 @@ impl ChatCompletionRequest {
             };
             let format = template.tool_call_format(served_model);
             params.grammar = Some(tool_grammar::build(
+                off,
                 forced,
                 &self.tool_specs(),
                 format,
@@ -283,8 +319,13 @@ impl ChatCompletionRequest {
             // `auto`, as llama-server runs it. A request that states a
             // constraint of its own keeps that one.
             let parallel = auto.parallel(self.parallel_tool_calls);
-            params.grammar =
-                tool_grammar::auto::build(auto, &self.tool_specs(), parallel, generation_prompt)?;
+            params.grammar = tool_grammar::auto::build(
+                off,
+                auto,
+                &self.tool_specs(),
+                parallel,
+                generation_prompt,
+            )?;
             if params.grammar.is_some() {
                 params.grammar_type = grammar_request::GrammarType::ToolCalls;
                 if parallel || auto.format() == policy::parser::ToolCallFormat::Qwen3Coder {
@@ -420,6 +461,7 @@ mod tests {
 
         let thinks = req
             .generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &template,
                 "Qwen3-8B",
                 "",
@@ -434,6 +476,7 @@ mod tests {
 
         let plain = req
             .generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &template,
                 "Llama-3.2-1B-Instruct",
                 "",
@@ -472,6 +515,7 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             chat_request(body)
                 .generation_params_for_template(
+                    crate::off_worker::OffWorker::TEST,
                     &template,
                     "Qwen3-8B",
                     "",
@@ -528,6 +572,7 @@ mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             chat_request(body).generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &template,
                 "oracle",
                 "",
@@ -681,6 +726,7 @@ mod tests {
         }));
         let params = req
             .generation_params_for_template(
+                crate::off_worker::OffWorker::TEST,
                 &chat_template::PromptTemplate::plain(),
                 "DeepSeek-R1-Distill-Qwen-1.5B",
                 "",
@@ -715,9 +761,11 @@ mod tests {
                 "messages": [{"role": "user", "content": "hi"}],
                 key: 2000,
             }));
-            req.validate_supported_fields().expect("accepted");
+            req.validate_supported_fields(crate::off_worker::OffWorker::TEST)
+                .expect("accepted");
             let params = req
                 .generation_params_for_template(
+                    crate::off_worker::OffWorker::TEST,
                     &template,
                     "DeepSeek-R1-Distill-Qwen-1.5B",
                     "",
@@ -749,6 +797,7 @@ mod tests {
             let req = chat_request(body);
             let params = req
                 .generation_params_for_template(
+                    crate::off_worker::OffWorker::TEST,
                     &template,
                     "DeepSeek-R1-Distill-Qwen-1.5B",
                     "",
@@ -784,6 +833,7 @@ mod tests {
             "reasoning_budget_tokens": 0,
         }));
         let Err((status, body)) = req.generation_params_for_template(
+            crate::off_worker::OffWorker::TEST,
             &template,
             "gpt-oss-20b",
             "",
@@ -798,6 +848,7 @@ mod tests {
             .unwrap()
             .contains("reasoning_budget_tokens"));
         req.generation_params_for_template(
+            crate::off_worker::OffWorker::TEST,
             &template,
             "Llama-3.2-1B-Instruct",
             "",

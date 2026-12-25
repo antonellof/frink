@@ -45,6 +45,7 @@
 //! table: they do nothing while their switch is off, and their switch
 //! is in it.
 
+use crate::off_worker::{off_worker, OffWorker};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -307,9 +308,26 @@ impl CompletionRequest {
         self.stream.unwrap_or(false)
     }
 
+    /// Whether the request asks for a grammar, so has one to compile.
+    pub(crate) fn is_constrained(&self) -> bool {
+        self.grammar.is_some() || self.json_schema.is_some()
+    }
+
+    /// [`Self::validate`], off the async workers.
+    pub(crate) async fn validated(
+        self: &Arc<Self>,
+        has_prefix_cache: bool,
+    ) -> Result<(), ApiError> {
+        let req = Arc::clone(self);
+        off_worker(self.is_constrained(), move |off| {
+            req.validate(off, has_prefix_cache)
+        })
+        .await
+    }
+
     /// Refuse everything this server does not implement, by name,
     /// before any prompt is tokenized.
-    pub(crate) fn validate(&self, has_prefix_cache: bool) -> Result<(), ApiError> {
+    pub(crate) fn validate(&self, off: &OffWorker, has_prefix_cache: bool) -> Result<(), ApiError> {
         crate::logit_bias::LogitBias::parse(self.logit_bias.as_ref(), "/completion")?;
         // Parsed here as well as in `sampling_knobs` -- the same
         // function both times -- so a chain naming a sampler this
@@ -352,7 +370,7 @@ impl CompletionRequest {
         }
         // Compiled here so an unparseable grammar, or a schema with a
         // keyword that has none, is a 400 before any work happens.
-        self.constraint()?;
+        self.constraint(off)?;
         Ok(())
     }
 
@@ -368,7 +386,10 @@ impl CompletionRequest {
     /// ranked: upstream silently prefers `grammar` and drops the schema,
     /// which is a 200 whose answer need not match the schema the caller
     /// sent.
-    fn constraint(&self) -> Result<Option<Arc<frink_models::grammar::Grammar>>, ApiError> {
+    fn constraint(
+        &self,
+        off: &OffWorker,
+    ) -> Result<Option<Arc<frink_models::grammar::Grammar>>, ApiError> {
         match (&self.grammar, &self.json_schema) {
             (Some(g), Some(_)) if !g.trim().is_empty() => Err(crate::invalid_request(
                 "a \"grammar\" and a \"json_schema\" are two different constraints on the same \
@@ -376,9 +397,9 @@ impl CompletionRequest {
                 "json_schema",
             )),
             (_, Some(schema)) => {
-                crate::grammar_request::from_schema(schema, "json_schema").map(Some)
+                crate::grammar_request::from_schema(off, schema, "json_schema").map(Some)
             }
-            (grammar, None) => crate::grammar_request::for_request(grammar.as_deref(), None),
+            (grammar, None) => crate::grammar_request::for_request(off, grammar.as_deref(), None),
         }
     }
 }
@@ -402,7 +423,8 @@ pub(crate) async fn completion(
     // even if `/admin/models/load` swaps another in halfway through.
     let active = state.require_active()?;
     let handles = DecodeHandles::take(&state, &active)?;
-    req.validate(handles.has_prefix_cache())?;
+    let req = Arc::new(req);
+    req.validated(handles.has_prefix_cache()).await?;
 
     let text = req.prompt_text()?;
     let prompt = match req.multimodal_data() {
@@ -548,7 +570,7 @@ mod tests {
             "cache_prompt": true,
         }));
         stock
-            .validate(false)
+            .validate(crate::off_worker::OffWorker::TEST, false)
             .expect("every one of these asks for nothing");
     }
 
@@ -567,9 +589,10 @@ mod tests {
                 "additionalProperties": false,
             },
         }));
-        req.validate(false).expect("this schema converts");
+        req.validate(crate::off_worker::OffWorker::TEST, false)
+            .expect("this schema converts");
         let grammar = req
-            .constraint()
+            .constraint(crate::off_worker::OffWorker::TEST)
             .expect("and compiles")
             .expect("into a grammar");
         let mut good = (*grammar).clone();
@@ -591,7 +614,7 @@ mod tests {
             "prompt": "hi",
             "json_schema": {"type": "object", "patternProperties": {"^a": {}}},
         }))
-        .validate(false)
+        .validate(crate::off_worker::OffWorker::TEST, false)
         .expect_err("patternProperties has no grammar");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(
@@ -613,7 +636,7 @@ mod tests {
             "grammar": "root ::= \"a\"",
             "json_schema": {"type": "boolean"},
         }))
-        .validate(false)
+        .validate(crate::off_worker::OffWorker::TEST, false)
         .expect_err("two constraints, one generation");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body.0["error"]["param"], "json_schema");
@@ -621,13 +644,13 @@ mod tests {
         // Each alone is still served, so the refusal is about the pair.
         assert!(
             request(json!({"prompt": "hi", "grammar": "root ::= \"a\""}))
-                .constraint()
+                .constraint(crate::off_worker::OffWorker::TEST)
                 .unwrap()
                 .is_some()
         );
         assert!(
             request(json!({"prompt": "hi", "json_schema": {"type": "boolean"}}))
-                .constraint()
+                .constraint(crate::off_worker::OffWorker::TEST)
                 .unwrap()
                 .is_some()
         );
@@ -665,7 +688,7 @@ mod tests {
             let mut body = json!({"prompt": "hi"});
             body[field] = value.clone();
             let (status, message) = request(body)
-                .validate(false)
+                .validate(crate::off_worker::OffWorker::TEST, false)
                 .expect_err("{field} asks for something this server lacks");
             assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{field}");
             assert!(
@@ -695,7 +718,7 @@ mod tests {
     #[test]
     fn a_field_neither_server_defines_is_ignored() {
         request(json!({"prompt": "hi", "some_client_extension": 7}))
-            .validate(false)
+            .validate(crate::off_worker::OffWorker::TEST, false)
             .expect("nothing to refuse");
     }
 
@@ -704,15 +727,15 @@ mod tests {
     #[test]
     fn cache_prompt_false_is_refused_only_where_it_cannot_be_kept() {
         request(json!({"prompt": "hi", "cache_prompt": false}))
-            .validate(false)
+            .validate(crate::off_worker::OffWorker::TEST, false)
             .expect("no prefix cache: nothing is reused, so the promise holds");
         let (status, _) = request(json!({"prompt": "hi", "cache_prompt": false}))
-            .validate(true)
+            .validate(crate::off_worker::OffWorker::TEST, true)
             .expect_err("a configured prefix cache reuses regardless");
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         // The default is a permission and is always servable.
         request(json!({"prompt": "hi", "cache_prompt": true}))
-            .validate(true)
+            .validate(crate::off_worker::OffWorker::TEST, true)
             .expect("true is upstream's default");
     }
 

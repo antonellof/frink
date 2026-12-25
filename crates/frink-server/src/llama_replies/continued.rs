@@ -90,7 +90,9 @@ fn read_of(
     }
     let mut request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
     request.tools = spec.tools.clone();
-    request.validate_supported_fields().unwrap();
+    request
+        .validate_supported_fields(crate::off_worker::OffWorker::TEST)
+        .unwrap();
     let format = case
         .reasoning
         .as_deref()
