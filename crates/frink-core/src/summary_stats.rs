@@ -44,7 +44,7 @@ pub fn mean_of_present<I: IntoIterator<Item = Option<f64>>>(values: I) -> Option
         sum += value;
         count += 1;
     }
-    (count > 0).then(|| sum / count as f64)
+    (count > 0).then_some(sum / count as f64)
 }
 
 #[cfg(test)]
