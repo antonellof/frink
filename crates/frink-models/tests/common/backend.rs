@@ -166,7 +166,7 @@ pub fn pin_backend(want: Backend) {
 /// Measured (2026-10-28, M2 Pro, the 631 `metal-golden` comparisons the
 /// graph suites print): p50 2.9e-5, p90 2.9e-3, p99 6.4e-2, continuous
 /// to 6.4e-2 (`hrm_text` prefill), then nothing until 2.3e-1, where the
-/// fixtures `decode_step_graphs`' `KNOWN_METAL_DIVERGENCES` lists begin.
+/// fixtures that diverged then began (fixed since).
 /// The continuous part is f16 rounding: the prefill GEMM stages both
 /// operands as `half` (prefill p50 6.4e-4) and the device KV is f16,
 /// where the goldens were made with f32 KV.
