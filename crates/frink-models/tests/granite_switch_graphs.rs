@@ -54,7 +54,7 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_models::adapter_switch::{AdapterSwitch, LoraBank};
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 const SWITCH: &str = "granite_switch";
 const SOFT: &str = "granite_switch_soft";
@@ -360,7 +360,7 @@ fn each_seam_is_visible_in_the_logits() {
 #[test]
 fn token_arrays_that_miss_an_adapter_are_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(SHORT_IDS)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(msg.contains("(3 activate, 2 substitute)"), "{msg}");
@@ -372,7 +372,7 @@ fn token_arrays_that_miss_an_adapter_are_refused_by_name() {
 fn a_layer_without_one_of_its_lora_tensors_is_refused() {
     let path = graph_fixture_path(NO_DOWN_B);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("the keys are all there");
+    let config = common::golden_config(&file).expect("the keys are all there");
     let msg = match Decoder::from_gguf(&path, config) {
         Ok(_) => panic!("loaded a file libllama refuses"),
         Err(e) => e.to_string(),

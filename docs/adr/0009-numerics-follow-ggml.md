@@ -90,8 +90,9 @@ frink uses.
   arguments (out of order, missing, undeclared, a string without quotes)
   or for what stands between it and the call before. And text from a
   channel other than `thought`, or from a stray `<channel|>`, on is kept.
-- CPU attention over an f16 cache is ggml's flash attention for the
-  shape llama.cpp picks: under 64 query rows (every decode step) the
+- CPU attention is ggml's flash attention for the shape llama.cpp picks,
+  over an f16 cache and over an f32 one, whose K and V it casts to f16
+  first (#908): under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's
   `ggml_vec_dot_f16_f32` form and the V accumulator in f32
   (`frink_core::attention::ggml_fa`); from
@@ -116,10 +117,9 @@ frink uses.
   what the oracle runs (#759). Measured against libllama
   at the pin on Apple silicon: Inkling-2-Mini Q8_0 is bit for bit on the
   first token and a 16-step decode (#693).
-- Inkling 2's attention over an f32 cache is ggml's non-flash graph,
-  what llama.cpp runs with flash attention off
-  (`frink_core::attention::ggml_kq`): `ggml_vec_dot_f32` over every
-  cell of the cache's `n_kv`, which `get_n_kv` pads to a multiple of
+- CPU attention with `-fa off`, over an f32 cache, is llama.cpp's graph
+  without flash attention (`frink_core::attention::ggml_kq`):
+  `ggml_vec_dot_f32` over every cell of the cache's `n_kv`, which `get_n_kv` pads to a multiple of
   256 (the empty cells zero and masked), `soft_max_ext` with the bias
   as the mask and the zero sink in its max, then `v^T` times the
   weights by the kernel the ubatch selects. The padding is part of the
@@ -127,6 +127,18 @@ frink uses.
   #759 frink took its f32 online kernel there, which left the
   `inkling2_loop_metal_tiny` fixture (128-wide heads) at decode KL
   1.6e-5 on Apple silicon and WRONG on x86; it is KL 0 on both now.
+  A key's cell picks its lane, so a layer whose window has dropped rows
+  passes the cell its first row would have in a cache that never dropped
+  one (`KvCache::first_cell`). That is llama.cpp's cell until its own
+  window cache wraps, after the window plus one ubatch, padded to 256
+  cells. Past that llama.cpp reuses freed cells from the front, which
+  frink does not follow: the same keys take part, and the products and
+  the sums may add them in another order. With a 256-cell window cache
+  on an M5 Max, over f32, 248 steps stop short of the wrap and 1000 go
+  past it. The worst KL goes from 4.56e-5 to 4.99e-4 on
+  `smallthinker_swa2`, with two tie flips, both after the wrap, and from
+  1.8e-11 to 1.6e-10 on `granite_swa`. The wrap is the likely cause and
+  has not been isolated.
 - A Q8_0 row against Q8_0 activations on x86 AVX2 is
   `ggml_vec_dot_q8_0_q8_0`'s sum (`frink_quant::ggml_x86_q8_0`): eight
   `i32` lanes of four products a block, fused as f32 into eight lanes
@@ -388,12 +400,12 @@ enter: the pin gives the same logits at 64 and 512
 | CPU decode over 512 or more cells | split-KV flash attention: one chunk per thread, each with its own f32 accumulator, merged in f32 | the one-chunk kernel over the whole range | on DeepSeek-V4, whose padded raw and block caches make 512 cells from the first token: `deepseek4_tiny` over 290 decode steps is at most 2.4e-8 nats from a four-thread libllama and KL 0 from a one-thread one. `deepseek41` pads to 256 cells, so it starts once a decode passes 256: on an M5 Max its F32 fixture is at most 4.9e-8 nats off over 32 steps, but an int8 activation can turn that last bit into a whole step, up to 0.59 nats on `deepseek41_mxfp4_tiny` from 260 tokens. Against a one-thread libllama (`LLAMA_LOGITS_THREADS=1`) its three fixtures are KL 0 at all 56 prompt lengths tried from 1 to 300 tokens, so llama.cpp's answers at two thread counts are as far apart. On InternVL3-1B Q8_0 through a tiled image (1297 positions) libllama at four threads is up to KL 7.4e-3 from itself at one, and frink within 5.4e-12 of one (docs/plans/multimodal.md, step 7). Not measured elsewhere. The chunk boundaries follow llama.cpp's thread count, which frink cannot know |
 | CPU attention with sinks, or a chunked window, from 64 query rows, outside DeepSeek-V4 and V4.1 | the tiled f32 kernel | the per-query f32 online kernel | not measured on those. The DeepSeek engine runs the tiled kernel (`ggml_fa::tiled::attend_cells`): with the online one `deepseek41_mxfp4_tiny` was 0.44 nats from libllama at 64 tokens, an output difference of 1e-6 that the next int8 activation turned into a step |
 | CPU products of a quantized 3D weight, outside DeepSeek-V4 and V4.1 (the MLA `attn_k_b` and `attn_v_b` of `deepseek2` and its relatives) | ggml repacks 2D weights only, so these run the generic product: `tinyBLAS` from two columns where it has the type, else `vec_dot` | the kernels of a 2D weight | not measured on those. DeepSeek-V4's `attn_output_a` runs the generic product (`WeightMatrix::apply_unpacked`): with the repacked one `deepseek41_q8_tiny` was 6e-2 nats off at 99 tokens on an M5 Max, and is at KL 0 now. Its Q4_0 rows still take the 2D kernel |
+| Grok on the CPU over a cache that is not f32 | turns flash attention off whatever `-fa` says (`llama_init_from_model`) and runs its `mul_mat` graph over f16 K and V | the flash kernels, with a warning; over `-ctk f32 -ctv f32` the `mul_mat` graph, as llama.cpp (`ggml_kq` is written for f32 rows) | at most 2.75e-8 nats over 32 steps on the three Grok fixtures |
 | CPU attention on AVX-512 | the one-chunk `ggml_vec_dot_f16_f32` in 16-lane registers | the one-chunk dot in AVX's 8-lane form | not measured: CI's oracle build has AVX-512 off. The tiled kernel's softmax is `ggml_vec_soft_max_f32` per ISA since #407 (`ggml_f32::vec_soft_max`: four lanes closed by `vaddvq_f32` on NEON, eight by `hsum8` on AVX2), where it had kept the NEON form on x86; `the_tiled_kernel_reproduces_libllamas_kqv_out_bit_for_bit` goes red with eight lanes on aarch64 |
 | CPU one-chunk flash attention on x86 (AVX2) | `ggml_compute_forward_flash_attn_ext_f16_one_chunk` as GCC 13 builds it | `ggml_fa`'s online kernel | under 64 query rows over an f16 cache, up to 1.7e-7 relative on a few output rows of the DeepSeek fixtures (20 tokens, GCC 13.3 build of the pin under QEMU); the cause is not found. No fixture's decode moves. Other architectures not measured |
 | CPU GeGLU | `GGML_GELU_FP16`: the gate rounded to f16 and looked up in a tanh-GELU table, `0` at or below -10 and the identity at or above 10, on every ISA | `x / (1 + exp(-2u))` through the `ggml_v_expf` polynomial on NEON, AVX2 and SSE2 (the last on x86_64 without AVX2, #733), the libm tanh form elsewhere | not measured; the rewrite is held to the f64 reference in `geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace` |
 | CPU SwiGLU | `ggml_v_silu` lanes (AVX-512, AVX2, SSE2 or NEON, per build) with `ggml_v_expf`'s overflow branch, and libm `expf` for the last `n mod lanes` elements | the same polynomial on NEON, AVX2 and SSE2, a two-sided clamp with a select in place of the overflow branch, and the tail computed as one lane of the body | not measured |
 | CPU BF16 matmuls on AVX-512 | `ggml_vec_dot_bf16` and the BF16 `tinyBLAS` in 16-lane registers, or `_mm512_dpbf16_ps` with AVX512-BF16 | the AVX2 forms (`frink_core::ggml_bf16`) that CI's oracle build runs | not measured |
-| CPU attention over an f32 cache (`--ctk f32 --ctv f32`) | casts K and V to f16 before flash attention; with `-fa off`, the non-flash graph over f32 | keeps them f32: Inkling 2 with the non-flash graph (`ggml_kq`, bit for bit against libllama with `-fa off`, the oracle's configuration), every other architecture with the f32 online kernel. An f32 half beside a half of another type is cast to f16 as llama.cpp casts it (`KvTypes::attention`, #788) | on InternVL3-1B Q8_0 text (22 tokens, 32 steps, one thread) KL 1.7e-3 at the first token and 1.3e-2 at worst against the flash-attention default, where the default f16 cache is at most 2.3e-12. A single step and a batch of one run two kernels here (online softmax, blocked), and differ by up to 1.0 in the logits on Qwen3-4B Q4_K_M; over f16 they are bit-equal (#908) |
 | RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K; DeepSeek-V4 runs `rope_yarn` itself (`attention::Yarn`) | meant to be the same values in exact arithmetic. The last bit is enough to move an int8 activation by a step: with the divisors DeepSeek-V4's Q8_0 fixture was up to 4.2e-3 nats from libllama at one decode step, with `rope_yarn` KL 0. Not measured on the architectures that still use them |
 | Metal prefills of up to 16 tokens through the vision tower's GEMM (`frink_metal::vision`) | the few-row MMA kernels, as `frink_metal::few_row` runs them for every other matmul (#902) | the half-staged GEMM at any row count | not measured; a tower has more patches than that, so only its smallest batches differ |
 | Inkling's routed experts on Metal in a prefill of 32 tokens or more (`frink_metal::inkling`) | `mul_mm_id`, half-staged, as every other routed layer here takes it (`frink_metal::few_row::id_path`, #909) | `mul_mv_id` in f32, since the engine runs a prompt token by token | against the exact product, about 1e-7 where `mul_mm_id` is about 3e-4 |

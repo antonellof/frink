@@ -476,6 +476,8 @@ pub fn load_kimi_gguf_checkpoint(
     model_cfg: &crate::config::ModelConfig,
     hp: &KimiGgufHparams,
 ) -> Result<KimiDecoderWeights, LoadError> {
+    crate::refuse_flash_attn_off("Kimi K3")
+        .map_err(|e| LoadError::UnsupportedFeature("kimi-k3".to_string(), e))?;
     let embedding_matrix = load_weight_matrix(file, "token_embd.weight")?;
     let embedding = match embedding_matrix {
         WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t,
@@ -914,6 +916,8 @@ mod tests {
         // combination `load_kimi_gguf_layer` must dispatch correctly.
         let model_cfg = crate::config::ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+            flash_attn: Default::default(),
+            flash_attn_forced_off: false,
             // Kimi's stack has no per-layer RoPE gate; llama.cpp writes
             // no `use_rope` for it (`crate::rope_layers`).
             rope_layers: crate::rope_layers::RopeLayers::All,

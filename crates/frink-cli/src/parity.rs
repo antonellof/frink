@@ -194,6 +194,10 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
     // than leaving it to the environment: a Metal-vs-llama-CPU verdict
     // has two possible causes and must not be read as one.
     println!("{}", int_dot_line());
+    println!(
+        "{}",
+        crate::verify_engine::attention_line(Path::new(&path))?
+    );
     let backend = frink_core::weight_matrix::active_backend();
     let ref_ngl = reference_ngl(std::env::var("LLAMA_LOGITS_NGL").ok().as_deref());
     let ref_side = ref_ngl.map_or_else(|| "cpu".to_string(), |n| format!("ngl {n}"));

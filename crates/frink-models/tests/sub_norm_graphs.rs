@@ -58,7 +58,7 @@ use common::{
     load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::config::RopeLayout;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 const BITNET: &str = "bitnet";
 const BITNET_SCALES: &str = "bitnet_scales";
@@ -298,7 +298,7 @@ fn a_file_carrying_per_tensor_weight_scales_is_refused_by_name() {
     );
     let path = graph_fixture_path(BITNET_SCALES);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("the header is a plain bitnet header");
+    let config = common::golden_config(&file).expect("the header is a plain bitnet header");
     assert!(config.block_sub_norms);
     let msg = match Decoder::from_gguf(&path, config) {
         Ok(_) => panic!("a file with per-tensor scales loaded"),

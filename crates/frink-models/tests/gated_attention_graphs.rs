@@ -69,7 +69,6 @@ use common::{
 };
 use frink_models::attn_gate::{GateAct, GateWidth};
 use frink_models::layer_shapes::AttnShape;
-use frink_models::ModelConfig;
 
 const AFMOE: &str = "afmoe";
 const LAGUNA: &str = "laguna";
@@ -421,7 +420,7 @@ fn spark25_without_a_swa_rope_base_matches_llama_cpp() {
 #[test]
 fn spark25_without_its_window_key_is_refused() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path("spark25_nowindow")).expect("opens");
-    match ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(frink_models::LoadError::UnsupportedFeature(_, msg)) => {
             assert!(msg.contains("attention.sliding_window"), "{msg}");
             assert!(msg.contains("spark2-5.cpp:5"), "{msg}");
@@ -692,7 +691,7 @@ fn a_swa_rotary_width_differing_from_the_full_one_is_served_per_layer() {
 fn a_window_together_with_a_rope_scaling_is_refused_as_the_olmo3_rule() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path("laguna_swa_yarn")).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused at the header");
+    let err = common::golden_config(&file).expect_err("refused at the header");
     let msg = format!("{err}");
     assert!(msg.contains("sliding window"), "{msg}");
     assert!(msg.contains("yarn"), "{msg}");

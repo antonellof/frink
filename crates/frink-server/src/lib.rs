@@ -11622,6 +11622,8 @@ pub(crate) mod tests {
 
         let model_cfg = frink_models::ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+            flash_attn: Default::default(),
+            flash_attn_forced_off: false,
             rope_layers: frink_models::rope_layers::RopeLayers::All,
             layer_shapes: frink_models::layer_shapes::LayerShapes::Uniform,
             name: "synthetic-kimi-server-test",

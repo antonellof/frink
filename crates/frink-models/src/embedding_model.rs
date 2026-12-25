@@ -258,6 +258,8 @@ impl EmbeddingModel {
         // with an `UnconsumedTensors` refusal listing tensors frink
         // does in fact read. `read_bert_hparams` touches metadata only,
         // so asking for the geometry twice costs nothing.
+        crate::refuse_flash_attn_off(&arch)
+            .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
         let hp = read_bert_hparams(&file)?;
         let rank_head = load_rank_head(&file, &hp.arch, hp.n_embd, hp.layer_norm_eps)?;
         let encoder = load_bert_encoder(&file)?;

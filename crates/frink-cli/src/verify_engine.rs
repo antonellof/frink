@@ -5,6 +5,7 @@
 //! sampling changes. Raw prompt, no chat template, greedy argmax.
 
 use anyhow::Context;
+use frink_core::attention::FlashAttn;
 use frink_core::cache::KvCache;
 use frink_gguf::ShardedGguf;
 use frink_models::config::ModelConfig;
@@ -209,6 +210,78 @@ pub fn teacher_forced_logits(
     )
 }
 
+/// What frink's host attention does beside the reference's, whose flash
+/// attention `LLAMA_LOGITS_FLASH_ATTN=0` turns off
+/// (`tools/llama_logits.c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attention {
+    /// Both sides run flash attention.
+    Flash,
+    /// Both sides run the graph without it.
+    MulMat,
+    /// The reference runs without it and frink with it: frink has that
+    /// graph over an f32 cache only.
+    FlashAgainstMulMat,
+    /// The engine's own softmax, neither of llama.cpp's graphs.
+    Own,
+}
+
+impl Attention {
+    fn of(arch: &str, types: frink_core::kv_store::KvTypes, reference_off: bool) -> Self {
+        let own =
+            arch == "glm-dsa" || matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla));
+        // llama.cpp turns it off for Grok by itself.
+        let off = reference_off || arch == "grok";
+        match (own, off) {
+            (true, _) => Self::Own,
+            (false, false) => Self::Flash,
+            (false, true) if FlashAttn::Off.refusal(types).is_none() => Self::MulMat,
+            (false, true) => Self::FlashAgainstMulMat,
+        }
+    }
+
+    /// For this process's `LLAMA_LOGITS_FLASH_ATTN`.
+    pub fn of_run(arch: &str, types: frink_core::kv_store::KvTypes) -> Self {
+        let off = std::env::var("LLAMA_LOGITS_FLASH_ATTN").is_ok_and(|v| v == "0");
+        Self::of(arch, types, off)
+    }
+
+    fn flash_attn(self) -> FlashAttn {
+        match self {
+            Self::MulMat => FlashAttn::Off,
+            Self::Flash | Self::FlashAgainstMulMat | Self::Own => FlashAttn::Auto,
+        }
+    }
+
+    /// The report's line, which says when the two sides differ.
+    pub fn line(self) -> &'static str {
+        match self {
+            Self::Flash => "attention: flash attention on both sides",
+            Self::MulMat => "attention: without flash attention on both sides (mul_mat graph)",
+            Self::FlashAgainstMulMat => {
+                "attention: NOT the same graph. llama.cpp runs without flash attention, frink \
+                 with it: frink has the other graph for an f32 cache only (FRINK_CTK=f32 \
+                 FRINK_CTV=f32)"
+            }
+            Self::Own => {
+                "attention: NOT the same graph. This engine has a softmax of its own, which \
+                 follows neither the cache type nor flash attention"
+            }
+        }
+    }
+}
+
+/// [`Attention::line`] for the model at `path`.
+pub fn attention_line(path: &Path) -> anyhow::Result<&'static str> {
+    let file = ShardedGguf::open(path)?;
+    let arch = file
+        .metadata_str("general.architecture")
+        .unwrap_or_default();
+    let types = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
+        .map_err(anyhow::Error::msg)?;
+    Ok(Attention::of_run(arch, types).line())
+}
+
 /// ONE engine dispatch for prefill and decode. Row 0 is the last
 /// prompt position, row `i` the position after `forced[i - 1]`.
 fn forced_logits(
@@ -243,6 +316,9 @@ fn forced_logits(
             rope.flags()
         );
     }
+    let types = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
+        .map_err(anyhow::Error::msg)?;
+    let flash_attn = Attention::of_run(arch, types).flash_attn();
     if GEMMA4_ARCHES.contains(&arch) {
         let served = load_gemma4_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Gemma4(engine) = served else {
@@ -253,6 +329,7 @@ fn forced_logits(
         engine.kv_dtype = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
             .and_then(|types| frink_models::engine_kv_dtype("Gemma-4", types))
             .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = flash_attn;
         return Ok(engine_rows(&engine, prompt, forced));
     }
     // Inkling 2 on its own engine, token by token, on the host store the
@@ -263,7 +340,9 @@ fn forced_logits(
         let ServedEngine::Inkling2(engine) = served else {
             anyhow::bail!("expected Inkling2Engine for an inkling2 checkpoint");
         };
-        return Ok(engine_rows(engine.as_ref(), prompt, forced));
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return Ok(engine_rows(&engine, prompt, forced));
     }
     // DeepSeek-V4 and V4.1 likewise, their experts streamed when the variable the
     // run command reads says so.
@@ -278,6 +357,7 @@ fn forced_logits(
         engine.kv_dtype = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
             .and_then(|types| frink_models::engine_kv_dtype("DeepSeek-V4", types))
             .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = flash_attn;
         return Ok(engine_rows(&engine, prompt, forced));
     }
     // And Mistral 5.
@@ -288,7 +368,9 @@ fn forced_logits(
         let ServedEngine::Nemochonk(engine) = served else {
             anyhow::bail!("expected NemochonkEngine for a nemochonk checkpoint");
         };
-        return Ok(engine_rows(engine.as_ref(), prompt, forced));
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return Ok(engine_rows(&engine, prompt, forced));
     }
     // The MLA engine (`deepseek2` / `mistral4` / `plm`) has one body,
     // token by token, so its prefill is a decode loop; the distribution
@@ -320,8 +402,8 @@ fn forced_logits(
     // the K and V types `FRINK_CTK` and `FRINK_CTV` name, which it reads
     // too, so this side keeps the host store llama.cpp would: like for
     // like.
-    config.kv_types = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
-        .map_err(anyhow::Error::msg)?;
+    config.kv_types = types;
+    config.flash_attn = flash_attn;
     let decoder = Decoder::from_gguf(path, config)?;
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
     let mut rows = vec![decoder.forward_batch_last(prompt, 0, &mut caches)];
@@ -482,7 +564,46 @@ fn stretch_prompt(
 
 #[cfg(test)]
 mod tests {
-    use super::{llama_n_ctx, stretch_prompt, top2};
+    use super::{llama_n_ctx, stretch_prompt, top2, Attention};
+    use frink_core::attention::FlashAttn;
+    use frink_core::kv_store::{KvDtype, KvTypes};
+
+    /// Which graph each side runs, and that the line says so whenever
+    /// the two differ.
+    #[test]
+    fn the_attention_line_names_every_run_whose_graphs_differ() {
+        let f32s = KvTypes::same(KvDtype::F32);
+        let f16s = KvTypes::same(KvDtype::F16);
+        for (arch, types, off, want, setting) in [
+            ("llama", f16s, false, Attention::Flash, FlashAttn::Auto),
+            ("llama", f32s, false, Attention::Flash, FlashAttn::Auto),
+            ("llama", f32s, true, Attention::MulMat, FlashAttn::Off),
+            (
+                "llama",
+                f16s,
+                true,
+                Attention::FlashAgainstMulMat,
+                FlashAttn::Auto,
+            ),
+            ("grok", f32s, false, Attention::MulMat, FlashAttn::Off),
+            (
+                "grok",
+                f16s,
+                false,
+                Attention::FlashAgainstMulMat,
+                FlashAttn::Auto,
+            ),
+            ("deepseek2", f32s, true, Attention::Own, FlashAttn::Auto),
+            ("glm-dsa", f32s, true, Attention::Own, FlashAttn::Auto),
+            ("deepseek4", f32s, true, Attention::MulMat, FlashAttn::Off),
+        ] {
+            let got = Attention::of(arch, types, off);
+            assert_eq!(got, want, "{arch}");
+            assert_eq!(got.flash_attn(), setting, "{arch}");
+            let differs = matches!(got, Attention::Own | Attention::FlashAgainstMulMat);
+            assert_eq!(got.line().contains("NOT the same graph"), differs, "{arch}");
+        }
+    }
 
     #[test]
     fn top2_takes_the_argmax_first_and_the_runner_up_second() {

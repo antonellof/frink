@@ -66,10 +66,12 @@ fn every_path(d: &Decoder) -> [(&'static str, Vec<f32>); 4] {
 #[test]
 fn every_path_reads_one_q8_0_store_and_it_is_not_the_f16_one() {
     let mut d = load_graph_fixture(FIXTURE);
-    d.config.kv_types = KvDtype::F16.into();
+    d.config
+        .set_run_attention(KvDtype::F16.into(), Default::default());
     let f16_decode = every_path(&d)[1].1.clone();
 
-    d.config.kv_types = KvDtype::Q8_0.into();
+    d.config
+        .set_run_attention(KvDtype::Q8_0.into(), Default::default());
     let caches = graph_caches(&d);
     assert!(caches.iter().all(|c| c.types() == KvDtype::Q8_0.into()));
     // llama.cpp's widths for 128-wide heads (`n_rot_k`, `n_rot_v`).
@@ -98,7 +100,8 @@ fn every_path_reads_one_q8_0_store_and_it_is_not_the_f16_one() {
 #[test]
 fn a_long_prefill_reads_the_q8_0_store_as_decode_does() {
     let mut d = load_graph_fixture(FIXTURE);
-    d.config.kv_types = KvDtype::Q8_0.into();
+    d.config
+        .set_run_attention(KvDtype::Q8_0.into(), Default::default());
     let prompt: Vec<usize> = (0..80).map(|i| 3 + (i * 7) % 60).collect();
     let prefill = d.forward_batch_last(&prompt, 0, &mut graph_caches(&d));
     let mut kv = graph_caches(&d);
@@ -119,7 +122,7 @@ fn a_long_prefill_reads_the_q8_0_store_as_decode_does() {
 fn every_path_reads_a_mixed_pair_and_it_is_neither_uniform_store() {
     let mut d = load_graph_fixture(FIXTURE);
     let mut decode_at = |types: KvTypes| {
-        d.config.kv_types = types;
+        d.config.set_run_attention(types, Default::default());
         every_path(&d)[1].1.clone()
     };
     let f16 = decode_at(KvDtype::F16.into());
@@ -141,7 +144,7 @@ fn every_path_reads_a_mixed_pair_and_it_is_neither_uniform_store() {
             (0, 64),
         ),
     ] {
-        d.config.kv_types = types;
+        d.config.set_run_attention(types, Default::default());
         let caches = graph_caches(&d);
         assert!(caches.iter().all(|c| c.types() == types), "{types:?}");
         assert_eq!(
@@ -180,7 +183,7 @@ fn a_head_narrower_than_a_block_is_refused_by_name() {
     let path = graph_fixture_path("refact");
     let file = frink_gguf::GgufFile::open(&path).expect("fixture");
     let mut config = ModelConfig::from_gguf(&file).expect("config");
-    config.kv_types = KvDtype::Q8_0.into();
+    config.set_run_attention(KvDtype::Q8_0.into(), Default::default());
     common::backend();
     let err = Decoder::from_gguf(&path, config)
         .err()
@@ -193,10 +196,13 @@ fn a_head_narrower_than_a_block_is_refused_by_name() {
     // Each half is checked on its own, as upstream does: a q8_0 V
     // under an f16 K is refused for V, and names `-ctv`.
     let mut config = ModelConfig::from_gguf(&file).expect("config");
-    config.kv_types = KvTypes {
-        k: KvDtype::F16,
-        v: KvDtype::Q8_0,
-    };
+    config.set_run_attention(
+        KvTypes {
+            k: KvDtype::F16,
+            v: KvDtype::Q8_0,
+        },
+        Default::default(),
+    );
     let err = Decoder::from_gguf(&path, config)
         .err()
         .expect("an 8-wide V head cannot be a q8_0 cache")
@@ -208,10 +214,13 @@ fn a_head_narrower_than_a_block_is_refused_by_name() {
     );
     // And a q8_0 K over it is not checked against V's width.
     let mut config = ModelConfig::from_gguf(&file).expect("config");
-    config.kv_types = KvTypes {
-        k: KvDtype::Q8_0,
-        v: KvDtype::F16,
-    };
+    config.set_run_attention(
+        KvTypes {
+            k: KvDtype::Q8_0,
+            v: KvDtype::F16,
+        },
+        Default::default(),
+    );
     let err = Decoder::from_gguf(&path, config)
         .err()
         .expect("an 8-wide K head cannot be a q8_0 cache")

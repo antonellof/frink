@@ -57,9 +57,8 @@ Limits that affect model choice:
 - Gemma-4 on Metal runs the fused dense stacks, level with llama.cpp
   on prefill and decode.
 - The Metal decode agrees with the CPU within rounding on every graph
-  fixture (`tests/decode_step_graphs.rs`, run by CI). `hrm_text` is
-  listed in `KNOWN_METAL_DIVERGENCES`: it amplifies the half-staged
-  GEMM's rounding as much as an f16 KV does on the CPU alone.
+  fixture (`tests/decode_step_graphs.rs`, run by CI), both over an f16
+  cache with flash attention.
   A batch of 2 to 16 tokens takes ggml-metal's few-row kernels, in f32,
   under its own per-kind rule, and a routed expert's batch of fewer than
   32 tokens runs `mul_mv_id`, in f32 too (`frink_metal::few_row`, #902,

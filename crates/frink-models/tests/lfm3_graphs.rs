@@ -56,7 +56,7 @@ use frink_models::attn_gate::GateWidth;
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::RopeLayout;
 use frink_models::layer_shapes::AttnShape;
-use frink_models::{Decoder, LoadError, ModelConfig};
+use frink_models::{Decoder, LoadError};
 
 const LFM3: &str = "lfm3";
 const LFM3_NO_POST_NORM: &str = "lfm3_no_post_norm";
@@ -181,7 +181,7 @@ fn decode(decoder: &Decoder) -> Vec<f32> {
 fn refusal(name: &str) -> String {
     let path = graph_fixture_path(name);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = match ModelConfig::from_gguf(&file) {
+    let err = match common::golden_config(&file) {
         Err(e) => e,
         Ok(config) => Decoder::from_gguf(&path, config)
             .err()

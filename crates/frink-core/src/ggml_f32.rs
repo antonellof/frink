@@ -737,22 +737,22 @@ pub fn soft_max(x: &mut [f32], scale: f32) {
     soft_max_ext(x, scale, None, None);
 }
 
-/// `ggml_soft_max_ext(x, mask, scale, 0)` with `ggml_soft_max_add_sinks`
-/// over one row (`ggml_compute_forward_soft_max_f32`, `ops.cpp`): the
-/// row scaled, the mask cell added (`-inf` for a key the query does not
-/// see), its max (raised to the sink when there is one),
+/// `ggml_soft_max_ext(x, mask, scale, max_bias)` with
+/// `ggml_soft_max_add_sinks` over one row
+/// (`ggml_compute_forward_soft_max_f32`, `ops.cpp`): the row scaled, the
+/// mask cell (`-inf` for a key the query does not see) times `slope`
+/// added in one [`contracted`] step (`slope` is the head's ALiBi slope,
+/// 1 without ALiBi), its max (raised to the sink when there is one),
 /// `ggml_vec_soft_max_f32` ([`vec_soft_max`]),
 /// `expf(sink - max)` added to the sum, then each term times
 /// `(float)(1.0/sum)`.
-pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<&[f32]>, sink: Option<f32>) {
+pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<(&[f32], f32)>, sink: Option<f32>) {
     for v in x.iter_mut() {
         *v *= scale;
     }
-    if let Some(mask) = mask {
+    if let Some((mask, slope)) = mask {
         assert_eq!(mask.len(), x.len(), "soft_max_ext: one mask cell a score");
-        for (v, m) in x.iter_mut().zip(mask) {
-            *v += m;
-        }
+        vec_mad(x, mask, slope);
     }
     let mut max = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if let Some(s) = sink {
@@ -768,7 +768,9 @@ pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<&[f32]>, sink: Optio
     }
 }
 
+mod columns;
 mod norm;
+pub use columns::ColumnSums;
 pub use norm::norm;
 
 #[cfg(test)]

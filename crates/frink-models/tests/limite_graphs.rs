@@ -60,7 +60,7 @@ use frink_models::config::RopeLayout;
 use frink_models::logit_cap::LogitCap;
 use frink_models::residual_form::{ResidualForm, ScaleWidth};
 use frink_models::weightless_qk_norm::WeightlessQkNorm;
-use frink_models::{Decoder, ModelConfig, NormOp};
+use frink_models::{Decoder, NormOp};
 
 const LIMITE: &str = "limite";
 const LIMITE_PLAIN: &str = "limite_plain";
@@ -373,7 +373,7 @@ fn a_tapped_layer_without_mudd_down_is_refused_by_name() {
 fn a_tap_past_its_own_layer_is_refused_by_name() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path(LIMITE_BAD_TAP)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(msg.contains("layer 3 taps layer 4"), "{msg}");

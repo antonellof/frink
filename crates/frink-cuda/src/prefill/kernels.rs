@@ -636,7 +636,7 @@ extern "C" __global__ void causal_gqa_prefill_f32(
         const int r = r0 + warp + FX_ATTN_WARPS * i;
         if (r >= n_q) break;
         // A sink (gpt-oss) is one more logit with no value, folded in
-        // after every key as the host's `online_attn_accumulate` folds
+        // after every key as the host's flash attention folds
         // it: the running max and sum move, the accumulator is rescaled.
         float li = l[i];
         float ai = 1.f;

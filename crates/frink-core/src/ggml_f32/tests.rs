@@ -280,7 +280,7 @@ fn soft_max_ext_masks_and_takes_the_sink_into_max_and_sum() {
     let inv = (1.0 / sum) as f32;
     let want: Vec<f32> = w.iter().map(|v| v * inv).collect();
     let mut got = x0.clone();
-    soft_max_ext(&mut got, scale, Some(&mask), Some(sink));
+    soft_max_ext(&mut got, scale, Some((&mask, 1.0)), Some(sink));
     for (i, (a, b)) in got.iter().zip(&want).enumerate() {
         assert_eq!(a.to_bits(), b.to_bits(), "cell {i}");
         if i % 5 == 3 {

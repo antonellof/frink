@@ -75,7 +75,7 @@ use common::{
     load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::config::RopeLayout;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const FUSED: &str = "mimo2";
@@ -280,7 +280,7 @@ fn the_loader_resolves_the_row_the_way_llama_cpp_does() {
 fn a_v_projection_sized_at_the_k_width_is_refused_naming_the_tensor() {
     let path = graph_fixture_path(SPLIT);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("header parses");
+    let mut config = common::golden_config(&file).expect("header parses");
     // Lie about the V width: pretend it equals K's.
     config.v_head_dim = None;
     let msg = match Decoder::from_gguf(&path, config) {

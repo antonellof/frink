@@ -42,7 +42,7 @@ use common::{
     assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
-use frink_models::{ModelConfig, NormOp, RopeLayout};
+use frink_models::{NormOp, RopeLayout};
 
 const DBRX: &str = "dbrx";
 
@@ -233,14 +233,14 @@ fn the_clamp_is_applied_and_dropping_it_diverges_from_llama_cpp() {
 fn a_dbrx_file_without_the_clamp_key_is_refused_like_llama_cpp_refuses_it() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path("dbrx_noclamp")).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("REQUIRED key missing");
+    let err = common::golden_config(&file).expect_err("REQUIRED key missing");
     let msg = format!("{err}");
     assert!(msg.contains("dbrx.attention.clamp_kqv"), "{msg}");
     assert!(msg.contains("dbrx.cpp:5"), "{msg}");
     // The file with the key is the one that loads, or the gate above
     // would be refusing the architecture rather than the key.
     let ok = frink_gguf::GgufFile::open(graph_fixture_path(DBRX)).expect("fixture opens");
-    assert!(ModelConfig::from_gguf(&ok).is_ok());
+    assert!(common::golden_config(&ok).is_ok());
 }
 
 /// The fused QKV, the RoPE variant and the attention scale, each pinned
