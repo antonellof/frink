@@ -2229,7 +2229,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Response {
             .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
             .unwrap_or(0),
         last_request_age_seconds: (last_request_ms > 0)
-            .then(|| uptime.as_secs_f64() - (last_request_ms as f64 / 1000.0))
+            .then_some(uptime.as_secs_f64() - (last_request_ms as f64 / 1000.0))
             .map(|age| age.max(0.0)),
     };
 
