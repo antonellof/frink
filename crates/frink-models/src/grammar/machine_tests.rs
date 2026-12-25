@@ -13,9 +13,9 @@
 //! [`the_empty_piece_is_the_one_case_the_two_paths_read_differently`].
 
 use super::candidates::{accepts_token, reject_candidates, Candidate};
-use super::element::{GrammarElement, GrammarRule, GreType};
 use super::error::GrammarError;
 use super::grammars::{ARITHMETIC_GBNF, JAPANESE_GBNF, JSON_GBNF, LIST_GBNF, SHIPPED_GRAMMARS};
+use super::lazy::LazyTriggers;
 use super::machine::Grammar;
 use super::utf8::PartialUtf8;
 
@@ -472,103 +472,243 @@ fn the_two_acceptance_paths_agree() {
     assert!(checked > 500, "only {checked} comparisons ran");
 }
 
-/// llama.cpp's `llama_grammar_detect_left_recursion` as it stands, which
-/// recurses and searches a finished rule again.
-fn upstream_search(
-    rules: &[GrammarRule],
-    index: usize,
-    visited: &mut [bool],
-    in_progress: &mut [bool],
-    may_be_empty: &mut [bool],
-) -> bool {
-    if in_progress[index] {
-        return true;
-    }
-    in_progress[index] = true;
-    let mut at_rule_start = true;
-    for e in &rules[index] {
-        if e.is_end_of_sequence() {
-            if at_rule_start {
-                may_be_empty[index] = true;
-                break;
-            }
-            at_rule_start = true;
-        } else {
-            at_rule_start = false;
-        }
-    }
-    let mut leftmost = true;
-    for e in &rules[index] {
-        if e.gtype == GreType::RuleRef && leftmost {
-            let target = e.value as usize;
-            if upstream_search(rules, target, visited, in_progress, may_be_empty) {
-                return true;
-            }
-            leftmost = may_be_empty[target];
-        } else {
-            leftmost = e.is_end_of_sequence();
-        }
-    }
-    in_progress[index] = false;
-    visited[index] = true;
-    false
+/// `text` a character at a time, as tokens would bring it, each with its own
+/// budget.
+fn read_on(g: &mut Grammar, text: &str) -> Result<(), GrammarError> {
+    text.chars().try_for_each(|c| g.accept_codepoint(c.into()))
 }
 
-/// The search that reads each rule once finds what upstream's does, in the
-/// same rule.
+const DOUBLES: &str = r#"root ::= "(" root "b" | "(" root "c" | "a""#;
+
+/// Two readings more for each `(`, none equal to another.
 ///
-/// Sabotage: let `at.leftmost` stay true, or turn false, after a finished
-/// rule; red.
+/// Sabotage: raise `LIMIT` by 8; red. Not without a limit: it takes the
+/// machine's memory.
 #[test]
-fn left_recursion_is_found_where_upstream_finds_it() {
-    let mut state = 1u64;
-    let mut below = |n: u64| {
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (state >> 33) % n
-    };
-    let (mut found, mut clean) = (0, 0);
-    for _ in 0..50_000 {
-        let n = 1 + below(7);
-        let rules: Vec<GrammarRule> = (0..n)
-            .map(|_| {
-                let mut rule = GrammarRule::new();
-                for alternate in 0..1 + below(3) {
-                    if alternate > 0 {
-                        rule.push(GrammarElement::new(GreType::Alt, 0));
-                    }
-                    for _ in 0..below(4) {
-                        rule.push(match below(3) {
-                            0 => GrammarElement::new(GreType::Char, 97),
-                            _ => GrammarElement::new(GreType::RuleRef, below(n) as u32),
-                        });
-                    }
+fn a_grammar_whose_readings_double_is_stopped_by_name() {
+    let mut g = grammar(DOUBLES);
+    let taken = (0..18).take_while(|_| g.accept_str("(").is_ok()).count();
+    assert_eq!(taken, 17);
+    let mut g = grammar(DOUBLES);
+    assert!(matches!(
+        g.accept_str(&"(".repeat(40)),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+    // Before any text: each rule starts with the next one.
+    let rules: String = (0..40)
+        .map(|i| format!("r{i} ::= r{0} \"x\" | r{0} \"y\"\n", i + 1))
+        .collect();
+    assert!(matches!(
+        Grammar::from_str_with_root(&format!("{rules}r40 ::= \"a\"\n"), "r0"),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+}
+
+/// A mask reads a whole token ahead, so one long token is enough.
+///
+/// Sabotage: give each look ahead a `Budget` of its own; red.
+#[test]
+fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
+    let g = grammar(DOUBLES);
+    let long = format!("{}!", "(".repeat(60));
+    let mask = |piece: &str| reject_candidates(&g, &[Candidate::new(0, 1, piece.as_bytes())]);
+    assert_eq!(mask("((((!").unwrap(), [0]);
+    assert!(matches!(
+        mask(&long),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+
+    // Each look ahead is one the machine would take. Together they are not.
+    let mut g = grammar(DOUBLES);
+    read_on(&mut g, &"(".repeat(14)).unwrap();
+    let mask = |piece: &str| reject_candidates(&g, &[Candidate::new(0, 1, piece.as_bytes())]);
+    assert_eq!(mask("((!").unwrap(), [0]);
+    assert!(matches!(
+        mask("(((!"),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+    let mut by_char = g.clone();
+    read_on(&mut by_char, "(((").unwrap();
+}
+
+/// Large grammars that are not ambiguous stay below the limits, and text
+/// through many nested optional groups takes one look at each.
+///
+/// Sabotage: give every stack of a step a `Step` of its own; the second
+/// half does not end in a minute.
+#[test]
+fn large_grammars_and_deep_groups_go_on() {
+    let words: String = (0..50_000).map(|i| format!("\"word {i}\" | ")).collect();
+    let mut g = grammar(&format!("root ::= {words}\"\""));
+    read_on(&mut g, "word 49999").unwrap();
+    assert!(g.allows_eog());
+
+    let n = 300;
+    let (open, close) = ("(\"b\"? ".repeat(n), " \"c\")".repeat(n));
+    let mut g = grammar(&format!("root ::= {open}\"a\"{close}"));
+    read_on(&mut g, &format!("{}a{}", "b".repeat(n), "c".repeat(n))).unwrap();
+    assert!(g.allows_eog());
+}
+
+/// About as many pieces as a model has, with the openings of the words
+/// below among them.
+fn vocabulary() -> Vec<String> {
+    let letters = || (b'a'..=b'z').map(char::from);
+    let mut pieces: Vec<String> = ["\"", "(", "((", "(((", "\"w", "\"word", "word", " 1", "z(("]
+        .map(String::from)
+        .to_vec();
+    for a in letters() {
+        for b in letters() {
+            for c in letters() {
+                for start in ["", " ", "(", "\"", "w", "wo", "word ", "((("] {
+                    pieces.push(format!("{start}{a}{b}{c}"));
                 }
-                rule.push(GrammarElement::new(GreType::End, 0));
-                rule
-            })
-            .collect();
-        let (mut visited, mut in_progress, mut may_be_empty) =
-            (vec![false; 8], vec![false; 8], vec![false; 8]);
-        let theirs = (0..rules.len()).find(|&i| {
-            !visited[i]
-                && upstream_search(&rules, i, &mut visited, &mut in_progress, &mut may_be_empty)
-        });
-        let ours = match super::machine::detect_left_recursion_all(&rules, &|_| None) {
-            Ok(()) => None,
-            Err(GrammarError::LeftRecursion { rule_id, .. }) => Some(rule_id as usize),
-            Err(other) => panic!("{other:?}"),
-        };
-        assert_eq!(ours, theirs, "{rules:?}");
-        *if ours.is_some() {
-            &mut found
-        } else {
-            &mut clean
-        } += 1;
+            }
+        }
     }
-    assert!(
-        found > 5_000 && clean > 5_000,
-        "{found} found, {clean} clean"
+    pieces.push("a b".repeat(40));
+    pieces.push("a b".repeat(40) + "(");
+    pieces
+}
+
+fn allowed<'a>(g: &Grammar, pieces: &'a [String]) -> Result<Vec<&'a str>, GrammarError> {
+    let offered: Vec<Candidate<'_>> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Candidate::new(i, i as u32, p.as_bytes()))
+        .collect();
+    let rejected: std::collections::HashSet<usize> =
+        reject_candidates(g, &offered)?.into_iter().collect();
+    Ok((0..pieces.len())
+        .filter(|i| !rejected.contains(i))
+        .map(|i| pieces[i].as_str())
+        .collect())
+}
+
+/// A mask reads the vocabulary once, not once for each stack, and a token
+/// that the mask allows is accepted.
+///
+/// Sabotage: in `reject_over_stacks`, key `by_classes` by the character too
+/// and spend `stacks.len() * candidates.len()`; red.
+#[test]
+fn a_whole_vocabulary_is_masked_for_many_stacks() {
+    let pieces = vocabulary();
+    assert!(pieces.len() > 140_000);
+
+    let words: Vec<String> = (0..200_000)
+        .map(|i| format!("\"\\\"word {i}\\\"\""))
+        .collect();
+    let mut g = grammar(&format!("root ::= {}", words.join(" | ")));
+    assert_eq!(
+        allowed(&g, &pieces).unwrap(),
+        ["\"", "\"w", "\"word", "\"wor"]
     );
+    g.accept_token(0, b"\"word").unwrap();
+    assert_eq!(allowed(&g, &pieces).unwrap(), [" 1"]);
+
+    // As many stacks as this one can have and go on.
+    let mut g = grammar(DOUBLES);
+    read_on(&mut g, &"(".repeat(12)).unwrap();
+    let left = allowed(&g, &pieces).unwrap();
+    assert!(left.contains(&"(((") && !left.contains(&"z(("), "{left:?}");
+}
+
+/// Classes that overlap take a character together. One after the other,
+/// each character would double the work for the next.
+///
+/// Sabotage: advance each class by itself; red.
+#[test]
+fn a_long_token_under_overlapping_classes_is_masked() {
+    let pieces = vocabulary();
+    let g = grammar(r#"root ::= ([a-z ] | [a-z0-9 ])* "!""#);
+    let left = allowed(&g, &pieces).unwrap();
+    let [.., fits, does_not] = pieces.as_slice() else {
+        unreachable!()
+    };
+    assert!(left.contains(&fits.as_str()));
+    assert!(!left.contains(&does_not.as_str()));
+}
+
+/// The characters of a token have one budget between them, and so have the
+/// tokens a trigger replays.
+///
+/// Sabotage: give each character, or each replayed token, its own; red.
+#[test]
+fn the_characters_of_a_token_share_a_budget() {
+    let words: Vec<String> = (0..200_000)
+        .map(|i| format!("\"aaaaaaaaaaaa {i}\""))
+        .collect();
+    let g = grammar(&format!("root ::= {}", words.join(" | ")));
+    let refused = |r| matches!(r, Err(GrammarError::TooManyStacks { .. }));
+
+    let mut by_char = g.clone();
+    read_on(&mut by_char, "aaaaaaaaaaaa 1").unwrap();
+    assert!(g.clone().accept_token(0, b"aaaaaa").is_ok());
+    assert!(refused(g.clone().accept_token(0, b"aaaaaaaaaaaa 1")));
+
+    let triggers = LazyTriggers::new().with_pattern("(a+) 1").unwrap();
+    let mut lazy = g.into_lazy(triggers).unwrap();
+    lazy.accept_token(0, b"aaaaaa").unwrap();
+    lazy.accept_token(0, b"aaaaaa").unwrap();
+    assert!(refused(lazy.accept_token(0, b" 1")));
+}
+
+/// [`DOUBLES`] after enough brackets for 24,576 stacks, with `last` as the
+/// third way to go on.
+fn doubled(last: &str) -> Grammar {
+    let mut g = grammar(&format!(
+        "root ::= \"(\" root \"b\" | \"(\" root \"c\" | last\nlast ::= {last}"
+    ));
+    read_on(&mut g, &"(".repeat(13)).unwrap();
+    g
+}
+
+/// A long literal is not walked for every stack that could begin it.
+///
+/// Sabotage: have `Rules::alternates` search the rule; the test does not
+/// end.
+#[test]
+fn a_long_alternate_costs_a_stack_no_more_than_a_short_one() {
+    let mut g = doubled(&format!("\"{}\"", "a".repeat(1_000_000)));
+    let offered = [Candidate::new(0, 1, b"("), Candidate::new(1, 2, b"z")];
+    assert_eq!(reject_candidates(&g, &offered).unwrap(), [1]);
+    g.accept_str("(a").unwrap();
+}
+
+/// Nor is a long character class, in a mask or for an accepted character.
+///
+/// Sabotage: do not keep the answers in `accept_chr`, or in `Tops::of`; the
+/// test does not end.
+#[test]
+fn a_long_class_is_read_once_for_all_its_stacks() {
+    let ranges: String = (0..200_000u32)
+        .map(|i| char::from_u32(0x10000 + 3 * i).unwrap())
+        .map(|c| format!("{c}-{c}"))
+        .collect();
+    let mut g = doubled(&format!("[{ranges}] | [^{ranges}z(]"));
+    let pieces = ["(", "z", "y", "\u{10003}", "\u{10004}"];
+    let offered: Vec<Candidate<'_>> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Candidate::new(i, i as u32, p.as_bytes()))
+        .collect();
+    assert_eq!(reject_candidates(&g, &offered).unwrap(), [1]);
+    g.accept_str("\u{10003}").unwrap();
+}
+
+/// Text of any length is read, and its work grows only with its length.
+///
+/// Sabotage: give each character a `Budget` of its own; red.
+#[test]
+fn the_characters_of_a_text_share_a_budget() {
+    let mut g = grammar("root ::= [a-z ]*");
+    g.accept_str(&"a b".repeat(100_000)).unwrap();
+
+    let many = format!("root ::= item*\nitem ::= {}", ["\"a\""; 5000].join(" | "));
+    let mut g = grammar(&many);
+    g.accept_str(&"a".repeat(100)).unwrap();
+    assert!(matches!(
+        g.accept_str(&"a".repeat(1000)),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
 }

@@ -586,3 +586,21 @@ fn every_shipped_grammar_parses() {
         }
     }
 }
+
+/// Each repetition alone is under its limit; together they are not.
+///
+/// Sabotage: do not count the optional copies, or the mandatory ones; red.
+#[test]
+fn repetitions_that_unroll_to_too_many_rules_are_refused() {
+    let many = |item: &str, n: usize| format!("root ::= {}", format!("{item} ").repeat(n));
+    let long = format!("( \"{}\" ){{1999}}", "a".repeat(10));
+    assert!(parse(&many("\"a\"{0,1999}", 100)).is_ok());
+    assert!(parse(&many(&long, 100)).is_ok());
+    let wide = format!("[{}]{{1999}}", "a".repeat(400));
+    for grammar in [many("\"a\"{0,1999}", 2000), many(&wide, 20)] {
+        assert!(matches!(
+            parse(&grammar),
+            Err(GrammarError::TooManyRules { .. })
+        ));
+    }
+}
