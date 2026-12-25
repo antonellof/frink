@@ -183,7 +183,7 @@ pub struct Timings {
 
 impl Timings {
     fn rate(tokens: usize, secs: f64) -> Option<f64> {
-        (secs > 0.0 && tokens > 0).then(|| tokens as f64 / secs)
+        (secs > 0.0 && tokens > 0).then_some(tokens as f64 / secs)
     }
 
     pub fn prompt_per_second(&self) -> Option<f64> {
