@@ -143,8 +143,8 @@ pub(super) fn eviction_order(rows: &Rows) -> Vec<super::row::Uid> {
 /// evicted for `head`. With no `priority` set anywhere, every row and
 /// waiter is `0` and this is the pre-priority newest-first order.
 ///
-/// `prefilling` is the number of prompts in flight that are not in
-/// `rows`: they hold a sequence slot and cannot be evicted.
+/// `prefilling` is the seats of the prompts in flight that are not in
+/// `rows`: they hold them and cannot be evicted.
 pub(super) fn make_room(
     rows: &mut Rows,
     prefilling: usize,
@@ -161,7 +161,8 @@ pub(super) fn make_room(
     }
     let head_priority = head.params.priority.unwrap_or(0);
     let fits = |free: usize, seats: usize| {
-        seats < config.max_seqs && (budget.total.is_none() || head_blocks <= free)
+        seats + head.params.choices() <= config.max_seqs
+            && (budget.total.is_none() || head_blocks <= free)
     };
     let mut free = budget.free();
     let mut seats = rows.len() + prefilling;

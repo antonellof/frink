@@ -370,9 +370,9 @@ struct ConvertedCall {
 struct Turn {
     role: String,
     content: Option<String>,
-    /// The turn's text and image blocks in order, when it holds an
-    /// image: the turn is then these parts, which `crate::media` joins
-    /// as llama-server does, and `content` is not read.
+    /// The turn's text and image blocks in order, when it is more than one
+    /// text: the turn is then these parts, which reach the template as a
+    /// chat message's do, and `content` is not read.
     parts: Option<Vec<crate::ContentPart>>,
     reasoning: Option<String>,
     tool_calls: Vec<ConvertedCall>,
@@ -450,19 +450,22 @@ fn image_part(source: Option<&Value>) -> Option<crate::ContentPart> {
     Some(crate::ContentPart::image_url(Some(url)))
 }
 
-/// The plain text of a message content: a bare string verbatim, or the
-/// text blocks of a list concatenated.
+/// The plain text of a `system` message in the array: a bare string
+/// verbatim, or the text blocks of a list joined as a chat message's parts
+/// are, which upstream makes of them.
 fn content_text(content: &ContentIn) -> String {
     match content {
         ContentIn::Text(text) => text.clone(),
-        ContentIn::Blocks(blocks) => blocks
-            .iter()
-            .filter(|b| b.kind == "text")
-            .filter_map(|b| b.text.as_deref())
-            .collect(),
+        ContentIn::Blocks(blocks) => frink_models::chat_template::content::join_parts(
+            blocks
+                .iter()
+                .map(|b| (b.kind.as_str(), b.text.as_deref().unwrap_or_default())),
+        ),
     }
 }
 
+/// The top-level `system`, its text blocks concatenated with nothing
+/// between them, as upstream does (`system_content += system_text`).
 fn system_text(system: &SystemIn) -> String {
     match system {
         SystemIn::Text(text) => text.clone(),
@@ -476,7 +479,8 @@ fn system_text(system: &SystemIn) -> String {
 
 /// A `tool_result`'s payload as the text a template can render.
 ///
-/// A string is used verbatim; a list contributes each item's `text`
+/// A string is used verbatim; a list contributes each item's `text`, with
+/// nothing between them, as upstream (`result_text += text`)
 /// (the shape Claude Code sends); anything else is compact JSON rather
 /// than being dropped, because a tool that answered with a number
 /// answered something.
@@ -501,18 +505,23 @@ fn tool_result_text(content: Option<&Value>) -> String {
 }
 
 /// A `tool_result`'s blocks as parts in order, when one of them is an
-/// image (`server-chat.cpp:551-590`): the result is then these, and
-/// [`tool_result_text`] otherwise. The text is what that reads.
+/// image or a `tool_reference` (`server-chat.cpp:497-560`): the result is
+/// then these, and [`tool_result_text`] otherwise. The text is what that
+/// reads.
 fn tool_result_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
-    let mut images = 0;
+    let mut keep_parts = false;
     let parts = content?
         .as_array()?
         .iter()
         .filter_map(|item| match item.get("type").and_then(Value::as_str) {
             Some("image") => {
                 let part = image_part(item.get("source"))?;
-                images += 1;
+                keep_parts = true;
                 Some(part)
+            }
+            Some("tool_reference") => {
+                keep_parts = true;
+                Some(crate::ContentPart::bare("tool_reference"))
             }
             Some("text") => Some(crate::ContentPart::text(tool_result_text(Some(
                 &Value::Array(vec![item.clone()]),
@@ -523,7 +532,7 @@ fn tool_result_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>>
             }
         })
         .collect();
-    (images > 0).then_some(parts)
+    keep_parts.then_some(parts)
 }
 
 /// A `tool_use` block's `input` as the JSON-encoded string
@@ -581,8 +590,7 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
         };
         let mut texts: Vec<String> = Vec::new();
         let mut thoughts: Vec<String> = Vec::new();
-        // The text and image blocks in order, kept only when an image is
-        // among them (`Turn::parts`).
+        // The text and image blocks in order (`Turn::parts`).
         let mut parts: Vec<crate::ContentPart> = Vec::new();
         let mut images = 0;
         for block in blocks {
@@ -658,17 +666,16 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
                 _ => {}
             }
         }
-        if images > 0 {
+        // One text block is a string and several are a list, as upstream
+        // makes them (`server-chat.cpp`, `converted_content`). A turn of
+        // empty blocks holds nothing, as before.
+        if images > 0 || (parts.len() > 1 && !texts.is_empty()) {
             turn.parts = Some(parts);
-        }
-        if !texts.is_empty() {
-            // Concatenated rather than kept as parts: `MessageContent`'s
-            // own `as_text` joins parts with "" before any template sees
-            // them, so this is the same string one step earlier.
-            turn.content = Some(texts.concat());
+        } else {
+            turn.content = texts.pop();
         }
         if !thoughts.is_empty() {
-            turn.reasoning = Some(thoughts.join("\n\n"));
+            turn.reasoning = Some(thoughts.concat());
         }
         rest.extend(turn.lower());
     }
@@ -1941,6 +1948,13 @@ pub(crate) fn frames_for(
         .flat_map(|event| machine.push(event))
         .map(|frame| (frame.name, frame.data))
         .collect()
+}
+
+/// The chat request a Messages body becomes, for `text_part_tests`.
+#[cfg(test)]
+pub(crate) fn chat_request(body: Value) -> ChatCompletionRequest {
+    let prepared = to_chat_request(&serde_json::from_value(body).expect("a body"));
+    prepared.expect("it converts").chat
 }
 
 #[cfg(test)]

@@ -1,0 +1,13 @@
+<|im_start|>system
+Look.<__media__>Be brief.<|im_end|>
+<|im_start|>user
+one<__media__>two
+three<|im_end|>
+<|im_start|>assistant
+A
+cat<__media__>sits<|im_end|>
+<|im_start|>user
+<__media__>four
+five<|im_end|>
+<|im_start|>assistant
+<think>

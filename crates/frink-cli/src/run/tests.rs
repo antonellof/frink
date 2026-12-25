@@ -42,7 +42,7 @@ fn the_default_flags_forbid_the_metal_greedy_argmax_fold() {
     let step = super::TokenStep::new(frink_models::sampling::Sampler::new(1), None);
     let sampling = |argv: &[&str]| {
         args(argv)
-            .sampling(None, 4096)
+            .sampling(None, 4096, &Default::default())
             .expect("no --dry-multiplier, so no vocabulary is needed")
     };
 
@@ -316,7 +316,7 @@ fn escapes_are_processed_by_default_like_llama_cpp() {
 #[test]
 fn samplers_defaults_to_the_chain_frink_already_ran() {
     let default = args(&["-m", "x.gguf"])
-        .sampling(None, 4096)
+        .sampling(None, 4096, &Default::default())
         .expect("no dry, so no vocabulary is needed")
         .sampler_order;
     assert_eq!(default, frink_models::SamplerOrder::default());
@@ -330,14 +330,14 @@ fn samplers_defaults_to_the_chain_frink_already_ran() {
 #[test]
 fn a_caller_supplied_order_reaches_the_sampler() {
     let order = args(&["-m", "x.gguf", "--samplers", "penalties;temperature;top_k"])
-        .sampling(None, 4096)
+        .sampling(None, 4096, &Default::default())
         .expect("no dry")
         .sampler_order;
     assert_eq!(order.to_string(), "penalties;temperature;top_k");
     // llama.cpp's own aliases, so an upstream command line works.
     assert_eq!(
         args(&["-m", "x.gguf", "--samplers", "top-k;min-p;temp"])
-            .sampling(None, 4096)
+            .sampling(None, 4096, &Default::default())
             .expect("no dry")
             .sampler_order
             .to_string(),
@@ -639,7 +639,7 @@ fn llama_cpps_negative_values_parse() {
 #[test]
 fn dynatemp_flags_reach_the_sampler() {
     let s = args(&["-m", "x.gguf"])
-        .sampling(None, 4096)
+        .sampling(None, 4096, &Default::default())
         .expect("no dry");
     assert_eq!((s.dynatemp_range, s.dynatemp_exponent), (0.0, 1.0));
     let s = args(&[
@@ -650,7 +650,7 @@ fn dynatemp_flags_reach_the_sampler() {
         "--dynatemp-exp",
         "2",
     ])
-    .sampling(None, 4096)
+    .sampling(None, 4096, &Default::default())
     .expect("no dry");
     assert_eq!((s.dynatemp_range, s.dynatemp_exponent), (0.5, 2.0));
 }
@@ -718,7 +718,7 @@ fn logit_bias_runs_before_the_penalties() {
         "-5-1",
     ]);
     assert_eq!(a.logit_bias.len(), 2);
-    let sampling = a.sampling(None, 4096).expect("no dry");
+    let sampling = a.sampling(None, 4096, &Default::default()).expect("no dry");
     let mut step = super::TokenStep::new(frink_models::sampling::Sampler::new(1), None);
     // With every penalty off, the bias alone must keep a device
     // `lm_head + argmax` fold from skipping it.
@@ -732,7 +732,7 @@ fn logit_bias_runs_before_the_penalties() {
         "-l",
         "1+2",
     ])
-    .sampling(None, 4096)
+    .sampling(None, 4096, &Default::default())
     .expect("no dry");
     assert!(
         step.needs_vocab_logits(&neutral),

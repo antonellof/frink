@@ -10,6 +10,7 @@
 //! a new one does not compile until it is decided.
 
 use crate::generate::{DecodeError, GenerationParams};
+use crate::serving::batch::ContinuousBatcher;
 use crate::{unsupported_feature, ApiError, Model};
 
 /// Refuses what the loop this request will run on cannot honour.
@@ -19,12 +20,15 @@ use crate::{unsupported_feature, ApiError, Model};
 /// on the wire.
 pub(crate) fn refuse_unserved(
     model: &Model,
-    batched: bool,
+    batcher: Option<&ContinuousBatcher>,
     params: &GenerationParams,
 ) -> Result<(), DecodeError> {
-    let refusal = match model {
-        Model::Gguf(_) if batched => batch_refusal(params),
-        Model::Gguf(_) => None,
+    let refusal = match (model, batcher) {
+        (Model::Gguf(_), Some(batcher)) => {
+            batcher.refuse_choices(params.choices())?;
+            batch_refusal(params)
+        }
+        (Model::Gguf(_), None) => None,
         _ => engine_refusal(params),
     };
     match refusal {
@@ -36,8 +40,10 @@ pub(crate) fn refuse_unserved(
 /// What the continuous batch cannot serve of `params`.
 fn batch_refusal(params: &GenerationParams) -> Option<String> {
     let GenerationParams {
-        n,
         prompt_logprobs,
+        // Forked from one prefill (`serving::batch::fork`), as many as the
+        // batch has seats for (`ContinuousBatcher::refuse_choices`).
+        n: _,
         // Applied to the prompt before any loop sees it
         // (`Prompt::cut`).
         truncate_prompt_tokens: _,
@@ -68,17 +74,9 @@ fn batch_refusal(params: &GenerationParams) -> Option<String> {
         // and the count of reasoning tokens.
         lora: _,
         reasoning: _,
-        // The order of several choices, which `n` refuses.
+        // The batch steps every choice together whatever it says.
         interleave_choices: _,
     } = params;
-    if *n > 1 {
-        return Some(
-            "`n` > 1 and `best_of` > 1 are not implemented under continuous batching, which \
-             runs one answer per request. Send the request once per answer, or start the \
-             server without it"
-                .to_string(),
-        );
-    }
     if prompt_logprobs.is_some() {
         return Some(prompt_scores("under continuous batching"));
     }

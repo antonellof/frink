@@ -310,6 +310,7 @@ fn app_with(fim: FimTokens) -> axum::Router {
     let model = test_byte_model_with_facts(GgufFacts {
         fim,
         file_type: None,
+        ..GgufFacts::default()
     });
     test_app_with_state(Arc::new(test_state(
         model,

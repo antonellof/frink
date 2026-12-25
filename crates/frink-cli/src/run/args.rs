@@ -943,10 +943,12 @@ impl InferArgs {
     /// must refuse `--dry-multiplier` rather than run DRY with no
     /// breakers. `vocab` is `None` for exactly those checkpoints, and
     /// `ctx_size` is what `--dry-penalty-last-n -1` resolves to.
+    /// `suppressed` is the checkpoint's own list of tokens never to sample.
     pub fn sampling(
         &self,
         vocab: Option<&dyn frink_models::dry::DryVocab>,
         ctx_size: usize,
+        suppressed: &frink_models::tokenizer::SuppressedTokens,
     ) -> anyhow::Result<SamplingParams> {
         Ok(SamplingParams {
             temperature: self.temperature,
@@ -965,7 +967,7 @@ impl InferArgs {
             presence_penalty: self.presence_penalty,
             frequency_penalty: self.frequency_penalty,
             sampler_order: self.sampler_seq.unwrap_or(self.samplers),
-            logit_bias: self.logit_bias.clone(),
+            logit_bias: suppressed.after(self.logit_bias.clone()),
         })
     }
 }

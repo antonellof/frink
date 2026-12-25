@@ -1,0 +1,10 @@
+〈|EOS|〉<system>Be brief.
+Be kind.</system>
+<user>one
+two
+three</user>
+<assistant><think></think>Hello
+there</assistant>
+<user>four
+five</user>
+<assistant><think>

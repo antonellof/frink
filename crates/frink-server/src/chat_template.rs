@@ -703,17 +703,16 @@ fn operator_flags() -> anyhow::Result<frink_models::template_flags::TemplateFlag
 fn message_json(m: &ChatMessage, structured: bool) -> Value {
     let mut obj = Map::new();
     obj.insert("role".into(), json!(m.role));
-    let text = m
-        .content
-        .as_ref()
-        .map(crate::MessageContent::as_text)
-        .unwrap_or_default();
+    let content = || match &m.content {
+        Some(content) => content.as_json(),
+        None => json!(""),
+    };
     // Keys in llama.cpp's order (`common_chat_msg::to_json_oaicompat`):
     // role, content, the reasoning, `tool_call_id`, `tool_calls`. A
     // template that prints a message, or walks its items, shows it.
     let tool_calls = match (&m.tool_calls, structured) {
         (Some(calls), true) => {
-            obj.insert("content".into(), json!(text));
+            obj.insert("content".into(), content());
             Some(Value::Array(calls.iter().map(tool_call_json).collect()))
         }
         (Some(_), false) => {
@@ -721,7 +720,7 @@ fn message_json(m: &ChatMessage, structured: bool) -> Value {
             None
         }
         (None, _) => {
-            obj.insert("content".into(), json!(text));
+            obj.insert("content".into(), content());
             None
         }
     };
@@ -739,17 +738,8 @@ fn message_json(m: &ChatMessage, structured: bool) -> Value {
     if let Some(reasoning) = m.reasoning_content.as_deref().filter(|r| !r.is_empty()) {
         obj.insert("reasoning_content".into(), json!(reasoning));
         obj.insert("reasoning".into(), json!(reasoning));
-        // `thinking` has ONE exception, and it is a raise rather than a
-        // wrong render: gpt-oss's harmony template rejects an assistant
-        // turn that makes tool calls while carrying both visible text
-        // and thinking, because harmony puts those on channels that
-        // cannot both be final. Visible text wins -- it is what the
-        // user was actually shown -- and the other two spellings still
-        // carry the reasoning for every family that reads them.
-        let harmony_would_raise = m.tool_calls.is_some() && !text.is_empty();
-        if !harmony_would_raise {
-            obj.insert("thinking".into(), json!(reasoning));
-        }
+        // What a family cannot take beside it, `Reshape` removes.
+        obj.insert("thinking".into(), json!(reasoning));
     }
     if let Some(id) = &m.tool_call_id {
         obj.insert("tool_call_id".into(), json!(id));
@@ -1384,7 +1374,7 @@ mod tests {
                 .expect("renders"),
             concat!(
                 r#"{"role": "assistant", "content": "hi", "reasoning_content": "why", "#,
-                r#""reasoning": "why", "tool_calls": ["#,
+                r#""reasoning": "why", "thinking": "why", "tool_calls": ["#,
                 r#"{"type": "function", "function": {"name": "f", "arguments": {"b": 1, "a": 2}}, "id": "call_0"}, "#,
                 r#"{"type": "function", "function": {"name": "g", "arguments": {}}}]}"#,
                 "\n",
@@ -1689,31 +1679,19 @@ mod tests {
         );
     }
 
-    /// The one case where a key is deliberately withheld. gpt-oss's
-    /// harmony template RAISES on an assistant turn that makes tool
-    /// calls while carrying both visible text and `thinking` -- the two
-    /// land on channels that cannot both be final -- so a replayed
-    /// agent turn would 500 the whole request rather than render
-    /// oddly. Visible text wins, and the other two spellings still
-    /// carry the reasoning for the families that read them.
+    /// A turn with a thought, text and a call keeps all three: LFM2.5 reads
+    /// only `thinking`, and prints it beside the text. Harmony, which cannot,
+    /// is `Reshape`'s to handle.
     #[test]
-    fn a_tool_call_turn_with_visible_text_withholds_only_the_harmony_spelling() {
+    fn a_tool_call_turn_with_visible_text_keeps_its_thought() {
         let mut m = msg("assistant", "checking the weather");
         m.reasoning_content = Some("I should call the tool".to_string());
         m.tool_calls = Some(vec![tool_call_in("get_weather", "{}")]);
-
         let json = message_json(&m, true);
-        assert!(
-            json.get("thinking").is_none(),
-            "harmony would raise on this turn"
-        );
-        assert_eq!(json["reasoning_content"], "I should call the tool");
-        assert_eq!(json["reasoning"], "I should call the tool");
-
-        // A tool-call turn with NO visible text is the ordinary harmony
-        // shape and keeps all three.
-        m.content = None;
-        assert_eq!(message_json(&m, true)["thinking"], "I should call the tool");
+        assert_eq!(json["content"], "checking the weather");
+        for key in ["reasoning_content", "reasoning", "thinking"] {
+            assert_eq!(json[key], "I should call the tool", "{key}");
+        }
     }
 
     /// Empty is not absent. A template that opens the family's thinking

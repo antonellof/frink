@@ -12,16 +12,15 @@ use frink_models::MultiSeqKv;
 use frink_models::{Decoder, Scope};
 
 use crate::answer_tokens::{StepContext, Took};
-use crate::generate::{FinishReason, PagedKvConfig, Usage};
+use crate::generate::{FinishReason, PagedKvConfig};
 
 use super::accept::{accept, Accepted};
 use super::answer::Answer;
 use super::block_budget::BlockBudget;
 use super::cache_aware;
-use super::config::{
-    decode_log_interval_from_env, send_finished, BatcherConfig, BatcherEvent, DecodeFn, Finished,
-};
+use super::config::{decode_log_interval_from_env, BatcherConfig, BatcherEvent, DecodeFn};
 use super::counters::Counters;
+use super::fork;
 use super::growth::{self, Reservation};
 use super::preempt;
 use super::prefill::Prefill;
@@ -45,7 +44,8 @@ pub(super) fn drain_channel(rx: &Receiver<Job>, waiting: &mut VecDeque<Job>) {
 /// The sequence cap counts prompts that are still prefilling as well as
 /// rows already decoding: a prefilling prompt holds a full set of KV
 /// caches, so not counting it would let the worker exceed `max_seqs` by
-/// however many prompts happen to be in flight.
+/// however many prompts happen to be in flight. A prompt with several
+/// answers counts once for each ([`super::fork`]).
 ///
 /// The block cap is the real memory statement:
 /// `blocks_needed <= blocks_free`, reserved here and released in
@@ -95,8 +95,9 @@ pub(super) fn admit(
         if waiting.is_empty() {
             break;
         }
-        let seated = rows.len() + prefills.len() < config.max_seqs;
-        if !seated && config.preempt_after_ticks.is_none() {
+        if rows.len() + fork::seats(prefills) >= config.max_seqs
+            && config.preempt_after_ticks.is_none()
+        {
             break;
         }
         // Which of the waiting jobs goes next. Both slices are built
@@ -107,6 +108,9 @@ pub(super) fn admit(
         // prefill writes when it grows as it decodes (`super::growth`).
         let reservation = Reservation::for_job(&waiting[pick], budget, config, slides);
         let blocks = reservation.blocks;
+        // One place in the queue, and a seat for every answer.
+        let seated =
+            rows.len() + fork::seats(prefills) + waiting[pick].params.choices() <= config.max_seqs;
         // The capacity rule is still strict FIFO with respect to the
         // job it chose: if that one does not fit, the line stops.
         // Trying the next one instead is the skip-on-size policy the
@@ -115,8 +119,8 @@ pub(super) fn admit(
         // by preempting decoding rows (`super::preempt`), and only for
         // a job that has waited past the configured bound.
         if !(seated && budget.try_reserve(blocks)) {
-            let made =
-                preempt::make_room(rows, prefills.len(), &waiting[pick], blocks, budget, config);
+            let prefilling = fork::seats(prefills);
+            let made = preempt::make_room(rows, prefilling, &waiting[pick], blocks, budget, config);
             if made.is_empty() {
                 break;
             }
@@ -236,6 +240,10 @@ fn cache_aware_pick(
 /// and retried rather than dropped, which would leave a request running
 /// after the client asked it to stop.
 ///
+/// Every row of a request with several answers has the request's one id,
+/// and one of them may be back in the queue, so an id is spent only when
+/// all three places have been searched.
+///
 /// The three states a cancelled request can be in are handled where
 /// they live, because they cost different things to abandon:
 ///
@@ -260,30 +268,21 @@ pub(super) fn apply_aborts(
         return;
     }
 
-    let mut stopped = 0u64;
+    let mut stopped: HashSet<AbortId> = HashSet::new();
 
     // Queued, never started.
     let mut still_waiting = VecDeque::with_capacity(waiting.len());
     while let Some(job) = waiting.pop_front() {
-        if carried.remove(&job.abort) {
+        if carried.contains(&job.abort) {
+            stopped.insert(job.abort);
             queue.release();
             match job.answer {
                 // Preempted after producing output: that output is the
                 // partial answer, exactly as it would be had the cancel
                 // landed one tick earlier while the row was decoding.
                 Some(answer) => answer.reply(&job.reply, FinishReason::Cancelled, None),
-                None => send_finished(
-                    &job.reply,
-                    Ok(Finished {
-                        finish: FinishReason::Cancelled,
-                        ids: Vec::new(),
-                        text: String::new(),
-                        probs: Vec::new(),
-                        usage: Usage::new(job.prompt.rows().0, 0),
-                    }),
-                ),
+                None => fork::cancel_queued(&job),
             }
-            stopped += 1;
         } else {
             still_waiting.push_back(job);
         }
@@ -293,15 +292,13 @@ pub(super) fn apply_aborts(
     // Mid-prefill: the remaining chunks are never run.
     let mut still_prefilling = VecDeque::with_capacity(prefills.len());
     while let Some(prefill) = prefills.pop_front() {
-        if carried.remove(&prefill.abort) {
+        if carried.contains(&prefill.abort) {
+            stopped.insert(prefill.abort);
             budget.release(prefill.blocks);
             // Through the answer, because a re-admitted row being
             // prefilled again already has output its client has seen.
             // A fresh one has none, and replies with nothing.
-            prefill
-                .answer
-                .reply(&prefill.reply, FinishReason::Cancelled, None);
-            stopped += 1;
+            fork::cancel(prefill);
         } else {
             still_prefilling.push_back(prefill);
         }
@@ -309,14 +306,11 @@ pub(super) fn apply_aborts(
     *prefills = still_prefilling;
 
     // Decoding: marked here, removed by `flush_finished` below.
-    for id in rows.mark_cancelled(carried) {
-        carried.remove(&id);
-        stopped += 1;
-    }
-
-    if stopped > 0 {
-        inbox.aborted.fetch_add(stopped, Ordering::Relaxed);
-    }
+    stopped.extend(rows.mark_cancelled(carried));
+    carried.retain(|id| !stopped.contains(id));
+    inbox
+        .aborted
+        .fetch_add(stopped.len() as u64, Ordering::Relaxed);
 }
 
 /// The gauges both status lines carry.
@@ -340,7 +334,7 @@ pub(super) fn batch_status(
         None => PoolUsage::default(),
     };
     BatchStatus {
-        running_reqs: rows.len() + prefills.len(),
+        running_reqs: rows.len() + fork::seats(prefills),
         queue_reqs: waiting.len(),
         kv_pages,
         page_size: budget.block_size,
@@ -427,7 +421,7 @@ pub(super) fn worker_loop(
         // tick is counted out by the next one, or before the worker blocks.
         counters
             .running
-            .store(rows.len() + prefills.len(), Ordering::Relaxed);
+            .store(rows.len() + fork::seats(&prefills), Ordering::Relaxed);
         // With nothing in flight the whole budget is free, and a job
         // that could not fit an empty server was refused at submission
         // -- so an idle worker with a non-empty queue would be a spin,
@@ -494,12 +488,7 @@ pub(super) fn worker_loop(
                 }
             };
             if done {
-                let features = prefill.state.take_features();
-                let mut slot = prefill.into_slot();
-                if let Some(drafter) = slot.drafter.as_mut() {
-                    drafter.observe_prompt(&features);
-                }
-                rows.insert(slot);
+                fork::seat(prefill, &decoder, draft.as_ref(), &mut rows);
             } else {
                 prefills.push_back(prefill);
             }
@@ -717,7 +706,7 @@ pub(super) fn worker_loop(
                 if drafts[j].is_empty() {
                     slot.logits = std::mem::take(&mut logits_batch[first]);
                     slot.at.advance_tokens(1);
-                    slot.answer.forwards += 1;
+                    slot.answer.rounds.forwards += 1;
                 } else {
                     let rows_of = &logits_batch[first..first + 1 + drafts[j].len()];
                     super::speculate::settle(slot, rows_of, &drafts[j], &decode);
@@ -752,6 +741,7 @@ pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Drawn 
         tokens,
         visible,
         clock,
+        choice,
         ..
     } = &mut slot.answer;
     let ctx = StepContext {
@@ -769,7 +759,8 @@ pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Drawn 
     let before = tokens.generated_ids.len();
     let took = tokens.draw(logits, &ctx, &mut |ids| decode(ids), &mut |text: &str| {
         visible.push_str(text);
-        let _ = slot.reply.send(BatcherEvent::Chunk(text.to_string()));
+        let (choice, text) = (*choice, text.to_string());
+        let _ = slot.reply.send(BatcherEvent::Chunk { choice, text });
     });
     if tokens.generated_ids.len() > before {
         clock.token();

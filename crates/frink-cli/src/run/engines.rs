@@ -101,6 +101,7 @@ fn run_token_engine<E: Engine>(
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
+    let suppressed = frink_models::tokenizer::SuppressedTokens::from_gguf(file)?;
     let bos_id = file
         .metadata_u64("tokenizer.ggml.bos_token_id")
         .map(|v| v as usize);
@@ -147,7 +148,7 @@ fn run_token_engine<E: Engine>(
         (args.n_predict as usize).min(room)
     };
 
-    let sampling = args.sampling(Some(&tokenizer), ctx_size)?;
+    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed)?;
     let sampler = Sampler::new(seed_from_args(args.seed));
     let mut step = token_step(
         &args,
@@ -225,6 +226,7 @@ pub(super) fn run_gemma4_infer(
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
+    let suppressed = frink_models::tokenizer::SuppressedTokens::from_gguf(file)?;
     let bos_id = file
         .metadata_u64("tokenizer.ggml.bos_token_id")
         .map(|v| v as usize);
@@ -279,7 +281,7 @@ pub(super) fn run_gemma4_infer(
         (args.n_predict as usize).min(room)
     };
 
-    let sampling = args.sampling(Some(&tokenizer), ctx_size)?;
+    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed)?;
     let sampler = Sampler::new(seed_from_args(args.seed));
     let mut step = token_step(
         &args,
@@ -355,6 +357,7 @@ pub(super) fn run_glm52_infer(
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
+    let suppressed = frink_models::tokenizer::SuppressedTokens::from_gguf(file)?;
     let bos_id = file
         .metadata_u64("tokenizer.ggml.bos_token_id")
         .map(|v| v as usize);
@@ -404,7 +407,7 @@ pub(super) fn run_glm52_infer(
         (args.n_predict as usize).min(room)
     };
 
-    let sampling = args.sampling(Some(&tokenizer), ctx_size)?;
+    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed)?;
     let sampler = Sampler::new(seed_from_args(args.seed));
     let mut step = token_step(
         &args,

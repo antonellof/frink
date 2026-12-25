@@ -277,9 +277,9 @@ struct ConvertedCall {
 struct Turn {
     role: String,
     content: Option<String>,
-    /// The message's text and image parts in order, when it holds an
-    /// `input_image`: the turn is then these parts, which `crate::media`
-    /// joins as llama-server does, and `content` is not read.
+    /// The item's parts in order, when its content is a list: the turn is
+    /// then these, which reach the template as a chat message's do, and
+    /// `content` is not read.
     parts: Option<Vec<crate::ContentPart>>,
     reasoning: Option<String>,
     tool_calls: Vec<ConvertedCall>,
@@ -299,7 +299,12 @@ impl Turn {
     /// content, and merging on it would silently blank a turn that
     /// already had text.
     fn has_text(&self) -> bool {
-        self.content.as_ref().is_some_and(|c| !c.is_empty()) || self.parts.is_some()
+        self.content.as_ref().is_some_and(|c| !c.is_empty())
+            || self
+                .parts
+                .iter()
+                .flatten()
+                .any(|p| p.kind != "text" || p.text.as_ref().is_some_and(|t| !t.is_empty()))
     }
 
     /// The turn as the renderer wants it, or `None` for a turn that
@@ -515,18 +520,16 @@ fn input_text(content: Option<&Value>) -> String {
     }
 }
 
-/// A part list holding an `input_image`, as the parts llama-server makes
-/// of it (a message's content, `server-chat.cpp:97-117`, and a
+/// A part list as the parts llama-server makes of it (a message's content, `server-chat.cpp:97-117`, and a
 /// `function_call_output`'s output, `:230-250`): each text part (by the
 /// same rule as [`input_text`]) a `text` part, each `input_image` an
-/// `image_url` part whose URL is its `image_url` string. Any other part
-/// keeps its type, which `crate::media` refuses by name, as upstream
-/// refuses an `input_file`. `None` for any content without an image,
-/// which the caller renders as before.
+/// `image_url` part whose URL is its `image_url` string.
+/// [`refuse_unknown_parts`] has refused any other. `None` for content that
+/// is no list of objects, which the caller reads as one text.
 fn input_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
     let parts = content?.as_array()?;
     let is_image = |p: &Value| p.get("type").and_then(Value::as_str) == Some("input_image");
-    if !parts.iter().any(is_image) {
+    if !parts.iter().all(Value::is_object) {
         return None;
     }
     Some(
@@ -537,22 +540,51 @@ fn input_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
                     let url = part.get("image_url").and_then(Value::as_str);
                     return crate::ContentPart::image_url(url.map(str::to_string));
                 }
-                if let Value::Object(map) = part {
-                    let kind = map.get("type").and_then(Value::as_str).unwrap_or_default();
-                    let textual = matches!(kind, "input_text" | "output_text" | "text")
-                        || map.contains_key("text");
-                    if !textual {
-                        return crate::ContentPart {
-                            kind: kind.to_string(),
-                            text: None,
-                            image_url: None,
-                        };
-                    }
-                }
                 crate::ContentPart::text(input_text(Some(&Value::Array(vec![part.clone()]))))
             })
             .collect(),
     )
+}
+
+/// Refuses a part of `item` the prompt would lose (#954), as llama-server's
+/// conversion throws on one (`server-chat.cpp:97-126`, `:156-178`,
+/// `:230-236`): an `input_file`, a `refusal`, any type it does not know. A
+/// `text` part, and one that names no type but holds a `text`, are read as
+/// text here where it throws.
+///
+/// An image in a `system` or `developer` item is refused too: those items
+/// are merged into one system text, which has no place for it.
+fn refuse_unknown_parts(item: &Value) -> Result<(), ApiError> {
+    let system = matches!(
+        item.get("role").and_then(Value::as_str),
+        Some("system" | "developer")
+    );
+    let (content, field) = match item.get("type").and_then(Value::as_str) {
+        None | Some("message") => (item.get("content"), "input.content"),
+        Some("function_call_output") => (item.get("output"), "input.output"),
+        Some(_) => return Ok(()),
+    };
+    let parts = content.and_then(Value::as_array).into_iter().flatten();
+    for part in parts.filter_map(Value::as_object) {
+        match part.get("type").and_then(Value::as_str) {
+            Some("input_text" | "output_text" | "text") => {}
+            None if part.contains_key("text") => {}
+            Some("input_image") if system => {
+                return Err(crate::unsupported_feature(
+                    "an input_image in a system or developer item is not implemented; put it \
+                     in a user item",
+                ))
+            }
+            Some("input_image") => {}
+            other => {
+                return Err(crate::invalid_request(
+                    &format!("unsupported content[].type: {}", other.unwrap_or("none")),
+                    field,
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A tool result as the text a template can render: a string verbatim,
@@ -645,9 +677,14 @@ fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiE
         ResponsesInput::Text(text) => turns.push(Turn::message("user", text.clone())),
         ResponsesInput::Items(items) => {
             for item in items {
+                refuse_unknown_parts(item)?;
                 for turn in convert_input_item(item) {
                     if turn.role == "system" {
-                        system_texts.push(turn.content.unwrap_or_default());
+                        let parts = turn.parts.map(MessageContent::Parts);
+                        system_texts.push(match parts {
+                            Some(parts) => parts.as_text(),
+                            None => turn.content.unwrap_or_default(),
+                        });
                     } else {
                         turns.push(turn);
                     }
@@ -790,6 +827,7 @@ fn failure_code(error: &DecodeError) -> &'static str {
     match error {
         DecodeError::KvBudgetExceeded { binding, .. } => binding,
         DecodeError::TokenOutOfVocab { .. } => "invalid_prompt",
+        DecodeError::TooManyChoices { .. } => "too_many_choices",
         // A valid request this server cannot serve, which is the same
         // thing the 501 on the wire says.
         DecodeError::Unsupported(_) => "unsupported",
@@ -1872,6 +1910,12 @@ pub(crate) fn frames_for(
         .collect()
 }
 
+/// The chat request a Responses body becomes, for `text_part_tests`.
+#[cfg(test)]
+pub(crate) fn chat_request(body: Value) -> ChatCompletionRequest {
+    to_chat_request(&serde_json::from_value(body).expect("a body")).expect("it converts")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2230,7 +2274,7 @@ mod tests {
     }
 
     #[test]
-    fn a_content_part_list_is_flattened_to_its_text() {
+    fn a_content_part_list_joins_with_a_newline() {
         let chat = converted(json!({
             "model": "m",
             "input": [{"role": "user", "content": [
@@ -2238,7 +2282,7 @@ mod tests {
                 {"type": "input_text", "text": "b"},
             ]}],
         }));
-        assert_eq!(text_of(&chat.messages[0]), "ab");
+        assert_eq!(text_of(&chat.messages[0]), "a\nb");
     }
 
     /// A structured tool result is JSON, not `[object Object]`.
@@ -2253,9 +2297,7 @@ mod tests {
     }
 
     /// An output holding an `input_image` is parts in order, as a
-    /// message's is (`server-chat.cpp:230-250`), and a part that is
-    /// neither text nor an image keeps its type for `crate::media` to
-    /// refuse.
+    /// message's is (`server-chat.cpp:230-250`).
     ///
     /// Sabotage: leave `parts` off `function_call_output`; the output is
     /// its JSON.
@@ -2266,7 +2308,6 @@ mod tests {
             "input": [{"type": "function_call_output", "call_id": "c", "output": [
                 {"type": "input_text", "text": "a"},
                 {"type": "input_image", "image_url": "data:image/png;base64,QUJD"},
-                {"type": "input_file", "file_id": "f"},
             ]}],
         }));
         assert_eq!(chat.messages[0].role, "tool");
@@ -2275,7 +2316,7 @@ mod tests {
             panic!("an output holding an image is parts");
         };
         let kinds: Vec<&str> = parts.iter().map(|p| p.kind.as_str()).collect();
-        assert_eq!(kinds, ["text", "image_url", "input_file"]);
+        assert_eq!(kinds, ["text", "image_url"]);
     }
 
     /// Responses tools are flat; chat tools are nested. Both convert,

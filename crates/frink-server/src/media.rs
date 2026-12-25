@@ -266,6 +266,49 @@ fn is_media_part(kind: &str) -> bool {
     )
 }
 
+/// Refuses a part no prompt would show: every part of every message,
+/// with or without an image beside it (#954).
+///
+/// `oaicompat_content_load_media` (`server-common.cpp:1513`) throws on a
+/// type it does not know. `tool_reference` it lets through, and the part
+/// reaches a template that takes typed parts, which writes the named
+/// tool's definition there (LFM3's); frink hands a template text only, so
+/// the reference would vanish.
+fn refuse_unknown_parts(history: &[ChatMessage]) -> Result<(), ApiError> {
+    for part in history.iter().filter_map(parts_of).flatten() {
+        match part.kind.as_str() {
+            "text" if part.text.is_none() => {
+                return Err(invalid_request(
+                    "a text part needs text",
+                    "messages.content.text",
+                ))
+            }
+            "text" => {}
+            kind if is_media_part(kind) => {}
+            "tool_reference" => {
+                return Err(unsupported_feature(
+                    "tool_reference content parts are not implemented: frink gives the chat \
+                     template text, not typed parts. Put the tool's definition in `tools`",
+                ))
+            }
+            other => {
+                return Err(invalid_request(
+                    &format!("unsupported content[].type: {other}"),
+                    "messages.content",
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parts_of(m: &ChatMessage) -> Option<&Vec<crate::ContentPart>> {
+    match &m.content {
+        Some(MessageContent::Parts(parts)) => Some(parts),
+        _ => None,
+    }
+}
+
 /// The history with every media part replaced by the request's marker,
 /// and the images those parts held, decoded, in order; `None` when no
 /// message holds a media part, so a text-only request is rendered
@@ -274,12 +317,7 @@ pub(crate) fn take_images(
     history: &[ChatMessage],
     media_path: Option<&Path>,
 ) -> Result<Option<(Vec<ChatMessage>, RequestMedia)>, ApiError> {
-    fn parts_of(m: &ChatMessage) -> Option<&Vec<crate::ContentPart>> {
-        match &m.content {
-            Some(MessageContent::Parts(parts)) => Some(parts),
-            _ => None,
-        }
-    }
+    refuse_unknown_parts(history)?;
     let has_media = history
         .iter()
         .filter_map(parts_of)
@@ -302,10 +340,10 @@ pub(crate) fn take_images(
         if !parts.iter().any(|p| is_media_part(&p.kind)) {
             continue;
         }
-        let mut pieces: Vec<(bool, String)> = Vec::with_capacity(parts.len());
+        let mut pieces: Vec<crate::ContentPart> = Vec::with_capacity(parts.len());
         for part in parts {
             match part.kind.as_str() {
-                "text" => pieces.push((false, part.text.clone().unwrap_or_default())),
+                "text" => pieces.push(part.clone()),
                 "image_url" => {
                     let url = part
                         .image_url
@@ -324,7 +362,7 @@ pub(crate) fn take_images(
                             image_error(e, "image_url", "messages.content.image_url")
                         })?,
                     );
-                    pieces.push((true, marker.clone()));
+                    pieces.push(crate::ContentPart::media_marker(marker.clone()));
                 }
                 "input_audio" => {
                     return Err(unsupported_feature(
@@ -338,33 +376,12 @@ pub(crate) fn take_images(
                          ({PLAN})"
                     )))
                 }
-                other => {
-                    return Err(invalid_request(
-                        &format!("unsupported content[].type: {other}"),
-                        "messages.content",
-                    ))
-                }
+                other => unreachable!("refuse_unknown_parts let {other} through"),
             }
         }
-        message.content = Some(MessageContent::Text(join_parts(&pieces)));
+        message.content = Some(MessageContent::Parts(pieces));
     }
     Ok(Some((out, RequestMedia::new(marker, images))))
-}
-
-/// `concat_content_parts`: parts joined with `"\n"`, none before or
-/// after a media marker. Each piece is `(is_marker, text)`.
-fn join_parts(pieces: &[(bool, String)]) -> String {
-    let mut text = String::new();
-    let mut last_was_marker = false;
-    for (is_marker, piece) in pieces {
-        let newline = !is_marker && !last_was_marker && !text.is_empty();
-        last_was_marker = *is_marker;
-        if newline {
-            text.push('\n');
-        }
-        text.push_str(piece);
-    }
-    text
 }
 
 /// An image frink will not decode is the client's bytes, refused by
@@ -923,4 +940,4 @@ pub(crate) fn prefill_paged(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

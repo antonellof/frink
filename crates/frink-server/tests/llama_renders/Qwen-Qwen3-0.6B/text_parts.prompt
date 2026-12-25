@@ -1,0 +1,14 @@
+<|im_start|>system
+Be brief.
+Be kind.<|im_end|>
+<|im_start|>user
+one
+two
+three<|im_end|>
+<|im_start|>assistant
+Hello
+there<|im_end|>
+<|im_start|>user
+four
+five<|im_end|>
+<|im_start|>assistant

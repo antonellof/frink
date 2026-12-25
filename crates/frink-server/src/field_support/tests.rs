@@ -111,13 +111,17 @@ fn state() -> AppState {
 /// Puts the state's model behind a batch, over its paged store if it has
 /// one.
 fn batched(state: AppState) -> AppState {
+    batched_by(state, BatcherConfig::default())
+}
+
+fn batched_by(state: AppState, config: BatcherConfig) -> AppState {
     let batcher = {
         let active = state.active().expect("a model");
         let decoder = active.generative().unwrap().gguf_decoder().unwrap();
         ContinuousBatcher::spawn_with_config_paged(
             Arc::clone(decoder),
             Arc::new(|ids: &[usize]| ids.iter().map(|&id| id as u8).collect()),
-            BatcherConfig::default(),
+            config,
             state.paged_kv.clone(),
         )
     };
@@ -325,9 +329,17 @@ fn cases() -> Vec<Case> {
     let mostly_a = json!({"logit_bias": {"65": 1.0}, "temperature": 0.0});
     vec![
         // Shared by the three wires (`UnimplementedFields`).
-        case("n", json!(2)).refused(|w, l| w.is_native() || l == Loop::Batch),
-        case("best_of", json!(2))
-            .refused(|w, l| w.is_native() || w == Wire::ChatStream || l == Loop::Batch),
+        case("n", json!(3)).refused(|w, _| w.is_native()),
+        case("n", json!(3))
+            .with(json!({"logprobs": true, "top_logprobs": 2}))
+            .on(|w| w == Wire::Chat),
+        case("n", json!(3))
+            .with(json!({"logprobs": 2}))
+            .on(|w| w == Wire::Completions),
+        case("best_of", json!(3)).refused(|w, _| w.is_native() || w == Wire::ChatStream),
+        case("best_of", json!(4))
+            .with(json!({"n": 2, "logprobs": 1}))
+            .on(|w| w == Wire::Completions),
         case("prompt_logprobs", json!(1))
             .refused(|w, l| w != Wire::Completions || l == Loop::Batch),
         // On chat it is llama.cpp's field for a continued message: only a
@@ -395,16 +407,12 @@ fn cases() -> Vec<Case> {
         case("presence_penalty", json!(2.0)).with(mostly_a.clone()),
         // A bias keeps "A" ahead until the penalty divides what the bias
         // gave it, so this is red with the penalties before the bias (#953).
-        case("repetition_penalty", json!(1e6))
-            .with(mostly_a.clone())
-            .on(|w| !w.is_native()),
+        case("repetition_penalty", json!(1e6)).with(mostly_a.clone()),
         case("repeat_penalty", json!(1e6))
             .with(mostly_a)
             .on(Wire::is_native),
         // Below 1 it raises the prompt's own tokens, whatever the model says.
-        case("repetition_penalty", json!(0.01))
-            .with(json!({"temperature": 0.0}))
-            .on(|w| !w.is_native()),
+        case("repetition_penalty", json!(0.01)).with(json!({"temperature": 0.0})),
         case("repeat_penalty", json!(0.01))
             .with(json!({"temperature": 0.0}))
             .on(Wire::is_native),
@@ -420,6 +428,13 @@ fn cases() -> Vec<Case> {
         case("stop", json!(["A"])).with(only_a),
         case("ignore_eos", json!(true)).with(only_eos),
         case("max_tokens", json!(3)).on(|w| !w.is_native()),
+        // Other names of the native `n_predict`.
+        case("max_tokens", json!(3))
+            .with(json!({"n_predict": null, "max_tokens": 8}))
+            .on(Wire::is_native),
+        case("max_completion_tokens", json!(3))
+            .with(json!({"n_predict": null, "max_completion_tokens": 8}))
+            .on(Wire::is_native),
         case("n_predict", json!(3)).on(Wire::is_native),
     ]
 }
@@ -559,6 +574,38 @@ async fn a_salt_is_its_own_namespace_on_every_wire_and_loop() {
             assert!(
                 reused("one", then).await > 0,
                 "{wire:?}, {on:?}: not stored"
+            );
+        }
+    }
+}
+
+/// More answers than the batch has seats are a 400 that names `-np`, as
+/// llama-server's `n` runs from 1 to it, and a stream's too: it is asked
+/// before the 200.
+///
+/// Sabotage: do not ask `refuse_choices` in `refuse_unserved`; the stream
+/// answers 200.
+#[tokio::test]
+async fn more_answers_than_seats_are_refused_on_every_wire() {
+    let two_seats = BatcherConfig {
+        max_seqs: 2,
+        ..BatcherConfig::default()
+    };
+    let app = test_app_with_state(Arc::new(batched_by(state(), two_seats)));
+    for wire in [Wire::Chat, Wire::ChatStream, Wire::Completions] {
+        for field in ["n", "best_of"] {
+            if field == "best_of" && wire == Wire::ChatStream {
+                continue;
+            }
+            let mut body = wire.body();
+            body[field] = json!(2);
+            assert!(ask(&app, wire, &body).await.is_ok(), "{field} on {wire:?}");
+            body[field] = json!(3);
+            let (status, message) = ask(&app, wire, &body).await.expect_err("three");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+            assert!(
+                message.contains(field) && message.contains("-np"),
+                "{message}"
             );
         }
     }

@@ -58,10 +58,17 @@ are the ones worth reading twice.
   need more blocks than the whole store has was a 503 "retry shortly",
   which no retry could satisfy. Under `FRINK_CB_PREEMPT_AFTER_TICKS` a
   batched text request is refused only when its prompt alone cannot fit.
+- **`n` and `best_of` under continuous batching** (#971), on both KV stores
+  and for image prompts. The prompt is prefilled once and each answer is a
+  row of its own, with the private loop's seeds, so the answers are the
+  same on both. A request waits for a seat and the KV of every answer at
+  once, and each is cut to the length that lets them all fit. More answers
+  than `-np` are a 400 that names it, as on llama-server, and so is a
+  prompt that leaves one of them no room. Until now the batch answered with
+  one choice and a 200.
 - **What continuous batching cannot serve is a 501 that names it** (#911):
-  `n` and `best_of` above 1, `prompt_logprobs`, and `echo` with `logprobs`.
-  Until now the batch answered `n` and `best_of` with one choice, left the
-  prompt's scores empty, and said 200.
+  `prompt_logprobs`, and `echo` with `logprobs`. Until now the batch left
+  the prompt's scores empty and said 200.
 - **Fields no loop honoured are a 501 too** (#911): `logprobs` on a chat
   stream, whose chunks never carried it; `best_of` above `n` on a chat
   stream, which streamed every candidate unranked; `logprobs` on
@@ -81,6 +88,18 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`FRINK_CUDA_GQA=1` sends a head wider than 256 to the host kernel.**
+  `gqa_decode` accumulates into 8 values per lane, which is 256 per head.
+  The full-upload launcher refused a wider head; the resident one, tried
+  first, launched it and wrote past the array.
+- **`FRINK_CUDA_GQA=1` applies the attention logit softcap** (#962). The
+  CUDA `gqa_decode` kernel went from the scaled score straight to the
+  softmax, so a capped model's full-attention layers ran uncapped on
+  decode, with nothing to say so. On `grok_tiny.gguf` at its own cap of 30,
+  13 of 32 greedy tokens differed from the host kernel. The kernel now caps
+  each score as the host and `decode_attn` do, and matches the host to
+  within 5e-7 on that fixture on an NVIDIA GB10. A silent wrong answer, off
+  by default.
 - **A tool call that a continued message had begun is returned as a call**
   (#941). When an assistant message stopped inside a call, the rest came
   back as text in `content`. A stream now sends the rest of the arguments
@@ -91,6 +110,9 @@ are the ones worth reading twice.
   the reasoning budget and `reasoning_tokens` did not apply. It now comes
   from the chat template, as in llama.cpp, and from the name only where the
   template shows nothing.
+- **`reasoning_tokens` covers every answer** (#971). With `n` or `best_of`
+  above 1 it counted the first answer's thought only, beside a
+  `completion_tokens` that counts them all.
 - **An answer can be continued on MiniMax-M2, DeepSeek V3.2 and V4**
   (#963). It was a 501 under the model's own name. With thinking off,
   their whole answer also came back as `reasoning_content`; whether a reply
@@ -138,6 +160,20 @@ are the ones worth reading twice.
   pages back. A load of a model whose KV rows do not fit the store is
   refused by name; it used to be swapped in, and then every request
   failed.
+- **Text parts of one message are no longer run together (#957).** `content`
+  sent as several text parts was joined with nothing between them, so the
+  last word of one ran into the first of the next. A template that reads a
+  list now gets the list and any other gets the parts joined with a newline,
+  as in llama-server, on `/v1/chat/completions`, `/v1/responses` and
+  `/v1/messages`. A `function_call_output` sent as a list reaches the model
+  as its text; it was JSON. `thinking` blocks of one turn are joined with
+  nothing, as in llama-server. The JSON-mode hint was lost when the system
+  message was a list.
+- **A content part of an unknown type is a 400 that names it (#954)** on
+  `/v1/chat/completions` and `/v1/responses`. It was dropped and the request
+  answered 200 unless the same message held an image. A `tool_reference`, and
+  an image in a Responses `system` or `developer` item, were dropped too and
+  are a 501.
 - **Qwen3.5 and Mamba blocks run ggml's SiLU and key norm** (#927). On
   the CPU the gated delta net, KDA and the three Mamba blocks took libm's
   `exp` for every SiLU, and the delta net kept its epsilon outside the
@@ -164,6 +200,24 @@ are the ones worth reading twice.
   penalty could draw other tokens. The scores match libllama's bit for bit on
   the new golden. A `repeat_penalty` of 0 or below, which would undo a ban
   made of a bias, is a 400 on every route and an error in the CLI.
+- **`/completion` and `/infill` ignore no field llama-server reads (#955).**
+  `max_tokens`, `max_completion_tokens` and `repetition_penalty` are served
+  as its other names for `n_predict` and `repeat_penalty`; a request that
+  sent one ran to the end of the context, or without the penalty.
+  `n_discard`, `backend_sampling`, `grammar_lazy`, `grammar_triggers`,
+  `preserved_tokens`, `reasoning_control` and `reasoning_budget_tokens` are a
+  501 where they ask for something. A negative `t_max_predict_ms`,
+  llama-server's default, is no longer refused.
+- **Tokens a checkpoint says never to sample are never sampled (#958).**
+  `tokenizer.ggml.suppress_tokens`, which llama.cpp's converter writes for
+  Gemma 4 Unified, MiniMax-Text-01 and MiniMax-M1, was not read, so frink
+  could answer with one. `frink` and the server now ban them where llama.cpp
+  does, with the logit bias. A malformed key refuses the file.
+- **A replayed turn with text and a tool call reaches the template as
+  llama.cpp sends it (#967).** LFM2.5 lost the thought. gpt-oss and LLM-jp 4.1,
+  whose templates refuse the three together, got the text and lost the
+  thought; they now get the thought, as in llama-server. After a result that
+  answers such a turn, Gemma 4's prompt did not open the model's next turn.
 
 ## [0.80.0] - 2026-12-20
 

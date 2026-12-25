@@ -238,7 +238,7 @@ pub(crate) fn prompt_continuing_final_message(
     let content = last
         .content
         .as_ref()
-        .map(crate::MessageContent::as_text)
+        .map(crate::MessageContent::as_continued_text)
         .unwrap_or_default();
     let mode = mode.resolve(reasoning, &content);
 

@@ -113,8 +113,12 @@ mod sse;
 mod stats;
 mod stop;
 mod stream_events;
+#[cfg(test)]
+mod suppress_tests;
 mod tasks;
 mod text_lead;
+#[cfg(test)]
+mod text_part_tests;
 mod thought_tags;
 mod token_mask;
 mod token_probs;
@@ -147,7 +151,7 @@ pub use cli::{ServerArgs, BUILT_WITH_CUDA, BUILT_WITH_METAL};
 use frink_core::cache::KvBlockPool;
 use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
-use frink_models::tokenizer::{SpecialTokens, StopTokens};
+use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
 use frink_models::{
     Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
     PrefixCache, Scope,
@@ -221,6 +225,7 @@ pub(crate) struct EngineView<'a> {
     chat_template: &'a chat_template::PromptTemplate,
     vocab_size: usize,
     stop_tokens: &'a StopTokens,
+    suppressed: &'a SuppressedTokens,
 }
 
 impl<E: frink_models::Engine> model::EngineLoaded<E> {
@@ -232,6 +237,7 @@ impl<E: frink_models::Engine> model::EngineLoaded<E> {
             chat_template: &self.chat_template,
             vocab_size: frink_models::Engine::vocab_size(&self.engine),
             stop_tokens: &self.stop_tokens,
+            suppressed: &self.suppressed,
         }
     }
 }
@@ -280,6 +286,16 @@ impl Model {
             ModelView::Gguf(m) => m.stop_tokens.sorted_ids(),
             ModelView::Kimi(m) => m.stop_tokens.sorted_ids(),
             ModelView::Engine(m) => m.stop_tokens.sorted_ids(),
+        }
+    }
+
+    /// The tokens the checkpoint is never to sample. `None` for a Kimi
+    /// directory, which has no GGUF header to list them.
+    fn suppressed_tokens(&self) -> Option<&SuppressedTokens> {
+        match self.view() {
+            ModelView::Gguf(m) => Some(&m.facts.suppressed),
+            ModelView::Kimi(_) => None,
+            ModelView::Engine(m) => Some(m.suppressed),
         }
     }
 
@@ -912,14 +928,36 @@ pub(crate) struct ContentPart {
 }
 
 impl MessageContent {
+    /// The content as one string, joined as llama.cpp joins parts for a
+    /// template that reads a string (`content::join_parts`).
     fn as_text(&self) -> String {
         match self {
             Self::Text(s) => s.clone(),
-            Self::Parts(parts) => parts
-                .iter()
-                .filter_map(|p| p.text.as_deref())
-                .collect::<Vec<_>>()
-                .join(""),
+            Self::Parts(parts) => {
+                frink_models::chat_template::content::join_parts(ContentPart::pairs(parts))
+            }
+        }
+    }
+
+    /// The content as the model continues it, where llama.cpp joins parts
+    /// another way (`content::continued_text`).
+    fn as_continued_text(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Parts(parts) => {
+                frink_models::chat_template::content::continued_text(ContentPart::pairs(parts))
+            }
+        }
+    }
+
+    /// The content as it goes to the chat template's `Reshape`, which joins
+    /// a list for a template that does not read one.
+    fn as_json(&self) -> serde_json::Value {
+        match self {
+            Self::Text(s) => serde_json::json!(s),
+            Self::Parts(parts) => ContentPart::pairs(parts)
+                .map(|(kind, text)| serde_json::json!({"type": kind, "text": text}))
+                .collect(),
         }
     }
 }
@@ -929,6 +967,32 @@ impl ContentPart {
         ContentPart {
             kind: "text".to_string(),
             text: Some(text),
+            image_url: None,
+        }
+    }
+
+    /// Where an image goes, once [`crate::media`] holds its bytes.
+    pub(crate) fn media_marker(marker: String) -> Self {
+        ContentPart {
+            kind: frink_models::chat_template::content::MEDIA_MARKER.to_string(),
+            text: Some(marker),
+            image_url: None,
+        }
+    }
+
+    /// Each part's type and text.
+    fn pairs(parts: &[Self]) -> impl Iterator<Item = (&str, &str)> {
+        parts
+            .iter()
+            .map(|p| (p.kind.as_str(), p.text.as_deref().unwrap_or_default()))
+    }
+
+    /// A part that carries only its type, for [`crate::media`] to refuse
+    /// by it.
+    pub(crate) fn bare(kind: &str) -> Self {
+        ContentPart {
+            kind: kind.to_string(),
+            text: None,
             image_url: None,
         }
     }
@@ -2380,7 +2444,8 @@ pub(crate) fn unsupported_feature(message: &str) -> ApiError {
 
 pub(crate) fn decode_error_response(e: generate::DecodeError) -> ApiError {
     let status = match e {
-        generate::DecodeError::TokenOutOfVocab { .. } => StatusCode::BAD_REQUEST,
+        generate::DecodeError::TokenOutOfVocab { .. }
+        | generate::DecodeError::TooManyChoices { .. } => StatusCode::BAD_REQUEST,
         // Well-formed, and this deployment cannot serve it: 501, the
         // same answer `crate::unimplemented_fields` gives a field this
         // server does not implement.
@@ -2497,7 +2562,7 @@ fn run_generation_emit(
                 .to_string(),
         ));
     }
-    field_support::refuse_unserved(model, continuous_batcher.is_some(), params)?;
+    field_support::refuse_unserved(model, continuous_batcher, params)?;
     if prompt.holds_images() && params.truncate_prompt_tokens.is_some() {
         return Err(generate::DecodeError::Unsupported(
             "truncate_prompt_tokens with an image in the prompt is not implemented \
@@ -2525,7 +2590,7 @@ fn run_generation_emit(
             let rows = key.rows();
             let max = params.max_tokens;
             let seat = continuous_batcher
-                .map(|batcher| batcher.reserve(rows, true, max))
+                .map(|batcher| batcher.reserve(rows, true, max, params.choices()))
                 .transpose()?;
             // Any other model was refused with its image already.
             let Some(decoder) = model.gguf_decoder() else {
@@ -2611,6 +2676,11 @@ fn run_generation_emit(
             |text| model.encode(text, SpecialTokens::AsText),
             &model.end_of_generation(),
         );
+        // After the request's own, as upstream, and whatever it says.
+        if let Some(suppressed) = model.suppressed_tokens() {
+            let bias = &mut resolved.sampling.logit_bias;
+            *bias = suppressed.after(std::mem::take(bias));
+        }
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
         // and whether the template opened the block is a fact about its
@@ -2683,7 +2753,12 @@ fn run_generation_emit(
                     // An image prompt took its place before the encode.
                     let seat = match seat.take() {
                         Some(seat) => seat,
-                        None => batcher.reserve(batched.rows(), false, params.max_tokens)?,
+                        None => batcher.reserve(
+                            batched.rows(),
+                            false,
+                            params.max_tokens,
+                            params.choices(),
+                        )?,
                     };
                     batcher
                         .generate_seated(
@@ -2691,31 +2766,37 @@ fn run_generation_emit(
                             batched,
                             params.clone(),
                             m.stop_tokens.clone(),
-                            (!synthetic).then_some(|chunk: &str| {
+                            (!synthetic).then_some(|choice: usize, chunk: &str| {
                                 if !chunk.is_empty() {
-                                    chunks[0].push(chunk.to_string());
-                                    emit(0, chunk);
+                                    chunks[choice].push(chunk.to_string());
+                                    emit(choice, chunk);
                                 }
                             }),
                         )
                         .map(|batched| {
-                            if !batched.text.is_empty() && chunks[0].is_empty() {
-                                chunks[0].push(batched.text);
-                            }
+                            let serving::batch::Batched { choices, usage } = batched;
+                            let ids: Vec<&[usize]> =
+                                choices.iter().map(|c| c.ids.as_slice()).collect();
                             // Priced here, beside the tokenizer and the rendered
                             // prompt the worker thread never sees, by the same
                             // counter the private loop uses.
                             let usage = reasoning_tokens::priced(
-                                batched.usage,
+                                usage,
                                 params.reasoning,
                                 prompt.generation_prompt(),
-                                &batched.ids,
+                                &ids,
                                 |ids| m.tokenizer.decode(ids),
                             );
-                            // One answer and no prompt rows: more are
-                            // refused above (`field_support`).
-                            let answer = (batched.finish, batched.probs);
-                            (vec![answer], Vec::new(), Vec::new(), usage)
+                            let mut answers = Vec::with_capacity(choices.len());
+                            for (sent, choice) in chunks.iter_mut().zip(choices) {
+                                if !choice.text.is_empty() && sent.is_empty() {
+                                    sent.push(choice.text);
+                                }
+                                answers.push((choice.finish, choice.probs));
+                            }
+                            // No prompt rows: they are refused above
+                            // (`field_support`).
+                            (answers, Vec::new(), Vec::new(), usage)
                         })
                 } else {
                     generate::generate(
@@ -2751,7 +2832,9 @@ fn run_generation_emit(
                         let rows = stale.key.rows();
                         let images = rendered.media().expect("an image prompt's images");
                         let place = continuous_batcher
-                            .map(|batcher| batcher.reserve_again(rows, params.max_tokens))
+                            .map(|batcher| {
+                                batcher.reserve_again(rows, params.max_tokens, params.choices())
+                            })
                             .transpose()?;
                         let cancel = params.cancel.as_ref();
                         match stale.encoded_whole(encoder, images, place, cancel)? {
@@ -3065,6 +3148,13 @@ fn inject_json_object_system_hint(messages: &mut Vec<ChatMessage>) {
             Some(MessageContent::Text(s)) if !s.contains("JSON") => {
                 s.push_str("\n\n");
                 s.push_str(HINT);
+            }
+            // A part of its own, joined with one newline: the blank line
+            // the hint has after a string.
+            Some(content @ MessageContent::Parts(_)) if !content.as_text().contains("JSON") => {
+                if let MessageContent::Parts(parts) = content {
+                    parts.push(ContentPart::text(format!("\n{HINT}")));
+                }
             }
             None => {
                 sys.content = Some(MessageContent::Text(HINT.to_string()));
@@ -3416,7 +3506,7 @@ async fn chat_completions_stream(
     // observe, and the interleaved schedule costs it the drafter.
     params.interleave_choices = params.n > 1;
     // Asked here too, while the refusal can still be the status.
-    field_support::refuse_unserved(&model, batcher.is_some(), &params)
+    field_support::refuse_unserved(&model, batcher.as_ref(), &params)
         .map_err(decode_error_response)?;
     let stats_state = Arc::clone(&state);
     // Read now, off the handle this stream will decode against. Read

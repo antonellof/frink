@@ -284,6 +284,13 @@ upstream's chain puts it. Biases on one id add; an id outside the
 vocabulary moves nothing, as upstream. A `nan` or `+inf` bias and a
 hexadecimal number are refused, where upstream accepts them.
 
+A checkpoint can name tokens it must never sample, in
+`tokenizer.ggml.suppress_tokens` (Gemma 4 Unified, MiniMax-Text-01 and
+MiniMax-M1 from llama.cpp's converter). They are banned with the biases,
+as upstream, on `frink` and on every generation route of the server, and no
+bias brings one back. A key that is not an array of INT32 refuses the file.
+With such a file the greedy choice is made on the host, not on the GPU.
+
 llama.cpp's negative values parse: `--seed -1`, `--top-nsigma -1`,
 `--dry-penalty-last-n -1`, `--dynatemp-range -1`. They were refused as
 an unknown flag `-1` before.

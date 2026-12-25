@@ -1,0 +1,71 @@
+# The fields llama-server's native /completion reads, pinned.
+#
+# Source: tools/server/server-schema.cpp at 752103e9522e2b61f4b71d76f96d0487a1cadb87
+# Regenerate with scripts/llama_cpp_native_fields.py; the command is in its
+# docstring. Read by crates/frink-server/src/completion/schema_tests.rs.
+#
+# One field per line: its name, then its other names in the order upstream
+# tries them.
+verbose
+timings_per_token
+stream
+stream_options
+stream_options.include_usage
+cache_prompt
+return_tokens
+return_progress
+sse_ping_interval
+n_predict,max_completion_tokens,max_tokens
+n_indent
+n_keep
+n_discard
+n_cmpl,n
+n_cache_reuse
+t_max_predict_ms
+response_fields
+top_k
+top_p
+min_p
+top_n_sigma
+xtc_probability
+xtc_threshold
+typical_p
+temperature
+dynatemp_range
+dynatemp_exponent
+repeat_last_n
+repeat_penalty,repetition_penalty
+frequency_penalty
+presence_penalty
+dry_multiplier
+dry_base
+dry_allowed_length
+dry_penalty_last_n
+mirostat
+mirostat_tau
+mirostat_eta
+adaptive_target
+adaptive_decay
+seed
+n_probs,logprobs
+min_keep
+backend_sampling
+post_sampling_probs
+lora
+dry_sequence_breakers
+json_schema,grammar
+grammar_lazy
+reasoning_format
+continue_final_message
+echo
+preserved_tokens
+grammar_triggers
+reasoning_control
+reasoning_budget_tokens
+reasoning_budget_start_tag
+reasoning_budget_end_tags,reasoning_budget_end_tag
+reasoning_budget_message
+logit_bias
+ignore_eos
+stop
+samplers

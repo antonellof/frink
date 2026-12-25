@@ -38,7 +38,7 @@ pub(crate) const CHANNEL_CLOSE: &str = "<channel|>";
 /// The templates upstream reads with its Gemma 4 parser
 /// (`common/chat.cpp`).
 pub(crate) fn is_gemma_template(source: &str) -> bool {
-    source.contains("'<|tool_call>call:'")
+    source.contains(frink_models::chat_template::GEMMA4)
 }
 
 /// Where the call at the start of `text` closes: a closer inside a
