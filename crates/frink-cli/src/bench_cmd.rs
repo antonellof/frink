@@ -6,6 +6,7 @@
 //! than in a 1500-line one.
 
 use clap::Args;
+use frink_core::attention::FlashAttn;
 
 use frink_models::{deepseek_v4_pro, glm_5_2, kimi_k3, Decoder};
 
@@ -146,10 +147,10 @@ pub struct BenchCmd {
     #[arg(long, default_value_t = host_state::DEFAULT_MAX_LOAD)]
     pub max_load: f64,
     /// Flash attention, llama-bench's `-fa` (`on`, `off`, `auto`; the
-    /// default is `auto` on both). `on` and `auto` are what frink does
-    /// wherever the backend has a fused kernel; `off` is refused, and so
-    /// is llama-bench's comma-separated sweep, since one `frink bench`
-    /// run measures one configuration.
+    /// default is `auto` on both). `off` runs on the CPU over an f32
+    /// cache and is refused elsewhere. llama-bench's comma-separated
+    /// sweep is refused, since one `frink bench` run measures one
+    /// configuration.
     #[arg(long = "flash-attn", visible_alias = "fa", value_name = "MODE")]
     pub flash_attn: Option<String>,
     /// Print the devices this build can run on and exit, llama-bench's
@@ -201,15 +202,15 @@ pub struct BenchCmd {
 }
 
 /// `frink bench -fa VALUE`: one value through the shared
-/// [`frink_core::argv::check_flash_attn`], with llama-bench's sweep
+/// [`frink_core::argv::flash_attn`], with llama-bench's sweep
 /// (`-fa 0,1`) refused by name rather than read as an unknown value.
-fn check_bench_flash_attn(value: &str) -> anyhow::Result<()> {
+fn bench_flash_attn(value: &str) -> anyhow::Result<FlashAttn> {
     if value.contains(',') {
         anyhow::bail!(
             "--flash-attn {value}: frink bench measures one configuration per run;              llama-bench's comma-separated sweep is not implemented. Run once per value"
         );
     }
-    frink_core::argv::check_flash_attn(value).map_err(|e| anyhow::anyhow!(e))
+    frink_core::argv::flash_attn(value).map_err(|e| anyhow::anyhow!(e))
 }
 
 /// llama-bench's `-pg pp,tg`: exactly two counts, not both zero (an
@@ -343,7 +344,9 @@ impl BenchCmd {
             return Ok(());
         }
         if let Some(mode) = &flash_attn {
-            check_bench_flash_attn(mode)?;
+            let mode = bench_flash_attn(mode)?;
+            // SAFETY: single-threaded, before any model is loaded.
+            unsafe { std::env::set_var(frink_models::FLASH_ATTN_ENV, mode.name()) };
         }
         if render {
             return bench_render::render(std::path::Path::new(&bench_dir));
@@ -666,20 +669,15 @@ fn synthetic(hidden: usize, ffn_dim: usize, iters: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::check_bench_flash_attn;
+    use super::bench_flash_attn;
 
     #[test]
-    fn bench_flash_attn_takes_one_llama_value_and_refuses_off_and_sweeps() {
-        for ok in ["on", "auto", "1", "enabled", "-1"] {
-            check_bench_flash_attn(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    fn bench_flash_attn_takes_one_llama_value_and_refuses_sweeps() {
+        for ok in ["on", "off", "0", "auto", "1", "enabled", "-1"] {
+            bench_flash_attn(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
-        for (bad, says) in [
-            ("off", "backend property"),
-            ("0", "backend property"),
-            ("0,1", "sweep"),
-            ("maybe", "expected on"),
-        ] {
-            let err = check_bench_flash_attn(bad).unwrap_err().to_string();
+        for (bad, says) in [("0,1", "sweep"), ("maybe", "expected on")] {
+            let err = bench_flash_attn(bad).unwrap_err().to_string();
             assert!(err.contains(says), "{bad}: {err}");
         }
     }

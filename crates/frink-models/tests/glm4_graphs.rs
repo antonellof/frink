@@ -46,7 +46,7 @@ use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::loader::LoadError;
 use frink_models::mrope::{declares_mrope, mrope_refusal};
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 const GLM4: &str = "glm4";
 const MROPE: &str = "glm4_mrope";
@@ -178,7 +178,7 @@ fn a_glm41v_text_tower_is_refused_by_name() {
         "the fixture must declare M-RoPE"
     );
     assert!(mrope_refusal(&file, "glm4").is_some());
-    let err = ModelConfig::from_gguf(&file).expect_err("refused");
+    let err = common::golden_config(&file).expect_err("refused");
     let msg = err.to_string();
     assert!(
         msg.contains("rope.dimension_sections") && msg.contains("glm.py:53-85"),

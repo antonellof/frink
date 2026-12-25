@@ -96,6 +96,7 @@ fn open(path: &Path) -> Deepseek4Engine {
         panic!("{} does not load", path.display());
     };
     e.kv_dtype = KvDtype::F32;
+    e.flash_attn = common::golden_flash_attn();
     *e
 }
 

@@ -14,8 +14,10 @@ use crate::kv_store::{KvDtype, KvRows, KvTypes};
 
 pub mod ggml_fa;
 pub mod ggml_kq;
+mod graph;
 mod rope;
 
+pub use graph::{AttnGraph, FlashAttn};
 pub(crate) use rope::rope_cache;
 pub use rope::{
     apply_mrope, apply_rope, apply_rope_interleaved, apply_rope_interleaved_back,
@@ -104,141 +106,6 @@ unsafe fn hsum256_ps(acc: std::arch::x86_64::__m256) -> f32 {
     _mm_cvtss_f32(s128)
 }
 
-/// Online (flash-style) softmax·V accumulate for one head: one pass over
-/// K/V, no `seq_len` score buffer. Numerically matches classic
-/// max-subtract softmax within float noise (see unit tests).
-///
-/// When `attn_softcap` is `Some(sc)` with `sc > 0`, each score is remapped
-/// with Gemma-2-style `sc * tanh(score / sc)` before the online softmax
-/// (llama.cpp `attention.logit_softcapping`).
-///
-/// When `sink` is `Some(s)`, one extra virtual key participates in the
-/// softmax denominator with logit `s` and a **zero** value vector, so it
-/// bleeds probability mass away from the real keys without contributing
-/// anything to the output. That is gpt-oss's attention sink, and this is
-/// exactly llama.cpp's own online form
-/// (`ggml/src/ggml-cpu/ops.cpp`, `ggml_compute_forward_flash_attn_ext_f16`,
-/// the `// sinks - apply only on the first kv-chunk` block):
-///
-/// ```text
-/// if (s > M) { ms = expf(M - s); M = s; scale VKQ by ms; } else { vs = expf(s - M); }
-/// S = S*ms + vs;
-/// ```
-///
-/// The sink logit is *not* multiplied by `scale` — it is a learned logit
-/// already in score space, matching both the flash-attention path above
-/// and `ggml_compute_forward_soft_max_f32`, which applies `scale` to the
-/// KQ row before taking `MAX(max, sk[head])`.
-#[cfg(test)]
-fn online_attn_accumulate(
-    q_h: &[f32],
-    scale: f32,
-    out_h: &mut [f32],
-    attn_softcap: Option<f32>,
-    sink: Option<f32>,
-    mut for_each_kv: impl FnMut(&mut dyn FnMut(&[f32], &[f32], f32)),
-) {
-    // `q_h` is one K-width head and `out_h` one V-width head; the two
-    // agree everywhere but MiMo-V2, and nothing here needs them to.
-    // The third visitor argument is an ADDITIVE score bias for that
-    // key -- ALiBi's `slope * (p_key - p_query)` (`crate::alibi`), or
-    // `0.0` -- applied after the scale and the softcap, where
-    // `ggml_soft_max_ext` adds `slope * mask`.
-    let mut state = OnlineSoftmax::new(out_h);
-    for_each_kv(&mut |k_t, v_t, bias| {
-        state.visit(q_h, scale, attn_softcap, out_h, k_t, v_t, bias);
-    });
-    state.finish(out_h, sink);
-}
-
-/// One head's running max and denominator in [`online_attn_accumulate`].
-///
-/// A type of its own so a caller that reads each K/V row once for
-/// several heads (`causal_gqa_attention_paged_sinks`, one task per
-/// group of heads sharing a KV head) runs the very same per-key update
-/// and the very same close as the one-head loop. Same operations in the
-/// same order per head, so the outputs are bit-identical to it.
-struct OnlineSoftmax {
-    m: f32,
-    l: f32,
-}
-
-impl OnlineSoftmax {
-    /// Starts a head: clears `out_h`, the accumulator `visit` adds into.
-    #[inline]
-    fn new(out_h: &mut [f32]) -> Self {
-        out_h.fill(0.0);
-        Self {
-            m: f32::NEG_INFINITY,
-            l: 0.0,
-        }
-    }
-
-    /// Folds one key/value row into the head.
-    #[allow(clippy::too_many_arguments)] // the per-key step, unbundled
-    #[inline]
-    fn visit(
-        &mut self,
-        q_h: &[f32],
-        scale: f32,
-        attn_softcap: Option<f32>,
-        out_h: &mut [f32],
-        k_t: &[f32],
-        v_t: &[f32],
-        bias: f32,
-    ) {
-        let mut s = dot_f32(q_h, k_t) * scale;
-        if let Some(sc) = attn_softcap.filter(|&c| c > 0.0) {
-            s = sc * (s / sc).tanh();
-        }
-        s += bias;
-        let m_new = self.m.max(s);
-        let alpha = (self.m - m_new).exp();
-        let p = (s - m_new).exp();
-        self.l = self.l * alpha + p;
-        axpy_scale(out_h, alpha, v_t, p);
-        self.m = m_new;
-    }
-
-    /// Applies the sink, if any, and normalises `out_h`.
-    #[inline]
-    fn finish(mut self, out_h: &mut [f32], sink: Option<f32>) {
-        if let Some(s) = sink {
-            let m_new = self.m.max(s);
-            let alpha = (self.m - m_new).exp();
-            self.l = self.l * alpha + (s - m_new).exp();
-            scale_inplace(out_h, alpha);
-        }
-        if self.l > 0.0 {
-            let inv = 1.0 / self.l;
-            scale_inplace(out_h, inv);
-        }
-    }
-}
-
-/// `out[i] = out[i] * alpha + p * v[i]` (online-softmax V accumulate).
-#[inline]
-fn axpy_scale(out: &mut [f32], alpha: f32, v: &[f32], p: f32) {
-    debug_assert_eq!(out.len(), v.len());
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            unsafe { axpy_scale_neon(out, alpha, v, p) };
-            return;
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            unsafe { axpy_scale_avx2(out, alpha, v, p) };
-            return;
-        }
-    }
-    for (o, &vv) in out.iter_mut().zip(v) {
-        *o = *o * alpha + p * vv;
-    }
-}
-
 /// `out[i] += p * v[i]` (plain axpy; the blocked-softmax V accumulate,
 /// which never rescales what is already accumulated).
 #[inline]
@@ -324,27 +191,6 @@ fn scale_inplace(x: &mut [f32], s: f32) {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn axpy_scale_neon(out: &mut [f32], alpha: f32, v: &[f32], p: f32) {
-    use std::arch::aarch64::*;
-    let n = out.len();
-    let va = vdupq_n_f32(alpha);
-    let vp = vdupq_n_f32(p);
-    let mut i = 0;
-    while i + 4 <= n {
-        let o = vld1q_f32(out.as_ptr().add(i));
-        let vv = vld1q_f32(v.as_ptr().add(i));
-        let r = vfmaq_f32(vmulq_f32(o, va), vv, vp);
-        vst1q_f32(out.as_mut_ptr().add(i), r);
-        i += 4;
-    }
-    while i < n {
-        out[i] = out[i] * alpha + p * v[i];
-        i += 1;
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
 unsafe fn scale_inplace_neon(x: &mut [f32], s: f32) {
     use std::arch::aarch64::*;
     let n = x.len();
@@ -357,27 +203,6 @@ unsafe fn scale_inplace_neon(x: &mut [f32], s: f32) {
     }
     while i < n {
         x[i] *= s;
-        i += 1;
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn axpy_scale_avx2(out: &mut [f32], alpha: f32, v: &[f32], p: f32) {
-    use std::arch::x86_64::*;
-    let n = out.len();
-    let va = _mm256_set1_ps(alpha);
-    let vp = _mm256_set1_ps(p);
-    let mut i = 0;
-    while i + 8 <= n {
-        let o = _mm256_loadu_ps(out.as_ptr().add(i));
-        let vv = _mm256_loadu_ps(v.as_ptr().add(i));
-        let r = _mm256_fmadd_ps(vv, vp, _mm256_mul_ps(o, va));
-        _mm256_storeu_ps(out.as_mut_ptr().add(i), r);
-        i += 8;
-    }
-    while i < n {
-        out[i] = out[i] * alpha + p * v[i];
         i += 1;
     }
 }
@@ -671,6 +496,7 @@ pub fn causal_gqa_attention_softcap<'a>(
         None,
         attn_softcap,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -720,6 +546,7 @@ pub fn causal_gqa_attention_windowed_softcap<'a>(
         None,
         attn_softcap,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -752,6 +579,7 @@ pub fn causal_gqa_attention_sinks<'a>(
         Some(sinks),
         None,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -769,6 +597,9 @@ pub fn causal_gqa_attention_sinks<'a>(
 /// `head_dim: 192, v_head_dim: 128` is why the two are two arguments:
 /// the score is a dot over the K width and the accumulate is an axpy
 /// over the V width, and nothing in between cares that they agree.
+///
+/// `graph` is [`FlashAttn::graph`]'s answer for the run and the batch the
+/// query is part of.
 #[allow(clippy::too_many_arguments)]
 pub fn causal_gqa_attention_row<'a>(
     q: &[f32],
@@ -783,6 +614,7 @@ pub fn causal_gqa_attention_row<'a>(
     sinks: Option<&[f32]>,
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     let (k_cache, v_cache) = (k_cache.into(), v_cache.into());
     assert_eq!(q.len(), n_heads * head_dim);
@@ -862,6 +694,7 @@ pub fn causal_gqa_attention_row<'a>(
         start..seq_len,
         per_task,
         Spread::Workers,
+        graph,
     );
     out
 }
@@ -878,12 +711,7 @@ pub fn causal_gqa_attention_row<'a>(
 /// is `-inf`. Inkling 2's relative attention and NemoChonk's indexer mask
 /// are the callers (`frink_models::models::{inkling2, nemochonk}`).
 ///
-/// The store's element type picks the arithmetic, as `cparams.flash_attn`
-/// does upstream: an f16 store is ggml's one-chunk flash attention
-/// ([`ggml_fa`]), an f32 one ggml's non-flash graph ([`ggml_kq`],
-/// `soft_max_ext` over `mul_mat(k, q)`, then `mul_mat(v, kq)`), whose
-/// kernel for the V product depends on `n_tokens`, the width of the
-/// ubatch the query is part of (1 for a decode step).
+/// `graph` picks the arithmetic, as `cparams.flash_attn` does upstream.
 #[allow(clippy::too_many_arguments)]
 pub fn causal_gqa_attention_biased<'a>(
     q: &[f32],
@@ -896,7 +724,7 @@ pub fn causal_gqa_attention_biased<'a>(
     window: Option<usize>,
     bias: &[f32],
     sinks: Option<&[f32]>,
-    n_tokens: usize,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     let (k_cache, v_cache) = (k_cache.into(), v_cache.into());
     assert_eq!(q.len(), n_heads * head_dim);
@@ -918,22 +746,6 @@ pub fn causal_gqa_attention_biased<'a>(
         None => 0,
     };
     let scale = 1.0 / (head_dim as f32).sqrt();
-    if let (KvRows::F32(k), KvRows::F32(v)) = (k_cache, v_cache) {
-        return ggml_kq::attend(
-            q,
-            k,
-            v,
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            seq_len,
-            start..seq_len,
-            bias,
-            scale,
-            sinks,
-            n_tokens,
-        );
-    }
     let group_size = (n_heads / n_kv_heads.max(1)).max(1);
     let mut out = vec![0f32; n_heads * head_dim];
     let rows = ContiguousRows {
@@ -963,6 +775,7 @@ pub fn causal_gqa_attention_biased<'a>(
         start..seq_len,
         per_task,
         Spread::Workers,
+        graph,
     );
     out
 }
@@ -2203,6 +2016,7 @@ pub fn causal_gqa_attention_paged(
         None,
         None,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -2223,7 +2037,7 @@ pub fn causal_gqa_attention_paged(
 /// # Bit-identity is by construction, not by tolerance
 ///
 /// Both this and the contiguous kernel funnel the same `(k, v)` rows,
-/// in the same order, through the same [`online_attn_accumulate`] with
+/// in the same order, through the same [`attend_in_head_runs`] with
 /// the same scale and the same sink. Nothing is re-associated and no
 /// sum is reordered, so the results are bit-identical rather than
 /// close -- which is the only useful bar here, since the whole point is
@@ -2249,6 +2063,7 @@ pub fn causal_gqa_attention_paged_sinks(
     sinks: Option<&[f32]>,
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     let group_size = (n_heads / n_kv_heads.max(1)).max(1);
     paged_sinks_in_runs(
@@ -2266,6 +2081,7 @@ pub fn causal_gqa_attention_paged_sinks(
         // The whole group per run, one read of each row for all of it,
         // on this thread: see `Spread::ThisThread`.
         group_size,
+        graph,
     )
 }
 
@@ -2288,6 +2104,7 @@ fn paged_sinks_in_runs(
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
     per_task: usize,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     assert_eq!(q.len(), n_heads * head_dim);
     if let Some(slopes) = alibi {
@@ -2358,6 +2175,7 @@ fn paged_sinks_in_runs(
         start..seq_len,
         per_task,
         Spread::ThisThread,
+        graph,
     );
     out
 }
@@ -2547,14 +2365,12 @@ impl HeadTerms<'_> {
 /// tokens: more host time than the dot products and the V sums
 /// together).
 ///
-/// Each head still sees the same rows, in the same order, through the
-/// same [`OnlineSoftmax`] as [`online_attn_accumulate`], so the result
+/// Each head still sees the same rows, in the same order, so the result
 /// is bit-identical whatever `per_task` is (tests pin 1, 2 and 4).
 ///
-/// Any store that is not f32 in both halves (f16, q8_0, or K and V of
-/// different types) goes to [`attend_in_head_runs_one_chunk`] instead,
-/// ggml's one-chunk flash attention, which reads each half as the store
-/// holds it.
+/// [`AttnGraph::Flash`] is ggml's one-chunk flash attention
+/// ([`attend_in_head_runs_one_chunk`]), [`AttnGraph::MulMat`] its graph
+/// without ([`ggml_kq`]).
 #[allow(clippy::too_many_arguments)]
 fn attend_in_head_runs(
     rows: &impl KvRowSource,
@@ -2565,75 +2381,45 @@ fn attend_in_head_runs(
     keys: std::ops::Range<usize>,
     per_task: usize,
     spread: Spread,
+    graph: AttnGraph,
 ) {
     let group_size = group_size.max(1);
     assert!(
         per_task > 0 && group_size.is_multiple_of(per_task),
         "a run of {per_task} heads must not straddle a KV head (group of {group_size})"
     );
-    let hd = head.head_dim;
-    if rows.types() != KvTypes::same(KvDtype::F32) {
-        attend_in_head_runs_one_chunk(
-            rows, head, out, group_size, v_head_dim, keys, per_task, spread,
+    let stored_f32 = rows.types() == KvTypes::same(KvDtype::F32);
+    if let AttnGraph::MulMat {
+        n_tokens,
+        first_cell,
+    } = graph
+    {
+        assert!(
+            stored_f32,
+            "the mul_mat attention graph reads f32 K and V (FlashAttn::refusal)"
+        );
+        ggml_kq::attend(
+            rows,
+            head,
+            out,
+            group_size,
+            v_head_dim,
+            keys,
+            (n_tokens, first_cell),
+            spread,
         );
         return;
     }
-    let attend_run = |task: usize, out_run: &mut [f32]| {
-        let h0 = task * per_task;
-        let kv_h = h0 / group_size;
-        let mut states: Vec<OnlineSoftmax> = out_run
-            .chunks_mut(v_head_dim)
-            .map(OnlineSoftmax::new)
-            .collect();
-        let (mut k_scratch, mut v_scratch) = (Vec::new(), Vec::new());
-        for t in keys.clone() {
-            let (k_t, v_t) = rows.rows(t, kv_h, &mut k_scratch, &mut v_scratch);
-            for (j, (state, out_h)) in states
-                .iter_mut()
-                .zip(out_run.chunks_mut(v_head_dim))
-                .enumerate()
-            {
-                let h = h0 + j;
-                if head.excludes(h, t) {
-                    continue;
-                }
-                let slope = head.alibi.map_or(0.0, |s| s[h]);
-                state.visit(
-                    &head.q[h * hd..(h + 1) * hd],
-                    head.scale,
-                    head.attn_softcap,
-                    out_h,
-                    k_t,
-                    v_t,
-                    slope * (t as f32 - head.q_pos) + head.bias(h, t),
-                );
-            }
-        }
-        for (j, (state, out_h)) in states
-            .into_iter()
-            .zip(out_run.chunks_mut(v_head_dim))
-            .enumerate()
-        {
-            state.finish(out_h, head.sinks.map(|s| s[h0 + j]));
-        }
-    };
-    match spread {
-        Spread::Workers => crate::par::chunks_mut(out, per_task * v_head_dim, 1, attend_run),
-        Spread::ThisThread => {
-            for (task, out_run) in out.chunks_mut(per_task * v_head_dim).enumerate() {
-                attend_run(task, out_run);
-            }
-        }
-    }
+    attend_in_head_runs_one_chunk(
+        rows, head, out, group_size, v_head_dim, keys, per_task, spread,
+    );
 }
 
-/// [`attend_in_head_runs`] over any store that is not f32 in both
-/// halves: ggml's one-chunk flash attention ([`ggml_fa`]), each half
-/// read at its own type, as `ggml_compute_forward_flash_attn_ext_f16_one_chunk`
+/// [`attend_in_head_runs`] with flash attention, over any store: ggml's
+/// one-chunk kernel ([`ggml_fa`]), each half read at its own type, as `ggml_compute_forward_flash_attn_ext_f16_one_chunk`
 /// takes `kq_vec_dot` from the K type and `v_to_float` from the V type.
 ///
-/// Same runs, same tasks, same keys in the same order as the f32 path;
-/// only the per-key arithmetic is ggml's. Per query head:
+/// Per query head:
 ///
 /// - K f16: the K·Q dot in the host ggml's `ggml_vec_dot_f16_f32` form,
 ///   Q in f32.
@@ -2643,8 +2429,7 @@ fn attend_in_head_runs(
 /// - V q8_0: each row dequantized once per run and accumulated with
 ///   `ggml_vec_mad_f32`, the head's output rotated back by `n_rot_v`,
 ///   as `build_attn` does after the flash op (`crate::kv_q8`).
-/// - An f32 half (beside a half of another type; an f32/f32 store never
-///   comes here): each row rounded to f16 as it is read, then read as an
+/// - An f32 half: each row rounded to f16 as it is read, then read as an
 ///   f16 half, as llama.cpp casts an f32 K or V to f16 before flash
 ///   attention (`kv_store::KvTypes::attention`).
 ///
@@ -3110,9 +2895,18 @@ mod tests {
         let bias = vec![3f32.ln(), 0.0];
         let k16: Vec<half::f16> = k.iter().map(|&x| half::f16::from_f32(x)).collect();
         let v16: Vec<half::f16> = v.iter().map(|&x| half::f16::from_f32(x)).collect();
-        for (kr, vr) in [
-            (KvRows::F32(&k), KvRows::F32(&v)),
-            (KvRows::F16(&k16), KvRows::F16(&v16)),
+        let f32_rows = (KvRows::F32(&k), KvRows::F32(&v));
+        let f16_rows = (KvRows::F16(&k16), KvRows::F16(&v16));
+        for ((kr, vr), graph) in [
+            (
+                f32_rows,
+                AttnGraph::MulMat {
+                    n_tokens: 1,
+                    first_cell: 0,
+                },
+            ),
+            (f32_rows, AttnGraph::Flash),
+            (f16_rows, AttnGraph::Flash),
         ] {
             let out = super::causal_gqa_attention_biased(
                 q.as_slice(),
@@ -3125,7 +2919,7 @@ mod tests {
                 None,
                 &bias,
                 None,
-                1,
+                graph,
             );
             assert!(
                 (out[0] - 0.75).abs() < 1e-3 && (out[1] - 0.25).abs() < 1e-3,
@@ -3142,13 +2936,20 @@ mod tests {
                 Some(1),
                 &bias,
                 None,
-                1,
+                graph,
             );
             assert!(
                 (out[1] - 1.0).abs() < 1e-3 && out[0].abs() < 1e-6,
                 "{out:?}"
             );
         }
+    }
+
+    /// `x` as f16 values, which flash attention reads an f32 store at: a
+    /// kernel that takes f32 rows then sees the same ones.
+    fn at_f16(x: Vec<f32>) -> Vec<f32> {
+        let round = |x| half::f16::from_f32(x).to_f32();
+        x.into_iter().map(round).collect()
     }
 
     /// Deterministic pseudo-random data for the split-width tests.
@@ -3186,7 +2987,19 @@ mod tests {
             (None, None, Some(5.0)),
         ] {
             let row = super::causal_gqa_attention_row(
-                &q, &k, &v, n_heads, n_kv_heads, hd, vd, seq, window, sink, cap, None,
+                &q,
+                &k,
+                &v,
+                n_heads,
+                n_kv_heads,
+                hd,
+                vd,
+                seq,
+                window,
+                sink,
+                cap,
+                None,
+                AttnGraph::Flash,
             );
             assert_eq!(row.len(), n_heads * vd);
             // Paged twin over the same rows.
@@ -3213,6 +3026,7 @@ mod tests {
                 sink,
                 cap,
                 None,
+                AttnGraph::Flash,
             );
             for (a, b) in row.iter().zip(via_pages.iter()) {
                 assert!((a - b).abs() < 1e-6, "row {a} vs paged {b} ({window:?})");
@@ -3220,10 +3034,22 @@ mod tests {
         }
         // MHA shape: the MLA kernel is the independent reference.
         let q1 = lcg_vec(5, n_heads * hd);
-        let k1 = lcg_vec(6, seq * n_heads * hd);
-        let v1 = lcg_vec(7, seq * n_heads * vd);
+        let k1 = at_f16(lcg_vec(6, seq * n_heads * hd));
+        let v1 = at_f16(lcg_vec(7, seq * n_heads * vd));
         let row = super::causal_gqa_attention_row(
-            &q1, &k1, &v1, n_heads, n_heads, hd, vd, seq, None, None, None, None,
+            &q1,
+            &k1,
+            &v1,
+            n_heads,
+            n_heads,
+            hd,
+            vd,
+            seq,
+            None,
+            None,
+            None,
+            None,
+            AttnGraph::Flash,
         );
         let mla = super::causal_mla_attention(&q1, &k1, &v1, n_heads, hd, vd, seq);
         for (a, b) in row.iter().zip(mla.iter()) {
@@ -3244,8 +3070,8 @@ mod tests {
         let (n_heads, n_kv_heads, hd, prefix, n_q) = (6usize, 3usize, 8usize, 5usize, 9usize);
         let kv_len = prefix + n_q;
         let q = lcg_vec(21, n_q * n_heads * hd);
-        let k = lcg_vec(22, kv_len * n_kv_heads * hd);
-        let v = lcg_vec(23, kv_len * n_kv_heads * hd);
+        let k = at_f16(lcg_vec(22, kv_len * n_kv_heads * hd));
+        let v = at_f16(lcg_vec(23, kv_len * n_kv_heads * hd));
         let slopes = crate::alibi::slopes(n_heads, 8.0).unwrap();
         let group = n_heads / n_kv_heads;
         let scale = 1.0 / (hd as f32).sqrt();
@@ -3314,6 +3140,7 @@ mod tests {
                     None,
                     None,
                     Some(&slopes),
+                    AttnGraph::Flash,
                 );
                 let got = &prefill[b * n_heads * hd..(b + 1) * n_heads * hd];
                 for ((g, r), w) in got.iter().zip(&row).zip(&want) {
@@ -3356,6 +3183,7 @@ mod tests {
             None,
             None,
             Some(&slopes),
+            AttnGraph::Flash,
         );
         let via_pages = super::causal_gqa_attention_paged_sinks(
             qn,
@@ -3369,6 +3197,7 @@ mod tests {
             None,
             None,
             Some(&slopes),
+            AttnGraph::Flash,
         );
         for (a, b) in row.iter().zip(via_pages.iter()) {
             assert!((a - b).abs() < 1e-6, "row {a} vs paged {b}");
@@ -3385,8 +3214,8 @@ mod tests {
             (4usize, 2usize, 6usize, 4usize, 3usize, 11usize);
         let kv_len = prefix + n_q;
         let q = lcg_vec(11, n_q * n_heads * hd);
-        let k = lcg_vec(12, kv_len * n_kv_heads * hd);
-        let v = lcg_vec(13, kv_len * n_kv_heads * vd);
+        let k = at_f16(lcg_vec(12, kv_len * n_kv_heads * hd));
+        let v = at_f16(lcg_vec(13, kv_len * n_kv_heads * vd));
         for (window, cap) in [
             (None, None),
             (Some(4), None),
@@ -3412,6 +3241,7 @@ mod tests {
                     None,
                     cap,
                     None,
+                    AttnGraph::Flash,
                 );
                 let row = &got[b * n_heads * vd..(b + 1) * n_heads * vd];
                 for (a, w) in row.iter().zip(want.iter()) {
@@ -3571,12 +3401,16 @@ mod tests {
         let q: Vec<f32> = (0..n_q * q_stride)
             .map(|i| ((i as f32) * 0.013 - 0.7).sin() * 1.3)
             .collect();
-        let k_cache: Vec<f32> = (0..kv_len * kv_stride)
-            .map(|i| ((i as f32) * 0.017 - 0.3).cos() * 1.1)
-            .collect();
-        let v_cache: Vec<f32> = (0..kv_len * kv_stride)
-            .map(|i| ((i as f32) * 0.011 + 0.2).sin() * 0.9)
-            .collect();
+        let k_cache: Vec<f32> = at_f16(
+            (0..kv_len * kv_stride)
+                .map(|i| ((i as f32) * 0.017 - 0.3).cos() * 1.1)
+                .collect(),
+        );
+        let v_cache: Vec<f32> = at_f16(
+            (0..kv_len * kv_stride)
+                .map(|i| ((i as f32) * 0.011 + 0.2).sin() * 0.9)
+                .collect(),
+        );
 
         for softcap in [None, Some(30.0)] {
             let got = super::causal_gqa_attention_prefill_shared_kv(
@@ -3630,12 +3464,16 @@ mod tests {
         let q: Vec<f32> = (0..n_q * q_stride)
             .map(|i| ((i as f32) * 0.013 - 0.7).sin() * 1.3)
             .collect();
-        let k_cache: Vec<f32> = (0..kv_len * kv_stride)
-            .map(|i| ((i as f32) * 0.017 - 0.3).cos() * 1.1)
-            .collect();
-        let v_cache: Vec<f32> = (0..kv_len * kv_stride)
-            .map(|i| ((i as f32) * 0.011 + 0.2).sin() * 0.9)
-            .collect();
+        let k_cache: Vec<f32> = at_f16(
+            (0..kv_len * kv_stride)
+                .map(|i| ((i as f32) * 0.017 - 0.3).cos() * 1.1)
+                .collect(),
+        );
+        let v_cache: Vec<f32> = at_f16(
+            (0..kv_len * kv_stride)
+                .map(|i| ((i as f32) * 0.011 + 0.2).sin() * 0.9)
+                .collect(),
+        );
 
         for window in [1usize, 3, 7, kv_prefix, kv_len, kv_len + 8] {
             for softcap in [None, Some(30.0)] {
@@ -4651,51 +4489,33 @@ mod tests {
         let start = window.map_or(0, |w| seq_len.saturating_sub(w));
         let q_pos = seq_len as f32 - 1.0;
         let mut out = vec![0f32; n_heads * head_dim];
-        // An f16 store is ggml's one-chunk kernel (`ggml_fa`), one head
-        // at a time over the same keys.
-        if let (KvRows::F16(k), KvRows::F16(v)) = (k, v) {
-            use super::ggml_fa::{alibi_mask, kq_scale, F16Head, F16Ops};
-            let ops = F16Ops::host();
-            let (kscale, cap) = kq_scale(scale, softcap);
-            for (h, out_h) in out.chunks_mut(head_dim).enumerate() {
-                let kv_h = h / group_size;
-                let mut head = F16Head::new(head_dim);
-                for t in start..seq_len {
-                    let r = (t * n_kv_heads + kv_h) * head_dim;
-                    let mask = alibi.map_or(0.0, |s| alibi_mask(s[h], t as f32 - q_pos));
-                    head.visit(
-                        ops,
-                        &q[h * head_dim..(h + 1) * head_dim],
-                        kscale,
-                        cap,
-                        &k[r..r + head_dim],
-                        &v[r..r + head_dim],
-                        mask,
-                    );
-                }
-                head.finish(ops, out_h, sinks.map(|s| s[h]));
-            }
-            return out;
-        }
+        // ggml's one-chunk kernel (`ggml_fa`), one head at a time over the
+        // same keys. An f32 store is cast to f16 first.
+        use super::ggml_fa::{alibi_mask, kq_scale, F16Head, F16Ops};
+        let halves = |rows: KvRows<'_>| -> Vec<half::f16> {
+            let wide = rows.to_f32_cow();
+            wide.iter().map(|&x| half::f16::from_f32(x)).collect()
+        };
+        let (k, v) = (halves(k), halves(v));
+        let ops = F16Ops::host();
+        let (kscale, cap) = kq_scale(scale, softcap);
         for (h, out_h) in out.chunks_mut(head_dim).enumerate() {
             let kv_h = h / group_size;
-            let slope = alibi.map_or(0.0, |s| s[h]);
-            let (mut ks, mut vs) = (Vec::new(), Vec::new());
-            super::online_attn_accumulate(
-                &q[h * head_dim..(h + 1) * head_dim],
-                scale,
-                out_h,
-                softcap,
-                sinks.map(|s| s[h]),
-                |visit| {
-                    for t in start..seq_len {
-                        let r = (t * n_kv_heads + kv_h) * head_dim;
-                        let k_t = k.read(r..r + head_dim, &mut ks);
-                        let v_t = v.read(r..r + head_dim, &mut vs);
-                        visit(k_t, v_t, slope * (t as f32 - q_pos));
-                    }
-                },
-            );
+            let mut head = F16Head::new(head_dim);
+            for t in start..seq_len {
+                let r = (t * n_kv_heads + kv_h) * head_dim;
+                let mask = alibi.map_or(0.0, |s| alibi_mask(s[h], t as f32 - q_pos));
+                head.visit(
+                    ops,
+                    &q[h * head_dim..(h + 1) * head_dim],
+                    kscale,
+                    cap,
+                    &k[r..r + head_dim],
+                    &v[r..r + head_dim],
+                    mask,
+                );
+            }
+            head.finish(ops, out_h, sinks.map(|s| s[h]));
         }
         out
     }
@@ -4771,6 +4591,7 @@ mod tests {
                                     start..seq_len,
                                     per_task,
                                     super::Spread::Workers,
+                                    AttnGraph::Flash,
                                 );
                                 assert_bits_eq(
                                     &want,
@@ -4780,15 +4601,37 @@ mod tests {
                             }
                             // The public entry, at whatever run this host picks.
                             let public = causal_gqa_attention_row(
-                                &q, k, v, n_heads, n_kv_heads, head_dim, head_dim, seq_len, window,
-                                sinks, softcap, alibi,
+                                &q,
+                                k,
+                                v,
+                                n_heads,
+                                n_kv_heads,
+                                head_dim,
+                                head_dim,
+                                seq_len,
+                                window,
+                                sinks,
+                                softcap,
+                                alibi,
+                                AttnGraph::Flash,
                             );
                             assert_bits_eq(&want, &public, &format!("row kernel {dtype}, {case}"));
                             if dtype == "f32" {
                                 for per_task in [1, 2, 4] {
                                     let paged = super::paged_sinks_in_runs(
-                                        &q, &store, &table, n_heads, n_kv_heads, head_dim, seq_len,
-                                        window, sinks, softcap, alibi, per_task,
+                                        &q,
+                                        &store,
+                                        &table,
+                                        n_heads,
+                                        n_kv_heads,
+                                        head_dim,
+                                        seq_len,
+                                        window,
+                                        sinks,
+                                        softcap,
+                                        alibi,
+                                        per_task,
+                                        AttnGraph::Flash,
                                     );
                                     assert_bits_eq(
                                         &want,
@@ -4858,6 +4701,7 @@ mod tests {
             Some(&sinks),
             None,
             None,
+            AttnGraph::Flash,
         );
         assert_eq!(contiguous.len(), paged.len());
         for (i, (a, b)) in contiguous.iter().zip(paged.iter()).enumerate() {
@@ -4902,6 +4746,7 @@ mod tests {
                 Some(&sinks),
                 None,
                 None,
+                AttnGraph::Flash,
             );
             for (i, (a, b)) in contiguous.iter().zip(paged.iter()).enumerate() {
                 assert_eq!(
@@ -4927,7 +4772,18 @@ mod tests {
         let plain =
             causal_gqa_attention_paged(&q, &store, &table, n_heads, n_kv_heads, head_dim, seq_len);
         let via_sinks = causal_gqa_attention_paged_sinks(
-            &q, &store, &table, n_heads, n_kv_heads, head_dim, seq_len, None, None, None, None,
+            &q,
+            &store,
+            &table,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            seq_len,
+            None,
+            None,
+            None,
+            None,
+            AttnGraph::Flash,
         );
         for (i, (a, b)) in plain.iter().zip(via_sinks.iter()).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "element {i}");

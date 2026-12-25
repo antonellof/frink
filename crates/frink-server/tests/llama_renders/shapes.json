@@ -1003,6 +1003,84 @@
           }
         ]
       }
+    },
+    {
+      "name": "whitespace",
+      "flags": [],
+      "body": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "description": "Weather for a city",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "system",
+            "content": "\n Be brief. \n\n"
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "  Weather\t"
+              },
+              {
+                "type": "text",
+                "text": " \n "
+              },
+              {
+                "type": "text",
+                "text": "\nin Rome? "
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": " Looking. \n",
+            "reasoning_content": "\n I need the tool.\n\n",
+            "tool_calls": [
+              {
+                "id": "call00001",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": "{\"city\": \"Rome\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call00001",
+            "content": " 18 C\n"
+          },
+          {
+            "role": "assistant",
+            "content": "\n\nIt is 18 C. ",
+            "reasoning_content": " \n "
+          },
+          {
+            "role": "user",
+            "content": " And\ttomorrow?\r\n"
+          }
+        ]
+      }
     }
   ]
 }

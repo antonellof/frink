@@ -378,6 +378,12 @@ pub(crate) fn server_host_kv_types() -> anyhow::Result<frink_core::kv_store::KvT
     frink_models::host_kv_types_from_env(server_backend()).map_err(anyhow::Error::msg)
 }
 
+/// This server's `-fa`, which `cli.rs` carries in `FRINK_FLASH_ATTN`, or
+/// why its backend and store cannot honour it.
+pub(crate) fn server_flash_attn() -> anyhow::Result<frink_core::attention::FlashAttn> {
+    frink_models::host_flash_attn_from_env(server_backend()).map_err(anyhow::Error::msg)
+}
+
 /// Returns `None` -- and logs why -- for every reason the CLI treats as
 /// "do not check": no device-budget probe, or a header this planner
 /// cannot read (the MLA/Gemma4/GLM stacks carry their own hparams and

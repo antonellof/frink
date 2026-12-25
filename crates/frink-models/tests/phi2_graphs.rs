@@ -20,11 +20,10 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`.
-//! A GELU row, at the f16-table line (`GELU_TABLE_TOL_BIASED`).
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
-//! | `phi2` | 2.95e-07 | 2.50e-03 |
+//! | `phi2` | 3.14e-14 | 9.54e-07 |
 //! | `phi2_fused` | 2.95e-07 | 2.50e-03 (the same golden) |
 //!
 //! ```text
@@ -40,7 +39,7 @@
 mod common;
 use common::{
     assert_all_three_paths_match_within, assert_decoder_matches_on_all_three_paths, graph_caches,
-    kl_vs_golden, load_graph_fixture, try_load_graph_fixture, worst_vs, GRAPH_PROMPT,
+    kl_vs_golden, load_graph_fixture, try_load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
@@ -51,10 +50,6 @@ use frink_models::{Decoder, FfnActivation};
 
 const PHI2: &str = "phi2";
 const PHI2_FUSED: &str = "phi2_fused";
-
-/// The f16 GELU-table line, as in `tests/proj_bias_graphs.rs`; the
-/// sabotages below move the logits by more than 1.
-const GELU_TABLE_TOL_BIASED: f32 = 1e-2;
 
 const PHI2_GOLDEN: [f32; 48] = [
     -2.703486,
@@ -117,14 +112,14 @@ fn decode(decoder: &Decoder) -> Vec<f32> {
 
 #[test]
 fn phi2_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(PHI2, &PHI2_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(PHI2, &PHI2_GOLDEN, GRAPH_TOL);
 }
 
 /// The fused spelling loads to the same decoder and the same logits;
 /// libllama's goldens for the two files are byte-identical.
 #[test]
 fn the_fused_qkv_spelling_matches_the_same_golden() {
-    assert_all_three_paths_match_within(PHI2_FUSED, &PHI2_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(PHI2_FUSED, &PHI2_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
@@ -184,7 +179,7 @@ fn the_loaded_decoder_is_the_graph() {
 #[test]
 fn the_output_bias_and_the_residual_are_visible_in_the_logits() {
     let mut d = load_graph_fixture(PHI2);
-    assert_decoder_matches_on_all_three_paths(&d, &PHI2_GOLDEN, GELU_TABLE_TOL_BIASED, "baseline");
+    assert_decoder_matches_on_all_three_paths(&d, &PHI2_GOLDEN, GRAPH_TOL, "baseline");
 
     let saved = d.output_bias.take();
     let worst = worst_vs(&decode(&d), &PHI2_GOLDEN);
@@ -202,7 +197,7 @@ fn the_output_bias_and_the_residual_are_visible_in_the_logits() {
             order: SumOrder::BranchesThenInput,
         });
     }
-    assert_decoder_matches_on_all_three_paths(&d, &PHI2_GOLDEN, GELU_TABLE_TOL_BIASED, "restored");
+    assert_decoder_matches_on_all_three_paths(&d, &PHI2_GOLDEN, GRAPH_TOL, "restored");
 }
 
 /// `phi2.cpp:21` creates the head REQUIRED. libllama refuses the file

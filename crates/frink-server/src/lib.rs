@@ -2234,7 +2234,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Response {
             .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
             .unwrap_or(0),
         last_request_age_seconds: (last_request_ms > 0)
-            .then(|| uptime.as_secs_f64() - (last_request_ms as f64 / 1000.0))
+            .then_some(uptime.as_secs_f64() - (last_request_ms as f64 / 1000.0))
             .map(|age| age.max(0.0)),
     };
 
@@ -11651,6 +11651,8 @@ pub(crate) mod tests {
 
         let model_cfg = frink_models::ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+            flash_attn: Default::default(),
+            flash_attn_forced_off: false,
             rope_layers: frink_models::rope_layers::RopeLayers::All,
             layer_shapes: frink_models::layer_shapes::LayerShapes::Uniform,
             name: "synthetic-kimi-server-test",

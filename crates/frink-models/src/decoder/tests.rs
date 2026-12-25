@@ -124,7 +124,19 @@ fn with_gpt_oss_graph(d: &mut Decoder) {
 /// It was 1e-3 in four separate literals, five orders above the
 /// thing they were nominally checking, and two of the tests using
 /// it had "exactly" in their names.
+///
+/// It holds for [`without_f16_cast`] only. Flash attention rounds an f32
+/// cache to f16, and a value next to a tie turns one ulp of the matmul
+/// into a whole f16 step: the QK-norm fixture has a V 12 ulps from a tie
+/// at position 1, which moved a logit by 2.1e-6 on CI's x86 host (#908).
 const BATCH_VS_SEQUENTIAL_ULP: f32 = 1e-6;
+
+/// `cfg` on the attention graph that reads the f32 cache as stored
+/// (`-fa off`).
+fn without_f16_cast(mut cfg: ModelConfig) -> ModelConfig {
+    cfg.flash_attn = frink_core::attention::FlashAttn::Off;
+    cfg
+}
 
 /// Same architecture shape as `tiny_test_config` but genuinely
 /// dense (one expert, no shared experts) -- the shape every non-MoE

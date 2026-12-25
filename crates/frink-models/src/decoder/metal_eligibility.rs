@@ -644,6 +644,10 @@ mod tests {
             swa_chunked: _,
             name: _,
             kv_types: _,
+            // The host body's. `kv_budget::host_flash_attn` refuses `off`
+            // on a device run.
+            flash_attn: _,
+            flash_attn_forced_off: _,
             n_layers: _,
             n_mtp_blocks: _,
             hidden_dim: _,

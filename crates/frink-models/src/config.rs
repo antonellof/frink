@@ -2,6 +2,7 @@
 //! Unconfirmed preset fields must be listed in `best_effort_fields`.
 //! What actually runs: `docs/MODELS.md`.
 
+use frink_core::attention::FlashAttn;
 use frink_moe::{GatingFunction, MoeLayerConfig};
 
 /// Model-level (not per-layer) tensors `ModelConfig::from_gguf` reads.
@@ -173,6 +174,14 @@ pub struct ModelConfig {
     /// and its price cannot disagree. A short convolution's history
     /// stays f32 whatever this says ([`Self::layer_kv_types`]).
     pub kv_types: frink_core::kv_store::KvTypes,
+    /// `-fa`: which of llama.cpp's two CPU attention graphs the host body
+    /// runs. A RUN choice like [`Self::kv_types`], `auto` by default as
+    /// in llama.cpp; a front end sets it from
+    /// `kv_budget::host_flash_attn`. Read through [`Self::attn_graph`].
+    pub flash_attn: FlashAttn,
+    /// llama.cpp turns flash attention off for this architecture whatever
+    /// `-fa` says (Grok, `ScalingFacts::no_flash_attn`).
+    pub flash_attn_forced_off: bool,
     /// Decoder layers: llama.cpp's `n_layer()`, which is the file's
     /// `block_count` MINUS [`Self::n_mtp_blocks`].
     pub n_layers: usize,
@@ -1085,6 +1094,8 @@ impl ModelConfig {
 pub fn glm_5_2() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+        flash_attn: Default::default(),
+        flash_attn_forced_off: false,
         sliding_window: None,
         name: "glm-5.2",
         attention: AttentionKind::Gqa,
@@ -1193,6 +1204,8 @@ pub fn glm_5_2() -> ModelConfig {
 pub fn deepseek_v4_pro() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+        flash_attn: Default::default(),
+        flash_attn_forced_off: false,
         sliding_window: None,
         name: "deepseek-v4-pro",
         attention: AttentionKind::Gqa,
@@ -1307,6 +1320,8 @@ pub fn deepseek_v4_pro() -> ModelConfig {
 pub fn kimi_k3() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+        flash_attn: Default::default(),
+        flash_attn_forced_off: false,
         sliding_window: None,
         name: "kimi-k3",
         n_layers: 93,
@@ -1450,6 +1465,8 @@ pub fn kimi_k3() -> ModelConfig {
 pub fn test_dense_fixture() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+        flash_attn: Default::default(),
+        flash_attn_forced_off: false,
         sliding_window: None,
         name: "frink-test-dense",
         attention: AttentionKind::Gqa,
@@ -1539,6 +1556,8 @@ pub fn test_dense_fixture() -> ModelConfig {
 pub fn test_moe_fixture() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+        flash_attn: Default::default(),
+        flash_attn_forced_off: false,
         sliding_window: None,
         name: "frink-test-moe",
         attention: AttentionKind::Gqa,
@@ -1630,6 +1649,8 @@ pub fn test_moe_fixture() -> ModelConfig {
 pub fn test_mixed_fixture() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+        flash_attn: Default::default(),
+        flash_attn_forced_off: false,
         sliding_window: None,
         name: "frink-test-mixed",
         attention: AttentionKind::Gqa,

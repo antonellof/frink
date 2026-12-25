@@ -246,8 +246,8 @@ extern "C" __global__ void decode_attn_partial_f32(
 // out [n_heads, head_dim]. One block per head, one thread per channel.
 // `sinks`, when not null, is one logit per query head (gpt-oss's
 // `attn_sinks`): a key with no value that takes part in the softmax's
-// max and sum, folded in after every real key as `frink_core`'s
-// `online_attn_accumulate` and ggml's flash-attention sink arm fold it.
+// max and sum, folded in after every real key as
+// ggml's flash-attention sink arm folds it.
 extern "C" __global__ void decode_attn_combine_f32(
     const float* __restrict__ part,
     float* __restrict__ out,

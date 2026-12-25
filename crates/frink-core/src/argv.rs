@@ -22,6 +22,7 @@
 //! ERROR rather than being handed to clap as a cluster, because clap's
 //! reading of it is never what a llama.cpp user meant.
 
+use crate::attention::FlashAttn;
 use clap::{Arg, Command};
 
 /// A llama.cpp tri-state value (`-fa`, `-co`, a switch's environment
@@ -86,20 +87,15 @@ pub fn flag_pair(on: bool, off: bool) -> Option<bool> {
     }
 }
 
-/// `-fa` / `--flash-attn`, on every front end that takes it.
-///
-/// `on` and `auto` are accepted: fused attention is a backend property
-/// here, on wherever the kernels support the shape. `off` is refused
-/// rather than ignored, and so is a value llama.cpp would not parse.
-/// One function, because `frink run`, `frink-server` and `frink bench`
-/// all take the flag and must agree about what it accepts.
-pub fn check_flash_attn(value: &str) -> Result<(), String> {
+/// `-fa` / `--flash-attn`, on every front end that takes it: llama.cpp's
+/// three values, and an error on one it would not parse. Whether this
+/// run can do `off` is the caller's next question
+/// (`frink_models::host_flash_attn`).
+pub fn flash_attn(value: &str) -> Result<FlashAttn, String> {
     match llama_switch(value.trim()) {
-        Some(Switch::On | Switch::Auto) => Ok(()),
-        Some(Switch::Off) => Err(format!(
-            "--flash-attn {value}: fused attention is a backend property here, not a per-run \
-             switch. Set FRINK_METAL_ATTN=0 to take the unfused Metal path, or --device cpu"
-        )),
+        Some(Switch::On) => Ok(FlashAttn::On),
+        Some(Switch::Off) => Ok(FlashAttn::Off),
+        Some(Switch::Auto) => Ok(FlashAttn::Auto),
         None => Err(format!(
             "--flash-attn {value}: expected on, off or auto, as llama.cpp's --flash-attn"
         )),
@@ -376,11 +372,10 @@ mod tests {
         for v in ["yes", "no", "ON", "2", ""] {
             assert_eq!(llama_switch(v), None, "{v}");
         }
-        assert!(check_flash_attn("auto").is_ok() && check_flash_attn(" on ").is_ok());
-        assert!(check_flash_attn("off")
-            .unwrap_err()
-            .contains("backend property"));
-        assert!(check_flash_attn("yes")
+        assert_eq!(flash_attn("auto"), Ok(FlashAttn::Auto));
+        assert_eq!(flash_attn(" 1 "), Ok(FlashAttn::On));
+        assert_eq!(flash_attn("disabled"), Ok(FlashAttn::Off));
+        assert!(flash_attn("yes")
             .unwrap_err()
             .contains("expected on, off or auto"));
     }

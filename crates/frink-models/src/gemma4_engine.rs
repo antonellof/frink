@@ -9,7 +9,7 @@
 //! Graph mirrors `.scratch/llama.cpp/src/models/gemma4.cpp`.
 
 use frink_core::attention::{
-    apply_rope, apply_rope_with_freq_factors, causal_gqa_attention, causal_gqa_attention_windowed,
+    apply_rope, apply_rope_with_freq_factors, causal_gqa_attention_row, FlashAttn,
 };
 use frink_core::cache::KvCache;
 use frink_core::matmul::{geglu, gelu, rms_norm, rms_norm_per_head, softcap_inplace};
@@ -150,6 +150,8 @@ pub struct Gemma4Engine {
     /// ADR 0009 names as a deviation from llama.cpp, while the Metal
     /// stacks it hands rows to and from stored f16 (#634).
     pub kv_dtype: frink_core::kv_store::KvDtype,
+    /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
+    pub flash_attn: FlashAttn,
     /// What the Metal stacks read that the file does not hold as such:
     /// the Q norm with the attention scale folded in, and V's weightless
     /// norm spelled as ones. Built on first use. See `crate::gemma4_metal`.
@@ -382,6 +384,8 @@ impl Gemma4Engine {
                 *v *= compensate;
             }
 
+            let window = hp.is_swa_layer(il).then_some(hp.sliding_window);
+            let graph = self.flash_attn.graph(false, self.kv_dtype.into(), 1);
             let attn_out = if hp.has_kv(il) {
                 let k_proj = layer
                     .attn
@@ -411,28 +415,21 @@ impl Gemma4Engine {
                     .push(&k, &v)
                     .expect("unbounded KvCache growth is infallible");
 
-                if hp.is_swa_layer(il) {
-                    causal_gqa_attention_windowed(
-                        &q,
-                        &cache.k,
-                        &cache.v,
-                        n_heads,
-                        n_kv,
-                        head_dim,
-                        cache.rows(),
-                        hp.sliding_window,
-                    )
-                } else {
-                    causal_gqa_attention(
-                        &q,
-                        &cache.k,
-                        &cache.v,
-                        n_heads,
-                        n_kv,
-                        head_dim,
-                        cache.rows(),
-                    )
-                }
+                causal_gqa_attention_row(
+                    &q,
+                    cache.k_rows(),
+                    cache.v_rows(),
+                    n_heads,
+                    n_kv,
+                    head_dim,
+                    head_dim,
+                    cache.rows(),
+                    window,
+                    None,
+                    None,
+                    None,
+                    graph,
+                )
             } else {
                 let reuse = hp.kv_reuse_layer(il);
                 let cache = state.kv[reuse]
@@ -444,28 +441,21 @@ impl Gemma4Engine {
                     cache.head_dim, head_dim,
                     "gemma4 shared-KV reuse head_dim mismatch layer {il} -> {reuse}"
                 );
-                if hp.is_swa_layer(il) {
-                    causal_gqa_attention_windowed(
-                        &q,
-                        &cache.k,
-                        &cache.v,
-                        n_heads,
-                        n_kv,
-                        head_dim,
-                        cache.rows(),
-                        hp.sliding_window,
-                    )
-                } else {
-                    causal_gqa_attention(
-                        &q,
-                        &cache.k,
-                        &cache.v,
-                        n_heads,
-                        n_kv,
-                        head_dim,
-                        cache.rows(),
-                    )
-                }
+                causal_gqa_attention_row(
+                    &q,
+                    cache.k_rows(),
+                    cache.v_rows(),
+                    n_heads,
+                    n_kv,
+                    head_dim,
+                    head_dim,
+                    cache.rows(),
+                    window,
+                    None,
+                    None,
+                    None,
+                    graph,
+                )
             };
 
             let mut attn_proj = layer.attn.o_proj.apply(&attn_out);

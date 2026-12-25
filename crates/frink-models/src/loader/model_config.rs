@@ -1441,6 +1441,8 @@ impl ModelConfig {
 
         let config = ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+            flash_attn: Default::default(),
+            flash_attn_forced_off: facts.scaling.no_flash_attn,
             name,
             n_layers,
             n_mtp_blocks: trunk.n_mtp_blocks,

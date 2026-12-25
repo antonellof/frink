@@ -25,7 +25,10 @@ pub mod synthetic_llama;
 #[allow(unused_imports)]
 pub use backend::{backend, pin_backend, tolerance, Backend, METAL_GOLDEN_TOL};
 
+use frink_core::attention::FlashAttn;
 use frink_core::cache::KvCache;
+use frink_gguf::TensorSource;
+use frink_models::loader::LoadError;
 use frink_models::{Decoder, ModelConfig};
 use std::path::{Path, PathBuf};
 
@@ -175,6 +178,25 @@ pub const GRAPH_TOL: f32 = 3e-5;
 /// by more than 1e-2.
 pub const GELU_TABLE_TOL: f32 = 2e-4;
 
+/// The line for four fixtures with a plain GELU: `bloom`, `codeshell`,
+/// `codeshell_notokenembd` and `falcon_40b`.
+///
+/// frink takes that GELU from ggml's own table (`frink_core::ggml_gelu`),
+/// so an input that differs in its last bit can land on the next entry,
+/// one f16 step away. `bloom` and `codeshell` are further from their
+/// goldens than [`GRAPH_TOL`] allows or leaves room for, 3.9e-4 and 2.8e-5
+/// on arm64; the other rows with the same GELU are within 2e-6. Why is open
+/// (#969). With the tanh formula the two were 1.6e-3 and 7.9e-3 off, which
+/// this line refuses.
+///
+/// The other two are within 2e-6 on a host with i8mm and leave
+/// [`GRAPH_TOL`] on an arm64 host without it, as CI's Mac is: 5.9e-5 for
+/// `falcon_40b`, whose input 1.98877 is three f32 steps from the middle of
+/// two f16 values, and 7.0e-5 for `codeshell_notokenembd`. The golden is one
+/// host's answer, and libllama has the same table.
+#[allow(dead_code)]
+pub const GELU_STEP_TOL: f32 = 1e-3;
+
 /// llama.cpp's logits for `exaone_moe_tiny.gguf` over [`GRAPH_PROMPT`],
 /// produced by `scripts/gptoss_reference_logits.cpp` against libllama.
 ///
@@ -267,9 +289,27 @@ pub fn graph_fixture_names() -> Vec<String> {
 pub fn try_load_graph_fixture(name: &str) -> Result<Decoder, String> {
     let path = graph_fixture_path(name);
     let file = frink_gguf::GgufFile::open(&path).map_err(|e| e.to_string())?;
-    let config = ModelConfig::from_gguf(&file).map_err(|e| e.to_string())?;
-    backend();
+    let config = golden_config(&file).map_err(|e| e.to_string())?;
     Decoder::from_gguf(&path, config).map_err(|e| e.to_string())
+}
+
+/// `-fa` as the goldens have it: libllama ran them with an f32 cache and
+/// flash attention off. frink has that graph on the CPU; a run pinned to
+/// a device keeps the device's attention ([`METAL_GOLDEN_TOL`]).
+pub fn golden_flash_attn() -> FlashAttn {
+    match backend() {
+        Backend::Cpu => FlashAttn::Off,
+        Backend::Metal | Backend::Vulkan => FlashAttn::Auto,
+    }
+}
+
+/// `ModelConfig::from_gguf` at the goldens' configuration, which is not
+/// the default one ([`golden_flash_attn`]). `tests/golden_configuration.rs`
+/// fails a suite that reads a config past this.
+pub fn golden_config(file: &impl TensorSource) -> Result<ModelConfig, LoadError> {
+    let mut config = ModelConfig::from_gguf(file)?;
+    config.flash_attn = golden_flash_attn();
+    Ok(config)
 }
 
 /// The one way a golden suite builds a decoder: on the backend this

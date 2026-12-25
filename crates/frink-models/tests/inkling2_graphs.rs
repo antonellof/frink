@@ -104,6 +104,7 @@ fn load(name: &str) -> Inkling2Engine {
     let mut engine = *engine;
     // The goldens' store.
     engine.kv_dtype = KvDtype::F32;
+    engine.flash_attn = common::golden_flash_attn();
     engine
 }
 
@@ -184,4 +185,15 @@ fn the_padded_vocabulary_is_dropped() {
     assert_eq!(engine.vocab_size(), 48);
     let mut state = engine.new_state();
     assert_eq!(engine.forward_token(3, 0, &mut state).len(), 48);
+}
+
+/// With flash attention an f32 cache is cast to f16 first, so it answers
+/// as the f16 one to the bit (#908).
+#[test]
+fn flash_attention_over_f32_is_flash_attention_over_f16() {
+    let mut engine = load("inkling2_loop");
+    engine.flash_attn = Default::default();
+    let wide = greedy(&engine);
+    engine.kv_dtype = KvDtype::F16;
+    assert!(wide == greedy(&engine));
 }

@@ -247,7 +247,8 @@ pub(crate) fn configure(
             frink_gguf::GgufFile::open(&path).with_context(|| format!("--model-draft {path}"))?;
         DraftKind::DFlash(Arc::new(
             frink_models::dflash::DFlashDraft::load(&file)
-                .with_context(|| format!("--model-draft {path}"))?,
+                .with_context(|| format!("--model-draft {path}"))?
+                .with_flash_attn(target.config.flash_attn),
         ))
     } else {
         DraftKind::Model(

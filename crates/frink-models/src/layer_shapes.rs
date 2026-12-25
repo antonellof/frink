@@ -62,6 +62,7 @@ use crate::decoder::AttnWeights;
 use crate::loader::{load_weight_matrix, LoadError};
 use crate::norm::NormOp;
 use crate::norm_sites::NormSites;
+use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::cache::{KvCache, PagedKvStore, SharedPagedKv};
 use frink_core::{Tensor, WeightMatrix};
 use frink_gguf::{GgufValue, TensorSource};
@@ -1071,6 +1072,35 @@ impl ModelConfig {
                 frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32)
             }
             _ => self.kv_types,
+        }
+    }
+
+    /// The attention graph of a host batch of `n_tokens`
+    /// (`frink_core::attention::FlashAttn::graph`).
+    pub fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
+        self.flash_attn
+            .graph(self.flash_attn_forced_off, self.kv_types, n_tokens)
+    }
+
+    /// Sets the run's `-ctk`, `-ctv` and `-fa`, with llama.cpp's warning
+    /// where it overrides the last (`llama_init_from_model`).
+    pub fn set_run_attention(
+        &mut self,
+        kv_types: frink_core::kv_store::KvTypes,
+        flash_attn: FlashAttn,
+    ) {
+        self.kv_types = kv_types;
+        self.flash_attn = flash_attn;
+        if self.flash_attn_forced_off && flash_attn != FlashAttn::Off {
+            match self.attn_graph(1) {
+                AttnGraph::MulMat { .. } => {
+                    eprintln!("frink: flash_attn is not compatible with Grok - forcing off")
+                }
+                AttnGraph::Flash => eprintln!(
+                    "frink: llama.cpp forces flash_attn off for Grok; frink can over an f32 \
+                     cache only (-ctk f32 -ctv f32) and keeps it on"
+                ),
+            }
         }
     }
 

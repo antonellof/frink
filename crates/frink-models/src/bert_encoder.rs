@@ -60,7 +60,7 @@
 //! `modern-bert` all share `bert.cpp` upstream and are all refused by
 //! name in the loader instead of being run through this graph.
 
-use frink_core::matmul::{gelu, layer_norm};
+use frink_core::matmul::layer_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::encoder::{EncodeError, PairSequence, TextEncoder};
@@ -583,66 +583,18 @@ impl TextEncoder for BertEncoder {
             };
             let mut up = layer.ffn_up.apply_batch(&ffn_in, n);
             add_bias_rows(&mut up, self.hp.n_ff, layer.ffn_up_b.as_ref());
-            match (self.hp.ffn, &layer.ffn_gate) {
-                (BertFfn::GeluSeq, _) => {
-                    for a in up.iter_mut() {
-                        *a = gelu(*a);
-                    }
+            let gate = match (self.hp.ffn, &layer.ffn_gate) {
+                (BertFfn::SwigluPar | BertFfn::GegluPar, Some(gate)) => {
+                    Some(gate.apply_batch(&ffn_in, n))
                 }
-                (BertFfn::SwigluPar, Some(gate)) => {
-                    let g = gate.apply_batch(&ffn_in, n);
-                    for (a, gv) in up.iter_mut().zip(g.iter()) {
-                        *a *= frink_core::matmul::silu(*gv);
-                    }
-                }
-                (BertFfn::GegluPar, Some(gate)) => {
-                    let g = gate.apply_batch(&ffn_in, n);
-                    for (a, gv) in up.iter_mut().zip(g.iter()) {
-                        *a *= gelu(*gv);
-                    }
-                }
-                (BertFfn::SwigluFusedUp, _) => {
-                    // `ggml_swiglu` over a `2 * n_ff`-wide row: the
-                    // first half is the gate.
-                    let wide = self.hp.n_ff * 2;
-                    debug_assert_eq!(up.len(), n * wide);
-                    let mut folded = vec![0.0f32; n * self.hp.n_ff];
-                    for (row, out) in up
-                        .chunks_exact(wide)
-                        .zip(folded.chunks_exact_mut(self.hp.n_ff))
-                    {
-                        let (gate, rest) = row.split_at(self.hp.n_ff);
-                        for ((o, g), u) in out.iter_mut().zip(gate).zip(rest) {
-                            *o = frink_core::matmul::silu(*g) * u;
-                        }
-                    }
-                    up = folded;
-                }
-                (BertFfn::GegluFusedUp, _) => {
-                    // `ggml_geglu` over a `2 * n_ff`-wide row: the
-                    // first half is the gate and the second the up, per
-                    // row, and the result is `n_ff` wide.
-                    let wide = self.hp.n_ff * 2;
-                    debug_assert_eq!(up.len(), n * wide);
-                    let mut folded = vec![0.0f32; n * self.hp.n_ff];
-                    for (row, out) in up
-                        .chunks_exact(wide)
-                        .zip(folded.chunks_exact_mut(self.hp.n_ff))
-                    {
-                        let (gate, rest) = row.split_at(self.hp.n_ff);
-                        for ((o, g), u) in out.iter_mut().zip(gate).zip(rest) {
-                            *o = gelu(*g) * u;
-                        }
-                    }
-                    up = folded;
-                }
-                // Unreachable through the loader, which builds the
-                // pair together; spelled so a third FFN has to answer
-                // here rather than silently running GELU.
+                // Unreachable through the loader, which builds the pair
+                // together.
                 (BertFfn::SwigluPar | BertFfn::GegluPar, None) => {
                     return Err(EncodeError::MissingGate { layer: 0 });
                 }
-            }
+                (BertFfn::GeluSeq | BertFfn::SwigluFusedUp | BertFfn::GegluFusedUp, _) => None,
+            };
+            let up = self.hp.ffn.activate(up, gate.as_deref(), self.hp.n_ff);
             let mut down = layer.ffn_down.apply_batch(&up, n);
             add_bias_rows(&mut down, d, layer.ffn_down_b.as_ref());
             for (dv, xv) in down.iter_mut().zip(x.iter()) {
@@ -883,9 +835,8 @@ mod tests {
                 let act: Vec<f64> = up
                     .iter()
                     .map(|&u| {
-                        const K: f64 = 0.797_884_560_802_865_4;
-                        const C: f64 = 0.044_715;
-                        0.5 * u * (1.0 + (K * (u + C * u * u * u)).tanh())
+                        // ggml's table, held to libggml on its own.
+                        f64::from(frink_core::ggml_gelu::GeluTable::host().at(u as f32))
                     })
                     .collect();
                 let mut down = matvec(&wd, &act);

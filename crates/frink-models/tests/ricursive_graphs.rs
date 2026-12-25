@@ -52,7 +52,7 @@ use common::{
 use frink_models::attn_gate::{GateAct, GateWidth};
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::{FfnActivation, RopeLayout};
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GluAct;
 
 const RICURSIVE: &str = "ricursive";
@@ -322,7 +322,7 @@ fn each_piece_is_visible_in_the_logits() {
 fn a_lambda_on_some_layers_only_is_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(RICURSIVE_MIXED_VRES))
         .expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(
@@ -337,7 +337,7 @@ fn a_lambda_on_some_layers_only_is_refused_by_name() {
 fn a_rope_pattern_that_rotates_a_full_layer_is_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(RICURSIVE_ROPE_MISMATCH))
         .expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(

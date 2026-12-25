@@ -78,6 +78,10 @@ pub struct DFlashConfig {
     /// Which layers rotate (`attention.rope_pattern`, `:97`; all of them
     /// without the key).
     pub rope_layers: Vec<bool>,
+    /// `-fa` (`frink_core::attention::FlashAttn`), set by the front end
+    /// with the target's. The draft's K and V are f32 whatever `-ctk`
+    /// and `-ctv` say.
+    pub flash_attn: frink_core::attention::FlashAttn,
 }
 
 fn key(name: &str) -> String {
@@ -274,6 +278,7 @@ impl DFlashConfig {
                 .unwrap_or(false),
             act,
             rope_layers,
+            flash_attn: Default::default(),
         })
     }
 

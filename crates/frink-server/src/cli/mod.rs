@@ -256,9 +256,9 @@ pub struct ServerArgs {
     #[arg(long = "no-warmup", default_value_t = false)]
     no_warmup: bool,
 
-    /// Accepted. Fused attention is a backend decision here, not a
-    /// request-time one: it is on wherever the Metal kernels support
-    /// the shape (`FRINK_METAL_ATTN`).
+    /// Flash attention: `auto` (the default), `on` or `off`. `off` runs
+    /// on the CPU over an f32 cache (`-ctk f32 -ctv f32`) and is refused
+    /// elsewhere.
     #[arg(long = "flash-attn", visible_alias = "fa", value_name = "MODE", num_args = 0..=1, default_missing_value = "auto")]
     flash_attn: Option<String>,
 
@@ -886,7 +886,13 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         );
     }
     if let Some(mode) = &args.flash_attn {
-        frink_core::argv::check_flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
+        let mode = frink_core::argv::flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var(frink_models::FLASH_ATTN_ENV, mode.name()) };
+        if args.mmproj.is_some() {
+            frink_models::refuse_flash_attn_off("the vision tower (--mmproj)")
+                .map_err(|e| anyhow::anyhow!(e))?;
+        }
     }
     match (&args.ssl_key_file, &args.ssl_cert_file) {
         (Some(key), Some(cert)) => {

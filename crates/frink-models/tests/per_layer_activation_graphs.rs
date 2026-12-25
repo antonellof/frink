@@ -47,7 +47,7 @@ use common::{
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::act_layers::XieluLayers;
-use frink_models::{FfnActivation, ModelConfig, RopeLayout};
+use frink_models::{FfnActivation, RopeLayout};
 use frink_moe::{GluAct, XieluParams};
 
 const APERTUS: &str = "apertus";
@@ -398,7 +398,7 @@ fn running_swiglu_on_the_aliased_pair_diverges_from_llama_cpp() {
 fn a_file_with_a_gate_is_refused_naming_the_ungated_graph() {
     let gated = graph_fixture_path("arcee_gated");
     let file = frink_gguf::GgufFile::open(&gated).expect("fixture opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("the arcee header parses");
+    let mut config = common::golden_config(&file).expect("the arcee header parses");
     config.ffn_activation = FfnActivation::Xielu(XieluLayers::new(vec![
         XieluParams::from_gguf(
             0.8, 0.8, 0.5, -1e-6
@@ -456,7 +456,7 @@ fn an_array_of_the_wrong_length_is_refused_naming_the_key() {
             GgufValue::F32(0.5),
         ]),
     );
-    let msg = match ModelConfig::from_gguf(&wrapped) {
+    let msg = match common::golden_config(&wrapped) {
         Ok(_) => panic!("a three-entry array on a two-layer file must be refused"),
         Err(err) => format!("{err}"),
     };
@@ -592,7 +592,7 @@ fn a_parameterised_activation_stays_on_the_host_with_metal_switched_on() {
 /// not found` (measured), and frink names the tensor and the line.
 fn assert_refused_naming(fixture: &str, tensor: &str, line: &str) {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(fixture)).expect("fixture opens");
-    match ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(frink_models::loader::LoadError::UnsupportedFeature(_, msg)) => {
             assert!(
                 msg.starts_with(&format!("{tensor} is absent; {line}")),

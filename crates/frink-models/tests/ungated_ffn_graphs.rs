@@ -43,7 +43,7 @@ use common::{
     assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
-use frink_models::{FfnActivation, ModelConfig, RopeLayout};
+use frink_models::{FfnActivation, RopeLayout};
 
 const ARCEE: &str = "arcee";
 
@@ -178,7 +178,7 @@ fn running_swiglu_on_the_aliased_pair_diverges_from_llama_cpp() {
 fn a_file_with_a_gate_is_refused_like_llama_cpp_refuses_it() {
     let path = graph_fixture_path("arcee_gated");
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("the header is the audited one");
+    let config = common::golden_config(&file).expect("the header is the audited one");
     let msg = match frink_models::Decoder::from_gguf(&path, config) {
         Ok(_) => panic!("a file with a gate must be refused"),
         Err(err) => format!("{err}"),

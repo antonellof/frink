@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use frink_core::attention::{apply_rope, causal_gqa_attention_row};
+use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_core::matmul::{rms_norm, rms_norm_per_head};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgufFile, TensorSource};
@@ -331,6 +332,12 @@ impl DFlashDraft {
         &self.cfg
     }
 
+    /// Sets `-fa`, the target's, on a draft just loaded.
+    pub fn with_flash_attn(mut self, flash_attn: frink_core::attention::FlashAttn) -> Self {
+        self.cfg.flash_attn = flash_attn;
+        self
+    }
+
     /// Checks the draft against the target it will draft for, before
     /// anything runs: the widths it shares and the layers it reads.
     pub fn check_target(&self, target: &Decoder) -> Result<(), DFlashError> {
@@ -530,6 +537,9 @@ impl DFlashDraft {
             );
             let ctx_len = pos0;
             let window = c.sliding_window.filter(|_| c.swa_layers[il]);
+            let graph = c
+                .flash_attn
+                .graph(false, KvTypes::same(KvDtype::F32), n_block);
             let mut attn = Vec::with_capacity(n_block * qw);
             for b in 0..n_block {
                 let qpos = pos0 + b;
@@ -561,6 +571,7 @@ impl DFlashDraft {
                     None,
                     None,
                     None,
+                    graph,
                 ));
             }
             if let Some(g) = &layer.gate_heads {
@@ -697,6 +708,7 @@ mod tests {
             softcap_scores: false,
             act: frink_moe::GluAct::Swiglu,
             rope_layers: vec![true],
+            flash_attn: Default::default(),
         }
     }
 

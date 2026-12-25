@@ -654,6 +654,7 @@ pub fn load_deepseek4_engine(
         hp,
         weights,
         kv_dtype: KvDtype::F16,
+        flash_attn: Default::default(),
         n_batch: super::graph::N_BATCH,
     };
     engine.probe_kernels();

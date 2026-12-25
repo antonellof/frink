@@ -67,9 +67,10 @@ impl RawRows {
     /// rows of `blocks` in block order, and which rows hold one.
     ///
     /// libllama attends over whole caches, masked: raw cells, then block
-    /// cells. Its flash kernel (an f16 store) walks the cells and skips
-    /// the masked ones, so the keys alone, in order, are its answer. Off
-    /// flash (f32) it sums in SIMD lanes, and its softmax one register's
+    /// cells. Its flash kernel walks the cells and skips the masked ones,
+    /// so the keys alone, in order, are its answer, and the gaps an f32
+    /// store leaves change nothing. Off flash (always f32 here) it sums
+    /// in SIMD lanes, and its softmax one register's
     /// worth of cells at a time, so a key must stay in its cell's lane
     /// and share a register only with its cell's neighbours: it takes the
     /// first free row equal to its cell modulo [`LANES`] where both hold,
@@ -108,8 +109,8 @@ impl RawRows {
         (keys, held)
     }
 
-    /// The same keys as f32 with each one's cell, packed: what ggml's
-    /// tiled kernel takes.
+    /// The same keys as flash attention reads them (f16 values, as f32)
+    /// with each one's cell, packed: what ggml's tiled kernel takes.
     pub fn keys_in_cells(
         &self,
         hd: usize,
@@ -118,9 +119,10 @@ impl RawRows {
         blocks: Option<&KvBuf>,
         chosen: &[usize],
     ) -> (Vec<f32>, Vec<usize>) {
-        let (mut keys, mut cells, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut keys, mut cells) = (Vec::new(), Vec::new());
         for (cell, rows, row) in self.cells(n_swa, pos, blocks, chosen) {
-            keys.extend_from_slice(rows.view().read(row * hd..(row + 1) * hd, &mut scratch));
+            let key = rows.view().slice(row * hd..(row + 1) * hd);
+            keys.extend_from_slice(&key.to_f32_cow_read_as(KvDtype::F16));
             cells.push(cell);
         }
         (keys, cells)

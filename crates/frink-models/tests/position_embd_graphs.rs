@@ -25,12 +25,11 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`.
-//! Both are GELU rows, at the f16-table line (`GELU_TABLE_TOL_BIASED`).
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
-//! | `gpt2` | 1.85e-07 | 1.92e-03 |
-//! | `starcoder` | 1.89e-07 | 2.22e-03 |
+//! | `gpt2` | 5.51e-14 | 9.54e-07 |
+//! | `starcoder` | 7.72e-15 | 4.77e-07 |
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_gpt2_fixture.py \
@@ -45,7 +44,7 @@
 mod common;
 use common::{
     assert_all_three_paths_match_within, assert_decoder_matches_on_all_three_paths, graph_caches,
-    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT,
+    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::norm::NormOp;
@@ -58,10 +57,6 @@ const GPT2: &str = "gpt2";
 const STARCODER: &str = "starcoder";
 /// `gpt2_tiny`'s weights plus `output.bias`.
 const GPT2_OUTBIAS: &str = "gpt2_outbias";
-
-/// The f16 GELU-table line, as in `tests/proj_bias_graphs.rs`; the
-/// sabotages below move the logits by more than 1.
-const GELU_TABLE_TOL_BIASED: f32 = 1e-2;
 
 const GPT2_GOLDEN: [f32; 48] = [
     -0.6573621,
@@ -229,12 +224,12 @@ fn decode(decoder: &Decoder) -> Vec<f32> {
 
 #[test]
 fn gpt2_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(GPT2, &GPT2_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(GPT2, &GPT2_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
 fn starcoder_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(STARCODER, &STARCODER_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(STARCODER, &STARCODER_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
@@ -308,7 +303,7 @@ fn the_loaded_decoders_are_the_graph() {
 #[test]
 fn the_position_table_and_the_absence_of_rotation_are_visible_in_the_logits() {
     let mut d = load_graph_fixture(GPT2);
-    assert_decoder_matches_on_all_three_paths(&d, &GPT2_GOLDEN, GELU_TABLE_TOL_BIASED, "baseline");
+    assert_decoder_matches_on_all_three_paths(&d, &GPT2_GOLDEN, GRAPH_TOL, "baseline");
 
     let saved = d.position_embd.take();
     let worst = worst_vs(&decode(&d), &GPT2_GOLDEN);
@@ -323,7 +318,7 @@ fn the_position_table_and_the_absence_of_rotation_are_visible_in_the_logits() {
     );
     d.config.rope_layers = RopeLayers::Never;
 
-    assert_decoder_matches_on_all_three_paths(&d, &GPT2_GOLDEN, GELU_TABLE_TOL_BIASED, "restored");
+    assert_decoder_matches_on_all_three_paths(&d, &GPT2_GOLDEN, GRAPH_TOL, "restored");
 }
 
 /// `gpt2.cpp:25` creates `output.bias` `TENSOR_NOT_REQUIRED` and
@@ -343,12 +338,7 @@ fn an_optional_output_bias_is_added_to_the_logits_as_llama_cpp_adds_it() {
 
     let mut d = load_graph_fixture(GPT2_OUTBIAS);
     assert_eq!(d.output_bias.as_ref().map(Vec::len), Some(48));
-    assert_decoder_matches_on_all_three_paths(
-        &d,
-        &GPT2_OUTBIAS_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
-        GPT2_OUTBIAS,
-    );
+    assert_decoder_matches_on_all_three_paths(&d, &GPT2_OUTBIAS_GOLDEN, GRAPH_TOL, GPT2_OUTBIAS);
     assert!(
         worst_vs(&GPT2_OUTBIAS_GOLDEN, &GPT2_GOLDEN) > 1.0,
         "the bias must move libllama's logits, or this test cannot see it"
@@ -357,7 +347,7 @@ fn an_optional_output_bias_is_added_to_the_logits_as_llama_cpp_adds_it() {
     assert_decoder_matches_on_all_three_paths(
         &d,
         &GPT2_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
+        GRAPH_TOL,
         "gpt2_outbias without its bias",
     );
 }

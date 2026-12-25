@@ -624,8 +624,11 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
                 }),
                 "tool_result" if message.role == "user" => {
                     // A tool result is its own `role: "tool"` message,
-                    // emitted where it sits so a user turn that carries
-                    // both a result and a question keeps that order.
+                    // put before the turn's text wherever it stands in
+                    // it: it must follow the call it answers, and a
+                    // strict template refuses a user turn in between.
+                    // llama-server puts the text first
+                    // (`server-chat.cpp:592`; docs/API.md).
                     //
                     // Rule 2: `tool_use_id` names the call, `id` names
                     // this block. `id` is consulted only as a fallback
@@ -2240,22 +2243,26 @@ mod tests {
         assert_eq!(read(&messages[1]), ["Tool result:", "before", uri, "after"]);
     }
 
-    /// A user turn carrying a result *and* a follow-up question keeps
-    /// that order: the result is its own message, emitted where it sat.
+    /// A user turn carrying a result *and* a question becomes the result
+    /// and then the question, whichever the client put first.
+    ///
+    /// Sabotage: push a turn's results after `turn.lower()`; red.
     #[test]
-    fn a_tool_result_and_a_question_in_one_turn_keep_their_order() {
-        let prepared = converted(json!({
-            "model": "m",
-            "max_tokens": 16,
-            "messages": [{"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "42"},
-                {"type": "text", "text": "now what?"},
-            ]}],
-        }));
-        let shaped = shape(&prepared.chat.messages);
-        assert_eq!(shaped[0].0, "tool");
-        assert_eq!(shaped[1].0, "user");
-        assert_eq!(shaped[1].1, "now what?");
+    fn a_turns_tool_results_come_before_its_text() {
+        let result = json!({"type": "tool_result", "tool_use_id": "t1", "content": "42"});
+        let question = json!({"type": "text", "text": "now what?"});
+        for content in [json!([result, question]), json!([question, result])] {
+            let prepared = converted(json!({
+                "model": "m",
+                "max_tokens": 16,
+                "messages": [{"role": "user", "content": content}],
+            }));
+            let shaped = shape(&prepared.chat.messages);
+            assert_eq!(shaped.len(), 2, "{content}");
+            assert_eq!(shaped[0].0, "tool", "{content}");
+            assert_eq!(shaped[1].0, "user", "{content}");
+            assert_eq!(shaped[1].1, "now what?", "{content}");
+        }
     }
 
     // -----------------------------------------------------------------

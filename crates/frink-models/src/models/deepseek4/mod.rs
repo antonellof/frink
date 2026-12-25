@@ -26,6 +26,7 @@ pub(super) mod load;
 mod moe;
 pub(super) mod select;
 
+use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
@@ -128,6 +129,8 @@ pub struct Deepseek4Engine {
     /// The K element width (`--ctk`, f16 by default as upstream). The
     /// compressor states are f32 whatever it is.
     pub kv_dtype: KvDtype,
+    /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
+    pub flash_attn: FlashAttn,
     /// What one `llama_decode` is given of a prompt (`-b`). `deepseek41`'s
     /// answer depends on it: see [`Deepseek4Hparams::tail_start`].
     pub n_batch: usize,
@@ -142,6 +145,11 @@ pub struct Deepseek4State {
 }
 
 impl Deepseek4Engine {
+    /// The attention graph of a ubatch of `n_tokens`.
+    pub(crate) fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
+        self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
+    }
+
     /// The store the routed experts stream through, when they do.
     pub fn expert_store(
         &self,
