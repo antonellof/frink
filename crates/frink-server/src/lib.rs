@@ -33,6 +33,7 @@
 //! worker emits the same incremental chunks as the private decode loop.
 
 mod admin;
+mod answer_tokens;
 mod anthropic;
 mod api_keys;
 mod apply_template;
@@ -57,6 +58,7 @@ mod draft_tally;
 mod embeddings;
 #[cfg(test)]
 mod engine_serve_tests;
+mod field_support;
 mod generate;
 mod grammar_request;
 mod health;
@@ -111,8 +113,15 @@ mod sse;
 mod stats;
 mod stop;
 mod stream_events;
+#[cfg(test)]
+mod suppress_tests;
 mod tasks;
+mod text_lead;
+#[cfg(test)]
+mod text_part_tests;
+mod thought_tags;
 mod token_mask;
+mod token_probs;
 mod tool_grammar;
 mod unimplemented_fields;
 mod unsupported_sampling;
@@ -142,7 +151,7 @@ pub use cli::{ServerArgs, BUILT_WITH_CUDA, BUILT_WITH_METAL};
 use frink_core::cache::KvBlockPool;
 use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
-use frink_models::tokenizer::{SpecialTokens, StopTokens};
+use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
 use frink_models::{
     Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
     PrefixCache, Scope,
@@ -216,6 +225,7 @@ pub(crate) struct EngineView<'a> {
     chat_template: &'a chat_template::PromptTemplate,
     vocab_size: usize,
     stop_tokens: &'a StopTokens,
+    suppressed: &'a SuppressedTokens,
 }
 
 impl<E: frink_models::Engine> model::EngineLoaded<E> {
@@ -227,6 +237,7 @@ impl<E: frink_models::Engine> model::EngineLoaded<E> {
             chat_template: &self.chat_template,
             vocab_size: frink_models::Engine::vocab_size(&self.engine),
             stop_tokens: &self.stop_tokens,
+            suppressed: &self.suppressed,
         }
     }
 }
@@ -275,6 +286,16 @@ impl Model {
             ModelView::Gguf(m) => m.stop_tokens.sorted_ids(),
             ModelView::Kimi(m) => m.stop_tokens.sorted_ids(),
             ModelView::Engine(m) => m.stop_tokens.sorted_ids(),
+        }
+    }
+
+    /// The tokens the checkpoint is never to sample. `None` for a Kimi
+    /// directory, which has no GGUF header to list them.
+    fn suppressed_tokens(&self) -> Option<&SuppressedTokens> {
+        match self.view() {
+            ModelView::Gguf(m) => Some(&m.facts.suppressed),
+            ModelView::Kimi(_) => None,
+            ModelView::Engine(m) => Some(m.suppressed),
         }
     }
 
@@ -907,14 +928,36 @@ pub(crate) struct ContentPart {
 }
 
 impl MessageContent {
+    /// The content as one string, joined as llama.cpp joins parts for a
+    /// template that reads a string (`content::join_parts`).
     fn as_text(&self) -> String {
         match self {
             Self::Text(s) => s.clone(),
-            Self::Parts(parts) => parts
-                .iter()
-                .filter_map(|p| p.text.as_deref())
-                .collect::<Vec<_>>()
-                .join(""),
+            Self::Parts(parts) => {
+                frink_models::chat_template::content::join_parts(ContentPart::pairs(parts))
+            }
+        }
+    }
+
+    /// The content as the model continues it, where llama.cpp joins parts
+    /// another way (`content::continued_text`).
+    fn as_continued_text(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Parts(parts) => {
+                frink_models::chat_template::content::continued_text(ContentPart::pairs(parts))
+            }
+        }
+    }
+
+    /// The content as it goes to the chat template's `Reshape`, which joins
+    /// a list for a template that does not read one.
+    fn as_json(&self) -> serde_json::Value {
+        match self {
+            Self::Text(s) => serde_json::json!(s),
+            Self::Parts(parts) => ContentPart::pairs(parts)
+                .map(|(kind, text)| serde_json::json!({"type": kind, "text": text}))
+                .collect(),
         }
     }
 }
@@ -924,6 +967,32 @@ impl ContentPart {
         ContentPart {
             kind: "text".to_string(),
             text: Some(text),
+            image_url: None,
+        }
+    }
+
+    /// Where an image goes, once [`crate::media`] holds its bytes.
+    pub(crate) fn media_marker(marker: String) -> Self {
+        ContentPart {
+            kind: frink_models::chat_template::content::MEDIA_MARKER.to_string(),
+            text: Some(marker),
+            image_url: None,
+        }
+    }
+
+    /// Each part's type and text.
+    fn pairs(parts: &[Self]) -> impl Iterator<Item = (&str, &str)> {
+        parts
+            .iter()
+            .map(|p| (p.kind.as_str(), p.text.as_deref().unwrap_or_default()))
+    }
+
+    /// A part that carries only its type, for [`crate::media`] to refuse
+    /// by it.
+    pub(crate) fn bare(kind: &str) -> Self {
+        ContentPart {
+            kind: kind.to_string(),
+            text: None,
             image_url: None,
         }
     }
@@ -1429,7 +1498,7 @@ impl ChatCompletionRequest {
     /// as an implied `true`, because guessing which of two fields the
     /// caller meant is how a server answers a question nobody asked.
     fn n_logprobs(&self) -> Result<Option<usize>, ApiError> {
-        const MAX: u32 = 20;
+        const MAX: u32 = token_probs::MOST_REPORTED as u32;
         match (self.logprobs, self.top_logprobs) {
             (Some(true), Some(n)) if n > MAX => Err(invalid_request(
                 &format!(
@@ -1711,7 +1780,13 @@ impl ChatCompletionRequest {
         // Served (`crate::logprobs::render_chat`); what is refused is
         // a `top_logprobs` above upstream's cap, which is a 400 on the
         // value rather than a 501 on the field.
-        self.n_logprobs()?;
+        let n_logprobs = self.n_logprobs()?;
+        if self.stream == Some(true) {
+            field_support::refuse_on_chat_stream(
+                n_logprobs.is_some(),
+                self.unimplemented.ranks_candidates(),
+            )?;
+        }
         // `n` moved into `crate::unimplemented_fields` with the rest of
         // the surface: it was refused HERE and dropped on
         // `/v1/completions`, which is the split that module exists for.
@@ -2369,7 +2444,8 @@ pub(crate) fn unsupported_feature(message: &str) -> ApiError {
 
 pub(crate) fn decode_error_response(e: generate::DecodeError) -> ApiError {
     let status = match e {
-        generate::DecodeError::TokenOutOfVocab { .. } => StatusCode::BAD_REQUEST,
+        generate::DecodeError::TokenOutOfVocab { .. }
+        | generate::DecodeError::TooManyChoices { .. } => StatusCode::BAD_REQUEST,
         // Well-formed, and this deployment cannot serve it: 501, the
         // same answer `crate::unimplemented_fields` gives a field this
         // server does not implement.
@@ -2384,9 +2460,9 @@ pub(crate) fn decode_error_response(e: generate::DecodeError) -> ApiError {
         // `Retry-After` header these need is stamped centrally by
         // `limits::retry_after`; see that function for why it lives in a
         // layer rather than here.
-        generate::DecodeError::KvPoolExhausted | generate::DecodeError::QueueFull { .. } => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+        generate::DecodeError::KvPoolExhausted
+        | generate::DecodeError::PrefixEvicted
+        | generate::DecodeError::QueueFull { .. } => StatusCode::SERVICE_UNAVAILABLE,
         // The caller's grammar against this model's vocabulary, and
         // nothing about the server's load: the same body fails the same
         // way on an idle box, so 400 rather than 503.
@@ -2486,6 +2562,14 @@ fn run_generation_emit(
                 .to_string(),
         ));
     }
+    field_support::refuse_unserved(model, continuous_batcher, params)?;
+    if prompt.holds_images() && params.truncate_prompt_tokens.is_some() {
+        return Err(generate::DecodeError::Unsupported(
+            "truncate_prompt_tokens with an image in the prompt is not implemented \
+             (docs/plans/multimodal.md)"
+                .to_string(),
+        ));
+    }
     // The scales an image prompt looks its prefix up under are the ones
     // it runs under, though it takes the lease only once it is encoded.
     let image_lora = match (&params.lora, prefix_cache) {
@@ -2504,16 +2588,25 @@ fn run_generation_emit(
         // asks the ceiling again and clamps `max_tokens` by the answer.
         |key| {
             let rows = key.rows();
-            if let Some(batcher) = continuous_batcher {
-                let seat = batcher.reserve(rows, params.max_tokens)?;
-                return Ok((Some(seat), None));
-            }
+            let max = params.max_tokens;
+            let seat = continuous_batcher
+                .map(|batcher| batcher.reserve(rows, true, max, params.choices()))
+                .transpose()?;
             // Any other model was refused with its image already.
             let Some(decoder) = model.gguf_decoder() else {
-                return Ok((None, None));
+                return Ok((seat, media::Stored::default()));
             };
-            let max = params.max_tokens;
-            generate::kv_pool::fitted_max_tokens(decoder, ceiling, kv_pool, rows.0, max)?;
+            if seat.is_none() {
+                let stores = (kv_pool, paged_kv);
+                generate::kv_pool::fitted_max_tokens(decoder, ceiling, stores, rows.0, max)?;
+            }
+            if let Some(paged) = paged_kv {
+                let stored = paged.stored_rows(decoder, key, generate::PrefixIntent::of(params));
+                return Ok((seat, stored.into()));
+            }
+            if seat.is_some() {
+                return Ok((seat, media::Stored::default()));
+            }
             // A restored prefix holds no blocks of the pool, so under one
             // it is not looked for (`generate::generate`). The lock is let
             // go here, before anything is encoded.
@@ -2523,7 +2616,7 @@ fn run_generation_emit(
                     .unwrap_or_else(|p| p.into_inner())
                     .hold_longest_prefix(key, &scope)
             });
-            Ok((None, held))
+            Ok((None, held.into()))
         },
     )?;
     let (image_prompt, mut seat) = match image_prompt {
@@ -2541,6 +2634,10 @@ fn run_generation_emit(
         }
         _ => prompt,
     };
+    let cut = params
+        .truncate_prompt_tokens
+        .and_then(|k| prompt.cut(model, model.bos_id(), k));
+    let prompt = cut.as_ref().map_or(prompt, |cut| cut.of(prompt));
     // Held for the whole generation: a `POST /lora-adapters`, or a
     // request whose `lora` field overrides the scales, waits for this
     // one to finish rather than changing the weights under it. See
@@ -2570,15 +2667,20 @@ fn run_generation_emit(
         resolved
             .token_mask
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
-        // A text `logit_bias` key, at the same seam. llama.cpp
-        // tokenizes it with `common_tokenize(vocab, text, false)`: no
+        // `logit_bias`, at the same seam, into the parameters the
+        // sampler reads. llama.cpp tokenizes a text key with `common_tokenize(vocab, text, false)`: no
         // BOS and special tokens read as text, which is `AsText`. The
         // end-of-generation tokens `ignore_eos` bans are the model's
         // too.
-        resolved.logit_bias.resolve(
+        resolved.sampling.logit_bias = std::mem::take(&mut resolved.logit_bias).resolve(
             |text| model.encode(text, SpecialTokens::AsText),
             &model.end_of_generation(),
         );
+        // After the request's own, as upstream, and whatever it says.
+        if let Some(suppressed) = model.suppressed_tokens() {
+            let bias = &mut resolved.sampling.logit_bias;
+            *bias = suppressed.after(std::mem::take(bias));
+        }
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
         // and whether the template opened the block is a fact about its
@@ -2629,85 +2731,127 @@ fn run_generation_emit(
             )?
         };
     }
-    let (finishes, prompt_rows, prompt_ids, truncated_prompt, usage) = match model {
+    let (finishes, prompt_rows, prompt_ids, usage) = match model {
         Model::Gguf(m) => {
-            if let Some(batcher) = continuous_batcher {
-                let batched: serving::batch::BatchPrompt = match &image_prompt {
-                    Some(media) => Arc::clone(&media.chunks).into(),
-                    None => prompt.tokens(m.tokenizer.as_ref(), m.bos_id).into(),
+            // Set when the pages an image prompt was to start from were
+            // evicted while it waited for the encoder: the same prompt,
+            // encoded whole (`MediaPrompt::encoded_whole`).
+            let mut whole: Option<media::MediaPrompt> = None;
+            loop {
+                let media = whole.as_ref().or(image_prompt.as_ref());
+                let prompt = match (media, prompt) {
+                    (Some(media), prompt_input::Prompt::Media { rendered, .. }) => {
+                        prompt_input::Prompt::Media { rendered, media }
+                    }
+                    _ => prompt,
                 };
-                // An image prompt took its place before the encode.
-                let seat = match seat.take() {
-                    Some(seat) => seat,
-                    None => batcher.reserve(batched.rows(), params.max_tokens)?,
+                let answer = if let Some(batcher) = continuous_batcher {
+                    let batched: serving::batch::BatchPrompt = match media {
+                        Some(media) => media.into(),
+                        None => prompt.tokens(m.tokenizer.as_ref(), m.bos_id).into(),
+                    };
+                    // An image prompt took its place before the encode.
+                    let seat = match seat.take() {
+                        Some(seat) => seat,
+                        None => batcher.reserve(
+                            batched.rows(),
+                            false,
+                            params.max_tokens,
+                            params.choices(),
+                        )?,
+                    };
+                    batcher
+                        .generate_seated(
+                            seat,
+                            batched,
+                            params.clone(),
+                            m.stop_tokens.clone(),
+                            (!synthetic).then_some(|choice: usize, chunk: &str| {
+                                if !chunk.is_empty() {
+                                    chunks[choice].push(chunk.to_string());
+                                    emit(choice, chunk);
+                                }
+                            }),
+                        )
+                        .map(|batched| {
+                            let serving::batch::Batched { choices, usage } = batched;
+                            let ids: Vec<&[usize]> =
+                                choices.iter().map(|c| c.ids.as_slice()).collect();
+                            // Priced here, beside the tokenizer and the rendered
+                            // prompt the worker thread never sees, by the same
+                            // counter the private loop uses.
+                            let usage = reasoning_tokens::priced(
+                                usage,
+                                params.reasoning,
+                                prompt.generation_prompt(),
+                                &ids,
+                                |ids| m.tokenizer.decode(ids),
+                            );
+                            let mut answers = Vec::with_capacity(choices.len());
+                            for (sent, choice) in chunks.iter_mut().zip(choices) {
+                                if !choice.text.is_empty() && sent.is_empty() {
+                                    sent.push(choice.text);
+                                }
+                                answers.push((choice.finish, choice.probs));
+                            }
+                            // No prompt rows: they are refused above
+                            // (`field_support`).
+                            (answers, Vec::new(), Vec::new(), usage)
+                        })
+                } else {
+                    generate::generate(
+                        &m.decoder,
+                        m.tokenizer.as_ref(),
+                        &m.stop_tokens,
+                        m.bos_id,
+                        prompt,
+                        params,
+                        kv_pool,
+                        paged_kv,
+                        prefix_cache,
+                        ceiling,
+                        m.draft.as_ref(),
+                        |choice, chunk| {
+                            chunks[choice].push(chunk.to_string());
+                            // Every choice streams, each saying which it
+                            // is: a streamed `n` interleaves them a token
+                            // at a time (`crate::round_robin`).
+                            if !synthetic {
+                                emit(choice, chunk);
+                            }
+                        },
+                    )
                 };
-                let (finish, generated_ids, text, usage) = batcher.generate_seated(
-                    seat,
-                    batched,
-                    params.clone(),
-                    m.stop_tokens.clone(),
-                    (!synthetic).then_some(|chunk: &str| {
-                        if !chunk.is_empty() {
-                            chunks[0].push(chunk.to_string());
-                            emit(0, chunk);
+                match (answer, media, m.mmproj.as_deref(), prompt) {
+                    (
+                        Err(generate::DecodeError::PrefixEvicted),
+                        Some(stale),
+                        Some(encoder),
+                        prompt_input::Prompt::Media { rendered, .. },
+                    ) if whole.is_none() => {
+                        let rows = stale.key.rows();
+                        let images = rendered.media().expect("an image prompt's images");
+                        let place = continuous_batcher
+                            .map(|batcher| {
+                                batcher.reserve_again(rows, params.max_tokens, params.choices())
+                            })
+                            .transpose()?;
+                        let cancel = params.cancel.as_ref();
+                        match stale.encoded_whole(encoder, images, place, cancel)? {
+                            Some((prompt, place)) => {
+                                seat = place;
+                                whole = Some(prompt);
+                            }
+                            None => {
+                                if let Some(admission) = admission {
+                                    admission.answered();
+                                }
+                                return Ok(generate::Generated::cancelled(rows.0, params.n));
+                            }
                         }
-                    }),
-                )?;
-                if !text.is_empty() && chunks[0].is_empty() {
-                    chunks[0].push(text);
+                    }
+                    (answer, ..) => break answer?,
                 }
-                // Priced here, beside the tokenizer and the rendered
-                // prompt the worker thread never sees, by the same
-                // counter the private loop uses.
-                let usage = reasoning_tokens::priced(
-                    usage,
-                    params.reasoning,
-                    prompt.generation_prompt(),
-                    &generated_ids,
-                    |ids| m.tokenizer.decode(ids),
-                );
-                // One choice: the batch scheduler serves `n = 1` only,
-                // and `crate::unimplemented_fields` refuses the rest on
-                // the wire.
-                // The batch scheduler serves one choice and publishes
-                // no distributions; `wants_logprobs` is refused for a
-                // batched request at the route.
-                // No prompt rows: the batch scheduler serves one
-                // choice and `prompt_logprobs` is refused for it at
-                // the route.
-                // The batch scheduler tokenizes its own prompt and
-                // `truncate_prompt_tokens` is not wired through it, so
-                // there is no truncation for `echo` to report.
-                (
-                    vec![(finish, Vec::new())],
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    usage,
-                )
-            } else {
-                generate::generate(
-                    &m.decoder,
-                    m.tokenizer.as_ref(),
-                    &m.stop_tokens,
-                    m.bos_id,
-                    prompt,
-                    params,
-                    kv_pool,
-                    paged_kv,
-                    prefix_cache,
-                    ceiling,
-                    m.draft.as_ref(),
-                    |choice, chunk| {
-                        chunks[choice].push(chunk.to_string());
-                        // Every choice streams, each saying which it
-                        // is: a streamed `n` interleaves them a token
-                        // at a time (`crate::round_robin`).
-                        if !synthetic {
-                            emit(choice, chunk);
-                        }
-                    },
-                )?
             }
         }
         Model::Kimi(m) => on_engine!(m, None),
@@ -2765,7 +2909,7 @@ fn run_generation_emit(
         choices: out,
         prompt_rows,
         prompt_ids,
-        truncated_prompt,
+        truncated_prompt: cut.map(|cut| cut.text),
         usage,
     })
 }
@@ -3005,6 +3149,13 @@ fn inject_json_object_system_hint(messages: &mut Vec<ChatMessage>) {
                 s.push_str("\n\n");
                 s.push_str(HINT);
             }
+            // A part of its own, joined with one newline: the blank line
+            // the hint has after a string.
+            Some(content @ MessageContent::Parts(_)) if !content.as_text().contains("JSON") => {
+                if let MessageContent::Parts(parts) = content {
+                    parts.push(ContentPart::text(format!("\n{HINT}")));
+                }
+            }
             None => {
                 sys.content = Some(MessageContent::Text(HINT.to_string()));
             }
@@ -3154,7 +3305,7 @@ async fn chat_completions_full(
     // Per choice, alongside `completion`: a cache HIT carries none,
     // and cannot -- which is safe only because a request that asked
     // for logprobs is uncacheable (`is_cacheable`).
-    let mut generated_logprobs: Vec<crate::sampling_loop::PerTokenProbs> = Vec::new();
+    let mut generated_logprobs: Vec<crate::token_probs::PerTokenProbs> = Vec::new();
     // Parsed before the generation so a bad `top_logprobs` is a 400
     // rather than a wasted decode.
     let n_logprobs = req.n_logprobs()?;
@@ -3320,14 +3471,6 @@ async fn chat_completions_stream(
     attribution: attribution::Attribution,
 ) -> Result<Response, ApiError> {
     // Streaming requests are never served from or written to the response cache.
-    //
-    // And they serve one choice. Emitting choice 0 to its end and then
-    // choice 1 is not what a client reading `choices[].index` expects,
-    // and interleaving them round-robin needs a sampler that can be
-    // stepped one token at a time per choice
-    // (`bc5074aa:docs/plans/done/several-completions-per-request.md`). Refused by
-    // name rather than silently collapsed to one, which is the whole
-    // argument of `crate::unimplemented_fields`.
     let tools_active = req.tools_active();
     // See `chat_completions_full`: the handle is taken once and the
     // whole stream runs against it, so a mid-stream model swap cannot
@@ -3362,6 +3505,9 @@ async fn chat_completions_stream(
     // nowhere else: a buffered request collects in an order nobody can
     // observe, and the interleaved schedule costs it the drafter.
     params.interleave_choices = params.n > 1;
+    // Asked here too, while the refusal can still be the status.
+    field_support::refuse_unserved(&model, batcher.as_ref(), &params)
+        .map_err(decode_error_response)?;
     let stats_state = Arc::clone(&state);
     // Read now, off the handle this stream will decode against. Read
     // later it would name whatever a swap had made current by then.
@@ -5129,7 +5275,6 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     media::install(
         &loaded,
         media::Conflicts {
-            paged_kv: paged_kv.is_some(),
             draft: draft.is_some(),
         },
     )?;

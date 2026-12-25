@@ -1,0 +1,4 @@
+<s>[SYSTEM_PROMPT]Look.<__media__>Be brief.[/SYSTEM_PROMPT][MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]one<__media__>two
+three[/INST]A
+cat<__media__>sits</s>[INST]<__media__>four
+five[/INST]

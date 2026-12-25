@@ -111,22 +111,29 @@ impl ChatCompletionRequest {
                 None => (None, grammar_request::GrammarType::User),
             },
         };
+        let crate::unimplemented_fields::SharedParams {
+            n,
+            ranks_candidates,
+            priority,
+            keep_special_tokens,
+            truncate_prompt_tokens,
+            token_mask,
+            cache_salt,
+        } = self.unimplemented.params(cap)?;
         Ok(GenerationParams {
-            cache_salt: crate::cache_salt::namespace(self.unimplemented.cache_salt.as_deref()),
+            cache_salt,
             prompt_logprobs: None,
             // The prompt is prefilled once and the KV forked per
-            // choice (`crate::generate`). A STREAMING request never
-            // reaches here with more than 1: `chat_completions_stream`
-            // refuses the pair by name.
+            // choice (`crate::generate`).
             // `best_of` decides how many are GENERATED, `n` how many
             // come back (`crate::best_of`).
-            n: self.unimplemented.candidates(),
+            n,
             // Set by the STREAMING routes, which are the only ones whose
             // delivery order a client can observe (`crate::round_robin`).
             interleave_choices: false,
             // Scheduling hint only: orders batcher admission and
             // preemption, never what comes back. `None` is arrival order.
-            priority: self.unimplemented.priority(cap)?,
+            priority,
             // `allowed_token_ids` and `bad_words`, both steering the
             // draw. The bad words are still STRINGS here; the layer
             // with the tokenizer resolves them (`run_generation_emit`).
@@ -136,13 +143,12 @@ impl ChatCompletionRequest {
                 self.ignore_eos,
                 "/v1/chat/completions",
             )?,
-            keep_special_tokens: self.unimplemented.keep_special_tokens(),
-            truncate_prompt_tokens: None,
-            token_mask: self.unimplemented.token_mask(),
+            keep_special_tokens,
+            truncate_prompt_tokens,
+            token_mask,
             // Reporting costs the greedy fast path, so only a request
             // that will render them asks for them.
-            wants_logprobs: self.n_logprobs().is_ok_and(|n| n.is_some())
-                || self.unimplemented.ranks_candidates(),
+            wants_logprobs: self.n_logprobs().is_ok_and(|n| n.is_some()) || ranks_candidates,
             // Set by `generation_params_for_template`, which is the only
             // caller that knows the SERVED model name. Left `None` here
             // so a path that never resolves it reports the field absent

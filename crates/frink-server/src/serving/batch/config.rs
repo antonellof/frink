@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 use crate::generate::{DecodeError, FinishReason, Usage};
+use crate::token_probs::PerTokenProbs;
 
 use super::status::DEFAULT_DECODE_LOG_INTERVAL;
 
@@ -20,21 +21,46 @@ use super::status::DEFAULT_DECODE_LOG_INTERVAL;
 /// interleave and one shared buffer would splice two answers together.
 pub(super) type DecodeFn = Arc<dyn Fn(&[usize]) -> Vec<u8> + Send + Sync>;
 
-/// Finish reason, generated token ids, detokenized text (stop-trimmed),
-/// and usage. Callers should prefer `text` for the response body when
-/// stop sequences may have cut the decoded string short of a full
-/// `decode(ids)`.
-pub(super) type JobResult = Result<(FinishReason, Vec<usize>, String, Usage), DecodeError>;
-
-/// Worker → caller messages. Chunks carry incremental detokenized text;
-/// `Finished` ends the job with the same payload as before.
-pub(super) enum BatcherEvent {
-    Chunk(String),
-    Finished(Box<JobResult>),
+/// One finished row.
+#[derive(Debug)]
+pub(crate) struct Finished {
+    pub(crate) finish: FinishReason,
+    pub(crate) ids: Vec<usize>,
+    /// The detokenized answer, stop-trimmed: a stop string may have cut it
+    /// short of a full `decode(ids)`.
+    pub(crate) text: String,
+    /// EMPTY unless the request set `GenerationParams::wants_logprobs`.
+    pub(crate) probs: PerTokenProbs,
+    pub(crate) usage: Usage,
+    /// What `usage`'s speculation fields were made from, which several
+    /// answers' cannot be added up without (`super::fork::Batched`).
+    pub(crate) rounds: crate::draft_tally::Rounds,
 }
 
-pub(super) fn send_finished(reply: &Sender<BatcherEvent>, result: JobResult) {
-    let _ = reply.send(BatcherEvent::Finished(Box::new(result)));
+pub(super) type JobResult = Result<Finished, DecodeError>;
+
+/// Worker → caller messages, each saying which of the request's answers it
+/// is about. Chunks carry incremental detokenized text; `Finished` ends
+/// that answer, and an error in it ends the request.
+pub(super) enum BatcherEvent {
+    Chunk {
+        choice: usize,
+        text: String,
+    },
+    Finished {
+        choice: usize,
+        result: Box<JobResult>,
+    },
+}
+
+pub(super) fn send_finished(reply: &Sender<BatcherEvent>, choice: usize, result: JobResult) {
+    let result = Box::new(result);
+    let _ = reply.send(BatcherEvent::Finished { choice, result });
+}
+
+/// Refuses a request before any answer of it exists.
+pub(super) fn send_refused(reply: &Sender<BatcherEvent>, error: DecodeError) {
+    send_finished(reply, 0, Err(error));
 }
 
 /// Prompt tokens run per prefill chunk when `FRINK_CB_PREFILL_CHUNK`

@@ -84,7 +84,7 @@ carries no keys decodes greedily.
 |---|---|
 | `model`, `messages` | Supported |
 | `max_tokens` · `max_completion_tokens` | One budget, read as aliases as llama-server does. Two that disagree are a 400 naming both. Default 32768. An explicit `0` is a 400 |
-| `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `stop` | Supported |
+| `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `stop` | Supported. A `repetition_penalty` (`repeat_penalty` on `/completion`) of 0 or below is a **400**: it would undo a ban made with `logit_bias` or `ignore_eos`. llama.cpp throws on it as a flag and takes it in a request |
 | `seed` | Supported on all three generation wires. Absent, the server's `-s`, else a fresh seed per request (`/v1/completions` used seed 0 before). frink's generator is not llama.cpp's, so a seed reproduces frink's draws, not upstream's. A request with a fixed seed (its own or `-s`) is cacheable |
 | `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers` | Supported, llama.cpp's spellings; absent means the sampler is off |
 | `dynatemp_range`, `dynatemp_exponent` | Supported, llama.cpp's dynamic temperature (`temp_ext`): each token's temperature is picked in `[max(0, temperature - range), temperature + range]` from the entropy of the candidates that reach the step. A range of 0 or below is off. A positive range with a `temperature` of 0 or below (absent included, which is 0 here) is a **501** naming `dynatemp_range`: llama.cpp samples there and frink decodes greedily |
@@ -94,18 +94,18 @@ carries no keys decodes greedily.
 | `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)). On Hermes/Qwen and Ministral 3 templates an `auto` call is held to its tool's schema, as in llama-server (see [Tool calls under `auto`](#tool-calls-under-auto)) |
 | `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
 | `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
-| `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the token was drawn from, so the penalties are in it. A grammar's mask is in it only when the grammar refused the first choice and the token was drawn again, as in llama.cpp. A candidate the chain removed is omitted, not `null`. llama-server's default is the model's own distribution, before the samplers (#915). Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache |
-| `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. Streamed on chat, choices are interleaved and each chunk carries its index. **501** on `/completion` |
-| `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400 |
+| `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the token was drawn from, so the penalties are in it. A grammar's mask is in it only when the grammar refused the first choice and the token was drawn again, as in llama.cpp. A candidate the chain removed is omitted, not `null`. llama-server's default is the model's own distribution, before the samplers (#915). Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache. **501** on a chat stream, whose chunks do not carry it (llama-server's do), and on `/completion` |
+| `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. The sum is 64 bits wide: llama-server's seed is 32, and a choice whose seed lands on 4294967295 draws a random one there (`seed: 4294967294`, choice 1), which here stays reproducible. Streamed on chat, choices are interleaved and each chunk carries its index. Under continuous batching each choice takes a seat, so more than `-np` is a **400**, as upstream. **501** on `/completion`, on a dedicated engine, and on a paged store whose model slides one window over every layer |
+| `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400, and `best_of > n` on a chat stream a **501**: the best are known only at the end |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `priority` | All three generation wires. Signed 32-bit integer (`-2147483648..=2147483647`); non-integers and values outside that range are a **400** naming `priority` (never clamped). Higher values are admitted first and evicted last in the continuous batcher; absent or `null` is `0` (arrival order). Never changes the answer and is not part of the response cache key. Above the limit of the request's API key (`FRINK_API_KEY_MAX_PRIORITY`) it is a **400** naming `priority`, never lowered. Under a limit below `0`, a request without `priority` runs at the limit. With no limit set, any client with a key can claim the top slot |
-| `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
-| `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order before sampling, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Any value, `null` and `{}` included, replaces the server's `-l` list and the bans `--ignore-eos` adds, as upstream's handler clears that list first. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
+| `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires, under continuous batching and on a dedicated engine |
+| `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order, before the penalties as upstream, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Any value, `null` and `{}` included, replaces the server's `-l` list and the bans `--ignore-eos` adds, as upstream's handler clears that list first. Cannot lift a token the checkpoint suppresses (`tokenizer.ggml.suppress_tokens`), nor a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, masked before the draw, also under a grammar. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
-| `echo` | On `/v1/completions`, prompt and completion come back as one `text`; with `logprobs` the arrays cover both, and after truncation it echoes the kept tokens. On `/v1/chat/completions`, `/v1/responses` and `/v1/messages` it is llama.cpp's field for a continued message: a stream sends that message too (see `continue_final_message`), and it changes nothing else. llama-server drops it on `/v1/messages`. **501** on `/completion` |
-| `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` see the truncated prompt. Below 1 is a **400** |
+| `echo` | On `/v1/completions`, prompt and completion come back as one `text`; with `logprobs` the arrays cover both, and after truncation it echoes the kept tokens. With `logprobs` it needs what `prompt_logprobs` needs, and is a **501** where that is. On `/v1/chat/completions`, `/v1/responses` and `/v1/messages` it is llama.cpp's field for a continued message: a stream sends that message too (see `continue_final_message`), and it changes nothing else. llama-server drops it on `/v1/messages`. **501** on `/completion` |
+| `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` (on `/completion`, the returned `prompt`) see the truncated prompt. Below 1 is a **400** |
 | `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. A single-token `stop` string still stops before the token |
-| `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged |
+| `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged, and so is an answer that reports no tokens |
 | `use_beam_search`, `prompt_embeds` | 501 naming the field on all three generation wires. `use_beam_search: false` is served |
 | `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400. 501 on the Inkling format (see [Reasoning content](#reasoning-content)) |
 | `grammar` | Supported. llama.cpp's GBNF field, enforced per token. A request with no `grammar`, no JSON `response_format` and no tools in use runs under the server's `--grammar` or `-j`, if one is set |
@@ -121,7 +121,7 @@ carries no keys decodes greedily.
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
 | `ignore_eos` | llama.cpp's field, on all three generation wires: `true` biases every end-of-generation token to `-inf` and runs past them, to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer. Absent, the server's `--ignore-eos` |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
-| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off. See [Continuing a message](#continuing-a-message) for what comes back |
+| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off. See [Continuing a message](#continuing-a-message) for what comes back |
 | `reasoning_budget_tokens` / `thinking_budget_tokens` | llama.cpp's sampler-level budget (`common/reasoning-budget.cpp`). `-1` or absent takes `--reasoning-budget` (default `-1`, unrestricted); `N` allows N tokens of thought after the opener, then forces the closer, so the answer still ends with `finish_reason: "stop"`; `0` forces the closer immediately. The closer is not counted, waits for a split UTF-8 character, and a second block gets a fresh budget. Below `-1` is a 400. Also accepted at the top level of a `/v1/responses` body. No effect on a checkpoint with no reasoning format; the harmony and ATEM channel formats and Inkling's block format are 501 by name |
 
 ### Where a completion stops
@@ -246,6 +246,62 @@ absent when that render is none of the gears (Hy3 defaults to
 from its on. When it is `false`, a `none` gear is only the template's
 lowest effort level, and the model may still think at it. A checkpoint
 that says nothing about thinking carries none of these fields.
+
+### Messages of several parts
+
+A `content` that is a list of text parts reaches the chat template as
+llama-server gives it, on every chat route:
+
+- A template that reads a list gets the list. Which ones do is learned at
+  load by rendering one, and held to llama.cpp's answer for every template
+  it bundles.
+- Any other template gets one string, the parts joined with a newline. An
+  image's place has no newline around it.
+- The last assistant message, when it is continued, has a blank line between
+  its parts, as in llama-server.
+
+The other wires make the parts as llama-server's conversions do:
+
+| Wire | Several text parts |
+|---|---|
+| `/v1/responses` message or `function_call_output` | a list, as above |
+| `/v1/messages` text blocks of a turn | a list, as above |
+| `/v1/messages` `system` blocks, `tool_result` text blocks, `thinking` blocks | one string, nothing between them |
+
+Responses' `instructions` and its system and developer items still become
+one system message with a blank line between the items, and so do Messages'
+`system` and its `system`-role messages: a strict template refuses a second
+one. llama-server sends each on its own.
+
+Five differences from llama-server, by the names the render census lists
+them under:
+
+- `deviation:printed-parts`: GLM-4.6, GLM-4.7-Flash, Kimi-K2 and Apertus 1.5
+  print a tool result sent as a list without reading its parts. llama.cpp's
+  template engine prints nothing there, so the model never sees the result.
+  frink prints the list as Python does, which is what the template's author
+  saw. Send such a result as a string.
+- `deviation:equal-lists`: Mistral Small 3.2 shows the tools beside the last
+  user message, which it finds with `==`. In llama.cpp's engine a message
+  holding a list equals nothing, itself included, so its tools vanish when
+  the last user message is a list. frink shows them.
+- `deviation:translate-gemma-parts`: TranslateGemma with a system message in
+  parts is an error in llama-server, and is joined here.
+- `deviation:inkling-image-blocks`: llama-server gives an image in an Inkling
+  message a block of its own. DeepSeek V4.1 has a rule of its own there too:
+  an image stays a text part beside the others, because its template puts a
+  blank line around one (`render_message_to_json_deepseek_v4_1`), and llama.cpp
+  bundles no V4.1 template for the census to check. frink has no projector for
+  either, so no such request is served; a projector for one brings its rule.
+
+- `deviation:reasoning-key`: a replayed thought reaches the template as
+  `reasoning_content`, `reasoning` and `thinking`; llama-server sends the
+  first, and `thinking` to the families that read it. Solar-Open reads only
+  `reasoning`, so it sees the thought here and not there.
+
+A replayed turn with a thought, text and a tool call keeps all three, except
+on gpt-oss and LLM-jp 4.1: their templates refuse that, and the text goes, as
+in llama-server.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at
@@ -678,7 +734,7 @@ Two ceilings do not move with load. Hitting one is a `400`, never a
 | `code` | When | Fix |
 |---|---|---|
 | `context_length_exceeded` | The prompt alone reaches the per-request ceiling (`FRINK_CB_MAX_CONTEXT`, or the one derived from device memory at load). The message reads `prompt is too long: N tokens > M maximum`, the wording Claude Code and OpenClaw match on (the Anthropic wire has no code for it). A `prompt + max_tokens` that overflows the position counter gets the same code | A shorter prompt. `max_tokens` is already clamped |
-| `device_memory_budget_exceeded` | The prompt plus the clamped `max_tokens` needs more KV than the whole budget (`FRINK_CB_KV_BLOCKS` under continuous batching, `FRINK_KV_POOL_BLOCKS` on the private loop) | A lower `max_tokens` or a shorter prompt; server side, more KV blocks or a smaller model |
+| `device_memory_budget_exceeded` | The prompt plus the clamped `max_tokens` (with several choices under continuous batching, the prompt and one token for each) needs more KV than the whole budget (`FRINK_CB_KV_BLOCKS` under continuous batching, `FRINK_KV_POOL_BLOCKS` on the private loop) | A lower `max_tokens`, fewer choices or a shorter prompt; server side, more KV blocks or a smaller model |
 
 `estimated_bytes` and `limit_bytes` are the KV cost of the request and
 of the ceiling, priced as `frink inspect-plan` prints. The per-request
@@ -823,6 +879,23 @@ also keeps requests on the private loop; the paged KV store lifts that
 (see [`CONFIG.md`](CONFIG.md)). Streaming emits tokens as sampled, in
 the same SSE shape.
 
+A request field means the same in the batch as on the private loop, or is
+refused by name. The batch keeps no logits for the prompt's positions, so
+`prompt_logprobs`, and `echo` with `logprobs`, are a 501 there.
+
+`n` and `best_of` are one request in the queue and one prefill. It is
+admitted once there is a seat, and the KV of a whole answer, for every
+choice; each is then a row of its own, which samples, stops and is
+preempted alone. `max_tokens`, sent or left out, is cut so that every
+choice fits: to the room after the prompt in an equal share of the KV
+blocks, and on the paged store in its share of the pages, where whole
+pages of the prompt are counted once. With one choice only the context
+limit cuts it. An error in one choice fails the request, and a cancel
+ends them all. More choices than `-np` (`FRINK_CB_MAX_SEQS`) are a `400`
+that names it, and so is a prompt that leaves a choice no room for a
+token (`device_memory_budget_exceeded`). Choices draft as any row does,
+streamed or not; on the private loop streamed ones do not.
+
 Prefill is chunked. Each tick runs one prefill chunk (round-robin across
 waiting prompts) plus one decode step over every in-flight row. The
 chunk is at most `FRINK_CB_PREFILL_CHUNK` (default 128), further limited
@@ -830,7 +903,7 @@ to what is left of `FRINK_CB_MAX_BATCH_TOKENS` (default 256) after the
 decoding rows, with a floor of 16 prompt tokens per tick.
 
 `FRINK_CB_MAX_SEQS` caps in-flight sequences, counting prompts still
-prefilling. `FRINK_CB_MAX_QUEUE` (default 512) caps requests waiting for
+prefilling, each once per choice. `FRINK_CB_MAX_QUEUE` (default 512) caps requests waiting for
 admission; past it a request gets a `503` with `Retry-After`, and the
 body names the queue depth, the cap and `retry_after_seconds`.
 Admission is first in, first out, except that a job whose prompt the
@@ -1079,11 +1152,14 @@ Gemma 4 is read by its own rule in llama.cpp: thoughts
 (`<|channel>thought`) and text may alternate, and every thought goes to
 `reasoning_content`. A tool call ends a thought that is still open.
 
-The family comes from the served model's name, else from the chat
-template; for Inkling, Ministral 3, gpt-oss and Gemma 4 the template
-decides whatever the name. A model for which neither implies a family gets no reasoning
-parser, so a literal `<think>` in its output stays in `content`. A
-request's `reasoning_format: "none"` turns the split off for that
+The family comes from the chat template, as in llama.cpp: from the tags
+around a replayed thought, or from what its generation prompt writes when
+thinking is on. `--alias` does not change it. The model's name is asked
+only where the template shows nothing, and never on a Qwen3-Coder template
+without `<think>`, whose model does not think. Where neither names a
+family there is no reasoning parser, so a literal `<think>` in the output
+stays in `content`. Whether a reply starts inside the thought is read from
+the prompt. A request's `reasoning_format: "none"` turns the split off for that
 request (see the request field table).
 
 ### Inkling
@@ -1188,7 +1264,8 @@ and the reasoning budget counts from the opener; one that opens and
 closes it (Qwen3 with thinking off) leaves the model only the answer. A
 `<think>` in a user or system message opens nothing. A continued
 assistant message (`continue_final_message`) cuts the generation prompt
-at its first opener and writes the block there, as llama.cpp does.
+at its first opener and writes the block there, as llama.cpp does, with
+the whitespace the template itself puts around a thought.
 
 ### Continuing a message
 
@@ -1212,6 +1289,27 @@ on in the reply.
   turns out to be text, llama-server's stream sends it a second time.
   frink's does not.
 - A `session_id` keeps the reply in the message's place.
+
+A text without a thought goes after the thought: an empty block is closed
+first, or the answer's header written, as llama.cpp does on that template.
+
+Four differences from llama-server in the prompt, all listed by the render
+census:
+
+- A message with a thought is a 501 where frink has no tags to write the
+  thought between (`deviation:continued-thought-refused`). llama-server
+  drops the thought on a template that shows none (Llama 3, Qwen2.5,
+  Qwen3-Coder). On families whose thoughts frink does not write back
+  (Cohere, LFM2, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS) it continues it.
+- RWKV World's template asks for a reply even when told not to, and
+  llama-server then opens the thought twice, `<think><think>`. frink opens
+  it once (`deviation:block-opened-once`).
+- gpt-oss, Muse Glimmer and Inkling refuse every continued message with a
+  501 (`deviation:continued-message-refused`).
+- Phi-3.5's template writes the end-of-sequence token whenever it is not
+  asked for a reply. llama-server builds the continued prompt from that
+  render, so its prompt reads `</s>|assistant|>`. frink's keeps the
+  template's `<|assistant|>` (`deviation:eos-before-the-reply`).
 
 On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
 just before it as that turn's `reasoning_content`, replacing any it had,
@@ -1387,11 +1485,19 @@ the bytes as a `data:` URI, or put the file under `--media-path`.
 Refused by name: audio and video parts (501), an image when the model has no projector (501,
 naming `--mmproj`; a projector serves the model the server started
 with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
-or `prompt_logprobs` with an image (501), and a Responses content part
-that is neither text nor an image beside an image (400). At startup
+or `prompt_logprobs` with an image (501), and an image in a Responses
+`system` or `developer` item (501).
+
+A content part of a type the prompt would not show is refused by that type
+with or without an image: any unknown one on `/v1/chat/completions` and
+`/v1/responses` (400, as upstream), and a `tool_reference` there or in a
+Messages `tool_result` (501: upstream passes it to the chat template, which
+may write the tool's definition in its place). A block `/v1/messages` does
+not know is skipped, as upstream.
+
+At startup
 `--mmproj` is refused on a CUDA, ROCm
-or Vulkan build, on a dedicated engine, beside
-`FRINK_PAGED_KV_BLOCKS` or a draft model, and
+or Vulkan build, on a dedicated engine, beside a draft model, and
 when the projector's rows are not the model's width. An image prompt
 skips the response cache and does not draft, which leaves its tokens
 unchanged.
@@ -1435,12 +1541,13 @@ grammar and stop machinery as `/v1/completions`.
 ### What it honours
 
 `prompt` (string, or `{"prompt_string": "…"}`, with `multimodal_data`
-for [images](#image-input)) · `n_predict` ·
+for [images](#image-input)) · `n_predict` (or `max_completion_tokens`, or
+`max_tokens`) ·
 `stream` · `stop` · `temperature` · `top_p` · `min_p` · `top_k` ·
 `typical_p` · `top_n_sigma` · `xtc_probability` · `xtc_threshold` ·
 `dry_multiplier` · `dry_base` · `dry_allowed_length` ·
 `dry_penalty_last_n` · `dry_sequence_breakers` · `dynatemp_range` ·
-`dynatemp_exponent` · `repeat_penalty` ·
+`dynatemp_exponent` · `repeat_penalty` (or `repetition_penalty`) ·
 `repeat_last_n` · `presence_penalty` · `frequency_penalty` · `samplers`
 · `seed` (`-1` draws one) · `ignore_eos` · `grammar` · `json_schema` ·
 `logit_bias` · `lora` · `cache_prompt` · `priority`.
@@ -1452,6 +1559,8 @@ for [images](#image-input)) · `n_predict` ·
   vocabulary (llama.cpp's `get_overlapping_token_sequences`). With no
   real vocabulary (synthetic weights) `dry_multiplier` is refused; send
   `dry_sequence_breakers: []` to run DRY with no breakers on purpose.
+- Of a field's names, the first in the order above that is sent wins, as
+  in llama-server. `null` is the same as absent.
 - `n_predict` absent is `-1`, resolved against the context ceiling
   minus the prompt, its images' rows included. With no ceiling (model
   not priced), `-1` is a 501
@@ -1486,18 +1595,28 @@ Each option below is served at the value where llama.cpp treats it as
 off (stock clients send most of them explicitly) and is a 501 naming the
 field at any other value:
 
-`mirostat` · `n_probs` and `post_sampling_probs` ·
+`mirostat` · `n_probs` (and `logprobs`, its other name) and `post_sampling_probs` ·
 `min_keep` · `return_tokens` · `n_indent` · `n_keep` (frink refuses an
 oversized request rather than shifting context) · `n_cmpl` ·
-`n_cache_reuse` · `t_max_predict_ms` · `id_slot` ·
+`n_discard` · `n_cache_reuse` · `t_max_predict_ms` · `id_slot` ·
 `response_fields` · `return_progress` · `timings_per_token` ·
-`sse_ping_interval` (the keepalive is fixed at 15 s).
+`sse_ping_interval` (the keepalive is fixed at 15 s) · `backend_sampling` ·
+`grammar_lazy` · `grammar_triggers` · `preserved_tokens` ·
+`reasoning_control` · `reasoning_budget_tokens`.
 
 Also refused: token-id prompts, multiple prompts, and the fields the
 chat table marks as 501 on this route, such as `n`
-above 1. Parameters of a switched-off sampler (`mirostat_tau`,
-`mirostat_eta`) are accepted. A field llama.cpp
-does not define is ignored, as upstream.
+above 1.
+
+Accepted without effect, because they change nothing in llama-server's
+native answer either, or only under an option refused above:
+`mirostat_tau` · `mirostat_eta` · `adaptive_target` · `adaptive_decay` ·
+`verbose` · `stream_options` · `reasoning_format` ·
+`continue_final_message` · `reasoning_budget_start_tag` ·
+`reasoning_budget_end_tags` (and `reasoning_budget_end_tag`) ·
+`reasoning_budget_message`. A field llama.cpp does not define is ignored,
+as upstream. `completion::schema_tests` holds every name in llama-server's
+schema at the pin to one of these lists.
 
 ### Response fields
 

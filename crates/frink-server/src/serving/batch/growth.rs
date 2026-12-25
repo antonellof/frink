@@ -77,6 +77,9 @@ impl Reservation {
             || slides
             || preemptions >= MAX_PREEMPTIONS
             || !job.prompt.recomputable()
+            // Several answers are seated together or not at all, so the
+            // fork at the end of the prefill cannot come up short.
+            || job.params.choices() > 1
         {
             return Self::whole(job);
         }
@@ -108,7 +111,10 @@ pub(super) fn leases_slide(decoder: &frink_models::Decoder, paged: Option<&Paged
 /// everything it had generated when it was preempted. An empty prompt
 /// still runs one token (`PrefillState::over`).
 fn prefill_positions(job: &Job) -> usize {
-    let generated = job.answer.as_ref().map_or(0, |a| a.generated_ids.len());
+    let generated = job
+        .answer
+        .as_ref()
+        .map_or(0, |a| a.tokens.generated_ids.len());
     (job.prompt.rows().0 + generated).max(1)
 }
 
@@ -155,7 +161,7 @@ impl Slot {
     fn draft_room(&self) -> usize {
         let room = self
             .max_tokens
-            .saturating_sub(self.answer.generated_ids.len() + 1);
+            .saturating_sub(self.answer.tokens.generated_ids.len() + 1);
         self.drafter.as_ref().map_or(0, |d| d.max_len().min(room))
     }
 }

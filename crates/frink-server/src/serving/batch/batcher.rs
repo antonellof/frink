@@ -12,14 +12,17 @@ use frink_models::Decoder;
 
 use crate::budget::ContextCeiling;
 use crate::generate::{
-    paged_hold_positions, paged_window_policy, DecodeError, FinishReason, GenerationParams,
-    PagedKvConfig, Usage,
+    paged_hold_positions, paged_window_policy, DecodeError, ForkRefused, GenerationParams,
+    PagedKvConfig, PagedRoom,
 };
+#[cfg(test)]
+use crate::generate::{FinishReason, Usage};
 use crate::policy::anchor::WindowPolicy;
 
 use super::block_budget::BlockBudget;
-use super::config::{BatcherConfig, BatcherEvent, DecodeFn};
+use super::config::{BatcherConfig, BatcherEvent, DecodeFn, Finished};
 use super::counters::{BatcherStats, Counters};
+use super::fork::Batched;
 use super::prompt::BatchPrompt;
 use super::queue::{AbortInbox, QueueGate, QueueSlot};
 use super::row::Job;
@@ -44,6 +47,9 @@ pub struct ContinuousBatcher {
     /// paged store would happily serve -- two components disagreeing
     /// about the same server.
     paged_window: Option<WindowPolicy>,
+    /// The paged store's whole size: a request it could never hold is
+    /// refused before it queues.
+    paged_room: Option<PagedRoom>,
     /// The knobs this worker was spawned with, kept so `stats()` can
     /// report them. The worker owns its own copy (`BatcherConfig` is
     /// `Copy`); this one exists to be *read back*, which is what makes
@@ -59,8 +65,11 @@ pub(crate) struct Seat {
     slot: QueueSlot,
     /// The rows it was priced for.
     rows: CacheRows,
+    /// The answers it was priced for.
+    choices: usize,
     /// The request's `max_tokens`, cut to what the context leaves.
     max_tokens: usize,
+    /// For every answer together.
     blocks: usize,
 }
 
@@ -136,6 +145,7 @@ impl ContinuousBatcher {
         let paged_window = paged
             .as_ref()
             .and_then(|p| paged_window_policy(&decoder, p));
+        let paged_room = paged.as_ref().map(|p| PagedRoom::of(&decoder, p));
         let worker_counters = Arc::clone(&counters);
         let worker_queue = Arc::clone(&queue);
         let worker_budget = Arc::clone(&budget);
@@ -170,6 +180,7 @@ impl ContinuousBatcher {
             budget,
             aborts,
             paged_window,
+            paged_room,
             config,
         }
     }
@@ -234,20 +245,105 @@ impl ContinuousBatcher {
         prompt: impl Into<BatchPrompt>,
         params: GenerationParams,
         stop_tokens: StopTokens,
-        on_chunk: Option<impl FnMut(&str)>,
+        mut on_chunk: Option<impl FnMut(&str)>,
     ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
         let prompt = prompt.into();
-        let seat = self.reserve(prompt.rows(), params.max_tokens)?;
+        let on_chunk = on_chunk.as_mut().map(|f| |_: usize, text: &str| f(text));
+        let batched = self.generate_choices(prompt, params, stop_tokens, on_chunk)?;
+        let f = batched.choices.into_iter().next().expect("one answer");
+        Ok((f.finish, f.ids, f.text, batched.usage))
+    }
+
+    /// Every answer of a request, for the tests that ask for several.
+    #[cfg(test)]
+    pub(crate) fn generate_choices(
+        &self,
+        prompt: impl Into<BatchPrompt>,
+        params: GenerationParams,
+        stop_tokens: StopTokens,
+        on_chunk: Option<impl FnMut(usize, &str)>,
+    ) -> Result<Batched, DecodeError> {
+        let prompt = prompt.into();
+        let (rows, image) = (prompt.rows(), !prompt.recomputable());
+        let seat = self.reserve(rows, image, params.max_tokens, params.choices())?;
         self.generate_seated(seat, prompt, params, stop_tokens, on_chunk)
     }
 
-    /// Takes a place in the queue for a prompt of `rows` rows, or refuses
-    /// it: everything that can be refused from its size. Apart from
-    /// [`Self::generate_seated`] because an image prompt's size is known
-    /// before its images are encoded, and encoding one for a request the
-    /// queue then refuses would be the dearest work an overloaded server
+    /// Refuses more answers than one request may have here: the batch's
+    /// seats, as llama-server's `n` runs from 1 to `-np`, and one on a
+    /// store whose pages slide. Asked by [`Self::reserve`], and by a
+    /// stream before its 200.
+    pub(crate) fn refuse_choices(&self, choices: usize) -> Result<(), DecodeError> {
+        let limit = self.config.max_seqs;
+        if choices > limit {
+            return Err(DecodeError::TooManyChoices { choices, limit });
+        }
+        if choices > 1 && self.paged_window.is_some() {
+            return Err(ForkRefused::SlidingWindow.into());
+        }
+        Ok(())
+    }
+
+    /// Takes a place in the queue for a prompt of `rows` rows and
+    /// `choices` answers, or refuses it: everything that can be refused
+    /// from its size. Apart from [`Self::generate_seated`] because an image
+    /// prompt's size is known before its images are encoded, and encoding
+    /// one for a request the queue then refuses would be the dearest work
+    /// an overloaded server does.
+    pub fn reserve(
+        &self,
+        rows: CacheRows,
+        holds_image: bool,
+        max_tokens: usize,
+        choices: usize,
+    ) -> Result<Seat, DecodeError> {
+        // Priced before a queue slot is taken for the prompt, so a retry
+        // storm costs a rejection rather than memory.
+        let (max_tokens, blocks) = self.price(rows, holds_image, max_tokens, choices)?;
+        let slot = self.queue.slot().map_err(|queued| DecodeError::QueueFull {
+            queued,
+            cap: self.queue.cap,
+        })?;
+        Ok(Seat {
+            slot,
+            rows,
+            choices,
+            max_tokens,
+            blocks,
+        })
+    }
+
+    /// [`Self::reserve`] for an image prompt that held a place and lost
+    /// the prefix it was counting on ([`DecodeError::PrefixEvicted`]): it
+    /// goes back into the queue, which may be full, as a preempted row
     /// does.
-    pub fn reserve(&self, rows: CacheRows, max_tokens: usize) -> Result<Seat, DecodeError> {
+    pub(crate) fn reserve_again(
+        &self,
+        rows: CacheRows,
+        max_tokens: usize,
+        choices: usize,
+    ) -> Result<Seat, DecodeError> {
+        let (max_tokens, blocks) = self.price(rows, true, max_tokens, choices)?;
+        Ok(Seat {
+            slot: self.queue.slot_again(),
+            rows,
+            choices,
+            max_tokens,
+            blocks,
+        })
+    }
+
+    /// What a prompt of `rows` rows may generate and the blocks that
+    /// takes for `choices` answers, each charged its whole length, or why
+    /// no wait would serve it.
+    fn price(
+        &self,
+        rows: CacheRows,
+        holds_image: bool,
+        max_tokens: usize,
+        choices: usize,
+    ) -> Result<(usize, usize), DecodeError> {
+        self.refuse_choices(choices)?;
         // A request that could never fit is refused first, and refused
         // with the ceiling named: queueing it would only make it wait
         // for capacity that will never be enough. This is the
@@ -262,6 +358,7 @@ impl ContinuousBatcher {
         // Rows, not ids: an image holds KV and no id.
         let prompt_rows = rows.0;
         let max_tokens = self.budget.ceiling.fit(prompt_rows, max_tokens)?;
+        let max_tokens = self.shared_out(prompt_rows, max_tokens, choices);
         let max_seq_len = prompt_rows.saturating_add(max_tokens);
         // What this request will HOLD, which is its whole length unless
         // a sliding window gives the tail back as it goes. The ceiling
@@ -274,44 +371,71 @@ impl ContinuousBatcher {
             self.budget.block_size,
             self.paged_window.as_ref(),
         );
-        let blocks = self.budget.blocks_for(positions);
-        if let Some(refusal) = self.budget.immovable_refusal(max_seq_len, positions) {
+        let blocks = self.budget.blocks_for(positions).saturating_mul(choices);
+        if let Some(refusal) = self
+            .budget
+            .immovable_refusal(max_seq_len, positions, choices)
+        {
             return Err(refusal);
         }
-        // Refuse before allocating a queue slot for the prompt, so a
-        // retry storm costs a rejection rather than memory.
-        let slot = self.queue.slot().map_err(|queued| DecodeError::QueueFull {
-            queued,
-            cap: self.queue.cap,
-        })?;
-        Ok(Seat {
-            slot,
-            rows,
-            max_tokens,
-            blocks,
-        })
+        // A row that takes its pages as it decodes (`super::growth`) is
+        // refused here only when its prompt alone could never fit.
+        let grows = self.config.preempt_after_ticks.is_some()
+            && self.paged_window.is_none()
+            && !holds_image
+            && choices == 1;
+        let least = if grows { prompt_rows } else { max_seq_len };
+        let room = self.paged_room.as_ref();
+        if let Some(refusal) = room.and_then(|room| room.refusal(prompt_rows, least, choices)) {
+            return Err(refusal);
+        }
+        Ok((max_tokens, blocks))
     }
 
-    /// Runs a prompt whose place was taken by [`Self::reserve`].
+    /// `max_tokens` cut to what each of `choices` answers can hold when all
+    /// of them are seated together. The context ceiling alone would let one
+    /// answer fill the KV, and derived limits make the two the same size.
+    ///
+    /// Never cut below one token: a prompt that leaves no room for it is
+    /// refused by the checks that follow, which name what is too small.
+    fn shared_out(&self, prompt_rows: usize, max_tokens: usize, choices: usize) -> usize {
+        if choices == 1 {
+            return max_tokens;
+        }
+        let ledger = self.budget.share(choices);
+        let store = self.paged_room.as_ref();
+        let store = store.map(|room| room.share(prompt_rows, choices));
+        [ledger, store]
+            .into_iter()
+            .flatten()
+            .map(|positions| positions.saturating_sub(prompt_rows).max(1))
+            .fold(max_tokens, usize::min)
+    }
+
+    /// Runs a prompt whose place was taken by [`Self::reserve`], and
+    /// returns once every one of its answers has ended. `on_chunk` is told
+    /// which answer a piece of text belongs to.
     pub fn generate_seated(
         &self,
         seat: Seat,
         prompt: BatchPrompt,
         mut params: GenerationParams,
         stop_tokens: StopTokens,
-        mut on_chunk: Option<impl FnMut(&str)>,
-    ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
+        mut on_chunk: Option<impl FnMut(usize, &str)>,
+    ) -> Result<Batched, DecodeError> {
         let Seat {
             slot,
             rows,
+            choices,
             max_tokens,
             blocks,
         } = seat;
-        if rows != prompt.rows() {
+        let asked = (prompt.rows(), params.choices());
+        if (rows, choices) != asked {
             return Err(DecodeError::Unsupported(format!(
-                "a prompt of {} rows was given the queue place of one of {}",
-                prompt.rows().0,
-                rows.0
+                "a prompt of {} rows and {} answers was given the queue place of one of {} and \
+                 {choices}",
+                asked.0 .0, asked.1, rows.0
             )));
         }
         params.max_tokens = max_tokens;
@@ -346,14 +470,31 @@ impl ContinuousBatcher {
             let inbox = Arc::clone(&self.aborts);
             token.on_cancel(move || inbox.enqueue(abort));
         }
+        let mut ended: Vec<Option<Finished>> = (0..choices).map(|_| None).collect();
         loop {
             match reply_rx.recv() {
-                Ok(BatcherEvent::Chunk(chunk)) => {
+                Ok(BatcherEvent::Chunk { choice, text }) => {
                     if let Some(ref mut f) = on_chunk {
-                        f(&chunk);
+                        f(choice, &text);
                     }
                 }
-                Ok(BatcherEvent::Finished(result)) => return *result,
+                Ok(BatcherEvent::Finished { choice, result }) => {
+                    match *result {
+                        Ok(answer) => ended[choice] = Some(answer),
+                        // One answer that cannot be given fails the
+                        // request, as on the private loop, and the others
+                        // are not decoded for nobody.
+                        Err(e) => {
+                            if choices > 1 {
+                                self.aborts.enqueue(abort);
+                            }
+                            return Err(e);
+                        }
+                    }
+                    if ended.iter().all(Option::is_some) {
+                        return Ok(Batched::of(ended.into_iter().flatten().collect()));
+                    }
+                }
                 Err(_) => return Err(DecodeError::KvPoolExhausted),
             }
         }

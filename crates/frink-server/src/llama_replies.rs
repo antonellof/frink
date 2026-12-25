@@ -16,6 +16,7 @@ mod continued;
 mod cuts;
 mod gemma;
 mod harmony;
+mod thoughts;
 
 use coder::trimmed;
 use serde::Deserialize;

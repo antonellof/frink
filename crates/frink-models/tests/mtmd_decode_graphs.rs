@@ -47,8 +47,8 @@ use common::mmproj::{fixture, read_ppm};
 use frink_models::decoder::{EmbdPositions, RowAttention, RowLayout};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, tokenize, Chunk, ChunkRows, EncoderDevice, ImageRows, PromptText, TextVocab,
-    DEFAULT_MEDIA_MARKER,
+    eval_chunks, tokenize, Chunk, ChunkRows, EncoderDevice, Evaluated, ImageRows, PromptText,
+    TextVocab, DEFAULT_MEDIA_MARKER,
 };
 use frink_models::tokenizer::{GgufSpmTokenizer, SpecialTokens};
 use frink_models::{Decoder, ModelConfig};
@@ -161,6 +161,8 @@ enum Decode {
     /// server decode: on Metal, the decode stack and its arena checks.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     Token,
+    /// Prompt and tokens on the paged store ([`paged::Pages`]).
+    Paged,
 }
 
 struct Run {
@@ -225,7 +227,9 @@ fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve:
     let lines = chunk_lines(&chunks, decoder.embedding_rows().unwrap().layout);
 
     let mut kv = common::graph_caches(&decoder);
+    let mut pages = paged::Pages::new(&decoder);
     let evaluated = match edit {
+        Edit::None if serve.decode == Decode::Paged => pages.eval(&decoder, &chunks, g.n_batch),
         Edit::None => eval_chunks(&decoder, &chunks, 0, g.n_batch, &mut kv).unwrap(),
         _ => eval_by_hand(&decoder, &chunks, g.n_batch, &mut kv, edit),
     };
@@ -241,6 +245,7 @@ fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve:
         logits.push(match serve.decode {
             Decode::Batch => decoder.forward_batch_last(&[next], pos, &mut kv),
             Decode::Token => decoder.forward_token(next, pos, &mut kv),
+            Decode::Paged => pages.step(&decoder, next, pos),
         });
         pos += 1;
     }
@@ -260,7 +265,7 @@ fn eval_by_hand(
     n_batch: usize,
     kv: &mut [frink_core::cache::KvCache],
     edit: Edit,
-) -> frink_models::mmproj::decode::Evaluated {
+) -> Evaluated {
     let mut n_past = 0;
     let mut logits = Vec::new();
     for chunk in chunks {
@@ -322,7 +327,7 @@ fn eval_by_hand(
             }
         }
     }
-    frink_models::mmproj::decode::Evaluated { logits, n_past }
+    Evaluated { logits, n_past }
 }
 
 /// The worst logit difference and KL over every step, after checking
@@ -934,6 +939,8 @@ fn rows_of_the_wrong_width_are_refused() {
     assert!(err.contains("not this model's"), "{err}");
 }
 
+#[path = "mtmd_decode_graphs/paged.rs"]
+mod paged;
 #[path = "mtmd_decode_graphs/tiled.rs"]
 mod tiled;
 

@@ -65,10 +65,8 @@ use crate::{unsupported_feature, ApiError};
 
 /// The routes whose response shape can carry more than one answer.
 ///
-/// STREAMING is a separate question and is refused where it applies:
-/// `choices[].index` interleaving needs a steppable sampler, so a
-/// streaming request with `n` > 1 is refused at the route that streams
-/// rather than here (see `chat_completions_stream`).
+/// Which loop the request runs on is a separate question: the dedicated
+/// engines serve one answer (`crate::field_support`).
 ///
 /// Not "every OpenAI route": llama.cpp's native `/completion` returns a
 /// single `content` string, and neither the Anthropic nor the Responses
@@ -130,10 +128,8 @@ pub(crate) struct UnimplementedFields {
     /// Deserialized here because the table is where every route reads
     /// its shared fields from, but it is SERVED rather than refused --
     /// `crate::cache_salt` hashes it and the contiguous prefix cache
-    /// and the response cache both key on it. The one place it is
-    /// refused is a PAGED request, and that refusal lives at the
-    /// route, because the store is a property of the deployment rather
-    /// than of the field.
+    /// and the response cache both key on it, and the paged store keeps
+    /// a prefix tree per namespace.
     pub(crate) cache_salt: Option<String>,
     /// Advisory scheduling priority for the continuous batcher
     /// (`GenerationParams::priority`). Higher values are admitted first
@@ -158,7 +154,57 @@ pub(crate) struct UnimplementedFields {
     pub(crate) return_tokens_as_token_ids: Option<bool>,
 }
 
+/// What a generating route puts into its `GenerationParams` from the
+/// shared fields.
+///
+/// A route destructures this with no `..`, so one that drops a field
+/// another serves has an unused variable, which clippy's `-D warnings`
+/// refuses: `/completion` used to fill five of these with constants.
+pub(crate) struct SharedParams {
+    pub(crate) n: usize,
+    /// Whether more answers are generated than come back, so they are
+    /// scored, and by their logprobs.
+    pub(crate) ranks_candidates: bool,
+    pub(crate) priority: Option<i32>,
+    pub(crate) keep_special_tokens: bool,
+    pub(crate) truncate_prompt_tokens: Option<usize>,
+    pub(crate) token_mask: crate::token_mask::TokenMask,
+    pub(crate) cache_salt: Option<u64>,
+}
+
 impl UnimplementedFields {
+    /// The fields as `GenerationParams` takes them. The destructure has no
+    /// `..`: a new field is carried here or named as the route's own.
+    pub(crate) fn params(&self, cap: PriorityCap) -> Result<SharedParams, ApiError> {
+        let UnimplementedFields {
+            // Read together: `best_of` decides how many are generated.
+            n: _,
+            best_of: _,
+            priority: _,
+            skip_special_tokens: _,
+            truncate_prompt_tokens: _,
+            allowed_token_ids: _,
+            bad_words: _,
+            cache_salt,
+            // Rendered by the one route that serves them.
+            prompt_logprobs: _,
+            echo: _,
+            return_tokens_as_token_ids: _,
+            // Refused on every route.
+            use_beam_search: _,
+            prompt_embeds: _,
+        } = self;
+        Ok(SharedParams {
+            n: self.candidates(),
+            ranks_candidates: self.ranks_candidates(),
+            priority: self.priority(cap)?,
+            keep_special_tokens: self.keep_special_tokens(),
+            truncate_prompt_tokens: self.truncate_prompt_tokens(),
+            token_mask: self.token_mask(),
+            cache_salt: crate::cache_salt::namespace(cache_salt.as_deref()),
+        })
+    }
+
     /// How many completions to GENERATE: `best_of` when it is bigger
     /// than `n`, else `n`, else one. Upstream's default for `best_of`
     /// is `n`, so a request naming neither generates one.

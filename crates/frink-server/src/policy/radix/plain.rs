@@ -20,7 +20,8 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use super::tree::{align_down, match_len, NodeId, RadixTree, ROOT};
+use super::rows::{match_len, RowsRef};
+use super::tree::{align_down, NodeId, RadixTree, ROOT};
 
 /// What a prefix lookup found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,21 +107,21 @@ impl RadixCache {
         self.clock
     }
 
-    /// Walk `input_ids` down the tree, splitting a node the query
+    /// Walk `rows` down the tree, splitting a node the query
     /// diverges inside, and stamp every node the walk touched.
     ///
     /// Returns the node the walk ended at and how many tokens matched.
     /// The stamp is what makes the *whole matched path* recent, not
     /// just its deepest node -- otherwise a long shared prefix ages out
     /// under the short suffixes that keep being written past it.
-    fn tree_walk(&mut self, input_ids: &[u32]) -> (NodeId, usize) {
+    fn tree_walk(&mut self, rows: RowsRef<'_>) -> (NodeId, usize) {
         let page_size = self.tree.page_size();
         let tic = self.tick();
         let mut prefix_len = 0usize;
         let mut node = ROOT;
 
-        while prefix_len < input_ids.len() {
-            let child = match self.tree.child(node, &input_ids[prefix_len..]) {
+        while prefix_len < rows.len() {
+            let child = match self.tree.child(node, rows.past(prefix_len)) {
                 Some(child) => child,
                 None => return (node, prefix_len),
             };
@@ -128,7 +129,7 @@ impl RadixCache {
             // At least one whole page matched -- the child was found by
             // its page key -- so this is never a zero-length step.
             let matched = align_down(
-                match_len(&self.tree.node(node).key, &input_ids[prefix_len..]),
+                match_len(&self.tree.node(node).key, rows.past(prefix_len)),
                 page_size,
             );
             prefix_len += matched;
@@ -145,7 +146,7 @@ impl RadixCache {
         (node, prefix_len)
     }
 
-    /// How much of `input_ids` is already computed, WITHOUT touching
+    /// How much of `rows` is already computed, WITHOUT touching
     /// the tree.
     ///
     /// [`Self::match_prefix`] is the real lookup and it mutates: it
@@ -161,17 +162,18 @@ impl RadixCache {
     /// is a lower bound on what `match_prefix` would return, never an
     /// over-estimate, which is the safe direction for a policy that
     /// uses it to rank.
-    pub fn peek_cached_len(&self, input_ids: &[u32]) -> usize {
+    pub fn peek_cached_len<'a>(&self, rows: impl Into<RowsRef<'a>>) -> usize {
+        let rows = rows.into();
         let page_size = self.tree.page_size();
         let mut prefix_len = 0usize;
         let mut node = ROOT;
-        while prefix_len < input_ids.len() {
-            let Some(child) = self.tree.child(node, &input_ids[prefix_len..]) else {
+        while prefix_len < rows.len() {
+            let Some(child) = self.tree.child(node, rows.past(prefix_len)) else {
                 return prefix_len;
             };
             node = child;
             let matched = align_down(
-                match_len(&self.tree.node(node).key, &input_ids[prefix_len..]),
+                match_len(&self.tree.node(node).key, rows.past(prefix_len)),
                 page_size,
             );
             prefix_len += matched;
@@ -182,38 +184,43 @@ impl RadixCache {
         prefix_len
     }
 
-    /// The longest already-computed prefix of `input_ids`.
+    /// The longest already-computed prefix of `rows`.
     ///
     /// A ragged query is fine: the answer is truncated to whole pages,
     /// never to the raw match.
-    pub fn match_prefix(&mut self, input_ids: &[u32]) -> MatchResult {
-        let (node, cached_len) = self.tree_walk(input_ids);
+    pub fn match_prefix<'a>(&mut self, rows: impl Into<RowsRef<'a>>) -> MatchResult {
+        let (node, cached_len) = self.tree_walk(rows.into());
         MatchResult { cached_len, node }
     }
 
-    /// Publish `indices` as the KV pages for `input_ids`.
+    /// Publish `indices` as the KV pages for `rows`.
     ///
     /// A trailing partial page is dropped: its state is still growing,
     /// so storing it would publish a page whose contents depend on
     /// tokens that have not been decoded.
-    pub fn insert_prefix(&mut self, input_ids: &[u32], indices: &[u32]) -> InsertResult {
+    pub fn insert_prefix<'a>(
+        &mut self,
+        rows: impl Into<RowsRef<'a>>,
+        indices: &[u32],
+    ) -> InsertResult {
+        let rows = rows.into();
         assert_eq!(
-            input_ids.len(),
+            rows.len(),
             indices.len(),
             "one page index per inserted token"
         );
-        let insert_len = align_down(input_ids.len(), self.tree.page_size());
-        let input_ids = &input_ids[..insert_len];
+        let insert_len = align_down(rows.len(), self.tree.page_size());
+        let rows = rows.up_to(insert_len);
         let indices = &indices[..insert_len];
 
-        let (node, prefix_len) = self.tree_walk(input_ids);
+        let (node, prefix_len) = self.tree_walk(rows);
         let mut node = node;
         if prefix_len != insert_len {
             let tic = self.clock;
             let new_node = self.tree.alloc(tic);
             self.tree.set_key_value(
                 new_node,
-                input_ids[prefix_len..].to_vec(),
+                rows.past(prefix_len).to_rows(),
                 // Owned, so the caller may reuse its buffer the instant
                 // this returns.
                 indices[prefix_len..].to_vec(),

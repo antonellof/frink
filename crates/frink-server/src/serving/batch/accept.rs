@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use frink_models::Decoder;
+use frink_models::{Decoder, PromptKey};
 
-use crate::generate::{acquire_paged_caches, DecodeError, FinishReason, PagedKvConfig};
+use crate::generate::{acquire_paged_choices, DecodeError, PagedKvConfig};
 
 use super::answer::Answer;
-use super::config::send_finished;
+use super::config::send_refused;
 use super::growth::Reservation;
 use super::prefill::{Prefill, PrefillState};
 use super::row::Job;
@@ -48,12 +48,10 @@ pub(super) fn accept(
 ) -> Accepted {
     let vocab_size = decoder.config.vocab_size;
     if let Some(&bad) = job.prompt.ids().iter().find(|&&t| t >= vocab_size) {
-        send_finished(
+        let token = bad;
+        send_refused(
             &job.reply,
-            Err(DecodeError::TokenOutOfVocab {
-                token: bad,
-                vocab_size,
-            }),
+            DecodeError::TokenOutOfVocab { token, vocab_size },
         );
         return Accepted::Refused;
     }
@@ -78,45 +76,21 @@ pub(super) fn accept(
     } = job;
     let answer = answer.map(|a| *a);
     let reported_prompt = answer.as_ref().map_or(prompt.rows().0, |a| a.prompt_tokens);
-    if let Some(chunks) = prompt.media() {
-        // The startup check refuses `--mmproj` beside the paged store,
-        // and `BatchPrompt::recomputable` keeps an image row from coming
-        // back here with an answer.
-        let refused = if paged.is_some() {
-            Some("an image prompt beside the paged KV store (FRINK_PAGED_KV_BLOCKS)")
-        } else if answer.is_some() {
-            Some("computing an image prompt's KV again")
-        } else {
-            None
-        };
-        if let Some(what) = refused {
-            let e = DecodeError::Unsupported(format!(
-                "{what} is not implemented (docs/plans/multimodal.md)"
-            ));
-            match answer {
-                Some(answer) => answer.reply(&reply, FinishReason::Stop, Some(e)),
-                None => send_finished(&reply, Err(e)),
-            }
-            return Accepted::Refused;
-        }
-        let state = PrefillState::new_media(Arc::clone(decoder), Arc::clone(chunks), chunk_size);
-        let answer = Answer::fresh(&params, reported_prompt, None);
-        return Accepted::Prefill(Box::new(Prefill {
-            state,
-            params,
-            stop_tokens,
-            reply,
-            abort,
-            blocks: reservation.blocks,
-            lifetime_blocks: blocks,
-            answer,
-            drafter: None,
-        }));
+    let media = prompt.media().cloned();
+    // `BatchPrompt::recomputable` keeps an image row from coming back here
+    // with an answer.
+    if media.is_some() && answer.is_some() {
+        let e = DecodeError::Unsupported(
+            "computing an image prompt's KV again is not implemented (docs/plans/multimodal.md)"
+                .into(),
+        );
+        send_refused(&reply, e);
+        return Accepted::Refused;
     }
     let mut run = prompt.ids().to_vec();
     let prompt_len = run.len();
     if let Some(a) = answer.as_ref() {
-        run.extend_from_slice(&a.generated_ids);
+        run.extend_from_slice(&a.tokens.generated_ids);
     }
 
     // Set beside the lease that decides it. Read HERE rather than when
@@ -148,18 +122,40 @@ pub(super) fn accept(
             } else {
                 config
             };
-            match acquire_paged_caches(
+            match acquire_paged_choices(
                 decoder,
                 config,
-                &run,
+                match &media {
+                    Some(media) => media.key.clone(),
+                    None => PromptKey::from(&run),
+                },
                 max_seq_len,
+                // With the pages its other answers will write, so the fork
+                // at the end of the prefill has them (`super::fork`).
+                params.choices(),
                 crate::generate::PrefixIntent::of(&params),
             ) {
                 Ok(lease) => {
+                    // Looked up before its images were encoded, and the
+                    // pages it found have gone since: the request's own
+                    // thread encodes what they held.
+                    if media
+                        .as_ref()
+                        .is_some_and(|m| lease.at().rows < m.start.rows)
+                    {
+                        send_refused(&reply, DecodeError::PrefixEvicted);
+                        return Accepted::Refused;
+                    }
                     if config.radix.is_some() {
                         cached_tokens = Some(lease.adopted_positions(lease.block_size()));
                     }
-                    PrefillState::new_paged(Arc::clone(decoder), &run, chunk_size, lease)
+                    let decoder = Arc::clone(decoder);
+                    match media {
+                        Some(_) => {
+                            PrefillState::new_media(decoder, prompt, chunk_size, Some(lease))
+                        }
+                        None => PrefillState::new_paged(decoder, &run, chunk_size, lease),
+                    }
                 }
                 Err(_) => {
                     // The block budget said yes and the store said no
@@ -186,10 +182,13 @@ pub(super) fn accept(
                     // retryable error, rather than admit one with no
                     // pages. The two counts are meant to agree, and the
                     // store is the one holding real memory.
-                    send_finished(&reply, Err(DecodeError::KvPoolExhausted));
+                    send_refused(&reply, DecodeError::KvPoolExhausted);
                     return Accepted::Refused;
                 }
             }
+        }
+        None if media.is_some() => {
+            PrefillState::new_media(Arc::clone(decoder), prompt, chunk_size, None)
         }
         None => PrefillState::new(Arc::clone(decoder), &run, chunk_size),
     };

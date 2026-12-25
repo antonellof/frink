@@ -1,6 +1,6 @@
 //! libggml's own answers at the pin for quantized and F32 CPU matmuls
-//! and for `ggml_soft_max`, `ggml_norm` and `ggml_silu`, as f32 bits
-//! (#895, #918, #927).
+//! and for `ggml_soft_max`, `ggml_norm`, `ggml_silu` and
+//! `ggml_ssm_scan`, as f32 bits (#895, #918, #927, #945).
 //! `tools/ggml_mul_mat_vectors.c` draws each weight and its
 //! activations from one LCG and runs `ggml_mul_mat` or
 //! `ggml_mul_mat_id` on one thread, the weight in the buffer llama.cpp
@@ -132,6 +132,91 @@ pub(crate) fn norm_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
 #[allow(dead_code)] // as above
 pub(crate) fn silu_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
     row_cases(text, "silu", 50.0, 0.0)
+}
+
+/// One `ggml_ssm_scan` case: [`ScanCase::HEADS`] heads, one group of B
+/// and C, [`ScanCase::ROWS`] tokens.
+#[allow(dead_code)] // read by frink-core's tests
+pub(crate) struct ScanCase {
+    pub(crate) d_state: usize,
+    /// Channels a head: two for Mamba-2, one for Mamba-1.
+    pub(crate) head_dim: usize,
+    /// Mamba-1's decay, one A a state rather than one a head.
+    pub(crate) per_state: bool,
+    pub(crate) state: Vec<f32>,
+    pub(crate) x: Vec<f32>,
+    /// `[ROWS][HEADS]`: the softplus of each `dt`, as the C library the
+    /// file was made with rounds it.
+    pub(crate) softplus: Vec<f32>,
+    /// `[ROWS][HEADS]`, and one a state where [`Self::per_state`]:
+    /// `exp(softplus * A)`, by the same library.
+    pub(crate) decay: Vec<f32>,
+    pub(crate) b: Vec<f32>,
+    pub(crate) c: Vec<f32>,
+    /// `[ROWS][HEADS][head_dim]` outputs, then the states left.
+    pub(crate) out: Vec<u32>,
+}
+
+#[allow(dead_code)] // as above
+impl ScanCase {
+    pub(crate) const HEADS: usize = 2;
+    pub(crate) const ROWS: usize = 3;
+}
+
+impl std::fmt::Display for ScanCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let decay = if self.per_state { "state" } else { "head" };
+        write!(f, "ssm_scan n={} decay={decay}", self.d_state)
+    }
+}
+
+/// `ggml_ssm_scan`'s cases of one file.
+#[allow(dead_code)] // as above
+pub(crate) fn ssm_scan_cases(text: &str) -> Vec<ScanCase> {
+    let mut cases = Vec::new();
+    for group in text.split("\nssm_scan n=").skip(1) {
+        let mut lines = group.lines();
+        let (n, decay) = lines.next().unwrap().split_once(" decay=").unwrap();
+        let (n, per_state): (usize, bool) = (n.parse().unwrap(), decay == "state");
+        let (heads, rows) = (ScanCase::HEADS, ScanCase::ROWS);
+        let head_dim = if per_state { 1 } else { 2 };
+        let mut st = 4242 + n as u32 + 1000 * u32::from(per_state);
+        let mut draws = |len: usize| -> Vec<f32> {
+            let next = |_| {
+                st = st.wrapping_mul(1664525).wrapping_add(1013904223);
+                unit(st >> 8)
+            };
+            (0..len).map(next).collect()
+        };
+        let state = draws(n * head_dim * heads);
+        let x = draws(head_dim * heads * rows);
+        // `dt` and `A`, drawn here and read below as the softplus and
+        // the decays the harness took from them.
+        let per_head = if per_state { n } else { 1 };
+        draws(heads * rows + heads * per_head);
+        let (b, c) = (draws(n * rows), draws(n * rows));
+        let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
+        let bits = lines.take_while(|l| l.starts_with("0x"));
+        let mut bits = bits.flat_map(|l| l.split(' ')).map(hex);
+        let mut floats = |len| bits.by_ref().take(len).map(f32::from_bits).collect();
+        let softplus: Vec<f32> = floats(rows * heads);
+        let decay: Vec<f32> = floats(rows * heads * per_head);
+        let out: Vec<u32> = bits.collect();
+        assert_eq!(out.len(), x.len() + state.len(), "ssm_scan n={n}");
+        cases.push(ScanCase {
+            d_state: n,
+            head_dim,
+            per_state,
+            state,
+            x,
+            softplus,
+            decay,
+            b,
+            c,
+            out,
+        });
+    }
+    cases
 }
 
 /// The harness's inputs for one weight shape, and the parsed header.

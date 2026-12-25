@@ -1,0 +1,114 @@
+{
+ "cases": [
+  {
+   "name": "positive, all three penalties",
+   "scores": [
+    "1",
+    "0.75",
+    "0.5",
+    "-1"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "negative, all three penalties",
+   "scores": [
+    "-3",
+    "-7.375",
+    "-4",
+    "-5"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "the bias makes a negative logit positive",
+   "scores": [
+    "0.300000012",
+    "0.5",
+    "-5",
+    "-5"
+   ],
+   "greedy": 1
+  },
+  {
+   "name": "the bias makes a positive logit negative",
+   "scores": [
+    "-1.5",
+    "-2",
+    "-5",
+    "-5"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "presence alone",
+   "scores": [
+    "1",
+    "0.5",
+    "0",
+    "0"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "frequency alone",
+   "scores": [
+    "1",
+    "0.5",
+    "0",
+    "0"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "the bias makes the logit zero",
+   "scores": [
+    "0.300000012",
+    "-0.125",
+    "-5",
+    "-5"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "two entries for one token, in order",
+   "scores": [
+    "0.300000012",
+    "0.0769230947",
+    "7.00000048",
+    "0.200000003"
+   ],
+   "greedy": 2
+  },
+  {
+   "name": "one subtraction",
+   "scores": [
+    "4.9000001",
+    "2",
+    "-0.899999976",
+    "2.5999999"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "a ban stays one",
+   "scores": [
+    "1",
+    "-inf",
+    "0.5",
+    "0.5"
+   ],
+   "greedy": 0
+  },
+  {
+   "name": "a repeat penalty below 1 raises",
+   "scores": [
+    "2",
+    "3",
+    "-1",
+    "-1"
+   ],
+   "greedy": 1
+  }
+ ]
+}

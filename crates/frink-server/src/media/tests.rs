@@ -10,6 +10,8 @@ use serde_json::json;
 
 use super::*;
 
+mod unknown_parts;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../frink-models/tests/fixtures")
 }
@@ -39,26 +41,6 @@ fn base64_decodes_as_llama_server_decodes_it() {
     assert_eq!(base64_decode("aG k="), b"h");
     assert_eq!(base64_decode("Zm9vYmFy"), b"foobar");
     assert_eq!(base64_decode("+/+/"), [0xfb, 0xff, 0xbf]);
-}
-
-/// `concat_content_parts`: a newline between parts, none on either
-/// side of a marker.
-///
-/// Sabotage: drop the `!last_was_marker` test; `M` then `b` gets a
-/// newline between them.
-#[test]
-fn parts_join_with_newlines_but_not_around_a_marker() {
-    let p = |m: bool, t: &str| (m, t.to_string());
-    assert_eq!(join_parts(&[p(false, "a"), p(false, "b")]), "a\nb");
-    assert_eq!(
-        join_parts(&[p(false, "a"), p(true, "M"), p(false, "b")]),
-        "aMb"
-    );
-    assert_eq!(
-        join_parts(&[p(true, "M"), p(false, "b"), p(false, "c")]),
-        "Mb\nc"
-    );
-    assert_eq!(join_parts(&[p(false, ""), p(false, "b")]), "b");
 }
 
 /// `fs_validate_filename(name, true)`: subdirectories are allowed,
@@ -143,7 +125,7 @@ fn message(content: serde_json::Value) -> ChatMessage {
     serde_json::from_value(json!({"role": "user", "content": content})).unwrap()
 }
 
-fn png_data_uri(name: &str) -> String {
+pub(crate) fn png_data_uri(name: &str) -> String {
     use base64::Engine;
     let bytes = std::fs::read(fixtures().join(format!("images/{name}.png"))).unwrap();
     format!(
@@ -255,10 +237,7 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     let text = fixture("qwen3vl_text_tiny.gguf");
     let mmproj = fixture("qwen3vl_mmproj_tiny.gguf");
     let loaded = crate::model::load_from_path(&text).unwrap().model;
-    let none = || Conflicts {
-        paged_kv: false,
-        draft: false,
-    };
+    let none = || Conflicts { draft: false };
     let refusal = |model_path: Option<&str>, path: &str, conflicts: Conflicts| {
         check(&loaded, model_path, path, conflicts)
             .err()
@@ -272,25 +251,8 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     }
     assert!(check(&loaded, Some(&text), &mmproj, none()).is_ok());
     assert!(refusal(None, &mmproj, none()).contains("needs a model"));
-    for (conflicts, needle) in [
-        (
-            Conflicts {
-                paged_kv: true,
-                ..none()
-            },
-            "FRINK_PAGED_KV_BLOCKS",
-        ),
-        (
-            Conflicts {
-                draft: true,
-                ..none()
-            },
-            "draft model",
-        ),
-    ] {
-        let msg = refusal(Some(&text), &mmproj, conflicts);
-        assert!(msg.contains(needle), "{needle}: {msg}");
-    }
+    let msg = refusal(Some(&text), &mmproj, Conflicts { draft: true });
+    assert!(msg.contains("draft model"), "{msg}");
     // The Qwen2-VL projector's 24-wide rows into the Qwen3-VL text
     // model, which takes 72 (two deepstack layers).
     let msg = refusal(Some(&text), &fixture("qwen2vl_mmproj_tiny.gguf"), none());
@@ -353,6 +315,7 @@ mod served {
 
     mod batched;
     mod other_routes;
+    mod paged;
     mod pooled;
     mod prefix;
 
@@ -685,7 +648,7 @@ mod served {
         let shape = frink_models::KvShape::host(&g.decoder.config);
         let ask = |limit: usize| {
             let ceiling = crate::budget::ContextCeiling::new(Some(limit), shape);
-            let admit = |key: &PromptKey| Ok((ceiling.fit(key.rows().0, 8)?, None));
+            let admit = |key: &PromptKey| Ok((ceiling.fit(key.rows().0, 8)?, Stored::default()));
             let text = TextSide::of(&g.decoder, &g.tokenizer, g.bos_id).unwrap();
             crate::media::chunks(&encoder, &text, &rendered, &media, None, admit).map(|prompt| {
                 match prompt {
@@ -844,6 +807,14 @@ mod served {
         every_route_of(app(case), case).await;
     }
 
+    /// The prompt's rows as `/v1/messages` bills them: what it read from
+    /// a cache is counted apart.
+    fn messages_rows(body: &serde_json::Value) -> u64 {
+        let usage = &body["usage"];
+        let read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+        usage["input_tokens"].as_u64().unwrap() + read
+    }
+
     async fn every_route_of((app, want): (axum::Router, String), case: Case) {
         let (_, _, rows) = golden(case);
         let parts = parts(case);
@@ -900,7 +871,7 @@ mod served {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["content"][0]["text"], want, "{body}");
-        assert_eq!(body["usage"]["input_tokens"], rows, "{body}");
+        assert_eq!(messages_rows(&body), rows as u64, "{body}");
 
         let (status, body) = post_json_uri(
             &app,

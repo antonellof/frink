@@ -26,6 +26,11 @@
 //! topology; [`crate::recurrent_state::RecurrentState`] owns the two
 //! buffers between tokens.
 
+mod state_row;
+
+use crate::ggml_f32::scalar_loop_dot_at;
+use state_row::{RowDecay, ScanBody, StateRow};
+
 /// `log(1 + exp(x))`, in ggml's precision (`ggml_compute_softplus_f32`).
 #[inline]
 pub fn softplus(x: f32) -> f32 {
@@ -51,14 +56,16 @@ pub fn conv_step(state: &mut [f32], taps: &[f32], d_conv: usize, x: &[f32], out:
     assert_eq!(out.len(), width);
     for c in 0..width {
         let t = &taps[c * d_conv..(c + 1) * d_conv];
-        // ops.cpp:9598-9603: a float accumulator over the window in
-        // order, the newest input last.
-        let mut acc = 0.0f32;
-        for (i, tap) in t.iter().enumerate().take(d_conv - 1) {
-            acc += state[i * width + c] * tap;
-        }
-        acc += x[c] * t[d_conv - 1];
-        out[c] = acc;
+        // A float accumulator over the window in order, the newest
+        // input last.
+        out[c] = scalar_loop_dot_at(d_conv, |i| {
+            let row = if i + 1 < d_conv {
+                state[i * width + c]
+            } else {
+                x[c]
+            };
+            (row, t[i])
+        });
     }
     // Shift: drop the oldest row, append `x`.
     if d_conv > 1 {
@@ -150,12 +157,11 @@ pub fn conv_rows(
             for (j, &xc) in xr.iter().enumerate() {
                 let c = c0 + j;
                 let t = &taps[c * d_conv..(c + 1) * d_conv];
-                // ops.cpp:9598-9603, as `conv_step`.
-                let mut acc = 0.0f32;
-                for (i, tap) in t.iter().enumerate().take(hist) {
-                    acc += window[i * BLOCK + j] * tap;
-                }
-                acc += xc * t[hist];
+                // As `conv_step`.
+                let acc = scalar_loop_dot_at(d_conv, |i| {
+                    let row = if i < hist { window[i * BLOCK + j] } else { xc };
+                    (row, t[i])
+                });
                 blk[r * BLOCK + j] = finish(c, acc);
                 for i in 1..hist {
                     window[(i - 1) * BLOCK + j] = window[i * BLOCK + j];
@@ -214,8 +220,8 @@ impl ScanDims {
 /// `x` is `[n_head][head_dim]`, `dt` is `[n_head]` (BEFORE softplus,
 /// the bias already added), `a` is the stored `ssm_a` (already
 /// negative) in either shape, `b` and `c` are `[n_group][d_state]`,
-/// `y` is `[n_head][head_dim]`. It is [`scan_rows`] at one row, the
-/// body both share.
+/// `y` is `[n_head][head_dim]`, `before` as in [`ScanRows`]. It is
+/// [`scan_rows`] at one row, the body both share.
 #[allow(clippy::too_many_arguments)] // the seven operands ggml_ssm_scan takes, plus the dims
 pub fn scan_step(
     dims: ScanDims,
@@ -226,6 +232,7 @@ pub fn scan_step(
     b: &[f32],
     c: &[f32],
     y: &mut [f32],
+    before: usize,
 ) {
     let (n_x, n_bc) = (dims.n_head * dims.head_dim, dims.n_group * dims.d_state);
     assert_eq!(x.len(), n_x);
@@ -240,6 +247,7 @@ pub fn scan_step(
         stride: n_x + 2 * n_bc,
         dt,
         rows: 1,
+        before,
     };
     scan_rows(dims, state, batch, a, y);
 }
@@ -256,6 +264,9 @@ pub struct ScanRows<'a> {
     pub stride: usize,
     pub dt: &'a [f32],
     pub rows: usize,
+    /// Tokens of the same batch already scanned: ggml rounds a batch's
+    /// first token apart from the others on arm64 (`state_row`).
+    pub before: usize,
 }
 
 /// Rows from which a batch's scan goes to the device when one is on: a
@@ -342,6 +353,7 @@ pub fn scan_rows(
         stride,
         dt,
         rows,
+        before,
     } = batch;
     let n_x = n_head * head_dim;
     let n_bc = n_group * d_state;
@@ -359,6 +371,7 @@ pub fn scan_rows(
         return;
     }
     let heads_per_group = n_head / n_group;
+    let body = ScanBody::host();
     // Each head's outputs as `[n_head][rows][head_dim]`, so a task owns
     // one contiguous run of them; a single row is already in `y`'s order.
     let mut by_head = if rows == 1 {
@@ -384,26 +397,22 @@ pub fn scan_rows(
                 let cg = &row[n_x + n_bc + g * d_state..n_x + n_bc + (g + 1) * d_state];
                 let dt_sp = softplus(dt[r * n_head + h]);
                 for d in 0..head_dim {
-                    let x_dt = row[h * head_dim + d] * dt_sp;
-                    let s = &mut st[d * d_state..(d + 1) * d_state];
-                    yh[r * head_dim + d] = match a {
-                        // ops.cpp:10042: dA outside the state-wise loop.
-                        Decay::PerHead(a) => per_head_row(s, (dt_sp * a[h]).exp(), x_dt, bg, cg),
-                        // ops.cpp:10169-10181, the scalar arm on every
-                        // non-SVE host: one `expf(dt_soft_plus * A)` per
-                        // state element and a single running sum ("can't
-                        // really use GGML_SIMD here").
+                    let decay = match a {
+                        // dA outside the state-wise loop.
+                        Decay::PerHead(a) => RowDecay::Head((dt_sp * a[h]).exp()),
                         Decay::PerState(a) => {
-                            let ah = &a[h * d_state..(h + 1) * d_state];
-                            let mut sum = 0.0f32;
-                            for k in 0..d_state {
-                                let v = s[k] * (dt_sp * ah[k]).exp() + bg[k] * x_dt;
-                                sum += v * cg[k];
-                                s[k] = v;
-                            }
-                            sum
+                            let a = &a[h * d_state..(h + 1) * d_state];
+                            RowDecay::State(move |k: usize| (dt_sp * a[k]).exp())
                         }
                     };
+                    let row = StateRow {
+                        first: before + r == 0,
+                        s: &mut st[d * d_state..(d + 1) * d_state],
+                        x_dt: row[h * head_dim + d] * dt_sp,
+                        b: bg,
+                        c: cg,
+                    };
+                    yh[r * head_dim + d] = body.run(row, decay);
                 }
             }
         },
@@ -421,57 +430,6 @@ pub fn scan_rows(
             }
         }
     }
-}
-
-/// ggml's f32 step on an ARM host (`GGML_F32_STEP`, `simd-mappings.h:
-/// 354`): four vectors of four lanes.
-const F32_STEP: usize = 16;
-
-/// One state row of the Mamba-2 scan, `s = s * dA + B * x_dt`, and its
-/// dot with `C`, in the order `ops.cpp:10085-10128` computes it on an
-/// ARM host (the NEON arm of `GGML_SIMD`; Apple Silicon has no SVE):
-///
-/// - sixteen running sums, each `vfmaq_f32(sum, s, C)` (`GGML_F32x4_FMA`,
-///   a FUSED multiply-add), over every full step of sixteen states;
-/// - folded as `GGML_F32x4_REDUCE` folds them with `GGML_F32_ARR` 4:
-///   vector 0 += vector 2, vector 1 += vector 3, vector 0 += vector 1,
-///   then `vaddvq_f32`'s pairwise lane sum `(l0 + l1) + (l2 + l3)`;
-/// - then the scalar tail past the last full step, onto that sum.
-///
-/// The state update is a multiply, a multiply and an add, unfused, as
-/// the intrinsics spell it. Every published Mamba-2 checkpoint has a
-/// `d_state` that is a multiple of sixteen, so the tail is for fixtures.
-fn per_head_row(s: &mut [f32], da: f32, x_dt: f32, b: &[f32], c: &[f32]) -> f32 {
-    let n = s.len();
-    let np = n & !(F32_STEP - 1);
-    let mut acc = [0.0f32; F32_STEP];
-    for i in (0..np).step_by(F32_STEP) {
-        let si = &mut s[i..i + F32_STEP];
-        let (bi, ci) = (&b[i..i + F32_STEP], &c[i..i + F32_STEP]);
-        for l in 0..F32_STEP {
-            let v = si[l] * da + bi[l] * x_dt;
-            acc[l] = v.mul_add(ci[l], acc[l]);
-            si[l] = v;
-        }
-    }
-    let mut sum = 0.0f32;
-    if np > 0 {
-        // Vector `j` is lanes `4j..4j + 4`.
-        for l in 0..4 {
-            acc[l] += acc[8 + l];
-            acc[4 + l] += acc[12 + l];
-        }
-        for l in 0..4 {
-            acc[l] += acc[4 + l];
-        }
-        sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
-    }
-    for k in np..n {
-        let v = s[k] * da + b[k] * x_dt;
-        sum += v * c[k];
-        s[k] = v;
-    }
-    sum
 }
 
 #[cfg(test)]
@@ -526,6 +484,7 @@ mod tests {
             &[1.0, 3.0],
             &[1.0, 1.0],
             &mut y,
+            0,
         );
         let x_dt = 2.0 * 2f32.ln();
         assert!((state[0] - x_dt).abs() < 1e-6 && (state[1] - 3.0 * x_dt).abs() < 1e-6);
@@ -539,6 +498,7 @@ mod tests {
             &[1.0, 3.0],
             &[1.0, 0.0],
             &mut y,
+            0,
         );
         assert!((state[0] - 0.5 * x_dt).abs() < 1e-6, "decayed by dA");
         assert!((y[0] - 0.5 * x_dt).abs() < 1e-6, "C selects state 0");
@@ -567,6 +527,7 @@ mod tests {
             &[0.0, 0.0],
             &[1.0, 1.0],
             &mut y,
+            0,
         );
         assert!(
             (state[0] - 1.0).abs() < 1e-6 && (state[1] - 0.5).abs() < 1e-5,
@@ -595,6 +556,7 @@ mod tests {
             &[1.0, 10.0],
             &[1.0, 1.0],
             &mut y,
+            0,
         );
         // softplus(30) = 30, dA = 1: state = B[g] * 30.
         assert_eq!(y, [30.0, 30.0, 300.0, 300.0]);
@@ -635,6 +597,7 @@ mod tests {
                 stride: n_x + 2 * n_bc,
                 dt: &dt,
                 rows,
+                before: 0,
             };
             scan_rows(dims, &mut batched, batch, a, &mut y_batched);
             let mut stepped = init;
@@ -651,6 +614,7 @@ mod tests {
                     &row[n_x..n_x + n_bc],
                     &row[n_x + n_bc..],
                     &mut y,
+                    r,
                 );
                 y_stepped.extend(y);
             }
@@ -676,7 +640,14 @@ mod tests {
         b[16] = 3.0;
         b[17] = 0.5;
         let c = vec![1.0f32; n];
-        let got = per_head_row(&mut s, 0.0, 1.0, &b, &c);
+        let row = StateRow {
+            first: true,
+            s: &mut s,
+            x_dt: 1.0,
+            b: &b,
+            c: &c,
+        };
+        let got = ScanBody::Neon.run(row, RowDecay::<fn(usize) -> f32>::Head(0.0));
         // Lane 0 is vector 0, lane 8 is vector 2: they cancel first, and
         // lane 1 survives. Then the tail, 3 and 0.5, in order.
         assert_eq!(got, ((0.0f32 + 1.0) + 3.0) + 0.5);

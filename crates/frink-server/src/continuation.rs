@@ -18,7 +18,8 @@
 //! The rendering is `messages[..n-1]` through the template with the
 //! generation prompt, then the partial turn appended RAW: the family's
 //! opener, the replayed thought, and for a content continuation the
-//! closer and the text. An opener the template put into the generation
+//! closer and the text. The tags come with the whitespace the template
+//! writes around them (`crate::thought_tags`). An opener the template put into the generation
 //! prompt itself (R1 distills end theirs with `<think>\n`) is cut off
 //! first, so the block is opened exactly once. Nothing is re-tokenized
 //! specially: the appended text is prompt like any other, and
@@ -47,16 +48,14 @@
 //! opt-out meant it.
 //!
 //! **Refused by name, not approximated:** a channel grammar (harmony,
-//! ATEM) has no marker pair to write a thought back between; an
-//! always-open family (`deepseekv32`, `minimax`) cannot be told by the
-//! prompt that its block is closed, so its content continuation would
-//! be parsed as reasoning; a turn carrying tool calls is refused the
+//! ATEM) has no marker pair to write a thought back between; a turn carrying tool calls is refused the
 //! way llama.cpp refuses it.
 
 use serde::Deserialize;
 
 use crate::policy::parser::ReasoningFormat;
 use crate::prompt_input::RenderedPrompt;
+use crate::thought_tags::ThoughtTags;
 use crate::{chat_template, invalid_request, unsupported_feature, ApiError, ChatMessage, ToolDef};
 
 /// A continuation mode: `true`, `"reasoning_content"` or `"content"`.
@@ -239,50 +238,48 @@ pub(crate) fn prompt_continuing_final_message(
     let content = last
         .content
         .as_ref()
-        .map(crate::MessageContent::as_text)
+        .map(crate::MessageContent::as_continued_text)
         .unwrap_or_default();
     let mode = mode.resolve(reasoning, &content);
 
-    // Whether the thought can be written back at all, decided from the
-    // family alone: a plain checkpoint has no block and continues its
-    // content; a marker family writes the block; a channel grammar
-    // cannot be given text to continue by concatenation.
-    let markers = match format {
-        None => None,
-        Some(format) => match format.continuation_markers() {
-            Some(pair) => Some((format, pair)),
-            None => {
-                return Err(unsupported_feature(&format!(
-                    "continue_final_message is not implemented for the {} reasoning format: \
-                     its chain of thought is a channel or block grammar, not a marker pair a replayed \
-                     thought can be written between",
-                    format.as_str()
-                )))
-            }
-        },
-    };
-    if markers.is_none() && !reasoning.is_empty() {
-        return Err(unsupported_feature(
-            "continue_final_message: the served model has no reasoning format, so a \
-             reasoning_content on the message to continue cannot be rendered back into a prompt",
-        ));
-    }
-    if let (Some((format, _)), Continuation::Content) = (markers, mode) {
-        if format.always_open() {
+    // Whether the thought can be written back at all: a plain checkpoint
+    // has no block and continues its content; a marker family writes the
+    // block as its template does; a channel grammar cannot be given text to
+    // continue by concatenation.
+    if let Some(format) = format {
+        if format.continuation_markers().is_none() {
             return Err(unsupported_feature(&format!(
-                "continue_final_message: \"content\" is not implemented for the {} reasoning \
-                 format, whose parser reads every generation as starting inside the thinking \
-                 block; only a reasoning continuation can be rendered for it",
+                "continue_final_message is not implemented for the {} reasoning format: \
+                 its chain of thought is a channel or block grammar, not a marker pair a replayed \
+                 thought can be written between",
                 format.as_str()
             )));
         }
+    }
+    let tags = format.and_then(|format| template.thought_tags(format));
+    if tags.is_none() && !reasoning.is_empty() {
+        return Err(unsupported_feature(
+            "continue_final_message: the served model has no reasoning format, or its template \
+             writes no thinking block, so a reasoning_content on the message to continue cannot \
+             be rendered back into a prompt",
+        ));
     }
 
     let rendered = crate::prompt_from_messages(head, template, tools, extra)?;
     let generation_at = rendered.generation_at();
     let mut prompt = rendered.into_text();
+    let lead = match mode {
+        Continuation::Content if reasoning.is_empty() => {
+            template.text_lead(&prompt[generation_at..])
+        }
+        _ => None,
+    };
     let mut continued_at = prompt.len();
-    if let Some((_, (start, end))) = markers {
+    if let Some(lead) = lead {
+        prompt.truncate(generation_at);
+        prompt.push_str(&lead);
+        continued_at = prompt.len();
+    } else if let Some(ThoughtTags { open, close, .. }) = &tags {
         // The template may already have written the block, opened or
         // opened and closed, in its generation prompt. Cut the
         // generation prompt at its first opener and write the block
@@ -291,14 +288,15 @@ pub(crate) fn prompt_continuing_final_message(
         // `generation_prompt.find(reasoning.start)`). Only the
         // generation prompt is searched: an opener in a message is the
         // conversation's, and cutting there drops the rest of the turn.
-        if let Some(at) = prompt[generation_at..].find(start) {
+        // The tags come with the template's whitespace.
+        if let Some(at) = prompt[generation_at..].find(open.as_str()) {
             prompt.truncate(generation_at + at);
         }
-        prompt.push_str(start);
+        prompt.push_str(open);
         continued_at = prompt.len();
         prompt.push_str(reasoning);
         if mode == Continuation::Content {
-            prompt.push_str(end);
+            prompt.push_str(close);
         }
     }
     if mode == Continuation::Content {
@@ -447,8 +445,14 @@ mod tests {
     /// for the cut; this goes red.
     #[test]
     fn an_opener_in_a_user_message_does_not_cut_the_prompt() {
+        // Prints a replayed thought with no whitespace of its own.
+        let thinking = CHATML.replace(
+            "{{ m.content }}",
+            "{% if m.reasoning_content %}<think>{{ m.reasoning_content }}</think>{% endif %}{{ m.content }}",
+        );
+        assert_ne!(thinking, CHATML);
         let prompt = render(
-            CHATML,
+            &thinking,
             &[
                 msg("user", "What does <think> do? Explain.", None),
                 msg("assistant", "It is", None),
@@ -555,31 +559,143 @@ mod tests {
         assert_eq!(err.0, axum::http::StatusCode::NOT_IMPLEMENTED);
     }
 
+    /// The template's whitespace changes neither where the block stands,
+    /// which the budget and `reasoning_tokens` start from, nor the first
+    /// characters of the reply.
+    ///
+    /// Sabotage: write the bare tags, or search the bare opener; the
+    /// prompts go red.
+    #[test]
+    fn the_templates_whitespace_stays_out_of_the_reply_and_its_count() {
+        use crate::policy::parser::PromptBlock;
+        let qwen3 = include_str!("../tests/llama_renders/Qwen-Qwen3-0.6B.jinja");
+        let think = ReasoningFormat::Think;
+        let tokens = |block, text: &str| {
+            let ids: Vec<usize> = (0..text.len()).collect();
+            crate::reasoning_tokens::count(Some(think), block, &ids, |id| {
+                text[id[0]..id[0] + 1].to_string()
+            })
+        };
+        let prompt_of = |content: &str| {
+            let turn = [
+                msg("user", "2+2?", None),
+                msg("assistant", content, Some("Hm")),
+            ];
+            render(qwen3, &turn, Some(think), Continuation::Auto).expect("renders")
+        };
+
+        // As a route reads it: the message and its reply as one.
+        let reply = |prompt: &RenderedPrompt, new: &str| {
+            let (before, continued) = prompt.reply_parts();
+            let posture = OutputPosture::resolve("Qwen3-8B", before).continuing(continued, false);
+            let parsed = crate::output::parse_output(new, &[], posture);
+            (parsed.reasoning.unwrap_or_default(), parsed.content)
+        };
+
+        let answer = prompt_of("It is");
+        assert!(answer
+            .text()
+            .ends_with("assistant\n<think>\nHm\n</think>\n\nIt is"));
+        let block = think.prompt_block(answer.generation_prompt());
+        assert_eq!(block, PromptBlock::Closed);
+        assert_eq!(tokens(block, " 4."), Some(0));
+        let split = reply(&answer, " 4.");
+        assert_eq!(split, ("Hm".to_string(), "It is 4.".to_string()));
+
+        let thought = prompt_of("");
+        assert!(thought.text().ends_with("assistant\n<think>\nHm"));
+        let block = think.prompt_block(thought.generation_prompt());
+        assert_eq!(block, PromptBlock::Open);
+        // " so", the newline and the closer's eight characters.
+        assert_eq!(tokens(block, " so\n</think>\n\n4."), Some(12));
+        let split = reply(&thought, " so\n</think>\n\n4.");
+        assert_eq!(split, ("Hm so".to_string(), "4.".to_string()));
+    }
+
+    /// The generation prompt is cut at the opener as the template writes
+    /// it before a thought, whitespace included. Where its own opener is
+    /// another, nothing is cut and the block is opened twice; libllama
+    /// wrote this prompt on the same template.
+    ///
+    /// Sabotage: search for the trimmed opener.
+    #[test]
+    fn the_cut_is_at_the_opener_with_its_whitespace() {
+        let replayed = "{% if m.reasoning_content %}<think>\n{{ m.reasoning_content }}\n</think>\n\n{% endif %}{{ m.content }}";
+        let source = CHATML.replace("{{ m.content }}", replayed).replace(
+            "<|im_start|>assistant\n{% endif %}",
+            "<|im_start|>assistant\n<think>{% endif %}",
+        );
+        let turn = [msg("user", "hi", None), msg("assistant", "", Some("Two"))];
+        let prompt = render(
+            &source,
+            &turn,
+            Some(ReasoningFormat::Think),
+            Continuation::Auto,
+        )
+        .expect("renders");
+        assert!(
+            prompt.text().ends_with("assistant\n<think><think>\nTwo"),
+            "{}",
+            prompt.text()
+        );
+    }
+
+    /// A text without a thought stands after the thought, not in it, and
+    /// its reply is read as text (#964).
+    ///
+    /// Sabotage: leave `text_lead` out; Cohere's text lands in the open
+    /// thought and DeepSeek V4 gets an opener.
+    #[test]
+    fn a_text_alone_is_continued_outside_the_thought() {
+        let read = |source: &str, lead: &str| {
+            let template = PromptTemplate::as_served(source, "<s>", "</s>", Default::default());
+            let turn = [msg("user", "2+2?", None), msg("assistant", "It is", None)];
+            let format = template.reasoning_format("served");
+            let prompt = prompt_continuing_final_message(
+                &turn,
+                &template,
+                &[],
+                Default::default(),
+                format,
+                Continuation::Auto,
+            )
+            .expect("renders");
+            assert!(
+                prompt.text().ends_with(&format!("{lead}It is")),
+                "{}",
+                prompt.text()
+            );
+            let (before, continued) = prompt.reply_parts();
+            let tools = template.tool_call_format("served");
+            let posture =
+                OutputPosture::resolve_full(format, tools, before).continuing(continued, false);
+            let parsed = crate::output::parse_output(" 4.", &[], posture);
+            assert_eq!(parsed.reasoning.unwrap_or_default(), "");
+            assert_eq!(parsed.content, "It is 4.");
+        };
+        read(
+            include_str!("../tests/llama_renders/Cohere2MoE.jinja"),
+            "<|CHATBOT_TOKEN|><|START_THINKING|><|END_THINKING|><|START_TEXT|>",
+        );
+        read(
+            include_str!("../tests/llama_renders/deepseek-ai-DeepSeek-V4.jinja"),
+            "<｜Assistant｜></think>",
+        );
+        read(
+            include_str!("../tests/llama_renders/Qwen-Qwen3-0.6B.jinja"),
+            "assistant\n<think>\n\n</think>\n\n",
+        );
+    }
+
     /// The families that cannot be continued by concatenation say so.
     #[test]
-    fn channel_grammars_and_always_open_content_are_refused_by_name() {
+    fn channel_grammars_are_refused_by_name() {
         let messages = [msg("user", "hi", None), msg("assistant", "x", Some("t"))];
         for format in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
             let err =
                 render(CHATML, &messages, Some(format), Continuation::Auto).expect_err("refused");
             assert_eq!(err.0, axum::http::StatusCode::NOT_IMPLEMENTED, "{format:?}");
         }
-        let err = render(
-            CHATML,
-            &messages,
-            Some(ReasoningFormat::DeepSeekV32),
-            Continuation::Content,
-        )
-        .expect_err("refused");
-        assert_eq!(err.0, axum::http::StatusCode::NOT_IMPLEMENTED);
-        // ...but the same family's THOUGHT can be continued.
-        render(
-            CHATML,
-            &[msg("user", "hi", None), msg("assistant", "", Some("t"))],
-            Some(ReasoningFormat::DeepSeekV32),
-            Continuation::Auto,
-        )
-        .expect("a reasoning continuation renders");
     }
 
     #[test]

@@ -81,6 +81,18 @@ impl CompletionPrompt {
         })
     }
 
+    /// Describes the prompt `truncate_prompt_tokens` will leave of this
+    /// one: what is echoed, and what `n_predict: -1` is measured against.
+    /// The decode makes the cut (`Prompt::cut`), and refuses it for a
+    /// prompt with an image.
+    fn will_keep(&mut self, model: &crate::Model, k: usize) {
+        if let Input::Ids(ids) = &self.input {
+            let kept = crate::prompt_input::last_tokens(ids, k);
+            self.rows = kept.len();
+            self.echo = model.render(kept);
+        }
+    }
+
     fn echo(&self) -> &str {
         &self.echo
     }
@@ -131,7 +143,7 @@ pub(crate) async fn serve(
     active: Arc<ActiveModel>,
     handles: DecodeHandles,
     req: CompletionRequest,
-    prompt: CompletionPrompt,
+    mut prompt: CompletionPrompt,
     arrival: Arrival,
 ) -> Result<Response, ApiError> {
     let defaults = active.sampler_model();
@@ -150,34 +162,41 @@ pub(crate) async fn serve(
             |(g, kind)| (Some(g), kind),
         ),
     };
+    let crate::unimplemented_fields::SharedParams {
+        n,
+        ranks_candidates,
+        priority,
+        keep_special_tokens,
+        truncate_prompt_tokens,
+        token_mask,
+        cache_salt,
+    } = req.unimplemented.params(arrival.attribution.priority_cap)?;
+    if let Some(k) = truncate_prompt_tokens {
+        prompt.will_keep(handles.model(), k);
+    }
     let mut params = GenerationParams {
-        cache_salt: None,
+        cache_salt,
         prompt_logprobs: None,
-        // Off: the native wire's `n_probs` is refused by name
-        // (`completion::mod`, API.md's list of unsupported options).
-        wants_logprobs: false,
-        // `n` is wired in a later step of
-        // `bc5074aa:docs/plans/done/several-completions-per-request.md`; the field is
-        // still refused on the wire by `crate::unimplemented_fields`,
-        // so nothing can reach this with anything but 1.
-        n: 1,
+        // `n_probs` is refused by name (`completion::mod`), and so are `n`
+        // and `best_of` (`crate::unimplemented_fields`): this answer has no
+        // array to return several in.
+        wants_logprobs: ranks_candidates,
+        n,
         // Set by the STREAMING routes, which are the only ones whose
         // delivery order a client can observe (`crate::round_robin`).
         interleave_choices: false,
         // Scheduling hint only: orders batcher admission and preemption,
         // never what comes back. `None` is arrival order.
-        priority: req
-            .unimplemented
-            .priority(arrival.attribution.priority_cap)?,
+        priority,
         // The request's own, else `-l` and `--ignore-eos`'s bans.
         logit_bias: defaults.request.logit_bias(
             req.logit_bias.as_ref(),
             req.ignore_eos,
             "/completion",
         )?,
-        keep_special_tokens: false,
-        truncate_prompt_tokens: None,
-        token_mask: crate::token_mask::TokenMask::default(),
+        keep_special_tokens,
+        truncate_prompt_tokens,
+        token_mask,
         // This endpoint returns the text verbatim and never splits a
         // reasoning block out of it, so counting one would describe a
         // split that did not happen.

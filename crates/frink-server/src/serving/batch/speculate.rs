@@ -22,7 +22,7 @@ use frink_models::mmproj::cursor::CacheRows;
 use std::sync::Arc;
 
 use frink_models::dflash::DFlashDrafter;
-use frink_models::speculative::{Drafter, PromptLookupSpeculator};
+use frink_models::speculative::{accept_draft, Accepted, Drafter, PromptLookupSpeculator};
 use frink_models::{Decoder, DraftModelSpeculator};
 
 use crate::sampling_loop::{DEFAULT_DRAFT_MAX, DRAFT_NGRAM};
@@ -30,7 +30,7 @@ use crate::server_draft::ServerDraft;
 
 use super::config::DecodeFn;
 use super::row::{RowKv, Slot};
-use super::worker::{commit_token, draw};
+use super::worker::draw;
 
 /// What drafts for one row.
 pub(super) enum RowDrafter {
@@ -65,6 +65,20 @@ impl RowDrafter {
                 DRAFT_NGRAM,
                 DEFAULT_DRAFT_MAX,
             ))),
+        }
+    }
+
+    /// One more like this for another answer to the same prompt. A DFlash
+    /// draft's copy has read the prompt already; the others read the
+    /// row's own tokens when they first draft.
+    pub(super) fn another(
+        &self,
+        draft: Option<&ServerDraft>,
+        decoder: &Arc<Decoder>,
+    ) -> Option<Self> {
+        match self {
+            RowDrafter::DFlash(d) => Some(RowDrafter::DFlash(d.clone())),
+            RowDrafter::Lookup(_) | RowDrafter::Model(..) => Self::for_row(draft, decoder),
         }
     }
 
@@ -142,7 +156,7 @@ pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -
     };
     let room = slot
         .max_tokens
-        .saturating_sub(slot.answer.generated_ids.len() + 1);
+        .saturating_sub(slot.answer.tokens.generated_ids.len() + 1);
     let undoable = match &slot.kv {
         RowKv::Contiguous(caches) => caches
             .iter()
@@ -159,7 +173,7 @@ pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -
     }
     drafter.propose(
         slot.prompt.ids(),
-        &slot.answer.generated_ids,
+        &slot.answer.tokens.generated_ids,
         slot.at.next.0,
         max,
     )
@@ -188,38 +202,22 @@ pub(super) fn settle(slot: &mut Slot, rows: &[Vec<f32>], draft: &[usize], decode
     debug_assert_eq!(rows.len(), draft.len() + 1, "one row per fed token");
     // The newest token, fed by this forward.
     slot.at.advance_tokens(1);
-    slot.answer.forwards += 1;
-    slot.answer.drafted += draft.len();
-    let accepted_before = slot.answer.accepted;
-    for (i, logits) in rows.iter().enumerate() {
-        let Some(token) = draw(slot, logits, decode) else {
-            break;
-        };
-        let agreed = draft.get(i) == Some(&token);
-        let before = slot.answer.generated_ids.len();
-        let live = commit_token(slot, token, decode);
-        if agreed {
-            slot.answer.accepted += 1;
-            // Its row is in the KV, written by this forward from the
-            // same token.
-            if slot.answer.generated_ids.len() > before {
-                slot.at.advance_tokens(1);
-            }
-        }
-        if !live {
-            break;
-        }
-        if !agreed {
-            // The draw that disagreed with the draft, or the one after
-            // a fully accepted block: committed, and fed next tick.
-            slot.pending = Some(token);
-            break;
-        }
-    }
-    // Agreement accepts a prefix of the block, so the count is the rows.
-    slot.answer
-        .positions
-        .record(draft.len(), slot.answer.accepted - accepted_before);
+    slot.answer.rounds.forwards += 1;
+    slot.answer.rounds.drafted += draft.len();
+    // The private loop's rule, from the same function: a draft is kept
+    // while the draw at its position equals it, and nothing is drawn after
+    // the token that ended the answer.
+    let Ok(Accepted { agreed, kept, next }) = accept_draft(draft, |i| {
+        Ok::<_, std::convert::Infallible>(draw(slot, &rows[i], decode))
+    });
+    slot.answer.rounds.accepted += agreed;
+    slot.answer.rounds.positions.record(draft.len(), agreed);
+    // Their rows are in the KV, written by this forward from the same
+    // tokens.
+    slot.at.advance_tokens(kept);
+    // The draw that disagreed with the draft, or the one after a fully
+    // accepted block: committed, and fed next tick.
+    slot.pending = next;
     // Rows past the committed tokens describe drafts that never
     // happened; a published prefix must not contain them.
     truncate(&mut slot.kv, slot.at.rows);

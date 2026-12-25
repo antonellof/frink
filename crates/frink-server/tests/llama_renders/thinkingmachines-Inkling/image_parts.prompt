@@ -1,0 +1,4 @@
+<|message_system|><|content_text|>Look.<|end_message|><|message_system|><__media__><|end_message|><|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>one<|end_message|><|message_user|><__media__><|end_message|><|message_user|><|content_text|>two
+three<|end_message|><|message_model|><|content_text|>A
+cat<|end_message|><|message_model|><__media__><|end_message|><|message_model|><|content_text|>sits<|end_message|><|content_model_end_sampling|><|message_user|><__media__><|end_message|><|message_user|><|content_text|>four
+five<|end_message|><|message_model|>

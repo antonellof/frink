@@ -65,7 +65,7 @@ fn agreement_fixtures() -> Vec<(ReasoningFormat, PromptBlock, String)> {
             "\nlook it up\n<tool_call>\n<function=f>\n<parameter=a>\n</think>\n</parameter>\n",
         ),
         (F::Qwen3Coder, Absent, "<think>a <tool_</think>\n\nhi"),
-        (F::ThinkAlwaysOpen, Absent, "r é ü</think>\n\nçontent"),
+        (F::Think, Open, "r é ü</think>\n\nçontent"),
         (
             F::DeepSeekV32,
             Open,

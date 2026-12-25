@@ -45,6 +45,39 @@ fn the_running_gauge_counts_a_seated_request_and_returns_to_zero() {
     }
 }
 
+/// Waits for the gauge of a batcher whose last request has been answered:
+/// the worker answers first and counts after.
+pub(super) fn assert_nothing_seated(batcher: &ContinuousBatcher) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while batcher.stats().running != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still seated after the last answer: {}",
+            batcher.stats().running
+        );
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A request that ends by itself leaves the gauge at zero, as a cancelled
+/// one does: it is flushed at the end of its tick, after the gauge was
+/// stored, and the worker then has nothing to run (#976).
+///
+/// Sabotage: drop the store before the worker's `recv`.
+#[test]
+fn the_running_gauge_returns_to_zero_after_a_normal_finish() {
+    let batcher = ContinuousBatcher::spawn_with_config(
+        tiny_decoder(),
+        identity_decode(),
+        BatcherConfig::default(),
+    );
+    let (finish, ..) = batcher
+        .generate(vec![1, 2, 3], greedy_params(4, 1), StopTokens::default())
+        .expect("served");
+    assert_eq!(finish, FinishReason::Length);
+    assert_nothing_seated(&batcher);
+}
+
 // ----------------------------------------------------------------
 // Deferred abort (`sched-deferred-abort`)
 // ----------------------------------------------------------------
@@ -116,7 +149,7 @@ fn a_cancelled_row_leaves_through_the_one_exit_every_row_uses() {
     let (mut a, ra) = test_slot(9, 11);
     a.abort = AbortId(7);
     a.blocks = 2;
-    a.answer.generated_ids.push(3);
+    a.answer.tokens.generated_ids.push(3);
     a.answer.visible.push_str("hi");
     let (b, rb) = test_slot(9, 22);
     let a_uid = rows.insert(a);

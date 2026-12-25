@@ -1,0 +1,9 @@
+[gMASK]<sop><|system|>
+Look.<__media__>Be brief.<|user|>
+one<__media__>two
+three<|assistant|>
+<think></think>
+A
+cat<__media__>sits<|user|>
+<__media__>four
+five<|assistant|>

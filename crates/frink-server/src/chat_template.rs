@@ -72,6 +72,7 @@ use frink_models::chat_template::{
 };
 use serde_json::{json, Map, Value};
 
+use crate::thought_tags::ThoughtTags;
 use crate::{ChatMessage, ToolDef};
 
 /// Everything the server needs to turn a conversation into a prompt.
@@ -90,14 +91,19 @@ struct Inner {
     eos_token: Option<String>,
     thinking: crate::policy::effort::ThinkingProfile,
     handles_tools: bool,
-    /// The reasoning format the template's own text implies: `Think`
-    /// when a thinking-on render of it contains `<think>`. Learned at
-    /// load, like the gears, because the served NAME is not a family:
+    /// The reasoning format the template itself shows. Learned at load,
+    /// like the gears, because the served NAME is not a family:
     /// Bonsai-2-27B's `general.name` is `Hf`, every Qwen3.5 export's is
-    /// `Original`, and `--alias` can make it anything, so a parser
-    /// picked from the name alone left `<think>` prose in `content`
-    /// with `reasoning_content` empty on exactly those checkpoints.
+    /// `Original`, and `--alias` can make it anything.
     implied_reasoning: Option<crate::policy::parser::ReasoningFormat>,
+    /// A Qwen3-Coder template without `<think>`: the model has no
+    /// thoughts, so the name is not asked either.
+    never_thinks: bool,
+    /// How the template writes a `<think>` block ([`ThoughtTags`]).
+    think_tags: Option<ThoughtTags>,
+    /// An empty thought between this template's own tags, whatever they
+    /// are ([`crate::thought_tags::empty_thought`]).
+    empty_thought: Option<(String, String)>,
     default_kwargs: Map<String, Value>,
     implied_tools: Option<crate::policy::parser::ToolCallFormat>,
     /// The grammar rule this template's calls have under `tool_choice:
@@ -273,6 +279,22 @@ impl PromptTemplate {
             .source()
             .is_some_and(crate::policy::parser::inkling::is_inkling_template);
         let reshape = Reshape::for_template(&template, bos, eos);
+        let render_probe = |messages: &[Value], opts: RenderOptions| {
+            let opts = RenderOptions {
+                bos_token: bos_token.clone(),
+                eos_token: eos_token.clone(),
+                ..opts
+            };
+            template.render(messages, &opts).ok()
+        };
+        let source = template.source().unwrap_or("");
+        let think_tags = ThoughtTags::of(
+            source,
+            crate::policy::parser::ReasoningFormat::THINK_TAGS,
+            render_probe,
+        );
+        let empty_thought = crate::thought_tags::empty_thought(source, render_probe);
+        let mut never_thinks = false;
         let (implied_reasoning, implied_tools) = if inkling {
             (
                 Some(crate::policy::parser::ReasoningFormat::Inkling),
@@ -310,15 +332,30 @@ impl PromptTemplate {
                     .is_some_and(crate::tool_grammar::auto::is_coder_template)
                     .then_some(ToolCallFormat::Qwen3Coder)
             });
-            let reasoning =
-                probe_implied_reasoning(probe_render(&template, bos, eos, supports_thinking));
-            match (reasoning, tools) {
-                // A `<tool_call>` ends this family's thought.
-                (Some(ReasoningFormat::Think), Some(ToolCallFormat::Qwen3Coder)) => {
-                    (Some(ReasoningFormat::Qwen3Coder), tools)
-                }
-                other => other,
-            }
+            let has_think = source.contains(ReasoningFormat::THINK_TAGS.0);
+            let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
+            let reasoning = if source.contains("<mm:think>") {
+                Some(ReasoningFormat::MiniMaxM3)
+            } else if source.contains("<atem:function_calls>")
+                && source.contains("<|eom|>")
+                // Muse Spark's, which upstream looks for first.
+                && !source.contains("to=commentary")
+            {
+                Some(ReasoningFormat::MuseGlimmer)
+            } else if think_tags.as_ref().is_some_and(|tags| tags.used) || opened() {
+                Some(match tools {
+                    // A `<tool_call>` ends this family's thought.
+                    Some(ToolCallFormat::Qwen3Coder) => ReasoningFormat::Qwen3Coder,
+                    _ if source.contains("｜DSML｜") => ReasoningFormat::DeepSeekV32,
+                    _ => ReasoningFormat::Think,
+                })
+            } else {
+                None
+            };
+            // llama.cpp reads no thoughts on a Qwen3-Coder template
+            // without the tag (`common/parsers/qwen3-coder.cpp`).
+            never_thinks = !has_think && crate::tool_grammar::auto::is_coder_template(source);
+            (reasoning, tools)
         };
         let auto_calls = crate::tool_grammar::auto::AutoCalls::of(
             implied_tools,
@@ -355,8 +392,11 @@ impl PromptTemplate {
                 thinking,
                 handles_tools,
                 implied_reasoning,
+                never_thinks,
                 implied_tools,
                 auto_calls,
+                think_tags,
+                empty_thought,
                 default_kwargs,
                 supports_thinking,
                 reshape,
@@ -371,39 +411,63 @@ impl PromptTemplate {
     }
 
     /// The reasoning parser for a checkpoint served under `served_model`:
-    /// the name's family when it has one
-    /// ([`crate::policy::parser::ReasoningFormat::infer`]), else what the
-    /// template's own text implies. ONE accessor, because the split, the
-    /// token count, the budget and the continuation writer all have to
-    /// agree about which family this is, and each used to ask the name
-    /// on its own.
-    ///
-    /// Inkling, Ministral 3, gpt-oss and Gemma 4 are the exceptions to
-    /// name-first: the template selects them in llama.cpp whatever the
-    /// checkpoint is called.
+    /// what the template shows, as in llama.cpp, and the name's family
+    /// ([`crate::policy::parser::ReasoningFormat::infer`]) only where the
+    /// template says nothing. ONE accessor, because the split, the token
+    /// count, the budget and the continuation writer all have to agree
+    /// about which family this is.
     pub(crate) fn reasoning_format(
         &self,
         served_model: &str,
     ) -> Option<crate::policy::parser::ReasoningFormat> {
         use crate::policy::parser::ReasoningFormat;
         match self.inner.implied_reasoning {
-            own @ Some(
-                ReasoningFormat::Inkling
-                | ReasoningFormat::Ministral3
-                | ReasoningFormat::GptOss
-                | ReasoningFormat::Gemma4
-                | ReasoningFormat::Qwen3Coder,
-            ) => own,
-            implied => ReasoningFormat::infer(served_model).or(implied),
+            None if !self.inner.never_thinks => ReasoningFormat::infer(served_model),
+            implied => implied,
         }
+    }
+
+    /// The tags to write a continued thought of `format` between, or
+    /// `None` where this template writes no such block, whatever the
+    /// checkpoint's name says. Families other than `<think>` are read by
+    /// upstream's hand-written grammars, which have the tags in them.
+    pub(crate) fn thought_tags(
+        &self,
+        format: crate::policy::parser::ReasoningFormat,
+    ) -> Option<ThoughtTags> {
+        let (open, close) = format.continuation_markers()?;
+        if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS {
+            return self.inner.think_tags.clone();
+        }
+        Some(ThoughtTags {
+            open: open.to_string(),
+            close: close.to_string(),
+            used: true,
+        })
+    }
+
+    /// The generation prompt to write before a continued text that has no
+    /// thought, in place of the template's `own`.
+    pub(crate) fn text_lead(&self, own: &str) -> Option<String> {
+        crate::text_lead::of_reader(self.source().unwrap_or(""), own).or_else(|| {
+            let think = self.inner.think_tags.as_ref().filter(|tags| tags.used);
+            let (open, close) = match think {
+                Some(tags) => (&tags.open, &tags.close),
+                None => {
+                    let (open, close) = self.inner.empty_thought.as_ref()?;
+                    (open, close)
+                }
+            };
+            let before = own.find(open.as_str()).map_or(own, |at| &own[..at]);
+            Some(format!("{before}{open}{close}"))
+        })
     }
 
     /// The tool-call grammar for a checkpoint served under
     /// `served_model`: what the TEMPLATE asks for when it asks for
     /// anything, else the name's family.
     ///
-    /// Template first, which is the opposite of `reasoning_format`'s
-    /// order and deliberate: a served name comes from `--alias` and can
+    /// Template first, as in [`Self::reasoning_format`]: a served name comes from `--alias` and can
     /// be anything, while a template that prints `<function=` has
     /// stated the grammar it will emit.
     pub(crate) fn tool_call_format(
@@ -639,17 +703,16 @@ fn operator_flags() -> anyhow::Result<frink_models::template_flags::TemplateFlag
 fn message_json(m: &ChatMessage, structured: bool) -> Value {
     let mut obj = Map::new();
     obj.insert("role".into(), json!(m.role));
-    let text = m
-        .content
-        .as_ref()
-        .map(crate::MessageContent::as_text)
-        .unwrap_or_default();
+    let content = || match &m.content {
+        Some(content) => content.as_json(),
+        None => json!(""),
+    };
     // Keys in llama.cpp's order (`common_chat_msg::to_json_oaicompat`):
     // role, content, the reasoning, `tool_call_id`, `tool_calls`. A
     // template that prints a message, or walks its items, shows it.
     let tool_calls = match (&m.tool_calls, structured) {
         (Some(calls), true) => {
-            obj.insert("content".into(), json!(text));
+            obj.insert("content".into(), content());
             Some(Value::Array(calls.iter().map(tool_call_json).collect()))
         }
         (Some(_), false) => {
@@ -657,7 +720,7 @@ fn message_json(m: &ChatMessage, structured: bool) -> Value {
             None
         }
         (None, _) => {
-            obj.insert("content".into(), json!(text));
+            obj.insert("content".into(), content());
             None
         }
     };
@@ -675,17 +738,8 @@ fn message_json(m: &ChatMessage, structured: bool) -> Value {
     if let Some(reasoning) = m.reasoning_content.as_deref().filter(|r| !r.is_empty()) {
         obj.insert("reasoning_content".into(), json!(reasoning));
         obj.insert("reasoning".into(), json!(reasoning));
-        // `thinking` has ONE exception, and it is a raise rather than a
-        // wrong render: gpt-oss's harmony template rejects an assistant
-        // turn that makes tool calls while carrying both visible text
-        // and thinking, because harmony puts those on channels that
-        // cannot both be final. Visible text wins -- it is what the
-        // user was actually shown -- and the other two spellings still
-        // carry the reasoning for every family that reads them.
-        let harmony_would_raise = m.tool_calls.is_some() && !text.is_empty();
-        if !harmony_would_raise {
-            obj.insert("thinking".into(), json!(reasoning));
-        }
+        // What a family cannot take beside it, `Reshape` removes.
+        obj.insert("thinking".into(), json!(reasoning));
     }
     if let Some(id) = &m.tool_call_id {
         obj.insert("tool_call_id".into(), json!(id));
@@ -875,18 +929,13 @@ fn probe_render<'a>(
     }
 }
 
-/// What the template's markers say about its chain of thought: a render
-/// with thinking on that contains `<think>` is the plain think block
-/// ([`crate::policy::parser::ReasoningFormat::Think`]). A render that
-/// fails, or shows no marker, implies nothing; the channel formats
-/// (harmony, Gemma-4, MiniMax-M3) are not inferred here because their
-/// names carry them and their markers are not a `<think>` pair.
-fn probe_implied_reasoning(
+/// Whether a render with thinking on holds `<think>`. This finds the
+/// templates that open the block themselves and never replay one.
+fn probe_opens_think(
     mut render: impl FnMut(&Map<String, Value>, Option<&[Value]>) -> Result<String, TemplateError>,
-) -> Option<crate::policy::parser::ReasoningFormat> {
-    let on = render(&crate::policy::effort::thinking_on_kwargs(), None).ok()?;
-    on.contains("<think>")
-        .then_some(crate::policy::parser::ReasoningFormat::Think)
+) -> bool {
+    render(&crate::policy::effort::thinking_on_kwargs(), None)
+        .is_ok_and(|on| on.contains(crate::policy::parser::ReasoningFormat::THINK_TAGS.0))
 }
 
 /// The render llama.cpp probes effort levels with
@@ -1109,10 +1158,10 @@ mod tests {
             tmpl.reasoning_format("Original"),
             Some(ReasoningFormat::Think)
         );
-        // The name still wins where it names a family the text cannot.
+        // A name of another family does not override what it shows.
         assert_eq!(
             tmpl.reasoning_format("gpt-oss-20b"),
-            Some(ReasoningFormat::GptOss)
+            Some(ReasoningFormat::Think)
         );
         let plain = PromptTemplate::from_gguf_metadata(
             Some("{{ messages[0].content }}"),
@@ -1325,7 +1374,7 @@ mod tests {
                 .expect("renders"),
             concat!(
                 r#"{"role": "assistant", "content": "hi", "reasoning_content": "why", "#,
-                r#""reasoning": "why", "tool_calls": ["#,
+                r#""reasoning": "why", "thinking": "why", "tool_calls": ["#,
                 r#"{"type": "function", "function": {"name": "f", "arguments": {"b": 1, "a": 2}}, "id": "call_0"}, "#,
                 r#"{"type": "function", "function": {"name": "g", "arguments": {}}}]}"#,
                 "\n",
@@ -1630,31 +1679,19 @@ mod tests {
         );
     }
 
-    /// The one case where a key is deliberately withheld. gpt-oss's
-    /// harmony template RAISES on an assistant turn that makes tool
-    /// calls while carrying both visible text and `thinking` -- the two
-    /// land on channels that cannot both be final -- so a replayed
-    /// agent turn would 500 the whole request rather than render
-    /// oddly. Visible text wins, and the other two spellings still
-    /// carry the reasoning for the families that read them.
+    /// A turn with a thought, text and a call keeps all three: LFM2.5 reads
+    /// only `thinking`, and prints it beside the text. Harmony, which cannot,
+    /// is `Reshape`'s to handle.
     #[test]
-    fn a_tool_call_turn_with_visible_text_withholds_only_the_harmony_spelling() {
+    fn a_tool_call_turn_with_visible_text_keeps_its_thought() {
         let mut m = msg("assistant", "checking the weather");
         m.reasoning_content = Some("I should call the tool".to_string());
         m.tool_calls = Some(vec![tool_call_in("get_weather", "{}")]);
-
         let json = message_json(&m, true);
-        assert!(
-            json.get("thinking").is_none(),
-            "harmony would raise on this turn"
-        );
-        assert_eq!(json["reasoning_content"], "I should call the tool");
-        assert_eq!(json["reasoning"], "I should call the tool");
-
-        // A tool-call turn with NO visible text is the ordinary harmony
-        // shape and keeps all three.
-        m.content = None;
-        assert_eq!(message_json(&m, true)["thinking"], "I should call the tool");
+        assert_eq!(json["content"], "checking the weather");
+        for key in ["reasoning_content", "reasoning", "thinking"] {
+            assert_eq!(json[key], "I should call the tool", "{key}");
+        }
     }
 
     /// Empty is not absent. A template that opens the family's thinking

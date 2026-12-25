@@ -240,21 +240,12 @@ impl SamplingDefaults {
                 return Err(format!("the default {name} is NaN, which samples nothing"));
             }
         }
-        // `--repeat-penalty`'s own check (`common/arg.cpp`).
-        if let Some(p) = repeat_penalty {
-            if !p.is_finite() || *p <= 0.0 || !(1.0 / p).is_finite() {
-                return Err(format!(
-                    "the default repeat_penalty {p} must be finite and greater than 0"
-                ));
-            }
-        }
-        for (name, value) in [
-            ("presence_penalty", presence_penalty),
-            ("frequency_penalty", frequency_penalty),
-        ] {
-            if value.is_some_and(|v| !v.is_finite()) {
-                return Err(format!("the default {name} must be finite"));
-            }
+        if let Some(why) = frink_models::sampling::penalty_refusal(
+            repeat_penalty.unwrap_or(1.0),
+            presence_penalty.unwrap_or(0.0),
+            frequency_penalty.unwrap_or(0.0),
+        ) {
+            return Err(format!("the default {why}"));
         }
         // `--repeat-last-n` and `--dry-penalty-last-n` throw on a
         // negative count upstream.

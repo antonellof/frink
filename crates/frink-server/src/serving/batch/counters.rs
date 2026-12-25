@@ -22,8 +22,8 @@ pub(super) struct Counters {
     /// Decoding rows evicted back to the queue to admit a waiting job.
     pub(super) preempted: AtomicU64,
     /// Sequences seated right now, decoding or still prefilling. A
-    /// gauge, stored by the worker after each flush and admission pass,
-    /// so it reads as of the last tick.
+    /// gauge, stored by the worker after each flush and admission pass, so
+    /// it reads as of the last tick, and as zero once nothing is left.
     pub(super) running: AtomicUsize,
 }
 

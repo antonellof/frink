@@ -72,7 +72,7 @@ fn flush_replies_on_each_rows_own_channel() {
     let (mut b, rb) = test_slot(5, 22);
     b.finish = Some(FinishReason::Stop);
     b.answer.visible.push_str("bee");
-    b.answer.generated_ids.push(7);
+    b.answer.tokens.generated_ids.push(7);
     let a = rows.insert(a);
     let b = rows.insert(b);
     let (c, _rc) = test_slot(7, 33);
@@ -113,7 +113,7 @@ fn a_finished_batched_row_reports_its_rates() {
     row.answer.prompt_tokens = 6;
     row.answer.clock.prefill_finished();
     row.answer.clock.token();
-    row.answer.generated_ids.push(7);
+    row.answer.tokens.generated_ids.push(7);
     row.finish = Some(FinishReason::Stop);
     rows.insert(row);
     rows.flush_finished(&no_budget());

@@ -19,8 +19,13 @@ are the ones worth reading twice.
 
 - **Images on the KV pool** (#407): `--mmproj` runs beside
   `FRINK_KV_POOL_BLOCKS` and `FRINK_KV_BYTE_BUDGET`. A prompt the pool
-  could never hold is refused before its images are encoded. The paged
-  store and a draft model are still refused at startup.
+  could never hold is refused before its images are encoded.
+- **Images on the paged store** (#407): `--mmproj` runs beside
+  `FRINK_PAGED_KV_BLOCKS`, on the private loop and under continuous
+  batching. The prefix tree holds an image's rows under its file's
+  SHA-256, so a later turn neither encodes nor prefills them again. Of
+  the things `--mmproj` could not run beside on the CPU and Metal, a draft
+  model is left.
 - **Gemma 4's tool calls under `tool_choice: "auto"` match the shape of
   their schema** (#898), under llama.cpp's own grammar. The template
   selects the format, so a Gemma 4 file served under any name has its
@@ -48,6 +53,31 @@ are the ones worth reading twice.
   `object` and `array` arguments, which were a 400, now work, and their
   shape is enforced. A schema with an unknown `type` or a `$ref` to
   nothing leaves that tool's arguments free instead of a 400.
+- **A request the paged store could never hold is a 400** (#407), of text
+  too. With `FRINK_PAGED_KV_BLOCKS` set, one whose prompt and `max_tokens`
+  need more blocks than the whole store has was a 503 "retry shortly",
+  which no retry could satisfy. Under `FRINK_CB_PREEMPT_AFTER_TICKS` a
+  batched text request is refused only when its prompt alone cannot fit.
+- **`n` and `best_of` under continuous batching** (#971), on both KV stores
+  and for image prompts. The prompt is prefilled once and each answer is a
+  row of its own, with the private loop's seeds, so the answers are the
+  same on both. A request waits for a seat and the KV of every answer at
+  once, and each is cut to the length that lets them all fit. More answers
+  than `-np` are a 400 that names it, as on llama-server, and so is a
+  prompt that leaves one of them no room. Until now the batch answered with
+  one choice and a 200.
+- **What continuous batching cannot serve is a 501 that names it** (#911):
+  `prompt_logprobs`, and `echo` with `logprobs`. Until now the batch left
+  the prompt's scores empty and said 200.
+- **Fields no loop honoured are a 501 too** (#911): `logprobs` on a chat
+  stream, whose chunks never carried it; `best_of` above `n` on a chat
+  stream, which streamed every candidate unranked; `logprobs` on
+  `/completion`, llama-server's other name for `n_probs`; and
+  `prompt_logprobs` on a dedicated engine. `null` in any option `/completion`
+  refuses now reads as absent, as upstream.
+- **A request with `logprobs` keeps far less per token** (#911): the chosen
+  token and the 20 likeliest, where it kept the whole vocabulary's
+  probabilities until the answer was rendered. The answer is the same.
 
 ### Fixed
 
@@ -56,13 +86,57 @@ are the ones worth reading twice.
   Falcon, StarCoder, StarCoder2, CodeShell, BLOOM and the BERT encoders now
   take the table's answer, as the vision towers did. Gemma's and Grok's
   gated GELU still runs the formula.
+- **`FRINK_CUDA_GQA=1` sends a head wider than 256 to the host kernel.**
+  `gqa_decode` accumulates into 8 values per lane, which is 256 per head.
+  The full-upload launcher refused a wider head; the resident one, tried
+  first, launched it and wrote past the array.
+- **`FRINK_CUDA_GQA=1` applies the attention logit softcap** (#962). The
+  CUDA `gqa_decode` kernel went from the scaled score straight to the
+  softmax, so a capped model's full-attention layers ran uncapped on
+  decode, with nothing to say so. On `grok_tiny.gguf` at its own cap of 30,
+  13 of 32 greedy tokens differed from the host kernel. The kernel now caps
+  each score as the host and `decode_attn` do, and matches the host to
+  within 5e-7 on that fixture on an NVIDIA GB10. A silent wrong answer, off
+  by default.
 - **A tool call that a continued message had begun is returned as a call**
   (#941). When an assistant message stopped inside a call, the rest came
   back as text in `content`. A stream now sends the rest of the arguments
   under that call's index.
+- **Thoughts are recognised whatever the model is called** (#963). The
+  reasoning family came from the served name first, so Qwen3, GLM-4.6 and
+  MiniMax-M3 under an `--alias` returned their thought in `content`, and
+  the reasoning budget and `reasoning_tokens` did not apply. It now comes
+  from the chat template, as in llama.cpp, and from the name only where the
+  template shows nothing.
+- **`reasoning_tokens` covers every answer** (#971). With `n` or `best_of`
+  above 1 it counted the first answer's thought only, beside a
+  `completion_tokens` that counts them all.
+- **An answer can be continued on MiniMax-M2, DeepSeek V3.2 and V4**
+  (#963). It was a 501 under the model's own name. With thinking off,
+  their whole answer also came back as `reasoning_content`; whether a reply
+  starts inside the thought is now read from the prompt.
+- **A continued text no longer lands inside a thought** (#964). When an
+  assistant message with text and no thought is continued, the prompt now
+  closes an empty thought first, or writes the answer's header, as
+  llama.cpp does. On Cohere2 MoE, K2 Horizon, Kimi K3, Olala and
+  Apriel 1.6 the text stood in an open thought. On Kimi K2, LFM2, LFM2.5,
+  Granite 3.3, Seed-OSS, Command R7B, LLM-jp 4.1, Muse Spark,
+  Functionary v3.2 and DeepSeek V4 the block or header was missing or
+  wrong.
+- **A continued thought has the whitespace its template writes** (#956).
+  When a message with a thought is continued, the thought now stands in the
+  prompt as llama.cpp writes it: Qwen3 gets a newline after `<think>` and
+  before `</think>`, and an empty line after it. frink left them out, so
+  the model continued from a prompt it was not trained on. A checkpoint
+  whose name suggests a thinking model but whose template has no
+  `<think>` gets no empty block any more, and a thought to continue there
+  is a 501.
 - **A schema whose `$ref` leads only to itself is a 400** (#898), as in
   llama-server, in `response_format` as in a tool's `parameters`, where it
   names the tool. It was a 500.
+- **`GET /slots` shows an idle server as idle** (#976). Under continuous
+  batching the seats of the last request stayed `is_processing` after its
+  answer, until the next request came.
 - **A forced Gemma 4 call can follow a continued thought** (#898). With a
   thought to continue and a forced `tool_choice`, the model could not go
   on with it: it had to open another or call at once. Where the continued
@@ -77,12 +151,64 @@ are the ones worth reading twice.
   pages back. A load of a model whose KV rows do not fit the store is
   refused by name; it used to be swapped in, and then every request
   failed.
+- **Text parts of one message are no longer run together (#957).** `content`
+  sent as several text parts was joined with nothing between them, so the
+  last word of one ran into the first of the next. A template that reads a
+  list now gets the list and any other gets the parts joined with a newline,
+  as in llama-server, on `/v1/chat/completions`, `/v1/responses` and
+  `/v1/messages`. A `function_call_output` sent as a list reaches the model
+  as its text; it was JSON. `thinking` blocks of one turn are joined with
+  nothing, as in llama-server. The JSON-mode hint was lost when the system
+  message was a list.
+- **A content part of an unknown type is a 400 that names it (#954)** on
+  `/v1/chat/completions` and `/v1/responses`. It was dropped and the request
+  answered 200 unless the same message held an image. A `tool_reference`, and
+  an image in a Responses `system` or `developer` item, were dropped too and
+  are a 501.
 - **Qwen3.5 and Mamba blocks run ggml's SiLU and key norm** (#927). On
   the CPU the gated delta net, KDA and the three Mamba blocks took libm's
   `exp` for every SiLU, and the delta net kept its epsilon outside the
   root of the query and key norm. Both are the pin's now, the norm on
   Metal and Vulkan too. Small Qwen3.5, Qwen3-Next and Clover MoE files
   are bit-exact against a native libllama on the CPU now.
+- **Mamba's state-space scan rounds as ggml's** (#945). On the CPU it was
+  up to 2.4e-7 off once it had a state to carry. It now fuses its products
+  where the reference's compilers do, on arm64 and x86, and the small
+  Mamba and Mamba-2 files are bit-exact against a native libllama.
+- **Fields continuous batching accepted and ignored** (#911). `logprobs`
+  came back with empty arrays, `truncate_prompt_tokens` ran the whole prompt,
+  `skip_special_tokens: false` dropped the end marker, and an answer cut off
+  inside a character lost its last bytes instead of ending in U+FFFD. Both
+  loops now take each token through the same code.
+- **Fields ignored on both loops** (#911). Chat dropped
+  `truncate_prompt_tokens`. `/completion` dropped it, `allowed_token_ids`,
+  `bad_words`, `cache_salt` and `skip_special_tokens`. A dedicated engine
+  dropped `truncate_prompt_tokens` and returned `logprobs` empty. All are
+  served now.
+- **`logit_bias` is added before the penalties on the server (#953)**, on
+  both loops, as in llama.cpp's chain and `frink run -l`. It was added after
+  them, so a request with a bias and a repetition, presence or frequency
+  penalty could draw other tokens. The scores match libllama's bit for bit on
+  the new golden. A `repeat_penalty` of 0 or below, which would undo a ban
+  made of a bias, is a 400 on every route and an error in the CLI.
+- **`/completion` and `/infill` ignore no field llama-server reads (#955).**
+  `max_tokens`, `max_completion_tokens` and `repetition_penalty` are served
+  as its other names for `n_predict` and `repeat_penalty`; a request that
+  sent one ran to the end of the context, or without the penalty.
+  `n_discard`, `backend_sampling`, `grammar_lazy`, `grammar_triggers`,
+  `preserved_tokens`, `reasoning_control` and `reasoning_budget_tokens` are a
+  501 where they ask for something. A negative `t_max_predict_ms`,
+  llama-server's default, is no longer refused.
+- **Tokens a checkpoint says never to sample are never sampled (#958).**
+  `tokenizer.ggml.suppress_tokens`, which llama.cpp's converter writes for
+  Gemma 4 Unified, MiniMax-Text-01 and MiniMax-M1, was not read, so frink
+  could answer with one. `frink` and the server now ban them where llama.cpp
+  does, with the logit bias. A malformed key refuses the file.
+- **A replayed turn with text and a tool call reaches the template as
+  llama.cpp sends it (#967).** LFM2.5 lost the thought. gpt-oss and LLM-jp 4.1,
+  whose templates refuse the three together, got the text and lost the
+  thought; they now get the thought, as in llama-server. After a result that
+  answers such a turn, Gemma 4's prompt did not open the model's next turn.
 
 ## [0.80.0] - 2026-12-20
 

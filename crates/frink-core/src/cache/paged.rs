@@ -31,6 +31,7 @@ pub struct PagedKvStore {
     k: KvBuf, // [total_blocks * block_size, n_kv_heads, head_dim], flattened
     v: KvBuf, // [total_blocks * block_size, n_kv_heads, v_head_dim], flattened
     free_block_ids: Vec<usize>,
+    total_blocks: usize,
 }
 
 impl PagedKvStore {
@@ -64,6 +65,7 @@ impl PagedKvStore {
             // block IDs -- not load-bearing for correctness (any free ID
             // works), just makes manual debugging/inspection saner.
             free_block_ids: (0..total_blocks).rev().collect(),
+            total_blocks,
         }
     }
 
@@ -73,6 +75,11 @@ impl PagedKvStore {
 
     pub fn free_block_count(&self) -> usize {
         self.free_block_ids.len()
+    }
+
+    /// Every block, free or held.
+    pub fn total_blocks(&self) -> usize {
+        self.total_blocks
     }
 
     pub fn n_kv_heads(&self) -> usize {
@@ -236,6 +243,8 @@ pub struct PagedKvCache {
     /// holds rows and a Mamba layer has none. Same rules as
     /// `KvCache::recurrent`.
     pub recurrent: Option<crate::recurrent_state::RecurrentState>,
+    /// `KvCache::position_lag`, for the contiguous copy a prefill runs on.
+    lag: super::position_lag::Lag,
 }
 
 impl PagedKvCache {
@@ -244,7 +253,18 @@ impl PagedKvCache {
             block_table: Vec::new(),
             seq_len: 0,
             recurrent: None,
+            lag: Default::default(),
         }
+    }
+
+    /// See `KvCache::resume_at`.
+    pub fn resume_at(&mut self, next: usize) {
+        self.lag.resume_at(self.seq_len, next);
+    }
+
+    /// See `KvCache::position_lag`.
+    pub fn position_lag(&self) -> usize {
+        self.lag.now()
     }
 
     /// See `KvCache::can_truncate_to`.
@@ -281,6 +301,7 @@ impl PagedKvCache {
         if new_seq_len == 0 {
             self.recurrent = None;
         }
+        self.lag.cut_to(new_seq_len);
         self.seq_len = new_seq_len;
     }
 
@@ -515,7 +536,32 @@ impl PagedKvCache {
         // absolute offset (#61). See `KvCache::forbid_eviction`.
         cache.forbid_eviction();
         cache.recurrent = self.recurrent.clone();
+        cache.lag = self.lag.clone();
         cache
+    }
+
+    /// Takes over the `count` rows that were appended to `copy` since it
+    /// was [`Self::to_contiguous`]'s, and what it holds beside its rows:
+    /// a recurrent layer's state and the lag an image left.
+    pub fn append_from(
+        &mut self,
+        store: &mut PagedKvStore,
+        copy: &KvCache,
+        count: usize,
+    ) -> Result<(), PagedStoreExhausted> {
+        let (k, v) = (
+            self.seq_len * store.k_width(),
+            self.seq_len * store.v_width(),
+        );
+        self.append_contiguous(
+            store,
+            copy.k_rows().slice(k..copy.k.len()),
+            copy.v_rows().slice(v..copy.v.len()),
+            count,
+        )?;
+        self.recurrent = copy.recurrent.clone();
+        self.lag = copy.lag.clone();
+        Ok(())
     }
 
     /// Appends `count` positions' worth of contiguous K/V rows, the
@@ -780,6 +826,14 @@ impl SharedPagedKv {
         for ((store, &s), &d) in guards.iter_mut().zip(&from).zip(&to) {
             store.copy_block(s, d);
         }
+    }
+
+    /// Groups an idle store could allocate.
+    pub fn total_groups(&self) -> usize {
+        (0..self.layers.len())
+            .map(|l| self.read(l).total_blocks())
+            .min()
+            .unwrap_or(0)
     }
 
     /// Groups that could still be allocated, bounded by the layer with

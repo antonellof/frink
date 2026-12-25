@@ -58,10 +58,15 @@ use crate::sampling_knobs::SamplingKnobs;
 use crate::{unsupported_feature, ApiError, AppState};
 
 pub(crate) mod infill;
+#[cfg(test)]
+mod schema_tests;
 mod serve;
+mod unsupported;
 mod wire;
 
 use serve::{serve, Arrival, CompletionPrompt};
+use unsupported::UNSUPPORTED;
+pub(crate) use unsupported::{inert_number, inert_when_false};
 
 /// llama.cpp's `n_predict` default and its spelling of "no limit"
 /// (`tools/server/README.md`). Kept as a named constant because an
@@ -69,170 +74,6 @@ use serve::{serve, Arrival, CompletionPrompt};
 /// frink's own default would be the silent-reinterpretation the task
 /// this endpoint closes is about.
 pub(crate) const N_PREDICT_UNBOUNDED: i64 = -1;
-
-/// One llama.cpp option frink does not implement.
-struct Unsupported {
-    /// The wire field.
-    field: &'static str,
-    /// The value at which this option does nothing upstream. A request
-    /// that sends it is asking for nothing and is served.
-    inert: Inert,
-    /// What frink is missing, said in the refusal.
-    missing: &'static str,
-}
-
-/// The shape of "this option is switched off".
-enum Inert {
-    Num(f64),
-    False,
-    /// Absent, or present and empty. Used for list-valued options.
-    EmptyList,
-}
-
-impl Unsupported {
-    fn is_inert(&self, value: &Value) -> bool {
-        match &self.inert {
-            Inert::Num(off) => value
-                .as_f64()
-                .is_some_and(|v| (v - off).abs() < f64::EPSILON),
-            Inert::False => value.as_bool() == Some(false),
-            Inert::EmptyList => match value {
-                Value::Null => true,
-                Value::Array(items) => items.is_empty(),
-                Value::Object(fields) => fields.is_empty(),
-                _ => false,
-            },
-        }
-    }
-}
-
-/// The number at which `/completion` serves `field` without it asking
-/// for anything, for `/props` to report as the default: a client that
-/// sends `/props`' defaults back to `/completion` is then served. `None`
-/// for a field the table does not hold as a number.
-pub(crate) fn inert_number(field: &str) -> Option<f64> {
-    match UNSUPPORTED.iter().find(|o| o.field == field)?.inert {
-        Inert::Num(v) => Some(v),
-        Inert::False | Inert::EmptyList => None,
-    }
-}
-
-/// Whether `field` is a switch `/completion` serves at `false`, for the
-/// same reason as [`inert_number`].
-pub(crate) fn inert_when_false(field: &str) -> bool {
-    UNSUPPORTED
-        .iter()
-        .any(|o| o.field == field && matches!(o.inert, Inert::False))
-}
-
-const fn off_at(field: &'static str, off: f64, missing: &'static str) -> Unsupported {
-    Unsupported {
-        field,
-        inert: Inert::Num(off),
-        missing,
-    }
-}
-
-const fn off_when_false(field: &'static str, missing: &'static str) -> Unsupported {
-    Unsupported {
-        field,
-        inert: Inert::False,
-        missing,
-    }
-}
-
-const fn off_when_empty(field: &'static str, missing: &'static str) -> Unsupported {
-    Unsupported {
-        field,
-        inert: Inert::EmptyList,
-        missing,
-    }
-}
-
-/// Every llama.cpp `/completion` option this server does not implement,
-/// with the value at which it asks for nothing.
-///
-/// Read this table as the honest support matrix for the endpoint: a
-/// field that is neither here nor in [`CompletionRequest`] is one
-/// llama.cpp does not define either, and is ignored exactly as upstream
-/// ignores it.
-const UNSUPPORTED: &[Unsupported] = &[
-    off_at("mirostat", 0.0, "mirostat sampling is not implemented"),
-    off_at(
-        "n_probs",
-        0.0,
-        "per-token logprobs are not implemented; the sampler does not publish the \
-         candidate distribution",
-    ),
-    off_when_false(
-        "post_sampling_probs",
-        "per-token probabilities are not implemented; the sampler does not publish the \
-         candidate distribution",
-    ),
-    off_at(
-        "min_keep",
-        0.0,
-        "the min-keep floor is not implemented; this engine's truncation filters have no \
-         minimum-candidate guarantee",
-    ),
-    off_when_false(
-        "return_tokens",
-        "raw generated token ids are not returned; the decode loop hands this layer text, \
-         not ids",
-    ),
-    off_at(
-        "n_indent",
-        0.0,
-        "indentation-aware stopping is not implemented",
-    ),
-    off_at(
-        "n_keep",
-        0.0,
-        "context-shift retention is not implemented: frink refuses a request that does not \
-         fit its context rather than discarding tokens from the middle of it, so there is \
-         nothing for n_keep to protect",
-    ),
-    off_at(
-        "n_cmpl",
-        1.0,
-        "more than one completion per prompt is not implemented; send the request again",
-    ),
-    off_at(
-        "n_cache_reuse",
-        0.0,
-        "cache reuse via KV shifting is not implemented; frink's radix prefix cache reuses \
-         a shared PREFIX only",
-    ),
-    off_at(
-        "t_max_predict_ms",
-        0.0,
-        "a wall-clock limit on generation is not implemented; bound the work with n_predict",
-    ),
-    off_at(
-        "id_slot",
-        -1.0,
-        "this server has no slots to pin a request to; concurrency is per request, not per \
-         slot",
-    ),
-    off_when_empty(
-        "response_fields",
-        "response field projection is not implemented; the whole object is returned",
-    ),
-    off_when_false(
-        "return_progress",
-        "prompt-processing progress frames are not implemented",
-    ),
-    off_when_false(
-        "timings_per_token",
-        "per-token timings are not implemented; `timings` is reported once, on the final \
-         frame",
-    ),
-    off_when_empty(
-        "sse_ping_interval",
-        "the keepalive interval is fixed at 15s for every stream this server serves and is \
-         not settable per request",
-    ),
-];
 
 /// llama.cpp's native completion request.
 ///
@@ -254,6 +95,12 @@ pub(crate) struct CompletionRequest {
     /// nothing". See [`CompletionRequest::budget`].
     #[serde(default)]
     n_predict: Option<i64>,
+    /// Upstream's other names for `n_predict`, read in this order when it
+    /// is absent (`add_alias`, `server-schema.cpp:46`).
+    #[serde(default)]
+    max_completion_tokens: Option<i64>,
+    #[serde(default)]
+    max_tokens: Option<i64>,
     #[serde(default)]
     stream: Option<bool>,
     /// llama.cpp's per-request `lora: [{id, scale}]`; see
@@ -284,6 +131,9 @@ pub(crate) struct CompletionRequest {
     /// llama.cpp's spelling of `repetition_penalty`.
     #[serde(default)]
     repeat_penalty: Option<f32>,
+    /// Upstream's other name for it, read when `repeat_penalty` is absent.
+    #[serde(default)]
+    repetition_penalty: Option<f32>,
     /// The window the penalties look back over. `-1` is upstream's
     /// "the whole context", refused below because frink needs a
     /// concrete count.
@@ -399,7 +249,7 @@ impl CompletionRequest {
             top_p: self.top_p,
             min_p: self.min_p,
             top_k: self.top_k,
-            repetition_penalty: self.repeat_penalty,
+            repetition_penalty: self.repeat_penalty.or(self.repetition_penalty),
             presence_penalty: self.presence_penalty,
             frequency_penalty: self.frequency_penalty,
             penalty_last_n,
@@ -413,17 +263,25 @@ impl CompletionRequest {
         Ok(knobs)
     }
 
-    /// `n_predict`, read as llama.cpp defines it.
+    /// `n_predict` under any of its names, read as llama.cpp defines it.
     fn budget(&self) -> Result<Budget, ApiError> {
-        match self.n_predict.unwrap_or(N_PREDICT_UNBOUNDED) {
+        let (name, asked) = [
+            ("n_predict", self.n_predict),
+            ("max_completion_tokens", self.max_completion_tokens),
+            ("max_tokens", self.max_tokens),
+        ]
+        .into_iter()
+        .find_map(|(name, n)| n.map(|n| (name, n)))
+        .unwrap_or(("n_predict", N_PREDICT_UNBOUNDED));
+        match asked {
             N_PREDICT_UNBOUNDED => Ok(Budget::UntilContextFull),
             n if n >= 0 => Ok(Budget::Fixed(n as usize)),
             other => Err(crate::invalid_request(
                 &format!(
-                    "`n_predict` must be -1 (until the context is full) or a non-negative \
+                    "`{name}` must be -1 (until the context is full) or a non-negative \
                      count; got {other}"
                 ),
-                "n_predict",
+                name,
             )),
         }
     }
@@ -463,9 +321,12 @@ impl CompletionRequest {
         self.unimplemented.refuse(frink_api::routes::COMPLETION)?;
         for option in UNSUPPORTED {
             let sent = self.extra.get(option.field);
+            // `logprobs` is read only when `n_probs` is absent.
+            let outranked = option.field == "logprobs"
+                && self.extra.get("n_probs").is_some_and(|v| !v.is_null());
             let asked_for_something = match sent {
                 None => false,
-                Some(value) => !option.is_inert(value),
+                Some(value) => !outranked && !option.is_inert(value),
             };
             if asked_for_something {
                 return Err(unsupported_feature(&format!(
@@ -778,6 +639,7 @@ mod tests {
         let asking: &[(&str, Value)] = &[
             ("mirostat", json!(2)),
             ("n_probs", json!(5)),
+            ("logprobs", json!(5)),
             ("post_sampling_probs", json!(true)),
             ("min_keep", json!(1)),
             ("return_tokens", json!(true)),
@@ -786,6 +648,13 @@ mod tests {
             ("n_cmpl", json!(4)),
             ("n_cache_reuse", json!(256)),
             ("t_max_predict_ms", json!(5000)),
+            ("n_discard", json!(8)),
+            ("backend_sampling", json!(true)),
+            ("grammar_lazy", json!(true)),
+            ("grammar_triggers", json!([{"type": 1, "value": "x"}])),
+            ("preserved_tokens", json!(["<x>"])),
+            ("reasoning_control", json!(true)),
+            ("reasoning_budget_tokens", json!(64)),
             ("id_slot", json!(3)),
             ("response_fields", json!(["content"])),
             ("return_progress", json!(true)),

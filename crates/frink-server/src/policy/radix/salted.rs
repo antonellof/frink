@@ -53,6 +53,7 @@ use std::sync::Arc;
 
 use frink_models::prefix_cache::Scope;
 
+use super::rows::RowsRef;
 use super::{align_down, NodeId, RadixCache};
 
 /// A node, and which namespace's tree it lives in.
@@ -136,13 +137,17 @@ impl SaltedRadix {
             .expect("a handle names a namespace that holds its node")
     }
 
-    /// The longest already-computed prefix of `input_ids` IN THIS
+    /// The longest already-computed prefix of `rows` IN THIS
     /// namespace. Asking creates none, as [`Self::cached_len`] does not.
-    pub fn match_prefix(&mut self, scope: &Arc<Scope>, input_ids: &[u32]) -> SaltedMatch {
+    pub fn match_prefix<'a>(
+        &mut self,
+        scope: &Arc<Scope>,
+        rows: impl Into<RowsRef<'a>>,
+    ) -> SaltedMatch {
         let found = self
             .namespaces
             .get_mut(scope)
-            .map(|cache| cache.match_prefix(input_ids))
+            .map(|cache| cache.match_prefix(rows))
             .filter(|m| m.cached_len > 0);
         SaltedMatch {
             cached_len: found.as_ref().map_or(0, |m| m.cached_len),
@@ -153,36 +158,37 @@ impl SaltedRadix {
         }
     }
 
-    /// How much of `input_ids` this namespace already holds, without
+    /// How much of `rows` this namespace already holds, without
     /// touching any tree.
     ///
     /// `&self`, deliberately: an admission policy ranks jobs it may
     /// not admit, and a peek that created a namespace would make the
     /// map grow with every scope that was ever CONSIDERED. A namespace
     /// nobody has stored into holds nothing, which is the same answer.
-    pub fn cached_len(&self, scope: &Arc<Scope>, input_ids: &[u32]) -> usize {
+    pub fn cached_len<'a>(&self, scope: &Arc<Scope>, rows: impl Into<RowsRef<'a>>) -> usize {
         self.namespaces
             .get(scope)
-            .map(|c| c.peek_cached_len(input_ids))
+            .map(|c| c.peek_cached_len(rows))
             .unwrap_or(0)
     }
 
     /// Takes nothing from a retired model (a request that was still
     /// running on it when it was swapped out), nor less than a page.
-    pub fn insert_prefix(
+    pub fn insert_prefix<'a>(
         &mut self,
         scope: &Arc<Scope>,
-        input_ids: &[u32],
+        rows: impl Into<RowsRef<'a>>,
         indices: &[u32],
     ) -> SaltedInsert {
-        let pages = align_down(input_ids.len(), self.page_size);
+        let rows = rows.into();
+        let pages = align_down(rows.len(), self.page_size);
         if pages == 0 || self.retired.contains(&scope.model) {
             return SaltedInsert {
                 cached_len: 0,
                 inserted_len: 0,
             };
         }
-        let r = self.tree(scope).insert_prefix(input_ids, indices);
+        let r = self.tree(scope).insert_prefix(rows, indices);
         SaltedInsert {
             cached_len: r.cached_len,
             inserted_len: r.inserted_len,

@@ -21,7 +21,8 @@
 //! `supports_thinking` (the default of `enable_thinking`) is held to
 //! llama.cpp's own answer wherever the template reads the variable, and
 //! the effort levels frink probes (what `/v1/models` advertises) to its
-//! `reasoning_effort_levels`.
+//! `reasoning_effort_levels`, and what a template is given a message's
+//! content as (a string, a list of parts, or either) to its capabilities.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -45,6 +46,9 @@ struct Shape {
     name: String,
     flags: Vec<String>,
     body: Value,
+    /// The only templates it is asked of, by name; every one when absent.
+    #[serde(default)]
+    templates: Option<Vec<String>>,
 }
 
 fn spec() -> Spec {
@@ -52,28 +56,77 @@ fn spec() -> Spec {
         .expect("tests/llama_renders/shapes.json")
 }
 
+/// A served name that says nothing about the model.
+const UNNAMED: &str = "oracle";
+
 /// What this server renders for one request, or why it refuses.
 fn frink_prompt(source: &str, spec: &Spec, shape: &Shape) -> Result<String, String> {
+    frink_prompt_as(UNNAMED, source, spec, shape)
+}
+
+/// [`frink_prompt`] for a checkpoint served as `name`, which only a
+/// continued message's render reads: a name can say which format a thought
+/// has.
+fn frink_prompt_as(name: &str, source: &str, spec: &Spec, shape: &Shape) -> Result<String, String> {
     let argv = std::iter::once("frink-server".to_string()).chain(shape.flags.iter().cloned());
     let args = crate::ServerArgs::try_parse_from(argv).map_err(|e| format!("flags: {e}"))?;
     let flags = crate::cli::template_flags(&args).map_err(|e| format!("flags: {e}"))?;
     let template =
         PromptTemplate::as_served(source, &spec.bos_token, &spec.eos_token, flags.kwargs);
     let mut body = shape.body.clone();
-    body["model"] = Value::from("oracle");
+    body["model"] = Value::from(name);
+    send_images(&mut body);
     let request: ChatCompletionRequest =
         serde_json::from_value(body).map_err(|e| format!("body: {e}"))?;
     let kwargs = request.resolve_template_kwargs(&template);
     request
-        .render_prompt(
-            &request.messages,
-            &template,
-            &request.tools,
-            kwargs,
-            "oracle",
-        )
-        .map(crate::prompt_input::RenderedPrompt::into_text)
+        .render_prompt(&request.messages, &template, &request.tools, kwargs, name)
+        .map(|prompt| {
+            let marker = prompt.media().map(|m| m.marker.clone());
+            let text = prompt.into_text();
+            marker.map_or(text.clone(), |m| text.replace(&m, MARKER))
+        })
         .map_err(|e| format!("{e:?}"))
+}
+
+/// The marker the shapes put where an image goes.
+const MARKER: &str = "<__media__>";
+
+/// A shape holds llama.cpp's own `media_marker` part, what its server has
+/// made of an image before it renders. A client sends an image, so each is
+/// put back as one, for this server to make the marker of.
+fn send_images(body: &mut Value) {
+    let messages = body["messages"].as_array_mut().expect("messages");
+    for part in messages
+        .iter_mut()
+        .filter_map(|m| m["content"].as_array_mut())
+        .flatten()
+        .filter(|part| part["type"] == "media_marker")
+    {
+        *part = serde_json::json!({"type": "image_url",
+            "image_url": {"url": crate::media::tests::png_data_uri("small")}});
+    }
+}
+
+/// Where frink gives a template its content in another shape than
+/// llama.cpp does.
+fn content_disagreement(dir: &Path, name: &str, source: &str, spec: &Spec) -> Option<String> {
+    use frink_models::chat_template::content::ContentShape;
+    let llama = std::fs::read_to_string(dir.join(name).join("content")).ok()?;
+    let template = frink_models::chat_template::ChatTemplate::from_jinja(source).ok()?;
+    let frink = frink_models::chat_template::reshape::Reshape::for_template(
+        &template,
+        Some(&spec.bos_token),
+        Some(&spec.eos_token),
+    )
+    .content;
+    let same = match llama.trim() {
+        "parts" => frink == ContentShape::Parts,
+        "either" => frink == ContentShape::Either,
+        // "neither" is TranslateGemma's, whose own rewrite joins the parts.
+        _ => frink == ContentShape::Text,
+    };
+    (!same).then(|| format!("frink gives content as {frink:?}, llama.cpp {llama}"))
 }
 
 /// Where frink's `supports_thinking` is not llama.cpp's, on a template
@@ -122,11 +175,23 @@ fn frink_levels(source: &str, spec: &Spec) -> Vec<String> {
         .collect()
 }
 
-/// libllama's answer, as `chat_renders.py` wrote it.
-fn llama_prompt(dir: &Path, template: &str, shape: &str) -> Result<String, String> {
+/// libllama's answer, as `chat_renders.py` wrote it, or a refusal where
+/// the template dropped or repeated an image: llama-server counts the
+/// markers when it tokenizes the prompt (`mtmd_tokenize`).
+fn llama_prompt(dir: &Path, template: &str, shape: &Shape) -> Result<String, String> {
     let rendered = dir.join(template);
+    let images = shape.body.to_string().matches(MARKER).count();
+    let shape = &shape.name;
     match std::fs::read(rendered.join(format!("{shape}.prompt"))) {
-        Ok(bytes) => Ok(String::from_utf8(bytes).expect("a render is UTF-8")),
+        Ok(bytes) => {
+            let prompt = String::from_utf8(bytes).expect("a render is UTF-8");
+            match prompt.matches(MARKER).count() {
+                markers if markers != images => {
+                    Err(format!("{markers} markers for {images} images"))
+                }
+                _ => Ok(prompt),
+            }
+        }
         Err(_) => Err(
             std::fs::read_to_string(rendered.join(format!("{shape}.error")))
                 .unwrap_or_else(|_| panic!("{template}/{shape}: neither .prompt nor .error")),
@@ -153,9 +218,25 @@ fn first_difference(frink: &str, llama: &str) -> String {
     )
 }
 
+/// Where frink's prompt, or its refusal, is not llama.cpp's.
+fn difference(frink: Result<String, String>, llama: &Result<String, String>) -> Option<String> {
+    match (frink, llama) {
+        (Ok(a), Ok(b)) if a == *b => None,
+        (Err(_), Err(_)) => None,
+        (Ok(a), Ok(b)) => Some(first_difference(&a, b)),
+        (Err(e), Ok(_)) => Some(format!("frink refuses what llama.cpp renders: {e}")),
+        (Ok(_), Err(e)) => Some(format!(
+            "frink renders what llama.cpp refuses: {}",
+            e.trim()
+        )),
+    }
+}
+
 /// The renders in `dir`: how many (template, request) pairs were
 /// compared, the templates, and each pair where frink and libllama
-/// disagree, keyed `template/request`.
+/// disagree, keyed `template/request`. Each is rendered for a checkpoint
+/// served under the template's name and under [`UNNAMED`]; the key of a
+/// difference under one of them only ends in `:named` or `:unnamed`.
 struct Census {
     checked: usize,
     templates: BTreeSet<String>,
@@ -180,23 +261,37 @@ fn census_of(dir: &Path) -> Census {
         let name = path.file_stem().unwrap().to_str().unwrap().to_string();
         let source = std::fs::read_to_string(path).unwrap();
         for shape in &spec.shapes {
+            if shape.templates.as_ref().is_some_and(|t| !t.contains(&name)) {
+                continue;
+            }
             census.checked += 1;
-            let line = match (
-                frink_prompt(&source, &spec, shape),
-                llama_prompt(dir, &name, &shape.name),
-            ) {
-                (Ok(a), Ok(b)) if a == b => continue,
-                (Err(_), Err(_)) => continue,
-                (Ok(a), Ok(b)) => first_difference(&a, &b),
-                (Err(e), Ok(_)) => format!("frink refuses what llama.cpp renders: {e}"),
-                (Ok(_), Err(e)) => format!("frink renders what llama.cpp refuses: {}", e.trim()),
+            let llama = llama_prompt(dir, &name, shape);
+            let differs = |served: &str| {
+                let frink = frink_prompt_as(served, &source, &spec, shape);
+                difference(frink, &llama)
             };
-            census.differ.insert(format!("{name}/{}", shape.name), line);
+            // A difference under one name only has a key of its own, so
+            // listing it hides nothing under the other.
+            let (key, line) = match (differs(&name), differs(UNNAMED)) {
+                (None, None) => continue,
+                (Some(line), None) => (":named", format!("served as {name}: {line}")),
+                (None, Some(line)) => (":unnamed", format!("served as {UNNAMED}: {line}")),
+                (Some(named), Some(other)) if named == other => ("", named),
+                (Some(named), Some(other)) => (
+                    "",
+                    format!("served as {name}: {named}; served as {UNNAMED}: {other}"),
+                ),
+            };
+            let key = format!("{name}/{}{key}", shape.name);
+            census.differ.insert(key, line);
         }
         if let Some(line) = thinking_disagreement(dir, &name, &source, &spec) {
             census
                 .differ
                 .insert(format!("{name}/supports_thinking"), line);
+        }
+        if let Some(line) = content_disagreement(dir, &name, &source, &spec) {
+            census.differ.insert(format!("{name}/content"), line);
         }
         if let Some(line) = levels_disagreement(dir, &name, &source, &spec) {
             census
@@ -414,6 +509,7 @@ fn effort_prompt(name: &str, flags: &[&str], body: Value) -> Result<String, Stri
         name: "effort".to_string(),
         flags: flags.iter().map(|f| f.to_string()).collect(),
         body,
+        templates: None,
     };
     frink_prompt(&effort_template(name), &spec(), &shape)
 }

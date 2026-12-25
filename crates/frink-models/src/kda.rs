@@ -124,19 +124,17 @@ fn causal_conv_step(
     let missing = (kernel_size - 1).saturating_sub(hist_len);
 
     let mut y = vec![0f32; dim];
-    for j in 0..kernel_size {
-        if j < missing {
-            continue; // implicit zero (before the start of the sequence)
-        }
-        let src: &[f32] = if j == kernel_size - 1 {
-            current
-        } else {
-            let hist_idx = j - missing;
-            &history[hist_idx * dim..(hist_idx + 1) * dim]
-        };
-        for d in 0..dim {
-            y[d] += weight[d * kernel_size + j] * src[d];
-        }
+    for (d, y) in y.iter_mut().enumerate() {
+        *y = frink_core::ggml_f32::scalar_loop_dot_at(kernel_size, |j| {
+            let src = if j < missing {
+                0.0 // before the start of the sequence
+            } else if j == kernel_size - 1 {
+                current[d]
+            } else {
+                history[(j - missing) * dim + d]
+            };
+            (src, weight[d * kernel_size + j])
+        });
     }
     frink_core::ggml_f32::vec_silu(&mut y);
 

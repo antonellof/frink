@@ -43,7 +43,7 @@ fn token_step(
     vocab_size: usize,
 ) -> anyhow::Result<TokenStep> {
     let Some(src) = args.grammar_source()? else {
-        return Ok(TokenStep::new(sampler, None).with_logit_bias(args.logit_bias.clone()));
+        return Ok(TokenStep::new(sampler, None));
     };
     // Compiled here, before the decode loop, so a grammar that does not
     // parse fails the command rather than the first token.
@@ -55,7 +55,7 @@ fn token_step(
         |id| tokenizer.decode(&[id]).into_bytes(),
         |id| stop_tokens.contains(id),
     );
-    Ok(TokenStep::new(sampler, Some(grammar)).with_logit_bias(args.logit_bias.clone()))
+    Ok(TokenStep::new(sampler, Some(grammar)))
 }
 
 /// One decode step, shared by every generation loop in this file.
@@ -73,9 +73,6 @@ fn token_step(
 pub struct TokenStep {
     sampler: frink_models::sampling::Sampler,
     grammar: Option<frink_models::grammar_sampler::GrammarSampler>,
-    /// `--logit-bias`, added to a copy of the logits before the
-    /// sampler sees them; see [`logit_bias`].
-    logit_bias: Vec<logit_bias::BiasEntry>,
 }
 
 impl TokenStep {
@@ -83,17 +80,7 @@ impl TokenStep {
         sampler: frink_models::sampling::Sampler,
         grammar: Option<frink_models::grammar_sampler::GrammarSampler>,
     ) -> Self {
-        Self {
-            sampler,
-            grammar,
-            logit_bias: Vec::new(),
-        }
-    }
-
-    /// The `--logit-bias` entries every token is sampled under.
-    pub fn with_logit_bias(mut self, logit_bias: Vec<logit_bias::BiasEntry>) -> Self {
-        self.logit_bias = logit_bias;
-        self
+        Self { sampler, grammar }
     }
 
     /// Whether this step must see one logit per vocabulary entry.
@@ -124,9 +111,7 @@ impl TokenStep {
     // same reason as `frink-models`'s `FoldedLmHead`.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     pub fn needs_vocab_logits(&self, sampling: &frink_models::sampling::SamplingParams) -> bool {
-        self.grammar.is_some()
-            || !self.logit_bias.is_empty()
-            || !sampling.greedy_equals_raw_argmax()
+        self.grammar.is_some() || !sampling.greedy_equals_raw_argmax()
     }
 
     /// `Ok(None)` means the grammar is SATISFIED and has no legal
@@ -144,18 +129,6 @@ impl TokenStep {
         sampling: &frink_models::sampling::SamplingParams,
         history: PenaltyWindow<'_>,
     ) -> anyhow::Result<Option<usize>> {
-        // Before the sampler, so before its penalties: upstream adds
-        // the logit-bias sampler ahead of the `--samplers` loop. A copy
-        // only when there is a bias, so the common run borrows.
-        let biased;
-        let logits = if self.logit_bias.is_empty() {
-            logits
-        } else {
-            let mut owned = logits.to_vec();
-            logit_bias::apply(&self.logit_bias, &mut owned);
-            biased = owned;
-            &biased[..]
-        };
         let Some(grammar) = self.grammar.as_mut() else {
             return Ok(Some(self.sampler.sample(logits, sampling, history)));
         };
@@ -642,6 +615,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(&file);
+    let suppressed = frink_models::tokenizer::SuppressedTokens::from_gguf(&file)?;
     let bos_id = file
         .metadata_u64("tokenizer.ggml.bos_token_id")
         .map(|v| v as usize);
@@ -712,7 +686,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         (args.n_predict as usize).min(room)
     };
 
-    let sampling = args.sampling(Some(&tokenizer), ctx_size)?;
+    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed)?;
     let seed = seed_from_args(args.seed);
     let sampler = Sampler::new(seed);
     let mut step = token_step(

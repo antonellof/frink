@@ -11,21 +11,26 @@ use std::time::{Duration, Instant};
 
 use crate::policy::anchor::{decode_slide, AnchorState, SlidingRequest, WindowPolicy};
 use crate::policy::pool_budget::SWA_RETAIN_GAP;
-use crate::policy::radix::{align_down, Handle, SaltedRadix};
+use crate::policy::radix::rows::Rows;
+use crate::policy::radix::{Handle, SaltedRadix};
 use frink_core::cache::{
     KvBlockPool, KvCache, PageGroup, PagedKvCache, PagedStoreExhausted, SharedPagedKv,
 };
+use frink_models::decoder::RowLayout;
+use frink_models::mmproj::cursor::{CacheRows, Cursor, RopePos};
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::StopTokens;
-use frink_models::{Decoder, Engine, PrefixCache, Scope, TextTokenizer};
+use frink_models::{Decoder, Engine, PrefixCache, PromptKey, Scope, TextTokenizer};
 
 use crate::budget::ContextCeiling;
 
 use crate::model::ServerTokenizer;
 
 pub(crate) mod kv_pool;
+mod paged_admit;
 mod paged_swap;
 use kv_pool::acquire_pooled_caches;
+pub(crate) use paged_admit::{for_choices, PagedRoom};
 pub(crate) use paged_swap::check_swap as check_paged_swap;
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +39,14 @@ pub enum DecodeError {
     TokenOutOfVocab { token: usize, vocab_size: usize },
     #[error("server is at capacity: the shared KV cache block pool has no free blocks for a new request; retry shortly")]
     KvPoolExhausted,
+    /// The paged store no longer holds a prefix this image prompt was
+    /// found to start with, and the images in it were not encoded. Raised
+    /// before anything is sent; `run_generation_emit` encodes them and
+    /// asks again, once, so a client never sees it.
+    #[error(
+        "the stored prefix of this image prompt was evicted before it was admitted; retry shortly"
+    )]
+    PrefixEvicted,
     /// A well-formed request this deployment cannot serve, named rather
     /// than approximated. The standing case is `n` > 1 on the paged
     /// store when the checkpoint slides a window, and on an engine
@@ -47,6 +60,11 @@ pub enum DecodeError {
     /// "too many clients" from "one request too big".
     #[error("server is at capacity: {queued} requests are already queued for the batch scheduler (limit {cap}); retry shortly")]
     QueueFull { queued: usize, cap: usize },
+    /// More answers than the batch decodes sequences at once. Not a wait:
+    /// every answer of a request is seated together, so an idle server
+    /// refuses it too.
+    #[error("`n` (or `best_of`) asks for {choices} answers, and this server decodes at most {limit} sequences at once (-np, FRINK_CB_MAX_SEQS): ask for 1 to {limit}")]
+    TooManyChoices { choices: usize, limit: usize },
     /// The request cannot fit a ceiling that will not move: a typed
     /// refusal rather than an out-of-memory kill somewhere downstream.
     ///
@@ -105,6 +123,7 @@ impl DecodeError {
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {
             DecodeError::TokenOutOfVocab { .. } => None,
+            DecodeError::TooManyChoices { .. } => None,
             // A feature this deployment does not have does not appear
             // on a retry.
             DecodeError::Unsupported(_) => None,
@@ -115,7 +134,9 @@ impl DecodeError {
             // Retrying an over-budget request changes nothing: the
             // ceiling it hit is the whole server, not the current load.
             DecodeError::KvBudgetExceeded { .. } => None,
-            DecodeError::KvPoolExhausted | DecodeError::QueueFull { .. } => Some(1),
+            DecodeError::KvPoolExhausted
+            | DecodeError::PrefixEvicted
+            | DecodeError::QueueFull { .. } => Some(1),
         }
     }
 }
@@ -287,6 +308,12 @@ pub enum ForkRefused {
     StoreExhausted,
 }
 
+impl From<ForkRefused> for DecodeError {
+    fn from(why: ForkRefused) -> Self {
+        DecodeError::Unsupported(format!("`n` > 1 on the paged KV store: {why}"))
+    }
+}
+
 impl std::fmt::Display for ForkRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -338,6 +365,11 @@ pub struct PagedLease {
     /// which is the larger saving anyway, and one that a refusal can
     /// still be returned from.
     spare: Vec<PageGroup>,
+    /// Groups [`Self::fork_held`] will take, acquired with the rest so
+    /// that a fork at the end of the prefill cannot find the store empty
+    /// ([`acquire_paged_choices`]). Whatever ends the request before the
+    /// fork gives them back with the lease.
+    for_forks: Vec<PageGroup>,
     /// How many leading groups came from the radix tree rather than
     /// from a fresh allocation, and the node they were matched at.
     ///
@@ -377,7 +409,7 @@ impl Drop for PagedLease {
         for group in self.groups.drain(..).flatten() {
             self.store.release_group(group);
         }
-        for group in self.spare.drain(..) {
+        for group in self.spare.drain(..).chain(self.for_forks.drain(..)) {
             self.store.release_group(group);
         }
     }
@@ -397,6 +429,17 @@ impl PagedLease {
 
     pub fn store(&self) -> &Arc<SharedPagedKv> {
         &self.store
+    }
+
+    /// Where the sequence stands. Its rows and the position its next
+    /// token takes part at an image.
+    pub(crate) fn at(&self) -> Cursor {
+        self.caches
+            .first()
+            .map_or_else(Cursor::default, |c| Cursor {
+                rows: CacheRows(c.seq_len()),
+                next: RopePos(c.seq_len() - c.position_lag()),
+            })
     }
 
     /// The store's page size, which every caller needs to turn groups
@@ -439,6 +482,41 @@ impl PagedLease {
     /// `Err` names which of the three reasons applies, because they
     /// send an operator to different places.
     pub fn fork(&self) -> Result<PagedLease, ForkRefused> {
+        self.fork_onto(|needed| {
+            let mut fresh: Vec<PageGroup> = Vec::with_capacity(needed);
+            for _ in 0..needed {
+                let Some(group) = self.store.acquire_group() else {
+                    // Hand back what this attempt took: a partial fork
+                    // would hold pages nothing will ever release.
+                    for group in fresh {
+                        self.store.release_group(group);
+                    }
+                    return Err(ForkRefused::StoreExhausted);
+                };
+                fresh.push(group);
+            }
+            Ok(fresh)
+        })
+    }
+
+    /// [`Self::fork`] onto pages this lease has held since admission
+    /// ([`acquire_paged_choices`]), so the store is not asked again.
+    pub(crate) fn fork_held(&mut self) -> Result<PagedLease, ForkRefused> {
+        let mut held = std::mem::take(&mut self.for_forks);
+        let fork = self.fork_onto(|needed| {
+            let rest = held.len().checked_sub(needed);
+            rest.map(|rest| held.split_off(rest))
+                .ok_or(ForkRefused::StoreExhausted)
+        });
+        self.for_forks = held;
+        fork
+    }
+
+    /// The one body of both: `fresh` supplies the groups the fork writes.
+    fn fork_onto(
+        &self,
+        fresh: impl FnOnce(usize) -> Result<Vec<PageGroup>, ForkRefused>,
+    ) -> Result<PagedLease, ForkRefused> {
         if self.window.is_some() {
             // A fork would slide on its own schedule, and the slide
             // recycles groups into a PRIVATE spare list. Two sequences
@@ -455,19 +533,7 @@ impl PagedLease {
         if shared > self.groups.len() {
             return Err(ForkRefused::SlidingWindow);
         }
-        let fresh_needed = self.groups.len() - shared;
-        let mut fresh: Vec<PageGroup> = Vec::with_capacity(fresh_needed);
-        for _ in 0..fresh_needed {
-            let Some(group) = self.store.acquire_group() else {
-                // Hand back what this attempt took: a partial fork
-                // would hold pages nothing will ever release.
-                for group in fresh {
-                    self.store.release_group(group);
-                }
-                return Err(ForkRefused::StoreExhausted);
-            };
-            fresh.push(group);
-        }
+        let fresh = fresh(self.groups.len() - shared)?;
         let mut groups: Vec<Option<PageGroup>> = Vec::with_capacity(self.groups.len());
         for slot in &self.groups[..shared] {
             let Some(group) = *slot else {
@@ -507,6 +573,7 @@ impl PagedLease {
             store: Arc::clone(&self.store),
             groups,
             spare: Vec::new(),
+            for_forks: Vec::new(),
             // NOT inherited. The lock is one holder's, released by that
             // lease's `Drop`, and a fork that copied the field would
             // unlock a node it never locked. The adopted pages stay
@@ -812,12 +879,27 @@ pub(crate) fn paged_window_policy(
 pub(crate) fn acquire_paged_caches(
     decoder: &Decoder,
     config: &PagedKvConfig,
-    tokens: &[usize],
+    prompt: impl Into<PromptKey>,
     max_seq_len: usize,
+    intent: PrefixIntent<'_>,
+) -> Result<PagedLease, PagedStoreExhausted> {
+    acquire_paged_choices(decoder, config, prompt, max_seq_len, 1, intent)
+}
+
+/// [`acquire_paged_caches`] for a prompt that `choices` sequences will go
+/// on from: the lease also holds what its forks will write
+/// ([`PagedLease::fork_held`]), or nothing is taken at all.
+pub(crate) fn acquire_paged_choices(
+    decoder: &Decoder,
+    config: &PagedKvConfig,
+    prompt: impl Into<PromptKey>,
+    max_seq_len: usize,
+    choices: usize,
     // Which prefix namespace of `decoder` this request may match in,
     // and whether it may match at all.
     intent: PrefixIntent<'_>,
 ) -> Result<PagedLease, PagedStoreExhausted> {
+    let prompt = prompt.into();
     let scope = Arc::new(Scope::of(decoder, intent.lora, intent.salt));
     let block_size = config.store.read(0).block_size();
     let deadline = Instant::now() + config.queue_wait;
@@ -828,18 +910,10 @@ pub(crate) fn acquire_paged_caches(
     // leaving the prefix pinned forever.
     let adopted = match config.radix.as_ref().filter(|_| intent.adopt) {
         Some(radix) => {
-            let ids: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();
+            let rows = Rows::from(&prompt);
             let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-            let m = tree.match_prefix(&scope, &ids);
-            // Never adopt the WHOLE prompt. Prefill has to run over at
-            // least one token to produce the logits that predict the
-            // next one, and a fully-adopted prompt leaves nothing to
-            // run. Backing off one page is the cheap answer; the old
-            // contiguous prefix cache hit the same wall and backed off
-            // one POSITION, which paging cannot do because a partly
-            // shared page cannot be written.
-            let cap = align_down(ids.len().saturating_sub(1), block_size);
-            let cached_len = m.cached_len.min(cap);
+            let m = tree.match_prefix(&scope, &rows);
+            let cached_len = paged_admit::adoptable(&rows, m.cached_len, block_size);
             if let Some(handle) = m.handle.filter(|_| cached_len > 0) {
                 tree.lock(&handle);
                 // One index per TOKEN, so consecutive tokens in a page
@@ -875,8 +949,11 @@ pub(crate) fn acquire_paged_caches(
     let policy = paged_window_policy(decoder, config);
 
     // Only what the adopted prefix does not already cover.
-    let total_groups = paged_groups_needed(max_seq_len, tokens.len(), block_size, policy.as_ref());
-    let need = total_groups.saturating_sub(adopted_groups.len());
+    let total_groups =
+        paged_groups_needed(max_seq_len, prompt.rows().0, block_size, policy.as_ref());
+    let own = total_groups.saturating_sub(adopted_groups.len());
+    let forks = paged_admit::fork_groups(total_groups, prompt.rows().0, block_size, choices);
+    let need = own.saturating_add(forks);
     let make_window = || {
         policy.map(|policy| WindowSlide {
             policy,
@@ -892,7 +969,7 @@ pub(crate) fn acquire_paged_caches(
     };
 
     loop {
-        let mut fresh: Vec<PageGroup> = Vec::with_capacity(need);
+        let mut fresh: Vec<PageGroup> = Vec::new();
         while fresh.len() < need {
             match config.store.acquire_group() {
                 Some(g) => fresh.push(g),
@@ -900,14 +977,16 @@ pub(crate) fn acquire_paged_caches(
             }
         }
         if fresh.len() == need {
+            let for_forks = fresh.split_off(own);
             let mut groups = adopted_groups;
             groups.extend(fresh);
-            let caches = seed_caches(decoder, config, &groups, cached_len, block_size);
+            let caches = seed_caches(decoder, config, &groups, &prompt, cached_len);
             return Ok(PagedLease {
                 caches,
                 store: Arc::clone(&config.store),
                 groups: groups.into_iter().map(Some).collect(),
                 spare: Vec::new(),
+                for_forks,
                 adopted: node.map(|n| (cached_len / block_size, n)),
                 radix: config.radix.clone(),
                 scope,
@@ -962,6 +1041,7 @@ pub(crate) fn acquire_paged_caches(
                 store: Arc::clone(&config.store),
                 groups: adopted_groups.into_iter().map(Some).collect(),
                 spare: Vec::new(),
+                for_forks: Vec::new(),
                 adopted: node.map(|n| (cached_len / block_size, n)),
                 radix: config.radix.clone(),
                 scope,
@@ -1013,14 +1093,19 @@ fn release_tree_pages(store: &SharedPagedKv, per_token: Vec<u32>) -> usize {
 }
 
 /// Installs the per-layer block tables for `groups`, with `cached_len`
-/// positions already computed.
+/// rows of `prompt` already computed.
 fn seed_caches(
     decoder: &Decoder,
     config: &PagedKvConfig,
     groups: &[PageGroup],
+    prompt: &PromptKey,
     cached_len: usize,
-    block_size: usize,
 ) -> Vec<PagedKvCache> {
+    let block_size = config.store.read(0).block_size();
+    let layout = decoder
+        .embedding_rows()
+        .map_or(RowLayout::Text, |rows| rows.layout);
+    let RopePos(next) = prompt.cursor_at(CacheRows(cached_len), layout).next;
     // A group holds one block per layer cache (the adapter switch's
     // router layer included, `ModelConfig::kv_layer_count`), so cache
     // `l`'s table is the `l`th block of each group, in order.
@@ -1033,6 +1118,9 @@ fn seed_caches(
             let table: Vec<usize> = per_group.iter().map(|blocks| blocks[layer]).collect();
             let mut cache = PagedKvCache::new();
             cache.adopt_blocks(table, cached_len, block_size);
+            if next != cached_len {
+                cache.resume_at(next);
+            }
             cache
         })
         .collect()
@@ -1047,7 +1135,11 @@ fn seed_caches(
 /// generating, the tree kept ITS pages, and ours for that span are now
 /// unreferenced by the tree. Dropping them on the floor is the classic
 /// leak in this shape of cache.
-pub(crate) fn publish_to_radix(lease: &mut PagedLease, tokens: &[usize], block_size: usize) {
+pub(crate) fn publish_to_radix(
+    lease: &mut PagedLease,
+    sequence: impl Into<Rows>,
+    block_size: usize,
+) {
     let Some(radix) = lease.radix.clone() else {
         return;
     };
@@ -1059,23 +1151,23 @@ pub(crate) fn publish_to_radix(lease: &mut PagedLease, tokens: &[usize], block_s
     if lease.has_slid() {
         return;
     }
-    let ids: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();
-    // One index per token: each position names the group holding it.
-    let mut per_token: Vec<u32> = Vec::with_capacity(ids.len());
+    let rows = sequence.into();
+    // One index per row: each position names the group holding it.
+    let mut per_token: Vec<u32> = Vec::with_capacity(rows.len());
     for (i, group) in lease.groups.iter().enumerate() {
         let group = group.expect("a lease that has not slid holds every group it names");
-        let covered = block_size.min(ids.len().saturating_sub(i * block_size));
+        let covered = block_size.min(rows.len().saturating_sub(i * block_size));
         for _ in 0..covered {
             per_token.push(group.0);
         }
     }
-    if per_token.len() < ids.len() {
-        // More tokens than pages held: nothing coherent to publish.
+    if per_token.len() < rows.len() {
+        // More rows than pages held: nothing coherent to publish.
         return;
     }
     let result = {
         let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-        tree.insert_prefix(&lease.scope, &ids, &per_token[..ids.len()])
+        tree.insert_prefix(&lease.scope, &rows, &per_token[..rows.len()])
     };
     // The tree now holds a reference to every group it kept, so those
     // survive this lease's own release.
@@ -1407,7 +1499,7 @@ impl Kv {
                 // Slides the window and installs the page this position
                 // writes into, before the forward that writes it. A
                 // no-op for a model without a uniform window.
-                lease.before_step(pos);
+                lease.before_step(lease.at().rows.0);
                 decoder
                     .forward_token_paged(token, pos, &mut lease.caches, &lease.store)
                     .expect("admission reserved the prompt plus this request's window bound")
@@ -1627,8 +1719,10 @@ pub struct GenerationParams {
     /// radix tree already holds, so it has no rows for those
     /// positions).
     pub prompt_logprobs: Option<usize>,
-    /// `logit_bias`: a per-token additive shift, applied BEFORE every
-    /// mask (`crate::logit_bias`).
+    /// `logit_bias` as the request spelled it (`crate::logit_bias`).
+    /// `run_generation_emit` resolves it against the model into
+    /// `sampling.logit_bias`, which is what the sampler reads, and leaves
+    /// this empty.
     pub logit_bias: crate::logit_bias::LogitBias,
     /// `skip_special_tokens: false`: keep the model's
     /// end-of-generation token in the answer.
@@ -1746,6 +1840,24 @@ pub struct GenerationParams {
 }
 
 impl GenerationParams {
+    /// How many answers this generates: `n`, and one for a zero.
+    pub(crate) fn choices(&self) -> usize {
+        self.n.max(1)
+    }
+
+    /// The parameters answer `choice` is drawn under, on both loops.
+    ///
+    /// Its seed is DERIVED, not drawn: `n: 4, seed: 7` is stable across
+    /// runs and across `n`, so choice 0 of four is byte-identical to the
+    /// single answer of one.
+    pub(crate) fn for_choice(&self, choice: usize) -> Self {
+        GenerationParams {
+            n: 1,
+            seed: self.seed.wrapping_add(choice as u64),
+            ..self.clone()
+        }
+    }
+
     /// Whether a constraint on this generation waits for the reasoning
     /// block to close: a grammar that did not come from the caller's own
     /// `grammar` field (`crate::grammar_request::GrammarType`), JSON
@@ -1940,10 +2052,7 @@ struct ServerEngine<'a> {
     /// the next step: a rejection, and a stop inside the block after
     /// it, both roll back through it.
     checkpoint: Option<BlockCheckpoint>,
-    accepted: usize,
-    drafted: usize,
-    positions: crate::draft_tally::PositionTally,
-    /// FORWARD PASSES, not speculative rounds.
+    /// `forwards` counts FORWARD PASSES, not speculative rounds.
     ///
     /// `acceptance_length` divides the answer by this, and a round
     /// that drafted nothing still costs a forward. Counting only the
@@ -1952,7 +2061,7 @@ struct ServerEngine<'a> {
     /// than that -- a number that flatters the drafter. Tokens per
     /// forward is both honest and the speedup itself: 1.0 means
     /// speculation bought nothing.
-    forwards: usize,
+    rounds: crate::draft_tally::Rounds,
 }
 
 impl ServerEngine<'_> {
@@ -1967,12 +2076,12 @@ impl ServerEngine<'_> {
             // Rows a rejection undoes are rolled back with the target
             // (`truncate`).
             d.observe_target(pos, &features);
-            self.forwards += 1;
+            self.rounds.forwards += 1;
             self.sync_after_step();
             return Some(rows);
         }
         let rows = self.kv.step_batch(self.decoder, tokens, pos)?;
-        self.forwards += 1;
+        self.rounds.forwards += 1;
         self.sync_after_step();
         Some(rows)
     }
@@ -2000,9 +2109,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
         // case `observe` refuses -- there would be no continuation to
         // rejoin at.
         if let Kv::Paged(lease) = &mut *self.kv {
-            lease.observe_sampled(next, pos + 1, false);
+            lease.observe_sampled(next, lease.at().rows.0 + 1, false);
         }
-        self.forwards += 1;
+        self.rounds.forwards += 1;
         if let Some(ServerDrafter::DFlash(d)) = self.drafter.as_mut() {
             let layers = d.config().target_layers.clone();
             if let Some((l, features)) = self.kv.step_tapped(self.decoder, next, pos, &layers) {
@@ -2067,7 +2176,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
         if let Some(block) = self.checkpoint.as_ref() {
             self.kv.restore_and_replay(self.decoder, block, pos);
             if pos > block.start {
-                self.forwards += 1;
+                self.rounds.forwards += 1;
             }
         } else {
             // `step_batch` refused the stores that cannot do this, so a
@@ -2093,9 +2202,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
     }
 
     fn observe(&mut self, accepted: usize, drafted: usize) {
-        self.accepted += accepted;
-        self.drafted += drafted;
-        self.positions.record(drafted, accepted);
+        self.rounds.accepted += accepted;
+        self.rounds.drafted += drafted;
+        self.rounds.positions.record(drafted, accepted);
     }
 }
 
@@ -2123,13 +2232,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
 /// a day -- see `Generated`, which is this plus the text the emit
 /// callback collected.
 pub(crate) type GenerationOutput = (
-    Vec<(FinishReason, crate::sampling_loop::PerTokenProbs)>,
+    Vec<(FinishReason, crate::token_probs::PerTokenProbs)>,
     Vec<Vec<f32>>,
     Vec<usize>,
-    // The prompt that was ANSWERED, when `truncate_prompt_tokens`
-    // made it differ from the one that was sent. See
-    // `Generated::truncated_prompt`.
-    Option<String>,
     Usage,
 );
 
@@ -2205,7 +2310,7 @@ pub(crate) struct GeneratedChoice {
     pub(crate) text: String,
     /// Per-token `(id, distribution it was drawn from)`, EMPTY unless
     /// the request set `GenerationParams::wants_logprobs`.
-    pub(crate) logprobs: crate::sampling_loop::PerTokenProbs,
+    pub(crate) logprobs: crate::token_probs::PerTokenProbs,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2259,43 +2364,20 @@ pub fn generate<'p>(
     // `parse_special = true`. See `Model::encode`. An id prompt
     // (`/infill`) is prefilled as its route assembled it.
     let prompt: crate::prompt_input::Prompt<'_> = prompt.into();
-    let mut tokens = prompt.tokens(tokenizer, bos_id);
+    let tokens = prompt.tokens(tokenizer, bos_id);
     let generation_prompt = prompt.generation_prompt();
     // A prompt holding an image (`crate::media`). `tokens` is its text;
     // its cache rows are that and the image's rows, and its positions
-    // run behind its rows, so it is prefilled into a contiguous cache
-    // of its own. What it starts from in the prefix cache was looked up
-    // before its images were encoded.
+    // run behind its rows. What it starts from in the prefix cache or the
+    // paged store was looked up before its images were encoded.
     let media = prompt.media();
-    if media.is_some() {
-        let refused = [
-            (
-                params.truncate_prompt_tokens.is_some(),
-                "truncate_prompt_tokens",
-            ),
-            (params.prompt_logprobs.is_some(), "prompt_logprobs"),
-            (
-                paged_kv.is_some(),
-                "the paged KV store (FRINK_PAGED_KV_BLOCKS)",
-            ),
-        ];
-        if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
-            return Err(DecodeError::Unsupported(format!(
-                "{what} with an image in the prompt is not implemented \
-                 (docs/plans/multimodal.md)"
-            )));
-        }
+    if media.is_some() && params.prompt_logprobs.is_some() {
+        return Err(DecodeError::Unsupported(
+            "prompt_logprobs with an image in the prompt is not implemented \
+             (docs/plans/multimodal.md)"
+                .to_string(),
+        ));
     }
-    // Before anything is prefilled, so the truncated sequence is the
-    // only one that ever exists: the KV, the usage, the prefix cache
-    // and `echo` all read the prompt that was ANSWERED.
-    let truncated_prompt = match params.truncate_prompt_tokens {
-        Some(k) if k < tokens.len() => {
-            tokens.drain(..tokens.len() - k);
-            Some(tokenizer.decode(&tokens))
-        }
-        _ => None,
-    };
     let prompt_tokens = media.map_or(tokens.len(), |m| m.key.rows().0);
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         return Err(DecodeError::TokenOutOfVocab {
@@ -2338,8 +2420,13 @@ pub fn generate<'p>(
     // refusing that case instead turns a servable 100k-prompt request
     // into a 400 over a `max_tokens` the caller very likely never set.
     // The clamp is what makes a large default output budget safe.
-    let fitted =
-        kv_pool::fitted_max_tokens(decoder, ceiling, kv_pool, prompt_tokens, params.max_tokens)?;
+    let fitted = kv_pool::fitted_max_tokens(
+        decoder,
+        ceiling,
+        (kv_pool, paged_kv),
+        prompt_tokens,
+        params.max_tokens,
+    )?;
     let clamped;
     let params = if fitted == params.max_tokens {
         params
@@ -2462,11 +2549,22 @@ pub fn generate<'p>(
             prefilled = suffix.len();
         }
     } else if let Some(media) = media {
-        let (caches, last, n_past) = crate::media::prefill(decoder, media, contiguous)?;
-        kv = Kv::Contiguous(caches);
-        logits = last;
-        pos = n_past;
-        prefilled = prompt_tokens - media.start.rows.0;
+        let held;
+        (kv, held, logits, pos) = match paged_kv {
+            Some(config) => {
+                let key = media.key.clone();
+                let intent = PrefixIntent::of(params);
+                let mut lease = acquire_paged_caches(decoder, config, key, max_seq_len, intent)?;
+                let held = lease.at().rows.0;
+                let (last, n_past) = crate::media::prefill_paged(decoder, media, &mut lease)?;
+                (Kv::Paged(lease), held, last, n_past)
+            }
+            None => {
+                let (caches, last, n_past) = crate::media::prefill(decoder, media, contiguous)?;
+                (Kv::Contiguous(caches), media.start.rows.0, last, n_past)
+            }
+        };
+        prefilled = prompt_tokens - held;
     } else {
         kv = match paged_kv {
             Some(config) => Kv::Paged(
@@ -2593,7 +2691,7 @@ pub fn generate<'p>(
     // `n` completions of ONE prompt, which is the whole reason the
     // field exists: the prefill above ran once and the forks below
     // start from it (`bc5074aa:docs/plans/done/several-completions-per-request.md`).
-    let n = params.n.max(1);
+    let n = params.choices();
     // The forks are taken from the POST-PREFILL state, before choice 0
     // decodes into `kv` and mutates it. Cloning after would give
     // choices 1.. a cache that already holds choice 0's tokens, which
@@ -2617,16 +2715,9 @@ pub fn generate<'p>(
                 // part-written tail is copied, so the prompt is held
                 // ONCE however many choices were asked for.
                 for _ in 1..n {
-                    match lease.fork() {
-                        Ok(fork) => forks.push(Kv::Paged(fork)),
-                        // The forks taken so far drop here, returning
-                        // their groups, so a refusal costs nothing.
-                        Err(why) => {
-                            return Err(DecodeError::Unsupported(format!(
-                                "`n` > 1 on the paged KV store: {why}"
-                            )))
-                        }
-                    }
+                    // The forks taken so far drop on a refusal, returning
+                    // their groups, so it costs nothing.
+                    forks.push(Kv::Paged(lease.fork()?));
                 }
             }
         }
@@ -2637,31 +2728,17 @@ pub fn generate<'p>(
     // choice was drawn from. EMPTY vectors when the request did not
     // ask for logprobs, which is every request until a route wires
     // `wants_logprobs`.
-    let mut choice_logprobs: Vec<crate::sampling_loop::PerTokenProbs> = Vec::with_capacity(n);
-    let mut completion_tokens = 0usize;
-    let mut speculation = (
-        0usize,
-        0usize,
-        0usize,
-        crate::draft_tally::PositionTally::default(),
-    );
+    let mut choice_logprobs: Vec<crate::token_probs::PerTokenProbs> = Vec::with_capacity(n);
+    let mut speculation = crate::draft_tally::Rounds::default();
     // Choice 0's ids and final logits are what the request tail
     // publishes: the prefix cache stores ONE continuation, and choice 0
     // is the one a later `n = 1` with the same seed reproduces.
-    let mut first_generated_ids: Vec<usize> = Vec::new();
+    let mut answers: Vec<Vec<usize>> = Vec::with_capacity(n);
     let mut first_logits: Vec<f32> = Vec::new();
 
-    // Derived, not drawn: `n: 4, seed: 7` is stable across runs and
-    // across `n`, so choice 0 of four is byte-identical to the single
-    // answer of one. Built once here because both schedules below read
-    // the same list.
-    let per_choice_params: Vec<GenerationParams> = (0..n)
-        .map(|choice| {
-            let mut p = params.clone();
-            p.seed = params.seed.wrapping_add(choice as u64);
-            p
-        })
-        .collect();
+    // Built once here because both schedules below read the same list.
+    let per_choice_params: Vec<GenerationParams> =
+        (0..n).map(|choice| params.for_choice(choice)).collect();
 
     if n > 1 && params.interleave_choices {
         // A client reading `choices[].index` asked for the choices
@@ -2681,10 +2758,7 @@ pub fn generate<'p>(
                 kv_offload,
                 drafter: None,
                 checkpoint: None,
-                accepted: 0,
-                drafted: 0,
-                positions: Default::default(),
-                forwards: 0,
+                rounds: Default::default(),
             })
             .collect();
         let contexts: Vec<crate::choice_stream::StepContext<'_>> = per_choice_params
@@ -2714,20 +2788,16 @@ pub fn generate<'p>(
             )?
         };
         for engine in &engines {
-            speculation.0 += engine.forwards;
-            speculation.1 += engine.accepted;
-            speculation.2 += engine.drafted;
-            speculation.3.merge(&engine.positions);
+            speculation.merge(&engine.rounds);
         }
         drop(engines);
         for (choice, (finish, generated_ids, final_logits, choice_probs)) in
             outcomes.into_iter().enumerate()
         {
-            completion_tokens += generated_ids.len();
             finishes.push(finish);
             choice_logprobs.push(choice_probs);
+            answers.push(generated_ids);
             if choice == 0 {
-                first_generated_ids = generated_ids;
                 first_logits = final_logits;
             }
         }
@@ -2763,10 +2833,7 @@ pub fn generate<'p>(
                     })
                     .flatten(),
                 checkpoint: None,
-                accepted: 0,
-                drafted: 0,
-                positions: Default::default(),
-                forwards: 0,
+                rounds: Default::default(),
             };
             let (finish, generated_ids, final_logits, choice_probs) =
                 crate::sampling_loop::sample_until_stop(
@@ -2784,21 +2851,16 @@ pub fn generate<'p>(
             // Read the counters out BEFORE the borrow ends, because this is
             // the engine's last use and it borrows `kv` and
             // `first_token_at` mutably.
-            speculation.0 += engine.forwards;
-            speculation.1 += engine.accepted;
-            speculation.2 += engine.drafted;
-            speculation.3.merge(&engine.positions);
-            completion_tokens += generated_ids.len();
+            speculation.merge(&engine.rounds);
             finishes.push(finish);
             choice_logprobs.push(choice_probs);
+            answers.push(generated_ids);
             if choice == 0 {
-                first_generated_ids = generated_ids;
                 first_logits = final_logits;
             }
         }
     }
     let decode_secs = decode_start.elapsed().as_secs_f64();
-    let generated_ids = first_generated_ids;
     logits = first_logits;
     // Everything after the last token -- the usage block and the three
     // places this request's KV may be published -- is
@@ -2812,8 +2874,7 @@ pub fn generate<'p>(
         params,
         generation_prompt,
         tokens,
-        generated_ids,
-        completion_tokens,
+        answers,
         logits,
         kv,
         prompt_tokens,
@@ -2840,7 +2901,6 @@ pub fn generate<'p>(
         finishes.into_iter().zip(choice_logprobs).collect(),
         prompt_rows,
         scored_ids,
-        truncated_prompt,
         usage,
     ))
 }
@@ -2876,20 +2936,9 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     // A `Vec` for the same reason `generate` returns one: two shapes
     // for "what this request produced" is one more chance for a caller
     // to handle the simple case and forget the other. These engines
-    // hold a recurrent state that collapses history irreversibly, so
-    // they cannot fork a prefix and always answer with exactly one.
+    // cannot fork a prefix and always answer with exactly one
+    // (`crate::field_support` refuses more).
 ) -> Result<GenerationOutput, DecodeError> {
-    // These engines cannot fork: a KDA / MLA recurrent state is a
-    // reduction over the whole prefix, so there is no cache to clone
-    // into a second choice. Refused by name rather than served as one.
-    if params.n > 1 {
-        return Err(DecodeError::Unsupported(
-            "`n` > 1 needs a forkable KV cache, and this checkpoint runs on an engine whose \
-             state collapses history irreversibly. Send the request n times."
-                .to_string(),
-        ));
-    }
-
     let vocab_size = engine.vocab_size();
     // `Parse`, as the GGUF path above. See `Model::encode`.
     let tokens = prompt.tokens(tokenizer, bos_id);
@@ -2928,7 +2977,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     // decode, and Kimi/MLA prefill is sequential (one forward per prompt
     // token), so the two phases differ by more here, not less.
     let mut first_token_at: Option<std::time::Instant> = None;
-    let (finish, generated_ids, _final_logits, _probs) = crate::sampling_loop::sample_until_stop(
+    let (finish, generated_ids, _final_logits, probs) = crate::sampling_loop::sample_until_stop(
         logits,
         pos,
         &tokens,
@@ -2958,21 +3007,10 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
         usage,
         params.reasoning,
         prompt.generation_prompt(),
-        &generated_ids,
+        &[&generated_ids],
         |ids| tokenizer.decode(ids),
     );
-    // No distributions: these engines refuse `n` > 1 above and their
-    // logprobs row is not wired either.
-    // `generate_engine` takes the prompt verbatim: the engines it
-    // serves tokenize inside themselves, so there is no token list
-    // here to truncate.
-    Ok((
-        vec![(finish, Vec::new())],
-        Vec::new(),
-        Vec::new(),
-        None,
-        usage,
-    ))
+    Ok((vec![(finish, probs)], Vec::new(), Vec::new(), usage))
 }
 
 #[cfg(test)]
@@ -3056,6 +3094,7 @@ mod tests {
                 .map(|d| d.reasoning_tokens)
         };
         assert!(reasoning(&private).is_some(), "{private:?}");
+        assert_eq!(reasoning(&private), Some(private.completion_tokens));
         assert_eq!(engine.completion_tokens, private.completion_tokens);
         assert_eq!(reasoning(&engine), reasoning(&private), "{engine:?}");
     }
@@ -3136,7 +3175,7 @@ mod tests {
         let prompt = "abcabcabcabcabcabc";
 
         let mut one_text = String::new();
-        let (one_finish, _rows, _ids, _truncated, one_usage) = generate(
+        let (one_finish, _rows, _ids, one_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3156,7 +3195,7 @@ mod tests {
         let mut four = greedy_params(6);
         four.n = 4;
         let mut per_choice = vec![String::new(); 4];
-        let (finishes, _rows, _ids, _truncated, usage) = generate(
+        let (finishes, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3260,7 +3299,7 @@ mod tests {
         // Repetition is what a prompt-lookup drafter matches on, and
         // the byte tokenizer makes the text the token ids.
         let mut text = String::new();
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3318,7 +3357,7 @@ mod tests {
         // happily propose from it, and does not get the chance.
         let single = greedy_params(1);
         let mut one_text = String::new();
-        let (_, _rows, _ids, _truncated, one_usage) = generate(
+        let (_, _rows, _ids, one_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3396,7 +3435,7 @@ mod tests {
         let prompt = "The quick brown fox jumps over";
         let run = |params: &GenerationParams, draft: Option<&crate::server_draft::ServerDraft>| {
             let mut text = String::new();
-            let (finish, _rows, _ids, _truncated, usage) = generate(
+            let (finish, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -3499,7 +3538,7 @@ mod tests {
                 .expect("plain decoding");
 
                 let mut text = String::new();
-                let (_finish, _rows, _ids, _truncated, usage) = generate(
+                let (_finish, _rows, _ids, usage) = generate(
                     &decoder,
                     &ServerTokenizer::Byte,
                     &StopTokens::default(),
@@ -3562,7 +3601,7 @@ mod tests {
         .expect("configured");
         let run = |params: &GenerationParams, draft: Option<&crate::server_draft::ServerDraft>| {
             let mut text = String::new();
-            let (finish, _rows, _ids, _truncated, usage) = generate(
+            let (finish, _rows, _ids, usage) = generate(
                 &decoder,
                 &tokenizer,
                 &StopTokens::default(),
@@ -3828,7 +3867,7 @@ mod tests {
         let decoder = small_decoder();
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
         let mut chunks = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3860,7 +3899,7 @@ mod tests {
 
         let mut chunks = String::new();
         let mut emitted = 0usize;
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3906,7 +3945,7 @@ mod tests {
         let mut params = greedy_params(5);
         params.cancel = Some(crate::cancel::CancelToken::new());
 
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3961,7 +4000,7 @@ mod tests {
         // exactly the same state as this direct computation.
         let eos = greedy_next_token_after(&decoder, &prompt_ids);
 
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::from_eos(Some(eos)),
@@ -4000,7 +4039,7 @@ mod tests {
         let never_sampled = (turn_ender + 1) % decoder.config.vocab_size;
 
         let stop = StopTokens::from_eos(Some(never_sampled)).with_id(Some(turn_ender));
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &stop,
@@ -4035,7 +4074,7 @@ mod tests {
         let prompt = String::from_utf8(vec![1u8]).unwrap();
 
         let mut baseline = String::new();
-        let (baseline_finish, _rows, _ids, _truncated, _usage) = generate(
+        let (baseline_finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4052,7 +4091,7 @@ mod tests {
         .unwrap();
 
         let mut with_unmatchable_stop = String::new();
-        let (stop_finish, _rows, _ids, _truncated, _usage2) = generate(
+        let (stop_finish, _rows, _ids, _usage2) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4539,7 +4578,7 @@ mod tests {
         }
 
         let mut truncated = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4587,7 +4626,7 @@ mod tests {
     fn usage_reports_both_phases_and_a_time_to_first_token() {
         let decoder = small_decoder();
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
-        let (_finish, _rows, _ids, _truncated, usage) = generate(
+        let (_finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4623,7 +4662,7 @@ mod tests {
         let decoder = small_decoder();
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
 
-        let (_f, _rows, _ids, _truncated, no_cache) = generate(
+        let (_f, _rows, _ids, no_cache) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4641,7 +4680,7 @@ mod tests {
         assert_eq!(no_cache.cached_tokens, None, "no prefix cache configured");
 
         let pc = Mutex::new(PrefixCache::new(4));
-        let (_f, _rows, _ids, _truncated, miss) = generate(
+        let (_f, _rows, _ids, miss) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4660,7 +4699,7 @@ mod tests {
 
         // Second turn extends the first: three prompt tokens are reused.
         let longer = String::from_utf8(vec![1u8, 2, 3, 9]).unwrap();
-        let (_f, _rows, _ids, _truncated, hit) = generate(
+        let (_f, _rows, _ids, hit) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5023,7 +5062,7 @@ mod tests {
                    paged: Option<&PagedKvConfig>,
                    draft: Option<&crate::server_draft::ServerDraft>| {
             let mut text = String::new();
-            let (finish, _rows, _ids, _truncated, usage) = generate(
+            let (finish, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -5086,7 +5125,7 @@ mod tests {
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
 
         let mut contiguous = String::new();
-        let (finish_a, _rows, _ids, _truncated, usage_a) = generate(
+        let (finish_a, _rows, _ids, usage_a) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5104,7 +5143,7 @@ mod tests {
 
         let config = paged_config(&decoder, /* block_size = */ 4, /* blocks = */ 64);
         let mut paged = String::new();
-        let (finish_b, _rows, _ids, _truncated, usage_b) = generate(
+        let (finish_b, _rows, _ids, usage_b) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5189,7 +5228,7 @@ mod tests {
         let run = |prompt_logprobs: Option<usize>| {
             let mut params = greedy_params(4);
             params.prompt_logprobs = prompt_logprobs;
-            let (_finishes, rows, ids, _truncated, _usage) = generate(
+            let (_finishes, rows, ids, _usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -5259,7 +5298,7 @@ mod tests {
 
         let run = |paged: Option<&PagedKvConfig>, params: &GenerationParams| {
             let mut per_choice = vec![String::new(); 4];
-            let (finishes, _rows, _ids, _truncated, usage) = generate(
+            let (finishes, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -5717,7 +5756,7 @@ mod tests {
 
         let win_config = paged_config(&windowed, block_size, blocks);
         let mut out = String::new();
-        let (_, _rows, _ids, _truncated, usage) = generate(
+        let (_, _rows, _ids, usage) = generate(
             &windowed,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5764,7 +5803,8 @@ mod tests {
                 |_, _| {},
             )
             .unwrap_err();
-            assert!(matches!(err, DecodeError::KvPoolExhausted), "{name}: {err}");
+            let refused = matches!(err, DecodeError::KvBudgetExceeded { .. });
+            assert!(refused, "{name}: {err}");
         }
     }
 
@@ -6143,7 +6183,7 @@ mod tests {
             // What the SECOND request adopted, which on a fresh tree is
             // only ever what the first published.
             let mut probe = String::new();
-            let (_, _rows, _ids, _truncated, usage) = generate(
+            let (_, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -6242,7 +6282,7 @@ mod tests {
         // contiguous prefix cache uses for the same meaning.
         let cfg2 = paged_config_with_radix(&decoder, 4, 64, true);
         let mut sink = String::new();
-        let (_f, _rows, _ids, _truncated, first_usage) = generate(
+        let (_f, _rows, _ids, first_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6262,7 +6302,7 @@ mod tests {
             Some(0),
             "a cold tree reuses nothing"
         );
-        let (_f, _rows, _ids, _truncated, second_usage) = generate(
+        let (_f, _rows, _ids, second_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6377,7 +6417,7 @@ mod tests {
             |_, _| panic!("a refused request must not emit"),
         );
         assert!(
-            matches!(result, Err(DecodeError::KvPoolExhausted)),
+            matches!(result, Err(DecodeError::KvBudgetExceeded { .. })),
             "expected a typed refusal, got {result:?}"
         );
         for l in 0..decoder.layers.len() {
@@ -6397,7 +6437,7 @@ mod tests {
         let config = pool_config(pool.clone(), Duration::ZERO);
 
         let mut out = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6441,7 +6481,7 @@ mod tests {
         let pool = Arc::new(Mutex::new(KvBlockPool::new(block_size, 12)));
         let config = pool_config(pool.clone(), Duration::ZERO);
 
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6567,7 +6607,7 @@ mod tests {
         let config = pool_config(pool.clone(), Duration::ZERO);
 
         for _ in 0..3 {
-            let (finish, _rows, _ids, _truncated, _usage) = generate(
+            let (finish, _rows, _ids, _usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -6723,7 +6763,7 @@ mod tests {
         let ceiling = ContextCeiling::new(Some(4), shape);
 
         let mut emitted = 0usize;
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6757,7 +6797,7 @@ mod tests {
         let ceiling = ContextCeiling::new(Some(7), shape);
 
         let mut with = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6814,7 +6854,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(15));
 
         let config = pool_config(pool.clone(), Duration::from_millis(500));
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),

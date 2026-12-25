@@ -21,7 +21,7 @@ pub struct ImageId(pub [u8; 32]);
 /// overview. The projector and its resize limits are not here: a process
 /// loads one projector, and an entry is only ever offered to the weights
 /// it was computed with ([`super::Scope`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageKey {
     pub id: ImageId,
     /// Its place among the image's parts.
@@ -31,13 +31,14 @@ pub struct ImageKey {
 }
 
 impl ImageKey {
-    fn rows(&self) -> usize {
+    pub fn rows(&self) -> usize {
         self.nx * self.ny
     }
 }
 
+/// A stretch of a [`PromptKey`] of one kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Span {
+pub enum Span {
     Text(Vec<usize>),
     Image(ImageKey),
 }
@@ -66,6 +67,12 @@ impl From<Vec<usize>> for PromptKey {
     }
 }
 
+impl From<&Vec<usize>> for PromptKey {
+    fn from(tokens: &Vec<usize>) -> Self {
+        tokens.clone().into()
+    }
+}
+
 impl From<&[usize]> for PromptKey {
     fn from(tokens: &[usize]) -> Self {
         tokens.to_vec().into()
@@ -85,6 +92,10 @@ impl PromptKey {
 
     pub fn push_image(&mut self, image: ImageKey) {
         self.0.push(Span::Image(image));
+    }
+
+    pub fn spans(&self) -> &[Span] {
+        &self.0
     }
 
     pub fn rows(&self) -> CacheRows {

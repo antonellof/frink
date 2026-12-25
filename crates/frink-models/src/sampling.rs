@@ -30,12 +30,13 @@ mod rng;
 
 pub use gguf_defaults::GgufSamplingDefaults;
 pub use params::SamplingParams;
+pub use penalties::penalty_refusal;
 pub use rng::{LogitMask, Sampler};
 
 use crate::penalty_window::PenaltyWindow;
 use crate::sampler_chain::Candidates;
 use crate::sampler_order::ChainStep;
-use penalties::apply_history_penalties;
+use penalties::chain_input;
 
 /// A deterministic, uninteresting-on-purpose logit vector: no ties, a
 /// wide dynamic range, and a few negatives so the penalty's sign
@@ -70,7 +71,7 @@ pub(crate) fn spread_logits(vocab: usize) -> Vec<f32> {
 ///
 /// That predicate and NOT [`SamplingParams::greedy_equals_raw_argmax`],
 /// which is the Metal `lm_head + argmax` fold's question: `scores` here
-/// has already been through [`apply_history_penalties`], and a device
+/// has already been through [`chain_input`], and a device
 /// argmax over raw logits has not. Reading one predicate for both was
 /// GitHub issue #170 -- see [`greedy_equivalence`].
 ///
@@ -89,7 +90,7 @@ fn greedy_choice(
 }
 
 /// The **exact** distribution [`Sampler::sample`] draws from for these
-/// logits, params and history: penalties applied over the
+/// logits, params and history: the bias, penalties applied over the
 /// `penalty_last_n` window, then llama.cpp's chain in
 /// `params.sampler_order`, renormalised to sum to 1.
 ///
@@ -113,8 +114,7 @@ pub fn sampling_distribution(
     history: PenaltyWindow<'_>,
     xtc_roll: Option<f32>,
 ) -> Vec<f32> {
-    let mut scores = logits.to_vec();
-    apply_history_penalties(&mut scores, params, history);
+    let scores = chain_input(logits, params, history);
     if params.temperature <= 0.0 {
         let vocab = scores.len();
         let chosen = greedy_choice(scores, params, history, xtc_roll);
@@ -137,7 +137,7 @@ pub fn sampling_distribution(
 /// llama.cpp's default chain is `penalties, dry, top_n_sigma, top_k,
 /// typical_p, top_p, min_p, xtc, temperature` (`common/common.h:259-269`,
 /// consumed by `common/sampling.cpp:346-397`). The penalties already ran
-/// in [`apply_history_penalties`]; this function is the rest of it, in
+/// in [`chain_input`]; this function is the rest of it, in
 /// that order, and **temperature is last**.
 ///
 /// frink used to divide by the temperature FIRST and filter afterwards.
@@ -235,6 +235,7 @@ pub fn argmax(logits: &[f32]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::penalties::apply_history_penalties;
     use super::*;
     use crate::dry::{DryBreakers, DryParams};
     use crate::sampler_order::SamplerOrder;

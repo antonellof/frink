@@ -1,0 +1,12 @@
+<|im_start|>system
+Be brief.<|im_end|>
+<|im_start|>user
+one
+
+two<|im_end|>
+<|im_start|>assistant
+<think></think>Hello<|im_end|>
+<|im_start|>user
+four<|im_end|>
+<|im_start|>assistant
+<think>

@@ -9,7 +9,8 @@
 // enable_thinking every render passes, and to
 // <out>.reasoning_effort_levels the JSON array of reasoning_effort
 // values the template renders distinctly (common/jinja/caps.cpp, the
-// list /props reports). llama.cpp logs to stdout, so none of them can
+// list /props reports), and to <out>.content what the template reads a
+// message's content as: text, parts, or either. llama.cpp logs to stdout, so none of them can
 // go there.
 //
 // The flags go through llama.cpp's own parser as llama-server's
@@ -153,6 +154,18 @@ int main(int argc, char ** argv) {
         FILE * levels_out = fopen(levels_path.c_str(), "wb");
         if (levels_out == nullptr || fputs(levels.c_str(), levels_out) < 0 || fclose(levels_out) != 0) {
             fprintf(stderr, "chat_render: cannot write %s\n", levels_path.c_str());
+            return 1;
+        }
+        // What message.content is given as: a string, a list of parts, or
+        // whichever the request sent (messages_inp_normalizer).
+        const std::string content_path = out_path + ".content";
+        const bool as_string = caps.at("supports_string_content").get<bool>();
+        const bool as_parts  = caps.at("supports_typed_content").get<bool>();
+        FILE * content_out = fopen(content_path.c_str(), "wb");
+        if (content_out == nullptr ||
+            fputs(as_string && as_parts ? "either\n" : as_parts ? "parts\n" : as_string ? "text\n" : "neither\n", content_out) < 0 ||
+            fclose(content_out) != 0) {
+            fprintf(stderr, "chat_render: cannot write %s\n", content_path.c_str());
             return 1;
         }
     } catch (const std::exception & e) {

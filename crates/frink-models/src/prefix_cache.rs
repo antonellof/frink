@@ -42,7 +42,7 @@ use frink_core::cache::KvCache;
 use crate::mmproj::cursor::CacheRows;
 use crate::Decoder;
 
-pub use key::{ImageId, ImageKey, PromptKey};
+pub use key::{ImageId, ImageKey, PromptKey, Span};
 
 /// Whose requests may use an entry, and which weights computed it.
 ///

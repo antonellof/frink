@@ -1,0 +1,13 @@
+<s><|turn>system
+<|think|>
+Look.<__media__>Be brief.<turn|>
+<|turn>user
+one<__media__>two
+three<turn|>
+<|turn>model
+A
+cat<__media__>sits<turn|>
+<|turn>user
+<__media__>four
+five<turn|>
+<|turn>model

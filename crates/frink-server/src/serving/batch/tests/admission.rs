@@ -20,7 +20,9 @@ fn blocks_are_counted_in_positions_and_always_round_up() {
 #[test]
 fn an_unconfigured_budget_admits_everything() {
     let budget = budget(4, None);
-    assert!(budget.immovable_refusal(usize::MAX, usize::MAX).is_none());
+    assert!(budget
+        .immovable_refusal(usize::MAX, usize::MAX, 1)
+        .is_none());
     assert!(budget.try_reserve(1_000_000));
     budget.release(1_000_000);
 }
@@ -249,7 +251,7 @@ fn the_context_ceiling_is_reported_before_the_device_ceiling() {
 #[test]
 fn without_ceilings_nothing_is_refused_as_too_large() {
     let budget = BlockBudget::new(4, None, Arc::new(ContextCeiling::new(None, test_shape())));
-    assert!(budget.immovable_refusal(1_000_000, 1_000_000).is_none());
+    assert!(budget.immovable_refusal(1_000_000, 1_000_000, 1).is_none());
     assert_eq!(budget.rejected_too_large.load(Ordering::Relaxed), 0);
     assert_eq!(budget.ceiling.refused(), 0);
 }
@@ -570,7 +572,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
 
     let params = greedy_params(8, 1);
     let mut answer = Answer::fresh(&params, 3, None);
-    answer.generated_ids.extend([5, 6]);
+    answer.tokens.generated_ids.extend([5, 6]);
     let (tx, rx) = mpsc::channel();
     let (fresh_tx, fresh_rx) = mpsc::channel();
     let mut waiting: VecDeque<Job> = VecDeque::new();
@@ -636,7 +638,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
         .answer
         .as_ref()
         .expect("its answer came back with it");
-    assert_eq!(back.generated_ids, vec![5, 6]);
+    assert_eq!(back.tokens.generated_ids, vec![5, 6]);
     assert_eq!(
         waiting[0].prompt.ids(),
         vec![1, 2, 3],
@@ -661,7 +663,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
     );
     assert_eq!(prefills.len(), 2, "with pages free both are admitted");
     assert_eq!(
-        prefills[0].answer.generated_ids,
+        prefills[0].answer.tokens.generated_ids,
         vec![5, 6],
         "the resumed row continues its answer"
     );

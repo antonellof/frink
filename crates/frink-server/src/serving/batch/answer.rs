@@ -20,31 +20,22 @@
 
 use std::sync::mpsc::Sender;
 
+use crate::answer_tokens::AnswerTokens;
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
-use crate::sample_step::SampleState;
-use crate::stop::StopMatcher;
-use crate::utf8_stream::Utf8Stream;
 
 use super::clock::RowClock;
-use super::config::{send_finished, BatcherEvent};
+use super::config::{send_finished, BatcherEvent, Finished};
 
 pub(super) struct Answer {
-    /// The seeded sampler AND this row's live grammar parse, in one
-    /// value: a row that could hold the first without the second is a
-    /// row that can sample a token its grammar forbids. See
-    /// [`crate::sample_step`].
-    pub(super) sample: SampleState,
-    pub(super) generated_ids: Vec<usize>,
+    /// Which of the request's answers this is (`super::fork`): the index
+    /// every message about it carries.
+    pub(super) choice: usize,
+    /// The sampler, the stop rules, the ids and what `logprobs` reports of
+    /// them: the same type the private loop holds per answer.
+    pub(super) tokens: AnswerTokens,
     /// Detokenized text already safe to expose (past the stop
     /// hold-back), and therefore already sent to a streaming client.
     pub(super) visible: String,
-    /// Both stop layers for this row, including the text it is
-    /// withholding against a stop string that may still complete.
-    pub(super) stops: StopMatcher,
-    /// This row's half-finished character, if a token ended inside one.
-    /// Per row: rows interleave, and one shared buffer would splice one
-    /// answer's bytes into another's.
-    pub(super) utf8: Utf8Stream,
     /// The row's own clock, started at FIRST admission. A preempted row
     /// keeps it, so its `Usage` spans the whole request and its TTFT is
     /// the one the client actually waited.
@@ -67,13 +58,10 @@ pub(super) struct Answer {
     /// [`super::preempt::MAX_PREEMPTIONS`], which is what makes the
     /// policy terminate.
     pub(super) preemptions: u32,
-    /// Forwards this row took part in, and the tokens its drafter
-    /// proposed and had accepted: `usage`'s speculation fields, which
-    /// the private loop reports from the same three counts.
-    pub(super) forwards: usize,
-    pub(super) drafted: usize,
-    pub(super) accepted: usize,
-    pub(super) positions: crate::draft_tally::PositionTally,
+    /// Forwards this row took part in, and what its drafter proposed and
+    /// had accepted: `usage`'s speculation fields, as the private loop
+    /// reports them.
+    pub(super) rounds: crate::draft_tally::Rounds,
 }
 
 impl Answer {
@@ -85,19 +73,25 @@ impl Answer {
         cached_tokens: Option<usize>,
     ) -> Self {
         Answer {
-            sample: SampleState::new(params.seed),
-            generated_ids: Vec::with_capacity(params.max_tokens),
+            choice: 0,
+            tokens: AnswerTokens::new(params),
             visible: String::new(),
-            stops: StopMatcher::new(&params.stop, &params.stop_token_ids),
-            utf8: Utf8Stream::default(),
             clock: RowClock::start(),
             prompt_tokens,
             cached_tokens,
             preemptions: 0,
-            forwards: 0,
-            drafted: 0,
-            accepted: 0,
-            positions: crate::draft_tally::PositionTally::default(),
+            rounds: crate::draft_tally::Rounds::default(),
+        }
+    }
+
+    /// Answer `choice` of the same request, with nothing produced yet:
+    /// one prompt was read for all of them, on one clock. `params` are
+    /// that answer's own ([`GenerationParams::for_choice`]).
+    pub(super) fn for_choice(&self, choice: usize, params: &GenerationParams) -> Self {
+        Answer {
+            choice,
+            clock: self.clock.clone(),
+            ..Answer::fresh(params, self.prompt_tokens, self.cached_tokens)
         }
     }
 
@@ -111,44 +105,39 @@ impl Answer {
         finish: FinishReason,
         error: Option<DecodeError>,
     ) {
+        let choice = self.choice;
         // A row that failed reports the failure, not the partial text it
         // had produced: the caller asked for output under a constraint,
         // and text that stops short of satisfying it is not a shorter
         // answer to that question.
         if let Some(error) = error {
-            send_finished(reply, Err(error));
+            send_finished(reply, choice, Err(error));
             return;
         }
-        // Text withheld against a stop that never arrived is ordinary
-        // output; dropping it would truncate every answer whose tail
-        // looks like the start of a stop string.
-        // A row cut off mid-character cannot finish it, so the held
-        // bytes surface as U+FFFD instead of vanishing -- through the
-        // stop matcher, like any other text this row produced.
-        let partial = self.utf8.flush();
-        if !partial.is_empty() {
-            self.stops.push(&partial);
-        }
-        let tail = self.stops.flush();
-        if !tail.is_empty() {
-            self.visible.push_str(&tail);
-            let _ = reply.send(BatcherEvent::Chunk(tail));
-        }
-        let mut usage = self.clock.usage(
+        let Answer {
+            tokens, visible, ..
+        } = &mut self;
+        tokens.flush(&mut |text: &str| {
+            visible.push_str(text);
+            let text = text.to_string();
+            let _ = reply.send(BatcherEvent::Chunk { choice, text });
+        });
+        let usage = self.clock.usage(
             self.prompt_tokens,
-            self.generated_ids.len(),
+            self.tokens.generated_ids.len(),
             self.cached_tokens,
         );
-        // Absent for a row that never drafted, as on the private loop: a
-        // zero would read as "the drafter was useless".
-        if self.drafted > 0 {
-            usage = usage.with_speculation(
-                self.forwards,
-                self.accepted,
-                self.drafted,
-                self.positions.rates(),
-            );
-        }
-        send_finished(reply, Ok((finish, self.generated_ids, self.visible, usage)));
+        send_finished(
+            reply,
+            choice,
+            Ok(Finished {
+                finish,
+                ids: self.tokens.generated_ids,
+                text: self.visible,
+                probs: self.tokens.probs,
+                usage: self.rounds.reported_in(usage),
+                rounds: self.rounds,
+            }),
+        );
     }
 }

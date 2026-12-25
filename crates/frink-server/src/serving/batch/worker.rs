@@ -7,17 +7,20 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use frink_core::cache::{KvCache, PagedKvCache};
+use frink_models::speculative::Drawn;
 use frink_models::MultiSeqKv;
 use frink_models::{Decoder, Scope};
 
-use crate::generate::{FinishReason, PagedKvConfig, Usage};
-use crate::stop::StopStep;
+use crate::answer_tokens::{StepContext, Took};
+use crate::generate::{FinishReason, PagedKvConfig};
 
 use super::accept::{accept, Accepted};
+use super::answer::Answer;
 use super::block_budget::BlockBudget;
 use super::cache_aware;
-use super::config::{decode_log_interval_from_env, send_finished, BatcherConfig, DecodeFn};
+use super::config::{decode_log_interval_from_env, BatcherConfig, BatcherEvent, DecodeFn};
 use super::counters::Counters;
+use super::fork;
 use super::growth::{self, Reservation};
 use super::preempt;
 use super::prefill::Prefill;
@@ -41,7 +44,8 @@ pub(super) fn drain_channel(rx: &Receiver<Job>, waiting: &mut VecDeque<Job>) {
 /// The sequence cap counts prompts that are still prefilling as well as
 /// rows already decoding: a prefilling prompt holds a full set of KV
 /// caches, so not counting it would let the worker exceed `max_seqs` by
-/// however many prompts happen to be in flight.
+/// however many prompts happen to be in flight. A prompt with several
+/// answers counts once for each ([`super::fork`]).
 ///
 /// The block cap is the real memory statement:
 /// `blocks_needed <= blocks_free`, reserved here and released in
@@ -91,8 +95,9 @@ pub(super) fn admit(
         if waiting.is_empty() {
             break;
         }
-        let seated = rows.len() + prefills.len() < config.max_seqs;
-        if !seated && config.preempt_after_ticks.is_none() {
+        if rows.len() + fork::seats(prefills) >= config.max_seqs
+            && config.preempt_after_ticks.is_none()
+        {
             break;
         }
         // Which of the waiting jobs goes next. Both slices are built
@@ -103,6 +108,9 @@ pub(super) fn admit(
         // prefill writes when it grows as it decodes (`super::growth`).
         let reservation = Reservation::for_job(&waiting[pick], budget, config, slides);
         let blocks = reservation.blocks;
+        // One place in the queue, and a seat for every answer.
+        let seated =
+            rows.len() + fork::seats(prefills) + waiting[pick].params.choices() <= config.max_seqs;
         // The capacity rule is still strict FIFO with respect to the
         // job it chose: if that one does not fit, the line stops.
         // Trying the next one instead is the skip-on-size policy the
@@ -111,8 +119,8 @@ pub(super) fn admit(
         // by preempting decoding rows (`super::preempt`), and only for
         // a job that has waited past the configured bound.
         if !(seated && budget.try_reserve(blocks)) {
-            let made =
-                preempt::make_room(rows, prefills.len(), &waiting[pick], blocks, budget, config);
+            let prefilling = fork::seats(prefills);
+            let made = preempt::make_room(rows, prefilling, &waiting[pick], blocks, budget, config);
             if made.is_empty() {
                 break;
             }
@@ -212,13 +220,12 @@ fn cache_aware_pick(
             .iter()
             .take(window)
             .map(|job| {
-                let ids: Vec<u32> = job.prompt.ids().iter().map(|&t| t as u32).collect();
                 let scope = Arc::new(Scope::of(
                     decoder,
                     job.params.lora.as_deref(),
                     job.params.cache_salt,
                 ));
-                tree.cached_len(&scope, &ids)
+                tree.cached_len(&scope, &job.prompt.stored_as())
             })
             .collect()
     };
@@ -232,6 +239,10 @@ fn cache_aware_pick(
 /// can beat its own submission through the channel -- so they are kept
 /// and retried rather than dropped, which would leave a request running
 /// after the client asked it to stop.
+///
+/// Every row of a request with several answers has the request's one id,
+/// and one of them may be back in the queue, so an id is spent only when
+/// all three places have been searched.
 ///
 /// The three states a cancelled request can be in are handled where
 /// they live, because they cost different things to abandon:
@@ -257,29 +268,21 @@ pub(super) fn apply_aborts(
         return;
     }
 
-    let mut stopped = 0u64;
+    let mut stopped: HashSet<AbortId> = HashSet::new();
 
     // Queued, never started.
     let mut still_waiting = VecDeque::with_capacity(waiting.len());
     while let Some(job) = waiting.pop_front() {
-        if carried.remove(&job.abort) {
+        if carried.contains(&job.abort) {
+            stopped.insert(job.abort);
             queue.release();
             match job.answer {
                 // Preempted after producing output: that output is the
                 // partial answer, exactly as it would be had the cancel
                 // landed one tick earlier while the row was decoding.
                 Some(answer) => answer.reply(&job.reply, FinishReason::Cancelled, None),
-                None => send_finished(
-                    &job.reply,
-                    Ok((
-                        FinishReason::Cancelled,
-                        Vec::new(),
-                        String::new(),
-                        Usage::new(job.prompt.rows().0, 0),
-                    )),
-                ),
+                None => fork::cancel_queued(&job),
             }
-            stopped += 1;
         } else {
             still_waiting.push_back(job);
         }
@@ -289,15 +292,13 @@ pub(super) fn apply_aborts(
     // Mid-prefill: the remaining chunks are never run.
     let mut still_prefilling = VecDeque::with_capacity(prefills.len());
     while let Some(prefill) = prefills.pop_front() {
-        if carried.remove(&prefill.abort) {
+        if carried.contains(&prefill.abort) {
+            stopped.insert(prefill.abort);
             budget.release(prefill.blocks);
             // Through the answer, because a re-admitted row being
             // prefilled again already has output its client has seen.
             // A fresh one has none, and replies with nothing.
-            prefill
-                .answer
-                .reply(&prefill.reply, FinishReason::Cancelled, None);
-            stopped += 1;
+            fork::cancel(prefill);
         } else {
             still_prefilling.push_back(prefill);
         }
@@ -305,14 +306,11 @@ pub(super) fn apply_aborts(
     *prefills = still_prefilling;
 
     // Decoding: marked here, removed by `flush_finished` below.
-    for id in rows.mark_cancelled(carried) {
-        carried.remove(&id);
-        stopped += 1;
-    }
-
-    if stopped > 0 {
-        inbox.aborted.fetch_add(stopped, Ordering::Relaxed);
-    }
+    stopped.extend(rows.mark_cancelled(carried));
+    carried.retain(|id| !stopped.contains(id));
+    inbox
+        .aborted
+        .fetch_add(stopped.len() as u64, Ordering::Relaxed);
 }
 
 /// The gauges both status lines carry.
@@ -336,7 +334,7 @@ pub(super) fn batch_status(
         None => PoolUsage::default(),
     };
     BatchStatus {
-        running_reqs: rows.len() + prefills.len(),
+        running_reqs: rows.len() + fork::seats(prefills),
         queue_reqs: waiting.len(),
         kv_pages,
         page_size: budget.block_size,
@@ -378,6 +376,9 @@ pub(super) fn worker_loop(
         // chunking, or a job waiting for capacity that an in-flight row
         // will return, there is always work to do on the next tick.
         if rows.is_empty() && prefills.is_empty() && waiting.is_empty() {
+            // Whatever ended the last request, nothing is seated while
+            // the worker waits: the store below ran before it ended.
+            counters.running.store(0, Ordering::Relaxed);
             match rx.recv() {
                 Ok(job) => waiting.push_back(job),
                 Err(_) => break,
@@ -416,11 +417,11 @@ pub(super) fn worker_loop(
         }
         let held = rows.blocks_held() + prefills.iter().map(|p| p.blocks).sum::<usize>();
         counters.peak_blocks.fetch_max(held, Ordering::Relaxed);
-        // After the flush and the admission, so the last request to
-        // finish reads as gone before an idle worker blocks.
+        // After the flush and the admission. A row that ends later in this
+        // tick is counted out by the next one, or before the worker blocks.
         counters
             .running
-            .store(rows.len() + prefills.len(), Ordering::Relaxed);
+            .store(rows.len() + fork::seats(&prefills), Ordering::Relaxed);
         // With nothing in flight the whole budget is free, and a job
         // that could not fit an empty server was refused at submission
         // -- so an idle worker with a non-empty queue would be a spin,
@@ -487,12 +488,7 @@ pub(super) fn worker_loop(
                 }
             };
             if done {
-                let features = prefill.state.take_features();
-                let mut slot = prefill.into_slot();
-                if let Some(drafter) = slot.drafter.as_mut() {
-                    drafter.observe_prompt(&features);
-                }
-                rows.insert(slot);
+                fork::seat(prefill, &decoder, draft.as_ref(), &mut rows);
             } else {
                 prefills.push_back(prefill);
             }
@@ -540,10 +536,7 @@ pub(super) fn worker_loop(
             // Moved out, not copied: the forward below replaces them,
             // and a row that ends here never reads them again.
             let logits = std::mem::take(&mut slot.logits);
-            let Some(next) = draw(slot, &logits, &decode) else {
-                continue;
-            };
-            if !commit_token(slot, next, &decode) {
+            if let Drawn::Ended(_) = draw(slot, &logits, &decode) {
                 continue;
             }
             active.push(uid);
@@ -582,7 +575,16 @@ pub(super) fn worker_loop(
             // the table changes shape between steps.
             let tokens: Vec<usize> = active
                 .iter()
-                .map(|&uid| *rows.get(uid).unwrap().answer.generated_ids.last().unwrap())
+                .map(|&uid| {
+                    *rows
+                        .get(uid)
+                        .unwrap()
+                        .answer
+                        .tokens
+                        .generated_ids
+                        .last()
+                        .unwrap()
+                })
                 .collect();
             let positions: Vec<usize> = active
                 .iter()
@@ -601,6 +603,7 @@ pub(super) fn worker_loop(
                 let held = slot.at.rows.0;
                 let token = *slot
                     .answer
+                    .tokens
                     .generated_ids
                     .last()
                     .expect("an active row has a token");
@@ -703,7 +706,7 @@ pub(super) fn worker_loop(
                 if drafts[j].is_empty() {
                     slot.logits = std::mem::take(&mut logits_batch[first]);
                     slot.at.advance_tokens(1);
-                    slot.answer.forwards += 1;
+                    slot.answer.rounds.forwards += 1;
                 } else {
                     let rows_of = &logits_batch[first..first + 1 + drafts[j].len()];
                     super::speculate::settle(slot, rows_of, &drafts[j], &decode);
@@ -713,7 +716,7 @@ pub(super) fn worker_loop(
                 // checked after that forward, as for any other token.
                 if slot.pending.is_none()
                     && slot.finish.is_none()
-                    && slot.answer.generated_ids.len() >= slot.max_tokens
+                    && slot.answer.tokens.generated_ids.len() >= slot.max_tokens
                 {
                     slot.finish = Some(FinishReason::Length);
                 }
@@ -724,41 +727,49 @@ pub(super) fn worker_loop(
     }
 }
 
-/// Draws this row's next token from `logits`, or `None` when the row
-/// ended instead: a complete grammar with nothing legal after it, or a
-/// constraint the row cannot satisfy (the row fails, the batch goes on).
+/// Draws this row's next token from `logits` and commits it to the row's
+/// answer, streaming its text. A row that ends here, on a terminator, a
+/// finished grammar or a constraint it cannot satisfy, is marked so.
 ///
-/// Through `sample_step`, the same call the private decode loop makes.
-/// Calling `Sampler` directly here is what dropped
-/// `response_format: {"type": "json_object"}` for every batched
-/// request: an env var the caller cannot see
-/// (`FRINK_CONTINUOUS_BATCHING`) decided a per-request feature, and the
-/// only visible symptom was the final `validate_json_object_output`
-/// turning into a 400.
-pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Option<usize> {
-    match crate::sample_step::sample_next(
-        &mut slot.answer.sample,
-        logits,
-        &slot.params,
+/// [`AnswerTokens::draw`] is the private loop's own step: an env var the
+/// caller cannot see (`FRINK_CONTINUOUS_BATCHING`) must not decide what a
+/// request's fields mean.
+///
+/// [`AnswerTokens::draw`]: crate::answer_tokens::AnswerTokens::draw
+pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Drawn {
+    let Answer {
+        tokens,
+        visible,
+        clock,
+        choice,
+        ..
+    } = &mut slot.answer;
+    let ctx = StepContext {
+        params: &slot.params,
         // The row already keeps its prompt, for the radix publish. The
         // penalties window is the tail of `prompt ++ generated`, so it
         // needs the same slice.
-        slot.prompt.ids(),
-        &slot.answer.generated_ids,
-        &slot.stop_tokens,
+        prompt_ids: slot.prompt.ids(),
+        stop_tokens: &slot.stop_tokens,
         // Text, for the grammar and single-token stop decisions. Lossy
-        // per token, which is what those callers have always had; the
-        // EMITTED text below is what #124 was about and it goes through
-        // the row's own UTF-8 buffer.
-        &|id| String::from_utf8_lossy(&decode(&[id])).into_owned(),
-    ) {
-        Ok(crate::sample_step::Step::Token { id, .. }) => Some(id),
-        // A complete grammar with nothing legal after it: this row is
-        // finished, exactly as the private loop treats it, and for the
-        // same reason.
-        Ok(crate::sample_step::Step::GrammarComplete) => {
-            slot.finish = Some(FinishReason::Stop);
-            None
+        // per token; the EMITTED text goes through the row's own UTF-8
+        // buffer (#124).
+        decode_token: &|id| String::from_utf8_lossy(&decode(&[id])).into_owned(),
+    };
+    let before = tokens.generated_ids.len();
+    let took = tokens.draw(logits, &ctx, &mut |ids| decode(ids), &mut |text: &str| {
+        visible.push_str(text);
+        let (choice, text) = (*choice, text.to_string());
+        let _ = slot.reply.send(BatcherEvent::Chunk { choice, text });
+    });
+    if tokens.generated_ids.len() > before {
+        clock.token();
+    }
+    match took {
+        Ok(Took::Live(next)) => Drawn::Live(next),
+        Ok(Took::Ended(next, reason)) => {
+            slot.finish = Some(reason);
+            Drawn::Ended(next)
         }
         // A constraint this row cannot satisfy. It is this ROW's failure
         // and nobody else's, so it is answered with an error and the
@@ -767,61 +778,7 @@ pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Option
         // one generation it is running.
         Err(e) => {
             slot.fail(e);
-            None
-        }
-    }
-}
-
-/// Commits a drawn token to this row's answer: ends the row on a
-/// terminator, otherwise appends it and streams its text. Returns
-/// whether the row is still live.
-pub(super) fn commit_token(slot: &mut Slot, next: usize, decode: &DecodeFn) -> bool {
-    // Three ways this token ends the answer, and they compose: the
-    // model's own end-of-generation set (not `eos_id` alone -- gemma-2
-    // ends on `<end_of_turn>`), and a single-token stop the caller asked
-    // for. All of them mean the token is a terminator and not part of
-    // the output.
-    //
-    // `ignore_eos` suppresses the MODEL's set and only that, so both
-    // decode paths agree: a benchmark asking to run past EOS is not
-    // withdrawing its own fence, and the private `generate` loop makes
-    // the same distinction.
-    let model_eos = !slot.params.ignore_eos && slot.stop_tokens.contains(next);
-    if model_eos || slot.answer.stops.is_stop_token(next) {
-        slot.finish = Some(FinishReason::Stop);
-        return false;
-    }
-    slot.answer.generated_ids.push(next);
-    slot.answer.clock.token();
-    // The same count the private loop keeps in `ChoiceStream::keep`:
-    // a committed token, the ones a speculative block settles included.
-    if let Some(feed) = &slot.params.serving {
-        feed.decoded(1);
-    }
-    let piece = slot.answer.utf8.push(&decode(&[next]));
-    // An empty piece means the token was the middle of a character.
-    // Nothing to show, and nothing a stop string could match yet.
-    !(!piece.is_empty() && apply_stop_buffer(slot, &piece))
-}
-
-/// Feeds `piece` through this row's stop matcher. Returns true when a
-/// stop matched and the row should leave the active batch.
-pub(super) fn apply_stop_buffer(slot: &mut Slot, piece: &str) -> bool {
-    match slot.answer.stops.push(piece) {
-        StopStep::Emit(text) => {
-            if !text.is_empty() {
-                slot.answer.visible.push_str(&text);
-                let _ = slot.reply.send(super::config::BatcherEvent::Chunk(text));
-            }
-            false
-        }
-        StopStep::Matched { text, stop } => {
-            if !text.is_empty() {
-                slot.answer.visible.push_str(&text);
-                let _ = slot.reply.send(super::config::BatcherEvent::Chunk(text));
-            }
-            slot.finish = Some(FinishReason::StopSequence(stop));
-            true
+            Drawn::Ended(None)
         }
     }
 }

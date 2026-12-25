@@ -64,7 +64,7 @@
 //! (`grammar_lazy = false` for `COMMON_CHAT_TOOL_CHOICE_REQUIRED`), so
 //! the first token of the turn is already inside the call. That does not
 //! survive this server: several families open a reasoning block in the
-//! PROMPT ([`crate::policy::parser::reasoning`]'s `always_open`), so the
+//! PROMPT ([`crate::policy::parser::PromptBlock::Open`]), so the
 //! model's first token is inside `<think>`, and a call forced there is
 //! read back as thinking by this server's own reasoning parser -- a
 //! response with a `reasoning_content` and no tool call, from a request

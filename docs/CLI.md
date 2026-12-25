@@ -48,7 +48,7 @@ flag of its tool.
 | Tool | Flag | frink | Why |
 |---|---|---|---|
 | cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
-| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
+| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -283,6 +283,13 @@ parse too, and is added to the logits before the penalties, where
 upstream's chain puts it. Biases on one id add; an id outside the
 vocabulary moves nothing, as upstream. A `nan` or `+inf` bias and a
 hexadecimal number are refused, where upstream accepts them.
+
+A checkpoint can name tokens it must never sample, in
+`tokenizer.ggml.suppress_tokens` (Gemma 4 Unified, MiniMax-Text-01 and
+MiniMax-M1 from llama.cpp's converter). They are banned with the biases,
+as upstream, on `frink` and on every generation route of the server, and no
+bias brings one back. A key that is not an array of INT32 refuses the file.
+With such a file the greedy choice is made on the host, not on the GPU.
 
 llama.cpp's negative values parse: `--seed -1`, `--top-nsigma -1`,
 `--dry-penalty-last-n -1`, `--dynatemp-range -1`. They were refused as

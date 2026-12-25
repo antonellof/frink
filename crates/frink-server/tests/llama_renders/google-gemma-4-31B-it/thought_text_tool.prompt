@@ -1,0 +1,10 @@
+<s><|turn>system
+<|think|>
+<|tool>declaration:get_weather{description:<|"|>Weather for a city<|"|>,parameters:{properties:{city:{type:<|"|>STRING<|"|>}},required:[<|"|>city<|"|>],type:<|"|>OBJECT<|"|>}}<tool|><turn|>
+<|turn>user
+Weather in Rome?<turn|>
+<|turn>model
+<|channel>thought
+I need the tool.
+<channel|><|tool_call>call:get_weather{city:<|"|>Rome<|"|>}<tool_call|><|tool_response>response:get_weather{value:<|"|>18 C<|"|>}<tool_response|>Let me look.<turn|>
+<|turn>model

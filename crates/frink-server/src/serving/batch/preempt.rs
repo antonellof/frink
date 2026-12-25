@@ -80,7 +80,7 @@ impl Slot {
         let held = self.blocks;
         debug_assert_eq!(
             written.0 + usize::from(self.pending.is_some()),
-            self.prompt.rows().0 + self.answer.generated_ids.len(),
+            self.prompt.rows().0 + self.answer.tokens.generated_ids.len(),
             "a preempted row's KV must cover its prompt and every token it fed"
         );
         let SlotParts {
@@ -98,7 +98,7 @@ impl Slot {
             .answer
             .as_mut()
             .expect("an admitted row always carries its answer");
-        publish_row(&mut kv, job.prompt.ids(), &answer.generated_ids, written);
+        publish_row(&mut kv, &job.prompt, &answer.tokens.generated_ids, written);
         // The lease returns its pages here, after the tree has retained
         // the ones it kept.
         drop(kv);
@@ -143,8 +143,8 @@ pub(super) fn eviction_order(rows: &Rows) -> Vec<super::row::Uid> {
 /// evicted for `head`. With no `priority` set anywhere, every row and
 /// waiter is `0` and this is the pre-priority newest-first order.
 ///
-/// `prefilling` is the number of prompts in flight that are not in
-/// `rows`: they hold a sequence slot and cannot be evicted.
+/// `prefilling` is the seats of the prompts in flight that are not in
+/// `rows`: they hold them and cannot be evicted.
 pub(super) fn make_room(
     rows: &mut Rows,
     prefilling: usize,
@@ -161,7 +161,8 @@ pub(super) fn make_room(
     }
     let head_priority = head.params.priority.unwrap_or(0);
     let fits = |free: usize, seats: usize| {
-        seats < config.max_seqs && (budget.total.is_none() || head_blocks <= free)
+        seats + head.params.choices() <= config.max_seqs
+            && (budget.total.is_none() || head_blocks <= free)
     };
     let mut free = budget.free();
     let mut seats = rows.len() + prefilling;

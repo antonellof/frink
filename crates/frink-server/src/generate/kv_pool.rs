@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use frink_core::cache::{KvCache, KvPoolExhausted as CacheKvPoolExhausted};
 use frink_models::{Ceiling, Decoder, KvShape};
 
-use super::{DecodeError, KvPoolConfig};
+use super::{DecodeError, KvPoolConfig, PagedKvConfig, PagedRoom};
 use crate::budget::ContextCeiling;
 
 /// Positions each layer cache of `decoder` reserves from the pool for
@@ -77,7 +77,7 @@ fn reserved_bytes(shape: &KvShape, rows: &[usize], max_seq_len: usize) -> u64 {
 pub(crate) fn fitted_max_tokens(
     decoder: &Decoder,
     ceiling: Option<&ContextCeiling>,
-    pool: Option<&KvPoolConfig>,
+    (pool, paged): (Option<&KvPoolConfig>, Option<&PagedKvConfig>),
     prompt: usize,
     max_tokens: usize,
 ) -> Result<usize, DecodeError> {
@@ -111,7 +111,10 @@ pub(crate) fn fitted_max_tokens(
     // `queue_rejected` -- one says "come back later", the other says
     // "this will never work", and an operator sent to the wrong one
     // tunes the wrong knob.
-    match pool.and_then(|p| pool_immovable_refusal(decoder, p, prompt, max_seq_len)) {
+    let refusal = pool
+        .and_then(|p| pool_immovable_refusal(decoder, p, prompt, max_seq_len))
+        .or_else(|| PagedRoom::of(decoder, paged?).refusal(prompt, max_seq_len, 1));
+    match refusal {
         Some(refusal) => Err(refusal),
         None => Ok(fitted),
     }

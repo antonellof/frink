@@ -30,6 +30,7 @@ use frink_api::usage::Usage;
 use frink_models::Decoder;
 
 use crate::generate::{GenerationParams, Kv};
+use crate::policy::radix::rows::Rows;
 use crate::ServerTokenizer;
 use frink_models::{PrefixCache, PromptKey, Scope};
 
@@ -49,14 +50,10 @@ pub(crate) struct RequestTail<'a> {
     /// The prompt's ids. CONSUMED: the prefix-cache store extends them
     /// with the generated ids and keeps the whole sequence.
     pub(crate) tokens: Vec<usize>,
-    /// CHOICE 0's ids. The prefix cache stores one continuation and
-    /// the reasoning split describes one answer, so both read this.
-    pub(crate) generated_ids: Vec<usize>,
-    /// Tokens generated across EVERY choice. Separate from
-    /// `generated_ids.len()` because a request may have produced `n` of
-    /// them, and the bill is the sum while the stored continuation is
-    /// choice 0 (`bc5074aa:docs/plans/done/several-completions-per-request.md`).
-    pub(crate) completion_tokens: usize,
+    /// Every choice's ids. The bill is all of them, and the prefix cache
+    /// stores one continuation, choice 0's
+    /// (`bc5074aa:docs/plans/done/several-completions-per-request.md`).
+    pub(crate) answers: Vec<Vec<usize>>,
     /// The prediction for whatever would come next, which is what a
     /// later prefix restore needs alongside the rows.
     pub(crate) logits: Vec<f32>,
@@ -69,8 +66,8 @@ pub(crate) struct RequestTail<'a> {
     pub(crate) first_token_at: Option<std::time::Instant>,
     /// Prompt positions a contiguous prefix restore saved.
     pub(crate) cached_tokens: Option<usize>,
-    /// `(forwards, accepted, drafted)` from the speculative loop.
-    pub(crate) speculation: (usize, usize, usize, crate::draft_tally::PositionTally),
+    /// Every choice's speculative rounds.
+    pub(crate) speculation: crate::draft_tally::Rounds,
     pub(crate) kv_pool_configured: bool,
     pub(crate) radix_enabled: bool,
     pub(crate) prefix_cache: Option<&'a Mutex<PrefixCache>>,
@@ -88,8 +85,7 @@ impl RequestTail<'_> {
             params,
             generation_prompt,
             tokens,
-            generated_ids,
-            completion_tokens,
+            answers,
             logits,
             mut kv,
             prompt_tokens,
@@ -99,27 +95,18 @@ impl RequestTail<'_> {
             prefill_start,
             first_token_at,
             cached_tokens,
-            speculation: (spec_forwards, spec_accepted, spec_drafted, spec_positions),
+            speculation,
             kv_pool_configured,
             radix_enabled,
             prefix_cache,
             media,
         } = self;
 
+        let ids: Vec<&[usize]> = answers.iter().map(Vec::as_slice).collect();
+        let completion_tokens = ids.iter().map(|ids| ids.len()).sum();
         let mut usage =
             Usage::new(prompt_tokens, completion_tokens).with_timings(prefill_secs, decode_secs);
-        // The producer this metric never had. Reported only when a round
-        // actually ran, so the fields stay ABSENT for a request that did
-        // not speculate rather than reporting a zero that reads as "the
-        // drafter was useless".
-        if spec_drafted > 0 {
-            usage = usage.with_speculation(
-                spec_forwards,
-                spec_accepted,
-                spec_drafted,
-                spec_positions.rates(),
-            );
-        }
+        usage = speculation.reported_in(usage);
         if let Some(at) = first_token_at {
             usage = usage.with_ttft(at.duration_since(prefill_start).as_secs_f64());
         }
@@ -131,9 +118,10 @@ impl RequestTail<'_> {
             usage,
             params.reasoning,
             generation_prompt,
-            &generated_ids,
+            &ids,
             |ids| tokenizer.decode(ids),
         );
+        let generated_ids = answers.into_iter().next().unwrap_or_default();
         // A paged request's reuse is the radix tree's, not the contiguous
         // prefix cache's, so it is counted here instead. Reported through
         // the same field because it means the same thing to a caller:
@@ -167,10 +155,13 @@ impl RequestTail<'_> {
             // adopts the pages rather than recomputing them. The lease
             // keeps holding them either way; what changes is that the tree
             // now holds them too, so they outlive this request.
-            let mut full = tokens.clone();
-            full.extend(generated_ids.iter().copied());
+            let mut full = match media {
+                Some(media) => Rows::from(&media.key),
+                None => Rows::from(&tokens),
+            };
+            full.push_tokens(&generated_ids);
             let block_size = lease.block_size();
-            crate::generate::publish_to_radix(lease, &full, block_size);
+            crate::generate::publish_to_radix(lease, full, block_size);
         }
 
         if !kv_pool_configured {

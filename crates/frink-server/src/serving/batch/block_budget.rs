@@ -72,13 +72,20 @@ impl BlockBudget {
     /// does not shorten what the client asked for, so the context
     /// ceiling must not see it. A deployment that caps context at 8k
     /// means 8k on a window model too.
-    pub(super) fn immovable_refusal(&self, requested: usize, held: usize) -> Option<DecodeError> {
+    ///
+    /// A request for `choices` answers holds that many times `held`.
+    pub(super) fn immovable_refusal(
+        &self,
+        requested: usize,
+        held: usize,
+        choices: usize,
+    ) -> Option<DecodeError> {
         if let Some(err) = self.ceiling.refusal(requested) {
             return Some(err);
         }
         let total = self.total?;
-        let positions = held;
-        let blocks = self.blocks_for(positions);
+        let positions = held.saturating_mul(choices);
+        let blocks = self.blocks_for(held).saturating_mul(choices);
         if blocks <= total {
             return None;
         }
@@ -86,17 +93,24 @@ impl BlockBudget {
         let limit_positions = total * self.block_size;
         Some(DecodeError::KvBudgetExceeded {
             binding: Ceiling::DeviceMemory.code(),
-            estimated_bytes: self.bytes_for(positions),
+            estimated_bytes: self.bytes_for(held).saturating_mul(choices as u64),
             limit_bytes: self.bytes_for(limit_positions),
             positions,
             positions_limit: limit_positions,
             detail: format!(
                 "request needs {blocks} KV blocks ({positions} token positions at {} per \
-                 block) but this server's whole KV budget is {total} blocks; an idle server \
+                 block{}) but this server's whole KV budget is {total} blocks; an idle server \
                  would refuse it identically",
-                self.block_size
+                self.block_size,
+                crate::generate::for_choices(choices)
             ),
         })
+    }
+
+    /// The positions each of `choices` answers may hold when they share the
+    /// whole ledger: the longest that [`Self::immovable_refusal`] lets by.
+    pub(super) fn share(&self, choices: usize) -> Option<usize> {
+        Some(self.total? / choices * self.block_size)
     }
 
     /// Blocks a sequence of `positions` tokens occupies. At least one:

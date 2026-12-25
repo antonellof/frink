@@ -1,0 +1,34 @@
+]~!b[]~b]system
+You are a helpful assistant.
+
+# Tools
+You may call one or more tools to assist with the user query.
+Here are the tools available in JSONSchema format:
+
+<tools>
+<tool>{"name": "get_weather", "description": "Weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}</tool>
+</tools>
+
+When making tool calls, use XML format to invoke tools and pass parameters:
+
+<minimax:tool_call>
+<invoke name="tool-name-1">
+<parameter name="param-key-1">param-value-1</parameter>
+<parameter name="param-key-2">param-value-2</parameter>
+...
+</invoke>
+</minimax:tool_call>[e~[
+]~b]user
+Weather?[e~[
+]~b]ai
+
+<minimax:tool_call>
+<invoke name="get_weather">
+<parameter name="city">Rome</parameter>
+</invoke>
+</minimax:tool_call>[e~[
+]~b]tool
+<response>Photo:<__media__>cloudy
+windy</response>[e~[
+]~b]ai
+<think>

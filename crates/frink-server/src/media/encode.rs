@@ -14,11 +14,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use frink_models::mmproj::config::{MmprojError, VisionTower};
-use frink_models::mmproj::decode::Chunk;
+use frink_models::mmproj::decode::{Chunk, PlannedPart};
 
-use super::projector_error;
+use super::{encoder_device, projector_error};
 use crate::cancel::CancelToken;
 use crate::generate::DecodeError;
+use crate::prompt_input::RequestMedia;
 
 /// A loaded projector, and the line of prompts waiting for it.
 pub(crate) struct ImageEncoder {
@@ -116,6 +117,28 @@ impl EncodeTurns {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.0.line().waiting.len()
+    }
+}
+
+/// `chunks` with their images encoded, in turn ([`in_turn`]). Without one
+/// there is nothing to wait for.
+pub(super) fn encoded<T>(
+    encoder: &ImageEncoder,
+    chunks: Vec<Chunk<PlannedPart>>,
+    media: &RequestMedia,
+    seat: T,
+    cancel: Option<&CancelToken>,
+) -> Result<Option<(Vec<Chunk>, T)>, DecodeError> {
+    let has_image = chunks.iter().any(|c| matches!(c, Chunk::Image(_)));
+    let encode = |stopped: &dyn Fn() -> bool| {
+        let tower = &encoder.tower;
+        tower.encode_chunks(chunks, media.images(), encoder_device(), stopped)
+    };
+    if has_image {
+        in_turn(&encoder.turns, seat, cancel, encode)
+    } else {
+        let chunks = encode(&|| false).map_err(projector_error)?;
+        Ok(Some((chunks, seat)))
     }
 }
 

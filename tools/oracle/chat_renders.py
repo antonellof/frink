@@ -10,7 +10,9 @@ the bytes llama-server would render, or <shape>.error with llama.cpp's
 refusal, and <out-dir>/<name>/supports_thinking with whether llama.cpp
 finds the template thinking-capable, which is enable_thinking's
 default, and <out-dir>/<name>/reasoning_effort_levels with the
-reasoning_effort values it renders distinctly (common/jinja/caps.cpp). The shapes, and the bos/eos every render uses, are in
+reasoning_effort values it renders distinctly (common/jinja/caps.cpp),
+and <out-dir>/<name>/content with what it reads a message's content as:
+text, parts, or either. The shapes, and the bos/eos every render uses, are in
 crates/frink-server/tests/llama_renders/shapes.json, which frink's side
 reads too, so the two cannot drift apart.
 
@@ -52,7 +54,8 @@ def render(binary, template, spec, shape):
         run = subprocess.run(args, input=json.dumps(shape["body"]).encode(), capture_output=True, env=env)
         if run.returncode == 0:
             caps = (pathlib.Path(f"{out}.supports_thinking").read_text(),
-                    pathlib.Path(f"{out}.reasoning_effort_levels").read_text())
+                    pathlib.Path(f"{out}.reasoning_effort_levels").read_text(),
+                    pathlib.Path(f"{out}.content").read_text())
             return out.read_bytes(), (caps, None)
         lines = [l for l in run.stderr.decode(errors="replace").splitlines() if l.startswith("chat_render:")]
         return None, (None, (lines[-1] if lines else run.stderr.decode(errors="replace").strip()[-400:]) + "\n")
@@ -92,11 +95,14 @@ def main():
         rendered.mkdir()
         template_caps = None
         for shape in spec["shapes"]:
+            # A request only some templates are asked, by name.
+            if name not in shape.get("templates", [name]):
+                continue
             prompt, (caps, error) = render(args.chat_render, source, spec, shape)
             if prompt is not None:
                 (rendered / f"{shape['name']}.prompt").write_bytes(prompt)
                 if template_caps is not None and caps != template_caps:
-                    sys.exit(f"{name}: supports_thinking or reasoning_effort_levels differs between requests")
+                    sys.exit(f"{name}: supports_thinking, reasoning_effort_levels or content differs between requests")
                 template_caps = caps
             else:
                 refused += 1
@@ -104,6 +110,7 @@ def main():
         if template_caps is not None:
             (rendered / "supports_thinking").write_text(template_caps[0])
             (rendered / "reasoning_effort_levels").write_text(template_caps[1])
+            (rendered / "content").write_text(template_caps[2])
     print(f"{len(names)} templates x {len(spec['shapes'])} requests rendered by libllama "
           f"into {args.out}, {refused} refused")
 

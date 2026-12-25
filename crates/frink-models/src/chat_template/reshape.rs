@@ -1,23 +1,28 @@
 //! What llama.cpp does to a conversation before it renders it, for the
 //! templates that need it (`common/chat.cpp`, `common_chat_templates_apply_jinja`).
 //!
-//! Three kinds, applied in upstream's order:
+//! Four kinds, applied in upstream's order:
 //!
-//! 1. A system turn the template will not show is folded into the next
+//! 1. Content is given as the string or the list of parts the template
+//!    reads ([`ContentShape`]).
+//! 2. A system turn the template will not show is folded into the next
 //!    message, or dropped when it is alone
 //!    (`workaround::system_message_not_supported`). Gemma 2 raises
 //!    "System role not supported" on one, and TranslateGemma insists the
 //!    conversation start with the user.
-//! 2. A replayed call's `arguments`, a JSON string on the wire, is parsed
+//! 3. A replayed call's `arguments`, a JSON string on the wire, is parsed
 //!    into an object for a template that reads one
 //!    (`workaround::func_args_not_string`). Every other template gets the
 //!    string: Functionary v3.2 concatenates it.
-//! 3. The handler `common_chat_template_detect_params_init` picks from
-//!    the template's source rewrites the messages for its family. Five
+//! 4. The handler `common_chat_template_detect_params_init` picks from
+//!    the template's source rewrites the messages for its family. Six
 //!    of them do: [`Family`].
+
+use std::borrow::Cow;
 
 use serde_json::{json, Map, Value};
 
+use super::content::{join_json, ContentShape};
 use super::{ChatTemplate, RenderOptions};
 
 /// A family whose upstream handler rewrites the messages before
@@ -34,6 +39,10 @@ pub enum Family {
     /// a system or assistant turn's reasoning and text become typed
     /// content blocks.
     Ministral3,
+    /// gpt-oss and LLM-jp 4.1 (`common/parsers/gpt-oss.cpp`,
+    /// `llm-jp-harmony.cpp`): an assistant turn with a thought and a call
+    /// loses its text, because the template raises on all three.
+    Harmony,
     /// K2 Horizon (`common/parsers/k2-horizon.cpp`): every assistant turn
     /// carries `reasoning_content`, empty when it had none, because the
     /// template raises on one without.
@@ -62,9 +71,14 @@ impl Family {
             && !has("[CALL_ID]")
         {
             Some(Self::Ministral3)
+        } else if has("chat_format=llm-jp-harmony-v1")
+            // Not the XML dialect, which upstream handles apart.
+            || (has("<|channel|>") && !(has("<|constrain|>xml") && has("rfl:parameter")))
+        {
+            Some(Self::Harmony)
         } else if has("<|ifm|im_start|>") && has("<ifm|tool_calls>") {
             Some(Self::K2Horizon)
-        } else if has("'<|tool_call>call:'") {
+        } else if has(super::GEMMA4) {
             (!has("{#- OpenAI Chat Completions:")).then_some(Self::Gemma4Legacy)
         } else if has("[source_lang_code]") && has("[target_lang_code]") {
             Some(Self::TranslateGemma)
@@ -77,6 +91,7 @@ impl Family {
 /// How one template's conversations are reshaped. Learned at load.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reshape {
+    pub content: ContentShape,
     /// The template does not show a system turn's content (llama.cpp's
     /// `supports_system_role` is false).
     pub fold_system: bool,
@@ -91,6 +106,7 @@ impl Reshape {
     /// learned once, by rendering it.
     pub fn for_template(template: &ChatTemplate, bos: Option<&str>, eos: Option<&str>) -> Self {
         Self {
+            content: ContentShape::of(template, bos, eos),
             fold_system: !shows_system(template, bos, eos),
             object_arguments: reads_object_arguments(template, bos, eos),
             family: template.source().and_then(Family::detect),
@@ -105,6 +121,7 @@ impl Reshape {
         messages: &mut Vec<Value>,
         kwargs: &Map<String, Value>,
     ) -> Result<(), String> {
+        self.content.apply(messages);
         if self.fold_system {
             fold_system(messages);
         }
@@ -114,6 +131,7 @@ impl Reshape {
         match self.family {
             Some(Family::Apertus15) => apertus_1_5(messages),
             Some(Family::Ministral3) => ministral3(messages),
+            Some(Family::Harmony) => harmony(messages),
             Some(Family::K2Horizon) => k2_horizon(messages),
             Some(Family::Gemma4Legacy) => *messages = gemma4_tool_responses(messages),
             Some(Family::TranslateGemma) => translate_gemma(messages, kwargs)?,
@@ -237,8 +255,12 @@ fn role(message: &Value) -> &str {
     message.get("role").and_then(Value::as_str).unwrap_or("")
 }
 
-fn text(message: &Value) -> &str {
-    message.get("content").and_then(Value::as_str).unwrap_or("")
+fn text(message: &Value) -> Cow<'_, str> {
+    match message.get("content") {
+        Some(Value::String(text)) => Cow::Borrowed(text),
+        Some(Value::Array(parts)) => Cow::Owned(join_json(parts)),
+        _ => Cow::Borrowed(""),
+    }
 }
 
 /// `system_message_not_supported`: the system text, a newline, and the
@@ -317,6 +339,18 @@ fn apertus_1_5(messages: &mut [Value]) {
         // two other spellings of the reasoning go with them.
         for key in ["reasoning_content", "reasoning", "thinking", "tool_calls"] {
             obj.shift_remove(key);
+        }
+    }
+}
+
+/// `common_chat_params_init_gpt_oss`. Upstream copies the thought to
+/// `thinking` here too, which every message already carries.
+fn harmony(messages: &mut [Value]) {
+    for message in messages {
+        if message["reasoning_content"].is_string() && has_tool_calls(message) {
+            if let Some(obj) = message.as_object_mut() {
+                obj.remove("content");
+            }
         }
     }
 }
@@ -458,6 +492,7 @@ mod tests {
             panic!("messages are a list, kwargs a map")
         };
         Reshape {
+            content: ContentShape::default(),
             fold_system,
             object_arguments: false,
             family,
@@ -501,7 +536,34 @@ mod tests {
             Family::detect("[source_lang_code][target_lang_code]"),
             Some(Family::TranslateGemma)
         );
+        let harmony = "<|channel|>";
+        assert_eq!(Family::detect(harmony), Some(Family::Harmony));
+        assert_eq!(
+            Family::detect("chat_format=llm-jp-harmony-v1"),
+            Some(Family::Harmony)
+        );
+        assert_eq!(
+            Family::detect(&format!("{harmony}<|constrain|>xml rfl:parameter")),
+            None
+        );
         assert_eq!(Family::detect("{{ messages }}"), None);
+    }
+
+    /// The thought stays and the text goes, and only on a turn with both a
+    /// thought and a call.
+    ///
+    /// Sabotage: drop the `has_tool_calls` test, or the call to `harmony`.
+    #[test]
+    fn harmony_drops_the_text_beside_a_thought_and_a_call() {
+        let turns = json!([
+            {"role": "assistant", "content": "T", "reasoning_content": "R", "tool_calls": [{}]},
+            {"role": "assistant", "content": "T", "reasoning_content": "R"},
+            {"role": "assistant", "content": "T", "tool_calls": [{}]},
+        ]);
+        let mut want = turns.clone();
+        want[0].as_object_mut().unwrap().remove("content");
+        let out = reshaped(Some(Family::Harmony), false, turns, json!({}));
+        assert_eq!(out, want);
     }
 
     /// The system text joins the next message's with a newline, and a
@@ -700,6 +762,7 @@ mod tests {
                 unreachable!()
             };
             Reshape {
+                content: ContentShape::default(),
                 fold_system: false,
                 object_arguments,
                 family: None,
@@ -739,6 +802,7 @@ mod tests {
             unreachable!()
         };
         let refused = Reshape {
+            content: ContentShape::default(),
             fold_system: false,
             object_arguments: false,
             family: Some(Family::TranslateGemma),
