@@ -158,11 +158,13 @@ pub const GRAPH_TOL: f32 = 3e-5;
 ///
 /// frink takes that GELU from ggml's own table (`frink_core::ggml_gelu`),
 /// so an input that differs in its last bit can land on the next entry,
-/// one f16 step away. `bloom` and `codeshell` are further from their
-/// goldens than [`GRAPH_TOL`] allows or leaves room for, 3.9e-4 and 2.8e-5
-/// on arm64; the other rows with the same GELU are within 2e-6. Why is open
-/// (#969). With the tanh formula the two were 1.6e-3 and 7.9e-3 off, which
-/// this line refuses.
+/// one f16 step away. `codeshell` is 2.8e-5 from its golden on arm64, and so
+/// is libllama's own arm64 build: the golden is x86's. `bloom` is 3.9e-4 off
+/// where that build is 1.6e-6. In llama.cpp's default configuration, tensor
+/// by tensor, `bloom` agrees to 2e-7 up to the last layer's FFN input, and
+/// that FFN's output is 1.4e-5 off: one step of the table, set off by last
+/// bits the attention left (#901). With the tanh formula the two were 1.6e-3
+/// and 7.9e-3 off, which this line refuses.
 ///
 /// The other two are within 2e-6 on a host with i8mm and leave
 /// [`GRAPH_TOL`] on an arm64 host without it, as CI's Mac is: 5.9e-5 for
