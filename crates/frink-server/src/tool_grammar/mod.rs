@@ -105,6 +105,7 @@ use axum::Json;
 use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::{Grammar, GrammarError, SchemaError};
 
+use crate::off_worker::OffWorker;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -130,6 +131,7 @@ pub(crate) struct ToolSpec<'a> {
 /// `prompt` is the generation prompt the reply follows
 /// (`crate::prompt_input::RenderedPrompt::generation_prompt`).
 pub(crate) fn build(
+    _off: &OffWorker,
     forced: Forced<'_>,
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,

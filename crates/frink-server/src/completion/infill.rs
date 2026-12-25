@@ -335,7 +335,8 @@ pub(crate) async fn infill(
             "the request body is not a completion request: {e}"
         ))
     })?;
-    req.validate(handles.has_prefix_cache())?;
+    let req = Arc::new(req);
+    req.validated(handles.has_prefix_cache()).await?;
 
     let as_text = |text: &str| model.encode(text, SpecialTokens::AsText);
     let prefix = tokenize_mixed(&as_text, fields.input_prefix, "input_prefix")?;

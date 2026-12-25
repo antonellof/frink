@@ -164,7 +164,7 @@ async fn the_reported_defaults_are_a_request_completion_serves() {
     let request: crate::completion::CompletionRequest =
         serde_json::from_value(request).expect("a completion request");
     request
-        .validate(false)
+        .validate(crate::off_worker::OffWorker::TEST, false)
         .expect("every reported default is servable");
 }
 

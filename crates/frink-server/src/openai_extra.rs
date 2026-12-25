@@ -5,6 +5,7 @@
 //! [`crate::embeddings`] — this file was 939 lines and the embedding
 //! route was about to grow an encoder path.
 
+use crate::off_worker::{off_worker, OffWorker};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -419,7 +420,7 @@ impl CompletionsRequest {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ApiError> {
+    pub(crate) fn validate(&self, off: &OffWorker) -> Result<(), ApiError> {
         // `logit_bias` decides in `unsupported_sampling`, shared with
         // `/v1/chat/completions`: the two routes disagreed about this
         // field for as long as each held its own copy of the rule.
@@ -455,7 +456,7 @@ impl CompletionsRequest {
         // prompt is tokenized. `response_format` is not passed: this
         // route refuses every value of it but `text` just below, so
         // there is no `json_schema` for the grammar seam to answer.
-        crate::grammar_request::for_request(self.grammar.as_deref(), None)?;
+        crate::grammar_request::for_request(off, self.grammar.as_deref(), None)?;
         // `{"type": "text"}` is the default and means nothing to refuse.
         if let Some(fmt) = &self.response_format {
             let kind = fmt.get("type").and_then(|v| v.as_str());
@@ -589,7 +590,13 @@ pub async fn completions(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let call = Call::new(&state, &headers);
     crate::cache_admin::check_admission(&state)?;
-    req.validate()?;
+    let req = Arc::new(req);
+    let checked = Arc::clone(&req);
+    let own = off_worker(req.grammar.is_some(), move |off| {
+        checked.validate(off)?;
+        crate::grammar_request::for_request(off, checked.grammar.as_deref(), None)
+    })
+    .await?;
     let prompt = req.prompt_text()?.to_string();
     let active = state.require_active()?;
     // With a projector upstream splits this prompt at the media marker
@@ -604,14 +611,13 @@ pub async fn completions(
     let n_prompt = req.n_prompt_logprobs()?;
     let defaults = active.sampler_model();
     // The request's `grammar`, else the server's `--grammar` / `-j`.
-    let (grammar, grammar_type) =
-        match crate::grammar_request::for_request(req.grammar.as_deref(), None)? {
-            Some(own) => (Some(own), crate::grammar_request::GrammarType::User),
-            None => defaults.request.completion_grammar().map_or(
-                (None, crate::grammar_request::GrammarType::User),
-                |(g, kind)| (Some(g), kind),
-            ),
-        };
+    let (grammar, grammar_type) = match own {
+        Some(own) => (Some(own), crate::grammar_request::GrammarType::User),
+        None => defaults.request.completion_grammar().map_or(
+            (None, crate::grammar_request::GrammarType::User),
+            |(g, kind)| (Some(g), kind),
+        ),
+    };
     let crate::unimplemented_fields::SharedParams {
         n,
         ranks_candidates,
@@ -777,7 +783,10 @@ pub async fn completions(
             })
         })
         .collect();
-    let model_name = req.model.unwrap_or_else(|| active.name().to_string());
+    let model_name = req
+        .model
+        .clone()
+        .unwrap_or_else(|| active.name().to_string());
     call.record_success(
         &state,
         frink_api::routes::V1_COMPLETIONS,
@@ -994,15 +1003,20 @@ mod tests {
     #[test]
     fn a_grammar_on_the_completions_wire_is_compiled_rather_than_dropped() {
         let req = request(serde_json::json!({"prompt": "hi", "grammar": "root ::= \"a\"+"}));
-        req.validate().expect("a valid grammar is a valid request");
-        assert!(
-            crate::grammar_request::for_request(req.grammar.as_deref(), None)
-                .expect("it compiled during validate too")
-                .is_some()
-        );
+        req.validate(crate::off_worker::OffWorker::TEST)
+            .expect("a valid grammar is a valid request");
+        assert!(crate::grammar_request::for_request(
+            crate::off_worker::OffWorker::TEST,
+            req.grammar.as_deref(),
+            None
+        )
+        .expect("it compiled during validate too")
+        .is_some());
 
         let bad = request(serde_json::json!({"prompt": "hi", "grammar": "root ::= \"a"}));
-        let (status, _) = bad.validate().expect_err("this does not parse");
+        let (status, _) = bad
+            .validate(crate::off_worker::OffWorker::TEST)
+            .expect_err("this does not parse");
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     }
 
@@ -1380,7 +1394,7 @@ mod tests {
     #[test]
     fn suffix_is_refused_by_name() {
         let (status, payload) = request(serde_json::json!({"prompt": "hi", "suffix": "tail"}))
-            .validate()
+            .validate(crate::off_worker::OffWorker::TEST)
             .expect_err("`suffix` must be refused");
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         assert!(
@@ -1397,7 +1411,7 @@ mod tests {
     #[test]
     fn stream_is_refused_by_name_and_false_is_served() {
         let (status, payload) = request(serde_json::json!({"prompt": "hi", "stream": true}))
-            .validate()
+            .validate(crate::off_worker::OffWorker::TEST)
             .expect_err("`stream: true` must be refused");
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         assert!(payload["error"]["message"]
@@ -1405,7 +1419,7 @@ mod tests {
             .unwrap()
             .contains("`stream`"));
         request(serde_json::json!({"prompt": "hi", "stream": false}))
-            .validate()
+            .validate(crate::off_worker::OffWorker::TEST)
             .expect("`stream: false` is what this route does");
     }
 
@@ -1415,12 +1429,12 @@ mod tests {
     fn only_the_text_response_format_is_accepted() {
         let text =
             request(serde_json::json!({"prompt": "hi", "response_format": {"type": "text"}}));
-        assert!(text.validate().is_ok());
+        assert!(text.validate(crate::off_worker::OffWorker::TEST).is_ok());
 
         let json = request(
             serde_json::json!({"prompt": "hi", "response_format": {"type": "json_object"}}),
         );
-        assert!(json.validate().is_err());
+        assert!(json.validate(crate::off_worker::OffWorker::TEST).is_err());
     }
 
     /// A token-id prompt is a real OpenAI shape. Saying so beats a

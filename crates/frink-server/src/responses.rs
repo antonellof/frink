@@ -84,6 +84,7 @@
 // line stops being true the moment they are wired up.
 #![allow(dead_code)]
 
+use crate::off_worker::{off_worker, OffWorker};
 use crate::reply_reader::{Had, ReplyReader, Start};
 use crate::stream_events::{events_of, with_keepalive};
 use std::collections::VecDeque;
@@ -652,7 +653,10 @@ fn convert_tools(tools: Option<&Vec<Value>>) -> Vec<ToolDef> {
 /// seed policy, the rejection of `tool_choice` values this server
 /// cannot honour -- is then the *same code* the chat surface runs, so
 /// the two surfaces cannot answer the same question differently.
-fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiError> {
+fn to_chat_request(
+    off: &OffWorker,
+    req: &ResponsesRequest,
+) -> Result<ChatCompletionRequest, ApiError> {
     let max_tokens = match req.max_output_tokens {
         Some(n) if n < 1 => {
             return Err(error_response(
@@ -795,7 +799,7 @@ fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiE
         logit_bias: None,
         lora: None,
     };
-    request.validate_supported_fields()?;
+    request.validate_supported_fields(off)?;
     Ok(request)
 }
 
@@ -1565,11 +1569,13 @@ pub(crate) async fn responses(
                 None,
             ));
         }
-        let chat = to_chat_request(&req)?;
+        // Neither wire states a grammar. The calls' is made with the
+        // parameters.
+        let chat = off_worker(false, move |off| to_chat_request(off, &req)).await?;
         if stream {
             responses_stream(
                 state.clone(),
-                chat,
+                Arc::new(chat),
                 request_id.clone(),
                 started,
                 attribution.clone(),
@@ -1578,7 +1584,7 @@ pub(crate) async fn responses(
         } else {
             responses_full(
                 state.clone(),
-                chat,
+                Arc::new(chat),
                 request_id.clone(),
                 started,
                 attribution.clone(),
@@ -1643,7 +1649,7 @@ pub(crate) async fn responses_cancel(Path(response_id): Path<String>) -> Respons
 
 async fn responses_full(
     state: Arc<AppState>,
-    chat: ChatCompletionRequest,
+    chat: Arc<ChatCompletionRequest>,
     request_id: String,
     started: std::time::Instant,
     attribution: attribution::Attribution,
@@ -1656,13 +1662,9 @@ async fn responses_full(
     let offered = offered_tools(&chat);
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
     let posture = chat.posture_for(&active, &prompt);
-    let params = chat.generation_params_for_template(
-        &template,
-        active.name(),
-        prompt.generation_prompt(),
-        active.sampler_model(),
-        attribution.priority_cap,
-    )?;
+    let params = chat
+        .served_params(&active, &prompt, attribution.priority_cap)
+        .await?;
 
     let produced = crate::decode_task::buffered(
         crate::decode_task::DecodeHandles::take(&state, &active)?,
@@ -1716,7 +1718,7 @@ fn offered_tools(chat: &ChatCompletionRequest) -> Vec<ToolDef> {
 
 async fn responses_stream(
     state: Arc<AppState>,
-    chat: ChatCompletionRequest,
+    chat: Arc<ChatCompletionRequest>,
     request_id: String,
     started: std::time::Instant,
     attribution: attribution::Attribution,
@@ -1731,13 +1733,9 @@ async fn responses_stream(
     let served_model = active.name().to_string();
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, &served_model)?;
     let posture = chat.posture_for(&active, &prompt);
-    let mut params = chat.generation_params_for_template(
-        &template,
-        &served_model,
-        prompt.generation_prompt(),
-        active.sampler_model(),
-        attribution.priority_cap,
-    )?;
+    let mut params = chat
+        .served_params(&active, &prompt, attribution.priority_cap)
+        .await?;
 
     // The same two-tier cancellation the chat stream has: the guard
     // rides with the generation task and deregisters however that task
@@ -1913,7 +1911,11 @@ pub(crate) fn frames_for(
 /// The chat request a Responses body becomes, for `text_part_tests`.
 #[cfg(test)]
 pub(crate) fn chat_request(body: Value) -> ChatCompletionRequest {
-    to_chat_request(&serde_json::from_value(body).expect("a body")).expect("it converts")
+    to_chat_request(
+        crate::off_worker::OffWorker::TEST,
+        &serde_json::from_value(body).expect("a body"),
+    )
+    .expect("it converts")
 }
 
 #[cfg(test)]
@@ -1925,7 +1927,8 @@ mod tests {
     }
 
     fn converted(value: Value) -> ChatCompletionRequest {
-        to_chat_request(&request(value)).expect("the fixture converts")
+        to_chat_request(crate::off_worker::OffWorker::TEST, &request(value))
+            .expect("the fixture converts")
     }
 
     /// A message holding an `input_image` is parts in order, each image
@@ -2417,9 +2420,10 @@ mod tests {
     #[test]
     fn a_non_positive_max_output_tokens_is_refused() {
         for budget in [0, -1] {
-            let converted = to_chat_request(&request(
-                json!({"model": "m", "input": "hi", "max_output_tokens": budget}),
-            ));
+            let converted = to_chat_request(
+                crate::off_worker::OffWorker::TEST,
+                &request(json!({"model": "m", "input": "hi", "max_output_tokens": budget})),
+            );
             // Matched rather than `expect_err`: the Ok side is the chat
             // request struct, which has no `Debug` to unwrap through.
             match converted {

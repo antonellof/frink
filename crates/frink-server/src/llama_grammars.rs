@@ -83,6 +83,7 @@ fn sampled_under(
 ) -> Outcome {
     // A served name of no family: the template decides.
     match request.generation_params_for_template(
+        crate::off_worker::OffWorker::TEST,
         template,
         "oracle",
         generation_prompt,
