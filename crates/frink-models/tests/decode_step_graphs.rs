@@ -623,7 +623,8 @@ fn a_longer_batch_leaves_the_rows_before_it_alone() {
 }
 
 /// The Metal golden mode's decode half: EVERY graph fixture, 32 greedy
-/// steps on Metal against the same steps on the CPU, and against
+/// steps on Metal against the same steps on the CPU, both over an f16
+/// cache with flash attention (#908), and against
 /// llama.cpp for the fixtures that have a decode golden.
 ///
 /// Metal is decided once per process, so the CPU half runs in a CHILD
@@ -690,7 +691,10 @@ fn cpu_child() -> bool {
     };
     // The Vulkan gate compares f16 KV with f16 KV (`device_gate`).
     if std::env::var("FRINK_DECODE_STEP_KV").as_deref() == Ok("f16") {
-        d.config.kv_types = frink_core::kv_store::KvDtype::F16.into();
+        d.config.set_run_attention(
+            frink_core::kv_store::KvDtype::F16.into(),
+            Default::default(),
+        );
     }
     if let Some(cap) = std::env::var("FRINK_DECODE_STEP_SOFTCAP")
         .ok()
@@ -748,43 +752,28 @@ mod metal {
     /// 32-step greedy decode from the serving shape (Metal prefill, then
     /// the Metal row body).
     ///
-    /// Read off the distribution (2026-10-28, M2 Pro, 145 fixtures that
-    /// reach a kernel): min 2.4e-7, p50 6.8e-4, p90 4.7e-2, then a
-    /// CONTINUOUS tail to 1.33e-1 (`minimax_01_fused_qkv`), then nothing
-    /// until 4.7e-1, where the fixtures in [`KNOWN_METAL_DIVERGENCES`]
-    /// start and run to 7.5. Re-read after #630 (2026-11-13, M5 Max,
-    /// 163 fixtures): p50 5.8e-4, p90 9.1e-3, max still 1.33e-1 on the
-    /// same fixture, with the 21 fixed rows inside it.
+    /// Read off the distribution (2026-12-25, M5 Max, the 243 fixtures that
+    /// reach a kernel): p50 7.8e-6, p90 4.0e-4, p99 9.5e-3, then
+    /// `llama_q4k` at 3.2e-2 and `hrm_text` at 5.5e-2. What is left is the
+    /// prefill GEMM (`mul_mm`), which stages BOTH operands as `half` in
+    /// threadgroup memory (`simdgroup_half8x8`, f32 accumulate), as
+    /// llama.cpp's own Metal backend does.
     ///
-    /// The continuous part is explained, and by the same choices
-    /// llama.cpp's own Metal backend makes: the prefill GEMM
-    /// (`mul_mm`) stages BOTH operands as `half` in threadgroup memory
-    /// (`simdgroup_half8x8`, f32 accumulate), and the Metal KV store is
-    /// f16, where the CPU and every golden here keep f32. Measured in
-    /// isolation on the last-position goldens: Metal decode from
-    /// position 0 sits at ~1e-6 on f32 KV-free paths, a Metal prefill
-    /// at p50 6.4e-4 / max 6.4e-2. Its largest members are recurrent
-    /// states (`minimax_01`'s lightning attention, `lora_base`'s deep
-    /// stack) carrying that rounding across 32 steps. Switching the
-    /// fused attention off leaves the tail where it is, so it is the
-    /// GEMM's rounding and not the attention kernel's.
+    /// Both sides hold K and V in f16 and run flash attention, as a Metal
+    /// run serves. Until #908 the CPU side held f32: p50 was 1.2e-3, the
+    /// worst 1.33e-1 (`minimax_01_fused_qkv`, 3.1e-3 now), and `hrm_text`
+    /// was listed as a divergence. That was the cache's type and not the
+    /// GEMM's rounding.
     ///
-    /// 0.2 is 1.5x the continuous part's worst and 2.4x under the first
-    /// divergence: it absorbs rounding, and nothing it absorbs is a
-    /// fixture computing something else.
-    pub const METAL_DECODE_TOL: f32 = 0.2;
+    /// 0.1 is 1.8x the worst.
+    pub const METAL_DECODE_TOL: f32 = 0.1;
 
     /// Fixtures whose Metal decode is NOT within rounding of the CPU's,
     /// each with what was measured. The suite fails if this set and the
     /// measured one differ in EITHER direction, so a fix has to remove
     /// its row and a new divergence cannot hide among the old ones.
     ///
-    /// `hrm_text` is the row here, and it is not a Metal fault. Its decode
-    /// runs on the host (8 dispatches, all in the prefill GEMMs), and the
-    /// model amplifies rounding: the CPU alone, with an f16 KV cache
-    /// against its own f32 one, is 6.3e-2 apart at the prefill, past 0.2
-    /// by step 4, and parts at step 8 (measured 2026-11-13, M5 Max).
-    /// The half-staged prefill GEMM is the same size of perturbation.
+    /// None today.
     ///
     /// `qwen35_q8` and `qwen35_fused_q8` are not rows: 1.5e-2 from the
     /// CPU child here (measured 2026-12-03, M5 Max), which runs the f32
@@ -806,7 +795,7 @@ mod metal {
     /// `minimax_m2`); and the host-attention device tail skipped the
     /// head-wise output gate (`laguna*`, `step35_noclamp`,
     /// `lfm3_no_post_norm`) and the loop norm (`nanbeige`).
-    pub const KNOWN_METAL_DIVERGENCES: &[&str] = &["hrm_text"];
+    pub const KNOWN_METAL_DIVERGENCES: &[&str] = &[];
 
     /// The Metal tests read process-wide counters (dispatches, resident
     /// plane uploads), so one runs at a time.
@@ -924,17 +913,24 @@ mod metal {
         let mut spread = Vec::new();
         let mut planes_bound = 0usize;
         for name in common::graph_fixture_names() {
+            // Both sides over f16 with flash attention, as a Metal run
+            // serves. The goldens' configuration, f32 without it, is
+            // another graph (#908).
             let Some(cpu) = device_gate::cpu_rows_from_child(
                 &name,
                 "metal_decode_matches_cpu_and_llama_cpp",
-                "f32",
+                "f16",
                 Default::default(),
             ) else {
                 refused.push(name);
                 continue;
             };
             assert_eq!(cpu.len(), STEPS, "{name}: CPU child row count");
-            let d = common::load_graph_fixture(&name);
+            let mut d = common::load_graph_fixture(&name);
+            d.config.set_run_attention(
+                frink_core::kv_store::KvDtype::F16.into(),
+                Default::default(),
+            );
             let before = frink_metal::metal_encode_stats().dispatches;
             // A device launch that panics is a finding about one fixture,
             // not a reason to stop measuring the others.

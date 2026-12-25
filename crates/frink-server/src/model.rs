@@ -574,6 +574,7 @@ fn load_gemma4_checkpoint(
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("Gemma-4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
+    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     Ok(loaded)
 }
 
@@ -598,6 +599,7 @@ fn load_inkling2_checkpoint(
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("Inkling 2", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
+    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     Ok(loaded)
 }
 
@@ -622,6 +624,7 @@ pub(crate) fn load_deepseek4_checkpoint(
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("DeepSeek-V4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
+    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     // V4.1's last layers run only the end of a batch, so `-b` is part of
     // the answer.
     loaded.engine.n_batch = n_batch;
@@ -648,12 +651,16 @@ pub(crate) fn load_nemochonk_checkpoint(
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("NemoChonk", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
+    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     Ok(loaded)
 }
 
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {
     let mut config = ModelConfig::from_gguf(file)?;
-    config.kv_types = crate::budget::server_host_kv_types()?;
+    config.set_run_attention(
+        crate::budget::server_host_kv_types()?,
+        crate::budget::server_flash_attn()?,
+    );
     if let Some(arch) = file.metadata_str("general.architecture") {
         frink_models::ensure_generic_decoder(arch).map_err(|e| anyhow::anyhow!("{e}"))?;
     }

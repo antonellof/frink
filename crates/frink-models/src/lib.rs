@@ -197,9 +197,10 @@ pub use engine_factory::{
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use kv_budget::{
-    engine_kv_dtype, host_kv_dtype, host_kv_types, host_kv_types_from_env, kv_types_from_env,
-    Ceiling, ContextCap, ContextFit, KvBudget, KvBudgetError, KvElem, KvLayout, KvResidency,
-    KvShape, CTX_AUTO_GRANULARITY,
+    engine_kv_dtype, host_flash_attn, host_flash_attn_from_env, host_kv_dtype, host_kv_types,
+    host_kv_types_from_env, kv_types_from_env, refuse_flash_attn_off, Ceiling, ContextCap,
+    ContextFit, KvBudget, KvBudgetError, KvElem, KvLayout, KvResidency, KvShape,
+    CTX_AUTO_GRANULARITY, FLASH_ATTN_ENV,
 };
 pub use loader::LoadError;
 pub use models::deepseek4::{

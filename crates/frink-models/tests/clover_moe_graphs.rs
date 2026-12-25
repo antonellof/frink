@@ -50,7 +50,7 @@ use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::gdn_l2_eps::L2Eps;
 use frink_models::layer_shapes::AttnShape;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const CLOVER: &str = "clover_moe";
@@ -324,7 +324,7 @@ fn the_loaded_decoder_is_the_graph() {
 fn a_file_with_no_layout_key_is_refused_by_name() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path(CLOVER_NOINTERVAL)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(msg.contains("full_attention_interval"), "{msg}");

@@ -56,7 +56,7 @@ fn golden(name: &str) -> Vec<Round> {
 
 fn draft(name: &str) -> Result<DFlashDraft, DFlashError> {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(name)).expect("fixture opens");
-    DFlashDraft::load(&file)
+    DFlashDraft::load(&file).map(|d| d.with_flash_attn(common::golden_flash_attn()))
 }
 
 /// `dflash_reference.cpp`'s loop, step for step.

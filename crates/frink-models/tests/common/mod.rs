@@ -25,7 +25,10 @@ pub mod synthetic_llama;
 #[allow(unused_imports)]
 pub use backend::{backend, pin_backend, tolerance, Backend, METAL_GOLDEN_TOL};
 
+use frink_core::attention::FlashAttn;
 use frink_core::cache::KvCache;
+use frink_gguf::TensorSource;
+use frink_models::loader::LoadError;
 use frink_models::{Decoder, ModelConfig};
 use std::path::{Path, PathBuf};
 
@@ -286,9 +289,27 @@ pub fn graph_fixture_names() -> Vec<String> {
 pub fn try_load_graph_fixture(name: &str) -> Result<Decoder, String> {
     let path = graph_fixture_path(name);
     let file = frink_gguf::GgufFile::open(&path).map_err(|e| e.to_string())?;
-    let config = ModelConfig::from_gguf(&file).map_err(|e| e.to_string())?;
-    backend();
+    let config = golden_config(&file).map_err(|e| e.to_string())?;
     Decoder::from_gguf(&path, config).map_err(|e| e.to_string())
+}
+
+/// `-fa` as the goldens have it: libllama ran them with an f32 cache and
+/// flash attention off. frink has that graph on the CPU; a run pinned to
+/// a device keeps the device's attention ([`METAL_GOLDEN_TOL`]).
+pub fn golden_flash_attn() -> FlashAttn {
+    match backend() {
+        Backend::Cpu => FlashAttn::Off,
+        Backend::Metal | Backend::Vulkan => FlashAttn::Auto,
+    }
+}
+
+/// `ModelConfig::from_gguf` at the goldens' configuration, which is not
+/// the default one ([`golden_flash_attn`]). `tests/golden_configuration.rs`
+/// fails a suite that reads a config past this.
+pub fn golden_config(file: &impl TensorSource) -> Result<ModelConfig, LoadError> {
+    let mut config = ModelConfig::from_gguf(file)?;
+    config.flash_attn = golden_flash_attn();
+    Ok(config)
 }
 
 /// The one way a golden suite builds a decoder: on the backend this

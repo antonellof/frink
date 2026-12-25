@@ -132,6 +132,16 @@ pub struct BatchedBenchArgs {
     #[arg(long, default_value_t = host_state::DEFAULT_MAX_LOAD)]
     pub max_load: f64,
 
+    /// Flash attention, llama.cpp's `-fa` (`auto`, `on`, `off`). `off`
+    /// runs on the CPU over an f32 cache (`FRINK_CTK`, `FRINK_CTV`).
+    #[arg(
+        long = "flash-attn",
+        alias = "fa",
+        value_name = "MODE",
+        default_value = "auto"
+    )]
+    pub flash_attn: String,
+
     // ---- accepted so they can be refused by name ----
     /// REFUSED. `n_batch` is upstream's logical batch; frink has no
     /// logical/physical split, `-ub` is the chunk it actually feeds.
@@ -142,9 +152,6 @@ pub struct BatchedBenchArgs {
     /// `B*(PP+TG)`.
     #[arg(long = "kv-unified", alias = "kvu", hide_short_help = true)]
     pub kv_unified: bool,
-    /// REFUSED. frink has no flash-attention switch to honour.
-    #[arg(long = "flash-attn", alias = "fa", hide_short_help = true)]
-    pub flash_attn: Option<String>,
     /// REFUSED. frink has one thread pool for prefill and decode.
     #[arg(long = "threads-batch", alias = "tb", hide_short_help = true)]
     pub threads_batch: Option<usize>,
@@ -169,9 +176,9 @@ fn refuse_unhonoured_flags(args: &BatchedBenchArgs) -> anyhow::Result<()> {
         backend_label: _,
         receipt: _,
         max_load: _,
+        flash_attn: _,
         batch_size,
         kv_unified,
-        flash_attn,
         threads_batch,
     } = args;
     if let Some(b) = batch_size {
@@ -187,13 +194,6 @@ fn refuse_unhonoured_flags(args: &BatchedBenchArgs) -> anyhow::Result<()> {
              prompt is COPIED into each one and N_KV is B*(PP+TG) whether or not -pps is \
              set. A unified buffer would report a smaller N_KV for work this engine does \
              not do that way; drop -kvu."
-        );
-    }
-    if let Some(v) = flash_attn {
-        anyhow::bail!(
-            "-fa {v} is refused: frink has no flash-attention switch, so the flag would be \
-             accepted and change nothing. Drop it; the row is measured with the attention \
-             kernel the engine always uses."
         );
     }
     if let Some(t) = threads_batch {
@@ -255,9 +255,12 @@ pub fn run(args: BatchedBenchArgs) -> anyhow::Result<()> {
     }
     let mut config = ModelConfig::from_gguf(&file)
         .with_context(|| format!("reading model config for arch {arch}"))?;
-    config.kv_types =
-        frink_models::host_kv_types_from_env(crate::bench_model::active_budget_backend())
-            .map_err(anyhow::Error::msg)?;
+    let backend = crate::bench_model::active_budget_backend();
+    let kv_types = frink_models::host_kv_types_from_env(backend).map_err(anyhow::Error::msg)?;
+    let flash_attn = frink_core::argv::flash_attn(&args.flash_attn)
+        .and_then(|fa| frink_models::host_flash_attn(backend, kv_types, fa))
+        .map_err(anyhow::Error::msg)?;
+    config.set_run_attention(kv_types, flash_attn);
 
     let n_kv_max = if args.ctx_size > 0 {
         args.ctx_size
@@ -422,7 +425,6 @@ mod tests {
         for (extra, needle) in [
             (vec!["-b", "2048"], "-b 2048 (n_batch) is refused"),
             (vec!["--kv-unified"], "-kvu is refused"),
-            (vec!["--flash-attn", "on"], "-fa on is refused"),
             (vec!["--threads-batch", "4"], "-tb 4 is refused"),
         ] {
             let argv: Vec<&str> = BASE.iter().copied().chain(extra).collect();

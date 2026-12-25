@@ -287,6 +287,12 @@ fn host_kv_types_for(args: &InferArgs) -> anyhow::Result<frink_core::kv_store::K
         .map_err(|e| anyhow::anyhow!(e))
 }
 
+/// This run's `-fa` (`frink_models::host_flash_attn`), or why its backend
+/// and store cannot honour it.
+fn flash_attn_for(args: &InferArgs) -> anyhow::Result<frink_core::attention::FlashAttn> {
+    frink_models::host_flash_attn_from_env(budget_backend_for(args)).map_err(|e| anyhow::anyhow!(e))
+}
+
 /// Resolves `-c/--ctx-size` against the pre-load budget, printing the
 /// arithmetic behind the answer.
 ///
@@ -420,6 +426,7 @@ fn apply_backend_env(args: &InferArgs) -> anyhow::Result<()> {
         std::env::set_var("FRINK_CTK", args.ctk.trim());
         std::env::set_var("FRINK_CTV", args.ctv.trim());
     }
+    flash_attn_for(args)?;
 
     // Held for the banner rather than printed here: this runs before
     // the model is open, and printing it now puts it above the
@@ -637,7 +644,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     // request, from `cparams.n_ctx_seq`).
     let mut config = config;
     config.apply_runtime_context(ctx_size);
-    config.kv_types = host_kv_types_for(&args)?;
+    config.set_run_attention(host_kv_types_for(&args)?, flash_attn_for(&args)?);
     let mut decoder = load_decoder_streaming_if_needed(path, &file, config)?;
     decoder
         .attach_lora_specs(&file, &lora_specs)
@@ -881,7 +888,8 @@ fn run_infer_speculative(
     let mut model_drafter;
     let inner: &mut dyn Drafter = if is_dflash {
         let draft =
-            frink_models::dflash::DFlashDraft::load(&frink_gguf::GgufFile::open(draft_path)?)?;
+            frink_models::dflash::DFlashDraft::load(&frink_gguf::GgufFile::open(draft_path)?)?
+                .with_flash_attn(decoder.config.flash_attn);
         // Refused at construction when the draft does not fit the
         // target: widths, the token table, the layers it reads.
         dflash_drafter = frink_models::dflash::DFlashDrafter::new(

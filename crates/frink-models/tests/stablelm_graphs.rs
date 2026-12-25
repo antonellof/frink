@@ -61,7 +61,7 @@ use common::{
 };
 use frink_gguf::TensorSource;
 use frink_models::capability::{resolve_architecture, ArchPath};
-use frink_models::config::{ModelConfig, RopeLayout};
+use frink_models::config::RopeLayout;
 use frink_models::loader::LoadError;
 use frink_models::norm::NormOp;
 use frink_models::parallel_residual::{layer_is_parallel, parallel_layer, ParallelNorm};
@@ -269,7 +269,7 @@ fn use_parallel_residual_is_ignored_as_llama_cpp_ignores_it() {
     );
     // The rule is the tensor, not the key.
     assert!(!layer_is_parallel(&file, STABLELM, 0));
-    assert!(!ModelConfig::from_gguf(&file).unwrap().parallel_residual);
+    assert!(!common::golden_config(&file).unwrap().parallel_residual);
     assert_all_three_paths_match(PARKEY, &STABLELM_GOLDEN);
 }
 
@@ -315,7 +315,7 @@ fn the_per_head_layer_norm_qk_norm_is_refused_by_name() {
     // ne = {n_embd_head_k, n_head}: exactly the length the loader's rule
     // would have read as one RMS over the whole projection.
     assert_eq!(q.shape.iter().product::<u64>(), 32);
-    let config = ModelConfig::from_gguf(&file).expect("the header is the served shape's");
+    let config = common::golden_config(&file).expect("the header is the served shape's");
     match Decoder::from_gguf(graph_fixture_path(QKNORM), config) {
         Err(LoadError::UnsupportedFeature(_, msg)) => {
             assert!(msg.contains("per-head LayerNorm"), "{msg}");

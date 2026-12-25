@@ -86,7 +86,7 @@ use common::{
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::attn_temperature::AttnTemperature;
-use frink_models::{ModelConfig, RopeLayout};
+use frink_models::RopeLayout;
 use std::num::NonZeroU32;
 
 const PLAIN: &str = "mistral3";
@@ -607,7 +607,7 @@ fn a_temperature_with_no_floor_is_refused_like_llama_cpp_refuses_it() {
     }
     let file = frink_gguf::GgufFile::open(graph_fixture_path(TEMP_CTX)).expect("fixture opens");
     let wrapped = Wrapped(file, GgufValue::U32(0));
-    let err = ModelConfig::from_gguf(&wrapped).expect_err("no floor");
+    let err = common::golden_config(&wrapped).expect_err("no floor");
     let msg = format!("{err}");
     assert!(
         msg.contains("mistral3.attention.temperature_scale"),
@@ -617,5 +617,5 @@ fn a_temperature_with_no_floor_is_refused_like_llama_cpp_refuses_it() {
     // The unwrapped file is the one that loads, or the gate above
     // would be refusing the architecture rather than the floor.
     let ok = frink_gguf::GgufFile::open(graph_fixture_path(TEMP_CTX)).expect("fixture opens");
-    assert!(ModelConfig::from_gguf(&ok).is_ok());
+    assert!(common::golden_config(&ok).is_ok());
 }

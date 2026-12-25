@@ -579,7 +579,7 @@ fn a_granitemoe_file_declaring_rope_finetuned_false_still_rotates_as_llama_cpp_d
 fn a_granite_file_without_its_required_logit_scale_is_refused() {
     let path = graph_fixture_path("granite_nologit");
     let file = frink_gguf::GgufFile::open(&path).expect("the variant fixture parses");
-    match ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(LoadError::UnsupportedFeature(arch, msg)) => {
             assert_eq!(arch, "granite");
             assert!(msg.contains("granite.logit_scale"), "{msg}");
@@ -681,7 +681,7 @@ fn rotating_the_granite_rows_as_neox_diverges_from_llama_cpp() {
 fn assert_sabotage_is_visible(arch: &str, what: &str, mutate: impl FnOnce(&mut ModelConfig)) {
     let path = graph_fixture_path(arch);
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     mutate(&mut config);
     let d = common::load_decoder(&path, config);
     let mut kv = graph_caches(&d);

@@ -67,7 +67,7 @@ use frink_models::norm::NormOp;
 use frink_models::post_norm::{BlockNorms, PostNormForm};
 use frink_models::residual_form::ResidualForm;
 use frink_models::rope_layers::RopeLayers;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const SPARK: &str = "muse_spark";
@@ -411,7 +411,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_file_without_the_post_norm_epsilon_is_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(SPARK_NO_POST_NORM_EPS))
         .expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(
@@ -426,7 +426,7 @@ fn a_file_without_the_post_norm_epsilon_is_refused_by_name() {
 fn a_file_without_a_pre_expert_norm_is_refused_by_name() {
     let path = graph_fixture_path(SPARK_NO_PRE_EXP_NORM);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("the keys are all there");
+    let config = common::golden_config(&file).expect("the keys are all there");
     let msg = match Decoder::from_gguf(&path, config) {
         Ok(_) => panic!("loaded a file libllama refuses"),
         Err(e) => e.to_string(),

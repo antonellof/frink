@@ -26,6 +26,7 @@ mod load;
 mod moe;
 mod streams;
 
+use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
@@ -135,6 +136,8 @@ pub struct NemochonkEngine {
     /// The K, V and indexer-key element width (`--ctk`, f16 by default
     /// as upstream). The recurrent states are f32 whatever it is.
     pub kv_dtype: KvDtype,
+    /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
+    pub flash_attn: FlashAttn,
 }
 
 /// One layer's history.
@@ -150,6 +153,11 @@ pub struct NemochonkState {
 }
 
 impl NemochonkEngine {
+    /// The attention graph of a ubatch of `n_tokens`.
+    pub(crate) fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
+        self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
+    }
+
     fn moes(&self) -> impl Iterator<Item = &moe::LatentMoe> {
         self.weights.layers.iter().filter_map(|l| match &l.ffn {
             Some(Ffn {

@@ -46,7 +46,7 @@ mod common;
 use common::assert_close;
 use frink_core::cache::KvCache;
 use frink_models::capability::QkNormStyle;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -116,7 +116,7 @@ const TOL: f32 = 1e-6;
 
 fn load() -> Decoder {
     let file = frink_gguf::GgufFile::open(FIXTURE).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("fixture config parses");
+    let config = common::golden_config(&file).expect("fixture config parses");
     common::load_decoder(FIXTURE, config)
 }
 

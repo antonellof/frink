@@ -50,7 +50,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::{RopeFreqs, RopeLayout};
 use frink_models::rope_layers::RopeLayers;
-use frink_models::{Decoder, LoadError, ModelConfig};
+use frink_models::{Decoder, LoadError};
 use frink_moe::GatingFunction;
 
 const FLINT: &str = "flint";
@@ -309,7 +309,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_file_without_the_sinks_is_refused_by_name() {
     let path = graph_fixture_path(FLINT_NO_SINKS);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused");
+    let err = common::golden_config(&file).expect_err("refused");
     assert!(matches!(err, LoadError::UnsupportedFeature(..)), "{err}");
     let msg = format!("{err}");
     assert!(msg.contains("blk.0.attn_sinks.weight"), "{msg}");
@@ -321,7 +321,7 @@ fn a_file_without_the_sinks_is_refused_by_name() {
 fn a_file_without_the_rope_mask_is_refused_by_name() {
     let path = graph_fixture_path(FLINT_NO_ROPE_PATTERN);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused");
+    let err = common::golden_config(&file).expect_err("refused");
     let msg = format!("{err}");
     assert!(msg.contains("attention.rope_pattern"), "{msg}");
     assert!(msg.contains("flint.cpp:14"), "{msg}");

@@ -28,6 +28,9 @@ default configuration (an f16 cache, flash attention) on one thread, whose
 count llama.cpp's split-KV kernel follows, and that run must match too: from 64 tokens on ggml's CPU attention is another kernel, and
 a batch's grouped products take another one than a single token's.
 
+Those fixtures, and the ones of `F32_FLASH` on the short prompt, run again
+over an f32 cache with flash attention on, which is what `-ctk f32 -ctv f32` alone gives in llama.cpp.
+
 A fixture whose observed outcome differs from its expected one fails
 the run, in either direction: a `refused` row that starts matching is
 as much news as a `match` row that stops. `--observe` prints the
@@ -52,8 +55,28 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "deepseek41_q8_tiny", "deepseek41_mxfp4_tiny", "deepseek41_tiny",
         "nemochonk_tiny", "nemochonk_logit_tiny", "nemochonk_mxfp4_tiny")
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
-# (fixture, prompt, llama.cpp's default configuration, label)
-EXTRA = [(name, LONG_PROMPT, True, "100 tokens, f16") for name in LONG]
+# What a run sets on both sides: FRINK_CTK is K's type and FRINK_CTV V's,
+# and frink and the dumper read both. LLAMA_LOGITS_FLASH_ATTN=0 is -fa off.
+F32 = {"FRINK_CTK": "f32", "FRINK_CTV": "f32"}
+GOLDENS = dict(F32, LLAMA_LOGITS_FLASH_ATTN="0")
+ONE_THREAD = {"LLAMA_LOGITS_THREADS": "1"}
+# An f32 cache with flash attention on, which casts it to f16: one fixture
+# per body that could forget to (#908). `grok_tiny` is here because
+# llama.cpp turns flash attention off for it whatever it is asked.
+F32_FLASH = ("llama_q4k_tiny", "smallthinker_swa2_tiny",
+             "muse_glimmer_tiny", "baichuan13b_tiny", "grok_tiny")
+# The fixtures of LONG run over both types here and not as a unit test that
+# f32 answers as f16, because libllama's own answers differ: these engines
+# also keep an index of keys in the cache's type, which flash attention does
+# not cast. NemoChonk's differ at 100 tokens, DeepSeek-V4's at 230.
+# (fixture, prompt, configuration, label)
+EXTRA = [(name, LONG_PROMPT, ONE_THREAD, "100 tokens, f16") for name in LONG] + [
+    (name, LONG_PROMPT, dict(F32, **ONE_THREAD), "100 tokens, f32, flash attention")
+    for name in LONG
+] + [
+    (name, GRAPH_PROMPT, dict(F32, **ONE_THREAD), "f32, flash attention")
+    for name in F32_FLASH
+]
 
 
 def expectations():
@@ -67,19 +90,13 @@ def expectations():
     return rows
 
 
-def observe(frink, dumper, path, prompt=GRAPH_PROMPT, default_config=False):
+def observe(frink, dumper, path, prompt=GRAPH_PROMPT, config=GOLDENS):
     cmd = [frink, "parity", "-m", path, "--dumper", dumper, "--tokens", prompt,
            "--decode-steps", STEPS]
-    # The goldens' configuration on both sides: f32 K/V (FRINK_CTK sets
-    # K and FRINK_CTV V, and frink AND the dumper read both) and
-    # llama.cpp off its flash-attention path, which accumulates V in
-    # f16. Either alone moves llama.cpp's own answer on these fixtures by
-    # more than the MATCH line.
-    env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0")
-    if default_config:
-        env.update(LLAMA_LOGITS_THREADS="1")
-    else:
-        env.update(FRINK_CTK="f32", FRINK_CTV="f32", LLAMA_LOGITS_FLASH_ATTN="0")
+    # The goldens' configuration unless the row names another: f32 K/V
+    # without flash attention. Either alone moves llama.cpp's own answer on
+    # these fixtures by more than the MATCH line.
+    env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0", **config)
     # Its own process group, so a reference that never returns (libllama
     # 604cc430 spun in `ggml_compute_forward_rope_flt` on `plamo2_tiny`)
     # is killed with frink rather than orphaned. Every fixture
@@ -150,9 +167,9 @@ def main():
         bad += not ok
         rows.append(f"| `{name}` | {got} | {want} | {'' if ok else 'DIFFERS'} {why} |")
         print(f"fixture {'ok  ' if ok else 'FAIL'} {name}: {got} (expected {want}) {why}", flush=True)
-    for name, prompt, default_config, label in () if a.observe else EXTRA:
+    for name, prompt, config, label in () if a.observe else EXTRA:
         got, why = observe(a.frink, a.dumper, os.path.join(FIXTURES, name + ".gguf"), prompt,
-                           default_config)
+                           config)
         ok = got == "match"
         bad += not ok
         rows.append(f"| `{name}`, {label} | {got} | match | {'' if ok else 'DIFFERS'} {why} |")

@@ -32,7 +32,7 @@
 mod common;
 use common::assert_close;
 use frink_core::cache::KvCache;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -113,7 +113,7 @@ const TOL: f32 = 1e-6;
 
 fn load() -> Decoder {
     let file = frink_gguf::GgufFile::open(FIXTURE).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("fixture config parses");
+    let config = common::golden_config(&file).expect("fixture config parses");
     common::load_decoder(FIXTURE, config)
 }
 
@@ -332,7 +332,7 @@ fn a_gpt_oss_file_without_its_window_is_refused() {
         env!("CARGO_MANIFEST_DIR")
     );
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    match ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(frink_models::LoadError::UnsupportedFeature(arch, msg)) => {
             assert_eq!(arch, "gpt-oss");
             assert!(msg.contains("openai-moe.cpp:6"), "{msg}");

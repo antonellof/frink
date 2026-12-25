@@ -241,6 +241,10 @@ pub struct ScalingFacts {
     /// Both logit softcaps outside the Gemma family (`grok`,
     /// `muse-glimmer`).
     pub logit_softcap: bool,
+    /// llama.cpp turns flash attention off for this architecture
+    /// (`llama_init_from_model`: "flash_attn is not compatible with
+    /// Grok").
+    pub no_flash_attn: bool,
     /// The lines where the graph reads `{arch}.final_logit_sigmoid_capping`
     /// and caps the logits as `a * sigmoid((x + b) / c)` in place of the
     /// tanh softcap (`crate::logit_cap`, `limite.cpp:11,255-261`). `None`:
@@ -643,6 +647,7 @@ impl ArchFacts {
         scaling: ScalingFacts {
             multipliers: MultiplierSupport::NONE,
             logit_softcap: false,
+            no_flash_attn: false,
             logit_sigmoid_cap: None,
             embeddings_scaled_by_sqrt_n_embd: false,
             clamp_kqv: None,
@@ -807,6 +812,8 @@ impl ArchFacts {
                 multipliers: crate::scalar_multipliers::MultiplierSupport::NONE,
                 // No table: `grok` and `muse-glimmer` are in `crate::models`.
                 logit_softcap: false,
+                // No table: `grok` is in `crate::models`.
+                no_flash_attn: false,
                 // No table: `limite` is in `crate::models`.
                 logit_sigmoid_cap: None,
                 // Only read once the profile resolved; an unknown name

@@ -811,7 +811,7 @@ fn zeroing_exaone_moes_selection_bias_diverges_from_llama_cpp() {
 /// window key the graph reads REQUIRED (#470).
 fn assert_window_refused(fixture: &str, line: &str) {
     let file = frink_gguf::GgufFile::open(common::graph_fixture_path(fixture)).expect("opens");
-    match frink_models::ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(frink_models::LoadError::UnsupportedFeature(_, msg)) => {
             assert!(msg.contains("attention.sliding_window"), "{msg}");
             assert!(msg.contains(line), "{msg}");
