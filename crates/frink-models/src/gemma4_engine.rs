@@ -139,6 +139,16 @@ pub struct Gemma4Weights {
     pub rope_freqs: Option<Vec<f32>>,
 }
 
+/// `gelu(inp_gate(x)) * per_layer_input` (`gemma4.cpp`, `ggml_gelu` then
+/// `ggml_mul`), the GELU from ggml's table.
+fn per_layer_gate(mut gate: Vec<f32>, input: &[f32]) -> Vec<f32> {
+    vec_gelu(&mut gate);
+    for (g, x) in gate.iter_mut().zip(input) {
+        *g *= x;
+    }
+    gate
+}
+
 pub struct Gemma4Engine {
     pub weights: Gemma4Weights,
     pub hp: Gemma4Hparams,
@@ -484,11 +494,7 @@ impl Gemma4Engine {
                 per_layer_in.as_ref(),
             ) {
                 let pe_in = cur.clone();
-                let mut g = gate_w.apply(&cur);
-                vec_gelu(&mut g);
-                for (gx, p) in g.iter_mut().zip(pl_in[il].iter()) {
-                    *gx *= *p;
-                }
+                let g = per_layer_gate(gate_w.apply(&cur), &pl_in[il]);
                 let mut pe = proj_w.apply(&g);
                 pe = rms_norm(&pe, post_n, hp.rms_norm_eps);
                 cur = pe_in;
@@ -558,6 +564,22 @@ impl Engine for Gemma4Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ggml's table and not the formula, value for value.
+    ///
+    /// Sabotage: `frink_core::matmul::gelu` in place of `vec_gelu`.
+    #[test]
+    fn the_per_layer_gate_is_ggmls_table() {
+        let table = frink_core::ggml_gelu::GeluTable::host();
+        let gate = [1.2345, -0.777, 2.3456, 0.3333, -11.0, 12.5];
+        let input = [0.5, -2.0, 3.0, 1.5, 4.0, 0.25];
+        let product = |gelu: &dyn Fn(f32) -> f32| -> Vec<f32> {
+            gate.iter().zip(input).map(|(&g, x)| gelu(g) * x).collect()
+        };
+        let want = product(&|g| table.at(g));
+        assert_ne!(want, product(&frink_core::matmul::gelu));
+        assert_eq!(per_layer_gate(gate.to_vec(), &input), want);
+    }
 
     fn sample_hp() -> Gemma4Hparams {
         // E2B-like: 10 layers, shared_kv=4 → n_kv_from_start=6; SWA pattern 4+1
