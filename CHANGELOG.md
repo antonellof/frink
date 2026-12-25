@@ -204,6 +204,10 @@ are the ones worth reading twice.
   whose templates refuse the three together, got the text and lost the
   thought; they now get the thought, as in llama-server. After a result that
   answers such a turn, Gemma 4's prompt did not open the model's next turn.
+- **StepFun 3.5 gets its messages trimmed (#965).** llama.cpp takes the
+  whitespace from around every text, text part and replayed thought before it
+  renders this model's template, because left there it drives the model into
+  reasoning loops. frink rendered them as they came.
 
 ## [0.80.0] - 2026-12-20
 
