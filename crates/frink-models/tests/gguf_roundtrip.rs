@@ -25,9 +25,10 @@ use frink_models::{config::test_dense_fixture, Decoder, ModelConfig};
 /// 0.84377, and a split set parted from its single file (#762).
 fn load(
     path: impl AsRef<std::path::Path>,
-    config: ModelConfig,
+    mut config: ModelConfig,
 ) -> Result<Decoder, frink_models::LoadError> {
-    common::backend();
+    // The NumPy reference attends over K and V as they are, in f32.
+    config.flash_attn = common::golden_flash_attn();
     Decoder::from_gguf(path, config)
 }
 
@@ -265,7 +266,7 @@ fn model_config_from_gguf_matches_hand_written_dense_fixture_and_produces_identi
         "/tests/fixtures/frink_real_test.gguf"
     );
     let file = frink_gguf::GgufFile::open(fixture_path).unwrap();
-    let derived = ModelConfig::from_gguf(&file).expect("hparams must be derivable from this file");
+    let derived = common::golden_config(&file).expect("hparams must be derivable from this file");
     let hand_written = test_dense_fixture();
 
     assert_eq!(derived.n_layers, hand_written.n_layers);
@@ -299,7 +300,7 @@ fn model_config_from_gguf_matches_hand_written_moe_fixture_and_produces_identica
         "/tests/fixtures/frink_real_moe_test.gguf"
     );
     let file = frink_gguf::GgufFile::open(fixture_path).unwrap();
-    let derived = ModelConfig::from_gguf(&file).expect("hparams must be derivable from this file");
+    let derived = common::golden_config(&file).expect("hparams must be derivable from this file");
     let hand_written = frink_models::config::test_moe_fixture();
 
     assert_eq!(derived.n_layers, hand_written.n_layers);
@@ -332,7 +333,7 @@ fn model_config_from_gguf_matches_hand_written_mixed_fixture_and_produces_identi
         "/tests/fixtures/frink_real_mixed_test.gguf"
     );
     let file = frink_gguf::GgufFile::open(fixture_path).unwrap();
-    let derived = ModelConfig::from_gguf(&file).expect("hparams must be derivable from this file");
+    let derived = common::golden_config(&file).expect("hparams must be derivable from this file");
     let hand_written = frink_models::config::test_mixed_fixture();
 
     assert_eq!(derived.n_layers, hand_written.n_layers);
@@ -405,8 +406,8 @@ fn split_gguf_metadata_only_first_shard_drives_model_config_derivation() {
     let single = frink_gguf::GgufFile::open(single_path).unwrap();
     let split = frink_gguf::ShardedGguf::open(split_path).unwrap();
 
-    let a = ModelConfig::from_gguf(&single).expect("single-file hparams must derive");
-    let b = ModelConfig::from_gguf(&split).expect("split-set hparams must derive");
+    let a = common::golden_config(&single).expect("single-file hparams must derive");
+    let b = common::golden_config(&split).expect("split-set hparams must derive");
 
     assert_eq!(a.n_layers, b.n_layers);
     assert_eq!(a.hidden_dim, b.hidden_dim);

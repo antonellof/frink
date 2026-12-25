@@ -188,6 +188,7 @@ fn the_vulkan_attention_over_its_f16_cache_is_the_cpu_attention() {
         None,
         None,
         None,
+        crate::attention::AttnGraph::Flash,
     );
     close(
         "attention",

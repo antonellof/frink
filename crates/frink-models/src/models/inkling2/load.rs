@@ -310,6 +310,7 @@ pub fn load_inkling2_engine(file: &ShardedGguf) -> Result<Inkling2Engine, LoadEr
         weights,
         core,
         kv_dtype: KvDtype::F16,
+        flash_attn: Default::default(),
         #[cfg(feature = "metal")]
         device_plan: Default::default(),
     };

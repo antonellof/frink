@@ -798,6 +798,7 @@ pub fn load_kimi_checkpoint(
     model_cfg: &crate::config::ModelConfig,
     hp: &KimiRealHparams,
 ) -> Result<crate::kimi_decoder::KimiDecoderWeights, KimiLoadError> {
+    crate::refuse_flash_attn_off("Kimi K3").map_err(KimiLoadError::Other)?;
     let mut layers = Vec::with_capacity(model_cfg.n_layers);
     for layer_idx in 0..model_cfg.n_layers {
         let kind = model_cfg.layer_attention_kind(layer_idx);
@@ -1896,6 +1897,8 @@ mod tests {
         // dispatch correctly.
         let model_cfg = crate::config::ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
+            flash_attn: Default::default(),
+            flash_attn_forced_off: false,
             // Kimi's stack has no per-layer RoPE gate; llama.cpp writes
             // no `use_rope` for it (`crate::rope_layers`).
             rope_layers: crate::rope_layers::RopeLayers::All,

@@ -553,9 +553,9 @@ pub struct InferArgs {
     #[arg(long = "no-warmup", overrides_with = "warmup", default_value_t = false)]
     pub no_warmup: bool,
 
-    /// Flash attention, llama.cpp's `-fa` (`on`, `off`, `auto`). `on`
-    /// and `auto` are what frink does wherever the backend has a fused
-    /// kernel; `off` is refused ([`frink_core::argv::check_flash_attn`]).
+    /// Flash attention, llama.cpp's `-fa` (`on`, `off`, `auto`, the
+    /// default). `off` runs on the CPU over an f32 cache (`-ctk f32
+    /// -ctv f32`) and is refused elsewhere.
     #[arg(
         long = "flash-attn",
         visible_alias = "fa",
@@ -729,7 +729,9 @@ impl InferArgs {
             );
         }
         if let Some(mode) = &self.flash_attn {
-            frink_core::argv::check_flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
+            let mode = frink_core::argv::flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
+            // SAFETY: single-threaded, before any worker.
+            unsafe { std::env::set_var(frink_models::FLASH_ATTN_ENV, mode.name()) };
         }
         self.check_sampler_flags()?;
         self.rope.overrides()?;

@@ -36,6 +36,7 @@ pub(super) fn run_inkling2_infer(
         engine.kv_dtype =
             frink_models::engine_kv_dtype("Inkling 2", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
         Ok(engine)
     })
 }
@@ -58,6 +59,7 @@ pub(super) fn run_deepseek4_infer(
         engine.kv_dtype =
             frink_models::engine_kv_dtype("DeepSeek-V4", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
         Ok(engine)
     })
 }
@@ -80,6 +82,7 @@ pub(super) fn run_nemochonk_infer(
         engine.kv_dtype =
             frink_models::engine_kv_dtype("NemoChonk", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
         Ok(engine)
     })
 }
@@ -252,6 +255,7 @@ pub(super) fn run_gemma4_infer(
     // The host store the banner announced (`run::host_kv_types_for`).
     engine.kv_dtype = frink_models::engine_kv_dtype("Gemma-4", super::host_kv_types_for(&args)?)
         .map_err(anyhow::Error::msg)?;
+    engine.flash_attn = super::flash_attn_for(&args)?;
     eprintln!("frink: loaded in {:.2}s", load_t.elapsed().as_secs_f64());
 
     let mut tokens = tokenizer.encode(&prompt, SpecialTokens::Parse);

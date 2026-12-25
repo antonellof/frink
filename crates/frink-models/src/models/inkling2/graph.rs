@@ -5,6 +5,7 @@
 //! of operations decides the bits (a scale applied as a multiply by the
 //! reciprocal, a sum carried in double), the arithmetic is ggml's.
 
+use frink_core::attention::AttnGraph;
 use frink_core::matmul::{rms_norm, rms_scale, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_core::{ggml_bf16, ggml_f32};
@@ -386,7 +387,7 @@ pub(crate) fn layer(
         window,
         &bias,
         &zero_sinks,
-        step.batch,
+        step.graph,
     );
     let gate = f32_mul_mat(&layer.w_gate, &q_in, step.batch);
     for (a, g) in attn.iter_mut().zip(&gate) {
@@ -449,6 +450,8 @@ pub(crate) fn output(engine: &Inkling2Engine, cur: &[f32], blocks: &[Vec<f32>]) 
 pub(crate) struct Step {
     pub(crate) tau: f32,
     pub(crate) batch: usize,
+    /// The attention graph of that ubatch.
+    pub(crate) graph: AttnGraph,
 }
 
 /// llama.cpp's default `n_ubatch`: a longer prompt goes in as ubatches
@@ -482,7 +485,11 @@ pub(crate) fn forward_token(
     let exec = super::walk::HostExec {
         engine,
         slots: &mut state.slots,
-        step: Step { tau, batch },
+        step: Step {
+            tau,
+            batch,
+            graph: engine.attn_graph(batch),
+        },
         msgs: Vec::new(),
     };
     let logits = super::walk::run_token(engine, exec, token_id);

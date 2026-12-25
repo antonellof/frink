@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use common::{collect_gguf, graph_fixture_path, load_decoder, load_graph_fixture};
 use frink_gguf::writer::{GgufWriter, TensorPlan};
 use frink_gguf::{GgufFile, GGML_MAX_DIMS};
-use frink_models::ModelConfig;
 
 /// `file` again, every shape padded to four dimensions. `None` when a
 /// tensor's size is unknown.
@@ -91,7 +90,7 @@ fn a_model_with_its_dimensions_spelled_out_answers_the_same() {
             d.forward_batch(&common::GRAPH_PROMPT, 0, &mut common::graph_caches(d))
         };
         let got = with_padded(&file, &format!("run-{name}"), |p| {
-            let config = ModelConfig::from_gguf(&GgufFile::open(p).unwrap()).unwrap();
+            let config = common::golden_config(&GgufFile::open(p).unwrap()).unwrap();
             logits(&load_decoder(p, config))
         });
         assert_eq!(got, logits(&load_graph_fixture(name)), "{name}");

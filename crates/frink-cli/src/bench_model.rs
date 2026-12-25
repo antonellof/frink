@@ -264,6 +264,8 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
     // The pair, which a backend may refuse though it holds each half.
     let kv_types = frink_models::host_kv_types_from_env(active_budget_backend())
         .map_err(anyhow::Error::msg)?;
+    let flash_attn = frink_models::host_flash_attn_from_env(active_budget_backend())
+        .map_err(anyhow::Error::msg)?;
     let model = crate::pull::resolve_model_path(&args.model)?;
     let path = Path::new(&model);
     if !path.exists() {
@@ -302,7 +304,7 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
             // `llama-bench` measures at f16 K/V unless `-ctk` says
             // otherwise, so the row it is compared against keeps the
             // store `frink run` would.
-            config.kv_types = kv_types;
+            config.set_run_attention(kv_types, flash_attn);
             let params_b = estimate_params(&config);
             let load_t = Instant::now();
             let decoder = Decoder::from_gguf(path, config)?;
@@ -319,6 +321,7 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
             // The store the generic arm above keeps, for the same reason.
             engine.kv_dtype =
                 frink_models::engine_kv_dtype("Gemma-4", kv_types).map_err(anyhow::Error::msg)?;
+            engine.flash_attn = flash_attn;
             let load_s = load_t.elapsed().as_secs_f64();
             let params_b = estimate_gemma4_params(&engine);
             // pp* runs `Engine::prefill`, as `frink run` does: batched on

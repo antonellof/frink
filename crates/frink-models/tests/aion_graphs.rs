@@ -36,7 +36,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::RopeLayout;
 use frink_models::rope_layers::RopeLayers;
-use frink_models::{Decoder, LoadError, ModelConfig};
+use frink_models::{Decoder, LoadError};
 
 const AION: &str = "aion";
 const AION_SHORT_PATTERN: &str = "aion_short_pattern";
@@ -176,7 +176,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_pattern_of_the_wrong_length_is_refused_by_name() {
     let path = graph_fixture_path(AION_SHORT_PATTERN);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused");
+    let err = common::golden_config(&file).expect_err("refused");
     assert!(matches!(err, LoadError::UnsupportedFeature(..)), "{err}");
     let msg = format!("{err}");
     assert!(msg.contains("2 entries for 3 layers"), "{msg}");

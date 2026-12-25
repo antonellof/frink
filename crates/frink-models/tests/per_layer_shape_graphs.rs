@@ -74,7 +74,7 @@ use common::{
 use frink_core::cache::KvCache;
 use frink_models::capability::QkNormStyle;
 use frink_models::layer_shapes::{AttnShape, LayerShape, LayerShapes};
-use frink_models::{ModelConfig, NormOp, RopeLayout};
+use frink_models::{NormOp, RopeLayout};
 
 const DECI: &str = "deci";
 const DECI_KV_ONLY: &str = "deci_kv_only";
@@ -516,7 +516,7 @@ fn each_of_deci_s_layer_kinds_is_visible_in_the_logits() {
 fn an_ffn_free_layer_with_attention_is_refused_naming_the_dropped_branch() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path("deci_attn_ffnfree")).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused at the header");
+    let err = common::golden_config(&file).expect_err("refused at the header");
     let msg = format!("{err}");
     assert!(msg.contains("deci.cpp:147-149"), "{msg}");
     assert!(msg.contains("blk.1"), "{msg}");

@@ -57,7 +57,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::{RopeFreqs, RopeLayout};
 use frink_models::rope_layers::RopeLayers;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const MAION: &str = "maion_coder";
@@ -329,7 +329,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_file_without_the_latent_size_is_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(MAION_NO_LATENT_SIZE))
         .expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(
@@ -345,7 +345,7 @@ fn a_file_without_the_latent_size_is_refused_by_name() {
 fn a_short_window_array_is_refused_by_name() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path(MAION_SHORT_PATTERN)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(msg.contains("has 3 entries for 4 layers"), "{msg}");

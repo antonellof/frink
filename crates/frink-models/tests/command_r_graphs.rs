@@ -44,7 +44,7 @@ use common::{
     graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
-use frink_models::config::{ModelConfig, RopeLayout};
+use frink_models::config::RopeLayout;
 use frink_models::loader::LoadError;
 use frink_models::norm::NormOp;
 use frink_models::parallel_residual::{ParallelLayer, ParallelNorm, SumOrder};
@@ -250,7 +250,7 @@ fn command_r_plus_is_refused_by_name() {
         16,
         "{{8, 2}}: two heads of eight"
     );
-    let config = ModelConfig::from_gguf(&file).expect("the header is the served shape's");
+    let config = common::golden_config(&file).expect("the header is the served shape's");
     assert_eq!(config.n_layers, 64);
     match Decoder::from_gguf(graph_fixture_path(PLUS), config) {
         Err(LoadError::UnsupportedFeature(_, msg)) => {

@@ -139,6 +139,7 @@ fn fixture() -> Gemma4Engine {
         // The device's store, so the host body rounds K and V as the
         // stacks do.
         kv_dtype: frink_core::kv_store::KvDtype::F16,
+        flash_attn: Default::default(),
         device_aux: Default::default(),
     }
 }

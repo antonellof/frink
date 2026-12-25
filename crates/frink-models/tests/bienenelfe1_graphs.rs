@@ -54,7 +54,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::RopeLayout;
 use frink_models::rope_layers::RopeLayers;
-use frink_models::{Decoder, LoadError, ModelConfig};
+use frink_models::{Decoder, LoadError};
 use frink_moe::{GatingFunction, SelectionRule};
 
 const BIENENELFE1: &str = "bienenelfe1";
@@ -370,7 +370,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_file_without_the_selection_bias_is_refused_by_name() {
     let path = graph_fixture_path(BIENENELFE1_NO_BIAS);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused");
+    let err = common::golden_config(&file).expect_err("refused");
     assert!(matches!(err, LoadError::UnsupportedFeature(..)), "{err}");
     let msg = format!("{err}");
     assert!(msg.contains("blk.0.exp_probs_b.bias"), "{msg}");

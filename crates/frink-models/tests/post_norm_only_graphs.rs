@@ -97,7 +97,7 @@ use common::{
 };
 use frink_models::capability::QkNormStyle;
 use frink_models::norm::NormOp;
-use frink_models::{ModelConfig, RopeLayout};
+use frink_models::RopeLayout;
 
 /// Both rows, named once so no test below can quietly cover one and
 /// claim the family.
@@ -442,7 +442,7 @@ fn both_rows_are_neox_and_rotating_the_wrong_pairs_diverges_from_llama_cpp() {
     for name in ROWS {
         let path = graph_fixture_path(name);
         let file = frink_gguf::GgufFile::open(&path).expect("opens");
-        let mut config = ModelConfig::from_gguf(&file).expect("parses");
+        let mut config = common::golden_config(&file).expect("parses");
         assert_eq!(config.rope_layout, RopeLayout::Neox, "{name}: rope layout");
         config.rope_layout = RopeLayout::Norm;
         let d = common::load_decoder(&path, config);

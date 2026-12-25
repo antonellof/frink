@@ -244,6 +244,7 @@ fn one_chunk_attention_reproduces_libllamas_kqv_out_bit_for_bit() {
             None,
             None,
             None,
+            crate::attention::AttnGraph::Flash,
         );
         assert_eq!(bits(&got), bits(&want[b * HD..(b + 1) * HD]), "query {b}");
     }

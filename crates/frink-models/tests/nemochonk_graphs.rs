@@ -91,6 +91,7 @@ fn a_prompt_past_one_ubatch_is_the_same_prompt() {
 fn the_f16_cache_masks_the_same_positions_on_both_kernels() {
     let mut engine = load("nemochonk", None);
     engine.kv_dtype = KvDtype::F16;
+    engine.flash_attn = Default::default();
     let prompt = long_prompt();
     let golden = read_golden("nemochonk_long");
     for batches in [vec![230], vec![1; 230]] {

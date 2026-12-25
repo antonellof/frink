@@ -380,6 +380,7 @@ impl Decoder {
                     None,
                     None,
                     None,
+                    self.config.attn_graph(1),
                 )
             }
             KvStep::Paged { cache, stores } => {
@@ -403,6 +404,7 @@ impl Decoder {
                     None,
                     None,
                     None,
+                    self.config.attn_graph(1),
                 )
             }
         };

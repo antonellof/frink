@@ -342,7 +342,7 @@ impl PrefixTotals {
     /// short warm ones is mostly cold work, and averaging fractions
     /// would call it 90% reused.
     pub fn reuse_fraction(&self) -> Option<f64> {
-        (self.prompt_tokens > 0).then(|| self.cached_tokens as f64 / self.prompt_tokens as f64)
+        (self.prompt_tokens > 0).then_some(self.cached_tokens as f64 / self.prompt_tokens as f64)
     }
 }
 
@@ -403,7 +403,7 @@ impl BenchReport {
     /// individually fast once it finally runs. Only the whole-run figure
     /// answers "how much did this server actually deliver".
     pub fn output_throughput(&self) -> Option<f64> {
-        (self.duration_s > 0.0).then(|| self.output_tokens as f64 / self.duration_s)
+        (self.duration_s > 0.0).then_some(self.output_tokens as f64 / self.duration_s)
     }
 }
 

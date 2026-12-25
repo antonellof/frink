@@ -100,6 +100,8 @@ pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
             anyhow::bail!("--image: {why}");
         }
     }
+    frink_models::refuse_flash_attn_off("the vision tower (--mmproj)")
+        .map_err(|e| anyhow::anyhow!(e))?;
     let tower = VisionTower::open(mmproj)
         .map_err(|e| anyhow::anyhow!("--mmproj {}: {e}", Path::new(mmproj).display()))?;
     let images = paths

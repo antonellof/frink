@@ -78,6 +78,13 @@ are the ones worth reading twice.
 - **A request with `logprobs` keeps far less per token** (#911): the chosen
   token and the 20 likeliest, where it kept the whole vocabulary's
   probabilities until the answer was rendered. The answer is the same.
+- **`-fa off` runs on the CPU (#908).** With `-ctk f32 -ctv f32` the CLI,
+  the server, `frink bench` and `frink batched-bench` take llama.cpp's
+  attention without flash attention, on a decode step and a batch alike.
+  It used to be refused everywhere. It still is, by name, on a GPU, over
+  another cache type, with `--mmproj`, and for the engines whose attention
+  is their own. `FRINK_FLASH_ATTN` carries the flag, and `frink parity`
+  says whether both sides ran the same graph.
 
 ### Fixed
 
@@ -143,6 +150,13 @@ are the ones worth reading twice.
   on with it: it had to open another or call at once. Where the continued
   message already holds text, a forced call cannot follow, and the request
   is a 400, as llama-server refuses it.
+- **`-ctk f32 -ctv f32` gave other tokens than llama.cpp on the CPU
+  (#908).** llama.cpp casts an f32 cache to f16 before flash attention,
+  its default. frink kept the f32 values and summed them with a kernel of
+  its own, two kernels in fact, so a token decoded alone and the same
+  token in a batch did not agree either. Both now run ggml's flash
+  attention, and an f32 cache answers as the f16 one does. The default
+  cache is f16 and was not affected.
 - **The paged store no longer answers from other weights (#948).** With
   `FRINK_PAGED_KV_BLOCKS` set, on the private loop and under continuous
   batching, a prompt asked again after `/admin/models/load` swapped the
@@ -210,6 +224,10 @@ are the ones worth reading twice.
   whose templates refuse the three together, got the text and lost the
   thought; they now get the thought, as in llama-server. After a result that
   answers such a turn, Gemma 4's prompt did not open the model's next turn.
+- **StepFun 3.5 gets its messages trimmed (#965).** llama.cpp takes the
+  whitespace from around every text, text part and replayed thought before it
+  renders this model's template, because left there it drives the model into
+  reasoning loops. frink rendered them as they came.
 
 ## [0.80.0] - 2026-12-20
 

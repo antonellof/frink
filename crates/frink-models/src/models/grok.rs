@@ -65,6 +65,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
         multipliers: MultiplierSupport::GROK,
         logit_softcap: true,
+        no_flash_attn: true,
         ..ArchFacts::DEFAULT.scaling
     },
     tensors: TensorFacts {

@@ -519,7 +519,7 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use crate::fused_layer::LayerFfnParts;
-    use frink_core::attention::{apply_rope, causal_gqa_attention_row};
+    use frink_core::attention::{apply_rope, causal_gqa_attention_row, AttnGraph};
     use frink_core::matmul::{rms_norm, rms_norm_per_head};
     use frink_core::weight_matrix::hadamard::{FoldSite, HadamardFold};
     use frink_core::weight_matrix::{QuantKind, WeightBytes};
@@ -677,6 +677,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    AttnGraph::Flash,
                 )
             })
             .collect();

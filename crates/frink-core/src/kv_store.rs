@@ -110,17 +110,13 @@ impl KvTypes {
         self.k == dtype || self.v == dtype
     }
 
-    /// The types attention READS the halves at. llama.cpp casts an f32
-    /// K or V to f16 before flash attention (`build_attn_mha`,
-    /// `llama-graph.cpp`), so in a pair whose halves differ an f32 half
-    /// is read as f16: `-ctk f32 -ctv f16` attends exactly as f16/f16
-    /// does, over the f16 rounding of the f32 rows it stores. A pair
-    /// that agrees is read as stored; an f32/f32 store keeps frink's f32
-    /// kernel, the deviation ADR 0009 lists.
+    /// The types flash attention READS the halves at. llama.cpp casts an
+    /// f32 K or V to f16 before it (`build_attn_mha`,
+    /// `llama-graph.cpp`), so an f32 half is read as f16 whatever the
+    /// other one is: `-ctk f32 -ctv f32` attends over the f16 rounding of
+    /// the f32 rows it stores. Without flash attention
+    /// (`crate::attention::AttnGraph::MulMat`) f32 is read as stored.
     pub fn attention(self) -> Self {
-        if self.k == self.v {
-            return self;
-        }
         let read = |d: KvDtype| if d == KvDtype::F32 { KvDtype::F16 } else { d };
         Self {
             k: read(self.k),
@@ -671,7 +667,7 @@ mod tests {
         );
         assert_eq!(
             KvTypes::same(KvDtype::F32).attention(),
-            KvTypes::same(KvDtype::F32)
+            KvTypes::same(KvDtype::F16)
         );
         let src = [0.1f32, -3.333_333];
         let rows = KvRows::F32(&src);

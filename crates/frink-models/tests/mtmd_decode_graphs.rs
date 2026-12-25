@@ -51,7 +51,7 @@ use frink_models::mmproj::decode::{
     TextVocab, DEFAULT_MEDIA_MARKER,
 };
 use frink_models::tokenizer::{GgufSpmTokenizer, SpecialTokens};
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 /// The image rows carry the mmproj's own spread (5e-3 against libmtmd,
 /// `common::mmproj::TOL`) into the text model, so the logits are held to
@@ -211,7 +211,7 @@ fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve:
         encode: &encode,
         find: &|t| tok.find_piece(t).map(|id| id as usize),
     };
-    let config = ModelConfig::from_gguf(&file).unwrap();
+    let config = common::golden_config(&file).unwrap();
     let decoder: Decoder = common::load_decoder(&path, config);
     let bos = file
         .metadata_u64("tokenizer.ggml.bos_token_id")
@@ -925,7 +925,7 @@ fn the_image_positions_are_not_interchangeable() {
 fn rows_of_the_wrong_width_are_refused() {
     let path = fixture("qwen2vl_text_tiny.gguf");
     let file = frink_gguf::GgufFile::open(&path).unwrap();
-    let decoder = common::load_decoder(&path, ModelConfig::from_gguf(&file).unwrap());
+    let decoder = common::load_decoder(&path, common::golden_config(&file).unwrap());
     let width = decoder.embedding_row_width().unwrap();
     let img = ImageRows {
         data: vec![0.0; 2 * (width + 1)],

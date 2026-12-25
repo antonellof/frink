@@ -114,7 +114,7 @@ use common::{
 };
 use frink_models::capability::QkNormStyle;
 use frink_models::swa_layers::SwaLayers;
-use frink_models::{ModelConfig, RopeLayout};
+use frink_models::RopeLayout;
 use frink_moe::GatingFunction;
 
 /// The rows whose llama.cpp graph has no QK-norm, no post-norms, no
@@ -816,7 +816,7 @@ fn gemma_one_gets_no_softcap_no_window_and_no_attention_scale_override() {
 fn dropping_gemmas_embedding_scale_diverges_from_llama_cpp() {
     let path = graph_fixture_path("gemma");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.embedding_scale = None;
     let d = common::load_decoder(&path, config);
     let mut kv = graph_caches(&d);
@@ -841,7 +841,7 @@ fn dropping_gemmas_embedding_scale_diverges_from_llama_cpp() {
 fn running_gemmas_ffn_as_swiglu_instead_of_geglu_diverges_from_llama_cpp() {
     let path = graph_fixture_path("gemma");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.ffn_activation = frink_models::config::FfnActivation::Swiglu;
     let d = common::load_decoder(&path, config);
     let mut kv = graph_caches(&d);
@@ -999,7 +999,7 @@ fn bailingmoe2_reads_its_routing_out_of_the_file_rather_than_guessing() {
 fn routing_bailingmoe2_through_softmax_instead_of_sigmoid_diverges_from_llama_cpp() {
     let path = graph_fixture_path("bailingmoe2");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.moe.gating = GatingFunction::Softmax;
     let d = common::load_decoder(&path, config);
     let mut kv = graph_caches(&d);
@@ -1229,7 +1229,7 @@ fn plamo3_reads_its_window_period_and_phase_and_the_window_actually_bites() {
 fn removing_plamo3s_sliding_window_diverges_from_llama_cpp() {
     let path = graph_fixture_path("plamo3");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.sliding_window = None;
     let d = common::load_decoder(&path, config);
     let mut kv = graph_caches(&d);
@@ -1253,7 +1253,7 @@ fn removing_plamo3s_sliding_window_diverges_from_llama_cpp() {
 fn inverting_plamo3s_swa_phase_diverges_from_llama_cpp() {
     let path = graph_fixture_path("plamo3");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.swa_layers = SwaLayers::period(2, true);
     let d = common::load_decoder(&path, config);
     assert_eq!(
@@ -1339,7 +1339,7 @@ fn rotating_the_wrong_pairs_diverges_from_llama_cpp() {
     ] {
         let path = graph_fixture_path(name);
         let file = frink_gguf::GgufFile::open(&path).expect("opens");
-        let mut config = ModelConfig::from_gguf(&file).expect("parses");
+        let mut config = common::golden_config(&file).expect("parses");
         config.rope_layout = match config.rope_layout {
             RopeLayout::Norm => RopeLayout::Neox,
             _ => RopeLayout::Norm,

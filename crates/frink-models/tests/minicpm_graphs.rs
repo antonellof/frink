@@ -82,7 +82,7 @@ use common::{
     assert_all_three_paths_match, graph_caches, graph_fixture_path, load_graph_fixture, worst_vs,
     GRAPH_PROMPT,
 };
-use frink_models::{ModelConfig, RopeLayout};
+use frink_models::RopeLayout;
 
 /// The fixture that declares nothing. Its whole job is to be an
 /// ordinary-looking file that llama.cpp still scales three ways.
@@ -387,7 +387,7 @@ fn minicpm_ropes_consecutive_pairs_and_the_fixture_can_see_the_other_variant() {
 fn a_minicpm_file_declaring_an_attention_scale_is_refused() {
     let path = graph_fixture_path("minicpm_attention_scale");
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file)
+    let err = common::golden_config(&file)
         .expect_err("minicpm does not read attention.scale; a file declaring it must stop");
     let msg = format!("{err}");
     assert!(

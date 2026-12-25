@@ -45,7 +45,7 @@ use common::{
 use frink_models::attn_gate::{GateAct, GateWidth};
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const MINICPM5: &str = "minicpm5_moe";
@@ -283,7 +283,7 @@ fn each_row_is_visible_in_the_logits() {
 fn a_routed_layer_without_exp_probs_b_is_refused_by_name() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path(MINICPM5_NO_PROBS_B)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(msg.contains("`blk.1.exp_probs_b.bias` is absent"), "{msg}");

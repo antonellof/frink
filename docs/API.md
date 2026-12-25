@@ -273,6 +273,17 @@ one system message with a blank line between the items, and so do Messages'
 `system` and its `system`-role messages: a strict template refuses a second
 one. llama-server sends each on its own.
 
+A `/v1/messages` user turn that holds tool results and text becomes the
+results first and then the text, wherever the results stand in the turn.
+llama-server sends the text first. A result has to follow the call it
+answers, and a strict template refuses a user turn between them.
+
+For StepFun 3.5 every text, each text part and the replayed thinking lose
+the whitespace around them before the template sees them, as in llama-server:
+left there, it drives the model into reasoning loops. The template is known
+by the line "You have access to the following functions in JSONSchema
+format", so another template with that line gets the same.
+
 Five differences from llama-server, by the names the render census lists
 them under:
 

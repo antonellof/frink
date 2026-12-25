@@ -214,6 +214,8 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
     if let Some(why) = mla_kv_pair_refusal(&ctk, &ctv) {
         return Err(LoadError::UnsupportedFeature(arch.to_string(), why));
     }
+    crate::refuse_flash_attn_off(arch)
+        .map_err(|e| LoadError::UnsupportedFeature(arch.to_string(), e))?;
     Ok(ServedEngine::Mla(mla_gguf_loader::load_mla_engine(&file)?))
 }
 
@@ -294,6 +296,8 @@ pub fn load_glm52_engine_from_path(path: &std::path::Path) -> Result<ServedEngin
             return Err(LoadError::DedicatedArchitectureRequired(a, r));
         }
     }
+    crate::refuse_flash_attn_off(arch)
+        .map_err(|e| LoadError::UnsupportedFeature(arch.to_string(), e))?;
     Ok(ServedEngine::Glm52(glm52_gguf_loader::load_glm52_engine(
         &file,
     )?))
@@ -371,6 +375,8 @@ pub fn load_inkling2_engine_from_path(path: &std::path::Path) -> Result<ServedEn
     engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
         .and_then(|types| crate::engine_kv_dtype("Inkling 2", types))
         .map_err(|e| LoadError::UnsupportedFeature("inkling2".to_string(), e))?;
+    engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
+        .map_err(|e| LoadError::UnsupportedFeature("inkling2".to_string(), e))?;
     Ok(ServedEngine::Inkling2(Box::new(engine)))
 }
 
@@ -386,6 +392,8 @@ pub fn load_deepseek4_engine_from_path(
     engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
         .and_then(|types| crate::engine_kv_dtype("DeepSeek-V4", types))
         .map_err(|e| LoadError::UnsupportedFeature(DEEPSEEK4_ARCH.to_string(), e))?;
+    engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
+        .map_err(|e| LoadError::UnsupportedFeature(DEEPSEEK4_ARCH.to_string(), e))?;
     Ok(ServedEngine::Deepseek4(Box::new(engine)))
 }
 
@@ -400,6 +408,8 @@ pub fn load_nemochonk_engine_from_path(
     let mut engine = crate::models::nemochonk::load_nemochonk_engine(&file, expert_cache_bytes)?;
     engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
         .and_then(|types| crate::engine_kv_dtype("NemoChonk", types))
+        .map_err(|e| LoadError::UnsupportedFeature(NEMOCHONK_ARCH.to_string(), e))?;
+    engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
         .map_err(|e| LoadError::UnsupportedFeature(NEMOCHONK_ARCH.to_string(), e))?;
     Ok(ServedEngine::Nemochonk(Box::new(engine)))
 }

@@ -56,7 +56,7 @@ use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::RopeLayout;
 use frink_models::norm::{NormFunction, NormOp};
 use frink_models::value_experts::ValueExpertCounts;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const K2: &str = "k2_horizon";
@@ -405,7 +405,7 @@ fn each_seam_is_visible_in_the_logits() {
 #[test]
 fn a_group_count_that_does_not_divide_the_row_is_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(K2_GROUPS3)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(
@@ -421,7 +421,7 @@ fn a_group_count_that_does_not_divide_the_row_is_refused_by_name() {
 fn a_routed_layer_without_its_value_experts_is_refused() {
     let path = graph_fixture_path(K2_NO_V_EXPS);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("the keys are all there");
+    let config = common::golden_config(&file).expect("the keys are all there");
     let msg = match Decoder::from_gguf(&path, config) {
         Ok(_) => panic!("loaded a file libllama refuses"),
         Err(e) => e.to_string(),

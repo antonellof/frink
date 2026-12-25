@@ -10,7 +10,7 @@
 //! the one the CPU parity evidence is for; a request takes it whole when
 //! the device run cannot serve the file (see [`probe_kernels`]).
 
-use frink_core::attention::causal_gqa_attention_biased;
+use frink_core::attention::{causal_gqa_attention_biased, AttnGraph};
 use frink_core::kernel_registry as reg;
 
 use super::{AttnInputs, Inkling2Engine, KvRowsVec};
@@ -55,7 +55,7 @@ pub(crate) fn attend(
     window: Option<usize>,
     bias: &[f32],
     sinks: &[f32],
-    n_tokens: usize,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     causal_gqa_attention_biased(
         q,
@@ -68,7 +68,7 @@ pub(crate) fn attend(
         window,
         bias,
         Some(sinks),
-        n_tokens,
+        graph,
     )
 }
 

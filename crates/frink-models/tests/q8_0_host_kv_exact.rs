@@ -80,7 +80,7 @@ fn check(golden: &str, types: frink_core::kv_store::KvTypes) {
     let path = graph_fixture_path("qwen3_kv_q8");
     let file = frink_gguf::GgufFile::open(&path).expect("fixture");
     let mut config = ModelConfig::from_gguf(&file).expect("config");
-    config.kv_types = types;
+    config.set_run_attention(types, Default::default());
     let d = common::load_decoder(&path, config);
     let mut kv = graph_caches(&d);
     let mut got = d.forward_batch_last(&prompt, 0, &mut kv);

@@ -71,7 +71,7 @@ use common::{
 };
 use frink_models::loader::LoadError;
 use frink_models::swa_layers::SwaLayers;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 
 const EXAONE_MOE_MTP_GOLDEN: [f32; 48] = [
     -0.0399573,
@@ -431,7 +431,7 @@ fn mellum_with_an_mtp_block_matches_llama_cpp() {
 fn mellum_with_the_seeded_period_instead_of_its_array_diverges_from_llama_cpp() {
     let path = graph_fixture_path("mellum");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.swa_layers = SwaLayers::period(4, false);
     let d = common::load_decoder(&path, config);
     assert_eq!(d.config.layer_sliding_window(2), Some(3), "sabotage landed");
@@ -449,7 +449,7 @@ fn mellum_with_the_seeded_period_instead_of_its_array_diverges_from_llama_cpp() 
 fn mellum_windowing_every_layer_diverges_from_llama_cpp() {
     let path = graph_fixture_path("mellum");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.swa_layers = SwaLayers::All;
     let d = common::load_decoder(&path, config);
     let worst = worst_vs(&prefill(&d), &MELLUM_GOLDEN);
@@ -489,7 +489,7 @@ fn exaone_moe_with_an_mtp_block_matches_llama_cpp_on_all_three_paths() {
 fn counting_the_mtp_block_as_a_layer_cannot_load() {
     let path = graph_fixture_path("exaone_moe_mtp");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.n_layers = 5;
     config.n_mtp_blocks = 0;
     match Decoder::from_gguf(&path, config) {
@@ -513,7 +513,7 @@ fn counting_the_mtp_block_as_a_layer_cannot_load() {
 fn an_undeclared_skip_is_refused_by_the_consumption_gate() {
     let path = graph_fixture_path("exaone_moe_mtp");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.n_mtp_blocks = 0;
     match Decoder::from_gguf(&path, config) {
         Err(LoadError::UnconsumedTensors(n, _)) => assert_eq!(n, 15),
