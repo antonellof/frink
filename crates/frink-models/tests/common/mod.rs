@@ -175,15 +175,22 @@ pub const GRAPH_TOL: f32 = 3e-5;
 /// by more than 1e-2.
 pub const GELU_TABLE_TOL: f32 = 2e-4;
 
-/// The line for `bloom` and `codeshell`, two rows with a plain GELU.
+/// The line for four fixtures with a plain GELU: `bloom`, `codeshell`,
+/// `codeshell_notokenembd` and `falcon_40b`.
 ///
 /// frink takes that GELU from ggml's own table (`frink_core::ggml_gelu`),
 /// so an input that differs in its last bit can land on the next entry,
-/// one f16 step away. These two are further from their goldens than
-/// [`GRAPH_TOL`] allows or leaves room for, 3.9e-4 and 2.8e-5 on arm64;
-/// the other rows with the same GELU are within 2e-6. Why is open (#969).
-/// With the tanh formula the two were 1.6e-3 and 7.9e-3 off, which this
-/// line refuses.
+/// one f16 step away. `bloom` and `codeshell` are further from their
+/// goldens than [`GRAPH_TOL`] allows or leaves room for, 3.9e-4 and 2.8e-5
+/// on arm64; the other rows with the same GELU are within 2e-6. Why is open
+/// (#969). With the tanh formula the two were 1.6e-3 and 7.9e-3 off, which
+/// this line refuses.
+///
+/// The other two are within 2e-6 on a host with i8mm and leave
+/// [`GRAPH_TOL`] on an arm64 host without it, as CI's Mac is: 5.9e-5 for
+/// `falcon_40b`, whose input 1.98877 is three f32 steps from the middle of
+/// two f16 values, and 7.0e-5 for `codeshell_notokenembd`. The golden is one
+/// host's answer, and libllama has the same table.
 #[allow(dead_code)]
 pub const GELU_STEP_TOL: f32 = 1e-3;
 

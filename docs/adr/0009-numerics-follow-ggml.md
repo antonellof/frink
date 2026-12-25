@@ -243,7 +243,10 @@ frink uses.
   answers per build (`tools/oracle/gelu_vectors.sh`); on Apple's libm the
   contraction moves one entry. Against a native arm64 libllama under the
   default cache and flash attention, the first-token KL of 14 fixtures went
-  from at most 3.8e-6 to at most 1.4e-10. Gemma 4's per-layer gate and the
+  from at most 3.8e-6 to at most 1.4e-10. The rounding makes it a step: an
+  input next to the middle of two f16 values reads the other entry when its
+  last bits differ, so an arm64 host without i8mm moves `falcon_40b`'s
+  logits by 5.9e-5 where the products alone move them by 1e-6. Gemma 4's per-layer gate and the
   gated FFN (the table below) still run the formula. Metal and CUDA run it
   too, as ggml's kernels do.
 - A parallel-residual layer adds its three terms in its graph's order

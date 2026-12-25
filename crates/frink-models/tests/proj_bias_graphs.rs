@@ -26,7 +26,7 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`.
-//! `codeshell` is held at `GELU_STEP_TOL`, every other row at
+//! Both `codeshell` files are held at `GELU_STEP_TOL`, every other row at
 //! `GRAPH_TOL`.
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
@@ -542,6 +542,6 @@ fn codeshell_without_token_embd_embeds_through_the_head() {
     assert_all_three_paths_match_within(
         CODESHELL_NOTOKENEMBD,
         &CODESHELL_NOTOKENEMBD_GOLDEN,
-        GRAPH_TOL,
+        GELU_STEP_TOL,
     );
 }

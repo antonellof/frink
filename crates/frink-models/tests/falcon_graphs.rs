@@ -41,7 +41,7 @@
 mod common;
 use common::{
     assert_all_three_paths_match_within, assert_decoder_matches_on_all_three_paths, graph_caches,
-    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
+    kl_vs_golden, load_graph_fixture, worst_vs, GELU_STEP_TOL, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
@@ -169,7 +169,7 @@ fn falcon_7b_matches_llama_cpp_on_all_three_paths() {
 
 #[test]
 fn falcon_40b_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(FALCON_40B, &FALCON_40B_GOLDEN, GRAPH_TOL);
+    assert_all_three_paths_match_within(FALCON_40B, &FALCON_40B_GOLDEN, GELU_STEP_TOL);
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn the_loaded_layers_are_the_two_shapes() {
 #[test]
 fn the_crossed_slots_and_the_residual_are_visible_in_the_logits() {
     let mut d = load_graph_fixture(FALCON_40B);
-    assert_decoder_matches_on_all_three_paths(&d, &FALCON_40B_GOLDEN, GRAPH_TOL, "baseline");
+    assert_decoder_matches_on_all_three_paths(&d, &FALCON_40B_GOLDEN, GELU_STEP_TOL, "baseline");
     for l in d.layers.iter_mut() {
         std::mem::swap(&mut l.attn.norm_weight, &mut l.moe.norm_weight);
     }
@@ -275,7 +275,7 @@ fn the_crossed_slots_and_the_residual_are_visible_in_the_logits() {
             order: SumOrder::BranchesThenInput,
         });
     }
-    assert_decoder_matches_on_all_three_paths(&d, &FALCON_40B_GOLDEN, GRAPH_TOL, "restored");
+    assert_decoder_matches_on_all_three_paths(&d, &FALCON_40B_GOLDEN, GELU_STEP_TOL, "restored");
 
     let mut d = load_graph_fixture(FALCON);
     for l in d.layers.iter_mut() {
