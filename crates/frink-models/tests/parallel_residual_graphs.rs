@@ -45,8 +45,8 @@
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
-//! | `gptneox` | 5.10e-07 | 1.90e-03 (f16 GELU table, see `GELU_TABLE_TOL_BIASED`) |
-//! | `gptneox_sequential` | 2.99e-07 | 2.06e-03 (the same) |
+//! | `gptneox` | 3.60e-14 | 7.15e-07 |
+//! | `gptneox_sequential` | 8.18e-14 | 9.54e-07 |
 //! | `plamo` | 1.64e-13 | 2.03e-06 |
 //!
 //! ```text
@@ -76,17 +76,6 @@ use frink_models::{Decoder, FfnActivation};
 const GPTNEOX: &str = "gptneox";
 const GPTNEOX_SEQUENTIAL: &str = "gptneox_sequential";
 const PLAMO: &str = "plamo";
-
-/// The two GELU rows sit at 1.9e-3 and 2.1e-3 max |delta| (KL 5.1e-7
-/// and 3.0e-7): the same class and the same magnitude as `starcoder2` /
-/// `codeshell` in `tests/proj_bias_graphs.rs`, which was traced to
-/// ggml's f16 GELU lookup table by making frink's GELU emulate it (both
-/// agree to 2e-6 then). The SwiGLU row on the same seam, `plamo`, is at
-/// 2.0e-6 with no table in the way, and the parallel and sequential
-/// gptneox files are off by the SAME amount, so the residual is not what
-/// the delta measures. The line is 1e-2, as there; the residual sabotage
-/// below moves the logits by 3.7.
-const GELU_TABLE_TOL_BIASED: f32 = 1e-2;
 
 const GPTNEOX_GOLDEN: [f32; 48] = [
     -1.2541133,
@@ -250,20 +239,15 @@ fn decode(decoder: &Decoder) -> Vec<f32> {
     out
 }
 
-/// The GELU rows at the f16-table tolerance (`GELU_TABLE_TOL_BIASED`),
-/// the SwiGLU row at the suite's line.
+/// The GELU rows and the SwiGLU row, all at the suite's line.
 #[test]
 fn gptneox_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(GPTNEOX, &GPTNEOX_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(GPTNEOX, &GPTNEOX_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
 fn gptneox_sequential_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(
-        GPTNEOX_SEQUENTIAL,
-        &GPTNEOX_SEQUENTIAL_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
-    );
+    assert_all_three_paths_match_within(GPTNEOX_SEQUENTIAL, &GPTNEOX_SEQUENTIAL_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
@@ -371,12 +355,7 @@ fn the_residual_topology_is_visible_in_the_logits() {
     assert!(worst_vs(&GPTNEOX_GOLDEN, &GPTNEOX_SEQUENTIAL_GOLDEN) > 1.0);
 
     let mut d = load_graph_fixture(GPTNEOX);
-    assert_decoder_matches_on_all_three_paths(
-        &d,
-        &GPTNEOX_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
-        "baseline",
-    );
+    assert_decoder_matches_on_all_three_paths(&d, &GPTNEOX_GOLDEN, GRAPH_TOL, "baseline");
     for l in d.layers.iter_mut() {
         l.moe.parallel = None;
     }
@@ -387,7 +366,7 @@ fn the_residual_topology_is_visible_in_the_logits() {
     // the parallel file's weights.
     let worst = worst_vs(&decode(&d), &GPTNEOX_SEQUENTIAL_GOLDEN);
     assert!(
-        worst < GELU_TABLE_TOL_BIASED,
+        worst < GRAPH_TOL,
         "sequential on the same weights should be the sequential golden: {worst}"
     );
     for l in d.layers.iter_mut() {
@@ -396,12 +375,7 @@ fn the_residual_topology_is_visible_in_the_logits() {
             order: SumOrder::FfnThenAttn,
         });
     }
-    assert_decoder_matches_on_all_three_paths(
-        &d,
-        &GPTNEOX_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
-        "restored",
-    );
+    assert_decoder_matches_on_all_three_paths(&d, &GPTNEOX_GOLDEN, GRAPH_TOL, "restored");
 
     // plamo: the shared norm swapped for the sequential reading of the
     // post-attention residual (with no ffn_norm to apply, the raw one).

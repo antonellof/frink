@@ -20,15 +20,15 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`
-//! (`f_max_alibi_bias = 8.0e+00` in its log for all six). The GELU rows
-//! (`bloom`, `mpt`) sit at the f16-table line.
+//! (`f_max_alibi_bias = 8.0e+00` in its log for all six). `bloom` is held
+//! at `GELU_STEP_TOL`, every other row at `GRAPH_TOL`.
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
 //! | `refact` | 6.44e-13 | 3.40e-06 |
-//! | `bloom` | 8.31e-08 | 1.60e-03 (GELU table) |
-//! | `mpt` | 3.56e-07 | 2.94e-03 (GELU table) |
-//! | `mpt_posembd` | 1.59e-07 | 1.20e-03 (GELU table) |
+//! | `bloom` | 1.10e-08 | 3.89e-04 |
+//! | `mpt` | 2.97e-13 | 1.67e-06 |
+//! | `mpt_posembd` | 4.01e-15 | 4.77e-07 |
 //! | `jais` | 7.42e-13 | 4.29e-06 |
 //! | `baichuan13b` | 1.12e-12 | 4.11e-06 |
 //!
@@ -42,7 +42,7 @@ mod common;
 use common::{
     assert_all_three_paths_match, assert_all_three_paths_match_within,
     assert_decoder_matches_on_all_three_paths, graph_caches, kl_vs_golden, load_graph_fixture,
-    worst_vs, GRAPH_PROMPT, GRAPH_TOL,
+    worst_vs, GELU_STEP_TOL, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::alibi::max_alibi_bias;
 use frink_models::capability::{resolve_architecture, ArchPath};
@@ -56,10 +56,6 @@ const MPT: &str = "mpt";
 const MPT_POSEMBD: &str = "mpt_posembd";
 const JAIS: &str = "jais";
 const BAICHUAN13B: &str = "baichuan13b";
-
-/// The f16 GELU-table line for the two GELU rows, as in
-/// `tests/proj_bias_graphs.rs`.
-const GELU_TABLE_TOL_BIASED: f32 = 1e-2;
 
 const REFACT_GOLDEN: [f32; 48] = [
     1.6549939,
@@ -382,13 +378,13 @@ fn refact_matches_llama_cpp_on_all_three_paths() {
 
 #[test]
 fn bloom_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(BLOOM, &BLOOM_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(BLOOM, &BLOOM_GOLDEN, GELU_STEP_TOL);
 }
 
 #[test]
 fn mpt_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(MPT, &MPT_GOLDEN, GELU_TABLE_TOL_BIASED);
-    assert_all_three_paths_match_within(MPT_POSEMBD, &MPT_POSEMBD_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(MPT, &MPT_GOLDEN, GRAPH_TOL);
+    assert_all_three_paths_match_within(MPT_POSEMBD, &MPT_POSEMBD_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
@@ -492,7 +488,7 @@ fn the_loaded_decoders_are_the_graphs() {
 /// The bias is visible: dropping the slopes (what the generic path
 /// computed for these files before, minus the rotation it also did),
 /// rotating on top of them, and the slopes of the wrong head count each
-/// diverge; and the two GELU rows stay within the table line.
+/// diverge.
 #[test]
 fn the_bias_and_the_absence_of_rotation_are_visible_in_the_logits() {
     let mut d = load_graph_fixture(REFACT);
