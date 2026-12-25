@@ -10,6 +10,8 @@ use frink_core::kv_store::{KvDtype, KvRows, KvTypes};
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 use super::cuda_gqa_enabled;
 use super::Decoder;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+use frink_core::attention::AttnGraph;
 
 impl Decoder {
     /// The blocked prefill attention, on the GPU when this shape is one

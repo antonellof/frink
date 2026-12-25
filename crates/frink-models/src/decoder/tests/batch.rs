@@ -230,7 +230,7 @@ fn the_batched_path_applies_attention_scale_like_the_contiguous_one() {
 /// inspection.
 #[test]
 fn forward_batch_matches_forward_token_with_qk_norm_present() {
-    let cfg = tiny_test_config();
+    let cfg = without_f16_cast(tiny_test_config());
     let vocab = 8;
     let tokens = [1usize, 3, 5, 2, 7];
     let q_width = cfg.n_heads * cfg.head_dim;
@@ -328,7 +328,7 @@ fn qk_norm_present_changes_output_versus_absent() {
 /// >=2 positions.
 #[test]
 fn forward_batch_matches_forward_token_with_qkv_bias_present() {
-    let cfg = tiny_test_config();
+    let cfg = without_f16_cast(tiny_test_config());
     let vocab = 8;
     let tokens = [1usize, 3, 5, 2, 7];
     let q_width = cfg.n_heads * cfg.head_dim;
@@ -429,7 +429,7 @@ fn forward_batch_and_forward_token_leave_kv_caches_in_the_same_state() {
 
 #[test]
 fn dense_layer_forward_batch_matches_sequential_forward_token_to_one_ulp() {
-    let cfg = tiny_dense_test_config();
+    let cfg = without_f16_cast(tiny_dense_test_config());
     let vocab = 8;
     let tokens = [1usize, 3, 5, 2, 7];
 
@@ -471,7 +471,7 @@ fn forward_batch_continues_correctly_after_prior_forward_token_calls() {
     // several draft tokens at once, continuing from the same
     // cache. The batch's positions must be numbered starting from
     // wherever the cache left off, not from zero.
-    let cfg = tiny_test_config();
+    let cfg = without_f16_cast(tiny_test_config());
 
     let decoder_a = host_decoder(cfg.clone(), 2, 8);
     let mut caches_a: Vec<KvCache> = decoder_a.config.new_kv_caches();
