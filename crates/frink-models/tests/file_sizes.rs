@@ -64,7 +64,6 @@ const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-quant/src/encode/imatrix_golden/data.rs",
     "crates/frink-quant/src/iq_tables.rs",
     "crates/frink-quant/src/iq_tier_goldens.rs",
-    "crates/frink-quant/src/lib.rs",
     "crates/frink-server/src/admin.rs",
     "crates/frink-server/src/anthropic.rs",
     "crates/frink-server/src/chat_template.rs",
