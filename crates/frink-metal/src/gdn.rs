@@ -294,6 +294,7 @@ pub fn encode_gated_norm(
     }
     let pipe = ensure_pipeline(device, GDN_GATED_NORM_SRC, "gdn_gated_norm")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         for (idx, buf) in [o, z, weight, y].into_iter().enumerate() {
             encoder.setBuffer_offset_atIndex(Some(buf), 0, idx);
@@ -387,6 +388,7 @@ pub fn encode_delta_step_at(
         "gdn_delta_step_coalesced",
     )?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(state), 0, 0);
         for (idx, (buf, off)) in [q, k, v, g, beta, out].into_iter().enumerate() {
@@ -441,22 +443,22 @@ pub fn launch_delta_step(
     g: &[f32],
     beta: &[f32],
 ) -> Result<Vec<f32>, MetalError> {
+    let DeltaShape {
+        n_k_heads,
+        n_v_heads,
+        head_dim,
+        ..
+    } = shape;
+    assert_eq!(state.len(), n_v_heads * head_dim * head_dim);
+    assert_eq!(q.len(), n_k_heads * head_dim);
+    assert_eq!(k.len(), n_k_heads * head_dim);
+    assert_eq!(v.len(), n_v_heads * head_dim);
+    assert_eq!(g.len(), n_v_heads);
+    assert_eq!(beta.len(), n_v_heads);
     let shared = crate::gpu::shared_metal()?;
     let device = &shared.device;
     let queue = &shared.queue;
-    let upload = |xs: &[f32]| -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-        let mut owned = xs.to_vec();
-        // SAFETY: `owned` is live for this call and `newBufferWithBytes`
-        // copies the bytes.
-        unsafe {
-            device.newBufferWithBytes_length_options(
-                NonNull::new(owned.as_mut_ptr() as *mut _).ok_or(MetalError::BufferAllocFailed)?,
-                std::mem::size_of_val(owned.as_slice()),
-                objc2_metal::MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .ok_or(MetalError::BufferAllocFailed)
-    };
+    let upload = |xs: &[f32]| crate::host_copy::upload(device, xs);
     let state_buf = upload(state)?;
     let (q_buf, k_buf, v_buf) = (upload(q)?, upload(k)?, upload(v)?);
     let (g_buf, beta_buf) = (upload(g)?, upload(beta)?);
@@ -575,132 +577,6 @@ pub unsafe fn buffer_no_copy(
     };
     WRAPPED.lock().unwrap().insert(key, kept);
     Some(buffer)
-}
-
-/// A token's recurrent tail in ONE command buffer: the delta step, the
-/// gated output norm, the rotation `ssm_out` was folded with, and
-/// `ssm_out` itself, with the state read and written IN PLACE.
-///
-/// `state_ptr` / `state_bytes` describe a page-aligned host allocation
-/// (`frink_core::recurrent_state::AlignedF32`) the kernel uses
-/// directly, so this submission copies no state at all.
-///
-/// Measured against the host path it replaces and NOT adopted: see
-/// `1ebda4fc:docs/plans/gdn-resident-state.md`. It stays because it is the
-/// second half of that plan and the kernels under it are pinned against
-/// `frink_core::gdn::delta_step`.
-///
-/// # Safety
-///
-/// As [`buffer_no_copy`]: the allocation must outlive the call, be
-/// page-aligned in pointer and length, and be exclusively borrowed by
-/// the caller for its duration.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn launch_gdn_tail_in_place(
-    shape: DeltaShape,
-    state_ptr: *mut f32,
-    state_bytes: usize,
-    q: &[f32],
-    k: &[f32],
-    v: &[f32],
-    g: &[f32],
-    beta: &[f32],
-    z: &[f32],
-    norm_weight: &[f32],
-    eps: f32,
-    out_proj: &crate::gpu::MatvecLaunch<'_>,
-    fold: Option<&crate::hadamard::FoldPlan<'_>>,
-) -> Result<Vec<f32>, MetalError> {
-    let value_dim = shape.n_v_heads * shape.head_dim;
-    if z.len() != value_dim || norm_weight.len() != shape.head_dim {
-        return Err(MetalError::CommandFailed);
-    }
-    let shared = crate::gpu::shared_metal()?;
-    let device = &shared.device;
-    let queue = &shared.queue;
-    let upload = |xs: &[f32]| -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-        let mut owned = xs.to_vec();
-        // SAFETY: `owned` outlives the call and the buffer copies it.
-        unsafe {
-            device.newBufferWithBytes_length_options(
-                NonNull::new(owned.as_mut_ptr() as *mut _).ok_or(MetalError::BufferAllocFailed)?,
-                std::mem::size_of_val(owned.as_slice()),
-                objc2_metal::MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .ok_or(MetalError::BufferAllocFailed)
-    };
-    let scratch = |n: usize| -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-        device
-            .newBufferWithLength_options(n * 4, objc2_metal::MTLResourceOptions::StorageModeShared)
-            .ok_or(MetalError::BufferAllocFailed)
-    };
-
-    // SAFETY: the caller's contract, forwarded.
-    let state_buf = unsafe { buffer_no_copy(device, state_ptr, state_bytes) }
-        .ok_or(MetalError::BufferAllocFailed)?;
-    let (q_buf, k_buf, v_buf) = (upload(q)?, upload(k)?, upload(v)?);
-    let (g_buf, beta_buf, z_buf) = (upload(g)?, upload(beta)?, upload(z)?);
-    let norm_buf = upload(norm_weight)?;
-    let o_buf = scratch(value_dim)?;
-    let y_buf = scratch(value_dim)?;
-    let out_buf = scratch(out_proj.rows)?;
-    let weights_buf = crate::gpu::resident_weight_buffer(device, out_proj.weights)?;
-    let signs_buf = match fold.and_then(|p| p.signs) {
-        None => None,
-        Some(signs) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, for a read.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    signs.as_ptr() as *const u8,
-                    std::mem::size_of_val(signs),
-                )
-            };
-            Some(crate::gpu::resident_weight_buffer(device, bytes)?)
-        }
-    };
-
-    let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
-    let encoder = cmd_buf
-        .computeCommandEncoder()
-        .ok_or(MetalError::CommandFailed)?;
-    encode_delta_step(
-        &encoder, device, shape, &state_buf, &q_buf, &k_buf, &v_buf, &g_buf, &beta_buf, &o_buf,
-    )?;
-    encode_gated_norm(
-        &encoder,
-        device,
-        shape.n_v_heads,
-        shape.head_dim,
-        eps,
-        &o_buf,
-        &z_buf,
-        &norm_buf,
-        &y_buf,
-    )?;
-    if let Some(plan) = fold {
-        plan.check(value_dim)?;
-        crate::hadamard::encode_fold(
-            &encoder,
-            device,
-            &y_buf,
-            value_dim,
-            plan,
-            signs_buf.as_ref().map(|b| &*b.buffer),
-        )?;
-    }
-    crate::gpu::encode_matvec(&encoder, device, out_proj, &weights_buf, &y_buf, &out_buf)?;
-    encoder.endEncoding();
-    let clock = crate::timing::SubmitClock::start();
-    crate::timing::commit_wait_note(&cmd_buf, "gdn-tail", 32, clock);
-
-    // SAFETY: shared storage of exactly `out_proj.rows` floats, written
-    // by a kernel this call has waited for.
-    unsafe {
-        let o =
-            std::slice::from_raw_parts(out_buf.contents().as_ptr() as *const f32, out_proj.rows);
-        Ok(o.to_vec())
-    }
 }
 
 #[cfg(test)]

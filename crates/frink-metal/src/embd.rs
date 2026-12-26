@@ -177,10 +177,7 @@ pub fn launch_get_rows(
     enc.endEncoding();
     cmd.commit();
     crate::dispatch::wait_counted(&cmd);
-    let ptr = out.contents();
-    // SAFETY: `out` is a shared-storage buffer of `n_cols` f32s and the
-    // command buffer that wrote it has completed.
-    Ok(unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n_cols).to_vec() })
+    Ok(crate::host_copy::read::<f32>(&out, n_cols))
 }
 
 #[cfg(all(test, feature = "metal"))]

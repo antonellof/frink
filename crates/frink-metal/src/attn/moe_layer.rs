@@ -749,8 +749,7 @@ pub fn launch_moe_decode_stack(
         let all_ids = scratch.ids.harvest(layers.len(), top_k);
 
         if download_argmax {
-            let ptr = scratch.argmax_idx.contents();
-            let idx = unsafe { *(ptr.as_ptr() as *const u32) as usize };
+            let idx = crate::host_copy::read::<u32>(&scratch.argmax_idx, 1)[0];
             return Ok((vec![idx as f32], all_ids));
         }
 
@@ -770,9 +769,7 @@ pub fn launch_moe_decode_stack(
         } else {
             hidden_dim
         };
-        let out = unsafe {
-            std::slice::from_raw_parts(src.contents().as_ptr() as *const f32, n).to_vec()
-        };
+        let out = crate::host_copy::read::<f32>(src, n);
         Ok((out, all_ids))
     })
 }

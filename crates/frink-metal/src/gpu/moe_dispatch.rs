@@ -202,6 +202,7 @@ pub(crate) fn encode_moe_matvec_id(
     let disp = moe_matvec_id_dispatch(kind).ok_or(MetalError::CommandFailed)?;
     let pipe = ensure_pipeline(device, disp.kernel_src, disp.fn_name)?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);
         encoder.setBuffer_offset_atIndex(Some(x_buf), 0, 1);
@@ -278,6 +279,7 @@ pub(crate) fn encode_moe_down_id(
     let disp = moe_down_id_dispatch(kind).ok_or(MetalError::CommandFailed)?;
     let pipe = ensure_pipeline(device, disp.kernel_src, disp.fn_name)?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(&down_w.buffer), down_w.weight_offset, 0);
         encoder.setBuffer_offset_atIndex(Some(act_buf), 0, 1);

@@ -180,11 +180,7 @@ impl MoeDecodeStep {
     /// The residual, downloaded.
     pub fn hidden(&self) -> Vec<f32> {
         let s = self.scratch.as_ref().expect("held until drop");
-        // SAFETY: `h` holds `hidden_dim` f32s and only this step's
-        // launches write it, each waited for before it returned.
-        unsafe {
-            std::slice::from_raw_parts(s.h.contents().as_ptr() as *const f32, s.hidden_dim).to_vec()
-        }
+        crate::host_copy::read::<f32>(&s.h, s.hidden_dim)
     }
 
     /// Runs one launch on this step's buffers. The one way a launch

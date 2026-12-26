@@ -339,13 +339,7 @@ fn signs_buffer(
     match plan.and_then(|p| p.signs) {
         None => Ok(None),
         Some(signs) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    signs.as_ptr() as *const u8,
-                    std::mem::size_of_val(signs),
-                )
-            };
+            let bytes = crate::host_copy::bytes_of(signs);
             resident_weight_buffer(device, bytes).map(Some)
         }
     }
@@ -401,6 +395,7 @@ fn encode_gate_proj(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, GATE_PROJ_SRC, "gdn_gate_proj_rows")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         let bound = [
             (x, 0),

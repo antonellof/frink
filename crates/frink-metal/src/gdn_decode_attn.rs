@@ -171,10 +171,7 @@ fn encode_normed_projections(
     let signs = match fold_x.and_then(|p| p.signs) {
         None => None,
         Some(sg) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(sg.as_ptr() as *const u8, std::mem::size_of_val(sg))
-            };
+            let bytes = crate::host_copy::bytes_of(sg);
             Some(resident_weight_buffer(device, bytes)?)
         }
     };
@@ -259,10 +256,7 @@ pub(crate) fn encode_attn_core(
     let signs = match fold_branch.and_then(|p| p.signs) {
         None => None,
         Some(sg) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(sg.as_ptr() as *const u8, std::mem::size_of_val(sg))
-            };
+            let bytes = crate::host_copy::bytes_of(sg);
             Some(resident_weight_buffer(device, bytes)?)
         }
     };

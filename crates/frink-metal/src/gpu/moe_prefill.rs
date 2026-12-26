@@ -129,6 +129,7 @@ pub(crate) fn encode_q4_0_moe_id(
         )?;
     } else {
         encoder.setComputePipelineState(&weighted_sum.0);
+        // SAFETY: arguments bound as `crate::host_copy` says.
         unsafe {
             encoder.setBuffer_offset_atIndex(Some(expert_out_buf), 0, 0);
             encoder.setBuffer_offset_atIndex(Some(route), 0, 1);
@@ -282,32 +283,9 @@ pub fn launch_moe_prefill_q4_0(
     assert!(op.tokens >= n_tokens, "a launch past its own batch");
     let paths = IdPaths::of(packed, op);
 
-    let x_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(x_batch.as_ptr() as *mut _).unwrap(),
-            x_batch.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
-    let mut ids_mut = ids.to_vec();
-    let ids_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(ids_mut.as_mut_ptr() as *mut _).unwrap(),
-            ids_mut.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
-    let mut route_mut = route.to_vec();
-    let route_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(route_mut.as_mut_ptr() as *mut _).unwrap(),
-            route_mut.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let x_buf = crate::host_copy::upload(device, x_batch)?;
+    let ids_buf = crate::host_copy::upload(device, ids)?;
+    let route_buf = crate::host_copy::upload(device, route)?;
     moe_prefill_scratch(device, n_tokens, n_slots, ffn, hidden, packed.n_experts)?;
 
     let result = TL_MOE_PREFILL.with(|cell| {
@@ -396,10 +374,7 @@ pub fn launch_moe_prefill_q4_0(
         cmd_buf.commit();
         crate::dispatch::wait_counted(&cmd_buf);
 
-        let ptr = out_buf.contents();
-        Ok(unsafe {
-            std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n_tokens * hidden).to_vec()
-        })
+        Ok(crate::host_copy::read::<f32>(out_buf, n_tokens * hidden))
     })?;
     Ok(result)
 }

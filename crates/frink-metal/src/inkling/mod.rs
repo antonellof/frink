@@ -410,6 +410,7 @@ pub struct InklingDevice {
 // the thread that drives this request's tokens, one token at a time
 // (the same justification as `MetalKvBuffers`).
 unsafe impl Send for InklingDevice {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for InklingDevice {}
 
 /// The K/V rows a slot starts with room for; it doubles as it fills.

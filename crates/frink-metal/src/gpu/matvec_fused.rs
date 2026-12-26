@@ -130,12 +130,7 @@ pub fn launch_matvec_fused_folded(
     let signs_buf = match fold.and_then(|p| p.signs) {
         None => None,
         Some(signs) => {
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    signs.as_ptr() as *const u8,
-                    std::mem::size_of_val(signs),
-                )
-            };
+            let bytes = crate::host_copy::bytes_of(signs);
             Some(resident_weight_buffer(device, bytes)?)
         }
     };
@@ -198,9 +193,7 @@ pub fn launch_matvec_fused_folded(
 
     let mut outs = Vec::with_capacity(launches.len());
     for (i, launch) in launches.iter().enumerate() {
-        let out_ptr = out_bufs[i].contents();
-        let out_slice =
-            unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, launch.rows) };
+        let out_slice = crate::host_copy::read::<f32>(&out_bufs[i], launch.rows);
         outs.push(out_slice.to_vec());
     }
     Ok(outs)
@@ -281,12 +274,7 @@ pub fn launch_dense_ffn_swiglu_folded(
     {
         None => Ok(None),
         Some(signs) => {
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    signs.as_ptr() as *const u8,
-                    std::mem::size_of_val(signs),
-                )
-            };
+            let bytes = crate::host_copy::bytes_of(signs);
             resident_weight_buffer(device, bytes).map(Some)
         }
     };
@@ -347,6 +335,5 @@ pub fn launch_dense_ffn_swiglu_folded(
     encoder.endEncoding();
     crate::timing::commit_wait_note(&cmd_buf, "dense-ffn", 32, clock);
 
-    let out_ptr = out_buf.contents();
-    Ok(unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, down.rows).to_vec() })
+    Ok(crate::host_copy::read::<f32>(&out_buf, down.rows))
 }

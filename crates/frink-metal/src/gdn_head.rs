@@ -448,6 +448,7 @@ pub fn encode_l2_norm_heads_rows(
     }
     let pipe = ensure_pipeline(device, GDN_HEAD_KERNEL_SRC, "gdn_l2_norm_heads")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(x), offset_floats * 4, 0);
         let mut dims: [u32; 4] = [
@@ -513,6 +514,7 @@ pub fn encode_gates_rows(
     }
     let pipe = ensure_pipeline(device, GDN_HEAD_KERNEL_SRC, "gdn_gates")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         for (idx, buf) in [beta_in, alpha_in, dt_bias, a, beta_out, g_out]
             .into_iter()

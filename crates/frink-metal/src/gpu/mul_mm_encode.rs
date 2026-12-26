@@ -137,6 +137,7 @@ pub(crate) fn encode_mul_mm_sg_f16(
     let fn_f16 = mul_mm_sg_f16_fn(l.fn_name).ok_or(MetalError::CommandFailed)?;
     let (fn_pick, smem) = mul_mm_sg_variant(fn_f16, l.rows, batch_size);
     let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_pick)?;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);
@@ -184,6 +185,7 @@ pub(crate) fn encode_gemm_tiles(
 ) -> Result<(), MetalError> {
     let (fn_pick, smem) = mul_mm_sg_variant(l.fn_name, l.rows, batch_size);
     let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_pick)?;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);
@@ -265,13 +267,7 @@ pub fn launch_dense_ffn_swiglu_batch(
     let x_elems = batch_size * hidden;
     let x_scratch = borrow_scratch(device, x_elems * 4, MTLResourceOptions::StorageModeShared)?;
     let x_buf = x_scratch.get();
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            x_batch.as_ptr() as *const u8,
-            x_buf.contents().as_ptr() as *mut u8,
-            x_elems * 4,
-        );
-    }
+    crate::host_copy::write(x_buf, x_batch);
 
     let gate_w = resident_weight_buffer(device, gate.weights)?;
     let up_w = resident_weight_buffer(device, up.weights)?;
@@ -316,8 +312,7 @@ pub fn launch_dense_ffn_swiglu_batch(
     let gpu_us = t_gpu.elapsed().as_micros();
 
     let t_read = std::time::Instant::now();
-    let ptr = out_buf.contents().as_ptr() as *const f32;
-    let out = unsafe { std::slice::from_raw_parts(ptr, out_elems) }.to_vec();
+    let out = crate::host_copy::read::<f32>(out_buf, out_elems);
     if timing {
         mm_timing_add(setup_us, gpu_us, t_read.elapsed().as_micros());
     }
@@ -356,14 +351,7 @@ pub(super) fn launch_k_quant_mul_mm_sg(
     // `newBufferWithBytes` copies, so the extra `to_vec` this used to do
     // was a second full copy of the activation batch on every call --
     // 8 MB per FFN matrix at batch 512, ~224 calls per 8B prefill.
-    let x_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(x_batch.as_ptr() as *mut std::ffi::c_void).unwrap(),
-            std::mem::size_of_val(x_batch),
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let x_buf = crate::host_copy::upload(device, x_batch)?;
 
     let weights_buf = resident_weight_buffer(device, weights)?;
     let out_elems = batch_size * rows;
@@ -393,12 +381,7 @@ pub(super) fn launch_k_quant_mul_mm_sg(
         let signs_buf = match plan.signs {
             None => None,
             Some(signs) => {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(
-                        signs.as_ptr() as *const u8,
-                        std::mem::size_of_val(signs),
-                    )
-                };
+                let bytes = crate::host_copy::bytes_of(signs);
                 Some(resident_weight_buffer(device, bytes)?)
             }
         };
@@ -431,8 +414,7 @@ pub(super) fn launch_k_quant_mul_mm_sg(
     let gpu_us = t_gpu.elapsed().as_micros();
 
     let t_read = std::time::Instant::now();
-    let ptr = out_buf.contents().as_ptr() as *const f32;
-    let out = unsafe { std::slice::from_raw_parts(ptr, out_elems) }.to_vec();
+    let out = crate::host_copy::read::<f32>(out_buf, out_elems);
     if timing {
         // Where prefill time actually goes, per matrix. Set
         // FRINK_METAL_MM_TIMING=1 and read the totals at the end.
@@ -466,15 +448,7 @@ pub fn launch_q4_k_mul_mm(
     let device = &shared.device;
     let queue = &shared.queue;
 
-    let mut x_owned = x_batch.to_vec();
-    let x_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(x_owned.as_mut_ptr() as *mut _).unwrap(),
-            x_owned.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let x_buf = crate::host_copy::upload(device, x_batch)?;
 
     let weights_buf = resident_weight_buffer(device, weights)?;
     let out_elems = batch_size * rows;
@@ -490,6 +464,7 @@ pub fn launch_q4_k_mul_mm(
         .ok_or(MetalError::CommandFailed)?;
 
     let tg = 64u32;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&weights_buf.buffer), weights_buf.weight_offset, 0);
@@ -539,8 +514,6 @@ pub fn launch_q4_k_mul_mm(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let out_ptr = out_buf.contents();
-    let out_slice =
-        unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, out_elems) };
+    let out_slice = crate::host_copy::read::<f32>(&out_buf, out_elems);
     Ok(out_slice.to_vec())
 }

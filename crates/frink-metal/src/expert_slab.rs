@@ -64,6 +64,7 @@ pub struct MetalSlab {
 // lease points into it), so sharing the handle across threads adds no
 // access the owner does not already serialise.
 unsafe impl Send for MetalSlab {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for MetalSlab {}
 
 impl MetalSlab {

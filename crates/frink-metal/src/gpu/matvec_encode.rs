@@ -105,6 +105,7 @@ pub(crate) fn encode_matvec_with_offsets(
     if launch.fn_name == "f32_matvec" {
         let cols = launch.row_bytes / 4;
         encoder.setComputePipelineState(pipeline);
+        // SAFETY: arguments bound as `crate::host_copy` says.
         unsafe {
             encoder.setBuffer_offset_atIndex(Some(&weight.buffer), weight.weight_offset, 0);
             encoder.setBuffer_offset_atIndex(Some(x_buf), x_byte_offset, 1);
@@ -182,6 +183,7 @@ pub(crate) fn encode_matvec_with_offsets(
     };
     let n_tg = launch.rows.div_ceil(rows_per_tg);
     encoder.setComputePipelineState(pipeline);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(&weight.buffer), weight.weight_offset, 0);
         encoder.setBuffer_offset_atIndex(Some(x_buf), x_byte_offset, 1);
@@ -264,15 +266,7 @@ pub fn launch_matvec_batch(
     let device = &shared.device;
     let queue = &shared.queue;
 
-    let mut x_owned = x_batch.to_vec();
-    let x_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(x_owned.as_mut_ptr() as *mut _).unwrap(),
-            x_owned.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let x_buf = crate::host_copy::upload(device, x_batch)?;
 
     let weight_buf = resident_weight_buffer(device, launch.weights)?;
     let out_elems = batch_size * launch.rows;
@@ -300,8 +294,6 @@ pub fn launch_matvec_batch(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let out_ptr = out_buf.contents();
-    let out_slice =
-        unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, out_elems) };
+    let out_slice = crate::host_copy::read::<f32>(&out_buf, out_elems);
     Ok(out_slice.to_vec())
 }

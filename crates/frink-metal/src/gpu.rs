@@ -253,6 +253,7 @@ pub(crate) struct SharedMetal {
 // for exactly the two object kinds Apple documents as safe to share,
 // not a blanket assertion about arbitrary Objective-C objects.
 unsafe impl Send for SharedMetal {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for SharedMetal {}
 
 static SHARED_METAL: Mutex<Option<Arc<SharedMetal>>> = Mutex::new(None);
@@ -279,6 +280,7 @@ pub(crate) struct CachedPipeline(pub(crate) Retained<ProtocolObject<dyn MTLCompu
 // `MTLComputePipelineState` (like `MTLDevice`/`MTLCommandQueue`) as
 // safe to use from multiple threads simultaneously once created.
 unsafe impl Send for CachedPipeline {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for CachedPipeline {}
 
 static PIPELINE_CACHE: Mutex<Option<HashMap<&'static str, Arc<CachedPipeline>>>> = Mutex::new(None);

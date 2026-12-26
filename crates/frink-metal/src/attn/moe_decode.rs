@@ -198,10 +198,7 @@ pub fn launch_moe_decode_pre(
         crate::dispatch::wait_counted(&cmd_buf);
         kv.seq_len += 1;
 
-        let ptr = scratch.router.contents();
-        let logits = unsafe {
-            std::slice::from_raw_parts(ptr.as_ptr() as *const f32, router_launch.rows).to_vec()
-        };
+        let logits = crate::host_copy::read::<f32>(&scratch.router, router_launch.rows);
         Ok(logits)
     })
 }
@@ -270,10 +267,7 @@ pub fn launch_moe_decode_experts(
         }
 
         // Generic path: download x2, run existing fuse, upload + add.
-        let x2 = unsafe {
-            std::slice::from_raw_parts(scratch.x2.contents().as_ptr() as *const f32, hidden)
-                .to_vec()
-        };
+        let x2 = crate::host_copy::read::<f32>(&scratch.x2, hidden);
         let moe = crate::gpu::launch_moe_topk_swiglu(&x2, experts)?;
         let moe_buf = upload_f32(device, &moe)?;
         let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;

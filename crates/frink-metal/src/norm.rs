@@ -380,6 +380,7 @@ fn encode_norm_rows(
     let pipe = ensure_pipeline(device, RMS_NORM_KERNEL_SRC, name)?;
     encoder.setComputePipelineState(&pipe.0);
     let tg = norm_threadgroup(r.n);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(r.h), r.h_off_bytes, 0);
         // Without a residual the kernel never reads index 1; `h` is a
@@ -450,6 +451,7 @@ pub(crate) fn encode_rms_norm_per_head_batch(
         "rms_norm_per_head_f32",
     )?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(x), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(weight), 0, 1);
@@ -499,8 +501,7 @@ mod tests {
     use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
     fn read_f16_as_f32(buf: &ProtocolObject<dyn MTLBuffer>, n: usize) -> Vec<f32> {
-        let ptr = buf.contents();
-        let bits = unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const u16, n) };
+        let bits = crate::host_copy::read::<u16>(buf, n);
         bits.iter()
             .map(|&b| half::f16::from_bits(b).to_f32())
             .collect()

@@ -57,6 +57,7 @@ fn weight_fingerprint(weights: &[u8]) -> u64 {
 // once and only read by compute kernels is safe to share across threads
 // that each build their own command buffer/encoder.
 unsafe impl Send for ResidentWeightBuffer {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for ResidentWeightBuffer {}
 
 impl Resident for ResidentWeightBuffer {
@@ -135,15 +136,7 @@ fn build_resident_weight_buffer(
     }
 
     // Fallback: copy the bytes into a fresh Shared buffer (offset 0).
-    let mut weights_owned = weights.to_vec();
-    let buffer = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(weights_owned.as_mut_ptr() as *mut _).unwrap(),
-            weights_owned.len(),
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let buffer = crate::host_copy::upload(device, weights)?;
     Ok(ResidentWeightBuffer {
         buffer,
         weight_offset: 0,
@@ -239,6 +232,7 @@ impl Resident for ResidentF32Buffer {
 // once and only read by compute kernels is safe to share across threads
 // that each build their own command buffer/encoder.
 unsafe impl Send for ResidentF32Buffer {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for ResidentF32Buffer {}
 
 type F32CacheMap = HashMap<HostKey, Arc<ResidentF32Buffer>>;
@@ -310,11 +304,7 @@ pub(crate) fn resident_f32_matrix(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     data: &[f32],
 ) -> Result<Arc<ResidentWeightBuffer>, MetalError> {
-    // SAFETY: an initialised `[f32]` is that many initialised bytes, and
-    // `u8` has no alignment requirement. Read-only, for the borrow.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(data.as_ptr() as *const u8, std::mem::size_of_val(data))
-    };
+    let bytes = crate::host_copy::bytes_of(data);
     resident_weight_buffer(device, bytes)
 }
 

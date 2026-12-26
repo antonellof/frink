@@ -675,8 +675,7 @@ mod tests {
         res.expect("tensor prefill");
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);
-        // SAFETY: `ob` holds `n_out` f32 and the GPU finished writing it.
-        unsafe { std::slice::from_raw_parts(ob.contents().as_ptr() as *const f32, n_out) }.to_vec()
+        crate::host_copy::read::<f32>(&ob, n_out)
     }
 
     fn run_named(t: &Case, q: &[f32], k: &[f32], v: &[f32], kernel: PrefillAttnKernel) -> Vec<f32> {

@@ -332,6 +332,7 @@ fn encode_gqa_prefill_fa_ext(
     // ≤7-row cache tail. 10 KiB at d=64, 16 KiB at d=128, 28 KiB at d=256 —
     // the last width under Apple's 32 KiB threadgroup limit.
     let tg_mem = ((2 * QN * d + QN * SH) * 4) as usize + (2 * 8 * d * 2) as usize;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
@@ -504,6 +505,7 @@ fn encode_gqa_prefill_fa_vec(
     let nsg = tg / 32;
     // Q[D] + NSG * (C=32 scores + D output)
     let tg_mem = ((head_dim + nsg * (32 + head_dim)) * 4) as usize;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
@@ -617,6 +619,7 @@ pub(super) fn encode_gqa(
     let nsg = tg / 32;
     // m[nsg] + s[nsg] + acc[nsg * head_dim]
     let tg_mem = ((2 * nsg + nsg * head_dim) * 4) as usize;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
@@ -732,6 +735,7 @@ pub(crate) fn encode_gqa_prefill(
     let tg = gqa_prefill_threadgroup_size(max_causal.max(1), head_dim);
     // Prefill kernel: per-thread TG acc — m[tg]|s[tg]|acc[tg*head_dim].
     let tg_mem = ((2 * tg + tg * head_dim) * 4) as usize;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);

@@ -187,6 +187,5 @@ pub fn launch_decode_dense_layer(
 
     kv.seq_len += 1;
 
-    let out_ptr = h_buf.contents();
-    Ok(unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, hidden_dim).to_vec() })
+    Ok(crate::host_copy::read::<f32>(&h_buf, hidden_dim))
 }

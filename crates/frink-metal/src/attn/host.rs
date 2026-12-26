@@ -103,10 +103,7 @@ pub fn launch_gqa_decode_host_sinks(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let ptr = out_buf.contents();
-    Ok(unsafe {
-        std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n_heads * head_dim).to_vec()
-    })
+    Ok(crate::host_copy::read::<f32>(&out_buf, n_heads * head_dim))
 }
 
 /// One decode query against an f16 K/V store with an additive bias per
@@ -185,12 +182,7 @@ pub(crate) fn launch_gqa_decode_host_biased(
     encoder.endEncoding();
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
-    let ptr = out_buf.contents();
-    // SAFETY: `out_buf` holds `n_heads * head_dim` f32s, written by the
-    // kernel above, whose command buffer has completed.
-    Ok(unsafe {
-        std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n_heads * head_dim).to_vec()
-    })
+    Ok(crate::host_copy::read::<f32>(&out_buf, n_heads * head_dim))
 }
 
 /// Which keys of a batch a query sees, besides the resident prefix.
@@ -357,21 +349,12 @@ pub fn launch_prefill_attn_block(
 
     kv.seq_len += n_q;
 
-    let attn_ptr = attn_buf.contents();
-    let attn = unsafe {
-        std::slice::from_raw_parts(attn_ptr.as_ptr() as *const f32, n_q * q_width).to_vec()
-    };
+    let attn = crate::host_copy::read::<f32>(&attn_buf, n_q * q_width);
     if !return_kv {
         return Ok((attn, Vec::new(), Vec::new()));
     }
-    let k_ptr = k_buf.contents();
-    let v_ptr = v_buf.contents();
-    let k_roped = unsafe {
-        std::slice::from_raw_parts(k_ptr.as_ptr() as *const f32, n_q * kv_width).to_vec()
-    };
-    let v_roped = unsafe {
-        std::slice::from_raw_parts(v_ptr.as_ptr() as *const f32, n_q * kv_width).to_vec()
-    };
+    let k_roped = crate::host_copy::read::<f32>(&k_buf, n_q * kv_width);
+    let v_roped = crate::host_copy::read::<f32>(&v_buf, n_q * kv_width);
     Ok((attn, k_roped, v_roped))
 }
 
@@ -544,8 +527,8 @@ pub fn launch_gqa_prefill_host_masked(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let ptr = out_buf.contents();
-    Ok(unsafe {
-        std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n_q * n_heads * head_dim).to_vec()
-    })
+    Ok(crate::host_copy::read::<f32>(
+        &out_buf,
+        n_q * n_heads * head_dim,
+    ))
 }
