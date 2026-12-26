@@ -27,9 +27,12 @@ below is a hypothesis until a person measures it.
 4. **A cold model file is read with no advice to the OS.** `--mlock` and
    `--no-mmap` are not among the accepted llama.cpp flags. Accept them,
    and look at first-token latency on a cold file.
-5. **No guard on speed that needs no stopwatch.** Pin allocations per
-   decode token, scheduler switches per step (`par::RegionTally`) and
-   the kernel chosen per kind, so CI and agents can see a regression.
+5. **Guards on speed that need no stopwatch.** Scheduler switches were
+   already held by `tests/decode_scheduler_choice.rs`, which the first
+   draft of this review missed. Allocations per decode step now are too,
+   by `tests/decode_step_allocations.rs`: 55 a layer for each token, all
+   of which could be reused buffers. The kernel chosen per kind is still
+   to pin.
 
 ## Safety
 
