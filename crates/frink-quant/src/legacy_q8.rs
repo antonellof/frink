@@ -234,13 +234,18 @@ fn dot_scalar<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
 
 /// Picks the SIMD arm the host has, else the scalar twin.
 fn dot_dispatch<B: Block>(row_bytes: &[u8], act: &Q8Activations, close: Close) -> f32 {
+    act.assert_covers(row_bytes.len() / B::BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             // SAFETY: AVX2 and FMA detected; `row_bytes` is whole blocks
-            // with one Q8 block each in `act` (asserted in debug inside).
+            // with one Q8 block each in `act` (checked above).
             return match close {
+                // SAFETY: both features were just detected, and the activations
+                // cover what it reads (checked above).
                 Close::Plain => unsafe { x86::dot_avx2::<B>(row_bytes, act) },
+                // SAFETY: both features were just detected, and the activations
+                // cover what it reads (checked above).
                 Close::Repacked => unsafe { x86::dot_avx2_repacked::<B>(row_bytes, act) },
             };
         }
@@ -250,7 +255,11 @@ fn dot_dispatch<B: Block>(row_bytes: &[u8], act: &Q8Activations, close: Close) -
         if std::arch::is_aarch64_feature_detected!("dotprod") {
             // SAFETY: as the x86 arm, for `dotprod`.
             return match close {
+                // SAFETY: DotProd was just detected, and the activations
+                // cover what it reads (checked above).
                 Close::Plain => unsafe { aarch64::dot_neon_sdot::<B, false>(row_bytes, act) },
+                // SAFETY: DotProd was just detected, and the activations
+                // cover what it reads (checked above).
                 Close::Repacked => unsafe { aarch64::dot_neon_sdot::<B, true>(row_bytes, act) },
             };
         }

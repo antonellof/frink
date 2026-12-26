@@ -574,6 +574,8 @@ fn avx2_kernel_matches_scalar_directly_when_available() {
         .map(|i| ((i as f32) * 0.07).cos())
         .collect();
 
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q8_0_f32_avx2(&packed, &x) };
     let scalar = dot_q8_0_f32_scalar(&packed, &x);
     assert!(
@@ -607,6 +609,8 @@ fn avx2_q4_0_kernel_matches_scalar_directly_when_available() {
         .map(|i| ((i as f32) * 0.09).sin())
         .collect();
 
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q4_0_f32_avx2(&packed, &x) };
     let scalar = dot_q4_0_f32_scalar(&packed, &x);
     assert!(
@@ -631,6 +635,8 @@ fn neon_kernel_matches_scalar_directly_when_available() {
         .map(|i| ((i as f32) * 0.07).cos())
         .collect();
 
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q8_0_f32_neon(&packed, &x) };
     let scalar = dot_q8_0_f32_scalar(&packed, &x);
     assert!(
@@ -664,6 +670,8 @@ fn neon_q4_0_kernel_matches_scalar_directly_when_available() {
         .map(|i| ((i as f32) * 0.09).sin())
         .collect();
 
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q4_0_f32_neon(&packed, &x) };
     let scalar = dot_q4_0_f32_scalar(&packed, &x);
     assert!(

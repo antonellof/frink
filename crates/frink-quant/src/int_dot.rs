@@ -10,6 +10,7 @@ use super::*;
 /// x86 AVX2 + FMA the sum is ggml's `ggml_vec_dot_q8_0_q8_0`, eight
 /// fused lanes ([`ggml_x86_q8_0`], #759).
 pub fn dot_q8_0_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    act.assert_covers(row_bytes.len() / Q8_0_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -20,9 +21,13 @@ pub fn dot_q8_0_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q8_0_q8_neon_sdot(row_bytes, act) };
         }
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q8_0_q8_neon(row_bytes, act) };
         }
     }
@@ -57,18 +62,25 @@ pub fn dot_q8_0_q8_scalar(row_bytes: &[u8], act: &Q8Activations) -> f32 {
 /// activations (llama.cpp `ggml_vec_dot_q4_0_q8_0`). Opt-in via
 /// `FRINK_CPU_INT_DOT` for Q4_0 matvecs.
 pub fn dot_q4_0_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    act.assert_covers(row_bytes.len() / Q4_0_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_x86::dot_q4_0_q8_avx2(row_bytes, act) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q4_0_q8_neon_sdot(row_bytes, act) };
         }
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q4_0_q8_neon(row_bytes, act) };
         }
     }
@@ -78,12 +90,15 @@ pub fn dot_q4_0_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
 /// Two contiguous Q4_0 rows × one Q8 act (shared act loads). Faster than
 /// two [`dot_q4_0_q8`] calls on Apple DotProd.
 pub fn dot_q4_0_q8_2row(row0: &[u8], row1: &[u8], act: &Q8Activations) -> (f32, f32) {
+    act.assert_covers(row0.len() / Q4_0_BLOCK_BYTES);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod")
             && row0.len() == row1.len()
             && row0.len().is_multiple_of(Q4_0_BLOCK_BYTES)
         {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q4_0_q8_neon_sdot_2row(row0, row1, act) };
         }
     }
@@ -120,6 +135,7 @@ pub fn dot_q4_0_q8_scalar(row_bytes: &[u8], act: &Q8Activations) -> f32 {
 /// (llama.cpp `ggml_vec_dot_q4_K_q8_K`). Off ARM it adds in ggml's
 /// order ([`kquant_vec_dot`]).
 pub fn dot_q4_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / Q4_K_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -130,9 +146,13 @@ pub fn dot_q4_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q4_k_q8_neon_sdot(row_bytes, act) };
         }
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q4_k_q8_neon(row_bytes, act) };
         }
     }
@@ -143,6 +163,7 @@ pub fn dot_q4_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
 /// (llama.cpp `ggml_vec_dot_q5_K_q8_K`). Off ARM it adds in ggml's
 /// order ([`kquant_vec_dot`]).
 pub fn dot_q5_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / Q5_K_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -153,9 +174,13 @@ pub fn dot_q5_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q5_k_q8_neon_sdot(row_bytes, act) };
         }
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q5_k_q8_neon(row_bytes, act) };
         }
     }
@@ -174,6 +199,9 @@ pub const Q6_K_GEMM_NC: usize = 4;
 /// and reused across activations (llama.cpp GEMM motivation without the
 /// `block_q5_Kx8` interleave).
 pub fn gemm_q5_k_q8_row(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f32]) {
+    for act in acts {
+        act.assert_covers(row_bytes.len() / Q5_K_BLOCK_BYTES);
+    }
     assert_eq!(out.len(), acts.len());
     if acts.is_empty() {
         return;
@@ -181,6 +209,8 @@ pub fn gemm_q5_k_q8_row(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f3
     #[cfg(target_arch = "aarch64")]
     {
         if acts.len() <= Q5_K_GEMM_NC && std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             unsafe {
                 simd_aarch64::gemm_q5_k_q8_neon_sdot(row_bytes, acts, out);
             }
@@ -209,6 +239,9 @@ pub fn gemm_q6_k_q8_row(
     close: Q6KClose,
     out: &mut [f32],
 ) {
+    for act in acts {
+        act.assert_covers(row_bytes.len() / Q6_K_BLOCK_BYTES);
+    }
     assert_eq!(out.len(), acts.len());
     if acts.is_empty() {
         return;
@@ -216,6 +249,8 @@ pub fn gemm_q6_k_q8_row(
     #[cfg(target_arch = "aarch64")]
     {
         if acts.len() <= Q6_K_GEMM_NC && std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             unsafe {
                 simd_aarch64::gemm_q6_k_q8_neon_sdot(row_bytes, acts, close, out);
             }
@@ -240,6 +275,7 @@ pub fn gemm_q6_k_q8_row_scalar(row_bytes: &[u8], acts: &[Q8KActivations], out: &
 /// (llama.cpp `ggml_vec_dot_q6_K_q8_K`). Off ARM it adds in ggml's
 /// order ([`kquant_vec_dot`]).
 pub fn dot_q6_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / Q6_K_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -250,6 +286,8 @@ pub fn dot_q6_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { simd_aarch64::dot_q6_k_q8_neon_sdot(row_bytes, act) };
         }
     }

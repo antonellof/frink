@@ -48,15 +48,20 @@ fn sub_scale(scales_l: &[u8], scales_h: u16, ib: usize) -> i32 {
 /// has (AVX2 on x86, SDOT on aarch64) and falls back to the scalar
 /// twin.
 pub fn dot_iq4_xs_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / crate::IQ4_XS_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { x86::dot_iq4_xs_q8_k_avx2(row_bytes, act) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
+            // SAFETY: DotProd was just detected, and the activations
+            // cover what it reads (checked above).
             return unsafe { aarch64::dot_iq4_xs_q8_k_neon_sdot(row_bytes, act) };
         }
     }
@@ -295,11 +300,15 @@ mod tests {
             assert!((got - want).abs() <= tol, "dispatch {got} vs scalar {want}");
             #[cfg(target_arch = "aarch64")]
             if std::arch::is_aarch64_feature_detected!("dotprod") {
+                // SAFETY: the test checked for the features, and the inputs are
+                // of the same number of blocks.
                 let neon = unsafe { aarch64::dot_iq4_xs_q8_k_neon_sdot(&bytes, &act) };
                 assert!((neon - want).abs() <= tol, "neon {neon} vs scalar {want}");
             }
             #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+                // SAFETY: the test checked for the features, and the inputs are
+                // of the same number of blocks.
                 let avx2 = unsafe { x86::dot_iq4_xs_q8_k_avx2(&bytes, &act) };
                 assert!((avx2 - want).abs() <= tol, "avx2 {avx2} vs scalar {want}");
             }

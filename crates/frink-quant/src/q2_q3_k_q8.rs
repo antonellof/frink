@@ -77,12 +77,13 @@ fn q3_k_block_close(sum: f32, y_d: f32, d: f32, isum: i32) -> f32 {
 /// Q2_K row x Q8_K activations. Dispatches to the SIMD arm the host has
 /// (AVX2 on x86, SDOT on aarch64) and falls back to the scalar twin.
 pub fn dot_q2_k_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / crate::Q2_K_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             // SAFETY: the features are detected above; `row_bytes` is
             // whole Q2_K blocks with one Q8_K block each in `act`
-            // (asserted in debug inside).
+            // (checked above).
             return unsafe { x86::dot_q2_k_q8_k_avx2(row_bytes, act) };
         }
     }
@@ -103,6 +104,7 @@ pub fn dot_q2_k_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
 
 /// Q3_K row x Q8_K activations. Same dispatch as [`dot_q2_k_q8_k`].
 pub fn dot_q3_k_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / crate::Q3_K_BLOCK_BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {

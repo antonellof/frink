@@ -36,10 +36,11 @@ below is a hypothesis until a person measures it.
 
 ## Safety
 
-6. **`unsafe` without `// SAFETY:`.** By a rough count of lines,
-   `frink-quant` has 261 `unsafe` to 39 comments, `frink-core` 168 to
-   75, `frink-metal` 280 to 146. Turn on
-   `clippy::undocumented_unsafe_blocks` a crate at a time.
+6. **`unsafe` without `// SAFETY:`.** `clippy::undocumented_unsafe_blocks`
+   is on in `frink-quant` and five more crates. Left: `frink-core` and
+   `frink-metal`. Writing the comments for `frink-quant` showed that its
+   safe functions checked lengths in debug builds only;
+   `frink-quant/tests/short_input.rs` now holds them to it in release.
 7. **Nothing was fuzzed.** [`fuzz/`](../../fuzz/README.md) has targets
    for GGUF, safetensors, the grammar and JSON-schema parsers and the
    PNG and JPEG decoders, run weekly. The first run found one bug, a

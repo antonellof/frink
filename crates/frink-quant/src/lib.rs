@@ -12,6 +12,8 @@
 //! `frink-models`'
 //! GGUF-roundtrip tests.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod act_quant;
 pub use act_quant::{
     quantize_activations_q8, quantize_activations_q8_k, Q8Activations, Q8KActivations,

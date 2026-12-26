@@ -35,6 +35,19 @@ pub struct Q8Activations {
 }
 
 impl Q8Activations {
+    /// Panics unless there are `blocks` blocks here.
+    ///
+    /// The SIMD kernels load through raw pointers, as far as the weights
+    /// go. The fields are public, so the safe functions over the kernels
+    /// call this first, in release too. `s` is only read by index.
+    #[inline]
+    pub(crate) fn assert_covers(&self, blocks: usize) {
+        assert!(
+            self.q.len() >= blocks * 32 && self.d.len() >= blocks,
+            "activations of fewer than {blocks} blocks"
+        );
+    }
+
     pub fn n_blocks(&self) -> usize {
         self.d.len()
     }
@@ -52,6 +65,17 @@ pub struct Q8KActivations {
 }
 
 impl Q8KActivations {
+    /// [`Q8Activations::assert_covers`], for this type.
+    #[inline]
+    pub(crate) fn assert_covers(&self, blocks: usize) {
+        assert!(
+            self.q.len() >= blocks * 256
+                && self.d.len() >= blocks
+                && self.bsums.len() >= blocks * 16,
+            "activations of fewer than {blocks} blocks"
+        );
+    }
+
     pub fn n_blocks(&self) -> usize {
         self.d.len()
     }

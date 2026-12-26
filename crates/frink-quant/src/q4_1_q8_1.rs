@@ -132,11 +132,12 @@ fn block_isum(x: &[u8], q: &[i8]) -> i32 {
 /// On aarch64 this is ggml's ARM body, elsewhere its AVX2 or generic one
 /// ([`crate::q8_1_x86_order`]).
 pub fn dot_q4_1_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    act.assert_covers(row_bytes.len() / crate::Q4_1_BLOCK_BYTES);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
             // SAFETY: DotProd detected; `row_bytes` is whole Q4_1 blocks,
-            // one Q8_1 block each in `act` (asserted in debug inside).
+            // one Q8_1 block each in `act` (checked above).
             return unsafe { aarch64::dot_neon(row_bytes, act) };
         }
         dot_q4_1_q8_1_scalar(row_bytes, act)
