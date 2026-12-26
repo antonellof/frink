@@ -4633,6 +4633,11 @@ fn tokio_worker_threads() -> usize {
 /// `install_default` returns `Err` if a provider is already installed,
 /// which is not a failure -- it means something else got there first
 /// and the invariant we care about (there IS a provider) already holds.
+///
+/// rustls deprecates this provider because `ring` has no post-quantum key
+/// exchange. The other one, aws-lc-rs, needs a C toolchain to build, which
+/// this workspace does without (see the crate's `Cargo.toml`).
+#[allow(deprecated)]
 fn install_ring_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

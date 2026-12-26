@@ -90,6 +90,9 @@ git config core.hooksPath .githooks
 - On `ubuntu-24.04-arm` (AArch64 Linux), `frink-models`'
   `decode_step_graphs`, with each fixture's per-step decode-against-
   prefill delta in the log.
+- `cargo deny check` against `deny.toml`: advisories, licences and
+  sources. A new advisory can turn it red with no change of yours; the
+  fix is a `cargo update -p <crate>` in its own PR.
 - The llama.cpp oracle (`scripts/oracle.sh` locally), plus a weekly run
   against llama.cpp `master` that reports drift.
 - `ui/`: `npm run licenses`, `typecheck`, `lint` and `build`, but not

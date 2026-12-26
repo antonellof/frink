@@ -1,0 +1,32 @@
+# `cargo deny check`, run by CI. Vulnerable, yanked or unmaintained
+# dependencies, licences this repository has not accepted, and code from
+# anywhere but crates.io fail the build.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# An entry needs the advisory's id and the reason it does not reach us.
+ignore = []
+
+[licenses]
+# Permissive only. A new entry here is a decision: check what it asks for
+# and whether docs/THIRD_PARTY_NOTICES.md has to carry something.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

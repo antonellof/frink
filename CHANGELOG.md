@@ -126,6 +126,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   Mamba state beside them, so a sequence decoded from its first token
   answered from the wrong state, without an error. CI now runs every Metal
   suite that needs no downloaded model; a test holds the list.
+- **A crafted JSON body can no longer abort the server**
+  (RUSTSEC-2026-0650): `serde_json` overflowed the stack on 127 KB of
+  nested raw values. It is updated and 1.0.157 is now the minimum. `h2`,
+  `rustls`, `rustls-webpki`, `webpki-roots`, `tokio` and `url` are updated
+  for their advisories, and CI runs `cargo deny`.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a

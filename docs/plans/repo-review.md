@@ -117,7 +117,7 @@ below is a hypothesis until a person measures it.
   up to date (open issues it did not rank, finished items, closed issues
   cited as open), the finished registry plan folded into ADR 0003,
   `CLAUDE.md`'s missing rule and layout, and the file-size list.
-- **Step 1, begun:** 1, 9, 17, and 2 as a branch for a person to measure.
+- **Step 1:** 1, 9 and 17 have landed; left is 2, as a branch for a person to measure.
 - **Step 2:** 5, then 6 and 7.
 - **Step 3:** 8, 10 to 13.
 - **Step 4:** 14 to 16, and 4.
