@@ -1,0 +1,46 @@
+name: Sanitizers
+
+# The CPU pool hands a borrowed closure to other threads through a raw
+# pointer. Miri checks that against the language's rules, and the thread
+# sanitizer on real threads.
+on:
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/frink-core/src/cpu_pool.rs
+      - crates/frink-core/src/par.rs
+      - crates/frink-core/src/par/**
+      - .github/workflows/sanitizers.yml
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - run: cargo miri test --target "$TARGET" -p frink-core --lib cpu_pool
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+
+  thread-sanitizer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - run: cargo test -Zbuild-std --target "$TARGET" -p frink-core --lib -- cpu_pool par::
+        env:
+          RUSTFLAGS: -Zsanitizer=thread

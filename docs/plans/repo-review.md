@@ -41,8 +41,11 @@ below is a hypothesis until a person measures it.
    checks its arithmetic by hand. Add targets for it, safetensors, the
    grammar and JSON-schema parsers, the tool-call parsers, and the PNG
    and JPEG decoders, which read request bytes.
-8. **No Miri and no thread sanitizer** over the scalar twins and
-   `cpu_pool`.
+8. **Miri and the thread sanitizer run over `cpu_pool`**, weekly and on
+   a change to it (`.github/workflows/sanitizers.yml`). Both are clean,
+   and both report a race when the pool's orderings are relaxed. Miri
+   cannot run the SIMD kernels or map a file, and the scalar twins are
+   safe code, so it goes no further.
 9. **No supply-chain check in CI**: `cargo-deny` for advisories and
    licences.
 
