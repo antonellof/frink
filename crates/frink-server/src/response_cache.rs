@@ -197,7 +197,7 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // `CachedCompletion` stores text and finish reasons, not
         // distributions, so a request that wants logprobs must MISS.
         // `ChatCompletionRequest::is_cacheable` is where that lives.
-        wants_logprobs: _,
+        reports: _,
         // NOT KEYED, and for the same reason: scoring the prompt does
         // not change which tokens come back. `is_cacheable` refuses to
         // cache such a request at all (`CachedCompletion` stores no
@@ -647,7 +647,7 @@ mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             n: 1,
             interleave_choices: false,
             logit_bias: crate::logit_bias::LogitBias::default(),

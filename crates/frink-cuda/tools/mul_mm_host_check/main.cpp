@@ -7,7 +7,7 @@
 // multiplies and adds, so anything short of equality is a real
 // divergence. A NaN on one side and not the other is a divergence too;
 // a NaN on both is agreement (a degenerate f16 scale decoded the same
-// way twice), which is the same rule `gpu.rs::assert_close_relative`
+// way twice), which is the same rule `gpu/tests.rs::assert_close_relative`
 // arrived at from a real RTX 3060 run.
 #include <cmath>
 #include <cstdio>

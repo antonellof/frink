@@ -151,12 +151,8 @@ impl Journal {
         }
     }
 
-    /// Same as [`Journal::from_env`] but at an explicit path -- used by
-    /// tests, and available to any future caller that wants a journal
-    /// somewhere other than the env-resolved default. Only exercised
-    /// from `#[cfg(test)]` today, hence `allow(dead_code)`: real
-    /// callers currently only ever want [`Journal::from_env`].
-    #[allow(dead_code)]
+    /// Same as [`Journal::from_env`] but at an explicit path.
+    #[cfg(test)]
     pub fn at_path(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -166,9 +162,8 @@ impl Journal {
 
     /// Overrides the rotation threshold (default
     /// [`DEFAULT_ROTATE_BYTES`]) -- exists so tests can force rotation
-    /// with a handful of bytes instead of writing 5 MiB. Only
-    /// exercised from `#[cfg(test)]` today.
-    #[allow(dead_code)]
+    /// with a handful of bytes instead of writing 5 MiB.
+    #[cfg(test)]
     pub fn with_rotate_threshold(mut self, bytes: u64) -> Self {
         self.rotate_bytes = bytes;
         self

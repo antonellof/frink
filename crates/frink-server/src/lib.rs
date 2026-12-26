@@ -32,6 +32,8 @@
 //! overlaps with ongoing decode. Under continuous batching the batch
 //! worker emits the same incremental chunks as the private decode loop.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod admin;
 mod answer_tokens;
 mod anthropic;
@@ -1029,12 +1031,9 @@ pub(crate) struct ChatMessage {
     /// back on a follow-up request).
     #[serde(default)]
     pub(crate) tool_calls: Option<Vec<ToolCallIn>>,
-    /// Present on a `"tool"`-role message carrying a call's result
-    /// (unused by rendering today -- `role` alone already
-    /// distinguishes it -- but accepted so real OpenAI-shaped tool-
-    /// result messages deserialize without error).
+    /// On a `"tool"` message, the call it answers. Chat templates read
+    /// it.
     #[serde(default)]
-    #[allow(dead_code)]
     pub(crate) tool_call_id: Option<String>,
     /// A replayed assistant turn's chain of thought, kept out of
     /// `content` on the way in and handed back to the template on the
@@ -1083,10 +1082,9 @@ impl ChatMessage {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ToolCallIn {
     #[serde(default)]
-    #[allow(dead_code)]
     id: String,
     #[serde(rename = "type", default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "read so that a type that is no string is refused")]
     kind: String,
     function: ToolCallFunctionIn,
 }
@@ -1106,7 +1104,7 @@ struct ToolCallFunctionIn {
 #[derive(Debug, Clone, Deserialize)]
 struct ToolDef {
     #[serde(rename = "type", default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "read so that a type that is no string is refused")]
     kind: String,
     function: ToolFunctionDef,
 }
@@ -3380,7 +3378,7 @@ async fn chat_completions_full(
     // as raw marker text. `posture` is resolved above.
     let tools: &[_] = if tools_active { &req.tools } else { &[] };
     // The winners when `best_of` generated more than were asked back.
-    // Scored on the DISTRIBUTIONS, which is why `wants_logprobs` is on
+    // Scored on the DISTRIBUTIONS, which is why `reports` is on
     // whenever `best_of` ranks even if the caller never sees them.
     let wanted = req.unimplemented.n.unwrap_or(1).max(1) as usize;
     let ranked: Vec<(generate::FinishReason, String)> = if completion.choices.len() > wanted {
@@ -3428,6 +3426,7 @@ async fn chat_completions_full(
                     crate::logprobs::render_chat(
                         generated_logprobs.get(index).unwrap_or(&Vec::new()),
                         Some(k),
+                        req.unimplemented.post_sampling_probs(),
                         render_piece.as_ref(),
                     )
                 }),
@@ -5509,7 +5508,7 @@ pub(crate) mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             n: 1,
             interleave_choices: false,
             logit_bias: crate::logit_bias::LogitBias::default(),

@@ -30,7 +30,7 @@ implement it), with a message that names the field or the problem.
 | `GET /v1/stream/{request_id}` · `GET /v1/stream/{request_id}/poll` | Reconnect into a resumable stream, over SSE or JSON (see [Resumable streams](#resumable-streams)) |
 | `GET /v1/cache/status` · `POST /v1/cache/rebuild` | KV pool geometry and re-split (see [Cache pools and a clean stop](#cache-pools-and-a-clean-stop)) |
 | `GET /v1/conversations` · `POST /v1/conversations` | Server-side transcripts: list newest first, or create |
-| `GET`/`POST /v1/conversations/{conversation_id}` | Read one with its messages, or rename, retarget and append |
+| `GET /v1/conversations/{conversation_id}` · `POST /v1/conversations/{conversation_id}` | Read one with its messages, or rename, retarget and append |
 | `POST /v1/conversations/{conversation_id}/delete` | Delete. A POST suffix, because the CORS allow-list is `GET, POST` |
 | `POST /v1/admin/prepare-stop` | Close admission, seal the accounting, write the receipt |
 | `POST /slots/{id_slot}?action=save\|restore\|erase` | llama.cpp's slot save/restore. Needs `--slot-save-path` and `FRINK_PREFIX_CACHE_ENTRIES` (see [Slot save and restore](#slot-save-and-restore)) |
@@ -94,9 +94,10 @@ carries no keys decodes greedily.
 | `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)). On Hermes/Qwen and Ministral 3 templates an `auto` call is held to its tool's schema, as in llama-server (see [Tool calls under `auto`](#tool-calls-under-auto)) |
 | `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
 | `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
-| `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the token was drawn from, so the penalties are in it. A grammar's mask is in it only when the grammar refused the first choice and the token was drawn again, as in llama.cpp. A candidate the chain removed is omitted, not `null`. llama-server's default is the model's own distribution, before the samplers (#915). Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache. **501** on a chat stream, whose chunks do not carry it (llama-server's do), and on `/completion` |
+| `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). The model's own distribution, as in llama-server: the softmax of its logits, before the penalties, `logit_bias`, a grammar and the samplers, so none of them changes the numbers. A chosen token the model gave no probability at all (a grammar can force one) is `-3.4028235e38`, llama-server's value. `post_sampling_probs` reports the other distribution. Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache. **501** on a chat stream, whose chunks do not carry it (llama-server's do), and on `/completion` |
+| `post_sampling_probs` | llama.cpp's switch, where `logprobs` is served: `true` reports the distribution the token was drawn from. The penalties, the bias and the samplers are in it, and a candidate the chain removed is omitted. A grammar's mask is in it only when the grammar refused the first choice and the token was drawn again, as in llama.cpp. On chat the fields are then `prob` and `top_probs`, probabilities instead of logarithms, as in llama-server; `/v1/completions` keeps OpenAI's names and logarithms. It also decides what `best_of` ranks by. No effect without `logprobs` or `best_of`; **501** on `/completion` |
 | `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. The sum is 64 bits wide: llama-server's seed is 32, and a choice whose seed lands on 4294967295 draws a random one there (`seed: 4294967294`, choice 1), which here stays reproducible. Streamed on chat, choices are interleaved and each chunk carries its index. Under continuous batching each choice takes a seat, so more than `-np` is a **400**, as upstream. **501** on `/completion`, on a dedicated engine, and on a paged store whose model slides one window over every layer |
-| `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400, and `best_of > n` on a chat stream a **501**: the best are known only at the end |
+| `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean) in the distribution `logprobs` reports, as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400, and `best_of > n` on a chat stream a **501**: the best are known only at the end |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `priority` | All three generation wires. Signed 32-bit integer (`-2147483648..=2147483647`); non-integers and values outside that range are a **400** naming `priority` (never clamped). Higher values are admitted first and evicted last in the continuous batcher; absent or `null` is `0` (arrival order). Never changes the answer and is not part of the response cache key. Above the limit of the request's API key (`FRINK_API_KEY_MAX_PRIORITY`) it is a **400** naming `priority`, never lowered. Under a limit below `0`, a request without `priority` runs at the limit. With no limit set, any client with a key can claim the top slot |
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires, under continuous batching and on a dedicated engine |
@@ -1387,6 +1388,12 @@ implies, resolved the same way on `/v1/chat/completions`,
   open arguments are a 400 that names the call where the chat template
   reads them as an object, and are printed as they are where it takes the
   string, as in llama.cpp; a `session_id` does not store such a call.
+- MiniMax-M2 writes the calls of one turn into one block, and all of them
+  are returned. llama.cpp at the pin returns the first and drops the rest.
+  An `<invoke>` outside a block is text, as in llama.cpp.
+- A reply reads the same however its stream was cut into pieces, whole
+  included. `policy::parser::hostile` holds every format to that over
+  replies no template would write.
 - A turn may hold several calls. `parallel_tool_calls: false` returns the
   first. The turn ends at the model's own end token; only a Hermes turn of
   one call, and a template that shows no tools, also stop at
@@ -2048,6 +2055,25 @@ gaps are noted in their sections: refused embedding architectures,
 requests that do not speculate, `/infill` on dedicated engines, the
 per-task fields of `GET /slots`.
 
+## Fields by endpoint
+
+Fields the sections above do not cover.
+
+| Endpoint | Field | Meaning |
+|---|---|---|
+| `/v1/chat/completions` | `tool_call_id` | On a `tool` message, the `id` of the call it answers |
+| `/v1/responses` | `max_output_tokens` | The output budget, default 32768. Below 1 is a 400 |
+| `/v1/responses` | `background`, `previous_response_id` | `background: true` and any `previous_response_id` are a 400: no responses are stored, so send the whole context in `input` |
+| `/v1/messages` | `stop_sequences` | A list of [stop strings](#stop-sequences) |
+| `/v1/messages`, `/v1/messages/count_tokens` | `tools[].input_schema` | The tool's JSON schema, chat's `parameters` |
+| `/v1/messages`, `/v1/messages/count_tokens` | `tool_choice.disable_parallel_tool_use` | `true` is chat's `parallel_tool_calls: false` |
+| `/v1/embeddings` | `encoding_format` | `float`, the default. Anything else is a 400 |
+| `/v1/score` | `text_1`, `text_2` | The two sides, each a string or a list of strings |
+| `GET /v1/stream/{request_id}` | `?last_event_id=` | The `Last-Event-ID` header for a client that cannot set one; the header wins |
+| `/v1/conversations`, `/v1/conversations/{conversation_id}` | `title`, `model`, `head_id` | `head_id` is the message the client has selected, which must be in the conversation; `""` clears it. In an update, a field left out keeps its value |
+| `/v1/conversations` | `messages` | The first messages, in the shape `append` takes |
+| `/v1/conversations/{conversation_id}` | `append` | Messages to add. Each has an `id` new to the conversation and a `role`, and may have `parent_id` (the message it follows), `content`, `reasoning_content`, `reasoning_ms` and `metadata` |
+
 ## Fields that are read and not used
 
 `metadata` on `/v1/messages`, `store` and `metadata` on
@@ -2056,5 +2082,7 @@ always rides the final chunk) are accepted and change nothing. Fields
 that would change the tokens or the text and are not implemented are
 refused by name (the 501 rows above). Any field this page does not name
 is dropped by the JSON parser without an error.
+`crates/frink-server/tests/documented_request_fields.rs` holds the page
+to naming every field the server reads.
 
 See [`plans/north-star.md`](plans/north-star.md) for what comes next.

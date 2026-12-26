@@ -201,14 +201,26 @@ impl Decoder {
         .then_some(())
     }
 
+    /// Whether this stack takes the model's decode steps when Metal is on.
+    pub(super) fn metal_hybrid_serves(&self) -> bool {
+        self.metal_hybrid_plan_when_on().is_some()
+    }
+
     /// The plan, or `None` when any layer is something the stack does
     /// not serve. A model whose every layer attends is the plain dense
     /// stack's.
     fn metal_hybrid_plan(&self) -> Option<HybridPlan> {
-        if !super::metal_eligibility::metal_attn_switched_on()
-            // Granite's residual multiplier is the stack's own uniform
-            // (`DenseLayerMetal::residual_scale`).
-            || !Self::metal_can_serve_scaled_layers(&self.config, self.lora_attached())
+        super::metal_eligibility::metal_attn_switched_on()
+            .then(|| self.metal_hybrid_plan_when_on())
+            .flatten()
+    }
+
+    /// [`Self::metal_hybrid_plan`] without the process's Metal switch:
+    /// what the model itself decides.
+    fn metal_hybrid_plan_when_on(&self) -> Option<HybridPlan> {
+        // Granite's residual multiplier is the stack's own uniform
+        // (`DenseLayerMetal::residual_scale`).
+        if !Self::metal_can_serve_scaled_layers(&self.config, self.lora_attached())
             || self.gpt_oss.is_some()
         {
             return None;

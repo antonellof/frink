@@ -33,7 +33,7 @@ use frink_models::sampling::Sampler;
 use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, GenerationParams};
-use crate::token_probs::TokenProbs;
+use crate::token_probs::{softmax, Reports, TokenProbs};
 
 mod gate;
 #[cfg(test)]
@@ -102,12 +102,9 @@ pub(crate) enum Step {
     /// Sampled this token id, and every constraint has been advanced
     /// over it.
     ///
-    /// `probs` is what a wire can report of the distribution it was
-    /// drawn from ([`TokenProbs`]), present only
-    /// when the request asked for logprobs -- computing it costs the
-    /// greedy fast path, so it is not paid for by requests that will
-    /// not read it. `None` also for a device-folded argmax, which has
-    /// no vocabulary behind it (`Sampler::sample_reporting`).
+    /// `probs` is what a wire can report ([`TokenProbs`]) of the
+    /// distribution the request chose ([`Reports`]), and `None` when it
+    /// chose none.
     Token {
         id: usize,
         probs: Option<TokenProbs>,
@@ -122,13 +119,16 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    /// `probs` is the whole distribution; only what a wire can report of
-    /// it leaves here.
-    fn token(id: usize, probs: Option<Vec<f32>>) -> Self {
-        Step::Token {
-            id,
-            probs: probs.map(|all| TokenProbs::of(id, &all)),
-        }
+    /// `drawn_from` is the whole distribution after the samplers, there
+    /// when `reports` is [`Reports::AfterSamplers`]; only what a wire can
+    /// report of it leaves here.
+    fn token(id: usize, reports: Reports, logits: &[f32], drawn_from: Option<Vec<f32>>) -> Self {
+        let probs = match reports {
+            Reports::Nothing => None,
+            Reports::Model => Some(TokenProbs::of(id, &softmax(logits))),
+            Reports::AfterSamplers => drawn_from.map(|all| TokenProbs::of(id, &all)),
+        };
+        Step::Token { id, probs }
     }
 }
 
@@ -163,15 +163,13 @@ pub(crate) fn sample_next(
     // the HTTP API disagree with `frink run` about what the same flag
     // means (#73).
     let window = PenaltyWindow::new(prompt, history);
+    let from_sampler = params.reports == Reports::AfterSamplers;
     if !params.needs_vocab_logits() {
-        let (id, probs) = state.sampler.sample_reporting(
-            logits,
-            &params.sampling,
-            window,
-            None,
-            params.wants_logprobs,
-        );
-        return Ok(Step::token(id, probs));
+        let (id, probs) =
+            state
+                .sampler
+                .sample_reporting(logits, &params.sampling, window, None, from_sampler);
+        return Ok(Step::token(id, params.reports, logits, probs));
     }
     // A backend that folded lm_head+argmax onto the device returns one
     // element holding the chosen id, not a vocabulary, and masking it
@@ -270,7 +268,7 @@ pub(crate) fn sample_next(
                 &params.sampling,
                 window,
                 Some(&mut before),
-                params.wants_logprobs,
+                from_sampler,
             );
             Draw::Token { id, probs }
         }
@@ -287,7 +285,7 @@ pub(crate) fn sample_next(
                     gate: &gate,
                     lead_extras: &lead_extras,
                 },
-                params.wants_logprobs,
+                from_sampler,
             )
             .map_err(|e| DecodeError::GrammarConstraint {
                 detail: e.to_string(),
@@ -353,9 +351,9 @@ pub(crate) fn sample_next(
             }
         }
     }
-    // The distribution of the draw that gave the token: the grammar's mask
+    // `drawn_probs` is of the draw that gave the token: the grammar's mask
     // is in it only when the first choice was refused ([`Draw::Token`]).
-    Ok(Step::token(next, drawn_probs))
+    Ok(Step::token(next, params.reports, logits, drawn_probs))
 }
 
 #[cfg(test)]
@@ -375,29 +373,27 @@ mod tests {
         }
     }
 
-    /// **The flag is what decides whether the distribution comes
-    /// back**, on BOTH paths through `sample_next` -- the plain one
-    /// and the masked one.
+    /// The request chooses the distribution, on both paths through
+    /// `sample_next`: the plain one and the masked one. The chain keeps
+    /// one candidate and the grammar refuses the likeliest token, so the
+    /// two distributions share no number.
     ///
-    /// This is the test the end-to-end HTTP one cannot be: the test
-    /// server serves synthetic weights, and the synthetic banner
-    /// clears the distributions with the text it replaces, so an
-    /// HTTP-level assertion takes the empty branch and would pass with
-    /// the sampler reporting nothing at all. Confirmed by sabotage:
-    /// hard-coding `probs: None` left the HTTP test green.
+    /// Here and not over HTTP only: the test server's synthetic banner
+    /// clears the entries with the text it replaces.
     #[test]
-    fn wants_logprobs_decides_whether_the_distribution_is_reported() {
-        let logits = vec![0.5f32, 2.0, 0.25, 1.0];
+    fn a_step_reports_the_distribution_the_request_chose() {
+        let logits = vec![2.0f32, 0.5, 0.25, 1.0];
+        let model = softmax(&logits);
         let stop = StopTokens::default();
-
-        let masked = with_grammar(params(0.8), r#"root ::= [{0]+"#);
-        for (base, path) in [(params(0.8), "plain"), (masked, "masked")] {
-            for (wants, expect_some) in [(false, false), (true, true)] {
+        let mut plain = params(0.0);
+        plain.sampling.top_k = 1;
+        let masked = with_grammar(plain.clone(), r#"root ::= [{]+"#);
+        for (base, path, chosen) in [(plain, "plain", 0), (masked, "masked", 1)] {
+            for reports in [Reports::Nothing, Reports::Model, Reports::AfterSamplers] {
                 let mut p = base.clone();
-                p.wants_logprobs = wants;
-                let mut state = SampleState::new(p.seed);
+                p.reports = reports;
                 let step = sample_next(
-                    &mut state,
+                    &mut SampleState::new(p.seed),
                     &logits,
                     &p,
                     &[],
@@ -406,21 +402,40 @@ mod tests {
                     &(decode_token as fn(usize) -> String),
                 )
                 .expect("the sampler answers");
-                let Step::Token { id, probs } = step else {
-                    panic!("{path}: expected a token");
+                let probs = match reports {
+                    Reports::Nothing => None,
+                    Reports::Model => Some(TokenProbs::of(chosen, &model)),
+                    Reports::AfterSamplers => {
+                        let mut one = [0.0; 4];
+                        one[chosen] = 1.0;
+                        Some(TokenProbs::of(chosen, &one))
+                    }
                 };
                 assert_eq!(
-                    probs.is_some(),
-                    expect_some,
-                    "{path} path, wants_logprobs = {wants}"
+                    step,
+                    Step::Token { id: chosen, probs },
+                    "{path}, {reports:?}"
                 );
-                if let Some(probs) = probs {
-                    // Four candidates, so all of them are kept.
-                    let total: f32 = probs.top(logits.len()).iter().map(|(_, p)| p).sum();
-                    assert!((total - 1.0).abs() < 1e-4, "{path}: not normalised");
-                    assert_eq!(probs.id, id, "{path}: another token's entry");
-                }
             }
+        }
+    }
+
+    /// The device's greedy fold hands back an id and no vocabulary, so a
+    /// request that reads probabilities must not take it (#915).
+    #[test]
+    fn reported_probabilities_refuse_the_greedy_fold() {
+        for (reports, folds) in [
+            (Reports::Nothing, true),
+            (Reports::Model, false),
+            (Reports::AfterSamplers, false),
+        ] {
+            let mut p = params(0.0);
+            p.reports = reports;
+            assert_eq!(
+                crate::generate::greedy_gpu_fold_allowed(&p),
+                folds,
+                "{reports:?}"
+            );
         }
     }
 
@@ -429,7 +444,7 @@ mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             n: 1,
             interleave_choices: false,
             logit_bias: crate::logit_bias::LogitBias::default(),

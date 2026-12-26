@@ -295,6 +295,7 @@ pub const ALL: &[&str] = &[
     V1_DETOKENIZE,
     TOKENIZE,
     DETOKENIZE,
+    APPLY_TEMPLATE,
     V1_EMBEDDINGS,
     V1_SCORE,
     SCORE,
@@ -306,6 +307,9 @@ pub const ALL: &[&str] = &[
     ADMIN_MODELS,
     ADMIN_MODELS_LOAD,
     ADMIN_MODELS_UNLOAD,
+    SLEEP,
+    WAKE_UP,
+    IS_SLEEPING,
     ADMIN_DOWNLOAD,
     ADMIN_TASKS,
     ADMIN_STATS,
@@ -333,6 +337,18 @@ mod tests {
             assert!(!route.ends_with('/'), "{route} has a trailing slash");
             assert!(seen.insert(*route), "{route} is listed twice");
         }
+    }
+
+    /// Four routes were missing from [`ALL`] when this was written.
+    #[test]
+    fn all_holds_every_fixed_route_declared_here() {
+        let declared: std::collections::BTreeSet<&str> = include_str!("routes.rs")
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub const ")?.split_once(": &str = \""))
+            .filter_map(|(_, rest)| rest.strip_suffix("\";"))
+            .filter(|path| !path.contains('{'))
+            .collect();
+        assert_eq!(declared, ALL.iter().copied().collect());
     }
 
     /// The whole point of these two is that a llama.cpp client's URL

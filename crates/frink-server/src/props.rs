@@ -197,6 +197,7 @@ fn default_params(active: &ActiveModel) -> Value {
         "n_predict": crate::completion::N_PREDICT_UNBOUNDED,
         "ignore_eos": model.request.ignore_eos(None),
         "stream": false,
+        "post_sampling_probs": false,
         "samplers": samplers,
         "lora": [],
     });
@@ -217,10 +218,8 @@ fn default_params(active: &ActiveModel) -> Value {
             fields.insert(int.into(), json!(v as i64));
         }
     }
-    for switch in ["timings_per_token", "post_sampling_probs"] {
-        if crate::completion::inert_when_false(switch) {
-            fields.insert(switch.into(), json!(false));
-        }
+    if crate::completion::inert_when_false("timings_per_token") {
+        fields.insert("timings_per_token".into(), json!(false));
     }
     params
 }

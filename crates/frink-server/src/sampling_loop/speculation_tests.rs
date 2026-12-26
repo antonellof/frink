@@ -165,7 +165,7 @@ fn base(temperature: f32, seed: u64) -> GenerationParams {
         priority: None,
         cache_salt: None,
         prompt_logprobs: None,
-        wants_logprobs: true,
+        reports: crate::token_probs::Reports::AfterSamplers,
         n: 1,
         interleave_choices: false,
         logit_bias: crate::logit_bias::LogitBias::default(),

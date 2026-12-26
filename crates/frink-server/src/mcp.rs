@@ -9,10 +9,10 @@ use serde::Deserialize;
 pub struct McpServerEntry {
     pub name: String,
     #[serde(default)]
-    #[allow(dead_code)] // parsed for future MCP attach
+    #[expect(dead_code, reason = "no server is started from the config yet")]
     pub command: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "no server is started from the config yet")]
     pub url: Option<String>,
 }
 

@@ -54,7 +54,7 @@ pub(crate) struct AnswerTokens {
     utf8: Utf8Stream,
     pub(crate) generated_ids: Vec<usize>,
     /// One entry per token that did not end the answer, EMPTY unless the
-    /// request set `GenerationParams::wants_logprobs`.
+    /// request set `GenerationParams::reports`.
     pub(crate) probs: PerTokenProbs,
 }
 

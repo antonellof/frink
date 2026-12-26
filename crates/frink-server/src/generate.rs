@@ -1701,18 +1701,17 @@ pub struct GenerationParams {
     /// and is ignored by the private decode loop. `None` means the
     /// caller said nothing (`0`, arrival order).
     pub priority: Option<i32>,
-    /// Whether this request will READ the per-token distribution.
+    /// Which per-token distribution this request will READ, if any.
     ///
-    /// A flag rather than "report always", because reporting costs the
-    /// greedy fast path: `Sampler::sample_reporting` has to build the
-    /// full filtered distribution even for a chain that would have
-    /// answered with an argmax. A request that will not read it should
-    /// not pay for it.
-    pub wants_logprobs: bool,
+    /// Not "report always": it costs the device's greedy fold, which
+    /// hands back an id and no vocabulary
+    /// ([`Self::needs_vocab_logits`]), and a pass over the vocabulary
+    /// per token.
+    pub(crate) reports: crate::token_probs::Reports,
     /// How many alternatives to report per PROMPT position, or `None`
     /// for a request that did not ask.
     ///
-    /// Separate from `wants_logprobs` because the costs are different
+    /// Separate from `reports` because the costs are different
     /// and so are the refusals: scoring the prompt projects the
     /// lm_head at every prompt position rather than once, and the
     /// paged store cannot do it at all (its prefill skips what the
@@ -1933,12 +1932,16 @@ impl GenerationParams {
     /// request carrying any of `repeat_penalty`, `presence_penalty` or
     /// `frequency_penalty` therefore needs the vocabulary even at
     /// `temperature: 0`.
+    ///
+    /// Reported probabilities are the fifth (#915): of a folded argmax
+    /// there is no distribution, and the answer came back with none.
     pub(crate) fn needs_vocab_logits(&self) -> bool {
         !self.logit_bias.is_empty()
             || !self.token_mask.is_empty()
             || self.grammar.is_some()
             || self.reasoning_budget.needs_vocab_logits()
             || !self.sampling.greedy_equals_raw_argmax()
+            || self.reports != crate::token_probs::Reports::Nothing
     }
 }
 
@@ -2309,7 +2312,7 @@ pub(crate) struct GeneratedChoice {
     pub(crate) finish: FinishReason,
     pub(crate) text: String,
     /// Per-token `(id, distribution it was drawn from)`, EMPTY unless
-    /// the request set `GenerationParams::wants_logprobs`.
+    /// the request set `GenerationParams::reports`.
     pub(crate) logprobs: crate::token_probs::PerTokenProbs,
 }
 
@@ -2727,7 +2730,7 @@ pub fn generate<'p>(
     // One entry per choice, each the per-token distributions that
     // choice was drawn from. EMPTY vectors when the request did not
     // ask for logprobs, which is every request until a route wires
-    // `wants_logprobs`.
+    // `reports`.
     let mut choice_logprobs: Vec<crate::token_probs::PerTokenProbs> = Vec::with_capacity(n);
     let mut speculation = crate::draft_tally::Rounds::default();
     // Choice 0's ids and final logits are what the request tail
@@ -3702,7 +3705,7 @@ mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             reasoning: None,
             max_tokens,
             sampling: SamplingParams::default(),
@@ -4101,7 +4104,7 @@ mod tests {
                 priority: None,
                 cache_salt: None,
                 prompt_logprobs: None,
-                wants_logprobs: false,
+                reports: crate::token_probs::Reports::Nothing,
                 reasoning: None,
                 max_tokens: 20,
                 sampling: SamplingParams::default(),
@@ -4276,7 +4279,7 @@ mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             reasoning: None,
             max_tokens,
             sampling: SamplingParams {
@@ -4588,7 +4591,7 @@ mod tests {
                 priority: None,
                 cache_salt: None,
                 prompt_logprobs: None,
-                wants_logprobs: false,
+                reports: crate::token_probs::Reports::Nothing,
                 reasoning: None,
                 max_tokens: 20,
                 sampling: SamplingParams::default(),

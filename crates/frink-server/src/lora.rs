@@ -125,8 +125,12 @@ static GATE: RwLock<()> = RwLock::new(());
 
 /// Held, never read: the guard IS the lease.
 enum Guard {
-    Read(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
-    Write(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>),
+    Read(
+        #[expect(dead_code, reason = "held for its drop")] std::sync::RwLockReadGuard<'static, ()>,
+    ),
+    Write(
+        #[expect(dead_code, reason = "held for its drop")] std::sync::RwLockWriteGuard<'static, ()>,
+    ),
 }
 
 /// Held for the whole of one generation (or one `POST`). Dropping it
