@@ -76,8 +76,9 @@ below is a hypothesis until a person measures it.
 
 17. **`allow(dead_code)`.** Most are conditional on a feature or target
     and are right. The one over `policy::parser` is gone, with what it
-    hid. The others without a condition name an open issue or go: `frink-server`'s `responses.rs`, `mcp.rs`, `journal.rs`,
-    `cache_admin.rs` and `lib.rs`.
+    hid. `frink-server` keeps an unconditional one only over
+    `policy::anchor`, for #61; a field that is read and not used says why
+    in an `expect`, which fails the build once it is used.
 18. **Override variables whose question is answered.** List the
     `FRINK_*` switches that choose between two code paths, and delete
     the losing path once a receipt exists. The rayon arm of `par` goes

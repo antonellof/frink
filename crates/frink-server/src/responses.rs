@@ -75,15 +75,6 @@
 //! reporting a network fault for a request the server rejected on
 //! purpose.
 
-// **Delete this the moment the routes below are registered.** Nothing
-// in this module has a caller until `lib.rs`'s router mounts
-// [`responses`], [`responses_get`] and [`responses_cancel`] -- which
-// this change deliberately does not do -- so every item here reads as
-// dead code to the compiler and `-D warnings` fails on the lot of it.
-// Everything else in the module is reachable from those three, so this
-// line stops being true the moment they are wired up.
-#![allow(dead_code)]
-
 use crate::off_worker::{off_worker, OffWorker};
 use crate::reply_reader::{Had, ReplyReader, Start};
 use crate::stream_events::{events_of, with_keepalive};
@@ -241,10 +232,10 @@ pub(crate) struct ResponsesRequest {
     #[serde(default)]
     previous_response_id: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted and not used, as docs/API.md says")]
     store: bool,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted and not used, as docs/API.md says")]
     metadata: Option<Value>,
     /// llama.cpp's `echo`, copied onto the chat body like the budget: a
     /// stream that continues a message sends that message too.
