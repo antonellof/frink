@@ -1,0 +1,21 @@
+name: Advisories
+
+# `cargo deny` in ci.yml sees a new advisory only when somebody pushes.
+# This asks once a day, for the locked dependencies of main.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo deny check advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
