@@ -32,6 +32,8 @@
 //! overlaps with ongoing decode. Under continuous batching the batch
 //! worker emits the same incremental chunks as the private decode loop.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod admin;
 mod answer_tokens;
 mod anthropic;
@@ -1029,12 +1031,9 @@ pub(crate) struct ChatMessage {
     /// back on a follow-up request).
     #[serde(default)]
     pub(crate) tool_calls: Option<Vec<ToolCallIn>>,
-    /// Present on a `"tool"`-role message carrying a call's result
-    /// (unused by rendering today -- `role` alone already
-    /// distinguishes it -- but accepted so real OpenAI-shaped tool-
-    /// result messages deserialize without error).
+    /// On a `"tool"` message, the call it answers. Chat templates read
+    /// it.
     #[serde(default)]
-    #[allow(dead_code)]
     pub(crate) tool_call_id: Option<String>,
     /// A replayed assistant turn's chain of thought, kept out of
     /// `content` on the way in and handed back to the template on the
@@ -1083,10 +1082,9 @@ impl ChatMessage {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ToolCallIn {
     #[serde(default)]
-    #[allow(dead_code)]
     id: String,
     #[serde(rename = "type", default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "read so that a type that is no string is refused")]
     kind: String,
     function: ToolCallFunctionIn,
 }
@@ -1106,7 +1104,7 @@ struct ToolCallFunctionIn {
 #[derive(Debug, Clone, Deserialize)]
 struct ToolDef {
     #[serde(rename = "type", default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "read so that a type that is no string is refused")]
     kind: String,
     function: ToolFunctionDef,
 }

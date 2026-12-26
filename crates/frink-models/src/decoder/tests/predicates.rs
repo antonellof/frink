@@ -41,7 +41,7 @@ fn the_metal_qk_norm_length_rule_is_the_one_the_loader_derives_the_style_from() 
     let head_dim = 8usize;
     let n_heads = 4usize;
 
-    // The rule `frink-metal/src/attn.rs` applies, transcribed.
+    // The rule `frink-metal/src/attn/extras.rs` applies, transcribed.
     let metal_says_per_head = |len: usize| len == head_dim;
     // The rule `loader.rs::refined_qk_norm` applies, transcribed.
     let loader_style = |len: usize| -> Option<QkNormStyle> {

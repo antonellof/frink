@@ -1,6 +1,6 @@
 # Mistral 5 (`nemochonk`)
 
-North-star items 7 (#406) and 9 (#538); tracked in
+Issues #406 and #538; tracked in
 [#885](https://github.com/antonellof/frink/issues/885). Mistral 5 Nano
 (95B, 7B active) and Flash (422B, 24B active) are one architecture. Read
 against `src/models/nemochonk.cpp`, `delta-net-base.cpp`,

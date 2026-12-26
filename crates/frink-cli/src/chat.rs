@@ -216,6 +216,7 @@ extern "C" fn on_sigint(_sig: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
     } else {
         // 130 is the shell convention for "killed by SIGINT".
+        // SAFETY: `_exit` takes no pointer and is async-signal-safe.
         unsafe { libc::_exit(130) };
     }
 }
@@ -223,6 +224,9 @@ extern "C" fn on_sigint(_sig: libc::c_int) {
 /// Installs [`on_sigint`]. Best-effort: a platform that refuses simply
 /// keeps the default behaviour, which is the one we started with.
 fn install_sigint_handler() {
+    // SAFETY: `on_sigint` is an `extern "C" fn(c_int)`, the type a handler
+    // must have, lives for the whole program, and only does what a signal
+    // handler may.
     unsafe {
         // Through a pointer rather than casting the function item
         // straight to an integer, which clippy rightly refuses: the

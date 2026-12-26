@@ -45,7 +45,8 @@ FRINK_MODEL_PATH=model.gguf ./target/debug/frink-server
 ```
 
 The llama.cpp reference is a source build at the commit in
-`tools/llama_cpp_pin`; `tools/build_llama_logits.sh` builds the parity
+`tools/llama_cpp_pin`. Check that a local llama.cpp checkout is at that
+commit before reading it; `tools/build_llama_logits.sh` builds the parity
 dumper against it. Build it twice (see the script): with one reference,
 `frink parity` cannot call a K-quant result wrong.
 
@@ -80,7 +81,11 @@ rule.
   frink produced.
 - **Small files, few crates** ([0008](docs/adr/0008-small-files-few-crates.md)).
   Split a file before it passes ~1000 lines. No new crate for one user.
-  Delete dead code.
+  Delete dead code. `crates/frink-models/tests/file_sizes.rs` holds the
+  list of files already past the limit; it only shrinks.
+- **Issues track work, plans are short-lived** ([0007](docs/adr/0007-issues-plans-adrs.md)).
+  The north star is the only ranking. A plan is deleted when its work
+  lands, and its lasting decisions go into an ADR.
 
 Rust specifics:
 
@@ -133,9 +138,9 @@ the code is a bug in the doc.
 
 ## Picking work
 
-Take the highest priority in
-[`docs/plans/north-star.md`](docs/plans/north-star.md) whose issue
-nobody is working on and whose files no open branch is editing.
+See [the end of the north star](docs/plans/north-star.md#picking-the-next-task).
+Issues, branches, pull requests and releases are in
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Working with agents
 
@@ -160,6 +165,9 @@ frink-cuda / frink-metal / frink-vulkan   kernels, below frink-core
                     (frink-cuda's `rocm` feature: the same stack over HIP, AMD)
 frink-safetensors   beside frink-gguf
 frink-inference     published facade
+ui/                 Frink Studio, a standalone web app (`npm run check`)
+scripts/            fixture generators (`make_<arch>_fixture.py`), oracle.sh
+tools/              the llama.cpp pin and the oracle's dumpers
 ```
 
 The FreeToken port (Apache-2.0) lives in `frink-core` (expert

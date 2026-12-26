@@ -30,15 +30,24 @@ Mirror llama.cpp's layout, in Rust:
 | `llama-graph.cpp` (`build_attn`, `build_ffn`, ...) | `frink-models/src/decoder/` blocks |
 | `src/models/<arch>.cpp` | `frink-models/src/models/<arch>.rs` |
 
-Each `models/<arch>.rs` returns a `LayerPlan` (the per-layer choices:
-norm placement, RoPE layers, window, gates, FFN kind, MoE routing)
-built from the hparams. The shared decoder executes a `LayerPlan` on
-every backend. Feature tables are derived from the plans, not restated.
-A file names the llama.cpp source it was read from, with line numbers.
+Each `models/<arch>.rs` holds a `ModelDef { names, source, profile,
+facts, evidence }`, and `REGISTRY` lists them. A file names the
+llama.cpp source it was read from, with line numbers. What follows from
+that:
 
-Migration is incremental: new architectures go in `models/` from the
-first one; existing ones move a family at a time, each move a pure
-refactor checked by its existing golden.
+- The architecture catalog and `AUDITED_GENERIC_GQA` are built from the
+  registry at compile time. A name with two rows fails the build.
+- The per-layer choices (norm placement, RoPE, window, FFN kind) are one
+  value, `ModelConfig::layer_spec(l)`, which the host, Metal, CUDA and
+  Vulkan paths read. It is a function and not a cache, because tests
+  change `config` after load.
+- `ModelDef.names` holds raw GGUF names. An alias resolved by
+  `canonical_architecture` (`llama-embed`) stays outside the registry.
+- A lookup keyed by name answers through `ArchFacts::of`. A new
+  `ModelConfig` field does not compile until the Metal eligibility test
+  decides what it means there.
+- `gemma3n`, `gemma-embedding` and `dflash` stay in the legacy tables
+  until they are audited, so a row written ahead cannot be served.
 
 ## Consequences
 
@@ -46,7 +55,5 @@ Adding an architecture becomes: one file, one registry line, one
 fixture, one golden. Reviewers compare `models/<arch>.rs` against
 `src/models/<arch>.cpp` side by side. The triage prose in
 `capability.rs` moves to the triage test and shrinks to one line per
-row. This supersedes the open half of the earlier
-[model-layer reorganisation plan](https://github.com/antonellof/frink/blob/75d2769d/bc5074aa:docs/plans/archive/model-layer-reorg.md);
-the steps are in
-[`docs/plans/arch-registry-migration.md`](../plans/arch-registry-migration.md).
+row. The migration (#403) is done; its steps are in the
+[plan as it was deleted](https://github.com/antonellof/frink/blob/c5c45d7a/docs/plans/arch-registry-migration.md).

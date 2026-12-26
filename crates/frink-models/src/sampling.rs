@@ -180,6 +180,28 @@ fn filtered_distribution(
     run_chain(scores, params, history, xtc_roll).into_distribution(scores.len())
 }
 
+/// The `k` of a top-k that is the first step to do anything, so the
+/// candidates past it are never read and need no sorting. `None` when
+/// top-k is off, absent, or runs after a step that reads or changes them.
+fn leading_top_k(params: &SamplingParams) -> Option<usize> {
+    for &step in params.sampler_order.steps() {
+        match step {
+            ChainStep::Penalties => {}
+            ChainStep::Dry if !params.dry.is_enabled() => {}
+            ChainStep::TopNSigma if params.top_n_sigma <= 0.0 => {}
+            ChainStep::TopK => return (params.top_k > 0).then_some(params.top_k),
+            ChainStep::Dry
+            | ChainStep::TopNSigma
+            | ChainStep::TypP
+            | ChainStep::TopP
+            | ChainStep::MinP
+            | ChainStep::Xtc
+            | ChainStep::Temperature => return None,
+        }
+    }
+    None
+}
+
 /// The candidates the chain leaves.
 fn run_chain(
     scores: &[f32],
@@ -187,7 +209,10 @@ fn run_chain(
     history: PenaltyWindow<'_>,
     xtc_roll: Option<f32>,
 ) -> Candidates {
-    let mut candidates = Candidates::new(scores);
+    let mut candidates = match leading_top_k(params) {
+        Some(k) => Candidates::likeliest(scores, k),
+        None => Candidates::new(scores),
+    };
     for &step in params.sampler_order.steps() {
         match step {
             // Already applied to `scores`, before the candidate list
@@ -239,6 +264,28 @@ mod tests {
     use super::*;
     use crate::dry::{DryBreakers, DryParams};
     use crate::sampler_order::SamplerOrder;
+
+    /// Only a top-k nothing runs before may drop candidates early.
+    #[test]
+    fn a_top_k_leads_only_when_no_live_step_runs_before_it() {
+        let base = SamplingParams {
+            temperature: 0.8,
+            top_k: 5,
+            ..SamplingParams::default()
+        };
+        assert_eq!(leading_top_k(&base), Some(5));
+        let off = |change: fn(&mut SamplingParams)| {
+            let mut p = base.clone();
+            change(&mut p);
+            leading_top_k(&p)
+        };
+        assert_eq!(off(|p| p.top_k = 0), None);
+        assert_eq!(off(|p| p.top_n_sigma = 1.0), None);
+        assert_eq!(
+            off(|p| p.sampler_order = "top_p;top_k;temperature".parse().unwrap()),
+            None
+        );
+    }
 
     /// The chain `filtered_distribution` ran BEFORE llama.cpp's four
     /// missing samplers were added, written out by hand.

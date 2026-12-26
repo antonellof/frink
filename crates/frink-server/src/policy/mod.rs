@@ -75,12 +75,6 @@ pub(crate) mod maintenance;
 
 pub(crate) mod outbox;
 
-/// Wired: both parsers, their formats and `infer`.
-/// Unwired: `ReasoningFormat`/`ToolCallFormat` `parse`, the name
-/// round-trip an explicit `--reasoning-format` override needs, the
-/// `format()` accessors and `ReasoningDelta::is_empty`. Closes with
-/// #404.
-#[allow(dead_code)]
 pub(crate) mod parser;
 
 pub(crate) mod pool_budget;

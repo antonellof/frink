@@ -168,6 +168,14 @@ fn decode_png(bytes: &[u8]) -> Result<RgbImage, ImageError> {
     let info = reader.info();
     let (w, h) = (u64::from(info.width), u64::from(info.height));
     check_size(w, h)?;
+    // Wuffs' `decode_plte` calls this a bad chunk; `png` 0.18.1 panics
+    // on it when it expands the palette.
+    let palette = info.palette.as_ref().map_or(0, |p| p.len());
+    if info.color_type == png::ColorType::Indexed && palette % 3 != 0 {
+        return Err(invalid(format!(
+            "PNG palette of {palette} bytes is not a whole number of colours"
+        )));
+    }
     // Each row is a filter byte and its packed samples, all inflated
     // from the file's IDAT chunks.
     let bits = info.bits_per_pixel() as u64;
@@ -436,6 +444,20 @@ mod tests {
     fn a_sixteen_bit_sample_keeps_its_high_byte() {
         let img = png_file(0, 16, &[], &[0, 0x12, 0xFF]);
         assert_eq!(decode_image(&img).unwrap().data, [0x12; 3]);
+    }
+
+    /// Found by `fuzz/`: `png` panicked on a palette with a cut colour.
+    #[test]
+    fn a_palette_with_a_cut_colour_is_refused() {
+        let whole = png_file(3, 8, &[(b"PLTE", &[9, 8, 7])], &[0, 0]);
+        assert_eq!(decode_image(&whole).unwrap().data, [9, 8, 7]);
+        for cut in [&[9u8, 8, 7, 6][..], &[9, 8, 7, 6, 5]] {
+            let err = decode_image(&png_file(3, 8, &[(b"PLTE", cut)], &[0, 0])).unwrap_err();
+            assert!(
+                matches!(&err, ImageError::Invalid(m) if m.contains("palette")),
+                "{err}"
+            );
+        }
     }
 
     /// A header declaring more image data than deflate can produce from

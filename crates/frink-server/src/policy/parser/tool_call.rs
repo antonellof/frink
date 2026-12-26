@@ -235,6 +235,8 @@ impl ToolCallFormat {
         }
     }
 
+    /// The format a golden names. Only tests read one by name.
+    #[cfg(test)]
     pub fn parse(name: &str) -> Option<ToolCallFormat> {
         match name {
             "qwen" | "qwen25" => Some(ToolCallFormat::Qwen25),
@@ -648,6 +650,9 @@ pub struct ToolCallParser {
     /// opener, so a stream that ends mid-block is still recognizable as
     /// a block and its invokes can be read.
     m3_in_block: bool,
+    /// The invoke grammars: whether a block has opened and not closed, so
+    /// that a further invoke in it is a call.
+    in_block: bool,
     /// muse-glimmer only: whether this parser reads the raw turn, whose
     /// prompt ended inside a channel header.
     header_open: bool,
@@ -734,6 +739,7 @@ impl ToolCallParser {
             last_has_id: false,
             open: None,
             m3_in_block: false,
+            in_block: false,
             header_open,
             channel: Channel::Text,
             synthetic_open: header_open,
@@ -772,10 +778,6 @@ impl ToolCallParser {
     /// See [`ToolCall::has_id`], of the last call once the reply ended.
     pub(crate) fn last_has_id(&self) -> bool {
         self.last_has_id
-    }
-
-    pub fn format(&self) -> ToolCallFormat {
-        self.format
     }
 
     /// Whether `text` could contain a call in *any* known format.
@@ -994,16 +996,17 @@ impl ToolCallParser {
         // A model does not always wrap its call in the block marker its
         // template shows -- Qwen3-Coder in particular often emits a
         // bare `<function=…>`. The invoke tag opens a call just as
-        // definitively, so whichever comes first counts.
-        let opener = match self.markers.invoke {
-            Some(invoke) => [self.markers.open, invoke.open]
-                .iter()
-                .filter_map(|marker| self.buffer.find(marker))
-                .min(),
-            None => self.buffer.find(self.markers.open),
-        };
+        // definitively, so whichever comes first counts. MiniMax's does
+        // not: outside a block llama.cpp reads it as text.
+        let opener = [self.buffer.find(self.markers.open), self.invoke_opener()]
+            .into_iter()
+            .flatten()
+            .min();
         match opener {
             Some(index) => {
+                // The marker decides it: this is no bare-JSON call.
+                self.bare_head = false;
+                self.held_bare = false;
                 if index > 0 {
                     let text: String = self.buffer.drain(..index).collect();
                     self.emit_text(text, events);
@@ -1040,6 +1043,8 @@ impl ToolCallParser {
                 let markers: Vec<String> = TOOL_MARKERS
                     .iter()
                     .map(|marker| marker.to_string())
+                    // MiniMax's `<invoke` is in no shared list.
+                    .chain(self.markers.invoke.map(|tag| tag.open.to_string()))
                     .chain(self.closing_markers().into_iter().map(str::to_string))
                     .collect();
                 let hold = stop_prefix_holdback(&self.buffer, &markers);
@@ -1054,6 +1059,16 @@ impl ToolCallParser {
         }
     }
 
+    /// Where an invoke tag opens a call by itself, with no block opener
+    /// ahead of it.
+    fn invoke_opener(&self) -> Option<usize> {
+        let open = self.markers.invoke?.open;
+        let at = self.buffer.find(open)?;
+        let bare = self.format == ToolCallFormat::MuseGlimmer || TOOL_MARKERS.contains(&open);
+        let in_block = self.in_block && !self.buffer[..at].contains(self.markers.close);
+        (bare || in_block).then_some(at)
+    }
+
     /// Release text, minus any structure that outlived its call.
     ///
     /// A streamed call is consumed marker by marker as it is
@@ -1062,9 +1077,12 @@ impl ToolCallParser {
     /// the first belongs to the call. Emitting the remainder as content
     /// would print raw markup into an answer, which is exactly what a
     /// client renders verbatim.
-    fn emit_text(&self, text: String, events: &mut Vec<ToolCallEvent>) {
+    fn emit_text(&mut self, text: String, events: &mut Vec<ToolCallEvent>) {
         if self.format == ToolCallFormat::Gemma4 && self.emitted > 0 {
             return;
+        }
+        if text.contains(self.markers.close) {
+            self.in_block = false;
         }
         let mut text = text;
         for marker in self.closing_markers() {
@@ -1136,13 +1154,18 @@ impl ToolCallParser {
         let Some(invoke) = self.markers.invoke else {
             return self.start_glm_call(events);
         };
-        let Some(start) = self.buffer.find(invoke.open) else {
-            // The block opened but the first invoke has not arrived. If
-            // the block closed with nothing in it, drop it.
-            if let Some(end) = self.buffer.find(self.markers.close) {
+        self.in_block |= self.buffer.starts_with(self.markers.open);
+        let start = self.buffer.find(invoke.open);
+        // A block that closed with nothing in it is dropped, and what
+        // follows it is read afresh.
+        if let Some(end) = self.buffer.find(self.markers.close) {
+            if start.is_none_or(|start| end < start) {
                 self.buffer.drain(..end + self.markers.close.len());
+                self.in_block = false;
                 return true;
             }
+        }
+        let Some(start) = start else {
             return false;
         };
         let attrs_start = start + invoke.open.len();
@@ -1215,9 +1238,12 @@ impl ToolCallParser {
         let block_close = self.markers.close;
 
         let param_at = self.buffer.find(param.open);
-        let end_at = invoke_close
-            .and_then(|close| self.buffer.find(close))
-            .or_else(|| self.buffer.find(block_close));
+        // The first of the two, as a stream meets them.
+        let end_at = [invoke_close, Some(block_close)]
+            .into_iter()
+            .flatten()
+            .filter_map(|close| self.buffer.find(close))
+            .min();
 
         // A close before the next parameter ends the call.
         if let Some(end) = end_at {
@@ -1225,7 +1251,10 @@ impl ToolCallParser {
                 let close_len = invoke_close
                     .filter(|close| self.buffer[end..].starts_with(close))
                     .map(str::len)
-                    .unwrap_or(block_close.len());
+                    .unwrap_or_else(|| {
+                        self.in_block = false;
+                        block_close.len()
+                    });
                 self.buffer.drain(..end + close_len);
                 let open = self.open.take().expect("a call is open");
                 let arguments = close_ledger(&open);
@@ -2667,18 +2696,6 @@ fn parse_loose(text: &str) -> Value {
         // string it already was.
         Ok(Value::String(_)) | Err(_) => Value::String(text.to_string()),
         Ok(value) => value,
-    }
-}
-
-/// Re-serialize an arguments payload, or wrap it if it is not an
-/// object.
-fn normalize_arguments(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match serde_json::from_str::<Value>(trimmed) {
-        Ok(value @ Value::Object(_)) => {
-            serde_json::to_string(&value).unwrap_or_else(|_| "{}".into())
-        }
-        _ => "{}".to_string(),
     }
 }
 

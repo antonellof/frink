@@ -1,9 +1,8 @@
 //! [`LayerSpec`]: everything the host decode paths decide per layer,
-//! as one value (#403 step 13, `docs/plans/arch-registry-migration.md`).
+//! as one value (#403, ADR 0003).
 //!
-//! The plan names this the `LayerPlan`; it is spelled `LayerSpec`
-//! because `frink_moe::ResidencyPlan::layer_plan` already names a
-//! different thing, the expert placement plan for one layer.
+//! It is spelled `LayerSpec` and not `LayerPlan` because
+//! `frink_moe::ResidencyPlan::layer_plan` already names a different thing, the expert placement plan for one layer.
 //!
 //! A pure function of the config, not a cache: `ModelConfig::layer_spec`
 //! builds it from the per-layer accessors every time, so the tests that
