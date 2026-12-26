@@ -46,7 +46,7 @@ fn run(
     pool: Option<&KvPoolConfig>,
 ) -> (String, PerTokenProbs) {
     let mut params = greedy_params(max_tokens);
-    params.wants_logprobs = true;
+    params.reports = crate::token_probs::Reports::AfterSamplers;
     let mut text = String::new();
     let (mut finish, _rows, _ids, usage) = generate(
         decoder,

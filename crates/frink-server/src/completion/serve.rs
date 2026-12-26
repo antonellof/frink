@@ -169,6 +169,7 @@ pub(crate) async fn serve(
     let crate::unimplemented_fields::SharedParams {
         n,
         ranks_candidates,
+        post_sampling_probs,
         priority,
         keep_special_tokens,
         truncate_prompt_tokens,
@@ -184,7 +185,7 @@ pub(crate) async fn serve(
         // `n_probs` is refused by name (`completion::mod`), and so are `n`
         // and `best_of` (`crate::unimplemented_fields`): this answer has no
         // array to return several in.
-        wants_logprobs: ranks_candidates,
+        reports: crate::token_probs::Reports::wanted(ranks_candidates, post_sampling_probs),
         n,
         // Set by the STREAMING routes, which are the only ones whose
         // delivery order a client can observe (`crate::round_robin`).

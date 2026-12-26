@@ -29,7 +29,7 @@ pub(crate) struct Finished {
     /// The detokenized answer, stop-trimmed: a stop string may have cut it
     /// short of a full `decode(ids)`.
     pub(crate) text: String,
-    /// EMPTY unless the request set `GenerationParams::wants_logprobs`.
+    /// EMPTY unless the request set `GenerationParams::reports`.
     pub(crate) probs: PerTokenProbs,
     pub(crate) usage: Usage,
     /// What `usage`'s speculation fields were made from, which several

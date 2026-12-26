@@ -3,12 +3,11 @@
 //! The scoring rule is the one thing this field needs that `n` does
 //! not, and it is why the row waited: "best" has to mean something,
 //! and the only defensible meaning is the one upstream uses -- the
-//! SUMMED LOG-PROBABILITY of the generated tokens, under the
-//! distribution each was actually drawn from.
-//!
-//! That became available when the sampler learned to publish the
-//! distribution it drew from (`frink_models::Sampler::sample_reporting`).
-//! Before it, there was nothing to rank by except length.
+//! SUMMED LOG-PROBABILITY of the generated tokens, in the distribution
+//! `logprobs` reports ([`crate::token_probs::Reports`]): the model's own,
+//! or with `post_sampling_probs` the one each token was drawn from. After
+//! the samplers a greedy or tightly filtered answer has little left to
+//! rank by.
 //!
 //! # The sum is LENGTH-SENSITIVE, and that is upstream's rule
 //!
@@ -56,7 +55,7 @@ pub(crate) fn score(choice: &GeneratedChoice) -> f64 {
     choice
         .logprobs
         .iter()
-        .map(|probs| (probs.p as f64).ln())
+        .map(|probs| crate::token_probs::logprob(probs.p))
         .sum()
 }
 

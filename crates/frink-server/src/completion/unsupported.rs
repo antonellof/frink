@@ -105,19 +105,14 @@ pub(super) const UNSUPPORTED: &[Unsupported] = &[
     off_at(
         "n_probs",
         0.0,
-        "per-token logprobs are not implemented; the sampler does not publish the \
-         candidate distribution",
+        "per-token logprobs are not implemented here; use /v1/completions or \
+         /v1/chat/completions",
     ),
     off_at(
         "logprobs",
         0.0,
         "llama-server's other name for `n_probs`, per-token logprobs, which are not implemented \
          here; use /v1/completions or /v1/chat/completions",
-    ),
-    off_when_false(
-        "post_sampling_probs",
-        "per-token probabilities are not implemented; the sampler does not publish the \
-         candidate distribution",
     ),
     off_at(
         "min_keep",

@@ -663,7 +663,6 @@ mod tests {
             ("mirostat", json!(2)),
             ("n_probs", json!(5)),
             ("logprobs", json!(5)),
-            ("post_sampling_probs", json!(true)),
             ("min_keep", json!(1)),
             ("return_tokens", json!(true)),
             ("n_indent", json!(4)),

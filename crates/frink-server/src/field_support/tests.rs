@@ -391,6 +391,17 @@ fn cases() -> Vec<Case> {
         case("logprobs", json!(2))
             .on(|w| !w.is_chat())
             .refused(|w, _| w.is_native()),
+        // The temperature is in the numbers only with the switch.
+        case("post_sampling_probs", json!(true))
+            .with(json!({"logprobs": true, "top_logprobs": 2, "temperature": 0.5}))
+            .on(|w| w == Wire::Chat),
+        case("post_sampling_probs", json!(true))
+            .with(json!({"logprobs": 2, "temperature": 0.5}))
+            .on(|w| w == Wire::Completions),
+        case("post_sampling_probs", json!(true))
+            .on(|w| w == Wire::ChatStream || w.is_native())
+            .refused(|w, _| w.is_native())
+            .silent(|_| true),
         case("n_probs", json!(2))
             .on(Wire::is_native)
             .refused(|_, _| true),

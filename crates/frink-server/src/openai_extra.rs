@@ -621,6 +621,7 @@ pub async fn completions(
     let crate::unimplemented_fields::SharedParams {
         n,
         ranks_candidates,
+        post_sampling_probs,
         priority,
         keep_special_tokens,
         truncate_prompt_tokens,
@@ -632,7 +633,10 @@ pub async fn completions(
         // Also on when `best_of` is ranking, because the score IS the
         // logprobs: there is nothing to rank by without them. The
         // caller still only SEES what they asked for.
-        wants_logprobs: n_logprobs.is_some() || ranks_candidates,
+        reports: crate::token_probs::Reports::wanted(
+            n_logprobs.is_some() || ranks_candidates,
+            post_sampling_probs,
+        ),
         // Scoring the prompt is also what `echo` + `logprobs` needs:
         // the echoed span's entries come from these rows. Requested
         // internally, which does not put a `prompt_logprobs` field in

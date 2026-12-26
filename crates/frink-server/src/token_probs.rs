@@ -1,4 +1,4 @@
-//! What a decode loop keeps of the distribution a token was drawn from.
+//! What a decode loop keeps of a token's distribution, and which one.
 //!
 //! A distribution is one `f32` per vocabulary entry, 0.5 MB at 128k
 //! entries, and an answer with logprobs used to hold one per token until
@@ -13,6 +13,70 @@
 /// `top_logprobs` cap, as upstream's. `/v1/completions` caps at 5.
 pub(crate) const MOST_REPORTED: usize = 20;
 
+/// Which distribution a request has reported for each token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Reports {
+    #[default]
+    Nothing,
+    /// The model's own: the softmax of its logits, before the penalties,
+    /// the masks and the chain. llama-server's default
+    /// (`get_token_probabilities`, `tools/server/server-common.cpp:1884`).
+    Model,
+    /// The one the token was drawn from, llama-server's
+    /// `post_sampling_probs`.
+    AfterSamplers,
+}
+
+impl Reports {
+    /// What a request that does or does not read the numbers has reported.
+    pub(crate) fn wanted(reads: bool, post_sampling: bool) -> Self {
+        match (reads, post_sampling) {
+            (false, _) => Self::Nothing,
+            (true, false) => Self::Model,
+            (true, true) => Self::AfterSamplers,
+        }
+    }
+}
+
+/// The softmax over the model's own logits, or zeros when none is finite.
+///
+/// The total is an f32 that starts from the likeliest token, as
+/// llama-server's does after its partial sort. The order is in the
+/// answer: over 130k entries a total in the vocabulary's order put every
+/// logprob 1.5e-4 from llama-server's, and an exact one 3e-4.
+pub(crate) fn softmax(logits: &[f32]) -> Vec<f32> {
+    let Some((likeliest, &max)) = logits.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+    else {
+        return Vec::new();
+    };
+    if !max.is_finite() {
+        return vec![0.0; logits.len()];
+    }
+    let mut out: Vec<f32> = logits.iter().map(|l| (l - max).exp()).collect();
+    let mut total = out[likeliest];
+    for (i, p) in out.iter().enumerate() {
+        if i != likeliest {
+            total += p;
+        }
+    }
+    for p in &mut out {
+        *p /= total;
+    }
+    out
+}
+
+/// `ln(p)` in f64, so the value survives JSON. A token the samplers were
+/// made to take, by a grammar say, can be one the model gave no
+/// probability at all: that is `f32::MIN`, as llama-server's `logarithm`
+/// has it, since JSON holds no infinity.
+pub(crate) fn logprob(p: f32) -> f64 {
+    if p == 0.0 {
+        f64::from(f32::MIN)
+    } else {
+        f64::from(p).ln()
+    }
+}
+
 /// One kept token and the part of its distribution a wire can report.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TokenProbs {
@@ -23,8 +87,8 @@ pub(crate) struct TokenProbs {
     /// The probability of `id`.
     pub(crate) p: f32,
     /// The likeliest candidates, most likely first and the lower id first
-    /// on a tie. One the sampler chain removed has probability zero and
-    /// is not a candidate, so it is not here.
+    /// on a tie. One with probability zero is not here: under
+    /// [`Reports::AfterSamplers`] that is one the chain removed.
     top: Vec<(usize, f32)>,
 }
 
@@ -32,7 +96,7 @@ pub(crate) struct TokenProbs {
 pub(crate) type PerTokenProbs = Vec<TokenProbs>;
 
 impl TokenProbs {
-    /// What to keep of `probs`, the distribution `id` was drawn from.
+    /// What to keep of `probs`, the distribution reported for `id`.
     pub(crate) fn of(id: usize, probs: &[f32]) -> Self {
         let mut top: Vec<(usize, f32)> = probs
             .iter()
@@ -81,6 +145,18 @@ mod tests {
         assert_eq!(kept.top(3), &sorted[..3]);
         assert_eq!(kept.p, probs[501]);
         assert!(kept.top.capacity() < 100, "{}", kept.top.capacity());
+    }
+
+    /// One likely token at the end of a vocabulary of unlikely ones. Each
+    /// is too small to move an f32 total that already holds the likely
+    /// one, and together they are not.
+    ///
+    /// Sabotage: total in the vocabulary's order; red.
+    #[test]
+    fn the_softmax_totals_from_the_likeliest_token() {
+        let mut logits = vec![-17.0f32; 1 << 17];
+        logits.push(0.0);
+        assert_eq!(softmax(&logits)[1 << 17], 1.0);
     }
 
     #[test]
