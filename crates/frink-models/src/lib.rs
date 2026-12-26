@@ -8,6 +8,8 @@
 //! support. Dedicated engines live in `glm52_*`, `kimi_*` and
 //! `models::{deepseek4, inkling2, nemochonk}`.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod act_layers;
 pub mod adapter_switch;
 pub mod alibi;

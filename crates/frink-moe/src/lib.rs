@@ -8,6 +8,8 @@
 //! scheduler rather than copied CLI-flag parsing code. See
 //! docs/THIRD_PARTY_NOTICES.md.
 
+#![forbid(unsafe_code)]
+
 pub mod dense_bias;
 pub mod glu_act;
 pub mod selection;
