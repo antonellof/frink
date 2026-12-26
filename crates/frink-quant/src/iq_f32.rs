@@ -414,11 +414,14 @@ macro_rules! iq_dequant_and_dot {
 /// No NEON kernels yet for these formats (no aarch64 host was available
 /// to verify one on; the scalar path serves ARM).
 macro_rules! iq_dispatch {
-    ($dot:ident, $dot_scalar:ident, $avx2:ident) => {
+    ($dot:ident, $dot_scalar:ident, $avx2:ident, $bytes:expr) => {
         pub fn $dot(row_bytes: &[u8], x: &[f32]) -> f32 {
+            crate::assert_covers(row_bytes, $bytes, 256, x);
             #[cfg(target_arch = "x86_64")]
             {
                 if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+                    // SAFETY: both features were just detected, and `x`
+                    // covers the row (checked above).
                     return unsafe { simd_x86::$avx2(row_bytes, x) };
                 }
             }
@@ -427,16 +430,23 @@ macro_rules! iq_dispatch {
     };
 }
 
-iq_dispatch!(dot_iq1_s_f32, dot_iq1_s_f32_scalar, dot_iq1_s_f32_avx2);
+iq_dispatch!(
+    dot_iq1_s_f32,
+    dot_iq1_s_f32_scalar,
+    dot_iq1_s_f32_avx2,
+    IQ1_S_BLOCK_BYTES
+);
 iq_dispatch!(
     dot_iq2_xxs_f32,
     dot_iq2_xxs_f32_scalar,
-    dot_iq2_xxs_f32_avx2
+    dot_iq2_xxs_f32_avx2,
+    IQ2_XXS_BLOCK_BYTES
 );
 iq_dispatch!(
     dot_iq3_xxs_f32,
     dot_iq3_xxs_f32_scalar,
-    dot_iq3_xxs_f32_avx2
+    dot_iq3_xxs_f32_avx2,
+    IQ3_XXS_BLOCK_BYTES
 );
 
 /// IQ2_XS / IQ2_S / IQ3_S / IQ1_M dispatch: scalar only. These landed
