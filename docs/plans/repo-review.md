@@ -44,9 +44,13 @@ below is a hypothesis until a person measures it.
    for GGUF, safetensors, the grammar and JSON-schema parsers and the
    PNG and JPEG decoders, run weekly. The first run found one bug, a
    panic on a PNG palette with a cut colour, now refused. The tool-call
-   parsers, private to the server, have no target yet.
-8. **No Miri and no thread sanitizer** over the scalar twins and
-   `cpu_pool`.
+   parsers, private to the server, are held by
+   `policy::parser::hostile` instead.
+8. **Miri and the thread sanitizer run over `cpu_pool`**, weekly and on
+   a change to it (`.github/workflows/sanitizers.yml`). Both are clean,
+   and both report a race when the pool's orderings are relaxed. Miri
+   cannot run the SIMD kernels or map a file, and the scalar twins are
+   safe code, so it goes no further.
 9. **No supply-chain check in CI**: `cargo-deny` for advisories and
    licences.
 
