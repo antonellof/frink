@@ -96,6 +96,8 @@ are the ones worth reading twice.
 - **A PNG whose palette has a cut colour is refused by name**, as
   llama.cpp refuses it. It panicked in the `png` crate, and the server
   answered 500. Found by the new fuzz targets (`fuzz/`).
+- **`frink_api::routes::ALL` lists every fixed route.** It lacked
+  `/apply-template`, `/sleep`, `/wake_up` and `/is_sleeping`.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a

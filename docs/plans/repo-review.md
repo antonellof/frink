@@ -68,9 +68,11 @@ below is a hypothesis until a person measures it.
 
 ## Rules and docs
 
-14. **`API.md` and the flag tables of `CLI.md` are written by hand.**
-    Hold the route list and the flag list to the code, as `KERNELS.md`
-    and the counts are.
+14. **`API.md` and `CLI.md` against the code.** The flags were already
+    held both ways by `frink-cli/tests/documented_flags.rs`, which the
+    first draft of this review missed. The endpoint table now is too, by
+    `frink-server/tests/documented_routes.rs`. The request fields of
+    `API.md` are still written by hand.
 15. **`multimodal.md` is 2,500 lines, most of it about steps that
     landed.** Move what lasts into an ADR and keep the steps still open.
     Error messages cite the file, so its path stays while #407 is open.
