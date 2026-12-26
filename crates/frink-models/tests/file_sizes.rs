@@ -30,7 +30,6 @@ const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-metal/src/attn.rs",
     "crates/frink-metal/src/decode_dense.rs",
     "crates/frink-metal/src/gdn_branch.rs",
-    "crates/frink-metal/src/gpu.rs",
     "crates/frink-models/src/bert_encoder.rs",
     "crates/frink-models/src/capability.rs",
     "crates/frink-models/src/chat_template.rs",

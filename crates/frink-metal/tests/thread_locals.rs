@@ -48,10 +48,15 @@ fn declared(dir: &Path, out: &mut BTreeSet<String>) {
                 .expect("a closed block");
             // By line, so a `&'static str` in a type is not a declaration.
             for line in block[..end].lines() {
-                let line = line.trim_start().trim_start_matches("pub ");
-                if let Some((name, _)) =
-                    line.strip_prefix("static ").and_then(|l| l.split_once(':'))
-                {
+                let Some((before, rest)) = line.split_once("static ") else {
+                    continue;
+                };
+                // Any visibility: a `pub(crate) static` went unseen once.
+                let before = before.trim();
+                if let (true, Some((name, _))) = (
+                    before.is_empty() || before.starts_with("pub"),
+                    rest.split_once(':'),
+                ) {
                     out.insert(name.to_string());
                 }
             }
