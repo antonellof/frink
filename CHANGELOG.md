@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.81.1] - 2026-12-26
+
 ### Added
 
 - **`-lm` / `--load-mode`** on `frink`, `frink-server`
