@@ -41,6 +41,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
-      - run: cargo test -Zbuild-std --target "$TARGET" -p frink-core --lib -- cpu_pool par::
+      # A block, because a line that ends in a colon is a YAML key.
+      - run: |
+          cargo test -Zbuild-std --target "$TARGET" -p frink-core --lib -- cpu_pool par::
         env:
           RUSTFLAGS: -Zsanitizer=thread
