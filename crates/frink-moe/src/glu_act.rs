@@ -32,8 +32,8 @@ use frink_core::matmul::{geglu, swiglu};
 /// wrong activation with nothing to notice. A caller cannot forget an
 /// argument the compiler demands.
 ///
-/// [`Geglu`](GluAct::Geglu) is `gelu(gate) * up` with llama.cpp's tanh
-/// GELU approximation (`frink_core::matmul::gelu`), which is what
+/// [`Geglu`](GluAct::Geglu) is `gelu(gate) * up` with ggml's GELU, the
+/// tanh form from an f16 table (`frink_core::ggml_gelu`), which is what
 /// `build_moe_ffn` does under `LLM_FFN_GELU` -- the real shape of
 /// llama.cpp's `grok` (`src/models/grok.cpp`, `LLM_FFN_GELU` passed to
 /// `build_moe_ffn`).
@@ -151,7 +151,7 @@ pub enum GluAct {
     /// llama.cpp's `LLM_FFN_GELU` under `LLM_FFN_SEQ` with a null gate
     /// (`starcoder2.cpp:125-131`, `codeshell.cpp:120-126`), `ggml_gelu`
     /// as ggml's CPU runs it, from its f16 table
-    /// (`frink_core::ggml_gelu`). [`Self::Geglu`] still runs the formula.
+    /// (`frink_core::ggml_gelu`), as [`Self::Geglu`]'s gate is.
     GeluUngated,
     /// `xielu(up)` with this layer's parameters; `gate` is an alias of
     /// `up` and is not read.
@@ -261,7 +261,7 @@ impl GluAct {
                 };
                 g * up.clamp(-limit, limit)
             }
-            GluAct::Geglu => frink_core::matmul::gelu(gate) * up,
+            GluAct::Geglu => GeluTable::host().at(gate) * up,
             GluAct::GegluErf => frink_core::erf::gelu_erf(gate) * up,
             GluAct::Reglu => frink_core::matmul::relu(gate) * up,
             GluAct::ReluSqr => relu_sqr_one(up),

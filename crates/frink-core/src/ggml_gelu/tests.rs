@@ -128,10 +128,29 @@ fn the_contraction_changes_the_table() {
     assert!(differ > 0);
 }
 
+/// A row at every length around a block, with both cut-offs and the values
+/// that are not finite in it, is [`GeluTable::at`] value by value, and a
+/// gated row is that times `up`.
+///
+/// Sabotage: drop a cut-off in `map`, or give `geglu` the formula.
 #[test]
 fn a_row_is_its_values_one_at_a_time() {
-    let mut row = drawn()[..300].to_vec();
-    let want: Vec<f32> = row.iter().map(|&x| GeluTable::host().at(x)).collect();
-    vec_gelu(&mut row);
-    assert_eq!(row, want);
+    let table = GeluTable::host();
+    let edges = [-10.0, 10.0, -9.999, 9.999, -1e30, 1e30, -0.0, 0.0];
+    let mut all = edges.to_vec();
+    all.extend([f32::INFINITY, f32::NEG_INFINITY, f32::NAN]);
+    all.extend(&drawn()[..300]);
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for n in [0, 1, 63, 64, 65, 128, all.len()] {
+        let x = &all[..n];
+        let want: Vec<f32> = x.iter().map(|&x| table.at(x)).collect();
+        let mut row = x.to_vec();
+        vec_gelu(&mut row);
+        assert_eq!(bits(&row), bits(&want), "{n} values");
+
+        let up: Vec<f32> = (0..n).map(|i| (i as f32 * 0.41).cos() * 2.5).collect();
+        let want: Vec<f32> = want.iter().zip(&up).map(|(g, u)| g * u).collect();
+        let got = crate::matmul::geglu(x, &up);
+        assert_eq!(bits(&got), bits(&want), "{n} gated values");
+    }
 }

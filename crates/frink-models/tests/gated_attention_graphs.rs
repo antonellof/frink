@@ -64,8 +64,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, assert_all_three_paths_match_within, graph_caches,
-    graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT,
+    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::attn_gate::{GateAct, GateWidth};
 use frink_models::layer_shapes::AttnShape;
@@ -74,25 +74,6 @@ const AFMOE: &str = "afmoe";
 const LAGUNA: &str = "laguna";
 const LAGUNA_SWA: &str = "laguna_swa";
 const SPARK25: &str = "spark25";
-
-/// `spark2_5` is the suite's one GeGLU row, so llama.cpp's f16 GELU
-/// table is the approximate side and `GELU_TABLE_TOL` (2e-4, set from
-/// a Gemma-shaped fixture) is too tight for it. MEASURED rather than
-/// widened by feel: with frink's `gelu_mul` made to emulate ggml's
-/// table -- input rounded to f16, the tanh form, the result rounded to
-/// f16 again, which is what `GGML_GELU_FP16` does at
-/// `ggml/src/ggml-cpu/vec.h:1414-1425` -- this fixture agrees with
-/// libllama to **6.08e-6** (KL 3.34e-12) where the unemulated build
-/// reads **2.86e-3** (KL 7.70e-7). So the whole of the gap is the
-/// table, on a four-layer file whose residual stream the attention
-/// amplifies; the same shape as `starcoder2` and `codeshell` in
-/// `tests/proj_bias_graphs.rs`, which carry their own constant for the
-/// same reason.
-///
-/// 5e-3 is under every sabotage below -- dropping the gate moves these
-/// logits by more than 1, and reading the window array as a period
-/// moves them by 3.5 (both measured while the row was built).
-const SPARK25_GELU_TOL: f32 = 5e-3;
 
 const AFMOE_GOLDEN: [f32; 48] = [
     -0.17821455,
@@ -324,11 +305,9 @@ fn laguna_xs2_shape_matches_llama_cpp_on_all_three_paths() {
 /// was refused here until somebody read it.
 #[test]
 fn spark25_matches_llama_cpp_on_all_three_paths() {
-    // GeGLU: `spark2-5.cpp:124` is `LLM_FFN_GELU` under `LLM_FFN_PAR`,
-    // and llama.cpp's CPU GELU is an f16 lookup table, so the
-    // reference is the approximate side here exactly as it is for
-    // `grok`, `falcon` and the two StarCoder rows.
-    assert_all_three_paths_match_within(SPARK25, &SPARK25_GOLDEN, SPARK25_GELU_TOL);
+    // The gate is `LLM_FFN_GELU_ERF` (`spark2-5.cpp:122`), the exact GELU,
+    // which has no table, so the row is held to `GRAPH_TOL`.
+    assert_all_three_paths_match(SPARK25, &SPARK25_GOLDEN);
 }
 
 /// libllama's answer on `spark25_model_rope_tiny.gguf`: no
@@ -395,11 +374,7 @@ const SPARK25_MODEL_ROPE_GOLDEN: [f32; 48] = [
 /// differently, which the second half shows llama.cpp does not do.
 #[test]
 fn spark25_without_a_swa_rope_base_matches_llama_cpp() {
-    assert_all_three_paths_match_within(
-        "spark25_model_rope",
-        &SPARK25_MODEL_ROPE_GOLDEN,
-        SPARK25_GELU_TOL,
-    );
+    assert_all_three_paths_match("spark25_model_rope", &SPARK25_MODEL_ROPE_GOLDEN);
     let d = load_graph_fixture("spark25_model_rope");
     assert_eq!(d.config.rope_theta_swa, Some(40_000.0));
     let mut defaults = load_graph_fixture("spark25_model_rope");
@@ -438,10 +413,7 @@ fn report_kl_against_llama_cpp() {
         (AFMOE, &AFMOE_GOLDEN, 1e-8),
         (LAGUNA, &LAGUNA_GOLDEN, 1e-8),
         (LAGUNA_SWA, &LAGUNA_SWA_GOLDEN, 1e-8),
-        // The GeGLU row's line is llama.cpp's own f16 GELU table, and
-        // the constant above says what it measures to with the table
-        // emulated (3.34e-12).
-        (SPARK25, &SPARK25_GOLDEN, 1e-5),
+        (SPARK25, &SPARK25_GOLDEN, 1e-8),
     ] {
         let d = load_graph_fixture(name);
         let mut kv = graph_caches(&d);

@@ -339,8 +339,7 @@ pub fn swa_window_override_from_table(_arch: &str, _n_layers: usize) -> SwaWindo
 ///
 /// It was latent while `grok` refused as unaudited, and it is LIVE
 /// now: `tests/grok_graphs.rs` compares the GELU experts against
-/// libllama, at the GeGLU tolerance that llama.cpp's f16 GELU table
-/// forces on every GeGLU row.
+/// libllama.
 ///
 /// The other `LLM_FFN_GELU` users upstream -- `bert`, `bloom`,
 /// `codeshell`, `falcon`, `gpt2`, `gptneox`, `mpt`, `phi2`, `starcoder`,

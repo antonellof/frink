@@ -249,11 +249,11 @@ frink uses.
   f32. `cohere2` over an f16 cache showed it: on x86
   its prefill and its decode parted by 2.4e-4, where libllama's part by
   1.9e-7.
-- A plain GELU is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
+- A GELU, plain or gated, is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
   the input rounded to f16 and looked up in a table of the tanh form, 0 at
-  or below -10 and the input itself at or above 10. The decoders with an
-  ungated GELU, the BERT encoders (their gated GELU too) and the vision
-  towers take it. Each ggml build fills its table with its own contraction
+  or below -10 and the input itself at or above 10. Every decoder with a
+  tanh GELU takes it, gated (Gemma, Grok) or not, and so do Gemma 4's
+  per-layer gate, the BERT encoders and the vision towers. Each ggml build fills its table with its own contraction
   and the host's `tanhf`, so all 65536 f16 inputs are held to libggml's
   answers per build (`tools/oracle/gelu_vectors.sh`); on Apple's libm the
   contraction moves one entry. Against a native arm64 libllama under the
@@ -261,9 +261,12 @@ frink uses.
   from at most 3.8e-6 to at most 1.4e-10. The rounding makes it a step: an
   input next to the middle of two f16 values reads the other entry when its
   last bits differ, so an arm64 host without i8mm moves `falcon_40b`'s
-  logits by 5.9e-5 where the products alone move them by 1e-6. Gemma 4's per-layer gate and the
-  gated FFN (the table below) still run the formula. Metal and CUDA run it
-  too, as ggml's kernels do.
+  logits by 5.9e-5 where the products alone move them by 1e-6. The gated
+  form, on eight Gemma and Grok fixtures, went from at most 1.6e-6 to at most
+  1.5e-10. On Gemma-4-E2B Q4_0 it changes nothing that can be told from the
+  quantized activations' own spread (first-token KL 6.4e-5 before and
+  3.8e-4 after on 6 tokens, 3.8e-7 and 5.6e-7 on 64). Metal and CUDA run
+  the formula, as ggml's kernels do.
 - A parallel-residual layer adds its three terms in its graph's order
   (`parallel_residual::SumOrder`, #932): `(ffn + x) + attn` in `cohere2`,
   `cohere2moe`, `command-r` and `gptneox`, `(ffn + attn) + x` in
@@ -421,7 +424,6 @@ enter: the pin gives the same logits at 64 and 512
 | Grok on the CPU over a cache that is not f32 | turns flash attention off whatever `-fa` says (`llama_init_from_model`) and runs its `mul_mat` graph over f16 K and V | the flash kernels, with a warning; over `-ctk f32 -ctv f32` the `mul_mat` graph, as llama.cpp (`ggml_kq` is written for f32 rows) | at most 2.75e-8 nats over 32 steps on the three Grok fixtures |
 | CPU attention on AVX-512 | the one-chunk `ggml_vec_dot_f16_f32` in 16-lane registers | the one-chunk dot in AVX's 8-lane form | not measured: CI's oracle build has AVX-512 off. The tiled kernel's softmax is `ggml_vec_soft_max_f32` per ISA since #407 (`ggml_f32::vec_soft_max`: four lanes closed by `vaddvq_f32` on NEON, eight by `hsum8` on AVX2), where it had kept the NEON form on x86; `the_tiled_kernel_reproduces_libllamas_kqv_out_bit_for_bit` goes red with eight lanes on aarch64 |
 | CPU one-chunk flash attention on x86 (AVX2) | `ggml_compute_forward_flash_attn_ext_f16_one_chunk` as GCC 13 builds it | `ggml_fa`'s online kernel | under 64 query rows over an f16 cache, up to 1.7e-7 relative on a few output rows of the DeepSeek fixtures (20 tokens, GCC 13.3 build of the pin under QEMU); the cause is not found. No fixture's decode moves. Other architectures not measured |
-| CPU GeGLU | `GGML_GELU_FP16`: the gate rounded to f16 and looked up in a tanh-GELU table, `0` at or below -10 and the identity at or above 10, on every ISA | `x / (1 + exp(-2u))` through the `ggml_v_expf` polynomial on NEON, AVX2 and SSE2 (the last on x86_64 without AVX2, #733), the libm tanh form elsewhere | not measured; the rewrite is held to the f64 reference in `geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace` |
 | CPU SwiGLU | `ggml_v_silu` lanes (AVX-512, AVX2, SSE2 or NEON, per build) with `ggml_v_expf`'s overflow branch, and libm `expf` for the last `n mod lanes` elements | the same polynomial on NEON, AVX2 and SSE2, a two-sided clamp with a select in place of the overflow branch, and the tail computed as one lane of the body | not measured |
 | CPU BF16 matmuls on AVX-512 | `ggml_vec_dot_bf16` and the BF16 `tinyBLAS` in 16-lane registers, or `_mm512_dpbf16_ps` with AVX512-BF16 | the AVX2 forms (`frink_core::ggml_bf16`) that CI's oracle build runs | not measured |
 | RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K; DeepSeek-V4 runs `rope_yarn` itself (`attention::Yarn`) | meant to be the same values in exact arithmetic. The last bit is enough to move an int8 activation by a step: with the divisors DeepSeek-V4's Q8_0 fixture was up to 4.2e-3 nats from libllama at one decode step, with `rope_yarn` KL 0. Not measured on the architectures that still use them |

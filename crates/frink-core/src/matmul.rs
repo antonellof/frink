@@ -186,7 +186,8 @@ pub fn softcap_inplace(x: &mut [f32], softcap: f32) {
     }
 }
 
-/// GELU (tanh approximation) used by Gemma GeGLU FFNs.
+/// GELU, the tanh formula in f32: what the Metal and CUDA kernels compute,
+/// and ggml's own do. The CPU takes [`crate::ggml_gelu`]'s table instead.
 pub fn gelu(x: f32) -> f32 {
     // HuggingFace / llama.cpp GELU tanh approx.
     const K: f32 = 0.797_884_6; // sqrt(2/pi)
@@ -194,25 +195,8 @@ pub fn gelu(x: f32) -> f32 {
     0.5 * x * (1.0 + (K * (x + C * x * x * x)).tanh())
 }
 
-/// Elementwise gated FFN combine: gelu(gate) * up (Gemma GeGLU).
-///
-/// **The tanh is gone and the answers moved. Both are on purpose.**
-///
-/// `gelu` above spends a libm `tanhf` per element, which does not
-/// vectorize and does not inline: on Gemma-3-1B CPU `pp512` it was 10.7%
-/// of all non-idle samples in the process. The identity
-/// `0.5·x·(1 + tanh(u)) == x / (1 + exp(-2u))` turns that into one
-/// vectorized exponential, and the NEON, AVX2 and SSE2 arms in `gated` do
-/// four, eight or four at a time.
-///
-/// The rewrite is also *more* accurate on the side that matters, which is
-/// why it clears the "no less accurate than what it replaces" bar rather
-/// than merely getting close to it. For `x` negative, `tanh(u) → -1`, so
-/// `1 + tanh(u)` is a difference of nearly equal numbers and loses most of
-/// its significant bits; `1 + exp(-2u)` is a sum of a large term and 1 and
-/// loses none. `geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace`
-/// measures both against an `f64` evaluation of the same formula and
-/// pins it.
+/// Elementwise gated FFN combine: `gelu(gate) * up` (Gemma GeGLU), the
+/// GELU looked up in ggml's f16 table ([`crate::ggml_gelu`], #969).
 pub fn geglu(gate: &[f32], up: &[f32]) -> Vec<f32> {
     assert_eq!(gate.len(), up.len());
     par_gated_chunks(gate, up, gelu_mul)
@@ -289,9 +273,8 @@ pub fn silu(x: f32) -> f32 {
 /// Elementwise gated FFN combine: silu(gate) * up, the standard SwiGLU
 /// pairing used inside both dense and MoE-expert feed-forward blocks.
 ///
-/// Same rewrite as [`geglu`], and it reaches far more of the ledger:
-/// [`silu`] was already the cancellation-free `x / (1 + exp(-x))` form,
-/// so this changes only *which* exponential runs, from a scalar libm
+/// [`silu`] is the cancellation-free `x / (1 + exp(-x))` form, and the
+/// kernel changes only *which* exponential runs, from a scalar libm
 /// `expf` per element to four or eight lanes at a time. Every SwiGLU
 /// model on the CPU rows goes through here — TinyLlama, SmolLM2, Qwen,
 /// Mistral, Llama — not just the Gemma family that named the todo.

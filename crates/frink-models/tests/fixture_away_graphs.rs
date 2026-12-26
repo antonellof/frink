@@ -109,8 +109,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, assert_all_three_paths_match_within, graph_caches,
-    graph_fixture_path, load_graph_fixture, worst_vs, GELU_TABLE_TOL, GRAPH_PROMPT, GRAPH_TOL,
+    assert_all_three_paths_match, graph_caches, graph_fixture_path, load_graph_fixture, worst_vs,
+    GRAPH_PROMPT,
 };
 use frink_models::capability::QkNormStyle;
 use frink_models::swa_layers::SwaLayers;
@@ -707,43 +707,11 @@ const GEMMA_GOLDEN: [f32; 48] = [
     -0.5611287,
 ];
 
-/// The one row here compared at [`GELU_TABLE_TOL`] rather than
-/// `GRAPH_TOL`, because llama.cpp's GELU is an f16 lookup table and
-/// frink's is exact. See that constant for the measurement that settled
-/// it: an independent numpy pass over this same fixture matches
-/// llama.cpp to 1.19e-7 through the table and to 3.93e-5 without it,
-/// and 3.93e-5 is what frink shows.
+/// At [`GRAPH_TOL`] since frink's gated GELU is ggml's f16 table (#969);
+/// the formula was 3.93e-5 off.
 #[test]
 fn gemma_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within("gemma", &GEMMA_GOLDEN, GELU_TABLE_TOL);
-}
-
-/// The loosened tolerance is loosened for a REASON, and the reason is
-/// bounded.
-///
-/// A per-row tolerance is the easiest place in this suite to hide a real
-/// error, so the gap is asserted from BOTH sides: it is genuinely larger
-/// than `GRAPH_TOL` (otherwise the exemption is unnecessary and should
-/// go) and still under half of `GELU_TABLE_TOL` (otherwise the
-/// exemption has started covering something else). If frink ever
-/// adopts ggml's table, the first assertion fails and says so.
-#[test]
-fn gemmas_gap_from_llama_cpp_is_the_gelu_table_and_stays_that_size() {
-    let d = load_graph_fixture("gemma");
-    let mut kv = graph_caches(&d);
-    let worst = worst_vs(
-        &d.forward_batch_last(&GRAPH_PROMPT, 0, &mut kv),
-        &GEMMA_GOLDEN,
-    );
-    assert!(
-        worst > GRAPH_TOL,
-        "gemma now agrees to {worst}, within GRAPH_TOL; drop GELU_TABLE_TOL for this row"
-    );
-    assert!(
-        worst < GELU_TABLE_TOL / 2.0,
-        "gemma's gap grew to {worst}; GELU_TABLE_TOL was sized for the f16 GELU table \
-         (measured 3.93e-5) and is now covering something else"
-    );
+    assert_all_three_paths_match("gemma", &GEMMA_GOLDEN);
 }
 
 /// Gemma-1's three pieces are the ones frink resolved, and the fixture

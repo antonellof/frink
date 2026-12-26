@@ -52,6 +52,9 @@ fixture_away_graphs.rs:EXAONE_GOLDEN logits $F/exaone_tiny.gguf @GRAPH
 fixture_away_graphs.rs:GEMMA_GOLDEN logits $F/gemma_tiny.gguf @GRAPH
 fixture_away_graphs.rs:BAILINGMOE2_GOLDEN logits $F/bailingmoe2_tiny.gguf @GRAPH
 fixture_away_graphs.rs:PLAMO3_GOLDEN logits $F/plamo3_tiny.gguf @GRAPH
+fixtures/decode_steps/gemma4.txt decode REF_DECODE_STEPS=32 $F/gemma4_tiny.gguf @GRAPH
+fixtures/decode_steps/gemma4_kv_as_v.txt decode REF_DECODE_STEPS=32 $F/gemma4_kv_as_v_tiny.gguf @GRAPH
+fixtures/decode_steps/gemma4_partial_rope.txt decode REF_DECODE_STEPS=32 $F/gemma4_partial_rope_tiny.gguf @GRAPH
 gated_attention_graphs.rs:AFMOE_GOLDEN logits $F/afmoe_tiny.gguf @GRAPH
 gated_attention_graphs.rs:LAGUNA_GOLDEN logits $F/laguna_tiny.gguf @GRAPH
 gated_attention_graphs.rs:LAGUNA_SWA_GOLDEN logits $F/laguna_swa_tiny.gguf @GRAPH

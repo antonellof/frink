@@ -1389,16 +1389,14 @@ On the M5 Max (2026-12-19), against the committed (x86) goldens.
 
   | golden | max \|delta\| over 32 steps | max KL | tokens |
   |---|---|---|---|
-  | `gemma3_small` | 1.13e-3 | 7.0e-8 | MATCH |
-  | `gemma3_tall` | 1.25e-3 | 6.0e-8 | MATCH |
-  | `gemma3_large_b5` | 9.6e-4 | 4.1e-8 | MATCH |
-  | `gemma3_two_b5` | 8.1e-4 | 3.1e-8 | MATCH |
+  | `gemma3_small` | 7.0e-6 | 6.3e-12 | MATCH |
+  | `gemma3_tall` | 3.0e-4 | 1.1e-8 | MATCH |
+  | `gemma3_large_b5` | 6.5e-5 | 3.3e-10 | MATCH |
+  | `gemma3_two_b5` | 3.4e-5 | 8.6e-11 | MATCH |
 
-  The spread is the text tower's, not the image's: the text fixture
-  alone moves 6e-4 against libllama (the CPU GeGLU row of ADR 0009,
-  ggml's f16 table against frink's tanh form; Gemma-1's fixture shows
-  1e-4 and Gemma 4's 1.4e-3 on the same check), where the Qwen text
-  towers, with no GELU, agree to 1e-6.
+  They were 8.1e-4 to 1.25e-3 while frink's gated GELU was the tanh formula
+  and not ggml's f16 table (#969), so most of the spread was the text
+  tower's and not the image's.
   `gemma3_rows_are_non_causal_unscaled_and_one_position_each`: the
   image decoded causally misses by 0.031 to 0.091 on the first logits,
   its rows scaled by `sqrt(n_embd)` by 0.46 to 0.56, and the text
