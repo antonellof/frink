@@ -1387,6 +1387,12 @@ implies, resolved the same way on `/v1/chat/completions`,
   open arguments are a 400 that names the call where the chat template
   reads them as an object, and are printed as they are where it takes the
   string, as in llama.cpp; a `session_id` does not store such a call.
+- MiniMax-M2 writes the calls of one turn into one block, and all of them
+  are returned. llama.cpp at the pin returns the first and drops the rest.
+  An `<invoke>` outside a block is text, as in llama.cpp.
+- A reply reads the same however its stream was cut into pieces, whole
+  included. `policy::parser::hostile` holds every format to that over
+  replies no template would write.
 - A turn may hold several calls. `parallel_tool_calls: false` returns the
   first. The turn ends at the model's own end token; only a Hermes turn of
   one call, and a template that shows no tools, also stop at

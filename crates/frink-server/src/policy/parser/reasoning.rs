@@ -467,24 +467,21 @@ pub fn atem_hold_len(text: &str) -> usize {
         .map(|(index, _)| index)
         .unwrap_or(0);
     let window = &text[window_start..];
-    if let Some(index) = window.rfind("to=") {
-        let tail = &window[index..];
-        let name = &tail["to=".len()..];
-        let run: String = name
-            .chars()
-            .take_while(|c| !c.is_whitespace() && *c != '<')
-            .collect();
-        if run.len() == name.len() && run.chars().count() <= ATEM_NAME_MAX {
-            // The name (or the bare `to=`) is still streaming.
-            best = best.max(tail.len());
-        } else if run.chars().count() <= ATEM_NAME_MAX
-            && !run.is_empty()
-            && ATEM_MESSAGE.starts_with(&name[run.len()..])
-            && name.len() > run.len()
-        {
-            // The name is complete and a partial `<|message|>` follows.
-            best = best.max(tail.len());
-        }
+    // The first that can still become a switch, not the last: a name may
+    // hold `to=` itself, and the match starts at the outer one.
+    let unresolved = window.match_indices("to=").find(|(index, opener)| {
+        let name = &window[index + opener.len()..];
+        let run = name
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap_or(name.len());
+        let count = name[..run].chars().count();
+        // Either the name (or the bare `to=`) is still streaming, or it
+        // is complete and a partial `<|message|>` follows.
+        count <= ATEM_NAME_MAX
+            && (run == name.len() || (run > 0 && ATEM_MESSAGE.starts_with(&name[run..])))
+    });
+    if let Some((index, _)) = unresolved {
+        best = best.max(window.len() - index);
     }
     // Proper prefixes of `to=` itself: at most a one-chunk delay.
     for prefix in ["t", "to"] {
@@ -2085,6 +2082,8 @@ mod tests {
             rest.content
         );
         assert_eq!(atem_hold_len("send it to=we"), "to=we".len());
+        // A name may hold `to=`: the switch starts at the outer one.
+        assert_eq!(atem_hold_len("a to=xto=y"), "to=xto=y".len());
     }
 
     /// Streaming and one-shot must agree, at every chunk width -- one

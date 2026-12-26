@@ -102,6 +102,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   answered 500. Found by the new fuzz targets (`fuzz/`).
 - **`frink_api::routes::ALL` lists every fixed route.** It lacked
   `/apply-template`, `/sleep`, `/wake_up` and `/is_sleeping`.
+- **A second tool call in one MiniMax-M2 block was lost in a stream.** Its
+  `<invoke>` markup went out as text instead. Whole replies had both.
+- **Malformed tool calls no longer read differently by how the stream was
+  cut**, in the Llama 3, Qwen3-Coder, DeepSeek, MiniMax and muse-glimmer
+  formats.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a
