@@ -15,7 +15,9 @@
 //! them, which is what the CPU version does per row with the loop
 //! order swapped.
 
+use std::collections::BTreeMap;
 use std::ptr::NonNull;
+use std::sync::Mutex;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -488,6 +490,43 @@ pub fn launch_delta_step(
     }
 }
 
+/// A buffer over host pages that somebody else owns.
+struct NoCopy {
+    bytes: usize,
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+}
+
+// SAFETY: `MTLBuffer` may be used from any thread, as for
+// `crate::gpu::SharedMetal`; the bytes behind it are guarded by the
+// contract of `buffer_no_copy`, not by this handle.
+unsafe impl Send for NoCopy {}
+
+/// Address to the buffer wrapping it. One map for the process: an
+/// allocation is wrapped on the thread that runs a step and freed on
+/// whichever thread drops the sequence.
+static WRAPPED: Mutex<BTreeMap<usize, NoCopy>> = Mutex::new(BTreeMap::new());
+
+/// Drops the buffer over the allocation at `ptr`, if there is one. The
+/// allocation's owner calls this before it frees the pages.
+///
+/// A Metal buffer holds the pages it was made over, not the address. When
+/// the address is unmapped and mapped again, a buffer that was kept still
+/// reads and writes the old pages, and the host sees none of it.
+pub fn forget_no_copy(ptr: *const f32) {
+    let gone = WRAPPED.lock().unwrap().remove(&(ptr as usize));
+    // Released outside the lock.
+    drop(gone);
+}
+
+/// Whether [`buffer_no_copy`] still keeps a buffer of `bytes` over `ptr`.
+/// For tests of the allocation's owner.
+pub fn is_wrapped(ptr: *const f32, bytes: usize) -> bool {
+    let wrapped = WRAPPED.lock().unwrap();
+    wrapped
+        .get(&(ptr as usize))
+        .is_some_and(|w| w.bytes == bytes)
+}
+
 /// A host allocation wrapped as a Metal buffer WITHOUT copying it.
 ///
 /// Apple Silicon shares memory between the CPU and the GPU, so a
@@ -497,40 +536,32 @@ pub fn launch_delta_step(
 /// slower, because a 3.1 MB state copied in and out per layer per token
 /// is more traffic than the whole weight read.
 ///
+/// Wrapping host pages is not free: Metal maps them for the GPU, and a
+/// decode token would pay that for every layer. So the buffer is kept by
+/// address until [`forget_no_copy`].
+///
 /// # Safety
 ///
 /// `ptr` must point at `bytes` readable-writable bytes that outlive the
 /// returned buffer, and both `ptr` and `bytes` must be page-aligned.
 /// The caller must not touch those bytes while the GPU is using them,
 /// which here means: the caller holds `&mut` to the allocation across
-/// the whole submission.
+/// the whole submission. Whoever frees the allocation must call
+/// [`forget_no_copy`] first.
 pub unsafe fn buffer_no_copy(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     ptr: *mut f32,
     bytes: usize,
 ) -> Option<Retained<ProtocolObject<dyn MTLBuffer>>> {
-    // Wrapping host pages is not free: Metal maps them for the GPU, and
-    // a decode token would pay that for every layer. The wrapper is
-    // cached by address, which is sound because the buffer IS those
-    // bytes -- there is no copy that could go stale -- and dropped with
-    // the allocation through `forget_no_copy`.
-    /// Address to (byte length, the buffer wrapping it).
-    type WrapCache =
-        std::collections::HashMap<usize, (usize, Retained<ProtocolObject<dyn MTLBuffer>>)>;
-    thread_local! {
-        static WRAPPED: std::cell::RefCell<WrapCache> =
-            std::cell::RefCell::new(WrapCache::new());
-    }
     let key = ptr as usize;
-    if let Some(hit) = WRAPPED.with(|w| {
-        w.borrow()
-            .get(&key)
-            .filter(|(len, _)| *len == bytes)
-            .map(|(_, buf)| buf.clone())
-    }) {
-        return Some(hit);
+    if let Some(hit) = WRAPPED.lock().unwrap().get(&key) {
+        if hit.bytes == bytes {
+            return Some(hit.buffer.clone());
+        }
     }
-    let buf = unsafe {
+    // SAFETY: the caller's contract: `bytes` live, page-aligned bytes at
+    // `ptr` that outlive the buffer. No deallocator, so Metal frees nothing.
+    let buffer = unsafe {
         device.newBufferWithBytesNoCopy_length_options_deallocator(
             NonNull::new(ptr as *mut std::ffi::c_void)?,
             bytes,
@@ -538,8 +569,12 @@ pub unsafe fn buffer_no_copy(
             None,
         )
     }?;
-    WRAPPED.with(|w| w.borrow_mut().insert(key, (bytes, buf.clone())));
-    Some(buf)
+    let kept = NoCopy {
+        bytes,
+        buffer: buffer.clone(),
+    };
+    WRAPPED.lock().unwrap().insert(key, kept);
+    Some(buffer)
 }
 
 /// A token's recurrent tail in ONE command buffer: the delta step, the
@@ -665,5 +700,68 @@ pub unsafe fn launch_gdn_tail_in_place(
         let o =
             std::slice::from_raw_parts(out_buf.contents().as_ptr() as *const f32, out_proj.rows);
         Ok(o.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod no_copy_tests {
+    use super::*;
+
+    extern "C" {
+        fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+        fn munmap(at: *mut u8, len: usize) -> i32;
+    }
+    const READ_WRITE: i32 = 3;
+    const PRIVATE_ANON: i32 = 0x1002;
+    const FIXED: i32 = 0x10;
+    const N: usize = 1 << 14;
+
+    /// The first float at `ptr` after a kernel wrote `silu(1) * v` there.
+    fn gpu_writes(ptr: *mut f32, v: f32) -> f32 {
+        let shared = crate::gpu::shared_metal().expect("Metal device");
+        let device = &shared.device;
+        let one = crate::attn::upload_f32(device, &[1.0; N]).unwrap();
+        let up = crate::attn::upload_f32(device, &[v; N]).unwrap();
+        // SAFETY: `ptr` is a live mapping of `N` floats, whole pages, that
+        // nothing else touches until the wait below.
+        let out = unsafe { buffer_no_copy(device, ptr, N * 4) }.unwrap();
+        let cmd = shared.queue.commandBuffer().unwrap();
+        let enc = cmd.computeCommandEncoder().unwrap();
+        crate::elem::encode_silu_mul(&enc, device, &one, &up, &out, N as u32).unwrap();
+        enc.endEncoding();
+        cmd.commit();
+        crate::dispatch::wait_counted(&cmd);
+        // SAFETY: the mapping is live and the GPU is done with it.
+        unsafe { ptr.read_volatile() }
+    }
+
+    /// An address that is unmapped and mapped again is other memory. The
+    /// buffer is forgotten on another thread than the one that wrapped it,
+    /// which is what a server that drops a sequence does.
+    ///
+    /// Sabotage: make `forget_no_copy` do nothing and the second write
+    /// lands in the pages that are gone.
+    #[test]
+    #[ignore = "needs a Metal device"]
+    fn a_reused_address_is_wrapped_again() {
+        // SAFETY: a fresh private mapping of `N * 4` bytes.
+        let first = unsafe { mmap(std::ptr::null_mut(), N * 4, READ_WRITE, PRIVATE_ANON, -1, 0) };
+        assert!((gpu_writes(first.cast(), 1.0) - 0.731).abs() < 1e-2);
+        let at = first as usize;
+        std::thread::spawn(move || forget_no_copy(at as *const f32))
+            .join()
+            .unwrap();
+        // SAFETY: the mapping made above, which nothing points into now,
+        // and then a new one in the hole it left.
+        let second = unsafe {
+            assert_eq!(munmap(first, N * 4), 0);
+            mmap(first, N * 4, READ_WRITE, PRIVATE_ANON | FIXED, -1, 0)
+        };
+        assert_eq!(first, second);
+        let got = gpu_writes(second.cast(), 2.0);
+        forget_no_copy(second.cast());
+        // SAFETY: the second mapping, forgotten on the line above.
+        unsafe { munmap(second, N * 4) };
+        assert!((got - 1.462).abs() < 1e-2, "the host reads {got}");
     }
 }

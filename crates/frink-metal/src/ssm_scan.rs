@@ -496,6 +496,7 @@ impl PageBuf {
 #[cfg(test)]
 impl Drop for PageBuf {
     fn drop(&mut self) {
+        crate::gdn::forget_no_copy(self.ptr);
         // SAFETY: allocated in `new` with this layout.
         unsafe { std::alloc::dealloc(self.ptr as *mut u8, self.layout) };
     }
