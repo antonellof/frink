@@ -118,6 +118,7 @@ pub struct CudaKvBuffers {
 // on the default stream from one decode thread at a time (server uses
 // spawn_blocking per request).
 unsafe impl Send for CudaKvBuffers {}
+// SAFETY: as `Send`.
 unsafe impl Sync for CudaKvBuffers {}
 
 impl CudaKvBuffers {
@@ -226,7 +227,19 @@ pub fn clear_layer_kv() {
 pub const GQA_DECODE_MAX_HEAD_DIM: usize = 8 * crate::warp::WARP_SIZE;
 
 /// The query shape both launchers require before they touch the device.
-fn check_query(q: &[f32], n_heads: usize, head_dim: usize) -> Result<(), CudaError> {
+/// The kernel reads KV head `h / (n_heads / n_kv_heads)`, which is past
+/// the last one when the counts do not divide.
+fn check_query(
+    q: &[f32],
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+) -> Result<(), CudaError> {
+    if n_kv_heads == 0 || !n_heads.is_multiple_of(n_kv_heads) {
+        return Err(CudaError::Launch(format!(
+            "gqa_decode: {n_heads} heads do not divide over {n_kv_heads} K/V heads"
+        )));
+    }
     if head_dim == 0 || head_dim > GQA_DECODE_MAX_HEAD_DIM {
         return Err(CudaError::Launch(format!(
             "gqa_decode head_dim={head_dim} out of range (1..={GQA_DECODE_MAX_HEAD_DIM})"
@@ -255,7 +268,7 @@ pub fn launch_gqa_decode_resident(
     host_seq: usize,
     softcap: Option<f32>,
 ) -> Result<Vec<f32>, CudaError> {
-    check_query(q, n_heads, head_dim)?;
+    check_query(q, n_heads, n_kv_heads, head_dim)?;
     let row = n_kv_heads * head_dim;
     if host_seq == 0 {
         return Ok(vec![0.0; n_heads * head_dim]);
@@ -310,6 +323,10 @@ pub fn launch_gqa_decode_resident(
         block_dim: (crate::warp::WARP_SIZE as u32, 1, 1),
         shared_mem_bytes: 0,
     };
+    // SAFETY: the arguments are the kernel's, in its order. `check_query`
+    // held the head counts and widths, `append` that `buf` has `seq_len`
+    // rows of `n_kv_heads * head_dim`, and every buffer outlives the
+    // download below, which waits.
     unsafe {
         func.launch(
             cfg,
@@ -349,7 +366,7 @@ pub fn launch_gqa_decode(
     seq_len: usize,
     softcap: Option<f32>,
 ) -> Result<Vec<f32>, CudaError> {
-    check_query(q, n_heads, head_dim)?;
+    check_query(q, n_heads, n_kv_heads, head_dim)?;
     if k_cache.len() != seq_len * n_kv_heads * head_dim
         || v_cache.len() != seq_len * n_kv_heads * head_dim
     {
@@ -381,6 +398,8 @@ pub fn launch_gqa_decode(
         block_dim: (crate::warp::WARP_SIZE as u32, 1, 1),
         shared_mem_bytes: 0,
     };
+    // SAFETY: as in [`launch_gqa_decode_resident`]; K and V were checked to
+    // hold `seq_len` rows.
     unsafe {
         func.launch(
             cfg,
@@ -434,6 +453,17 @@ mod tests {
         for got in [resident, full] {
             let err = format!("{:?}", got.expect_err("too wide"));
             assert!(err.contains("out of range"), "{err}");
+        }
+    }
+
+    /// Three heads over two K/V heads read a third one.
+    #[test]
+    fn head_counts_that_do_not_divide_are_refused() {
+        for (n_heads, n_kv) in [(3, 2), (2, 4), (2, 0)] {
+            let (q, kv) = (vec![0f32; n_heads * 8], vec![0f32; n_kv * 8]);
+            let err = launch_gqa_decode(&q, &kv, &kv, n_heads, n_kv, 8, 1, None);
+            let err = format!("{:?}", err.expect_err("does not divide"));
+            assert!(err.contains("do not divide"), "{err}");
         }
     }
 

@@ -7,6 +7,7 @@
 //! quantized, and every matmul call here dispatches to the fused
 //! dequant+dot kernels in frink-quant.
 
+use batch_out::BatchOut;
 use rayon::prelude::*;
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use frink_quant::ggml_q8_0_mul_mat as plain_q8_0;
 
 use crate::tensor::Tensor;
 
+mod batch_out;
 pub mod gpu_backend;
 mod host_pin;
 pub use host_pin::{host_backend_pinned, pin_host_backend, HostScope};
@@ -627,6 +629,7 @@ static INT_DOT_TEST_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::A
 /// mutates the process environment.
 pub unsafe fn default_cpu_int_dot_on() {
     if std::env::var_os("FRINK_CPU_INT_DOT").is_none() {
+        // SAFETY: the caller's contract: no other thread exists yet.
         unsafe { std::env::set_var("FRINK_CPU_INT_DOT", "1") };
     }
 }
@@ -733,6 +736,19 @@ const _: () = {
     assert!(frink_quant::Q4_KX8_GEMM_NC == frink_quant::Q8K_ACTS_X4_NC);
     assert!(frink_quant::Q5_KX8_GEMM_NC == frink_quant::Q8K_ACTS_X4_NC);
 };
+
+/// Whether interleaved quads of these widths are what `batch` positions
+/// make: full ones, the rest in the last, or none at all. The GEMMs
+/// scatter a quad by its index and its width, and [`BatchActs`] is public,
+/// so quads of another batch would write another task's slots.
+fn quads_cover(widths: impl ExactSizeIterator<Item = usize>, batch: usize) -> bool {
+    let nc = frink_quant::Q8K_ACTS_X4_NC;
+    widths.len() == 0
+        || (widths.len() == batch.div_ceil(nc)
+            && widths
+                .enumerate()
+                .all(|(t, na)| na == nc.min(batch - t * nc)))
+}
 
 pub enum WeightMatrix {
     F32(Tensor),
@@ -1180,7 +1196,10 @@ impl WeightMatrix {
             cols: c,
         }) = shared
         {
-            if acts.len() == batch_size && *c == cols {
+            if acts.len() == batch_size
+                && *c == cols
+                && quads_cover(tiles.iter().map(|t| t.na), batch_size)
+            {
                 return (acts, tiles);
             }
         }
@@ -1208,7 +1227,10 @@ impl WeightMatrix {
             cols: c,
         }) = shared
         {
-            if acts.len() == batch_size && *c == cols {
+            if acts.len() == batch_size
+                && *c == cols
+                && quads_cover(tiles.iter().map(|t| t.na), batch_size)
+            {
                 return (acts, tiles);
             }
         }
@@ -1688,28 +1710,12 @@ impl WeightMatrix {
         acts: &[A],
         dot: fn(&[u8], &A) -> f32,
     ) -> Vec<f32> {
-        #[derive(Clone, Copy)]
-        struct Out(*mut f32);
-        // SAFETY: only carries the pointer into the tasks below, which
-        // write disjoint slots.
-        unsafe impl Send for Out {}
-        // SAFETY: as `Send`.
-        unsafe impl Sync for Out {}
-        impl Out {
-            /// Safety: `idx` in bounds and written by one task only.
-            #[inline]
-            unsafe fn set(self, idx: usize, v: f32) {
-                // SAFETY: the caller's contract.
-                unsafe { *self.0.add(idx) = v };
-            }
-        }
         let mut out = vec![0f32; acts.len() * rows];
-        let out_w = Out(out.as_mut_ptr());
+        let out_w = BatchOut::new(&mut out);
         crate::par::indices(rows, Self::min_rows_per_task(rows), |r| {
             let row = &data[r * row_bytes..(r + 1) * row_bytes];
             for (b, act) in acts.iter().enumerate() {
-                // SAFETY: `b * rows + r < acts.len() * rows`, and row `r`
-                // belongs to this task alone, so no slot is written twice.
+                // SAFETY: row `r` is this task's alone.
                 unsafe { out_w.set(b * rows + r, dot(row, act)) };
             }
         });
@@ -2463,31 +2469,6 @@ impl WeightMatrix {
             return base.apply_batch_as(&transformed, batch_size, None, routed);
         }
 
-        /// Raw pointer to this function's `[batch][rows]` output, shared
-        /// across rayon tasks.
-        ///
-        /// Parallelism is over weight rows, but a row's `batch_size` output
-        /// slots (`out[b * rows + r]` for every `b`) interleave with every
-        /// other row's, so they cannot be handed out as disjoint `&mut`
-        /// chunks. Each task writes only the rows it owns, which keeps the
-        /// writes race-free; this wrapper just carries the pointer across
-        /// the `Send`/`Sync` boundary. Writing straight into the final
-        /// layout kills what used to be here: a `[rows][batch]` staging vec
-        /// (zeroed every call) plus a serial rows × batch transpose after
-        /// the parallel section had already finished.
-        #[derive(Clone, Copy)]
-        struct BatchOut(*mut f32);
-        unsafe impl Send for BatchOut {}
-        unsafe impl Sync for BatchOut {}
-        impl BatchOut {
-            /// Safety: `idx` in bounds, and concurrent tasks never pass
-            /// the same `idx` (they own disjoint row sets).
-            #[inline]
-            unsafe fn set(self, idx: usize, v: f32) {
-                *self.0.add(idx) = v;
-            }
-        }
-
         #[cfg(feature = "metal")]
         {
             if metal_dense_enabled()
@@ -2661,7 +2642,7 @@ impl WeightMatrix {
                 // `r` and scatters `out[b * rows + r]` for every `b`
                 // through `BatchOut`.
                 let mut out = vec![0f32; batch_size * rows];
-                let out_w = BatchOut(out.as_mut_ptr());
+                let out_w = BatchOut::new(&mut out);
 
                 // Prefill INT_DOT: quantize each activation once, then
                 // reuse Q8 packs across all weight rows (llama CPU path).
@@ -2718,6 +2699,8 @@ impl WeightMatrix {
                                                 for j in 0..n {
                                                     let col = (t * nc + j) * rows + g * nrows_g;
                                                     for r in 0..nrows_g {
+                                                        // SAFETY: this task owns these
+                                                        // rows at these positions.
                                                         unsafe {
                                                             out_w.set(col + r, tmp[r * n + j]);
                                                         }
@@ -2756,6 +2739,8 @@ impl WeightMatrix {
                                             );
                                             for (bi, b) in (b0..b1).enumerate() {
                                                 for r in 0..nrows_g {
+                                                    // SAFETY: this task owns these
+                                                    // rows at these positions.
                                                     unsafe {
                                                         out_w.set(
                                                             b * rows + g * nrows_g + r,
@@ -2773,6 +2758,7 @@ impl WeightMatrix {
                                     let r = n_groups * frink_quant::Q8_0X4_NROWS + i;
                                     let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
+                                        // SAFETY: row `r` is this task's alone.
                                         unsafe {
                                             out_w.set(
                                                 b * rows + r,
@@ -2788,6 +2774,7 @@ impl WeightMatrix {
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
+                                        // SAFETY: row `r` is this task's alone.
                                         unsafe {
                                             out_w.set(
                                                 b * rows + r,
@@ -2845,6 +2832,8 @@ impl WeightMatrix {
                                                 for j in 0..n {
                                                     let col = (t * nc + j) * rows + g * nrows_g;
                                                     for r in 0..nrows_g {
+                                                        // SAFETY: this task owns these
+                                                        // rows at these positions.
                                                         unsafe {
                                                             out_w.set(col + r, tmp[r * n + j]);
                                                         }
@@ -2883,6 +2872,8 @@ impl WeightMatrix {
                                             );
                                             for (bi, b) in (b0..b1).enumerate() {
                                                 for r in 0..nrows_g {
+                                                    // SAFETY: this task owns these
+                                                    // rows at these positions.
                                                     unsafe {
                                                         out_w.set(
                                                             b * rows + g * nrows_g + r,
@@ -2900,6 +2891,7 @@ impl WeightMatrix {
                                     let r = n_groups * frink_quant::Q4_0X4_NROWS + i;
                                     let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
+                                        // SAFETY: row `r` is this task's alone.
                                         unsafe {
                                             out_w.set(
                                                 b * rows + r,
@@ -2912,6 +2904,7 @@ impl WeightMatrix {
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
+                                        // SAFETY: row `r` is this task's alone.
                                         unsafe {
                                             out_w.set(
                                                 b * rows + r,
@@ -3013,6 +3006,8 @@ impl WeightMatrix {
                                                 let col = (t * nc + j) * rows
                                                     + g * frink_quant::Q4_KX8_NROWS;
                                                 for r in 0..frink_quant::Q4_KX8_NROWS {
+                                                    // SAFETY: this task owns these
+                                                    // rows at these positions.
                                                     unsafe {
                                                         out_w.set(col + r, tile[r * n + j]);
                                                     }
@@ -3025,6 +3020,7 @@ impl WeightMatrix {
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
+                                        // SAFETY: row `r` is this task's alone.
                                         unsafe {
                                             out_w.set(
                                                 b * rows + r,
@@ -3123,6 +3119,8 @@ impl WeightMatrix {
                                                 let col = (t * nc + j) * rows
                                                     + g * frink_quant::Q5_KX8_NROWS;
                                                 for r in 0..frink_quant::Q5_KX8_NROWS {
+                                                    // SAFETY: this task owns these
+                                                    // rows at these positions.
                                                     unsafe {
                                                         out_w.set(col + r, tile[r * n + j]);
                                                     }
@@ -3141,6 +3139,7 @@ impl WeightMatrix {
                                         let mut tmp = [0f32; frink_quant::Q5_K_GEMM_NC];
                                         frink_quant::gemm_q5_k_q8_row(row, chunk, &mut tmp[..n]);
                                         for (j, v) in tmp[..n].iter().enumerate() {
+                                            // SAFETY: row `r` is this task's alone.
                                             unsafe {
                                                 out_w.set((t * nc + j) * rows + r, *v);
                                             }
@@ -3231,6 +3230,8 @@ impl WeightMatrix {
                                                 let col = (t * nc + j) * rows
                                                     + g * frink_quant::Q6_KX8_NROWS;
                                                 for r in 0..frink_quant::Q6_KX8_NROWS {
+                                                    // SAFETY: this task owns these
+                                                    // rows at these positions.
                                                     unsafe {
                                                         out_w.set(col + r, tile[r * n + j]);
                                                     }
@@ -3254,6 +3255,7 @@ impl WeightMatrix {
                                             &mut tmp[..n],
                                         );
                                         for (j, v) in tmp[..n].iter().enumerate() {
+                                            // SAFETY: row `r` is this task's alone.
                                             unsafe {
                                                 out_w.set((t * nc + j) * rows + r, *v);
                                             }
@@ -3318,6 +3320,7 @@ impl WeightMatrix {
                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
                     for b in 0..batch_size {
                         let x = &x_batch[b * cols..(b + 1) * cols];
+                        // SAFETY: row `r` is this task's alone.
                         unsafe {
                             out_w.set(b * rows + r, Self::dot(*kind, row, x));
                         }
@@ -3334,12 +3337,13 @@ impl WeightMatrix {
                 let packed_row_bytes = cols / 2;
                 let scale_row_bytes = cols / frink_quant::MXFP4_GROUP_SIZE;
                 let mut out = vec![0f32; batch_size * rows];
-                let out_w = BatchOut(out.as_mut_ptr());
+                let out_w = BatchOut::new(&mut out);
                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                     let prow = &packed.as_slice()[r * packed_row_bytes..(r + 1) * packed_row_bytes];
                     let srow = &scale.as_slice()[r * scale_row_bytes..(r + 1) * scale_row_bytes];
                     for b in 0..batch_size {
                         let x = &x_batch[b * cols..(b + 1) * cols];
+                        // SAFETY: row `r` is this task's alone.
                         unsafe {
                             out_w.set(b * rows + r, frink_quant::dot_mxfp4_row_f32(prow, srow, x));
                         }
@@ -5249,6 +5253,50 @@ pub(crate) mod tests {
                 "{kind:?}: mismatched shared acts were not ignored"
             );
         }
+    }
+
+    /// The fields of [`BatchActs`] are public. Quads of a longer batch
+    /// beside one position's activations made the GEMM write past its
+    /// output on an i8mm host.
+    #[test]
+    fn shared_quads_of_another_batch_are_not_used() {
+        let nc = frink_quant::Q8K_ACTS_X4_NC;
+        for widths in [vec![], vec![4], vec![4, 1]] {
+            let batch = widths.iter().sum::<usize>().max(1);
+            assert!(quads_cover(widths.into_iter(), batch));
+        }
+        for (widths, batch) in [(vec![4, 4], 1), (vec![4], 3), (vec![1, 4], 5), (vec![4], 5)] {
+            assert!(!quads_cover(widths.into_iter(), batch));
+        }
+
+        // The quads are read on the integer path only.
+        let _on = ForceIntDot::new(true);
+        let (rows, cols) = (8, 32);
+        let weights: Vec<f32> = (0..rows * cols).map(|i| (i % 13) as f32 - 6.0).collect();
+        let data = frink_quant::quantize_q8_0(&weights);
+        let m = WeightMatrix::Quantized {
+            data: WeightBytes::Owned(data),
+            rows,
+            cols,
+            kind: QuantKind::Q8_0,
+        };
+        let x = vec![0.5f32; cols];
+        let act = || frink_quant::quantize_activations_q8(&x);
+        let four: Vec<_> = (0..nc).map(|_| act()).collect();
+        let shared = BatchActs::Q8 {
+            acts: vec![act()],
+            tiles: (0..16)
+                .map(|_| frink_quant::prepare_q8_acts_x4(&four, cols))
+                .collect(),
+            cols,
+        };
+        let mut owned = Vec::new();
+        let (_, quads) = WeightMatrix::q8_acts(Some(&shared), &x, 1, cols, &mut owned);
+        assert!(quads.is_empty());
+        assert_eq!(
+            m.apply_batch_with_acts(&x, 1, Some(&shared)),
+            m.apply_batch(&x, 1)
+        );
     }
 
     /// The interleaved quads now ride along with the activations, so the

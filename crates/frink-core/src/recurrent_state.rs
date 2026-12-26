@@ -128,6 +128,7 @@ fn page_rounded_bytes(len: usize) -> Option<usize> {
 // sound. A Metal buffer wrapping it is created and consumed inside one
 // call under `&mut`, which is what keeps the GPU's view exclusive.
 unsafe impl Send for AlignedF32 {}
+// SAFETY: as `Send`.
 unsafe impl Sync for AlignedF32 {}
 
 impl AlignedF32 {

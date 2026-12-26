@@ -68,6 +68,8 @@ flag of its tool.
 | cli, server | `--reasoning-effort` | Refused beside a `--chat-template-kwargs` that sets `reasoning_effort` to another value | Same |
 | cli, server | `--reasoning-preserve` | Refused beside a `--chat-template-kwargs` that sets `preserve_reasoning` to the other value. `--no-reasoning-preserve` likewise | Same |
 | cli, server | `-fa` | `on` / `auto` accepted; `off` runs on the CPU with `-ctk f32 -ctv f32` and is refused elsewhere, with `--mmproj`, and for the engines whose attention is their own (MLA, Kimi, GLM-5.2, the encoders). A bare `-fa` means `auto` | llama.cpp's graph without flash attention is written for an f32 cache on the CPU |
+| cli, server | `-lm` | `dio` is refused; `auto` is `mmap`. Locking also covers the packings and widened matrices the CPU computes from, and leaves streamed experts alone. 1-D tensors such as norms are not locked | Direct I/O is used for streamed experts only |
+| bench | `-lm` | As on the CLI; one mode per run | Run the command once per value |
 | bench | `-p` | One value per run; lists and ranges are refused | Run the command once per value |
 | bench | `-n` | One value per run, as `-p` | Same |
 | bench | `-d` | One value per run, as `-p` | Same |
@@ -152,7 +154,7 @@ These have llama.cpp's meaning (differences above): `-m` / `--model`,
 `-co` / `--color`, `--jinja`, `--chat-template`, `--chat-template-file`,
 `--chat-template-kwargs`, `-rea` / `--reasoning`, `--reasoning-effort`,
 `--reasoning-preserve` / `--no-reasoning-preserve`,
-`-fa` / `--flash-attn`, `-st` /
+`-fa` / `--flash-attn`, `-lm` / `--load-mode`, `-st` /
 `--single-turn`, `-e` / `--escape`, `--no-escape`, `--ignore-eos`,
 `--verbose-prompt`, `--rope-scaling`, `--rope-scale`,
 `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx`,
@@ -1263,6 +1265,7 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 `-rea` / `--reasoning`, `--reasoning-effort`,
 `--reasoning-preserve` / `--no-reasoning-preserve`,
 `--no-warmup` (there is no warm-up pass), `-fa` / `--flash-attn`,
+`-lm` / `--load-mode`,
 `-hft` / `--hf-token` (sets `HF_TOKEN` before `-hf` downloads),
 `--offline` / `LLAMA_ARG_OFFLINE` (`-hf` resolves from the cache only),
 `--ssl-key-file` / `--ssl-cert-file` (set `FRINK_TLS_KEY` /
@@ -1518,6 +1521,7 @@ the median and population stddev; each keeps its raw `frink_samples`.)
 | `-ngl/--n-gpu-layers` | `0` (the default) forces CPU; the layer count or more offloads every layer; a partial count is refused |
 | `-c/--ctx-size` | Context size (`0`, the default, is the GGUF's own) |
 | `-fa/--flash-attn` | `auto` (the default), `on`, or `off` on the CPU with `-ctk f32 -ctv f32`; sweeps are refused |
+| `-lm/--load-mode` | `auto` (the default) and `mmap` map the file, `none` reads the weights into memory of their own, `mmap+mlock` and `mlock` also lock them in RAM. `dio` and sweeps are refused |
 | `--list-devices` | Print the devices this build can run on and exit; with the `vulkan` feature, one `Vulkan<i>` row per visible device (frink uses `Vulkan0`), or why there is none |
 | `--no-warmup` | Time every repetition, with no discarded warmup. Refused with `--receipt` |
 | `--delay` | Seconds to sleep before each test |

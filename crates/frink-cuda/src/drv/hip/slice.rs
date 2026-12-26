@@ -231,7 +231,7 @@ macro_rules! scalars {
 }
 scalars!(bool, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64);
 
-// SAFETY (all four): the parameter is the range's 64-bit device
+// SAFETY: for all four impls, the parameter is the range's 64-bit device
 // address, which is what a `T*` kernel parameter is on AMD's 64-bit
 // targets.
 unsafe impl<T: DeviceRepr> DeviceRepr for &CudaSlice<T> {

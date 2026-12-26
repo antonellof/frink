@@ -178,6 +178,8 @@ impl<R: SlabRegion> SlotDevice for SlotSlab<R> {
     }
 }
 
+// SAFETY: `slot_ptr` asserts the slot, `new` checked that the region holds
+// every slot, and the region is owned and never moves (`SlabRegion`).
 unsafe impl<R: SlabRegion> SlotMemory for SlotSlab<R> {
     fn geometry(&self) -> &SlotGeometry {
         &self.geometry
@@ -211,6 +213,7 @@ pub struct HostRegion {
 // remaps. Access to the bytes is serialised by the owner of the slab
 // (see `SlotSlab::write_slot`), not by this handle.
 unsafe impl Send for HostRegion {}
+// SAFETY: as `Send`.
 unsafe impl Sync for HostRegion {}
 
 impl HostRegion {
@@ -223,6 +226,8 @@ impl HostRegion {
     }
 }
 
+// SAFETY: `base` and `len` are the mapping's, which `map` keeps in place
+// until this value is dropped.
 unsafe impl SlabRegion for HostRegion {
     const KIND: &'static str = "host";
 
@@ -248,6 +253,8 @@ impl HostSlotSlab {
     }
 }
 
+// SAFETY: `base` and `len` are those of one shared `MTLBuffer`, which is
+// never resized and lives as long as the slab.
 #[cfg(feature = "metal")]
 unsafe impl SlabRegion for frink_metal::expert_slab::MetalSlab {
     const KIND: &'static str = "metal";

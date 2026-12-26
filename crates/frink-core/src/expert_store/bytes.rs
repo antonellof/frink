@@ -23,6 +23,7 @@ pub(super) struct SlotPool {
 // an `ExpertBytes`, whose existence keeps the slot off the free list.
 // So no read races a write.
 unsafe impl Send for SlotPool {}
+// SAFETY: as `Send`.
 unsafe impl Sync for SlotPool {}
 
 impl SlotPool {
