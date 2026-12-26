@@ -9,7 +9,7 @@
 //! XTC's -- has to come off this one stream in this one order.
 
 use super::penalties::chain_input;
-use super::{filtered_distribution, greedy_choice, SamplingParams};
+use super::{filtered_distribution, greedy_choice, run_chain, SamplingParams};
 use crate::penalty_window::PenaltyWindow;
 
 /// Sets logits a caller wants to forbid to `-inf`, in place, before the
@@ -206,7 +206,14 @@ impl Sampler {
             return (greedy_choice(scores, params, history, xtc_roll), probs);
         }
 
-        let probs = filtered_distribution(&scores, params, history, xtc_roll);
+        let candidates = run_chain(&scores, params, history, xtc_roll);
+        // Few survivors: walk them alone, in the order the distribution
+        // holds them. The rest would add zeros to the running sum, so the
+        // draw lands on the same token.
+        if !want_probs && candidates.len() <= scores.len() / 8 {
+            return (self.draw(candidates.into_draw_list().into_iter()), None);
+        }
+        let probs = candidates.into_distribution(scores.len());
         let chosen = self.sample_from(&probs);
         (chosen, want_probs.then_some(probs))
     }
@@ -225,23 +232,26 @@ impl Sampler {
     /// Draws one index from an already-normalised distribution.
     ///
     pub fn sample_from(&mut self, probs: &[f32]) -> usize {
+        self.draw(probs.iter().copied().enumerate())
+    }
+
+    /// One draw over `(token id, probability)` in the order given.
+    fn draw(&mut self, entries: impl DoubleEndedIterator<Item = (usize, f32)> + Clone) -> usize {
         let draw = self.next_f32();
         let mut cumulative = 0.0f32;
-        for (i, &p) in probs.iter().enumerate() {
+        for (id, p) in entries.clone() {
             cumulative += p;
             if draw < cumulative {
-                return i;
+                return id;
             }
         }
         // Floating-point rounding may leave `draw` fractionally above
         // the final cumulative sum; the last nonzero-probability token
         // is the correct fallback, not index 0.
-        probs
-            .iter()
-            .enumerate()
+        entries
             .rev()
-            .find(|&(_, &p)| p > 0.0)
-            .map(|(i, _)| i)
+            .find(|&(_, p)| p > 0.0)
+            .map(|(id, _)| id)
             .unwrap_or(0)
     }
 }
@@ -250,6 +260,32 @@ impl Sampler {
 mod tests {
     use super::*;
     use crate::sampling::{sampling_distribution, spread_logits};
+
+    /// Drawing from the survivors alone gives the token the whole
+    /// distribution gives, draw for draw.
+    #[test]
+    fn a_draw_from_few_survivors_is_the_draw_from_the_distribution() {
+        let logits: Vec<f32> = (0..2000).map(|i| ((i * 37) % 101) as f32 * 0.07).collect();
+        let window = || PenaltyWindow::new(&[], &[]);
+        for (top_k, top_p, temperature) in [(40, 0.95, 0.8), (7, 1.0, 3.0), (200, 0.5, 1.0)] {
+            let params = SamplingParams {
+                temperature,
+                top_k,
+                top_p,
+                ..SamplingParams::default()
+            };
+            let mut few = Sampler::new(11);
+            let mut whole = Sampler::new(11);
+            let mut seen = std::collections::HashSet::new();
+            for step in 0..400 {
+                let (want, _) = whole.sample_reporting(&logits, &params, window(), None, true);
+                let got = few.sample(&logits, &params, window());
+                assert_eq!(got, want, "top-k {top_k}, draw {step}");
+                seen.insert(got);
+            }
+            assert!(seen.len() > 3, "one token every time proves nothing");
+        }
+    }
 
     ///
     /// This is the reason [`Sampler::xtc_roll`] is conditional rather

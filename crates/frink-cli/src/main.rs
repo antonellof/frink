@@ -1,6 +1,8 @@
 //! frink CLI, llama.cpp-style GGUF completion (`-m`/`-p`/`-n`/…) plus
 //! inspect / presets / smoke / Kimi helpers. See `docs/CLI.md`.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod argv;
 mod batched_bench;
 mod bench_bw;

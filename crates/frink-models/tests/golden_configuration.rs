@@ -15,6 +15,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("checkpoint_receipts", "a real checkpoint at the defaults"),
     ("cpu_pool_token_parity", "two schedulers against each other"),
     ("decode_scheduler_choice", "counts parallel regions"),
+    ("decode_step_allocations", "counts allocations"),
     ("deepseek4_int_dot", "expert budgets against each other"),
     ("forward_enters_the_pool_once", "counts pool entries"),
     ("gemma2_metal_quality_gate", "a real checkpoint on Metal"),

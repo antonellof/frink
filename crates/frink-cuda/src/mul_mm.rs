@@ -15,7 +15,7 @@
 //! What *is* established, and how:
 //!
 //! 1. **It is a port, not a design.** The arithmetic comes from
-//!    `frink-metal`'s `mul_mm_sg_impl` (`crates/frink-metal/src/gpu.rs`),
+//!    `frink-metal`'s `mul_mm_sg_impl` (`crates/frink-metal/src/gpu/mul_mm_sg_src.rs`),
 //!    which is at parity with llama.cpp on Metal and has goldens. The
 //!    per-kind unpack functions in [`crate::mul_mm_kinds`] are
 //!    line-for-line transcriptions of that file's `Q8_0Dequant` /
