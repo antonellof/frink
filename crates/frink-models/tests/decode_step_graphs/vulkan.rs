@@ -67,6 +67,9 @@ const MIN_SERVED: usize = 49;
 ///   the decode body).
 ///   The stack does not take the head; until it does, a quantized head
 ///   costs a second wait per token.
+/// - `gemma_kv_q8` (#970): the same tied Q8_0 head, so the same second
+///   submission. Within rounding: worst 1.6e-2 against a bound of 4.4e-1
+///   on lavapipe (2026-12-26).
 /// - `llama_q2k`, `llama_q3k`, `llama_q41`, `llama_q4k`, `llama_q51`,
 ///   `llama_q5k`, `llama_q6k` (#895): the same cause. Their
 ///   `output.weight` is of the fixture's kind, and no other served
@@ -76,6 +79,7 @@ const MIN_SERVED: usize = 49;
 ///   2.7e-4 of 3.9e-2, 6.3e-5 of 5.5e-2 and 4.8e-5 of 4.1e-2, in that
 ///   order.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
+    "gemma_kv_q8",
     "llama_q2k",
     "llama_q3k",
     "llama_q41",
