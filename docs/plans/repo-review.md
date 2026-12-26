@@ -1,0 +1,110 @@
+# Repository review, 2026-12-26
+
+North-star section I. What a read of the code, the rules, the docs and
+CI found, and the order to fix it in. This is a design doc and not a
+second ranking: correctness and speed work that has an issue is ranked
+in [`north-star.md`](north-star.md) and is not repeated here. Delete
+this file when its last step lands ([ADR 0007](../adr/0007-issues-plans-adrs.md)).
+
+Nothing was timed ([ADR 0006](../adr/0006-measurement.md)). A cost named
+below is a hypothesis until a person measures it.
+
+## Performance
+
+1. **Sampled decode allocates for every token.** A top-k that runs first
+   no longer sorts the whole vocabulary (`Candidates::likeliest`), but
+   the chain still copies the logits (`sampling/penalties.rs`), lists
+   every id, and returns a vocabulary-sized distribution. Keep them as
+   scratch buffers owned by `Sampler`. With `--top-k 0` the full sort
+   stays.
+2. **There is no `[profile.release]`**, so releases build with 16
+   codegen units and no LTO, while `frink-core` calls the `frink-quant`
+   kernels across a crate boundary. Compare thin LTO and
+   `codegen-units = 1` on a quiet host, with the build time beside it.
+3. **CUDA kernels are compiled by NVRTC in every process.**
+   `frink-cuda/src/modules.rs` keeps the PTX in memory only. Cache it on
+   disk, keyed by source hash, target and compiler version.
+4. **A cold model file is read with no advice to the OS.** `--mlock` and
+   `--no-mmap` are not among the accepted llama.cpp flags. Accept them,
+   and look at first-token latency on a cold file.
+5. **No guard on speed that needs no stopwatch.** Pin allocations per
+   decode token, scheduler switches per step (`par::RegionTally`) and
+   the kernel chosen per kind, so CI and agents can see a regression.
+
+## Safety
+
+6. **`unsafe` without `// SAFETY:`.** By a rough count of lines,
+   `frink-quant` has 261 `unsafe` to 39 comments, `frink-core` 168 to
+   75, `frink-metal` 280 to 146. Turn on
+   `clippy::undocumented_unsafe_blocks` a crate at a time.
+7. **Nothing is fuzzed.** The GGUF reader bounds its allocations and
+   checks its arithmetic by hand. Add targets for it, safetensors, the
+   grammar and JSON-schema parsers, the tool-call parsers, and the PNG
+   and JPEG decoders, which read request bytes.
+8. **No Miri and no thread sanitizer** over the scalar twins and
+   `cpu_pool`.
+9. **No supply-chain check in CI**: `cargo-deny` for advisories and
+   licences.
+
+## Structure
+
+10. **Files past the limit of ADR 0008.** The list is in
+    `crates/frink-models/tests/file_sizes.rs`, which fails when a file
+    joins it. Split `frink-server/src/lib.rs`, `generate.rs`,
+    `frink-metal/src/gpu.rs`, `attn.rs` and `frink-quant/src/lib.rs`
+    first, each as a pure move, when no open branch edits it.
+11. **About 270 `allow(clippy::too_many_arguments)`.** Give kernel
+    launches a parameter struct as their file is split.
+12. **Goldens compiled as Rust source**: about 28,000 lines under
+    `tests/common/mmproj_*`. Read them from data files.
+13. **`frink-inference` only re-exports the other crates**, so every
+    internal change breaks its users. Give it a small load, generate and
+    stream API, and run its example on a fixture.
+
+## Rules and docs
+
+14. **`API.md` and the flag tables of `CLI.md` are written by hand.**
+    Hold the route list and the flag list to the code, as `KERNELS.md`
+    and the counts are.
+15. **`multimodal.md` is 2,500 lines, most of it about steps that
+    landed.** Move what lasts into an ADR and keep the steps still open.
+    Error messages cite the file, so its path stays while #407 is open.
+16. **`CHANGELOG.md` is over 7,000 lines.** Split the old versions out
+    by range.
+
+## Cleanup
+
+17. **`allow(dead_code)`.** Most are conditional on a feature or target
+    and are right. The one over `policy::parser` is gone, with what it
+    hid. The others without a condition name an open issue or go: `frink-server`'s `responses.rs`, `mcp.rs`, `journal.rs`,
+    `cache_admin.rs` and `lib.rs`.
+18. **Override variables whose question is answered.** List the
+    `FRINK_*` switches that choose between two code paths, and delete
+    the losing path once a receipt exists. The rayon arm of `par` goes
+    with #27.
+19. **Local branches and worktrees.** Delete the merged ones. The
+    unmerged ones and the ignored directories at the root are the
+    owner's to decide.
+
+## Checked, and not a problem
+
+- The fixture scripts in `scripts/` are all named by a test, a doc or an
+  architecture file. Only `llama_cpp_file_map.py` is not.
+- The `FRINK_*` names missing from `CONFIG.md` are C macros in kernel
+  sources, and a few variables for tests and builds.
+- The variables `CONFIG.md` lists as removed are read by nothing.
+- Stale benchmark rows are marked, and `RESULTS.md` says why they stay.
+- [ADR 0012](../adr/0012-generation-outside-llama-cpp.md) is not in
+  `CLAUDE.md`'s rules because it is still `Proposed`.
+
+## Order
+
+- **Step 0, docs and guards. Landed with this file:** the roadmap brought
+  up to date (open issues it did not rank, finished items, closed issues
+  cited as open), the finished registry plan folded into ADR 0003,
+  `CLAUDE.md`'s missing rule and layout, and the file-size list.
+- **Step 1, begun:** 1, 9, 17, and 2 as a branch for a person to measure.
+- **Step 2:** 5, then 6 and 7.
+- **Step 3:** 8, 10 to 13.
+- **Step 4:** 14 to 16, and 4.
+- **With the next CUDA rental:** 3 and 18.

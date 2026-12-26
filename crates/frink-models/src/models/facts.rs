@@ -1,7 +1,7 @@
 //! [`ArchFacts`]: everything `ModelConfig::from_gguf` knows about an
 //! architecture before it reads the file, in one value.
 //!
-//! Step 1 of `docs/plans/arch-registry-migration.md` (#403). The facts
+//! Part of ADR 0003 (#403). The facts
 //! are built by [`ArchFacts::from_tables`] from the same name-keyed
 //! tables the loader used to call one at a time, so nothing about an
 //! answer changes; what changes is that the loader reads one value, and

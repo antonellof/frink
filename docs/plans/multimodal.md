@@ -1,6 +1,6 @@
 # Multimodal: image input through an mmproj
 
-North-star item 10, issue #407. Read from llama.cpp at the pin
+Issue #407. Read from llama.cpp at the pin
 (`tools/llama_cpp_pin`): `tools/mtmd/` (the library, `models/*.cpp`
 for each projector's graph), `convert_hf_to_gguf.py`'s mmproj writers,
 `tools/mtmd/mtmd-helper.cpp` (how the text model consumes the

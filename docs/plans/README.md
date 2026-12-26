@@ -15,10 +15,9 @@ become ADRs and the plan is deleted; git history is the archive
 
 ## Design docs, one per item in flight
 
-- **[`arch-registry-migration.md`](arch-registry-migration.md)**, one
-  file per architecture (#403, ADR 0003): the flow of architecture
-  identity, the target types, and the steps that each change no
-  behaviour.
+- **[`repo-review.md`](repo-review.md)**, the review of 2026-12-26: what
+  it found in the code, the rules and the docs, what was checked, and
+  the order to fix it in.
 - **[`out-of-core-moe.md`](out-of-core-moe.md)**, running a MoE whose
   weights exceed RAM (#406).
 - **[`deepseek4.md`](deepseek4.md)**, DeepSeek-V4 and V4.1 on their

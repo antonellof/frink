@@ -235,6 +235,8 @@ impl ToolCallFormat {
         }
     }
 
+    /// The format a golden names. Only tests read one by name.
+    #[cfg(test)]
     pub fn parse(name: &str) -> Option<ToolCallFormat> {
         match name {
             "qwen" | "qwen25" => Some(ToolCallFormat::Qwen25),
@@ -772,10 +774,6 @@ impl ToolCallParser {
     /// See [`ToolCall::has_id`], of the last call once the reply ended.
     pub(crate) fn last_has_id(&self) -> bool {
         self.last_has_id
-    }
-
-    pub fn format(&self) -> ToolCallFormat {
-        self.format
     }
 
     /// Whether `text` could contain a call in *any* known format.
@@ -2667,18 +2665,6 @@ fn parse_loose(text: &str) -> Value {
         // string it already was.
         Ok(Value::String(_)) | Err(_) => Value::String(text.to_string()),
         Ok(value) => value,
-    }
-}
-
-/// Re-serialize an arguments payload, or wrap it if it is not an
-/// object.
-fn normalize_arguments(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match serde_json::from_str::<Value>(trimmed) {
-        Ok(value @ Value::Object(_)) => {
-            serde_json::to_string(&value).unwrap_or_else(|_| "{}".into())
-        }
-        _ => "{}".to_string(),
     }
 }
 
