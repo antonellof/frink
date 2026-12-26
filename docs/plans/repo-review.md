@@ -57,9 +57,10 @@ below is a hypothesis until a person measures it.
    and both report a race when the pool's orderings are relaxed. Miri
    cannot run the SIMD kernels or map a file, and the scalar twins are
    safe code, so it goes no further.
-9. **Supply chain.** `cargo deny` runs in CI (`deny.toml`). Its first run
-   found twelve published advisories in the locked HTTP, TLS and JSON
-   crates. A scheduled run would find the next ones without a push.
+9. **Supply chain.** `cargo deny` runs in CI (`deny.toml`), and its
+   advisories daily (`.github/workflows/advisories.yml`), so a new one is
+   seen without a push. The first run found twelve published advisories
+   in the locked HTTP, TLS and JSON crates.
 
 ## Structure
 
