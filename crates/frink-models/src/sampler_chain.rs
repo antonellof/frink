@@ -61,14 +61,37 @@ impl Candidates {
     }
 
     /// What [`Self::new`] followed by [`Self::top_k`] of `keep` leaves,
-    /// sorting only the `keep` candidates that stay. The order is total
-    /// (logit, then id), so there is one such list and both ways reach it.
+    /// without listing the vocabulary. The order is total (logit, then
+    /// id), so there is one such list and both ways reach it.
+    ///
+    /// One pass holds at most `2 * keep` ids. Each time they fill up, the
+    /// better half stays and its worst logit is the bar from there on. An
+    /// equal logit does not pass it: a later id loses the tie.
     pub(crate) fn likeliest(logits: &[f32], keep: usize) -> Self {
         let by_rank = |&a: &usize, &b: &usize| logits[b].total_cmp(&logits[a]).then(a.cmp(&b));
-        let mut ids: Vec<usize> = (0..logits.len()).collect();
-        if keep < ids.len() {
-            ids.select_nth_unstable_by(keep, by_rank);
+        let mut ids: Vec<usize>;
+        if keep == 0 || keep >= logits.len() {
+            ids = (0..logits.len()).collect();
             ids.truncate(keep);
+        } else {
+            let room = keep.saturating_mul(2);
+            ids = Vec::with_capacity(room.min(logits.len()));
+            let mut bar: Option<f32> = None;
+            for (id, logit) in logits.iter().enumerate() {
+                if bar.is_some_and(|b| logit.total_cmp(&b).is_le()) {
+                    continue;
+                }
+                ids.push(id);
+                if ids.len() == room {
+                    let (_, &mut worst, _) = ids.select_nth_unstable_by(keep - 1, by_rank);
+                    ids.truncate(keep);
+                    bar = Some(logits[worst]);
+                }
+            }
+            if ids.len() > keep {
+                ids.select_nth_unstable_by(keep, by_rank);
+                ids.truncate(keep);
+            }
         }
         ids.sort_unstable_by(by_rank);
         let ordered: Vec<f32> = ids.iter().map(|&i| logits[i]).collect();
@@ -467,6 +490,15 @@ impl Candidates {
         }
     }
 
+    /// The live candidates and their probabilities, by ascending id: the
+    /// entries of [`Self::into_distribution`] that can be drawn.
+    pub(crate) fn into_draw_list(mut self) -> Vec<(usize, f32)> {
+        self.softmax();
+        let mut list: Vec<_> = self.ids.into_iter().zip(self.probs).collect();
+        list.sort_unstable_by_key(|&(id, _)| id);
+        list
+    }
+
     /// The surviving candidates as a full-vocabulary distribution:
     /// softmaxed over the survivors, scattered back to token ids, zero
     /// everywhere the chain filtered out.
@@ -495,9 +527,9 @@ mod tests {
         logits[8] = f32::INFINITY;
         logits[9] = f32::NAN;
         logits[10] = -0.0;
-        for k in [1, 2, 22, 40, 499, 500, 501] {
+        for k in [0, 1, 2, 22, 40, 249, 250, 251, 499, 500, 501] {
             let mut sorted = Candidates::new(&logits);
-            sorted.top_k(k);
+            sorted.truncate(k);
             let selected = Candidates::likeliest(&logits, k);
             assert_eq!(selected.ids, sorted.ids, "k = {k}");
             let bits = |c: &Candidates| c.logits.iter().map(|l| l.to_bits()).collect::<Vec<_>>();

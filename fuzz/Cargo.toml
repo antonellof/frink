@@ -1,0 +1,59 @@
+# Outside the workspace: libFuzzer needs nightly and nothing here ships.
+[package]
+name = "frink-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+frink-gguf = { path = "../crates/frink-gguf" }
+frink-safetensors = { path = "../crates/frink-safetensors" }
+frink-models = { path = "../crates/frink-models" }
+
+# The release profile's speed with debug's overflow checks.
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "gguf"
+path = "fuzz_targets/gguf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "safetensors"
+path = "fuzz_targets/safetensors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gbnf"
+path = "fuzz_targets/gbnf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_schema"
+path = "fuzz_targets/json_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image"
+path = "fuzz_targets/image.rs"
+test = false
+doc = false
+bench = false

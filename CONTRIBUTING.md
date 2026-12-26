@@ -109,6 +109,9 @@ git config core.hooksPath .githooks
   `decode_step_graphs::metal_decode_matches_cpu_and_llama_cpp`
   (`--ignored`, needs a GPU).
 
+A change to a parser of untrusted input also gets a few minutes of its
+fuzz target ([`fuzz/README.md`](fuzz/README.md)); a new parser gets a target.
+
 ## Adding a model architecture
 
 An architecture not on an audited list is refused, and each refusal

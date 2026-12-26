@@ -30,7 +30,7 @@ implement it), with a message that names the field or the problem.
 | `GET /v1/stream/{request_id}` · `GET /v1/stream/{request_id}/poll` | Reconnect into a resumable stream, over SSE or JSON (see [Resumable streams](#resumable-streams)) |
 | `GET /v1/cache/status` · `POST /v1/cache/rebuild` | KV pool geometry and re-split (see [Cache pools and a clean stop](#cache-pools-and-a-clean-stop)) |
 | `GET /v1/conversations` · `POST /v1/conversations` | Server-side transcripts: list newest first, or create |
-| `GET`/`POST /v1/conversations/{conversation_id}` | Read one with its messages, or rename, retarget and append |
+| `GET /v1/conversations/{conversation_id}` · `POST /v1/conversations/{conversation_id}` | Read one with its messages, or rename, retarget and append |
 | `POST /v1/conversations/{conversation_id}/delete` | Delete. A POST suffix, because the CORS allow-list is `GET, POST` |
 | `POST /v1/admin/prepare-stop` | Close admission, seal the accounting, write the receipt |
 | `POST /slots/{id_slot}?action=save\|restore\|erase` | llama.cpp's slot save/restore. Needs `--slot-save-path` and `FRINK_PREFIX_CACHE_ENTRIES` (see [Slot save and restore](#slot-save-and-restore)) |

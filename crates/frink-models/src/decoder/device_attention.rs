@@ -244,18 +244,7 @@ impl Decoder {
             };
             let (k, v): (&[f32], &[f32]) = match &widened {
                 Some((k, v)) => (k, v),
-                None => {
-                    let (k, v) = (&cache.k.as_f32()?[..width], &cache.v.as_f32()?[..width]);
-                    // SAFETY-free: `k`/`v` are immutable borrows of other
-                    // fields, which the compiler cannot see through a single
-                    // `&mut cache`, so they are taken first.
-                    unsafe {
-                        (
-                            std::slice::from_raw_parts(k.as_ptr(), k.len()),
-                            std::slice::from_raw_parts(v.as_ptr(), v.len()),
-                        )
-                    }
-                }
+                None => (&cache.k.as_f32()?[..width], &cache.v.as_f32()?[..width]),
             };
             let mirror = cache.metal_attn.as_mut()?;
             mirror.upload_from_host(k, v, rows).ok()?;

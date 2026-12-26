@@ -27,9 +27,12 @@ below is a hypothesis until a person measures it.
 4. **A cold model file is read with no advice to the OS.** `--mlock` and
    `--no-mmap` are not among the accepted llama.cpp flags. Accept them,
    and look at first-token latency on a cold file.
-5. **No guard on speed that needs no stopwatch.** Pin allocations per
-   decode token, scheduler switches per step (`par::RegionTally`) and
-   the kernel chosen per kind, so CI and agents can see a regression.
+5. **Guards on speed that need no stopwatch.** Scheduler switches were
+   already held by `tests/decode_scheduler_choice.rs`, which the first
+   draft of this review missed. Allocations per decode step now are too,
+   by `tests/decode_step_allocations.rs`: 55 a layer for each token, all
+   of which could be reused buffers. The kernel chosen per kind is still
+   to pin.
 
 ## Safety
 
@@ -37,12 +40,17 @@ below is a hypothesis until a person measures it.
    `frink-quant` has 261 `unsafe` to 39 comments, `frink-core` 168 to
    75, `frink-metal` 280 to 146. Turn on
    `clippy::undocumented_unsafe_blocks` a crate at a time.
-7. **Nothing is fuzzed.** The GGUF reader bounds its allocations and
-   checks its arithmetic by hand. Add targets for it, safetensors, the
-   grammar and JSON-schema parsers, the tool-call parsers, and the PNG
-   and JPEG decoders, which read request bytes.
-8. **No Miri and no thread sanitizer** over the scalar twins and
-   `cpu_pool`.
+7. **Nothing was fuzzed.** [`fuzz/`](../../fuzz/README.md) has targets
+   for GGUF, safetensors, the grammar and JSON-schema parsers and the
+   PNG and JPEG decoders, run weekly. The first run found one bug, a
+   panic on a PNG palette with a cut colour, now refused. The tool-call
+   parsers, private to the server, are held by
+   `policy::parser::hostile` instead.
+8. **Miri and the thread sanitizer run over `cpu_pool`**, weekly and on
+   a change to it (`.github/workflows/sanitizers.yml`). Both are clean,
+   and both report a race when the pool's orderings are relaxed. Miri
+   cannot run the SIMD kernels or map a file, and the scalar twins are
+   safe code, so it goes no further.
 9. **No supply-chain check in CI**: `cargo-deny` for advisories and
    licences.
 
@@ -50,27 +58,32 @@ below is a hypothesis until a person measures it.
 
 10. **Files past the limit of ADR 0008.** The list is in
     `crates/frink-models/tests/file_sizes.rs`, which fails when a file
-    joins it. Split `frink-server/src/lib.rs`, `generate.rs`,
-    `frink-metal/src/gpu.rs`, `attn.rs` and `frink-quant/src/lib.rs`
-    first, each as a pure move, when no open branch edits it.
+    joins it. `frink-quant/src/lib.rs`, `frink-metal/src/gpu.rs` and
+    `attn.rs`, the largest outside the server, are split. Next:
+    `frink-server/src/lib.rs` and `generate.rs`, each as a pure move,
+    when no open branch edits it.
 11. **About 270 `allow(clippy::too_many_arguments)`.** Give kernel
     launches a parameter struct as their file is split.
-12. **Goldens compiled as Rust source**: about 28,000 lines under
-    `tests/common/mmproj_*`. Read them from data files.
+12. **Goldens compiled as Rust source: left as they are.** About 28,000
+    lines under `tests/common/mmproj_*`, but a suite with 10,000 of them
+    compiles in 0.40 s against 0.44 s for one with 15, and the oracle
+    rewrites the constants in place.
 13. **`frink-inference` only re-exports the other crates**, so every
     internal change breaks its users. Give it a small load, generate and
     stream API, and run its example on a fixture.
 
 ## Rules and docs
 
-14. **`API.md` and the flag tables of `CLI.md` are written by hand.**
-    Hold the route list and the flag list to the code, as `KERNELS.md`
-    and the counts are.
+14. **`API.md` and `CLI.md` against the code.** The flags were already
+    held both ways by `frink-cli/tests/documented_flags.rs`, which the
+    first draft of this review missed. The endpoint table now is too, by
+    `frink-server/tests/documented_routes.rs`. The request fields of
+    `API.md` are still written by hand.
 15. **`multimodal.md` is 2,500 lines, most of it about steps that
     landed.** Move what lasts into an ADR and keep the steps still open.
     Error messages cite the file, so its path stays while #407 is open.
-16. **`CHANGELOG.md` is over 7,000 lines.** Split the old versions out
-    by range.
+16. **`CHANGELOG.md` was over 7,000 lines.** Releases up to 0.69 are in
+    [`docs/changelog/`](../changelog/), by range.
 
 ## Cleanup
 
