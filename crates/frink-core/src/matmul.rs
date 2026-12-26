@@ -99,11 +99,13 @@ pub fn rms_scale(x: &[f32], eps: f32) -> f32 {
 
 #[inline]
 fn mul3_scale(x: &[f32], w: &[f32], scale: f32, out: &mut [f32]) {
-    debug_assert_eq!(x.len(), w.len());
-    debug_assert_eq!(x.len(), out.len());
+    // The SIMD arms go through raw pointers, so these hold in release.
+    assert_eq!(x.len(), w.len());
+    assert_eq!(x.len(), out.len());
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present and the lengths are equal.
             unsafe { mul3_scale_neon(x, w, scale, out) };
             return;
         }
@@ -111,6 +113,7 @@ fn mul3_scale(x: &[f32], w: &[f32], scale: f32, out: &mut [f32]) {
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: the features are present and the lengths are equal.
             unsafe { mul3_scale_avx2(x, w, scale, out) };
             return;
         }

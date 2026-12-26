@@ -24,9 +24,11 @@ below is a hypothesis until a person measures it.
 3. **CUDA kernels are compiled by NVRTC in every process.**
    `frink-cuda/src/modules.rs` keeps the PTX in memory only. Cache it on
    disk, keyed by source hash, target and compiler version.
-4. **A cold model file is read with no advice to the OS.** `--mlock` and
-   `--no-mmap` are not among the accepted llama.cpp flags. Accept them,
-   and look at first-token latency on a cold file.
+4. **A cold model file is read with no advice to the OS**, where
+   llama.cpp prefetches it. `--load-mode` is accepted now but for `dio`;
+   the pinned llama.cpp has no `--mlock` or `--no-mmap`, as the first
+   draft of this review said. Left: first-token latency on a cold file,
+   which needs a measurement.
 5. **Guards on speed that need no stopwatch.** Scheduler switches were
    already held by `tests/decode_scheduler_choice.rs`, which the first
    draft of this review missed. Allocations per decode step now are too,
@@ -36,12 +38,14 @@ below is a hypothesis until a person measures it.
 
 ## Safety
 
-6. **`unsafe` without `// SAFETY:`.** `clippy::undocumented_unsafe_blocks`
-   is on in `frink-quant`, `frink-metal` and five more crates. Left:
-   `frink-core` and `frink-cuda`. Writing the comments found lengths that were checked in debug builds only (`frink-quant`),
-   a public `seq_len` that could send a read past a KV store, and
-   no-copy buffers that outlived their pages (`frink-metal`). Host copies
-   in `frink-metal` now go through `host_copy.rs`, which checks them.
+6. **`unsafe` without `// SAFETY:`.** Done:
+   `clippy::undocumented_unsafe_blocks` is on in every crate that has
+   `unsafe`. Writing the comments found lengths that were checked in
+   debug builds only (`frink-quant`, `frink-core`), a public `seq_len`
+   that could send a read past a KV store, no-copy buffers that outlived
+   their pages (`frink-metal`), shared activation quads of another batch
+   that sent a write past the output (`frink-core`), and launches wider
+   than their buffers (`frink-cuda`). All are checked now.
 7. **Nothing was fuzzed.** [`fuzz/`](../../fuzz/README.md) has targets
    for GGUF, safetensors, the grammar and JSON-schema parsers and the
    PNG and JPEG decoders, run weekly. The first run found one bug, a

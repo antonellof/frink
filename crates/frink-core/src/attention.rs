@@ -34,16 +34,19 @@ pub use score::{per_width, Score};
 /// float noise -- which the online-softmax path already tolerates.
 #[inline]
 fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len());
+    // The SIMD arms read both through raw pointers, so this holds in release.
+    assert_eq!(a.len(), b.len());
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present and the lengths are equal.
             return unsafe { dot_f32_neon(a, b) };
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: the features are present and the lengths are equal.
             return unsafe { dot_f32_avx2(a, b) };
         }
     }
@@ -112,10 +115,12 @@ unsafe fn hsum256_ps(acc: std::arch::x86_64::__m256) -> f32 {
 /// which never rescales what is already accumulated).
 #[inline]
 fn axpy(out: &mut [f32], v: &[f32], p: f32) {
-    debug_assert_eq!(out.len(), v.len());
+    // As in [`dot_f32`].
+    assert_eq!(out.len(), v.len());
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present and the lengths are equal.
             unsafe { axpy_neon(out, v, p) };
             return;
         }
@@ -123,6 +128,7 @@ fn axpy(out: &mut [f32], v: &[f32], p: f32) {
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: the features are present and the lengths are equal.
             unsafe { axpy_avx2(out, v, p) };
             return;
         }
@@ -175,6 +181,7 @@ fn scale_inplace(x: &mut [f32], s: f32) {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present; it stays inside `x`.
             unsafe { scale_inplace_neon(x, s) };
             return;
         }
@@ -182,6 +189,7 @@ fn scale_inplace(x: &mut [f32], s: f32) {
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: the feature is present; it stays inside `x`.
             unsafe { scale_inplace_avx2(x, s) };
             return;
         }
@@ -934,7 +942,10 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
     // the block; the raw pointer only bridges Send/Sync -- tasks write
     // disjoint `(query, head)` slices.
     struct OutPtr(*mut f32);
+    // SAFETY: only carries the pointer into the tasks below, which write
+    // disjoint slices of `out` and are done before it is returned.
     unsafe impl Send for OutPtr {}
+    // SAFETY: as `Send`.
     unsafe impl Sync for OutPtr {}
     impl OutPtr {
         /// Safety: no two concurrent callers may overlap `[off, off+len)`.
@@ -1062,6 +1073,7 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
             if l > 0.0 {
                 scale_inplace(out_h, 1.0 / l);
             }
+            // SAFETY: block and head are this task's alone, and `b < n_q`, `h < n_heads`.
             unsafe {
                 out_w.write(b * out_stride + h * v_head_dim, out_h);
             }
@@ -1117,12 +1129,14 @@ fn softmax_row_exp_sum(x: &mut [f32]) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present; it stays inside `x`.
             return unsafe { softmax_row_exp_sum_neon(x) };
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: the features are present; it stays inside `x`.
             return unsafe { softmax_row_exp_sum_avx2(x) };
         }
     }
@@ -1423,6 +1437,7 @@ fn qk_tile(
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present and the asserts above hold.
             unsafe {
                 qk_tile_neon(
                     q_tile, n_b, head_dim, k, k_off, k_stride, span, scale, scores,
@@ -1434,6 +1449,7 @@ fn qk_tile(
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: the features are present and the asserts above hold.
             unsafe {
                 qk_tile_avx2(
                     q_tile, n_b, head_dim, k, k_off, k_stride, span, scale, scores,
@@ -1776,6 +1792,7 @@ fn pv_tile(
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: the feature is present and the asserts above hold.
             unsafe { pv_tile_neon(p, n_b, span, v, v_off, v_stride, head_dim, acc) };
             return;
         }
@@ -1783,6 +1800,7 @@ fn pv_tile(
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: the features are present and the asserts above hold.
             unsafe { pv_tile_avx2(p, n_b, span, v, v_off, v_stride, head_dim, acc) };
             return;
         }

@@ -44,6 +44,7 @@ pub const LLAMA_ENV_FLAGS: &[(&str, &str)] = &[
     ("LLAMA_ARG_CACHE_TYPE_V", "ctv"),
     ("LLAMA_ARG_JINJA", "jinja"),
     ("LLAMA_ARG_FLASH_ATTN", "flash-attn"),
+    ("LLAMA_ARG_LOAD_MODE", "load-mode"),
     ("LLAMA_ARG_HOST", "host"),
     ("LLAMA_ARG_PORT", "port"),
     ("LLAMA_ARG_THREADS", "threads"),

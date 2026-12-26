@@ -192,6 +192,7 @@ pub(crate) fn enqueue_matvec_in(
     ),
     CudaError,
 > {
+    launch.check(input.len())?;
     if let Some(kind) = dp4a_route(launch.fn_name, launch.n_blocks_per_row, input.len(), 0, 1) {
         return crate::dp4a_launch::enqueue_dp4a(dev, kind, launch, input);
     }
@@ -420,6 +421,7 @@ pub(crate) fn enqueue_matvec_at(
 > {
     use crate::drv::LaunchAsync;
 
+    launch.check(crate::drv::DeviceSlice::len(d_x))?;
     let plan = matvec_launch_plan(
         launch.fn_name,
         launch.kernel_src,
@@ -442,6 +444,9 @@ pub(crate) fn enqueue_matvec_at(
     // `rows`.
     let mut d_out = unsafe { alloc_out(dev, launch.rows, "matvec output") }?;
 
+    // SAFETY: the arguments are the kernel's, in its order. `check` held
+    // the weights and the activation to the launch's shape, and `d_out`
+    // holds `rows` floats.
     unsafe {
         func.launch(
             cfg,
@@ -498,6 +503,41 @@ pub struct MatvecLaunch<'a> {
     pub rows: usize,
     pub row_bytes: usize,
     pub n_blocks_per_row: usize,
+}
+
+impl MatvecLaunch<'_> {
+    /// The kernel reads `rows` rows of `row_bytes` from the weights, and
+    /// `n_blocks_per_row` blocks from each row and from the activation.
+    fn check(&self, x_len: usize) -> Result<(), CudaError> {
+        let refuse = |what: String| Err(CudaError::Launch(format!("{}: {what}", self.fn_name)));
+        let need = self.rows.checked_mul(self.row_bytes);
+        if need.is_none_or(|n| n > self.weights.len()) {
+            return refuse(format!(
+                "{} weight bytes do not hold {} rows of {}",
+                self.weights.len(),
+                self.rows,
+                self.row_bytes
+            ));
+        }
+        let kind = crate::matvec_kinds::KINDS
+            .iter()
+            .find(|k| k.fn_name == self.fn_name)
+            .and_then(|k| crate::mul_mm::kind_by_name(k.name));
+        let Some(kind) = kind else {
+            return Ok(());
+        };
+        let n = self.n_blocks_per_row;
+        if n.checked_mul(kind.block_elems).is_none_or(|e| e > x_len)
+            || n.checked_mul(kind.block_bytes)
+                .is_none_or(|b| b > self.row_bytes)
+        {
+            return refuse(format!(
+                "{n} blocks a row do not fit {x_len} activations and {} row bytes",
+                self.row_bytes
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Uploads `x` once, enqueues N matvec kernels (resident weights), then
@@ -575,4 +615,45 @@ pub fn launch_dense_ffn_swiglu(
     let (d_out, _wd) = enqueue_matvec(&dev, down, &d_act)?;
 
     crate::xfer::dtoh(&dev, "ffn out download", &d_out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a device: the shapes a kernel would read past.
+    #[test]
+    fn a_launch_past_its_buffers_is_refused() {
+        let kind = crate::matvec_kinds::KINDS
+            .iter()
+            .find(|k| k.fn_name == "q8_0_matvec")
+            .unwrap();
+        let weights = vec![0u8; 2 * 68];
+        let of = |rows, row_bytes, n_blocks_per_row| MatvecLaunch {
+            kernel_src: kind.source(),
+            module_name: kind.module_name,
+            fn_name: kind.fn_name,
+            weights: &weights,
+            rows,
+            row_bytes,
+            n_blocks_per_row,
+        };
+        assert!(of(2, 68, 2).check(64).is_ok());
+        for (launch, x_len) in [
+            (of(3, 68, 2), 64),
+            (of(usize::MAX, 68, 2), 64),
+            (of(2, 68, 2), 63),
+            (of(2, 34, 2), 64),
+        ] {
+            assert!(launch.check(x_len).is_err());
+        }
+    }
+
+    /// Every kernel's block shape is known, so `check` skips none.
+    #[test]
+    fn every_matvec_kind_has_a_block_shape() {
+        for k in crate::matvec_kinds::KINDS {
+            assert!(crate::mul_mm::kind_by_name(k.name).is_some(), "{}", k.name);
+        }
+    }
 }

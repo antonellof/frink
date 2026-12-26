@@ -161,6 +161,7 @@ struct Shared {
 //   - `Job::ptr` is a pointer to a closure that, per `CpuPool::run`,
 //     outlives every worker's use of it.
 unsafe impl Sync for Shared {}
+// SAFETY: as `Sync`.
 unsafe impl Send for Shared {}
 
 impl Shared {

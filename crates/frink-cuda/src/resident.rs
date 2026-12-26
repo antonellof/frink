@@ -41,6 +41,7 @@ use frink_quant::fingerprint::WeightFingerprint;
 // SAFETY: slices live on the process-wide shared CudaDevice and are
 // only read by kernels; same sharing model as Metal's ResidentWeightBuffer.
 unsafe impl<T> Send for ResidentCuda<T> {}
+// SAFETY: as `Send`.
 unsafe impl<T> Sync for ResidentCuda<T> {}
 
 type CacheMap<T> = HashMap<(usize, usize), Arc<ResidentCuda<T>>>;

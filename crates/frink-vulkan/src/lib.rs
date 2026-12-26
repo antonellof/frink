@@ -46,6 +46,8 @@
 //! - [`dispatch`] -- one typed entry point per kind, each held against
 //!   its `frink_quant` scalar twin on a real device.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod select;
 pub mod shaders;
 

@@ -7,6 +7,7 @@
 
 use clap::Args;
 use frink_core::attention::FlashAttn;
+use frink_core::load_mode::{LoadMode, LOAD_MODE_ENV};
 
 use frink_models::{deepseek_v4_pro, glm_5_2, kimi_k3, Decoder};
 
@@ -153,6 +154,12 @@ pub struct BenchCmd {
     /// configuration.
     #[arg(long = "flash-attn", visible_alias = "fa", value_name = "MODE")]
     pub flash_attn: Option<String>,
+    /// How weights are held, llama.cpp's `-lm`: `auto` (the default) or
+    /// `mmap` keep them mapped from the file, `none` reads them into
+    /// memory of their own, and `mmap+mlock` and `mlock` do the same and
+    /// lock them in RAM. `dio` is refused.
+    #[arg(long = "load-mode", visible_alias = "lm", value_name = "MODE", value_parser = LoadMode::parse)]
+    pub load_mode: Option<LoadMode>,
     /// Print the devices this build can run on and exit, llama-bench's
     /// `--list-devices`.
     #[arg(long = "list-devices", default_value_t = false)]
@@ -327,6 +334,7 @@ impl BenchCmd {
             receipt,
             max_load,
             flash_attn,
+            load_mode,
             list_devices,
             no_warmup,
             delay,
@@ -342,6 +350,10 @@ impl BenchCmd {
         if list_devices {
             frink_models::devices::print_available_devices();
             return Ok(());
+        }
+        if let Some(mode) = load_mode {
+            // SAFETY: single-threaded, before any model is loaded.
+            unsafe { std::env::set_var(LOAD_MODE_ENV, mode.name()) };
         }
         if let Some(mode) = &flash_attn {
             let mode = bench_flash_attn(mode)?;

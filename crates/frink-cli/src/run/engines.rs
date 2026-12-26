@@ -563,6 +563,7 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         no_reasoning_preserve: _,
         template_flags: _,
         flash_attn: _,
+        load_mode: _, // checked as it is parsed
         hf_token: _,
         show_timings: _,
         no_show_timings: _,

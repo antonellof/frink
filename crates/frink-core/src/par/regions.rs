@@ -56,6 +56,7 @@ impl<T> SendPtr<T> {
 // is required at every call site, which is what makes moving those
 // sub-slices onto worker threads sound.
 unsafe impl<T: Send> Send for SendPtr<T> {}
+// SAFETY: as `Send`.
 unsafe impl<T: Send> Sync for SendPtr<T> {}
 
 /// The half-open item range task `t` of a `(per, n)` split covers.

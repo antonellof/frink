@@ -216,6 +216,7 @@ pub fn delta_chunk(
     // SAFETY: see above; the pointer is only ever written at indices
     // belonging to the writing task's head.
     unsafe impl Send for HeadOut {}
+    // SAFETY: as `Send`.
     unsafe impl Sync for HeadOut {}
 
     let out_ptr = HeadOut(out.as_mut_ptr());

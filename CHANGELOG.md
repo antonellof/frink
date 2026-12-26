@@ -19,6 +19,25 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **`-lm` / `--load-mode`** on `frink`, `frink-server`
+  (`LLAMA_ARG_LOAD_MODE`) and `frink bench`: `auto` and `mmap` keep the
+  weights mapped, as before, `none` reads them into memory of their own,
+  and `mmap+mlock` and `mlock` lock them in RAM, with the repacked copies
+  the CPU computes from. `dio` is refused.
+
+### Fixed
+
+- **A batched CPU matmul no longer trusts the shared activations it is
+  given.** `BatchActs` is public, and quads of a longer batch beside one
+  position's activations made `apply_batch_with_acts` write past its
+  output. They are quantized again now, and every write is checked.
+  frink builds the two together, so no model or request reaches this.
+- **`frink-cuda`'s matvec and `gqa_decode` launches check their shape.**
+  Weights or activations shorter than the launch says, or head counts that
+  do not divide, are an error; the kernel read past its buffers.
+
 ## [0.81.0] - 2026-12-26
 
 ### Added
