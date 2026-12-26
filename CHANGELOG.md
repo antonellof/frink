@@ -42,7 +42,8 @@ are the ones worth reading twice.
 ### Changed
 
 - **Sampling with a top-k sorts only the candidates it keeps**, not the
-  whole vocabulary, for every token. The tokens drawn are the same. Not
+  whole vocabulary, for every token, and draws from them without building
+  a vocabulary-sized distribution. The tokens drawn are the same. Not
   measured.
 
 - **A reply that continues your assistant message is now the whole
