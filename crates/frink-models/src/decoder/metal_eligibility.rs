@@ -13,6 +13,8 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
+#[cfg(feature = "metal")]
+use crate::layer_shapes::AttnShape;
 
 #[cfg(feature = "metal")]
 use super::fused_view;
@@ -140,107 +142,251 @@ impl Decoder {
         feature = "vulkan"
     ))]
     fn fused_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
-        !lora_attached
+        Self::fused_refusal(config, lora_attached).is_none()
+    }
+
+    /// The first fact that keeps the whole model off every fused stack,
+    /// in the words a user reads ([`Self::decode_attention_on_host`]).
+    ///
+    /// The check and the message are one list, so a fact cannot be
+    /// fenced without a reason to print.
+    #[cfg(any(
+        feature = "metal",
+        feature = "cuda",
+        feature = "rocm",
+        feature = "vulkan"
+    ))]
+    fn fused_refusal(config: &ModelConfig, lora_attached: bool) -> Option<&'static str> {
+        let facts = [
+            (lora_attached, "a LoRA adapter is attached"),
             // `minimax-01.cpp:249,428`: the residual a fused kernel
             // adds its branch to is the PRE-NORM's output, which never
             // leaves the device in any of these stacks
             // (`crate::normed_residual`).
-            && config.normed_residual_scale.is_none()
+            (
+                config.normed_residual_scale.is_some(),
+                "the residual is the pre-norm's output",
+            ),
             // `beam.cpp:109-113` scales the stream as well as the branch;
             // every fused launch adds its branch to an unscaled stream,
             // and the hybrid and prefill runs' `residual_scale` uniform
             // is a branch scale only (`crate::residual_form`).
-            && config.residual_form.device_refusal().is_none()
+            (
+                config.residual_form.device_refusal().is_some(),
+                "the residual stream is scaled as well as the branch",
+            ),
             // `muse-spark.cpp:129-133,145,191-192`: a norm over the
             // heads before `wo`, and post-norms in the two forms no
             // fused kernel spells (`crate::post_norm`).
-            && config.block_norms.device_refusal().is_none()
+            (
+                config.block_norms.device_refusal().is_some(),
+                "a norm over the heads, or a post-norm of another form",
+            ),
             // No fused launch projects the experts' operand down and
             // their sum back up (`crate::moe_latent`, `maion-coder.cpp:
             // 118-130`).
-            && config.moe_latent.is_none()
+            (
+                config.moe_latent.is_some(),
+                "the experts run in a narrower latent width",
+            ),
             // Every fused MoE launch takes one expert geometry for the
             // model; `clover-moe.cpp:70` and `ergo.cpp:61` size each
             // layer's experts by its own `n_ff_exp(il)`.
-            && config.expert_ffn_per_layer.is_none()
+            (
+                config.expert_ffn_per_layer.is_some(),
+                "the experts' width differs by layer",
+            ),
             // No fused launch routes V through value experts
             // (`crate::value_experts`, `k2-horizon.cpp:136-207`).
-            && config.value_experts.is_none()
+            (
+                config.value_experts.is_some(),
+                "V is routed through experts",
+            ),
             // No fused stack keeps every layer's input to mix the next
             // ones from (`crate::mudd`, `limite.cpp:117-157`).
-            && config.mudd.is_none()
+            (
+                config.mudd.is_some(),
+                "a layer's input mixes earlier layers' inputs",
+            ),
             // No fused head launch spells the sigmoid logit cap
             // (`crate::logit_cap`, `limite.cpp:255-261`), and a folded
             // argmax id must not be capped by one that could reorder.
-            && config
-                .final_logit_softcap
-                .is_none_or(|cap| cap.tanh().is_some())
+            (
+                config
+                    .final_logit_softcap
+                    .is_some_and(|cap| cap.tanh().is_none()),
+                "the logits have a sigmoid cap",
+            ),
             // No fused launch routes a token to an adapter slot or adds a
             // per-row LoRA delta, and the stacks keep one KV plane per
             // layer with no router layer past them
             // (`crate::adapter_switch`, `granite-switch.cpp:262-286`).
-            && config.adapter_switch.is_none()
-            && config.clamp_kqv.is_none()
-            && config.attn_temperature.is_none()
+            (
+                config.adapter_switch.is_some(),
+                "each token picks its own adapter",
+            ),
+            (config.clamp_kqv.is_some(), "Q, K and V are clamped"),
+            (
+                config.attn_temperature.is_some(),
+                "the attention temperature changes with position",
+            ),
             // BitNet's two inner norms (`crate::sub_norms`): no fused
             // kernel norms between attention and `wo`, or between the
             // activation and `down`.
-            && !config.block_sub_norms
+            (
+                config.block_sub_norms,
+                "a norm before the attention and FFN output projections",
+            ),
             // Every fused launch bakes the pre-FFN norm over the
             // POST-ATTENTION residual into its kernel; a parallel layer
             // norms the layer INPUT (`crate::parallel_residual`).
-            && !config.parallel_residual
+            (
+                config.parallel_residual,
+                "attention and FFN read the same input",
+            ),
             // The GPU embedding gather has no add and no stack sees
             // `pos` for it (`crate::position_embd`).
-            && !config.learned_positions
+            (config.learned_positions, "learned position embeddings"),
             // No fused kernel norms Q and K without a weight after
             // RoPE (`crate::weightless_qk_norm`).
-            && config.weightless_qk_norm == crate::weightless_qk_norm::WeightlessQkNorm::Off
+            (
+                config.weightless_qk_norm != crate::weightless_qk_norm::WeightlessQkNorm::Off,
+                "a Q and K norm without weights",
+            ),
             // No fused kernel adds a per-key bias (`crate::alibi`).
-            && config.alibi_max_bias.is_none()
+            (config.alibi_max_bias.is_some(), "ALiBi position bias"),
             // Every fused launch takes ONE epsilon for the whole layer;
             // `muse-glimmer.cpp:63` runs its post-norms at a literal
             // 1e-8 and its pre-norms at the model's
             // (`NormFacts::post_norm_eps_literal`), so a model whose
             // two epsilons differ stays on the host rather than having
             // its post-norms silently run at the wrong one.
-            && config.post_norm_eps() == config.rms_norm_eps
+            (
+                config.post_norm_eps() != config.rms_norm_eps,
+                "the post-norms have their own epsilon",
+            ),
             // Every fused launch takes ONE head width for K and V (the
             // KV buffers, the attention tile, the `wo` fold); MiMo-V2's
             // split widths stay on the host (`crate::kv_head_dims`).
-            && !config.kv_head_dims_split()
+            (config.kv_head_dims_split(), "K and V heads differ in width"),
             // ...and ONE head width for every layer: `domyn-edge.cpp:42,
             // 87` sizes its sliding layers' heads by
             // `attention.key_length_swa`, which only the host bodies
             // read per layer (`crate::swa_head_dims`).
-            && !config.head_dims_vary_by_layer()
+            (
+                config.head_dims_vary_by_layer(),
+                "the head width differs by layer",
+            ),
             // No fused kernel scales the branch after its `wo` fold
             // (`crate::attn_value_scale`).
-            && config.attn_value_scale.is_none()
+            (
+                config.attn_value_scale.is_some(),
+                "the attention output is scaled",
+            ),
             // Every fused launch indexes `layers[l]` and `metal_kvs[l]`
             // with ONE `l`; a looped model's logical layers outnumber
             // its weights (`crate::layer_loops`).
-            && config.layer_loops.is_none()
+            (
+                config.layer_loops.is_some(),
+                "the layers run more than once",
+            ),
             // Talkie: an embedding norm no gather kernel applies, a
             // second residual no stack carries, a per-head SCALAR Q gain
             // and a weightless K norm no `AttnExtras` spells
             // (`crate::skip_stream`, `QkNormStyle::PerHeadScalar`).
-            && !config.skip_stream
-            && config.qk_norm_style != crate::capability::QkNormStyle::PerHeadScalar
+            (
+                config.skip_stream,
+                "a second residual stream from the embeddings",
+            ),
+            (
+                config.qk_norm_style == crate::capability::QkNormStyle::PerHeadScalar,
+                "Q is scaled by one number per head",
+            ),
             // `model_ffn_act` is `None` for an activation that varies
             // by layer (xIELU's parameters), which no fused kernel
             // takes; `fused_kernel_gelu_flag` is `None` for one no
             // kernel spells.
-            && config
-                .model_ffn_act()
-                .and_then(GluAct::fused_kernel_gelu_flag)
-                .is_some()
+            (
+                config
+                    .model_ffn_act()
+                    .and_then(GluAct::fused_kernel_gelu_flag)
+                    .is_none(),
+                "the FFN activation has no GPU kernel",
+            ),
             // Each fused launch takes ONE rotary width (`MetalRope::
             // rot_dim`); a model whose sliding layers rotate a
             // different width from its full ones (`rope_dim_swa`,
             // Step-3.5 and Laguna-XS.2) stays on the host bodies, which
             // read each layer's own through `layer_rope`.
-            && !config.rope_dim_varies_by_layer()
+            (
+                config.rope_dim_varies_by_layer(),
+                "the rotary width differs by layer",
+            ),
+        ];
+        facts
+            .into_iter()
+            .find_map(|(holds, why)| holds.then_some(why))
+    }
+
+    /// Why a decode step's attention stays on the CPU, or `None` when a
+    /// fused stack takes it. The stacks are asked themselves; the reason
+    /// comes from the fence that refused.
+    #[cfg(feature = "metal")]
+    fn decode_attention_refusal(&self) -> Option<&'static str> {
+        let on_a_stack = self
+            .layers
+            .iter()
+            .all(|l| self.layer_supports_metal_stack_attn(l));
+        if on_a_stack || self.metal_hybrid_serves() {
+            return None;
+        }
+        let config = &self.config;
+        if let Some(why) = Self::fused_refusal(config, self.lora_attached()) {
+            return Some(why);
+        }
+        let mixers = || (0..self.layers.len()).map(|l| config.layer_shape(l).attention);
+        // Qwen3.5 and Qwen3-Next: the gated delta net's layers and the
+        // attention between them run on Metal in runs of their own
+        // (`fused_recurrent_run`).
+        if mixers().any(|m| m == AttnShape::Gdn) {
+            return None;
+        }
+        let attends = |l: &usize| matches!(config.layer_shape(*l).attention, AttnShape::Gqa { .. });
+        let of_a_layer = || {
+            (0..self.layers.len()).filter(attends).find_map(|l| {
+                self.fused_attn_layer_refusal(
+                    &self.layers[l],
+                    fused_view::FusedAttnCaps::METAL_STACK,
+                    config.parallel_ssm,
+                )
+            })
+        };
+        config
+            .swa_chunked
+            .then_some("the sliding window moves in chunks")
+            .or(config
+                .residual_scale
+                .and(Some("each branch has a residual multiplier")))
+            .or_else(of_a_layer)
+            .or((!config.cache_geometry_uniform()).then_some("the layers' attention shapes differ"))
+            .or(Some("a weight's type has no GPU kernel"))
+    }
+
+    /// The line a user gets at load when Metal is on and the model's
+    /// attention does not run there, `None` otherwise (#980).
+    ///
+    /// It speaks of decoding only: a prefill can still send a layer's
+    /// attention to the device, one launch at a time
+    /// (`decoder/host_attention.rs`), and the matrix products may run
+    /// there either way.
+    pub fn placement_notice(&self) -> Option<String> {
+        #[cfg(feature = "metal")]
+        if metal_attn_switched_on() {
+            return self
+                .decode_attention_refusal()
+                .map(|why| format!("attention runs on the CPU while decoding: {why}"));
+        }
+        None
     }
 
     /// True when this layer can use the fused Metal attention block
@@ -796,5 +942,31 @@ mod tests {
         assert!(config.head_dims_vary_by_layer());
         assert!(!crate::Decoder::metal_can_serve_layers(&config, false));
         assert!(!crate::Decoder::metal_can_serve_model(&config, false));
+    }
+
+    /// The reason a user reads is the fact that keeps the model off the
+    /// stacks, and a model a stack serves has none, the recurrent and the
+    /// residual-scaled ones on the hybrid stack included.
+    #[cfg(feature = "metal")]
+    #[test]
+    fn a_model_off_the_stacks_says_why() {
+        for (fixture, why) in [
+            ("gemma", None),
+            ("mistral3", None),
+            ("lfm2", None),
+            ("granitehybrid", None),
+            ("qwen35", None),
+            ("granite", Some("each branch has a residual multiplier")),
+            ("maincoder", Some("Q and K are normed after the rotation")),
+            ("mimo2", Some("K and V heads differ in width")),
+            ("dbrx", Some("Q, K and V are clamped")),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("tests/fixtures/{fixture}_tiny.gguf"));
+            let file = frink_gguf::GgufFile::open(&path).expect("opens");
+            let config = ModelConfig::from_gguf(&file).expect("config");
+            let decoder = crate::Decoder::from_gguf(&path, config).expect("loads");
+            assert_eq!(decoder.decode_attention_refusal(), why, "{fixture}");
+        }
     }
 }

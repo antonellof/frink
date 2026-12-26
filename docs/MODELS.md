@@ -10,6 +10,14 @@ can do is [`FEATURES.md`](FEATURES.md).
 
 ## What runs
 
+"`-ngl` keeps it on the host bodies" in a row below means the attention
+decodes on the CPU whatever `-ngl` says. The rows do not all say it: it
+also holds for, among others, MiMo-V2, Step-3.5, BitNet, Arcee, Talkie,
+Nanbeige, HRM-Text, Muse Glimmer, AFMoE, Laguna, DBRX, Deci, Granite 3,
+MiniCPM, Falcon, GPT-NeoX, GPT-2, Phi-2, StarCoder and Command-R. On a
+Metal build the line printed at load decides, and gives the reason
+([CLI.md](CLI.md)).
+
 | Family | Notes |
 |---|---|
 | Llama 3.x, TinyLlama, Mistral, Mixtral, Yi, SmolLM2, MiroThinker (`llama`); Ministral 3 (`mistral3`) | Mistral Small 3.1 and 3.2 (`mistral3`) and Pixtral 12B (`llama`) also through an image with their `pixtral` mmproj, from the CLI, the server and the library, on CPU and Metal builds: the image's rows at text positions, one each, unscaled, decoded causally as libmtmd decodes them. A `mistral3` file with `attention.temperature_scale` (Ministral 3) refuses an image by name. LLaVA 1.5 and Yi-VL (`llama`) through an image with their `mlp` mmproj, the same way, and LLaVA 1.6 (`image_grid_pinpoints`) with its image cut into tiles. SmolVLM and SmolVLM2 (`llama`) through an image, cut into tiles, with their `idefics3` mmproj, the same way; no video. MiniCPM-Llama3-V 2.5 and MiniCPM-V 4.0 (`llama`) through an image, cut into slices, with their `resampler` mmproj, the same way |

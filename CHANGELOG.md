@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **A line at load when Metal leaves a model's attention on the CPU**
+  (#980), with the reason, from `frink` and `frink-server`: `attention
+  runs on the CPU while decoding: K and V heads differ in width`. `-ngl
+  all` gave no sign of it.
 - **Images on the KV pool** (#407): `--mmproj` runs beside
   `FRINK_KV_POOL_BLOCKS` and `FRINK_KV_BYTE_BUDGET`. A prompt the pool
   could never hold is refused before its images are encoded.

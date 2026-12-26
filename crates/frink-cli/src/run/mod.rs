@@ -672,6 +672,9 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
             load_t.elapsed().as_secs_f64(),
             tokenizer.kind()
         );
+        if let Some(notice) = decoder.placement_notice() {
+            eprintln!("frink: {notice}");
+        }
     }
     crate::cli_output::print_prompt_echo(&mut io::stderr(), &args.prompt)?;
 

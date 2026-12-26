@@ -348,6 +348,14 @@ Vulkan stays opt-in (`FRINK_VULKAN=1`). `auto`, `all`, or a count at or
 above the layer count enable all supported ops on the selected backend;
 a partial count is refused.
 
+On Metal, a model whose attention the GPU stacks do not run decodes it on
+the CPU. The answers are the same and it is slower, so `frink` and
+`frink-server` say so once at load, with the reason:
+`attention runs on the CPU while decoding: K and V heads differ in width`.
+The line is about decoding only: the prompt's attention and the matrix
+products may still run on the GPU. CUDA, ROCm and Vulkan builds do not
+print it, and neither do the architectures with an engine of their own.
+
 ### Chat vs completion
 
 - Default: the prompt is rendered through the GGUF's own
