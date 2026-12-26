@@ -31,15 +31,14 @@ below is a hypothesis until a person measures it.
    already held by `tests/decode_scheduler_choice.rs`, which the first
    draft of this review missed. Allocations per decode step now are too,
    by `tests/decode_step_allocations.rs`: 55 a layer for each token, all
-   of which could be reused buffers. The kernel chosen per kind is still
-   to pin.
+   of which could be reused buffers. The kernel chosen per kind was
+   already pinned by `docs/KERNELS.md` and its test.
 
 ## Safety
 
 6. **`unsafe` without `// SAFETY:`.** `clippy::undocumented_unsafe_blocks`
    is on in `frink-quant`, `frink-metal` and five more crates. Left:
-   `frink-core` and `frink-cuda`. Writing the comments
-   found lengths that were checked in debug builds only (`frink-quant`),
+   `frink-core` and `frink-cuda`. Writing the comments found lengths that were checked in debug builds only (`frink-quant`),
    a public `seq_len` that could send a read past a KV store, and
    no-copy buffers that outlived their pages (`frink-metal`). Host copies
    in `frink-metal` now go through `host_copy.rs`, which checks them.
@@ -54,8 +53,9 @@ below is a hypothesis until a person measures it.
    and both report a race when the pool's orderings are relaxed. Miri
    cannot run the SIMD kernels or map a file, and the scalar twins are
    safe code, so it goes no further.
-9. **No supply-chain check in CI**: `cargo-deny` for advisories and
-   licences.
+9. **Supply chain.** `cargo deny` runs in CI (`deny.toml`). Its first run
+   found twelve published advisories in the locked HTTP, TLS and JSON
+   crates. A scheduled run would find the next ones without a push.
 
 ## Structure
 
@@ -80,8 +80,8 @@ below is a hypothesis until a person measures it.
 14. **`API.md` and `CLI.md` against the code.** The flags were already
     held both ways by `frink-cli/tests/documented_flags.rs`, which the
     first draft of this review missed. The endpoint table now is too, by
-    `frink-server/tests/documented_routes.rs`. The request fields of
-    `API.md` are still written by hand.
+    `frink-server/tests/documented_routes.rs`. The request fields are held
+    by `documented_request_fields.rs`.
 15. **`multimodal.md` is 2,500 lines, most of it about steps that
     landed.** Move what lasts into an ADR and keep the steps still open.
     Error messages cite the file, so its path stays while #407 is open.
