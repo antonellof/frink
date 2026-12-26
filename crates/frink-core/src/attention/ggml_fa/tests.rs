@@ -1,4 +1,3 @@
-use crate::attention::Score;
 use half::f16;
 
 use super::*;
@@ -243,7 +242,7 @@ fn one_chunk_attention_reproduces_libllamas_kqv_out_bit_for_bit() {
             seen,
             None,
             None,
-            Score::per_head_width(None),
+            crate::attention::Score::per_head_width(None),
             None,
             crate::attention::AttnGraph::Flash,
         );
