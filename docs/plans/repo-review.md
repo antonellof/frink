@@ -54,10 +54,10 @@ below is a hypothesis until a person measures it.
 
 10. **Files past the limit of ADR 0008.** The list is in
     `crates/frink-models/tests/file_sizes.rs`, which fails when a file
-    joins it. `frink-quant/src/lib.rs` (7,875 lines) is split by format
-    and instruction set. Next: `frink-metal/src/gpu.rs` and `attn.rs`,
-    then `frink-server/src/lib.rs` and `generate.rs`, each as a pure
-    move, when no open branch edits it.
+    joins it. `frink-quant/src/lib.rs`, `frink-metal/src/gpu.rs` and
+    `attn.rs`, the largest outside the server, are split. Next:
+    `frink-server/src/lib.rs` and `generate.rs`, each as a pure move,
+    when no open branch edits it.
 11. **About 270 `allow(clippy::too_many_arguments)`.** Give kernel
     launches a parameter struct as their file is split.
 12. **Goldens compiled as Rust source**: about 28,000 lines under
