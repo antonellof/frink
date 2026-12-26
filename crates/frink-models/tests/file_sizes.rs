@@ -27,7 +27,6 @@ const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-cuda/src/gpu.rs",
     "crates/frink-cuda/src/prefill/tests.rs",
     "crates/frink-gguf/src/lib.rs",
-    "crates/frink-metal/src/attn.rs",
     "crates/frink-metal/src/decode_dense.rs",
     "crates/frink-metal/src/gdn_branch.rs",
     "crates/frink-metal/src/gpu.rs",

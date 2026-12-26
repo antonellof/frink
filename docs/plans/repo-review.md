@@ -51,12 +51,14 @@ below is a hypothesis until a person measures it.
 10. **Files past the limit of ADR 0008.** The list is in
     `crates/frink-models/tests/file_sizes.rs`, which fails when a file
     joins it. Split `frink-server/src/lib.rs`, `generate.rs`,
-    `frink-metal/src/gpu.rs`, `attn.rs` and `frink-quant/src/lib.rs`
+    `frink-metal/src/gpu.rs` and `frink-quant/src/lib.rs`
     first, each as a pure move, when no open branch edits it.
 11. **About 270 `allow(clippy::too_many_arguments)`.** Give kernel
     launches a parameter struct as their file is split.
-12. **Goldens compiled as Rust source**: about 28,000 lines under
-    `tests/common/mmproj_*`. Read them from data files.
+12. **Goldens compiled as Rust source: left as they are.** About 28,000
+    lines under `tests/common/mmproj_*`, but a suite with 10,000 of them
+    compiles in 0.40 s against 0.44 s for one with 15, and the oracle
+    rewrites the constants in place.
 13. **`frink-inference` only re-exports the other crates**, so every
     internal change breaks its users. Give it a small load, generate and
     stream API, and run its example on a fixture.

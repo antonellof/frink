@@ -1,0 +1,852 @@
+//! Dense layers over a prompt batch.
+
+use super::*;
+
+/// Per-layer `mul_mm_sg` launches for [`launch_prefill_dense_layer`] /
+/// [`launch_prefill_dense_stack`].
+pub struct PrefillDenseLayerMetal<'a> {
+    pub attn_norm_w: &'a Arc<[f32]>,
+    pub ffn_norm_w: &'a Arc<[f32]>,
+    pub q: MulMmSgLaunch<'a>,
+    /// This layer's own K/V projections and cache slot, or the slot of
+    /// an earlier layer it attends over; see [`LayerKv`].
+    pub kv: LayerKv<MulMmSgLaunch<'a>>,
+    pub o: MulMmSgLaunch<'a>,
+    /// Dense SwiGLU/GeGLU FFN, or a routed-expert MoE FFN. The attention
+    /// half of the layer is identical either way.
+    pub ffn: PrefillFfnMetal<'a>,
+    pub post_attn_norm: Option<&'a Arc<[f32]>>,
+    pub post_ffn_norm: Option<&'a Arc<[f32]>>,
+    /// QKV bias / QK-norm (Qwen2.5, Qwen3, Gemma-3). Applied after GEMM,
+    /// before RoPE — same order as the CPU / decode paths.
+    pub extras: AttnExtras<'a>,
+    /// This layer's RoPE base AND divisors, or `None` where this layer
+    /// does not rotate at all; see [`LayerRope`].
+    pub rope: Option<LayerRope<'a>>,
+    /// Layer index for [`PrefillCbCache`] keying only.
+    pub layer_idx: u32,
+    /// Sliding-window size for this layer (`None` = full causal), applied
+    /// per query inside the attention kernel ([`AttnMask`]): query at
+    /// position `p` reads keys `(p - window, p]`, llama.cpp's
+    /// `LLAMA_SWA_TYPE_STANDARD`. A chunked window is not this; see
+    /// [`DenseLayerMetal::window`].
+    pub window: Option<usize>,
+    /// Gemma-4's per-layer embedding gate; see
+    /// [`DenseLayerMetal::per_layer`].
+    pub per_layer: Option<PerLayerGateMetal<'a, PrefillMatMetal<'a>>>,
+    /// Gemma-4's `layer_output_scale`.
+    pub out_scale: Option<f32>,
+}
+
+/// FFN half of a fused-prefill-stack layer.
+pub enum PrefillFfnMetal<'a> {
+    Dense {
+        gate: MulMmSgLaunch<'a>,
+        up: MulMmSgLaunch<'a>,
+        down: MulMmSgLaunch<'a>,
+    },
+    /// Routed experts through the id kernels with the router and top-k run
+    /// on the GPU, so the layer still adds no command buffer of its own.
+    Moe(crate::gpu::PrefillMoeMetal<'a>),
+}
+
+impl<'a> PrefillFfnMetal<'a> {
+    /// Intermediate FFN width (dense rows, or one expert's rows).
+    fn ffn_rows(&self) -> usize {
+        match self {
+            Self::Dense { gate, .. } => gate.rows,
+            Self::Moe(moe) => moe.packed.ffn_rows,
+        }
+    }
+
+    fn hidden_out_rows(&self) -> usize {
+        match self {
+            Self::Dense { down, .. } => down.rows,
+            Self::Moe(moe) => moe.packed.hidden_rows,
+        }
+    }
+
+    pub(super) fn dense(
+        &self,
+    ) -> Option<(&MulMmSgLaunch<'a>, &MulMmSgLaunch<'a>, &MulMmSgLaunch<'a>)> {
+        match self {
+            Self::Dense { gate, up, down } => Some((gate, up, down)),
+            Self::Moe(_) => None,
+        }
+    }
+}
+
+struct PrefillScratchView<'a> {
+    h: &'a ProtocolObject<dyn MTLBuffer>,
+    x: &'a ProtocolObject<dyn MTLBuffer>,
+    x2: &'a ProtocolObject<dyn MTLBuffer>,
+    q: &'a ProtocolObject<dyn MTLBuffer>,
+    k: &'a ProtocolObject<dyn MTLBuffer>,
+    v: &'a ProtocolObject<dyn MTLBuffer>,
+    attn: &'a ProtocolObject<dyn MTLBuffer>,
+    o: &'a ProtocolObject<dyn MTLBuffer>,
+    gate: &'a ProtocolObject<dyn MTLBuffer>,
+    up: &'a ProtocolObject<dyn MTLBuffer>,
+    down: &'a ProtocolObject<dyn MTLBuffer>,
+    half_act: &'a ProtocolObject<dyn MTLBuffer>,
+}
+
+struct PrefillDenseLayerResident {
+    attn_nw: std::sync::Arc<ResidentF32Buffer>,
+    ffn_nw: std::sync::Arc<ResidentF32Buffer>,
+    q_w: std::sync::Arc<ResidentWeightBuffer>,
+    /// `None` on a layer that reads another layer's KV.
+    kv_w: Option<(
+        std::sync::Arc<ResidentWeightBuffer>,
+        std::sync::Arc<ResidentWeightBuffer>,
+    )>,
+    o_w: std::sync::Arc<ResidentWeightBuffer>,
+    ffn_w: PrefillFfnResident,
+    post_attn_w: Option<std::sync::Arc<ResidentF32Buffer>>,
+    post_ffn_w: Option<std::sync::Arc<ResidentF32Buffer>>,
+    extras: AttnExtrasResident,
+}
+
+enum PrefillFfnResident {
+    Dense {
+        gate_w: std::sync::Arc<ResidentWeightBuffer>,
+        up_w: std::sync::Arc<ResidentWeightBuffer>,
+        down_w: std::sync::Arc<ResidentWeightBuffer>,
+    },
+    Moe {
+        packed: crate::gpu::MoePackedResident,
+        router_w: std::sync::Arc<ResidentWeightBuffer>,
+        oai: Option<crate::moe_oai::MoeOaiResident>,
+    },
+}
+
+fn resident_prefill_dense_layer(
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    layer: &PrefillDenseLayerMetal<'_>,
+    hidden_dim: usize,
+) -> Result<PrefillDenseLayerResident, MetalError> {
+    let post_attn_w = if let Some(post) = layer.post_attn_norm {
+        assert_eq!(post.len(), hidden_dim);
+        Some(resident_f32_shared(device, post)?)
+    } else {
+        None
+    };
+    let post_ffn_w = if let Some(post) = layer.post_ffn_norm {
+        assert_eq!(post.len(), hidden_dim);
+        Some(resident_f32_shared(device, post)?)
+    } else {
+        None
+    };
+    let ffn_w = match &layer.ffn {
+        PrefillFfnMetal::Dense { gate, up, down } => PrefillFfnResident::Dense {
+            gate_w: resident_weight_buffer(device, gate.weights)?,
+            up_w: resident_weight_buffer(device, up.weights)?,
+            down_w: resident_weight_buffer(device, down.weights)?,
+        },
+        PrefillFfnMetal::Moe(moe) => PrefillFfnResident::Moe {
+            packed: crate::gpu::moe_packed_resident(device, &moe.packed)?,
+            router_w: crate::gpu::resident_f32_matrix(device, moe.router_w)?,
+            oai: moe
+                .oai
+                .as_ref()
+                .map(|o| {
+                    o.check(
+                        moe.packed.n_experts,
+                        moe.packed.ffn_rows,
+                        moe.packed.hidden_rows,
+                    );
+                    crate::moe_oai::MoeOaiResident::new(device, o)
+                })
+                .transpose()?,
+        },
+    };
+    Ok(PrefillDenseLayerResident {
+        attn_nw: resident_f32_shared(device, layer.attn_norm_w)?,
+        ffn_nw: resident_f32_shared(device, layer.ffn_norm_w)?,
+        q_w: resident_weight_buffer(device, layer.q.weights)?,
+        kv_w: match layer.kv.own() {
+            Some((k, v)) => Some((
+                resident_weight_buffer(device, k.weights)?,
+                resident_weight_buffer(device, v.weights)?,
+            )),
+            None => None,
+        },
+        o_w: resident_weight_buffer(device, layer.o.weights)?,
+        ffn_w,
+        post_attn_w,
+        post_ffn_w,
+        extras: resident_attn_extras(device, &layer.extras)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_prefill_dense_layer(
+    encoder: &mut Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+    spans: &mut crate::kernel_timing::SpanClock,
+    cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
+    mrs: &mut MemRanges,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    layer: &PrefillDenseLayerMetal<'_>,
+    resident: &PrefillDenseLayerResident,
+    scratch: &PrefillScratchView<'_>,
+    kv: &MetalKvBuffers,
+    n_heads: usize,
+    batch: usize,
+    hidden_dim: usize,
+    rope_layout: MetalRope,
+    rope: EncodedRope<'_>,
+    positions: EncodedPositions<'_>,
+    rms_eps: f32,
+    gelu_ffn: bool,
+    attn_softcap: Option<f32>,
+    ple: Option<(
+        &PleInputMetal<'_, PrefillMatMetal<'_>>,
+        &crate::ple::PleScratch,
+    )>,
+) -> Result<(), MetalError> {
+    let n_kv_heads = kv.n_kv_heads;
+    let head_dim = kv.head_dim;
+    let own_kv = layer.kv.own().zip(resident.kv_w.as_ref());
+    let h_buf = scratch.h;
+    let _x_buf = scratch.x;
+    let x2_buf = scratch.x2;
+    let q_buf = scratch.q;
+    let k_buf = scratch.k;
+    let v_buf = scratch.v;
+    let attn_buf = scratch.attn;
+    let o_buf = scratch.o;
+    let gate_buf = scratch.gate;
+    let up_buf = scratch.up;
+    let down_buf = scratch.down;
+    let half_act = scratch.half_act;
+    let act = ActPlane::new(half_act, batch);
+    let kv_k = kv.k.as_ref();
+    let kv_v = kv.v.as_ref();
+
+    // attn_norm: h → the activation plane, as half where only the GEMM
+    // reads it.
+    spans.span(cmd_buf, encoder, "pf_attn_norm")?;
+    mrs.begin_op(encoder, &[h_buf], &[half_act]);
+    let attn_nw = &resident.attn_nw.buffer;
+    act.rms_norm(encoder, device, h_buf, attn_nw, hidden_dim, rms_eps)?;
+    mrs.end_op(&[h_buf], &[half_act]);
+
+    // Q ∥ K ∥ V — one Concurrent set (shared src, disjoint dsts). Q alone
+    // on a layer that reads another layer's KV.
+    spans.span(cmd_buf, encoder, "pf_qkv")?;
+    let qkv: &[&ProtocolObject<dyn MTLBuffer>] = if own_kv.is_some() {
+        &[q_buf, k_buf, v_buf]
+    } else {
+        &[q_buf]
+    };
+    mrs.begin_op(encoder, &[half_act], qkv);
+    act.matmul(encoder, device, &layer.q, &resident.q_w, half_act, q_buf)?;
+    if let Some(((k, v), (k_w, v_w))) = own_kv {
+        act.matmul(encoder, device, k, k_w, half_act, k_buf)?;
+        act.matmul(encoder, device, v, v_w, half_act, v_buf)?;
+    }
+    mrs.end_op(&[half_act], qkv);
+
+    // QKV bias / QK-norm, in place on q/k/v.
+    spans.span(cmd_buf, encoder, "pf_attn_extras")?;
+    mrs.begin_op(encoder, qkv, qkv);
+    encode_attn_extras_batch(
+        encoder,
+        device,
+        &layer.extras,
+        q_buf,
+        k_buf,
+        v_buf,
+        layer.q.rows,
+        own_kv.map_or(0, |((k, _), _)| k.rows),
+        own_kv.map_or(0, |((_, v), _)| v.rows),
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        batch,
+        rms_eps,
+        &resident.extras,
+    )?;
+    mrs.end_op(qkv, qkv);
+
+    // RoPE q ∥ RoPE k, in place (disjoint buffers, so they overlap).
+    //
+    // `None` = this layer does not rotate (llama.cpp's per-layer
+    // `use_rope`), and then there is simply no dispatch: q and k reach
+    // the KV store and the attention exactly as the projections left
+    // them, which is what `ggml` does when the graph never builds the
+    // `ggml_rope_ext` node.
+    if let Some((rope_theta, ff_buf)) = rope {
+        spans.span(cmd_buf, encoder, "pf_rope")?;
+        let qk: &[&ProtocolObject<dyn MTLBuffer>] = if own_kv.is_some() {
+            &[q_buf, k_buf]
+        } else {
+            &[q_buf]
+        };
+        mrs.begin_op(encoder, qk, qk);
+        encode_rope_batch(
+            encoder,
+            device,
+            rope_layout,
+            q_buf,
+            n_heads as u32,
+            head_dim as u32,
+            rope_theta,
+            positions,
+            batch as u32,
+            ff_buf,
+        )?;
+        if own_kv.is_some() {
+            encode_rope_batch(
+                encoder,
+                device,
+                rope_layout,
+                k_buf,
+                n_kv_heads as u32,
+                head_dim as u32,
+                rope_theta,
+                positions,
+                batch as u32,
+                ff_buf,
+            )?;
+        }
+        mrs.end_op(qk, qk);
+    }
+
+    // `kv.seq_len` is the slot's length BEFORE this batch for every layer
+    // of the stack: the counters advance once, after the wait. So the
+    // owner appends at `kv.seq_len` and a layer sharing its slot attends
+    // over the same `kv.seq_len + batch` rows the owner just wrote. Rows,
+    // not positions: those are `positions`, and part after an image.
+    if own_kv.is_some() {
+        let kv_width = n_kv_heads * head_dim;
+        let token_elems = (batch * kv_width) as u32;
+        let offset = (kv.seq_len * kv_width) as u32;
+        spans.span(cmd_buf, encoder, "pf_kv_append")?;
+        mrs.begin_op(encoder, &[k_buf, v_buf], &[kv_k, kv_v]);
+        encode_kv_store_append(encoder, device, k_buf, v_buf, kv, offset, token_elems)?;
+        mrs.end_op(&[k_buf, v_buf], &[kv_k, kv_v]);
+    }
+
+    spans.span(cmd_buf, encoder, "pf_attention")?;
+    encode_gqa_prefill_with_kv(
+        encoder,
+        mrs,
+        device,
+        q_buf,
+        kv,
+        attn_buf,
+        n_heads as u32,
+        n_kv_heads as u32,
+        head_dim as u32,
+        batch as u32,
+        kv.seq_len as u32,
+        attn_softcap,
+        AttnMask {
+            sinks: resident.extras.sinks(),
+            window: window_u32(layer.window),
+            visible: None,
+        },
+    )?;
+
+    spans.span(cmd_buf, encoder, "pf_attn_to_f16")?;
+    let attn_act = act.stage(encoder, mrs, device, attn_buf, layer.q.rows)?;
+
+    spans.span(cmd_buf, encoder, "pf_o_proj")?;
+    mrs.begin_op(encoder, &[attn_act], &[o_buf]);
+    act.matmul(encoder, device, &layer.o, &resident.o_w, attn_act, o_buf)?;
+    mrs.end_op(&[attn_act], &[o_buf]);
+    resident
+        .extras
+        .encode_o_bias(encoder, mrs, device, o_buf, hidden_dim, batch)?;
+
+    if let Some(pw) = resident.post_attn_w.as_ref() {
+        mrs.begin_op(encoder, &[o_buf], &[o_buf]);
+        encode_rms_norm_batch(
+            encoder,
+            device,
+            o_buf,
+            &pw.buffer,
+            o_buf,
+            hidden_dim as u32,
+            batch as u32,
+            rms_eps,
+        )?;
+        mrs.end_op(&[o_buf], &[o_buf]);
+    }
+
+    // FFN input staging. The dense FFN only reads the activation plane, so
+    // residual-add + RMSNorm (+ the f32→f16 convert) collapse into one
+    // dispatch. The MoE FFN also routes on the f32 activations, so it keeps
+    // the f32 `x2` write, and its id GEMMs read half at every batch.
+    let ffn_is_moe = matches!(layer.ffn, PrefillFfnMetal::Moe(_));
+    spans.span(cmd_buf, encoder, "pf_ffn_norm")?;
+    if resident.post_attn_w.is_none() && !ffn_is_moe {
+        mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, half_act]);
+        let ffn_nw = &resident.ffn_nw.buffer;
+        act.add_rms_norm(encoder, device, h_buf, o_buf, ffn_nw, hidden_dim, rms_eps)?;
+        mrs.end_op(&[h_buf, o_buf], &[h_buf, half_act]);
+    } else {
+        if resident.post_attn_w.is_none() {
+            mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, x2_buf]);
+            encode_add_rms_norm_batch(
+                encoder,
+                device,
+                h_buf,
+                o_buf,
+                &resident.ffn_nw.buffer,
+                x2_buf,
+                hidden_dim as u32,
+                batch as u32,
+                rms_eps,
+            )?;
+            mrs.end_op(&[h_buf, o_buf], &[h_buf, x2_buf]);
+        } else {
+            mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf]);
+            encode_vec_add(encoder, device, h_buf, o_buf, (batch * hidden_dim) as u32)?;
+            mrs.end_op(&[h_buf, o_buf], &[h_buf]);
+            if ffn_is_moe {
+                mrs.begin_op(encoder, &[h_buf], &[x2_buf]);
+                encode_rms_norm_batch(
+                    encoder,
+                    device,
+                    h_buf,
+                    &resident.ffn_nw.buffer,
+                    x2_buf,
+                    hidden_dim as u32,
+                    batch as u32,
+                    rms_eps,
+                )?;
+                mrs.end_op(&[h_buf], &[x2_buf]);
+            } else {
+                mrs.begin_op(encoder, &[h_buf], &[half_act]);
+                let ffn_nw = &resident.ffn_nw.buffer;
+                act.rms_norm(encoder, device, h_buf, ffn_nw, hidden_dim, rms_eps)?;
+                mrs.end_op(&[h_buf], &[half_act]);
+            }
+        }
+    }
+
+    match (&layer.ffn, &resident.ffn_w) {
+        (
+            PrefillFfnMetal::Dense { gate, up, down },
+            PrefillFfnResident::Dense {
+                gate_w,
+                up_w,
+                down_w,
+            },
+        ) => {
+            // gate ∥ up
+            spans.span(cmd_buf, encoder, "pf_gate_up")?;
+            mrs.begin_op(encoder, &[half_act], &[gate_buf, up_buf]);
+            act.matmul(encoder, device, gate, gate_w, half_act, gate_buf)?;
+            act.matmul(encoder, device, up, up_w, half_act, up_buf)?;
+            mrs.end_op(&[half_act], &[gate_buf, up_buf]);
+
+            // SwiGLU/GeGLU straight into the plane `down` reads.
+            let ffn_elems = (batch * gate.rows) as u32;
+            spans.span(cmd_buf, encoder, "pf_glu")?;
+            mrs.begin_op(encoder, &[gate_buf, up_buf], &[half_act]);
+            act.glu(encoder, device, gate_buf, up_buf, ffn_elems, gelu_ffn)?;
+            mrs.end_op(&[gate_buf, up_buf], &[half_act]);
+
+            spans.span(cmd_buf, encoder, "pf_down")?;
+            mrs.begin_op(encoder, &[half_act], &[down_buf]);
+            act.matmul(encoder, device, down, down_w, half_act, down_buf)?;
+            mrs.end_op(&[half_act], &[down_buf]);
+        }
+        (
+            PrefillFfnMetal::Moe(moe),
+            PrefillFfnResident::Moe {
+                packed,
+                router_w,
+                oai,
+            },
+        ) => {
+            // Opens its own spans, one per part (`moe_router`, ...).
+            crate::gpu::encode_moe_prefill_ffn(
+                encoder,
+                spans,
+                cmd_buf,
+                mrs,
+                device,
+                moe,
+                packed,
+                router_w,
+                oai.as_ref(),
+                x2_buf,
+                half_act,
+                down_buf,
+                batch,
+            )?;
+        }
+        // resident_prefill_dense_layer builds the resident half from the
+        // same enum, so the mixed arms are unreachable.
+        _ => return Err(MetalError::CommandFailed),
+    }
+    if let Some(pw) = resident.post_ffn_w.as_ref() {
+        mrs.begin_op(encoder, &[down_buf], &[down_buf]);
+        encode_rms_norm_batch(
+            encoder,
+            device,
+            down_buf,
+            &pw.buffer,
+            down_buf,
+            hidden_dim as u32,
+            batch as u32,
+            rms_eps,
+        )?;
+        mrs.end_op(&[down_buf], &[down_buf]);
+    }
+
+    spans.span(cmd_buf, encoder, "pf_residual")?;
+    mrs.begin_op(encoder, &[h_buf, down_buf], &[h_buf]);
+    encode_vec_add(
+        encoder,
+        device,
+        h_buf,
+        down_buf,
+        (batch * hidden_dim) as u32,
+    )?;
+    mrs.end_op(&[h_buf, down_buf], &[h_buf]);
+
+    if let Some(gate) = layer.per_layer.as_ref() {
+        let (p, sc) = ple.expect("a per-layer gate with no PLE plane");
+        spans.span(cmd_buf, encoder, "pf_per_layer_gate")?;
+        gate.encode_prefill(
+            encoder,
+            mrs,
+            device,
+            sc,
+            p.n_layer,
+            &crate::ple::GateScratch {
+                h: h_buf,
+                gate: gate_buf,
+                act: up_buf,
+                out: down_buf,
+                half: Some(half_act),
+            },
+            hidden_dim,
+            batch,
+            rms_eps,
+        )?;
+    }
+    if let Some(scale) = layer.out_scale {
+        spans.span(cmd_buf, encoder, "pf_out_scale")?;
+        crate::ple::encode_out_scale(encoder, mrs, device, h_buf, scale, batch * hidden_dim)?;
+    }
+    Ok(())
+}
+
+/// Consecutive dense prefill layers in **one** command buffer, for a
+/// batch [`crate::few_row::takes_batch`] admits.
+///
+/// Layer 0 copies `hidden` into scratch `h`; later layers leave `h` in
+/// place after each residual add. Activations stay in [`PrefillScratch`]
+/// across layers; host readback happens once at the end. Records
+/// [`PrefillStackCbKey`] plus per-layer [`PrefillCbKey`] entries in the
+/// process [`MetalGraph`].
+///
+/// Timing: `FRINK_METAL_MM_TIMING=1` logs setup/gpu/readback totals.
+#[allow(clippy::too_many_arguments)]
+pub fn launch_prefill_dense_stack(
+    hidden: &[f32],
+    layers: &[PrefillDenseLayerMetal<'_>],
+    kvs: &mut [MetalKvBuffers],
+    n_heads: usize,
+    batch: usize,
+    rope_layout: MetalRope,
+    positions: RopePositions<'_>,
+    rms_eps: f32,
+    gelu_ffn: bool,
+    attn_softcap: Option<f32>,
+    ple: Option<&PleInputMetal<'_, PrefillMatMetal<'_>>>,
+) -> Result<Vec<f32>, MetalError> {
+    if !crate::few_row::takes_batch(batch) {
+        return Err(MetalError::CommandFailed);
+    }
+    assert!(!layers.is_empty());
+    // Every slot holds the same sequence, so the batch lands at one row
+    // in all of them; its RoPE positions are `positions`, not that row.
+    let rows_before = kvs.first().map_or(0, |kv| kv.seq_len);
+
+    let hidden_dim = layers[0].attn_norm_w.len();
+    assert_eq!(hidden.len(), batch * hidden_dim);
+    let owned = crate::decode_dense::check_layer_kv(
+        layers.iter().map(|l| (l.kv, l.extras.touches_kv())),
+        kvs.len(),
+    );
+    assert!(
+        owned.iter().all(|o| *o),
+        "a KV slot no layer of this stack writes"
+    );
+    if let Some(p) = ple {
+        p.check(batch, p.model_proj.rows());
+    }
+    for layer in layers.iter() {
+        let kv = &kvs[layer.kv.slot()];
+        let (head_dim, n_kv_heads) = (kv.head_dim, kv.n_kv_heads);
+        assert_eq!(layer.attn_norm_w.len(), hidden_dim);
+        assert_eq!(layer.ffn_norm_w.len(), hidden_dim);
+        assert_eq!(layer.q.rows, n_heads * head_dim);
+        if let Some((k, v)) = layer.kv.own() {
+            assert_eq!(k.rows, n_kv_heads * head_dim);
+            assert_eq!(v.rows, n_kv_heads * head_dim);
+        }
+        if layer.per_layer.is_some() {
+            assert!(ple.is_some(), "a per-layer gate with no PLE plane");
+        }
+        assert_eq!(layer.o.rows, hidden_dim);
+        assert_eq!(layer.ffn.hidden_out_rows(), hidden_dim);
+        if let PrefillFfnMetal::Dense { gate, up, .. } = &layer.ffn {
+            assert_eq!(gate.rows, up.rows);
+        }
+        if let PrefillFfnMetal::Moe(moe) = &layer.ffn {
+            if !moe.is_supported() {
+                return Err(MetalError::CommandFailed);
+            }
+        }
+        assert_eq!(kv.seq_len, rows_before, "every slot holds the same rows");
+        if kv.seq_len + batch > kv.capacity {
+            return Err(MetalError::CommandFailed);
+        }
+        assert_freq_factors_len(
+            layer.rope.and_then(|r| r.freq_factors).map(|f| &f[..]),
+            rope_layout,
+            head_dim,
+        );
+    }
+
+    let max_q = layers.iter().map(|l| l.q.rows).max().unwrap();
+    let max_kv = layers
+        .iter()
+        .filter_map(|l| l.kv.own().map(|(k, v)| k.rows.max(v.rows)))
+        .max()
+        .unwrap_or(1);
+    let max_gate = layers
+        .iter()
+        .map(|l| {
+            l.ffn
+                .ffn_rows()
+                .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows()))
+        })
+        .max()
+        .unwrap();
+    let head_dim = kvs[layers[0].kv.slot()].head_dim;
+
+    let timing = std::env::var_os("FRINK_METAL_MM_TIMING").is_some();
+    let t_setup = std::time::Instant::now();
+
+    let shared = shared_metal()?;
+    let device = &shared.device;
+    let queue = &shared.queue;
+
+    let scratch_guard = borrow_prefill_scratch(
+        device,
+        PrefillScratchCaps {
+            batch,
+            hidden: hidden_dim,
+            max_q,
+            max_kv,
+            max_gate,
+        },
+    )?;
+    let scratch = scratch_guard.as_ref().expect("prefill scratch ensured");
+    copy_f32_into(&scratch.h, hidden);
+    // Held to the end of the call: the plane is read by every layer.
+    let ple_guard = match ple {
+        Some(p) => Some(crate::ple::borrow_ple_scratch(
+            device,
+            p.plane_elems(batch),
+        )?),
+        None => None,
+    };
+    let ple_scratch = ple_guard.as_ref().map(|g| g.as_ref().expect("ple scratch"));
+    if let (Some(p), Some(sc)) = (ple, ple_scratch) {
+        p.upload_tok(sc);
+    }
+
+    let scratch_view = PrefillScratchView {
+        h: &scratch.h,
+        x: &scratch.x,
+        x2: &scratch.x2,
+        q: &scratch.q,
+        k: &scratch.k,
+        v: &scratch.v,
+        attn: &scratch.attn,
+        o: &scratch.o,
+        gate: &scratch.gate,
+        up: &scratch.up,
+        down: &scratch.down,
+        half_act: &scratch.half_act,
+    };
+
+    // Per layer, cached on (pointer, len) -- see the same comment in
+    // `launch_decode_dense_stack`.
+    let ff_resident = layers
+        .iter()
+        .map(|l| match l.rope.and_then(|r| r.freq_factors) {
+            Some(ff) => resident_f32_shared(device, ff).map(Some),
+            None => Ok(None),
+        })
+        .collect::<Result<Vec<_>, MetalError>>()?;
+    // One band table for the run: embedding rows ride a stack of one
+    // head width only (no such stack has two; Gemma-4's takes no image).
+    let n_bands = rope_bands(rope_layout, kvs[0].head_dim);
+    if matches!(positions, RopePositions::Streams { .. })
+        && kvs
+            .iter()
+            .any(|kv| rope_bands(rope_layout, kv.head_dim) != n_bands)
+    {
+        return Err(MetalError::CommandFailed);
+    }
+    let positions = positions.upload(device, batch, n_bands)?;
+
+    {
+        let mut graph = metal_graph();
+        if !graph.prefill_pipelines_warmed() {
+            graph.warm_prefill_pipelines(
+                device,
+                PrefillWarmParams {
+                    layer: &layers[0],
+                    rope_layout,
+                    head_dim: head_dim as u32,
+                    gelu_ffn,
+                    kv_dtype: kvs[layers[0].kv.slot()].dtype,
+                },
+            )?;
+        }
+        graph.prefill.note_stack(PrefillStackCbKey {
+            start_layer: layers[0].layer_idx,
+            depth: layers.len() as u32,
+            batch: batch as u32,
+            hidden: hidden_dim as u32,
+        });
+        for layer in layers {
+            graph.prefill.note(PrefillCbKey {
+                layer: layer.layer_idx,
+                batch: batch as u32,
+                hidden: hidden_dim as u32,
+                ffn: layer.ffn.ffn_rows() as u32,
+                q_rows: layer.q.rows as u32,
+            });
+        }
+    }
+
+    let setup_us = t_setup.elapsed().as_micros();
+    let clock = crate::timing::SubmitClock::start();
+    let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
+    let mut encoder = compute_encoder_concurrent(&cmd_buf)?;
+    // One tracker for the whole stack: layer N+1's first dispatch only
+    // barriers when it actually touches something layer N left dirty.
+    let mut mrs = MemRanges::new();
+    let mut spans = crate::kernel_timing::SpanClock::begin(device, 24 * layers.len() + 2);
+    spans.span(&cmd_buf, &mut encoder, "(empty encoder)")?;
+
+    if let (Some(p), Some(sc)) = (ple, ple_scratch) {
+        spans.span(&cmd_buf, &mut encoder, "pf_ple_inputs")?;
+        p.encode_prefill(
+            &encoder,
+            &mut mrs,
+            device,
+            sc,
+            &scratch.h,
+            &scratch.half_act,
+            hidden_dim,
+            batch,
+            rms_eps,
+        )?;
+    }
+
+    for (layer_idx, layer) in layers.iter().enumerate() {
+        let kv = &kvs[layer.kv.slot()];
+        let resident = resident_prefill_dense_layer(device, layer, hidden_dim)?;
+        encode_prefill_dense_layer(
+            &mut encoder,
+            &mut spans,
+            &cmd_buf,
+            &mut mrs,
+            device,
+            layer,
+            &resident,
+            &scratch_view,
+            kv,
+            n_heads,
+            batch,
+            hidden_dim,
+            rope_layout,
+            layer.rope.map(|r| {
+                (
+                    r.theta,
+                    ff_resident[layer_idx].as_ref().map(|b| b.buffer.as_ref()),
+                )
+            }),
+            positions.encoded(),
+            rms_eps,
+            gelu_ffn,
+            attn_softcap,
+            ple.zip(ple_scratch),
+        )?;
+    }
+
+    encoder.endEncoding();
+    let gpu_us =
+        crate::timing::commit_wait_note(&cmd_buf, "prefill-dense-stack", 1, clock).as_micros();
+    spans.finish(&cmd_buf, "prefill-dense-stack", 1);
+
+    for kv in kvs.iter_mut() {
+        kv.seq_len += batch;
+    }
+    drop(ple_guard);
+
+    let t_read = std::time::Instant::now();
+    let out_ptr = scratch.h.contents();
+    let out = unsafe {
+        std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, batch * hidden_dim).to_vec()
+    };
+    if timing {
+        crate::timing::mm_timing_add(setup_us, gpu_us, t_read.elapsed().as_micros());
+    }
+    Ok(out)
+}
+
+/// One dense prefill layer in **one** command buffer.
+///
+/// Encodes: attn RMSNorm (per row) → Q∥K∥V `mul_mm_sg` → RoPE → KV append →
+/// causal GQA → O `mul_mm_sg` → residual → FFN RMSNorm → gate∥up → act →
+/// down → residual. Activations stay in [`PrefillScratch`]; barriers match
+/// the decode-stack Concurrent pattern. Records a [`PrefillCbKey`] in the
+/// process [`MetalGraph`] and warms prefill pipelines on the first call
+/// (llama.cpp `ggml_metal_graph_compute` residency; CB replay still TODO).
+///
+/// Rejects a batch of one row and models that need QKV bias / QK-norm on this path
+/// (caller should fall back to host proj + [`launch_prefill_attn_block`]).
+///
+/// Timing: `FRINK_METAL_MM_TIMING=1` logs setup/gpu/readback like mul_mm_sg.
+#[allow(clippy::too_many_arguments)]
+pub fn launch_prefill_dense_layer(
+    hidden: &[f32],
+    layer: &PrefillDenseLayerMetal<'_>,
+    kv: &mut MetalKvBuffers,
+    n_heads: usize,
+    batch: usize,
+    rope_layout: MetalRope,
+    positions: RopePositions<'_>,
+    rms_eps: f32,
+    gelu_ffn: bool,
+    attn_softcap: Option<f32>,
+) -> Result<Vec<f32>, MetalError> {
+    launch_prefill_dense_stack(
+        hidden,
+        std::slice::from_ref(layer),
+        std::slice::from_mut(kv),
+        n_heads,
+        batch,
+        rope_layout,
+        positions,
+        rms_eps,
+        gelu_ffn,
+        attn_softcap,
+        None,
+    )
+}
