@@ -629,10 +629,10 @@ pub(crate) struct PrepareStopRequest {
     /// Ignored today -- see the handler. Accepted so a supervisor's
     /// body deserializes rather than 422-ing.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted and not used, as docs/API.md says")]
     drain_timeout_s: Option<f64>,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted and not used, as docs/API.md says")]
     abort_timeout_s: Option<f64>,
 }
 
