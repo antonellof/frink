@@ -38,7 +38,7 @@ fn main() {
             let row_bytes = (n_cols / k.block_elems) * k.block_bytes;
             // Deliberately arbitrary bytes, not a well-formed
             // quantization: it exercises degenerate f16 scales (NaN/Inf)
-            // the same way `gpu.rs`'s K-quant fixtures do, and the
+            // the same way `gpu/tests.rs`'s K-quant fixtures do, and the
             // comparison requires the two sides to agree on those too.
             let mut state = 12345u32;
             let weights: Vec<u8> = (0..n_rows * row_bytes)

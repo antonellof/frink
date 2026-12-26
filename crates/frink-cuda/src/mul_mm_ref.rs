@@ -247,7 +247,7 @@ pub(crate) mod fixtures {
     use crate::mul_mm::MulMmKind;
 
     /// Deterministic pseudo-random bytes, the generator shape
-    /// `gpu.rs`'s K-quant fixtures already use.
+    /// `gpu/tests.rs`'s K-quant fixtures already use.
     pub(crate) fn pseudo_bytes(seed: u32, len: usize) -> Vec<u8> {
         let mut state = seed.wrapping_mul(2654435761).wrapping_add(1);
         (0..len)
@@ -358,7 +358,7 @@ mod tests {
     use crate::mul_mm::{f16_to_f32, kernel_src, KINDS, Q4_0, Q8_0};
 
     /// Deterministic pseudo-random bytes, the same generator shape
-    /// `gpu.rs`'s K-quant fixtures already use.
+    /// `gpu/tests.rs`'s K-quant fixtures already use.
     fn pseudo_bytes(seed: u32, len: usize) -> Vec<u8> {
         let mut state = seed.wrapping_mul(2654435761).wrapping_add(1);
         (0..len)

@@ -11,7 +11,7 @@
 //! Q4_K, Q6_K, Q8_0 and MXFP4) each timed launch quantizes its activation too, which a lone projection
 //! pays and a shared one (Q/K/V, gate/up) pays once. The weights are pseudo-random bytes:
 //! the timing does not depend on their values, and correctness is the
-//! hardware tests' (`gpu.rs`), not this.
+//! hardware tests' (`gpu/tests.rs`), not this.
 
 use frink_cuda::gpu::{matvec_launch_meta, time_matvec, MatvecLaunch};
 use frink_cuda::mul_mm::kind_by_name;

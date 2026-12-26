@@ -25,7 +25,7 @@
 //! No GPU has run any of these, and unlike the GEMM there is no host
 //! harness for a matvec kernel: `tools/mul_mm_host_check` executes
 //! `mul_mm`'s emitted C, not this. The checks that exist are the
-//! codebook test below, the `#[ignore]`d hardware tests in `gpu.rs`,
+//! codebook test below, the `#[ignore]`d hardware tests in `gpu/tests.rs`,
 //! and the fact that the unpack is the same arithmetic the `mul_mm`
 //! twins are held to against `frink_quant`. Run
 //! `cargo test -p frink-cuda --features cuda -- --ignored` on a device
