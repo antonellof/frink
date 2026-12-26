@@ -20,6 +20,7 @@ use half::f16;
 
 use super::tiled::{self, Visible};
 use super::{F16Head, F16Ops, VRow};
+use crate::attention::Score;
 
 /// Bidirectional multi-head attention of `n_q` queries over `n_kv` keys,
 /// as ggml's CPU
@@ -66,15 +67,18 @@ pub fn bidirectional_attention(
     if tiled::takes_tiled(n_q, head_dim) {
         let kw: Vec<f32> = k16.iter().map(|x| x.to_f32()).collect();
         let vw: Vec<f32> = v16.iter().map(|x| x.to_f32()).collect();
-        // The tiled kernel derives the scale from `head_dim`; a vision
-        // tower's `kq_scale` is the same `1/sqrt(d_head)`.
-        assert_eq!(
-            scale.to_bits(),
-            (1.0 / (head_dim as f32).sqrt()).to_bits(),
-            "the tiled kernel scales by 1/sqrt(head_dim)"
-        );
         return tiled::tiled(
-            q, &kw, &vw, n_heads, n_heads, head_dim, head_dim, n_q, visible, None, None,
+            q,
+            &kw,
+            &vw,
+            n_heads,
+            n_heads,
+            head_dim,
+            head_dim,
+            n_q,
+            visible,
+            Score::scaled(scale, None),
+            None,
         );
     }
     let ops = F16Ops::host();

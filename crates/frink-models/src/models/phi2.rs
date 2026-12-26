@@ -23,7 +23,7 @@
 //! REQUIRED, added right after the head (`Decoder::output_bias`);
 //! `rope.dimension_count = partial_rotary_factor * head_dim`, NEOX.
 
-use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
+use super::facts::{ArchFacts, FfnFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
@@ -34,6 +34,10 @@ pub const FACTS: ArchFacts = ArchFacts {
     ffn: FfnFacts {
         gelu_ungated: true,
         ..ArchFacts::DEFAULT.ffn
+    },
+    scaling: ScalingFacts {
+        scales_query: Some("phi2.cpp:86"),
+        ..ArchFacts::DEFAULT.scaling
     },
     topology: TopologyFacts {
         parallel_residual: Some(&crate::parallel_residual::PHI2),

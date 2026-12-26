@@ -127,10 +127,9 @@
 //!
 //! **Neither attention key lives in this module's output.** Both
 //! `{arch}.attention.scale` and `{arch}.attention.output_scale` resolve
-//! into the `ModelConfig::attention_scale` slot Gemma-27B already uses,
-//! because that slot's contract -- "pre-scale Q and pass 1.0 to the
-//! kernel" -- is exactly what llama.cpp's `kq_scale` needs and having
-//! two fields for one number is the shape this repo keeps paying for.
+//! into the `ModelConfig::attention_scale` slot Gemma-27B already uses:
+//! one number, one field. Where the graph applies it, to Q or as the
+//! kernel's `kq_scale`, is `ScalingFacts::scales_query`.
 
 /// How an architecture's graph turns `{arch}.logit_scale` into a
 /// multiplier on the lm_head's output.
@@ -672,9 +671,7 @@ fn scale_or_none(v: Option<f32>) -> Option<f32> {
 ///
 /// `dims.head_dim` is only used to drop an `attention.scale` that
 /// restates the kernels' own `1/sqrt(head_dim)`:
-/// `ModelConfig::attention_scale` means "pre-scale Q and pass 1.0 to the
-/// kernel", so restating the default would be arithmetically identical
-/// but would fence the layer off every fused Metal launch for nothing.
+/// restating the default would be arithmetically identical but would fence the layer off every fused Metal launch for nothing.
 pub fn resolve(
     support: MultiplierSupport,
     declared: DeclaredMultipliers,

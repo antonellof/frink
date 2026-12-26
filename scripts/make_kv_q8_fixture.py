@@ -23,14 +23,22 @@ tied to the embedding.
 The projections are drawn wide so attention over a six-token prompt is
 far from uniform.
 
+`--gemma` writes the same file as a `gemma` one (`src/models/gemma.cpp`),
+whose graph scales Q by `1/sqrt(head_dim)` before attention and passes a
+scale of 1 (#970). A q8_0 cache quantizes the Q it is handed, so scaling
+the score instead gives other values, and its heads are 96 wide because
+at a power of four the factor is a power of two and the two orders are
+the same bits. No Q or K norm there, a GeGLU, and embeddings scaled by
+`sqrt(n_embd)`.
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_kv_q8_fixture.py OUT.gguf
+        python3 scripts/make_kv_q8_fixture.py OUT.gguf [--gemma]
 
 The golden that goes with it is produced by llama.cpp itself
-(`crates/frink-models/tests/q8_0_host_kv.rs` says how), not by this
+(`crates/frink-models/tests/q8_0_host_kv_exact.rs` says how), not by this
 script.
 """
 
@@ -40,13 +48,10 @@ import numpy as np
 
 import gguf
 
-ARCH = "qwen3"
-
 N_LAYER = 2
 N_EMBD = 128
 N_HEAD = 4
 N_HEAD_KV = 2
-HEAD_DIM = 128
 N_FF = 128
 N_VOCAB = 64
 CTX = 256
@@ -54,13 +59,14 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-6
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, gemma: bool) -> None:
+    arch, head_dim = ("gemma", 96) if gemma else ("qwen3", 128)
     rng = np.random.default_rng(0x535)
 
     def rnd(*shape: int) -> np.ndarray:
         return (rng.standard_normal(shape) * 0.25).astype(np.float32)
 
-    w = gguf.GGUFWriter(out_path, ARCH)
+    w = gguf.GGUFWriter(out_path, arch)
     w.add_name("frink-kv-q8-fixture")
     w.add_block_count(N_LAYER)
     w.add_context_length(CTX)
@@ -68,11 +74,11 @@ def main(out_path: str) -> None:
     w.add_feed_forward_length(N_FF)
     w.add_head_count(N_HEAD)
     w.add_head_count_kv(N_HEAD_KV)
-    w.add_key_length(HEAD_DIM)
-    w.add_value_length(HEAD_DIM)
+    w.add_key_length(head_dim)
+    w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(RMS_EPS)
     w.add_rope_freq_base(ROPE_BASE)
-    w.add_rope_dimension_count(HEAD_DIM)
+    w.add_rope_dimension_count(head_dim)
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0)
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
@@ -96,16 +102,17 @@ def main(out_path: str) -> None:
 
     add("token_embd.weight", rnd(N_VOCAB, N_EMBD))
 
-    n_embd_q = N_HEAD * HEAD_DIM
-    n_embd_kv = N_HEAD_KV * HEAD_DIM
+    n_embd_q = N_HEAD * head_dim
+    n_embd_kv = N_HEAD_KV * head_dim
     for il in range(N_LAYER):
         p = f"blk.{il}."
         add(p + "attn_norm.weight", rnd(N_EMBD) + 1.0)
         add(p + "attn_q.weight", rnd(n_embd_q, N_EMBD) * 2.0)
         add(p + "attn_k.weight", rnd(n_embd_kv, N_EMBD) * 2.0)
         add(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD) * 2.0)
-        add(p + "attn_q_norm.weight", rnd(HEAD_DIM) + 1.5)
-        add(p + "attn_k_norm.weight", rnd(HEAD_DIM) + 1.5)
+        if not gemma:
+            add(p + "attn_q_norm.weight", rnd(head_dim) + 1.5)
+            add(p + "attn_k_norm.weight", rnd(head_dim) + 1.5)
         add(p + "attn_output.weight", rnd(N_EMBD, n_embd_q))
         add(p + "ffn_norm.weight", rnd(N_EMBD) + 1.0)
         add(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
@@ -128,6 +135,6 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--gemma"]):
         raise SystemExit(__doc__)
-    main(sys.argv[1])
+    main(sys.argv[1], len(sys.argv) == 3)

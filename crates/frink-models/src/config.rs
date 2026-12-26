@@ -473,12 +473,15 @@ pub struct ModelConfig {
     /// return an argmax token id, which is only sound while every
     /// post-head transform is monotone increasing.
     pub logit_multiplier: Option<f32>,
-    /// Optional override for the attention score scale baked into Q
-    /// *instead of* the kernel's default `1/sqrt(head_dim)`. When set,
-    /// callers must pass `score_scale = 1.0` into the attention kernel
-    /// (llama.cpp Gemma: scale Q then `build_attn(..., 1.0f)`). Prefer
-    /// leaving this `None` when the override equals `1/sqrt(head_dim)`.
+    /// The attention score scale where it is not `1/sqrt(head_dim)`.
+    /// Leave it `None` when the two are equal: the fused device launches
+    /// refuse a model that sets it. [`Self::scales_query`] says where it
+    /// goes.
     pub attention_scale: Option<f32>,
+    /// The graph multiplies Q by the score scale and passes 1 to
+    /// `build_attn` (Gemma 1 to 3, Phi-2, Phi-3), rather than handing the
+    /// scale to the kernel (`ScalingFacts::scales_query`).
+    pub scales_query: bool,
     /// Symmetric clamp on the Q, K and V projections
     /// (`{arch}.attention.clamp_kqv`), applied after the QKV bias and
     /// before the QK-norm and RoPE -- llama.cpp's `build_qkv`
@@ -1181,6 +1184,7 @@ pub fn glm_5_2() -> ModelConfig {
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
+        scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
         best_effort_fields: &[
@@ -1297,6 +1301,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
+        scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
         best_effort_fields: &[
@@ -1446,6 +1451,7 @@ pub fn kimi_k3() -> ModelConfig {
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
+        scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
         best_effort_fields: &[
@@ -1541,6 +1547,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
+        scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
         best_effort_fields: &["this is a synthetic test fixture, not a real model"],
@@ -1631,6 +1638,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
+        scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
         best_effort_fields: &["this is a synthetic multi-expert test fixture, not a real model"],
@@ -1724,6 +1732,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
+        scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
         best_effort_fields: &["this is a synthetic mixed dense/MoE test fixture, not a real model"],

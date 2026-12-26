@@ -705,6 +705,9 @@ mod tests {
             residual_form: _,
             logit_multiplier: _,
             attention_scale: _,
+            // Where the scale is applied moves last bits only; the launches
+            // apply `1/sqrt(head_dim)` to the score whichever it is.
+            scales_query: _,
             clamp_kqv: _,
             attn_temperature: _,
             // A token's rotation is folded into `rope_freqs`; the band

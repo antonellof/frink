@@ -245,6 +245,10 @@ pub struct ScalingFacts {
     /// (`llama_init_from_model`: "flash_attn is not compatible with
     /// Grok").
     pub no_flash_attn: bool,
+    /// The line where the graph multiplies Q by the attention score scale
+    /// and then passes `kq_scale = 1` (`Decoder::attn_score`). `None`: the
+    /// scale is `build_attn`'s operand.
+    pub scales_query: Option<&'static str>,
     /// The lines where the graph reads `{arch}.final_logit_sigmoid_capping`
     /// and caps the logits as `a * sigmoid((x + b) / c)` in place of the
     /// tanh softcap (`crate::logit_cap`, `limite.cpp:11,255-261`). `None`:
@@ -648,6 +652,7 @@ impl ArchFacts {
             multipliers: MultiplierSupport::NONE,
             logit_softcap: false,
             no_flash_attn: false,
+            scales_query: None,
             logit_sigmoid_cap: None,
             embeddings_scaled_by_sqrt_n_embd: false,
             clamp_kqv: None,
@@ -814,6 +819,8 @@ impl ArchFacts {
                 logit_softcap: false,
                 // No table: `grok` is in `crate::models`.
                 no_flash_attn: false,
+                // No table: every row is in `crate::models`.
+                scales_query: None,
                 // No table: `limite` is in `crate::models`.
                 logit_sigmoid_cap: None,
                 // Only read once the profile resolved; an unknown name

@@ -141,6 +141,7 @@ gemma4_kv_as_v_tiny                      match                        make_gemma
 gemma4_norope_freqs_tiny                 both-fail                    make_gemma4_fixture.py OUT --no-rope-freqs  # refusal evidence: gemma4.cpp:73,101-104 create rope_freqs.weight REQUIRED on the first full-attention layer; frink rotated without it (#729)
 gemma4_partial_rope_tiny                match                        make_gemma4_fixture.py OUT --rope-dim 4
 gemma4_tiny                              match                        make_gemma4_fixture.py OUT
+gemma_kv_q8_tiny                         match                        make_kv_q8_fixture.py OUT --gemma  # 96-wide heads and a Q the graph scales itself (#970); held at q8_0 bit for bit by tests/q8_0_host_kv_exact.rs
 gemma_tiny                               match                        make_gemma_fixture.py OUT
 glm4_mrope_tiny                          refused                      make_glm4_fixture.py OUT --mrope
 glm4_tiny                                match                        make_glm4_fixture.py OUT

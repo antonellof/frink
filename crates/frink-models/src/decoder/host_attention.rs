@@ -3,7 +3,7 @@
 
 use frink_core::attention::ggml_fa::tiled;
 use frink_core::attention::{
-    causal_gqa_attention_prefill_shared_kv_split, causal_gqa_attention_row,
+    causal_gqa_attention_prefill_shared_kv_split, causal_gqa_attention_row, Score,
 };
 use frink_core::kv_store::{KvDtype, KvRows, KvTypes};
 
@@ -46,14 +46,14 @@ impl Decoder {
         v_head_dim: usize,
         batch_size: usize,
         base_seq_len: usize,
-        softcap: Option<f32>,
+        score: Score,
         window: Option<usize>,
         types: KvTypes,
     ) -> Vec<f32> {
         #[cfg(feature = "metal")]
         if self.metal_takes_blocked_prefill(head_dim, v_head_dim) {
             if let Ok(out) = frink_metal::attn::launch_gqa_prefill_host_ex(
-                q_batch,
+                &score.q_for_fixed_scale(q_batch, head_dim),
                 cache_k,
                 cache_v,
                 n_heads,
@@ -61,7 +61,7 @@ impl Decoder {
                 head_dim,
                 batch_size,
                 base_seq_len,
-                softcap,
+                score.softcap,
                 window,
             ) {
                 return out;
@@ -80,7 +80,7 @@ impl Decoder {
                 v_head_dim,
                 batch_size,
                 base_seq_len,
-                softcap,
+                score,
                 window,
                 self.alibi_slopes.as_deref(),
             );
@@ -95,7 +95,7 @@ impl Decoder {
             v_head_dim,
             batch_size,
             base_seq_len,
-            softcap,
+            score,
             window,
             self.alibi_slopes.as_deref(),
         )
@@ -153,9 +153,9 @@ impl Decoder {
     /// portable [`causal_gqa_attention`]. With residency enabled the
     /// K/V append stays in [`frink_cuda::attn::CudaKvBuffers`] so only
     /// Q crosses the bus per call (plus a prefix refresh on append).
-    /// `softcap` is the layer's attention logit softcap as the caller
-    /// resolved it for the host kernel, so both sides apply the same cap
-    /// (#962).
+    /// `score` is the layer's as the caller resolved it for the host
+    /// kernel, so both sides apply the same cap (#962); the CUDA kernel's
+    /// scale is fixed, so any other goes in through Q.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn gqa_attention(
         &self,
@@ -167,7 +167,7 @@ impl Decoder {
         n_kv_heads: usize,
         head_dim: usize,
         seq_len: usize,
-        softcap: Option<f32>,
+        score: Score,
     ) -> Vec<f32> {
         let graph = self.config.attn_graph(1);
         #[cfg(any(feature = "cuda", feature = "rocm"))]
@@ -181,6 +181,7 @@ impl Decoder {
                     && self.alibi_slopes.is_none()
                     && graph == AttnGraph::Flash
                 {
+                    let (q, softcap) = (&*score.q_for_fixed_scale(q, head_dim), score.softcap);
                     match frink_cuda::attn::launch_gqa_decode_resident(
                         layer, q, k, v, n_heads, n_kv_heads, head_dim, seq_len, softcap,
                     ) {
@@ -204,7 +205,7 @@ impl Decoder {
         }
         let _ = layer;
         causal_gqa_attention_row(
-            q, k, v, n_heads, n_kv_heads, head_dim, head_dim, seq_len, None, None, softcap, None,
+            q, k, v, n_heads, n_kv_heads, head_dim, head_dim, seq_len, None, None, score, None,
             graph,
         )
     }
