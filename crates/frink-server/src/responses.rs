@@ -22,8 +22,8 @@
 //!
 //! # Scope
 //!
-//! A **stateless** subset, exactly as FreeToken ships it: `store`,
-//! `previous_response_id` and `background` are accepted-and-ignored or
+//! A **stateless** subset, exactly as FreeToken ships it: `store` is
+//! accepted and ignored, `previous_response_id` and `background` are
 //! refused, and `GET /v1/responses/{id}` / `.../cancel` are 404 stubs.
 //! That is enough to drive codex, which resends the whole conversation
 //! as `input` when it is not storing.

@@ -2048,6 +2048,25 @@ gaps are noted in their sections: refused embedding architectures,
 requests that do not speculate, `/infill` on dedicated engines, the
 per-task fields of `GET /slots`.
 
+## Fields by endpoint
+
+Fields the sections above do not cover.
+
+| Endpoint | Field | Meaning |
+|---|---|---|
+| `/v1/chat/completions` | `tool_call_id` | On a `tool` message, the `id` of the call it answers |
+| `/v1/responses` | `max_output_tokens` | The output budget, default 32768. Below 1 is a 400 |
+| `/v1/responses` | `background`, `previous_response_id` | `background: true` and any `previous_response_id` are a 400: no responses are stored, so send the whole context in `input` |
+| `/v1/messages` | `stop_sequences` | A list of [stop strings](#stop-sequences) |
+| `/v1/messages`, `/v1/messages/count_tokens` | `tools[].input_schema` | The tool's JSON schema, chat's `parameters` |
+| `/v1/messages`, `/v1/messages/count_tokens` | `tool_choice.disable_parallel_tool_use` | `true` is chat's `parallel_tool_calls: false` |
+| `/v1/embeddings` | `encoding_format` | `float`, the default. Anything else is a 400 |
+| `/v1/score` | `text_1`, `text_2` | The two sides, each a string or a list of strings |
+| `GET /v1/stream/{request_id}` | `?last_event_id=` | The `Last-Event-ID` header for a client that cannot set one; the header wins |
+| `/v1/conversations`, `/v1/conversations/{conversation_id}` | `title`, `model`, `head_id` | `head_id` is the message the client has selected, which must be in the conversation; `""` clears it. In an update, a field left out keeps its value |
+| `/v1/conversations` | `messages` | The first messages, in the shape `append` takes |
+| `/v1/conversations/{conversation_id}` | `append` | Messages to add. Each has an `id` new to the conversation and a `role`, and may have `parent_id` (the message it follows), `content`, `reasoning_content`, `reasoning_ms` and `metadata` |
+
 ## Fields that are read and not used
 
 `metadata` on `/v1/messages`, `store` and `metadata` on
@@ -2056,5 +2075,7 @@ always rides the final chunk) are accepted and change nothing. Fields
 that would change the tokens or the text and are not implemented are
 refused by name (the 501 rows above). Any field this page does not name
 is dropped by the JSON parser without an error.
+`crates/frink-server/tests/documented_request_fields.rs` holds the page
+to naming every field the server reads.
 
 See [`plans/north-star.md`](plans/north-star.md) for what comes next.
