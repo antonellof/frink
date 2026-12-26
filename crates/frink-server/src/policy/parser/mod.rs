@@ -25,6 +25,8 @@
 
 pub(crate) mod gemma;
 pub(crate) mod harmony;
+#[cfg(test)]
+mod hostile;
 pub(crate) mod inkling;
 pub(crate) mod ministral3;
 pub mod reasoning;
