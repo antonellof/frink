@@ -848,7 +848,8 @@ impl Decoder {
                 } else {
                     (cache_k.into(), cache_v.into())
                 };
-                let softcap = self.config.attn_logit_softcap;
+                let sinks = layer.attn.sinks.as_deref();
+                let score = self.attn_score(sinks.is_some());
                 let batch_window = self
                     .config
                     .layer_spec(l)
@@ -868,7 +869,6 @@ impl Decoder {
                 // are SWA) that arm was 19.6% of non-idle CPU `pp512`
                 // samples while doing the *same* KV work as this one - at
                 // `pp512` the 512-wide window covers the whole prompt.
-                let sinks = layer.attn.sinks.as_deref();
                 // A non-causal batch (`BatchRows::keys_for_query`) takes
                 // the per-query path too: the blocked and one-chunk
                 // kernels attend causally.
@@ -889,7 +889,7 @@ impl Decoder {
                         v_head_dim,
                         batch_size,
                         base_seq_len,
-                        softcap,
+                        score,
                         window,
                         attend,
                     ),
@@ -916,9 +916,7 @@ impl Decoder {
                                     seq_len_b,
                                     window_b,
                                     sinks,
-                                    // The sink arm carries no softcap, as
-                                    // `push_and_attend_row` has it.
-                                    if sinks.is_some() { None } else { softcap },
+                                    score,
                                     self.alibi_slopes.as_deref(),
                                     graph,
                                 );

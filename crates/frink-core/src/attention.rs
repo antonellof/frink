@@ -16,6 +16,7 @@ pub mod ggml_fa;
 pub mod ggml_kq;
 mod graph;
 mod rope;
+mod score;
 
 pub use graph::{AttnGraph, FlashAttn};
 pub(crate) use rope::rope_cache;
@@ -24,6 +25,7 @@ pub use rope::{
     apply_rope_interleaved_with_freq_factors, apply_rope_interleaved_yarn,
     apply_rope_with_freq_factors, ggml_sin_cos, rope_rotate, Yarn,
 };
+pub use score::{per_width, Score};
 
 /// SIMD `q·k` for one attention head. NEON (`vfmaq_f32`) / AVX2+FMA
 /// (`_mm256_fmadd_ps`) 4-/8-wide accumulation with a scalar tail, falling
@@ -494,7 +496,7 @@ pub fn causal_gqa_attention_softcap<'a>(
         seq_len,
         None,
         None,
-        attn_softcap,
+        Score::per_head_width(attn_softcap),
         None,
         AttnGraph::Flash,
     )
@@ -544,7 +546,7 @@ pub fn causal_gqa_attention_windowed_softcap<'a>(
         seq_len,
         Some(window),
         None,
-        attn_softcap,
+        Score::per_head_width(attn_softcap),
         None,
         AttnGraph::Flash,
     )
@@ -577,7 +579,7 @@ pub fn causal_gqa_attention_sinks<'a>(
         seq_len,
         window,
         Some(sinks),
-        None,
+        Score::per_head_width(None),
         None,
         AttnGraph::Flash,
     )
@@ -612,7 +614,7 @@ pub fn causal_gqa_attention_row<'a>(
     seq_len: usize,
     window: Option<usize>,
     sinks: Option<&[f32]>,
-    attn_softcap: Option<f32>,
+    score: Score,
     alibi: Option<&[f32]>,
     graph: AttnGraph,
 ) -> Vec<f32> {
@@ -632,7 +634,7 @@ pub fn causal_gqa_attention_row<'a>(
     }
 
     let group_size = n_heads / n_kv_heads.max(1);
-    let scale = 1.0 / (head_dim as f32).sqrt();
+    let scale = score.kq_scale(head_dim);
     let mut out = vec![0f32; n_heads * v_head_dim];
     // The query is the last cached position; a windowed layer sees only
     // the most recent `window` positions including its own.
@@ -677,7 +679,7 @@ pub fn causal_gqa_attention_row<'a>(
         q,
         head_dim,
         scale,
-        attn_softcap,
+        attn_softcap: score.softcap,
         sinks,
         alibi,
         q_pos,
@@ -883,7 +885,7 @@ pub fn causal_gqa_attention_prefill_shared_kv_windowed(
         head_dim,
         n_q,
         kv_prefix,
-        attn_softcap,
+        Score::per_head_width(attn_softcap),
         window,
         None,
     )
@@ -905,7 +907,7 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
     v_head_dim: usize,
     n_q: usize,
     kv_prefix: usize,
-    attn_softcap: Option<f32>,
+    score: Score,
     window: Option<usize>,
     alibi: Option<&[f32]>,
 ) -> Vec<f32> {
@@ -922,7 +924,7 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
     assert!(v_cache.len() >= kv_len * v_stride);
 
     let group_size = n_heads / n_kv_heads.max(1);
-    let scale = 1.0 / (head_dim as f32).sqrt();
+    let scale = score.kq_scale(head_dim);
     let mut out = vec![0f32; n_q * out_stride];
 
     // Blocked three-pass attention in llama.cpp's CPU shape: `KQ` as one
@@ -957,7 +959,7 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
     const Q_BLOCK: usize = 8;
     let n_blocks = n_q.div_ceil(Q_BLOCK);
     let out_w = OutPtr(out.as_mut_ptr());
-    let softcap = attn_softcap.filter(|&c| c > 0.0);
+    let softcap = score.softcap.filter(|&c| c > 0.0);
 
     crate::par::indices_init(n_blocks * n_heads, 1, Scratch::default, |scratch, task| {
         let Scratch {
@@ -2014,7 +2016,7 @@ pub fn causal_gqa_attention_paged(
         seq_len,
         None,
         None,
-        None,
+        Score::per_head_width(None),
         None,
         AttnGraph::Flash,
     )
@@ -2061,7 +2063,7 @@ pub fn causal_gqa_attention_paged_sinks(
     seq_len: usize,
     window: Option<usize>,
     sinks: Option<&[f32]>,
-    attn_softcap: Option<f32>,
+    score: Score,
     alibi: Option<&[f32]>,
     graph: AttnGraph,
 ) -> Vec<f32> {
@@ -2076,7 +2078,7 @@ pub fn causal_gqa_attention_paged_sinks(
         seq_len,
         window,
         sinks,
-        attn_softcap,
+        score,
         alibi,
         // The whole group per run, one read of each row for all of it,
         // on this thread: see `Spread::ThisThread`.
@@ -2101,7 +2103,7 @@ fn paged_sinks_in_runs(
     seq_len: usize,
     window: Option<usize>,
     sinks: Option<&[f32]>,
-    attn_softcap: Option<f32>,
+    score: Score,
     alibi: Option<&[f32]>,
     per_task: usize,
     graph: AttnGraph,
@@ -2135,7 +2137,7 @@ fn paged_sinks_in_runs(
     }
 
     let group_size = n_heads / n_kv_heads.max(1);
-    let scale = 1.0 / (head_dim as f32).sqrt();
+    let scale = score.kq_scale(head_dim);
     let mut out = vec![0f32; n_heads * v_head_dim];
     // The query is the last cached position; a windowed layer sees only
     // the most recent `window` positions including its own. Identical
@@ -2160,7 +2162,7 @@ fn paged_sinks_in_runs(
         q,
         head_dim,
         scale,
-        attn_softcap,
+        attn_softcap: score.softcap,
         sinks,
         alibi,
         q_pos: seq_len as f32 - 1.0,
@@ -2997,7 +2999,7 @@ mod tests {
                 seq,
                 window,
                 sink,
-                cap,
+                Score::per_head_width(cap),
                 None,
                 AttnGraph::Flash,
             );
@@ -3024,7 +3026,7 @@ mod tests {
                 seq,
                 window,
                 sink,
-                cap,
+                Score::per_head_width(cap),
                 None,
                 AttnGraph::Flash,
             );
@@ -3047,7 +3049,7 @@ mod tests {
             seq,
             None,
             None,
-            None,
+            Score::per_head_width(None),
             None,
             AttnGraph::Flash,
         );
@@ -3116,12 +3118,23 @@ mod tests {
                 hd,
                 n_q,
                 prefix,
-                None,
+                Score::per_head_width(None),
                 window,
                 Some(&slopes),
             );
             let plain = super::causal_gqa_attention_prefill_shared_kv_split(
-                &q, &k, &v, n_heads, n_kv_heads, hd, hd, n_q, prefix, None, window, None,
+                &q,
+                &k,
+                &v,
+                n_heads,
+                n_kv_heads,
+                hd,
+                hd,
+                n_q,
+                prefix,
+                Score::per_head_width(None),
+                window,
+                None,
             );
             let mut moved = false;
             for b in 0..n_q {
@@ -3138,7 +3151,7 @@ mod tests {
                     t,
                     window,
                     None,
-                    None,
+                    Score::per_head_width(None),
                     Some(&slopes),
                     AttnGraph::Flash,
                 );
@@ -3181,7 +3194,7 @@ mod tests {
             seq,
             None,
             None,
-            None,
+            Score::per_head_width(None),
             Some(&slopes),
             AttnGraph::Flash,
         );
@@ -3195,7 +3208,7 @@ mod tests {
             seq,
             None,
             None,
-            None,
+            Score::per_head_width(None),
             Some(&slopes),
             AttnGraph::Flash,
         );
@@ -3223,7 +3236,18 @@ mod tests {
             (Some(5), Some(6.0)),
         ] {
             let got = super::causal_gqa_attention_prefill_shared_kv_split(
-                &q, &k, &v, n_heads, n_kv_heads, hd, vd, n_q, prefix, cap, window, None,
+                &q,
+                &k,
+                &v,
+                n_heads,
+                n_kv_heads,
+                hd,
+                vd,
+                n_q,
+                prefix,
+                Score::per_head_width(cap),
+                window,
+                None,
             );
             assert_eq!(got.len(), n_q * n_heads * vd);
             for b in 0..n_q {
@@ -3239,7 +3263,7 @@ mod tests {
                     t,
                     window,
                     None,
-                    cap,
+                    Score::per_head_width(cap),
                     None,
                     AttnGraph::Flash,
                 );
@@ -4611,7 +4635,7 @@ mod tests {
                                 seq_len,
                                 window,
                                 sinks,
-                                softcap,
+                                Score::per_head_width(softcap),
                                 alibi,
                                 AttnGraph::Flash,
                             );
@@ -4628,7 +4652,7 @@ mod tests {
                                         seq_len,
                                         window,
                                         sinks,
-                                        softcap,
+                                        Score::per_head_width(softcap),
                                         alibi,
                                         per_task,
                                         AttnGraph::Flash,
@@ -4699,7 +4723,7 @@ mod tests {
             seq_len,
             None,
             Some(&sinks),
-            None,
+            Score::per_head_width(None),
             None,
             AttnGraph::Flash,
         );
@@ -4744,7 +4768,7 @@ mod tests {
                 seq_len,
                 Some(window),
                 Some(&sinks),
-                None,
+                Score::per_head_width(None),
                 None,
                 AttnGraph::Flash,
             );
@@ -4781,7 +4805,7 @@ mod tests {
             seq_len,
             None,
             None,
-            None,
+            Score::per_head_width(None),
             None,
             AttnGraph::Flash,
         );

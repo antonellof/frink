@@ -83,6 +83,7 @@ config: ModelConfig {
         0.25,
     ),
     attention_scale: None,
+    scales_query: false,
     clamp_kqv: None,
     attn_temperature: None,
     mrope: None,

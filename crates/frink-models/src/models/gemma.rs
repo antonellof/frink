@@ -20,9 +20,8 @@
 //! and the fixture is what proves each of them: the sqrt(n_embd)
 //! embedding scale (:49), GeGLU rather than SwiGLU (:112,
 //! LLM_FFN_GELU) and a `1/sqrt(head_dim)` attention scale that
-//! llama.cpp reaches by scaling Q at :86 and passing kq_scale = 1.0f
-//! at :91, which is what leaving `attention_scale` as None already
-//! produces. Its lm_head is TIED with no fallback (:20), so the
+//! llama.cpp reaches by scaling Q at :79 and passing kq_scale = 1.0f
+//! at :84 (`scales_query`, #970). Its lm_head is TIED with no fallback (:20), so the
 //! fixture ships no `output.weight` and the embedding scale is not
 //! cancelled downstream. Gemma-1 declares no softcap and no sliding
 //! window, so the Gemma-2/3 machinery must resolve to inert, and
@@ -38,6 +37,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
         // The Gemma family scales the embeddings by `sqrt(n_embd)`.
         embeddings_scaled_by_sqrt_n_embd: true,
+        scales_query: Some("gemma.cpp:79"),
         ..ArchFacts::DEFAULT.scaling
     },
     tensors: TensorFacts {

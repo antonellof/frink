@@ -278,6 +278,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 // No legacy table: only a definition states it.
                 no_flash_attn: def.is_some_and(|f| f.scaling.no_flash_attn),
                 // No legacy table: only a definition states it.
+                scales_query: def.and_then(|f| f.scaling.scales_query),
+                // No legacy table: only a definition states it.
                 logit_sigmoid_cap: def.and_then(|f| f.scaling.logit_sigmoid_cap),
                 // The family's half from the catalog; a definition
                 // states its own (`afmoe`, the Gemma rows).

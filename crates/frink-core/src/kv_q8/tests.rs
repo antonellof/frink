@@ -154,7 +154,7 @@ fn fa_case_kv(
             nkv,
             None,
             None,
-            (cap > 0.0).then_some(cap),
+            crate::attention::Score::per_head_width((cap > 0.0).then_some(cap)),
             None,
             crate::attention::AttnGraph::Flash,
         );

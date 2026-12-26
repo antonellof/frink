@@ -106,6 +106,7 @@ config: ModelConfig {
     residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
+    scales_query: false,
     clamp_kqv: None,
     attn_temperature: None,
     mrope: None,

@@ -38,7 +38,7 @@
 
 use std::collections::BTreeMap;
 
-use frink_core::attention::causal_gqa_attention_row;
+use frink_core::attention::{causal_gqa_attention_row, Score};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgufValue, TensorSource};
 
@@ -358,10 +358,8 @@ impl Decoder {
             row
         };
         let (k, v) = (lane(k0), lane(v0));
-        // `Q = 1` at `kq_scale = 1` (`:162,276`), through a kernel that
-        // scales by `1/sqrt(head_dim)`: the compensation
-        // `Decoder::apply_attention_scale` makes for every other scale.
-        let q = lane((head_dim as f32).sqrt());
+        // `Q = 1` at `kq_scale = 1` (`:162,276`).
+        let (q, score) = (lane(1.0), Score::scaled(1.0, None));
         let out = match kv {
             KvStep::Decode(cache) | KvStep::Batched(cache) => {
                 cache
@@ -378,7 +376,7 @@ impl Decoder {
                     cache.rows(),
                     None,
                     None,
-                    None,
+                    score,
                     None,
                     self.config.attn_graph(1),
                 )
@@ -402,7 +400,7 @@ impl Decoder {
                     cache.seq_len(),
                     None,
                     None,
-                    None,
+                    score,
                     None,
                     self.config.attn_graph(1),
                 )

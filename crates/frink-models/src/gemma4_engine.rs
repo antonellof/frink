@@ -9,7 +9,7 @@
 //! Graph mirrors `.scratch/llama.cpp/src/models/gemma4.cpp`.
 
 use frink_core::attention::{
-    apply_rope, apply_rope_with_freq_factors, causal_gqa_attention_row, FlashAttn,
+    apply_rope, apply_rope_with_freq_factors, causal_gqa_attention_row, FlashAttn, Score,
 };
 use frink_core::cache::KvCache;
 use frink_core::ggml_gelu::vec_gelu;
@@ -389,11 +389,8 @@ impl Gemma4Engine {
             q = rms_norm_per_head(&q, &layer.attn.q_norm, head_dim, hp.rms_norm_eps);
 
             self.rope_heads(&mut q, n_heads, il, pos);
-            // Gemma-4 attention_scale = 1.0: compensate kernel's 1/sqrt(d).
-            let compensate = hp.attention_scale * (head_dim as f32).sqrt();
-            for v in q.iter_mut() {
-                *v *= compensate;
-            }
+            // `build_attn(..., hparams.f_attention_scale, il)`: Q as it is.
+            let score = Score::scaled(hp.attention_scale, None);
 
             let window = hp.is_swa_layer(il).then_some(hp.sliding_window);
             let graph = self.flash_attn.graph(false, self.kv_dtype.into(), 1);
@@ -437,7 +434,7 @@ impl Gemma4Engine {
                     cache.rows(),
                     window,
                     None,
-                    None,
+                    score,
                     None,
                     graph,
                 )
@@ -463,7 +460,7 @@ impl Gemma4Engine {
                     cache.rows(),
                     window,
                     None,
-                    None,
+                    score,
                     None,
                     graph,
                 )

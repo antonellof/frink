@@ -249,6 +249,17 @@ frink uses.
   f32. `cohere2` over an f16 cache showed it: on x86
   its prefill and its decode parted by 2.4e-4, where libllama's part by
   1.9e-7.
+- The attention score scale is applied where the graph applies it (#970).
+  Gemma 1 to 3, Phi-2, Phi-3 and Phi-MoE multiply Q by it and pass
+  `kq_scale = 1` (`ScalingFacts::scales_query`); every other decoder hands
+  it to the kernel, and the CPU kernels take it as an operand
+  (`frink_core::attention::Score`). They used to apply `1/sqrt(head_dim)`
+  always, with any other scale folded into Q. Over an f16 K the order moves
+  last bits. A q8_0 K quantizes the Q it meets, with an f16 scale per
+  block, so there the order changes the values: on `gemma_kv_q8_tiny`
+  (96-wide heads) the 32-step decode read WRONG (KL 4.1e-2) and is now
+  libllama's to the bit. The Metal and CUDA attention kernels still apply
+  `1/sqrt(head_dim)` themselves and get any other scale through Q.
 - A GELU, plain or gated, is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
   the input rounded to f16 and looked up in a table of the tanh form, 0 at
   or below -10 and the input itself at or above 10. Every decoder with a

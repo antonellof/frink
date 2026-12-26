@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use frink_core::attention::{apply_rope, causal_gqa_attention_row};
+use frink_core::attention::{apply_rope, causal_gqa_attention_row, Score};
 use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_core::matmul::{rms_norm, rms_norm_per_head};
 use frink_core::weight_matrix::WeightMatrix;
@@ -517,13 +517,7 @@ impl DFlashDraft {
             let mut q = Vec::with_capacity(n_block * qw);
             for b in 0..n_block {
                 let raw = &q_raw[b * qw..(b + 1) * qw];
-                let mut qr = self.norm_and_rotate(il, raw, layer.q_norm.as_deref(), pos0 + b);
-                // `causal_gqa_attention_row` scales by 1/sqrt(head_dim);
-                // a draft with its own scale is folded into Q.
-                let fold = c.kq_scale * (c.head_dim as f32).sqrt();
-                if fold != 1.0 {
-                    qr.iter_mut().for_each(|v| *v *= fold);
-                }
+                let qr = self.norm_and_rotate(il, raw, layer.q_norm.as_deref(), pos0 + b);
                 q.extend_from_slice(&qr);
             }
 
@@ -569,7 +563,7 @@ impl DFlashDraft {
                     seq,
                     None,
                     None,
-                    None,
+                    Score::scaled(c.kq_scale, None),
                     None,
                     graph,
                 ));

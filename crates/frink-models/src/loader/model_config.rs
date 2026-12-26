@@ -862,8 +862,9 @@ impl ModelConfig {
 
         // llama.cpp's `f_attention_scale`, and ONLY where it differs from
         // the `1/sqrt(head_dim)` frink's attention kernels already
-        // apply -- `Some` here means "pre-scale Q", so restating the
-        // kernels' own scale would double-scale every score.
+        // apply -- restating it would only keep the model off the fused
+        // device launches. `scales_query` says whether Q or the kernel
+        // takes it.
         //
         // For Gemma-2 and Gemma-3 that difference is real at 27B and
         // nowhere else (`capability::attention_scale_override` carries
@@ -1553,6 +1554,7 @@ impl ModelConfig {
             text_position_embedding_rows: facts.topology.text_position_embedding_rows.is_some(),
             logit_multiplier: multipliers.logit_multiplier,
             attention_scale,
+            scales_query: facts.scaling.scales_query.is_some(),
             rope_attn_factor,
             rope_dim,
             rope_dim_swa,
