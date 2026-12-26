@@ -419,9 +419,8 @@ fn encode_norm_rows(
 }
 
 /// In-place per-head RMSNorm×γ over `n_heads * head_dim` values in `x`
-/// (`batch == 1`). Tests and decode helpers may call this; prefill uses
+/// (`batch == 1`), for Inkling's decode; prefill uses
 /// [`encode_rms_norm_per_head_batch`].
-#[allow(dead_code)]
 pub(crate) fn encode_rms_norm_per_head(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,

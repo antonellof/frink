@@ -1,4 +1,4 @@
-//! The registry guards from `docs/plans/arch-registry-migration.md`.
+//! The registry guards of ADR 0003.
 
 use super::facts::tests::{assert_same, behaviour_table_names};
 use super::{ArchFacts, REGISTRY};

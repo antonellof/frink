@@ -16,8 +16,8 @@ the process around them.
 | A defect you fixed inside the feature you were already writing | Stays in the PR, described in its body |
 | A defect in code nobody asked you to touch | An issue, not a drive-by commit |
 
-To pick work, take the highest priority in the north star whose issue
-nobody is working on and whose files no open branch is editing.
+To pick work, see
+[the end of the north star](docs/plans/north-star.md#picking-the-next-task).
 
 An issue, opened as soon as a defect is found, states what is wrong in
 one sentence, the input and wrong output or crash, the

@@ -132,7 +132,8 @@ impl ReasoningFormat {
         }
     }
 
-    /// Resolve a configured parser name.
+    /// The format a golden names. Only tests read one by name.
+    #[cfg(test)]
     pub fn parse(name: &str) -> Option<ReasoningFormat> {
         match name {
             "deepseekv32" => Some(ReasoningFormat::DeepSeekV32),
@@ -257,6 +258,7 @@ impl ReasoningFormat {
 
     /// Whether the generation prompt leaves the model inside the block
     /// ([`Self::prompt_block`] is `Open`).
+    #[cfg(test)]
     pub fn prompt_opens_reasoning(self, generation_prompt: &str) -> bool {
         self.prompt_block(generation_prompt) == PromptBlock::Open
     }
@@ -624,6 +626,7 @@ pub struct ReasoningDelta {
     pub content: String,
 }
 
+#[cfg(test)]
 impl ReasoningDelta {
     pub fn is_empty(&self) -> bool {
         self.reasoning.is_empty() && self.content.is_empty()
@@ -826,10 +829,6 @@ impl ReasoningParser {
     pub fn with_inkling_request(mut self, keep_thinking: bool, calls: bool) -> Self {
         *self.inkling = self.inkling.for_request(keep_thinking, calls);
         self
-    }
-
-    pub fn format(&self) -> ReasoningFormat {
-        self.format
     }
 
     /// Where the output read so far stands: inside a reasoning block,

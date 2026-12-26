@@ -1,6 +1,6 @@
 # DeepSeek-V4 (`deepseek4`)
 
-North-star items 7 (#406) and 9 (#538). The target behind both is
+Issues #406 and #538. The target behind both is
 DeepSeek-V4.1-Flash (`deepseek41`), whose upstream model is built on this
 one and which runs on the same engine ([below](#deepseek-v41-deepseek41)).
 Read against `src/models/deepseek4.cpp`,

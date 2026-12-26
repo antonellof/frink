@@ -1,5 +1,4 @@
-//! Per-architecture definitions (ADR 0003,
-//! `docs/plans/arch-registry-migration.md`).
+//! Per-architecture definitions (ADR 0003).
 //!
 //! [`facts::ArchFacts`] is what the loaders read about an architecture.
 //! [`facts::ArchFacts::of`] answers from the [`REGISTRY`] entry that

@@ -1,8 +1,8 @@
 //! The snapshot guard for the architecture registry migration (#403,
-//! `docs/plans/arch-registry-migration.md`, step 0).
+//! ADR 0003).
 //!
-//! Every later step of that plan moves architecture-keyed table rows
-//! into per-architecture files and claims "no behaviour change". This
+//! A change that moves architecture-keyed table rows
+//! into per-architecture files claims "no behaviour change". This
 //! test is what makes the claim checkable: for EVERY GGUF fixture the
 //! repo carries it records what the loaders resolve, and compares the
 //! record against a checked-in snapshot.
