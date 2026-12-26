@@ -266,6 +266,19 @@ impl Decoder {
         caps: FusedAttnCaps,
         ssm_beside: bool,
     ) -> bool {
+        self.fused_attn_layer_refusal(layer, caps, ssm_beside)
+            .is_none()
+    }
+
+    /// What of this layer's attention a launch with `caps` does not run,
+    /// in the words a user reads (`Decoder::placement_notice`), or `None`
+    /// when it runs all of it.
+    pub(super) fn fused_attn_layer_refusal(
+        &self,
+        layer: &LayerWeights,
+        caps: FusedAttnCaps,
+        ssm_beside: bool,
+    ) -> Option<&'static str> {
         use crate::config::RopeLayout;
         // gpt-oss: a backend without the sinks and `wo`'s bias would
         // compute a *different* attention than the CPU path for the same
@@ -276,13 +289,13 @@ impl Decoder {
         // is the FFN eligibility's question, not this one. See
         // `Decoder::gpt_oss`.
         if self.gpt_oss.is_some() && !(caps.sinks && caps.o_bias) {
-            return false;
+            return Some("the attention sinks of gpt-oss");
         }
         if Self::attn_extras(&layer.attn, caps, ssm_beside).is_none() {
-            return false;
+            return Some("the attention has a gate, a norm or a mixer the kernels lack");
         }
         if !matches!(self.config.rope_layout, RopeLayout::Norm | RopeLayout::Neox) {
-            return false;
+            return Some("positions are not rotated the way the kernels rotate");
         }
         // QKV bias (Qwen2) and QK-norm -- per-head (Qwen3/Gemma-3) or
         // whole-vector (OLMoE) -- run on the device through the extras.
@@ -290,7 +303,7 @@ impl Decoder {
         // its weight is exactly as long as a whole-vector one, and every
         // fused kernel would read it as one norm over the projection.
         if self.config.qk_norm_style == crate::capability::QkNormStyle::PerHeadDistinct {
-            return false;
+            return Some("each head has its own Q and K norm");
         }
         let q_len = self.config.n_heads * self.config.head_dim;
         let k_len = self.config.n_kv_heads * self.config.head_dim;
@@ -305,7 +318,7 @@ impl Decoder {
         if !qk_norm_ok(layer.attn.q_norm.as_ref(), q_len)
             || !qk_norm_ok(layer.attn.k_norm.as_ref(), k_len)
         {
-            return false;
+            return Some("the Q and K norms have another width");
         }
         // NOT the QK-norm ORDER. The extras hand the norm weights to
         // kernels that apply them before their own RoPE, so a
@@ -315,7 +328,7 @@ impl Decoder {
         // depending on which backend served the token. Same fence, same
         // reason, as `attention_scale` below.
         if self.qk_norm_after_rope {
-            return false;
+            return Some("Q and K are normed after the rotation");
         }
         // Softcaps: final logit softcap is applied on the host after
         // lm_head. Attention softcap runs inside every fused attention
@@ -333,10 +346,10 @@ impl Decoder {
         // it for Gemma-2-27B and Gemma-3-27B, so those two checkpoints
         // take the host path here and are scaled exactly once.
         if self.config.attention_scale.is_some() && !caps.attention_scale {
-            return false;
+            return Some("the attention scores have their own scale");
         }
         if self.config.head_dim > 256 {
-            return false;
+            return Some("the heads are wider than 256");
         }
         // Partial rotary (`n_rot < head_dim`) and LongRoPE's `mscale`
         // ride the RoPE kernels as their `rot_dim` / `mscale` inputs, so
@@ -344,10 +357,10 @@ impl Decoder {
         // ggml's `ggml_rope_impl` asserts it, and an odd width would
         // leave one channel's pairing undefined rather than merely
         // unrotated.
-        !self
-            .config
+        self.config
             .rope_dim
             .is_some_and(|rot| rot == 0 || rot % 2 != 0 || rot > self.config.head_dim)
+            .then_some("the rotary width is not one the kernels take")
     }
 
     /// A dense layer a fused prefill stack may take, on either backend:

@@ -711,6 +711,10 @@ fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<G
     // After the base, before it becomes the active model: an adapter the
     // checkpoint does not fit fails the load by name.
     crate::lora::attach_from_env(&mut decoder, file)?;
+    if let Some(notice) = decoder.placement_notice() {
+        use crate::srvlog::{log, Level, Sub};
+        log(Level::Warn, Sub::Srv, "load_model", &notice);
+    }
 
     Ok(GgufLoaded {
         decoder,
