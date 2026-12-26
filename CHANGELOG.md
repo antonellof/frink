@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-26
+
 ### Added
 
 - **A line at load when Metal leaves a model's attention on the CPU**
@@ -41,7 +43,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   back as JSON; it came back as a string of Gemma's markup. A string may
   hold `<tool_call|>`. A call made inside an open thought is returned,
   and a thought after text goes to the reasoning.
-
 - **`echo` on the chat routes** (#941), llama.cpp's field: with
   `"echo": true`, a stream that continues an assistant message sends that
   message too. It was a 501 on `/v1/chat/completions` and was ignored on
@@ -53,7 +54,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   whole vocabulary, for every token, and draws from them without building
   a vocabulary-sized distribution. The tokens drawn are the same. Not
   measured.
-
 - **`logprobs` are the model's own** (#915), as in llama-server: the
   softmax of its logits, before the penalties, `logit_bias`, a grammar and
   the samplers. They were the distribution after the samplers, where a low
