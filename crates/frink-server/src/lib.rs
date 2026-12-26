@@ -32,6 +32,8 @@
 //! overlaps with ongoing decode. Under continuous batching the batch
 //! worker emits the same incremental chunks as the private decode loop.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod admin;
 mod answer_tokens;
 mod anthropic;
