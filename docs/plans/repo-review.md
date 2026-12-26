@@ -37,10 +37,11 @@ below is a hypothesis until a person measures it.
    `frink-quant` has 261 `unsafe` to 39 comments, `frink-core` 168 to
    75, `frink-metal` 280 to 146. Turn on
    `clippy::undocumented_unsafe_blocks` a crate at a time.
-7. **Nothing is fuzzed.** The GGUF reader bounds its allocations and
-   checks its arithmetic by hand. Add targets for it, safetensors, the
-   grammar and JSON-schema parsers, the tool-call parsers, and the PNG
-   and JPEG decoders, which read request bytes.
+7. **Nothing was fuzzed.** [`fuzz/`](../../fuzz/README.md) has targets
+   for GGUF, safetensors, the grammar and JSON-schema parsers and the
+   PNG and JPEG decoders, run weekly. The first run found one bug, a
+   panic on a PNG palette with a cut colour, now refused. The tool-call
+   parsers, private to the server, have no target yet.
 8. **No Miri and no thread sanitizer** over the scalar twins and
    `cpu_pool`.
 9. **No supply-chain check in CI**: `cargo-deny` for advisories and
