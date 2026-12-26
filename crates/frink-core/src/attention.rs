@@ -1364,6 +1364,20 @@ unsafe fn softmax_row_exp_sum_avx2(x: &mut [f32]) -> f32 {
     l
 }
 
+/// `span` rows of `width` values, `stride` apart from `off`, lie in `m`.
+/// Head counts that do not divide put the last KV head past the end.
+#[inline]
+fn assert_tile_in_bounds(m: &[f32], off: usize, stride: usize, span: usize, width: usize) {
+    if span > 0 {
+        let end = off + (span - 1) * stride + width;
+        assert!(
+            end <= m.len(),
+            "KV rows end at {end}, past a cache of {}",
+            m.len()
+        );
+    }
+}
+
 /// `scores[b][t] = scale · Σ_d q_tile[b][d]·k[t][d]` for one query block
 /// against one head's K rows: the `KQ` matmul that llama.cpp expresses as
 /// a plain `ggml_mul_mat` and dispatches into tinyBLAS.
@@ -1402,8 +1416,10 @@ fn qk_tile(
     scale: f32,
     scores: &mut [f32],
 ) {
-    debug_assert_eq!(q_tile.len(), n_b * head_dim);
-    debug_assert_eq!(scores.len(), n_b * span);
+    // The SIMD arms read through raw pointers, so these hold in release.
+    assert!(q_tile.len() >= n_b * head_dim);
+    assert!(scores.len() >= n_b * span);
+    assert_tile_in_bounds(k, k_off, k_stride, span, head_dim);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
@@ -1753,8 +1769,10 @@ fn pv_tile(
     head_dim: usize,
     acc: &mut [f32],
 ) {
-    debug_assert_eq!(p.len(), n_b * span);
-    debug_assert_eq!(acc.len(), n_b * head_dim);
+    // As in [`qk_tile`].
+    assert!(p.len() >= n_b * span);
+    assert!(acc.len() >= n_b * head_dim);
+    assert_tile_in_bounds(v, v_off, v_stride, span, head_dim);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
@@ -2879,6 +2897,26 @@ pub fn causal_mla_attention_sparse(
 
 #[cfg(test)]
 mod tests {
+
+    /// 5 query heads over 2 KV heads give the last query head a KV head
+    /// that does not exist. The slices are the front of larger buffers,
+    /// so the read this used to make was of memory the test owns.
+    #[test]
+    fn head_counts_that_do_not_divide_panic_instead_of_reading_past_the_cache() {
+        let (heads, kv, hd, n_q) = (5, 2, 64, 8);
+        let q = vec![0.01f32; n_q * heads * hd];
+        let roomy = vec![0.01f32; n_q * kv * hd * 2];
+        let cache = &roomy[..n_q * kv * hd];
+        let run = |heads: usize, q: &[f32]| {
+            std::panic::catch_unwind(|| {
+                causal_gqa_attention_prefill_shared_kv_windowed(
+                    q, cache, cache, heads, kv, hd, n_q, 0, None, None,
+                )
+            })
+        };
+        assert!(run(4, &q[..n_q * 4 * hd]).is_ok());
+        assert!(run(heads, &q).is_err());
+    }
 
     /// The table bias of [`super::causal_gqa_attention_biased`] joins the
     /// score UNSCALED (`s*scale + bias`, as ggml adds the mask cell after

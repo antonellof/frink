@@ -131,6 +131,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   nested raw values. It is updated and 1.0.157 is now the minimum. `h2`,
   `rustls`, `rustls-webpki`, `webpki-roots`, `tokio` and `url` are updated
   for their advisories, and CI runs `cargo deny`.
+- **`frink-core`'s batched attention kernel checks its bounds in
+  release.** Called directly with head counts that do not divide, it read
+  past the KV slices it was given; it panics now. Model files cannot
+  reach this: the loader refuses such head counts.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a
