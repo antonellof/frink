@@ -616,7 +616,7 @@ mod tests {
                     // pattern that decodes as a NaN f16 scale produces a
                     // NaN identically on both sides, and IEEE754 makes
                     // every comparison against it false. This is the
-                    // rule a real RTX 3060 run forced on `gpu.rs`'s
+                    // rule a real RTX 3060 run forced on `gpu/tests.rs`'s
                     // `assert_close_relative`; inheriting it here rather
                     // than rediscovering it on rented hardware.
                     if w.is_nan() {
