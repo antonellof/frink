@@ -50,6 +50,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   a vocabulary-sized distribution. The tokens drawn are the same. Not
   measured.
 
+- **`logprobs` are the model's own** (#915), as in llama-server: the
+  softmax of its logits, before the penalties, `logit_bias`, a grammar and
+  the samplers. They were the distribution after the samplers, where a low
+  temperature moved every number and a removed candidate was missing. Send
+  `"post_sampling_probs": true` for those; on chat they now come as `prob`
+  and `top_probs`, llama-server's names. `best_of` ranks by the reported
+  distribution, so it may pick another answer than before.
 - **A reply that continues your assistant message is now the whole
   message** (#941), as in llama-server. Without `stream`, the thought,
   text and calls you sent come back together with what the model added.
@@ -107,6 +114,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Malformed tool calls no longer read differently by how the stream was
   cut**, in the Llama 3, Qwen3-Coder, DeepSeek, MiniMax and muse-glimmer
   formats.
+- **`logprobs` at temperature 0 on Metal cover the whole answer** (#915).
+  The device returned the chosen id and no vocabulary, so only the first
+  token had an entry, and `best_of` ranked by that token alone.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a

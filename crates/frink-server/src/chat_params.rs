@@ -119,6 +119,7 @@ impl ChatCompletionRequest {
         let crate::unimplemented_fields::SharedParams {
             n,
             ranks_candidates,
+            post_sampling_probs,
             priority,
             keep_special_tokens,
             truncate_prompt_tokens,
@@ -153,7 +154,10 @@ impl ChatCompletionRequest {
             token_mask,
             // Reporting costs the greedy fast path, so only a request
             // that will render them asks for them.
-            wants_logprobs: self.n_logprobs().is_ok_and(|n| n.is_some()) || ranks_candidates,
+            reports: crate::token_probs::Reports::wanted(
+                self.n_logprobs().is_ok_and(|n| n.is_some()) || ranks_candidates,
+                post_sampling_probs,
+            ),
             // Set by `generation_params_for_template`, which is the only
             // caller that knows the SERVED model name. Left `None` here
             // so a path that never resolves it reports the field absent

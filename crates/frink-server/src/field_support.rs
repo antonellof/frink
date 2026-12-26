@@ -62,7 +62,7 @@ fn batch_refusal(params: &GenerationParams) -> Option<String> {
         ignore_eos: _,
         keep_special_tokens: _,
         // and what is reported of it.
-        wants_logprobs: _,
+        reports: _,
         serving: _,
         // The scheduler's own: admission, preemption, aborts, the prefix
         // tree.

@@ -3378,7 +3378,7 @@ async fn chat_completions_full(
     // as raw marker text. `posture` is resolved above.
     let tools: &[_] = if tools_active { &req.tools } else { &[] };
     // The winners when `best_of` generated more than were asked back.
-    // Scored on the DISTRIBUTIONS, which is why `wants_logprobs` is on
+    // Scored on the DISTRIBUTIONS, which is why `reports` is on
     // whenever `best_of` ranks even if the caller never sees them.
     let wanted = req.unimplemented.n.unwrap_or(1).max(1) as usize;
     let ranked: Vec<(generate::FinishReason, String)> = if completion.choices.len() > wanted {
@@ -3426,6 +3426,7 @@ async fn chat_completions_full(
                     crate::logprobs::render_chat(
                         generated_logprobs.get(index).unwrap_or(&Vec::new()),
                         Some(k),
+                        req.unimplemented.post_sampling_probs(),
                         render_piece.as_ref(),
                     )
                 }),
@@ -5507,7 +5508,7 @@ pub(crate) mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             n: 1,
             interleave_choices: false,
             logit_bias: crate::logit_bias::LogitBias::default(),

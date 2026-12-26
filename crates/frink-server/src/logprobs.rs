@@ -1,24 +1,13 @@
 //! Rendering per-token distributions into OpenAI's `logprobs` shape.
 //!
-//! The distributions come from the sampler itself
-//! (`frink_models::Sampler::sample_reporting`), which returns the very
-//! vector a token was drawn from rather than a second opinion computed
-//! beside it. This module only shapes them for the wire, and holds the
-//! two decisions that shaping forces.
+//! Which distribution they are is the request's choice
+//! ([`crate::token_probs::Reports`]): the model's own by default, as in
+//! llama-server, or with `post_sampling_probs` the one the token was
+//! drawn from. This module only shapes them for the wire.
 //!
-//! # `log(0)` is `-inf`, and `-inf` is not JSON
-//!
-//! A filtered-out candidate has probability exactly zero -- that is
-//! what "the chain removed it" means -- and `ln(0)` is negative
-//! infinity, which `serde_json` cannot represent. Such a candidate is
-//! OMITTED from `top_logprobs` rather than serialised as `null` or as
-//! some large negative stand-in: it was not a candidate, so reporting a
-//! number for it would describe a choice the sampler could not have
-//! made.
-//!
-//! The SAMPLED token can never be one of these. It was drawn from this
-//! distribution, so its probability is positive by construction, and
-//! `token_logprobs` therefore always has a real number in it.
+//! An alternative with probability zero is OMITTED from `top_logprobs`:
+//! after the samplers it was not a candidate. The chosen token always
+//! has a number ([`crate::token_probs::logprob`]).
 //!
 //! # `text_offset` is bytes, and the tokens are the server's own
 //!
@@ -31,7 +20,7 @@
 
 use serde_json::Value;
 
-use crate::token_probs::{PerTokenProbs, TokenProbs};
+use crate::token_probs::{logprob, softmax, PerTokenProbs, TokenProbs};
 
 /// The `logprobs` object for one choice, or `Value::Null` when the
 /// request did not ask for it.
@@ -87,10 +76,8 @@ pub(crate) fn render(
 /// `echo` returns the prompt and the completion as one string, so the
 /// parallel arrays have to cover both or a client lining `text_offset`
 /// up against `text` reads the wrong span. The prompt's entries are
-/// exactly what [`render_prompt`] reports -- the PLAIN softmax, since
-/// a prompt token was supplied rather than drawn -- and the
-/// completion's are the sampler's own distributions, which is the one
-/// place this wire carries two different kinds of number in one array.
+/// exactly what [`render_prompt`] reports, the plain softmax, and so are
+/// the completion's unless the request set `post_sampling_probs`.
 ///
 /// The first entry is `null`: nothing predicted the first prompt
 /// token. Offsets run over `prompt_text ++ completion`, so the
@@ -188,15 +175,6 @@ pub(crate) fn piece_renderer<'a>(
     }
 }
 
-/// `ln(p)` in f64, so the value survives JSON.
-///
-/// A zero cannot reach here from the chosen token, and is filtered out
-/// of the alternatives, so this never returns `-inf` for a value that
-/// is serialised.
-fn logprob(p: f32) -> f64 {
-    (p as f64).ln()
-}
-
 /// Score the PROMPT: for each position after the first, the
 /// log-probability the model gave the token that actually followed.
 ///
@@ -287,22 +265,6 @@ fn rank_of(probs: &[f32], id: usize) -> usize {
     1 + probs.iter().filter(|q| **q > p).count()
 }
 
-/// Numerically stable softmax over the model's own logits.
-fn softmax(logits: &[f32]) -> Vec<f32> {
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if !max.is_finite() {
-        return vec![0.0; logits.len()];
-    }
-    let mut out: Vec<f32> = logits.iter().map(|l| (l - max).exp()).collect();
-    let total: f32 = out.iter().sum();
-    if total > 0.0 {
-        for p in &mut out {
-            *p /= total;
-        }
-    }
-    out
-}
-
 /// The CHAT wire's shape, which is a different object from
 /// `/v1/completions`'s and not a rename of it.
 ///
@@ -317,19 +279,29 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
 /// `bytes` is the token's UTF-8 bytes, which is how a client
 /// reassembles a piece that is half a character -- the reason the
 /// field exists upstream.
+///
+/// With `post_sampling` the numbers are probabilities under llama-server's
+/// names for them, `prob` and `top_probs`
+/// (`probs_vector_to_json`, `tools/server/server-task.cpp`).
 pub(crate) fn render_chat(
     per_token: &PerTokenProbs,
     top_k: Option<usize>,
+    post_sampling: bool,
     decode: &dyn Fn(usize) -> String,
 ) -> Value {
     let Some(top_k) = top_k else {
         return Value::Null;
     };
+    let (value, list) = if post_sampling {
+        ("prob", "top_probs")
+    } else {
+        ("logprob", "top_logprobs")
+    };
     let entry = |id: usize, p: f32, decode: &dyn Fn(usize) -> String| {
         let piece = decode(id);
         serde_json::json!({
             "token": piece,
-            "logprob": logprob(p),
+            value: if post_sampling { f64::from(p) } else { logprob(p) },
             "bytes": piece.as_bytes(),
         })
     };
@@ -337,7 +309,7 @@ pub(crate) fn render_chat(
         .iter()
         .map(|probs| {
             let mut e = entry(probs.id, probs.p, decode);
-            e["top_logprobs"] = Value::Array(
+            e[list] = Value::Array(
                 probs
                     .top(top_k)
                     .iter()
@@ -369,7 +341,7 @@ mod tests {
     #[test]
     fn the_chat_shape_is_entries_not_parallel_arrays() {
         let per_token: PerTokenProbs = vec![TokenProbs::of(1, &[0.25, 0.5, 0.25, 0.0])];
-        let out = render_chat(&per_token, Some(2), &decoder());
+        let out = render_chat(&per_token, Some(2), false, &decoder());
 
         assert!(out["tokens"].is_null(), "completions shape leaked: {out}");
         assert!(out["text_offset"].is_null(), "{out}");
@@ -405,14 +377,17 @@ mod tests {
     #[test]
     fn the_chat_shape_omits_removed_candidates() {
         let per_token: PerTokenProbs = vec![TokenProbs::of(0, &[0.7, 0.3, 0.0, 0.0])];
-        let out = render_chat(&per_token, Some(4), &decoder());
+        let out = render_chat(&per_token, Some(4), false, &decoder());
         let top = out["content"][0]["top_logprobs"].as_array().unwrap();
         assert_eq!(top.len(), 2, "a zero was reported: {top:?}");
     }
 
     #[test]
     fn the_chat_shape_is_absent_when_not_asked_for() {
-        assert_eq!(render_chat(&Vec::new(), None, &decoder()), Value::Null);
+        assert_eq!(
+            render_chat(&Vec::new(), None, false, &decoder()),
+            Value::Null
+        );
     }
 
     /// The prompt's first token is `null` -- nothing predicted it --
@@ -584,5 +559,38 @@ mod tests {
         let out = render(&Vec::new(), Some(2), &decoder());
         assert!(out.is_object(), "{out}");
         assert_eq!(out["tokens"], serde_json::json!([]));
+    }
+
+    /// llama-server's names for the numbers after the samplers, which are
+    /// probabilities and not their logarithms.
+    #[test]
+    fn after_the_samplers_chat_reports_prob_and_top_probs() {
+        let per_token: PerTokenProbs = vec![TokenProbs::of(1, &[0.25, 0.75, 0.0])];
+        let out = render_chat(&per_token, Some(5), true, &decoder());
+        assert_eq!(
+            out,
+            serde_json::json!({"content": [{
+                "token": "t1", "prob": 0.75, "bytes": [116, 49],
+                "top_probs": [
+                    {"token": "t1", "prob": 0.75, "bytes": [116, 49]},
+                    {"token": "t0", "prob": 0.25, "bytes": [116, 48]},
+                ],
+            }]})
+        );
+    }
+
+    /// A grammar can force a token the model gave no probability at all.
+    /// JSON has no infinity, so llama-server writes the lowest float.
+    #[test]
+    fn a_forced_token_with_no_probability_is_still_a_number() {
+        let probs = softmax(&[0.0, -200.0]);
+        assert_eq!(probs[1], 0.0, "the premise: it underflows");
+        let per_token: PerTokenProbs = vec![TokenProbs::of(1, &probs)];
+        let out = render_chat(&per_token, Some(5), false, &decoder());
+        assert_eq!(out["content"][0]["logprob"], f64::from(f32::MIN), "{out}");
+        assert_eq!(
+            out["content"][0]["top_logprobs"].as_array().unwrap().len(),
+            1
+        );
     }
 }

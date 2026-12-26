@@ -152,6 +152,10 @@ pub(crate) struct UnimplementedFields {
     /// text. SERVED, in the logprobs arrays, which is the only place
     /// a token is reported one at a time.
     pub(crate) return_tokens_as_token_ids: Option<bool>,
+    /// llama.cpp's switch for which distribution `logprobs` reports: the
+    /// one after the samplers instead of the model's own. SERVED where
+    /// `logprobs` is ([`crate::token_probs::Reports`]).
+    pub(crate) post_sampling_probs: Option<bool>,
 }
 
 /// What a generating route puts into its `GenerationParams` from the
@@ -165,6 +169,8 @@ pub(crate) struct SharedParams {
     /// Whether more answers are generated than come back, so they are
     /// scored, and by their logprobs.
     pub(crate) ranks_candidates: bool,
+    /// Whether the numbers are those after the samplers.
+    pub(crate) post_sampling_probs: bool,
     pub(crate) priority: Option<i32>,
     pub(crate) keep_special_tokens: bool,
     pub(crate) truncate_prompt_tokens: Option<usize>,
@@ -190,6 +196,7 @@ impl UnimplementedFields {
             prompt_logprobs: _,
             echo: _,
             return_tokens_as_token_ids: _,
+            post_sampling_probs: _,
             // Refused on every route.
             use_beam_search: _,
             prompt_embeds: _,
@@ -197,6 +204,7 @@ impl UnimplementedFields {
         Ok(SharedParams {
             n: self.candidates(),
             ranks_candidates: self.ranks_candidates(),
+            post_sampling_probs: self.post_sampling_probs(),
             priority: self.priority(cap)?,
             keep_special_tokens: self.keep_special_tokens(),
             truncate_prompt_tokens: self.truncate_prompt_tokens(),
@@ -224,6 +232,11 @@ impl UnimplementedFields {
     /// Whether a reported token is rendered as `token_id:N`.
     pub(crate) fn tokens_as_ids(&self) -> bool {
         self.return_tokens_as_token_ids == Some(true)
+    }
+
+    /// Whether reported probabilities are those after the samplers.
+    pub(crate) fn post_sampling_probs(&self) -> bool {
+        self.post_sampling_probs == Some(true)
     }
 
     /// How many of the prompt's last tokens to keep, if the caller
@@ -284,6 +297,7 @@ impl UnimplementedFields {
             priority,
             skip_special_tokens,
             return_tokens_as_token_ids,
+            post_sampling_probs,
         } = self;
 
         // `n` > 1 is SERVED on the routes whose response has a
@@ -388,6 +402,14 @@ impl UnimplementedFields {
         // are rejected by name (400, ADR 0002) before tokenization on
         // every generation wire.
         let _ = parse_priority(priority.as_ref())?;
+        // `/completion` reports no probabilities yet, of either kind.
+        if post_sampling_probs == &Some(true) && route == frink_api::routes::COMPLETION {
+            return Err(refusal(
+                route,
+                "post_sampling_probs",
+                "per-token probabilities on this wire",
+            ));
+        }
         // Both served; see the fields. Named so the exhaustive
         // destructure stays exhaustive.
         let _ = (skip_special_tokens, return_tokens_as_token_ids);
@@ -484,7 +506,7 @@ mod tests {
     /// is visible as a count.
     #[test]
     fn every_field_refuses_by_name() {
-        let cases: [(&str, serde_json::Value); 5] = [
+        let cases: [(&str, serde_json::Value); 6] = [
             ("n", serde_json::json!({ "n": 2 })),
             ("best_of", serde_json::json!({ "best_of": 2 })),
             (
@@ -498,6 +520,10 @@ mod tests {
             (
                 "prompt_embeds",
                 serde_json::json!({ "prompt_embeds": "AA==" }),
+            ),
+            (
+                "post_sampling_probs",
+                serde_json::json!({ "post_sampling_probs": true }),
             ),
         ];
         // Every field of the struct is accounted for: refused above,

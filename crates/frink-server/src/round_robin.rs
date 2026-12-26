@@ -119,7 +119,7 @@ mod tests {
             priority: None,
             cache_salt: None,
             prompt_logprobs: None,
-            wants_logprobs: false,
+            reports: crate::token_probs::Reports::Nothing,
             n: 2,
             interleave_choices: true,
             logit_bias: crate::logit_bias::LogitBias::default(),
