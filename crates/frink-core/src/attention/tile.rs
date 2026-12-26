@@ -4,23 +4,49 @@
 use super::vec_ops::hsum256_ps;
 use super::vec_ops::{axpy, dot_f32};
 
-/// `span` rows of `width` values, `stride` apart from `off`, lie in `m`.
-/// Head counts that do not divide put the last KV head past the end.
-#[inline]
-pub(super) fn assert_tile_in_bounds(
-    m: &[f32],
+/// `span` rows of `width` values, `stride` apart from `off`: one KV head's
+/// share of a `[pos, kv_head, dim]` cache.
+#[derive(Clone, Copy)]
+pub(super) struct KvTile<'a> {
+    cache: &'a [f32],
     off: usize,
     stride: usize,
     span: usize,
     width: usize,
-) {
-    if span > 0 {
-        let end = off + (span - 1) * stride + width;
-        assert!(
-            end <= m.len(),
-            "KV rows end at {end}, past a cache of {}",
-            m.len()
-        );
+}
+
+impl<'a> KvTile<'a> {
+    /// Panics if the rows do not lie in `cache`: the SIMD kernels read them
+    /// through raw pointers. Head counts that do not divide put the last KV
+    /// head past the end.
+    #[inline]
+    pub(super) fn new(
+        cache: &'a [f32],
+        off: usize,
+        stride: usize,
+        span: usize,
+        width: usize,
+    ) -> Self {
+        if span > 0 {
+            let end = off + (span - 1) * stride + width;
+            assert!(
+                end <= cache.len(),
+                "KV rows end at {end}, past a cache of {}",
+                cache.len()
+            );
+        }
+        Self {
+            cache,
+            off,
+            stride,
+            span,
+            width,
+        }
+    }
+
+    #[inline]
+    fn row(&self, t: usize) -> &'a [f32] {
+        &self.cache[self.off + t * self.stride..][..self.width]
     }
 }
 
@@ -28,9 +54,9 @@ pub(super) fn assert_tile_in_bounds(
 /// against one head's K rows: the `KQ` matmul that llama.cpp expresses as
 /// a plain `ggml_mul_mat` and dispatches into tinyBLAS.
 ///
-/// `q_tile` is packed contiguous `[n_b, head_dim]`; K row `t` lives at
-/// `k[k_off + t*k_stride ..][..head_dim]`, so the caller's
-/// `[pos, kv_head, dim]` cache needs no repack.
+/// `q_tile` is packed contiguous `[n_b, head_dim]`; the K rows are read
+/// where they lie ([`KvTile`]), so the caller's `[pos, kv_head, dim]`
+/// cache needs no repack.
 ///
 /// The port is of tinyBLAS's `gemm_bloc_<RM>x<RN>`
 /// (`ggml/src/ggml-cpu/llamafile/sgemm.cpp`): hold an `RM × RN` register
@@ -50,31 +76,16 @@ pub(super) fn assert_tile_in_bounds(
 // symbol in a `sample` profile instead of vanishing into the Rayon
 // closure -- which is how its cost was found in the first place.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn qk_tile(
-    q_tile: &[f32],
-    n_b: usize,
-    head_dim: usize,
-    k: &[f32],
-    k_off: usize,
-    k_stride: usize,
-    span: usize,
-    scale: f32,
-    scores: &mut [f32],
-) {
+pub(super) fn qk_tile(q_tile: &[f32], n_b: usize, k: KvTile<'_>, scale: f32, scores: &mut [f32]) {
     // The SIMD arms read through raw pointers, so these hold in release.
-    assert!(q_tile.len() >= n_b * head_dim);
-    assert!(scores.len() >= n_b * span);
-    assert_tile_in_bounds(k, k_off, k_stride, span, head_dim);
+    // [`KvTile::new`] checked the K rows.
+    assert!(q_tile.len() >= n_b * k.width);
+    assert!(scores.len() >= n_b * k.span);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
             // SAFETY: the feature is present and the asserts above hold.
-            unsafe {
-                qk_tile_neon(
-                    q_tile, n_b, head_dim, k, k_off, k_stride, span, scale, scores,
-                )
-            };
+            unsafe { qk_tile_neon(q_tile, n_b, k, scale, scores) };
             return;
         }
     }
@@ -82,70 +93,44 @@ pub(super) fn qk_tile(
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY: the features are present and the asserts above hold.
-            unsafe {
-                qk_tile_avx2(
-                    q_tile, n_b, head_dim, k, k_off, k_stride, span, scale, scores,
-                )
-            };
+            unsafe { qk_tile_avx2(q_tile, n_b, k, scale, scores) };
             return;
         }
     }
-    qk_rows(
-        q_tile,
-        head_dim,
-        k,
-        k_off,
-        k_stride,
-        span,
-        scale,
-        scores,
-        0..n_b,
-        0..span,
-    );
+    qk_rows(q_tile, k, scale, scores, 0..n_b, 0..k.span);
 }
 
 /// Row-at-a-time `Q·Kᵀ` over a sub-rectangle of the score tile: the
 /// edges the register tile does not cover, and the whole tile on hosts
 /// with neither NEON nor AVX2.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn qk_rows(
+fn qk_rows(
     q_tile: &[f32],
-    head_dim: usize,
-    k: &[f32],
-    k_off: usize,
-    k_stride: usize,
-    span: usize,
+    k: KvTile<'_>,
     scale: f32,
     scores: &mut [f32],
     rows: std::ops::Range<usize>,
     cols: std::ops::Range<usize>,
 ) {
     for b in rows {
-        let q_b = &q_tile[b * head_dim..][..head_dim];
+        let q_b = &q_tile[b * k.width..][..k.width];
         for t in cols.clone() {
-            let k_t = &k[k_off + t * k_stride..][..head_dim];
-            scores[b * span + t] = dot_f32(q_b, k_t) * scale;
+            scores[b * k.span + t] = dot_f32(q_b, k.row(t)) * scale;
         }
     }
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn qk_tile_neon(
-    q_tile: &[f32],
-    n_b: usize,
-    head_dim: usize,
-    k: &[f32],
-    k_off: usize,
-    k_stride: usize,
-    span: usize,
-    scale: f32,
-    scores: &mut [f32],
-) {
+unsafe fn qk_tile_neon(q_tile: &[f32], n_b: usize, k: KvTile<'_>, scale: f32, scores: &mut [f32]) {
     use std::arch::aarch64::*;
     let qp = q_tile.as_ptr();
-    let kp = k.as_ptr().add(k_off);
+    let KvTile {
+        stride: k_stride,
+        span,
+        width: head_dim,
+        ..
+    } = k;
+    let kp = k.cache.as_ptr().add(k.off);
     let sp = scores.as_mut_ptr();
     // Rows/columns the 4×4 tile covers, and the 4-wide part of `head_dim`
     // -- the same boundary `dot_f32_neon` uses, which is what keeps the
@@ -250,30 +235,8 @@ pub(super) unsafe fn qk_tile_neon(
         }
         t0 += 4;
     }
-    qk_rows(
-        q_tile,
-        head_dim,
-        k,
-        k_off,
-        k_stride,
-        span,
-        scale,
-        scores,
-        0..bt,
-        tt..span,
-    );
-    qk_rows(
-        q_tile,
-        head_dim,
-        k,
-        k_off,
-        k_stride,
-        span,
-        scale,
-        scores,
-        bt..n_b,
-        0..span,
-    );
+    qk_rows(q_tile, k, scale, scores, 0..bt, tt..span);
+    qk_rows(q_tile, k, scale, scores, bt..n_b, 0..span);
 }
 
 /// AVX2 sibling of [`qk_tile_neon`]. The register file is half as wide
@@ -281,21 +244,16 @@ pub(super) unsafe fn qk_tile_neon(
 /// A-vectors and a B-vector -- instead of 4×4.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn qk_tile_avx2(
-    q_tile: &[f32],
-    n_b: usize,
-    head_dim: usize,
-    k: &[f32],
-    k_off: usize,
-    k_stride: usize,
-    span: usize,
-    scale: f32,
-    scores: &mut [f32],
-) {
+unsafe fn qk_tile_avx2(q_tile: &[f32], n_b: usize, k: KvTile<'_>, scale: f32, scores: &mut [f32]) {
     use std::arch::x86_64::*;
     let qp = q_tile.as_ptr();
-    let kp = k.as_ptr().add(k_off);
+    let KvTile {
+        stride: k_stride,
+        span,
+        width: head_dim,
+        ..
+    } = k;
+    let kp = k.cache.as_ptr().add(k.off);
     let sp = scores.as_mut_ptr();
     let bt = n_b & !3;
     let tt = span & !1;
@@ -359,37 +317,15 @@ pub(super) unsafe fn qk_tile_avx2(
         }
         t0 += 2;
     }
-    qk_rows(
-        q_tile,
-        head_dim,
-        k,
-        k_off,
-        k_stride,
-        span,
-        scale,
-        scores,
-        0..bt,
-        tt..span,
-    );
-    qk_rows(
-        q_tile,
-        head_dim,
-        k,
-        k_off,
-        k_stride,
-        span,
-        scale,
-        scores,
-        bt..n_b,
-        0..span,
-    );
+    qk_rows(q_tile, k, scale, scores, 0..bt, tt..span);
+    qk_rows(q_tile, k, scale, scores, bt..n_b, 0..span);
 }
 
 /// `acc[b][d] += Σ_t p[b][t]·v[t][d]` for one query block against one
 /// head's V rows: the `KQV` matmul, the second of llama.cpp's two
 /// attention `ggml_mul_mat`s.
 ///
-/// V row `t` lives at `v[v_off + t*v_stride ..][..head_dim]`. `p` is the
+/// The V rows are read where they lie ([`KvTile`]). `p` is the
 /// `[n_b, span]` probability tile pass 2 produced, already zeroed outside
 /// each query's visible range, so no mask is needed here.
 ///
@@ -406,26 +342,15 @@ pub(super) unsafe fn qk_tile_avx2(
 /// backend, so this is bit-identical to the row-at-a-time loop.
 // Out of line for the same reason as [`qk_tile`].
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn pv_tile(
-    p: &[f32],
-    n_b: usize,
-    span: usize,
-    v: &[f32],
-    v_off: usize,
-    v_stride: usize,
-    head_dim: usize,
-    acc: &mut [f32],
-) {
+pub(super) fn pv_tile(p: &[f32], n_b: usize, v: KvTile<'_>, acc: &mut [f32]) {
     // As in [`qk_tile`].
-    assert!(p.len() >= n_b * span);
-    assert!(acc.len() >= n_b * head_dim);
-    assert_tile_in_bounds(v, v_off, v_stride, span, head_dim);
+    assert!(p.len() >= n_b * v.span);
+    assert!(acc.len() >= n_b * v.width);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
             // SAFETY: the feature is present and the asserts above hold.
-            unsafe { pv_tile_neon(p, n_b, span, v, v_off, v_stride, head_dim, acc) };
+            unsafe { pv_tile_neon(p, n_b, v, acc) };
             return;
         }
     }
@@ -433,55 +358,41 @@ pub(super) fn pv_tile(
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY: the features are present and the asserts above hold.
-            unsafe { pv_tile_avx2(p, n_b, span, v, v_off, v_stride, head_dim, acc) };
+            unsafe { pv_tile_avx2(p, n_b, v, acc) };
             return;
         }
     }
-    pv_rows(p, span, v, v_off, v_stride, head_dim, acc, 0..n_b);
+    pv_rows(p, v, acc, 0..n_b);
 }
 
 /// Row-at-a-time `P·V` for the query rows the register tile does not
 /// cover, and for hosts with neither NEON nor AVX2. Zero probabilities
 /// are skipped rather than accumulated -- `acc + v*0` is exactly `acc`
 /// for finite `v`, so this is a pure work saving on the masked padding.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn pv_rows(
-    p: &[f32],
-    span: usize,
-    v: &[f32],
-    v_off: usize,
-    v_stride: usize,
-    head_dim: usize,
-    acc: &mut [f32],
-    rows: std::ops::Range<usize>,
-) {
+fn pv_rows(p: &[f32], v: KvTile<'_>, acc: &mut [f32], rows: std::ops::Range<usize>) {
     for b in rows {
-        let out_b = &mut acc[b * head_dim..][..head_dim];
-        for t in 0..span {
-            let w = p[b * span + t];
+        let out_b = &mut acc[b * v.width..][..v.width];
+        for t in 0..v.span {
+            let w = p[b * v.span + t];
             if w == 0.0 {
                 continue;
             }
-            axpy(out_b, &v[v_off + t * v_stride..][..head_dim], w);
+            axpy(out_b, v.row(t), w);
         }
     }
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn pv_tile_neon(
-    p: &[f32],
-    n_b: usize,
-    span: usize,
-    v: &[f32],
-    v_off: usize,
-    v_stride: usize,
-    head_dim: usize,
-    acc: &mut [f32],
-) {
+unsafe fn pv_tile_neon(p: &[f32], n_b: usize, v: KvTile<'_>, acc: &mut [f32]) {
     use std::arch::aarch64::*;
-    let vp = v.as_ptr().add(v_off);
+    let KvTile {
+        stride: v_stride,
+        span,
+        width: head_dim,
+        ..
+    } = v;
+    let vp = v.cache.as_ptr().add(v.off);
     let pp = p.as_ptr();
     let ap = acc.as_mut_ptr();
     let bt = n_b & !7;
@@ -579,26 +490,22 @@ pub(super) unsafe fn pv_tile_neon(
         }
         b0 += 8;
     }
-    pv_rows(p, span, v, v_off, v_stride, head_dim, acc, bt..n_b);
+    pv_rows(p, v, acc, bt..n_b);
 }
 
 /// AVX2 sibling of [`pv_tile_neon`]: same 8-query × 8-dim output tile,
 /// but one YMM accumulator per query instead of two NEON quads.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn pv_tile_avx2(
-    p: &[f32],
-    n_b: usize,
-    span: usize,
-    v: &[f32],
-    v_off: usize,
-    v_stride: usize,
-    head_dim: usize,
-    acc: &mut [f32],
-) {
+unsafe fn pv_tile_avx2(p: &[f32], n_b: usize, v: KvTile<'_>, acc: &mut [f32]) {
     use std::arch::x86_64::*;
-    let vp = v.as_ptr().add(v_off);
+    let KvTile {
+        stride: v_stride,
+        span,
+        width: head_dim,
+        ..
+    } = v;
+    let vp = v.cache.as_ptr().add(v.off);
     let pp = p.as_ptr();
     let ap = acc.as_mut_ptr();
     let bt = n_b & !7;
@@ -655,5 +562,5 @@ pub(super) unsafe fn pv_tile_avx2(
         }
         b0 += 8;
     }
-    pv_rows(p, span, v, v_off, v_stride, head_dim, acc, bt..n_b);
+    pv_rows(p, v, acc, bt..n_b);
 }

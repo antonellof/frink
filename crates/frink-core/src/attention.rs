@@ -43,7 +43,7 @@ pub use score::{per_width, Score};
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) use softmax::expf_neon_lanes;
 use softmax::softmax_row_exp_sum;
-use tile::{pv_tile, qk_tile};
+use tile::{pv_tile, qk_tile, KvTile};
 use vec_ops::scale_inplace;
 pub use yarn::{proportional_freq_factors, yarn_correction_range, yarn_freq_factors, YarnScaling};
 
@@ -603,9 +603,8 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
         // `Q_BLOCK-1` extra columns per row (0.7% of a 512-wide
         // span) bought in exchange for a dense inner loop.
         scores.resize(n_b * span, 0.0);
-        qk_tile(
-            q_tile, n_b, head_dim, k_cache, kv_off, kv_stride, span, scale, scores,
-        );
+        let k = KvTile::new(k_cache, kv_off, kv_stride, span, head_dim);
+        qk_tile(q_tile, n_b, k, scale, scores);
 
         // Pass 2: softcap, then max-subtract softmax, over exactly
         // each query's visible range -- and an explicit zero
@@ -653,7 +652,8 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
         // skipping those positions.
         acc.resize(n_b * v_head_dim, 0.0);
         acc.fill(0.0);
-        pv_tile(scores, n_b, span, v_cache, v_off, v_stride, v_head_dim, acc);
+        let v = KvTile::new(v_cache, v_off, v_stride, span, v_head_dim);
+        pv_tile(scores, n_b, v, acc);
 
         for b in b_start..b_end {
             let out_h = &mut acc[(b - b_start) * v_head_dim..][..v_head_dim];
