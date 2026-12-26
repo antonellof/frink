@@ -25,6 +25,8 @@
 //! `*.weight_packed`/`*.weight_scale` tensor-name pairs, not a dedicated MX
 //! dtype tag — so those exotic dtypes aren't needed here.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
@@ -198,6 +200,10 @@ pub struct SafetensorsFile {
 impl SafetensorsFile {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SafetensorsError> {
         let file = File::open(path)?;
+        // SAFETY: the mapping is read-only and lives as long as the bytes
+        // borrowed from it. What it cannot rule out is another process
+        // changing or truncating the file while it is mapped; model files
+        // are written once, and llama.cpp's loader relies on the same.
         let mmap = unsafe { MmapOptions::new().map(&file)? };
         Self::parse(mmap)
     }

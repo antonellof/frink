@@ -21,6 +21,8 @@
 //! Deliberately dependency-light (serde only): a desktop shell, a CLI
 //! and a WASM frontend may all link it.
 
+#![forbid(unsafe_code)]
+
 pub mod admin;
 pub mod cancel;
 pub mod health;

@@ -4,6 +4,8 @@
 //! project (spec: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md).
 //! See docs/THIRD_PARTY_NOTICES.md for design-credit details.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod ftype;
 mod hf;
 pub mod sharded;
@@ -463,6 +465,10 @@ pub struct GgufFile {
 impl GgufFile {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, GgufError> {
         let file = File::open(path)?;
+        // SAFETY: the mapping is read-only and lives as long as the bytes
+        // borrowed from it. What it cannot rule out is another process
+        // changing or truncating the file while it is mapped; model files
+        // are written once, and llama.cpp's loader relies on the same.
         let mmap = unsafe { MmapOptions::new().map(&file)? };
         Self::parse(mmap)
     }

@@ -42,7 +42,8 @@ are the ones worth reading twice.
 ### Changed
 
 - **Sampling with a top-k sorts only the candidates it keeps**, not the
-  whole vocabulary, for every token. The tokens drawn are the same. Not
+  whole vocabulary, for every token, and draws from them without building
+  a vocabulary-sized distribution. The tokens drawn are the same. Not
   measured.
 
 - **A reply that continues your assistant message is now the whole
@@ -92,6 +93,9 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A PNG whose palette has a cut colour is refused by name**, as
+  llama.cpp refuses it. It panicked in the `png` crate, and the server
+  answered 500. Found by the new fuzz targets (`fuzz/`).
 - **`frink_api::routes::ALL` lists every fixed route.** It lacked
   `/apply-template`, `/sleep`, `/wake_up` and `/is_sleeping`.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
