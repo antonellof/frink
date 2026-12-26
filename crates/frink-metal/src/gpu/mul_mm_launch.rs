@@ -349,14 +349,7 @@ pub fn f32_mul_mm_sg_launch(
     if cols == 0 || !cols.is_multiple_of(32) || weights.len() != rows * cols {
         return None;
     }
-    // SAFETY: an initialised `[f32]` is `4 * len` initialised bytes, and
-    // `u8` has no alignment requirement; the view borrows `weights`.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(
-            weights.as_ptr() as *const u8,
-            std::mem::size_of_val(weights),
-        )
-    };
+    let bytes = crate::host_copy::bytes_of(weights);
     Some(MulMmSgLaunch {
         weights: bytes,
         rows,

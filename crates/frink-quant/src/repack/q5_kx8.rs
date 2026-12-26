@@ -304,6 +304,12 @@ pub fn gemv_q5_kx8_q8_k(
     interleave: usize,
     out: &mut [f32],
 ) {
+    let nb = n_cols / Q5_K_BLOCK_ELEMS;
+    act.assert_covers(nb);
+    assert!(
+        packed.len() >= n_row_groups * nb * Q5_KX8_BLOCK_BYTES,
+        "packed weights of fewer than {n_row_groups} row groups"
+    );
     assert!(n_cols.is_multiple_of(Q5_K_BLOCK_ELEMS));
     assert_eq!(out.len(), n_row_groups * Q5_KX8_NROWS);
     match interleave {
@@ -311,6 +317,8 @@ pub fn gemv_q5_kx8_q8_k(
             #[cfg(target_arch = "aarch64")]
             {
                 if std::arch::is_aarch64_feature_detected!("dotprod") {
+                    // SAFETY: DotProd was just detected, and `packed` and `act`
+                    // cover what it reads (checked above).
                     unsafe {
                         neon::gemv_q5_kx8_q8_k_neon_sdot(packed, act, n_cols, n_row_groups, out);
                     }
@@ -323,6 +331,8 @@ pub fn gemv_q5_kx8_q8_k(
             #[cfg(target_arch = "aarch64")]
             {
                 if std::arch::is_aarch64_feature_detected!("dotprod") {
+                    // SAFETY: DotProd was just detected, and `packed` and `act`
+                    // cover what it reads (checked above).
                     unsafe {
                         neon::gemv_q5_kx8_q8_k_neon_8x8(packed, act, n_cols, n_row_groups, out);
                     }
@@ -369,6 +379,9 @@ pub fn gemm_q5_kx8_group(
     interleave: usize,
     out: &mut [f32],
 ) {
+    for act in acts {
+        act.assert_covers(n_cols / Q5_K_BLOCK_ELEMS);
+    }
     assert_eq!(out.len(), Q5_KX8_NROWS * acts.len());
     assert!(n_cols.is_multiple_of(Q5_K_BLOCK_ELEMS));
     if acts.is_empty() {
@@ -385,12 +398,16 @@ pub fn gemm_q5_kx8_group(
                 // call. Batch callers should prepare the quad once per
                 // matmul and use [`gemm_q5_kx8_group_x4`] instead.
                 let tile = prepare_q8_k_acts_x4(acts, n_cols);
+                // SAFETY: I8MM was just detected, and the quad
+                // covers what it reads (checked above).
                 unsafe {
                     neon::gemm_q5_kx8_q8_k_neon_i8mm::<true>(slice, &tile, n_cols, out);
                 }
                 return;
             }
             if interleave == 4 && std::arch::is_aarch64_feature_detected!("dotprod") {
+                // SAFETY: DotProd was just detected, and the activations
+                // cover what it reads (checked above).
                 unsafe {
                     neon::gemm_q5_kx8_q8_k_neon_sdot(slice, acts, n_cols, out);
                 }
@@ -447,13 +464,14 @@ pub fn gemm_q5_kx8_group_x4_on(
     accel: AccelX4,
     out: &mut [f32],
 ) {
+    tile.assert_covers(n_cols / Q5_K_BLOCK_ELEMS);
+    accel.assert_runs_here();
     assert_eq!(
         interleave, 8,
         "the x4 GEMM only exists for interleave-8 packing"
     );
     assert_eq!(out.len(), Q5_KX8_NROWS * tile.na);
     assert!(n_cols.is_multiple_of(Q5_K_BLOCK_ELEMS));
-    debug_assert_eq!(tile.n_blocks, n_cols / Q5_K_BLOCK_ELEMS);
     if tile.na == 0 {
         return;
     }
@@ -463,6 +481,8 @@ pub fn gemm_q5_kx8_group_x4_on(
 
     #[cfg(target_arch = "aarch64")]
     if accel == AccelX4::NeonI8mm {
+        // SAFETY: the host runs this kernel, and the quad
+        // covers what it reads (checked above).
         unsafe {
             neon::gemm_q5_kx8_q8_k_neon_i8mm::<true>(slice, tile, n_cols, out);
         }
@@ -482,10 +502,11 @@ pub fn gemv_q5_kx8_group_x4_on(
     accel: AccelX4,
     out: &mut [f32],
 ) {
+    tile.assert_covers(n_cols / Q5_K_BLOCK_ELEMS);
+    accel.assert_runs_here();
     assert_eq!(out.len(), Q5_KX8_NROWS * tile.na);
     assert!(n_cols.is_multiple_of(Q5_K_BLOCK_ELEMS));
     let nb = n_cols / Q5_K_BLOCK_ELEMS;
-    assert_eq!(tile.n_blocks, nb);
     let off = group * nb * Q5_KX8_BLOCK_BYTES;
     let slice = &packed[off..off + nb * Q5_KX8_BLOCK_BYTES];
     #[cfg(target_arch = "aarch64")]

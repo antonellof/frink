@@ -12,6 +12,8 @@
 //! Apple Silicon GPU this project is developed on -- see `gpu.rs`'s
 //! module docs for exactly what's been verified and against what.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod capability;
 
 #[cfg(feature = "metal")]
@@ -20,6 +22,11 @@ pub mod gpu;
 /// PrismML's folded Hadamard rotation as a device kernel.
 #[cfg(feature = "metal")]
 pub mod hadamard;
+
+/// Copies between host slices and buffers, and what binding an argument
+/// may assume.
+#[cfg(feature = "metal")]
+mod host_copy;
 
 /// The gated delta-net recurrence as a device kernel.
 #[cfg(feature = "metal")]

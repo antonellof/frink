@@ -226,13 +226,7 @@ fn encode_ffn_tail<'b>(
     let ffn_signs = |plan: Option<&FoldPlan<'_>>| match plan.and_then(|p| p.signs) {
         None => Ok(None),
         Some(signs) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    signs.as_ptr() as *const u8,
-                    std::mem::size_of_val(signs),
-                )
-            };
+            let bytes = crate::host_copy::bytes_of(signs);
             resident_weight_buffer(device, bytes).map(Some)
         }
     };
@@ -453,13 +447,7 @@ unsafe fn encode_layer(
     let signs_buf = match w.fold_y.and_then(|p| p.signs) {
         None => None,
         Some(signs) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, for a read.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    signs.as_ptr() as *const u8,
-                    std::mem::size_of_val(signs),
-                )
-            };
+            let bytes = crate::host_copy::bytes_of(signs);
             Some(resident_weight_buffer(device, bytes)?)
         }
     };
@@ -495,13 +483,7 @@ unsafe fn encode_layer(
             let signs = match plan.signs {
                 None => None,
                 Some(sg) => {
-                    // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(
-                            sg.as_ptr() as *const u8,
-                            std::mem::size_of_val(sg),
-                        )
-                    };
+                    let bytes = crate::host_copy::bytes_of(sg);
                     Some(resident_weight_buffer(device, bytes)?)
                 }
             };
@@ -929,10 +911,7 @@ impl GdnRun {
         let signs = match fold_branch.and_then(|p| p.signs) {
             None => None,
             Some(sg) => {
-                // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(sg.as_ptr() as *const u8, std::mem::size_of_val(sg))
-                };
+                let bytes = crate::host_copy::bytes_of(sg);
                 Some(resident_weight_buffer(device, bytes)?)
             }
         };
@@ -1100,13 +1079,9 @@ impl GdnRun {
     /// routed layer chose.
     pub fn finish_with_head(self) -> Result<RunOut, MetalError> {
         let read = |buf: &ProtocolObject<dyn MTLBuffer>, n: usize| -> Vec<f32> {
-            // SAFETY: shared storage of exactly `n` floats, written by
-            // kernels the wait below has completed.
-            unsafe { std::slice::from_raw_parts(buf.contents().as_ptr() as *const f32, n).to_vec() }
+            crate::host_copy::read::<f32>(buf, n)
         };
         let Some(last) = &self.last else {
-            // SAFETY: shared storage of exactly `rows` floats, written
-            // by `start` and by nothing since.
             return Ok(RunOut {
                 hidden: read(self.hidden.buf(0), self.rows),
                 head: None,
@@ -1244,10 +1219,7 @@ pub fn launch_attn_tail(
     let signs = match fold_branch.and_then(|p| p.signs) {
         None => None,
         Some(sg) => {
-            // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(sg.as_ptr() as *const u8, std::mem::size_of_val(sg))
-            };
+            let bytes = crate::host_copy::bytes_of(sg);
             Some(resident_weight_buffer(device, bytes)?)
         }
     };
@@ -1280,10 +1252,8 @@ pub fn launch_attn_tail(
     let clock = crate::timing::SubmitClock::start();
     crate::timing::commit_wait_note(&cmd_buf, "attn-tail", 32, clock);
 
-    // SAFETY: shared storage of exactly `hidden` floats, written by
-    // kernels this call has waited for.
-    unsafe {
-        Ok(std::slice::from_raw_parts(result.contents().as_ptr() as *const f32, hidden).to_vec())
+    {
+        Ok(crate::host_copy::read::<f32>(result, hidden))
     }
 }
 
@@ -1434,9 +1404,7 @@ pub fn launch_attn_layer(
         .and_then(|s| s.ffn.as_ref())
         .ok_or(MetalError::CommandFailed)?
         .buf(0);
-    // SAFETY: shared storage of exactly `hidden` floats, written by
-    // kernels this call has waited for.
-    unsafe {
-        Ok(std::slice::from_raw_parts(out.contents().as_ptr() as *const f32, hidden).to_vec())
+    {
+        Ok(crate::host_copy::read::<f32>(out, hidden))
     }
 }

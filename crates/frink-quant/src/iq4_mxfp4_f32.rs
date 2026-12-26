@@ -39,15 +39,20 @@ pub fn dequant_iq4_nl(src: &[u8]) -> Result<Vec<f32>, QuantError> {
 /// Fused IQ4_NL dequant+dot, same math as `dequant_iq4_nl`. Dispatches
 /// to AVX2+FMA or NEON when available, same mechanism as `dot_q4_0_f32`.
 pub fn dot_iq4_nl_f32(row_bytes: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(row_bytes, IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS, x);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` covers the
+            // row (checked above).
             return unsafe { simd_x86::dot_iq4_nl_f32_avx2(row_bytes, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` covers the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_iq4_nl_f32_neon(row_bytes, x) };
         }
     }
@@ -103,15 +108,20 @@ pub fn dequant_iq4_xs(src: &[u8]) -> Result<Vec<f32>, QuantError> {
 /// Fused IQ4_XS dequant+dot, same math as `dequant_iq4_xs`. Dispatches
 /// to AVX2+FMA or NEON when available, same mechanism as `dot_q4_0_f32`.
 pub fn dot_iq4_xs_f32(row_bytes: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(row_bytes, IQ4_XS_BLOCK_BYTES, IQ4_XS_BLOCK_ELEMS, x);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` covers the
+            // row (checked above).
             return unsafe { simd_x86::dot_iq4_xs_f32_avx2(row_bytes, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` covers the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_iq4_xs_f32_neon(row_bytes, x) };
         }
     }
@@ -222,15 +232,21 @@ pub fn dequant_mxfp4_row(packed: &[u8], scales: &[u8]) -> Result<Vec<f32>, Quant
 /// legacy-format status, keeping this scalar-only directly costs real
 /// inference speed.
 pub fn dot_mxfp4_row_f32(packed: &[u8], scales: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(scales, 1, MXFP4_GROUP_SIZE, x);
+    assert!(packed.len() >= scales.len() * (MXFP4_GROUP_SIZE / 2));
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` and `packed` cover the
+            // row (checked above).
             return unsafe { simd_x86::dot_mxfp4_row_f32_avx2(packed, scales, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` and `packed` cover the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_mxfp4_row_f32_neon(packed, scales, x) };
         }
     }

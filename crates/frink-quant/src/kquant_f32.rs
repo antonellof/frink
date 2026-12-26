@@ -142,15 +142,20 @@ pub fn dequant_q4_k(src: &[u8]) -> Result<Vec<f32>, QuantError> {
 /// dequantized row. Dispatches to SIMD when the host CPU supports it,
 /// same mechanism as `dot_q8_0_f32`.
 pub fn dot_q4_k_f32(row_bytes: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(row_bytes, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS, x);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` covers the
+            // row (checked above).
             return unsafe { simd_x86::dot_q4_k_f32_avx2(row_bytes, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` covers the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_q4_k_f32_neon(row_bytes, x) };
         }
     }
@@ -237,15 +242,20 @@ pub fn dequant_q5_k(src: &[u8]) -> Result<Vec<f32>, QuantError> {
 /// dequantized row. Dispatches to SIMD when available, same mechanism
 /// as `dot_q8_0_f32`.
 pub fn dot_q5_k_f32(row_bytes: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(row_bytes, Q5_K_BLOCK_BYTES, Q5_K_BLOCK_ELEMS, x);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` covers the
+            // row (checked above).
             return unsafe { simd_x86::dot_q5_k_f32_avx2(row_bytes, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` covers the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_q5_k_f32_neon(row_bytes, x) };
         }
     }
@@ -330,15 +340,20 @@ pub fn dequant_q6_k(src: &[u8]) -> Result<Vec<f32>, QuantError> {
 /// dequantized row. Dispatches to SIMD when available, same mechanism
 /// as `dot_q8_0_f32`.
 pub fn dot_q6_k_f32(row_bytes: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(row_bytes, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS, x);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` covers the
+            // row (checked above).
             return unsafe { simd_x86::dot_q6_k_f32_avx2(row_bytes, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` covers the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_q6_k_f32_neon(row_bytes, x) };
         }
     }
@@ -419,15 +434,20 @@ pub fn quantize_q8_0(src: &[f32]) -> Vec<u8> {
 /// otherwise. Both paths are tested against each other for exact
 /// numerical agreement.
 pub fn dot_q8_0_f32(row_bytes: &[u8], x: &[f32]) -> f32 {
+    crate::assert_covers(row_bytes, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS, x);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features were just detected, and `x` covers the
+            // row (checked above).
             return unsafe { simd_x86::dot_q8_0_f32_avx2(row_bytes, x) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON was just detected, and `x` covers the row
+            // (checked above).
             return unsafe { simd_aarch64::dot_q8_0_f32_neon(row_bytes, x) };
         }
     }

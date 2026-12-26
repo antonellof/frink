@@ -273,6 +273,9 @@ pub fn launch_decode_attn_block(
     } = rope;
     let head_dim = kv.head_dim;
     let n_kv_heads = kv.n_kv_heads;
+    for l in [q_launch, k_launch, v_launch] {
+        assert_eq!(l.row_bytes / l.block_bytes * l.block_elems, x.len());
+    }
     assert_eq!(q_launch.rows, n_heads * head_dim);
     assert_eq!(k_launch.rows, n_kv_heads * head_dim);
     assert_eq!(v_launch.rows, n_kv_heads * head_dim);
@@ -384,9 +387,6 @@ pub fn launch_decode_attn_block(
 
     kv.seq_len += 1;
 
-    let out_ptr = o_buf.contents();
-    let out = unsafe {
-        std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, o_launch.rows).to_vec()
-    };
+    let out = crate::host_copy::read::<f32>(&o_buf, o_launch.rows);
     Ok(out)
 }

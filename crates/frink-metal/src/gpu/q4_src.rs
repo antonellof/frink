@@ -130,15 +130,7 @@ pub fn launch_q4_0_mul_mm(
     let device = &shared.device;
     let queue = &shared.queue;
 
-    let mut x_owned = x_batch.to_vec();
-    let x_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(x_owned.as_mut_ptr() as *mut _).unwrap(),
-            x_owned.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let x_buf = crate::host_copy::upload(device, x_batch)?;
 
     let weights_buf = resident_weight_buffer(device, weights)?;
     let out_elems = batch_size * rows;
@@ -165,9 +157,7 @@ pub fn launch_q4_0_mul_mm(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let out_ptr = out_buf.contents();
-    let out_slice =
-        unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, out_elems) };
+    let out_slice = crate::host_copy::read::<f32>(out_buf, out_elems);
     Ok(out_slice.to_vec())
 }
 
@@ -186,6 +176,7 @@ pub(crate) fn encode_q4_0_mul_mm(
 ) -> Result<(), MetalError> {
     let pipeline = ensure_pipeline(device, Q4_0_MUL_MM_KERNEL_SRC, "q4_0_mul_mm")?;
     let tg = 64u32;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&weights_buf.buffer), weights_buf.weight_offset, 0);

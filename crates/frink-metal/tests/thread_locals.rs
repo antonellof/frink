@@ -23,7 +23,6 @@ const VERDICTS: &[(&str, &str)] = &[
     ),
     ("THREAD_WAITS", "a count that tests read"),
     ("TL", "resident_cache's own tests"),
-    ("WRAPPED", "no-copy views of host memory, by address"),
 ];
 
 fn declared(dir: &Path, out: &mut BTreeSet<String>) {

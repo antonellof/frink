@@ -205,6 +205,29 @@ mod tests {
     }
 
     use super::*;
+
+    /// RUSTSEC-2026-0650: `serde_json` before 1.0.157 follows its private
+    /// raw-value key inside a string without counting the depth. This body
+    /// is 127 KB and overflowed a worker's 2 MB stack, which aborts the
+    /// process, so a regression kills this test binary.
+    #[test]
+    fn a_body_nested_through_the_raw_value_key_is_refused() {
+        let mut body = "1".to_string();
+        for _ in 0..100 {
+            let text = format!("{}{body}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            body = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let parse = move || serde_json::from_str::<serde_json::Value>(&body).is_err();
+        let refused = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(parse)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(refused);
+    }
     use axum::{routing::get, Router};
     use tower::ServiceExt;
 

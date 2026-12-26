@@ -104,6 +104,7 @@ pub struct ConvWindows {
 // and by the GPU only inside them; the same justification as
 // `MetalKvBuffers`.
 unsafe impl Send for ConvWindows {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for ConvWindows {}
 
 impl ConvWindows {

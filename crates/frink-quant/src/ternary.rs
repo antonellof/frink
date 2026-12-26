@@ -234,11 +234,14 @@ pub fn quantize_trits(x: &[f32], layout: TritLayout) -> Vec<u8> {
 /// its four activation blocks, SDOT or AVX2 where the host has them and
 /// [`dot_trits_q8`] (the scalar twin) otherwise.
 pub fn dot_ptq1_0_q8(row_bytes: &[u8], act: &crate::Q8Activations) -> f32 {
+    act.assert_covers(
+        row_bytes.len() / PTQ1_0_BLOCK_BYTES * (PTQ1_0_BLOCK_ELEMS / crate::Q8_0_BLOCK_ELEMS),
+    );
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             // SAFETY: AVX2 and FMA detected; `row_bytes` is whole PTQ1_0
-            // blocks with four Q8_0 blocks each in `act` (asserted inside).
+            // blocks with four Q8_0 blocks each in `act` (checked above).
             return unsafe { simd::dot_ptq1_0_q8_avx2(row_bytes, act) };
         }
     }

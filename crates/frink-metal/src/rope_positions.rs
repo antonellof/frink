@@ -156,11 +156,8 @@ pub fn launch_rope_heads_at_host(
     encoder.endEncoding();
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
-    let ptr = buf.contents();
-    // SAFETY: `buf` holds `vecs.len()` f32s, written by the kernel above,
-    // whose command buffer has completed.
-    let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, vecs.len()) };
-    vecs.copy_from_slice(out);
+    let out = crate::host_copy::read::<f32>(&buf, vecs.len());
+    vecs.copy_from_slice(&out);
     Ok(())
 }
 

@@ -239,12 +239,8 @@ impl VisionWeight<'_> {
             // SAFETY: an initialised `[f32]` or `[f16]` is
             // `size_of_val` initialised bytes, and `u8` has no alignment
             // requirement; the view borrows the slice.
-            Self::F32(w) | Self::Bf16(w) => unsafe {
-                std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(*w))
-            },
-            Self::F16(w) => unsafe {
-                std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(*w))
-            },
+            Self::F32(w) | Self::Bf16(w) => crate::host_copy::bytes_of(w),
+            Self::F16(w) => crate::host_copy::bytes_of(w),
             Self::Q8_0(b) => b,
         }
     }
@@ -441,11 +437,7 @@ impl VisionSession {
     /// `x` on the host, after everything encoded so far has run.
     pub fn read(&mut self, x: &VisionBuf) -> Result<Vec<f32>, MetalError> {
         self.flush();
-        let ptr = x.buf.contents();
-        // SAFETY: `x.buf` holds at least `x.len` f32s (every `VisionBuf`
-        // is allocated or uploaded at its length), and the command
-        // buffer that wrote it has completed.
-        Ok(unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, x.len) }.to_vec())
+        Ok(crate::host_copy::read::<f32>(&x.buf, x.len))
     }
 
     /// `w x` for `n` rows of `x` (each `cols` wide): `n` rows of `rows`,

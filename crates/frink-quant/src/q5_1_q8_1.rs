@@ -14,6 +14,7 @@ use crate::{Q8Activations, Q8_0_BLOCK_ELEMS};
 
 /// Q5_1 row x Q8_1 activations, as this host's ggml adds it.
 pub fn dot_q5_1_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    act.assert_covers(row_bytes.len() / crate::Q5_1_BLOCK_BYTES);
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {

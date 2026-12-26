@@ -32,21 +32,15 @@ pub(crate) fn encode_q4_0_moe_topk(
         down_w.push(resident_weight_buffer(device, ex.down.weights)?);
     }
 
-    let mut route: Vec<f32> = experts.iter().map(|e| e.weight).collect();
-    let route_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(route.as_mut_ptr() as *mut _).unwrap(),
-            route.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let route: Vec<f32> = experts.iter().map(|e| e.weight).collect();
+    let route_buf = crate::host_copy::upload(device, &route)?;
 
     let gate_up = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "q4_0_moe_gate_up")?;
     let down = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "q4_0_moe_down")?;
     let weighted_sum = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "moe_weighted_sum")?;
 
     encoder.setComputePipelineState(&gate_up.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         // Unused slots bind expert 0; `n_experts` prevents reads.
         for slot in 0..8usize {
@@ -104,6 +98,7 @@ pub(crate) fn encode_q4_0_moe_topk(
     );
 
     encoder.setComputePipelineState(&down.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         for slot in 0..8usize {
             let i = slot.min(experts.len() - 1);
@@ -161,6 +156,7 @@ pub(crate) fn encode_q4_0_moe_topk(
     );
 
     encoder.setComputePipelineState(&weighted_sum.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(expert_out_buf), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(&route_buf), 0, 1);
@@ -244,8 +240,7 @@ fn launch_q4_0_moe_topk_batched(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let out_ptr = out_buf.contents();
-    Ok(unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, hidden).to_vec() })
+    Ok(crate::host_copy::read::<f32>(&out_buf, hidden))
 }
 
 /// Top-k MoE SwiGLU on Metal in **one** command buffer: upload `x` once,
@@ -327,15 +322,7 @@ pub fn launch_moe_topk_swiglu(
         );
     }
     // Accumulator must start at zero (newBuffer contents are undefined).
-    let mut zeros = vec![0f32; hidden];
-    let out_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(zeros.as_mut_ptr() as *mut _).unwrap(),
-            hidden * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)?;
+    let out_buf = crate::host_copy::upload(device, &vec![0f32; hidden])?;
 
     let mut weight_bufs = Vec::with_capacity(experts.len() * 3);
     for ex in experts {
@@ -405,6 +392,5 @@ pub fn launch_moe_topk_swiglu(
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
 
-    let out_ptr = out_buf.contents();
-    Ok(unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, hidden).to_vec() })
+    Ok(crate::host_copy::read::<f32>(&out_buf, hidden))
 }

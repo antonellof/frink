@@ -227,6 +227,7 @@ pub fn encode_delta_chunk(
         return Err(MetalError::CommandFailed);
     }
     let rows_per_tg = SG_PER_TG * (32 / lanes_per_row);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         for (idx, (buf, off)) in [
             (state, 0usize),

@@ -642,6 +642,7 @@ pub(crate) fn encode_gqa_fa_vec(
     let nsg = tg / 32;
     // Q[D] + NSG * (C=32 scores + D output)
     let tg_mem = ((head_dim + nsg * (32 + head_dim)) * 4) as usize;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);

@@ -18,9 +18,7 @@ fn buf(dev: &Dev, v: &[f32]) -> Buf {
 }
 
 fn read(b: &Buf, n: usize) -> Vec<f32> {
-    // SAFETY: a shared buffer of at least `n` f32s, read after the
-    // command buffer that wrote it completed.
-    unsafe { std::slice::from_raw_parts(b.contents().as_ptr() as *const f32, n) }.to_vec()
+    crate::host_copy::read::<f32>(b, n)
 }
 
 /// Encodes `f` into one serial command buffer and waits for it.

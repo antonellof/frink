@@ -45,9 +45,7 @@ pub struct InklingRun<'d> {
 
 /// An F32 vector's resident buffer (copied once, found by address after).
 fn f32_buf(dev: &Dev, v: &[f32]) -> Result<std::sync::Arc<ResidentWeightBuffer>, MetalError> {
-    // SAFETY: a `&[f32]` viewed as its own bytes, read only.
-    let bytes =
-        unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) };
+    let bytes = crate::host_copy::bytes_of(v);
     resident_weight_buffer(dev, bytes)
 }
 

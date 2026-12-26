@@ -143,6 +143,8 @@ fn mxfp4_simd_dispatch_matches_scalar_across_every_possible_packed_byte_value() 
 
     #[cfg(target_arch = "aarch64")]
     {
+        // SAFETY: every aarch64 target with a `std` has NEON, and the
+        // inputs are of the same number of blocks.
         let neon = unsafe { simd_aarch64::dot_mxfp4_row_f32_neon(&packed, &scales, &x) };
         assert!(
             (scalar - neon).abs() < scalar.abs() * 1e-3 + 1e-3,
@@ -248,6 +250,8 @@ fn neon_q4_k_kernel_matches_scalar_directly_when_available() {
     let x: Vec<f32> = (0..256 * n_blocks)
         .map(|i| ((i as f32) * 0.037).cos())
         .collect();
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q4_k_f32_neon(&packed, &x) };
     let scalar = dot_q4_k_f32_scalar(&packed, &x);
     assert!(
@@ -278,10 +282,14 @@ fn neon_q5_k_q8_kernel_matches_scalar_directly_when_available() {
         std::arch::is_aarch64_feature_detected!("dotprod")
     );
     if std::arch::is_aarch64_feature_detected!("dotprod") {
+        // SAFETY: the test checked for the features, and the inputs are
+        // of the same number of blocks.
         let sdot = unsafe { simd_aarch64::dot_q5_k_q8_neon_sdot(&packed, &act) };
         assert_eq!(sdot, scalar, "NEON SDOT Q5_K×Q8_K diverged from scalar");
     }
     if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: the test checked for the features, and the inputs are
+        // of the same number of blocks.
         let neon = unsafe { simd_aarch64::dot_q5_k_q8_neon(&packed, &act) };
         assert_eq!(neon, scalar, "NEON widen Q5_K×Q8_K diverged from scalar");
     }
@@ -299,6 +307,8 @@ fn neon_q5_k_kernel_matches_scalar_directly_when_available() {
     let x: Vec<f32> = (0..256 * n_blocks)
         .map(|i| ((i as f32) * 0.029).sin())
         .collect();
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q5_k_f32_neon(&packed, &x) };
     let scalar = dot_q5_k_f32_scalar(&packed, &x);
     assert!(
@@ -319,6 +329,8 @@ fn neon_q6_k_kernel_matches_scalar_directly_when_available() {
     let x: Vec<f32> = (0..256 * n_blocks)
         .map(|i| ((i as f32) * 0.041).cos())
         .collect();
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q6_k_f32_neon(&packed, &x) };
     let scalar = dot_q6_k_f32_scalar(&packed, &x);
     assert!(
@@ -339,6 +351,8 @@ fn neon_q6_k_kernel_matches_scalar_directly_on_negative_scales() {
     let x: Vec<f32> = (0..256 * n_blocks)
         .map(|i| ((i as f32) * 0.041).cos())
         .collect();
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q6_k_f32_neon(&packed, &x) };
     let scalar = dot_q6_k_f32_scalar(&packed, &x);
     assert!(
@@ -478,41 +492,57 @@ fn neon_kernels_match_scalar_directly_for_the_8_newly_simd_formats() {
 
     let q4_1 = repeat_block(&q4_1_test_block(), n_blocks);
     let x = x32(0.031);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q4_1_f32_neon(&q4_1, &x) };
     assert!((simd - dot_q4_1_f32_scalar(&q4_1, &x)).abs() < 1e-1);
 
     let q5_0 = repeat_block(&q5_0_test_block(), n_blocks);
     let x = x32(0.037);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q5_0_f32_neon(&q5_0, &x) };
     assert!((simd - dot_q5_0_f32_scalar(&q5_0, &x)).abs() < 1e-1);
 
     let q5_1 = repeat_block(&q5_1_test_block(), n_blocks);
     let x = x32(0.041);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q5_1_f32_neon(&q5_1, &x) };
     assert!((simd - dot_q5_1_f32_scalar(&q5_1, &x)).abs() < 1e-1);
 
     let q8_1 = repeat_block(&q8_1_test_block(), n_blocks);
     let x = x32(0.043);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q8_1_f32_neon(&q8_1, &x) };
     assert!((simd - dot_q8_1_f32_scalar(&q8_1, &x)).abs() < 1e-1);
 
     let q2_k = repeat_block(&Q2_K_TEST_BLOCK, n_blocks);
     let x = x256(0.013);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q2_k_f32_neon(&q2_k, &x) };
     assert!((simd - dot_q2_k_f32_scalar(&q2_k, &x)).abs() < 1e-1);
 
     let q3_k = repeat_block(&Q3_K_TEST_BLOCK, n_blocks);
     let x = x256(0.017);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_q3_k_f32_neon(&q3_k, &x) };
     assert!((simd - dot_q3_k_f32_scalar(&q3_k, &x)).abs() < 1e-1);
 
     let iq4_nl = repeat_block(&IQ4_NL_TEST_BLOCK, n_blocks);
     let x = x32(0.019);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_iq4_nl_f32_neon(&iq4_nl, &x) };
     assert!((simd - dot_iq4_nl_f32_scalar(&iq4_nl, &x)).abs() < 1e-1);
 
     let iq4_xs = repeat_block(&IQ4_XS_TEST_BLOCK, n_blocks);
     let x = x256(0.023);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_aarch64::dot_iq4_xs_f32_neon(&iq4_xs, &x) };
     assert!((simd - dot_iq4_xs_f32_scalar(&iq4_xs, &x)).abs() < 1e-1);
 }
@@ -538,41 +568,57 @@ fn avx2_kernels_match_scalar_directly_for_the_8_newly_simd_formats() {
 
     let q4_1 = repeat_block(&q4_1_test_block(), n_blocks);
     let x = x32(0.031);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q4_1_f32_avx2(&q4_1, &x) };
     assert!((simd - dot_q4_1_f32_scalar(&q4_1, &x)).abs() < 1e-1);
 
     let q5_0 = repeat_block(&q5_0_test_block(), n_blocks);
     let x = x32(0.037);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q5_0_f32_avx2(&q5_0, &x) };
     assert!((simd - dot_q5_0_f32_scalar(&q5_0, &x)).abs() < 1e-1);
 
     let q5_1 = repeat_block(&q5_1_test_block(), n_blocks);
     let x = x32(0.041);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q5_1_f32_avx2(&q5_1, &x) };
     assert!((simd - dot_q5_1_f32_scalar(&q5_1, &x)).abs() < 1e-1);
 
     let q8_1 = repeat_block(&q8_1_test_block(), n_blocks);
     let x = x32(0.043);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q8_1_f32_avx2(&q8_1, &x) };
     assert!((simd - dot_q8_1_f32_scalar(&q8_1, &x)).abs() < 1e-1);
 
     let q2_k = repeat_block(&Q2_K_TEST_BLOCK, n_blocks);
     let x = x256(0.013);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q2_k_f32_avx2(&q2_k, &x) };
     assert!((simd - dot_q2_k_f32_scalar(&q2_k, &x)).abs() < 1e-1);
 
     let q3_k = repeat_block(&Q3_K_TEST_BLOCK, n_blocks);
     let x = x256(0.017);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_q3_k_f32_avx2(&q3_k, &x) };
     assert!((simd - dot_q3_k_f32_scalar(&q3_k, &x)).abs() < 1e-1);
 
     let iq4_nl = repeat_block(&IQ4_NL_TEST_BLOCK, n_blocks);
     let x = x32(0.019);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_iq4_nl_f32_avx2(&iq4_nl, &x) };
     assert!((simd - dot_iq4_nl_f32_scalar(&iq4_nl, &x)).abs() < 1e-1);
 
     let iq4_xs = repeat_block(&IQ4_XS_TEST_BLOCK, n_blocks);
     let x = x256(0.023);
+    // SAFETY: the test checked for the features, and the inputs are
+    // of the same number of blocks.
     let simd = unsafe { simd_x86::dot_iq4_xs_f32_avx2(&iq4_xs, &x) };
     assert!((simd - dot_iq4_xs_f32_scalar(&iq4_xs, &x)).abs() < 1e-1);
 }

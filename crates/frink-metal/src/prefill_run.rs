@@ -318,8 +318,8 @@ pub unsafe fn launch_prefill_run_with_head(
         }
         for (layer, &at) in layers.iter().zip(&hist_at) {
             match layer {
-                // SAFETY: the caller's contract, forwarded per layer.
                 PrefillRunLayer::Gdn(l, state) => {
+                    // SAFETY: the caller's contract, forwarded per layer.
                     unsafe { encode_layer(&mut enc, device, l, state, &sc, rows) }?
                 }
                 PrefillRunLayer::Attn(l, kv) => crate::gdn_prefill_attn::encode_attn_layer(

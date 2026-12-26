@@ -354,6 +354,7 @@ fn encode_rope_grid(
     let (src, name) = rope_kernel(rope.layout);
     let pipe = ensure_pipeline(device, src, name)?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(vecs), 0, 0);
         let mut n_heads_u = n_heads;
@@ -521,9 +522,8 @@ pub fn launch_rope_heads_host(
     encoder.endEncoding();
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
-    let ptr = buf.contents();
-    let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, vecs.len()) };
-    vecs.copy_from_slice(out);
+    let out = crate::host_copy::read::<f32>(&buf, vecs.len());
+    vecs.copy_from_slice(&out);
     Ok(())
 }
 
@@ -573,9 +573,8 @@ pub fn launch_rope_heads_batch_host(
     encoder.endEncoding();
     cmd_buf.commit();
     crate::dispatch::wait_counted(&cmd_buf);
-    let ptr = buf.contents();
-    let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, vecs.len()) };
-    vecs.copy_from_slice(out);
+    let out = crate::host_copy::read::<f32>(&buf, vecs.len());
+    vecs.copy_from_slice(&out);
     Ok(())
 }
 

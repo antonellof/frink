@@ -12,6 +12,8 @@
 //! `frink-models`'
 //! GGUF-roundtrip tests.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod act_quant;
 pub use act_quant::{
     quantize_activations_q8, quantize_activations_q8_k, Q8Activations, Q8KActivations,
@@ -278,3 +280,17 @@ mod simd_aarch64;
 
 #[cfg(test)]
 mod tests;
+
+/// Panics unless `x` has an element for each one `row` encodes.
+///
+/// The SIMD dots load `x` through raw pointers, as far as the row goes.
+/// The safe functions over them call this first, in release too.
+#[inline]
+pub(crate) fn assert_covers(row: &[u8], block_bytes: usize, block_elems: usize, x: &[f32]) {
+    let needed = row.len() / block_bytes * block_elems;
+    assert!(
+        x.len() >= needed,
+        "{} elements of x for a row of {needed}",
+        x.len()
+    );
+}

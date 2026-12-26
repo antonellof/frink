@@ -96,6 +96,7 @@ pub(crate) fn encode_moe_mm_id_map0(
     let pipeline = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, fn_name)?;
     let smem = (n_experts as usize) * top_k * 2;
     enc.setComputePipelineState(&pipeline.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setBuffer_offset_atIndex(Some(route_ids), 0, 0);
         enc.setBuffer_offset_atIndex(Some(tpe_buf), 0, 1);
@@ -161,6 +162,7 @@ pub(crate) fn encode_mul_mm_id_f16(
     src1_per_slot: u32,
 ) -> Result<(), MetalError> {
     let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_name)?;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);
@@ -244,6 +246,7 @@ pub(super) fn encode_moe_router_tiled(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, name)?;
     enc.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setBuffer_offset_atIndex(Some(router_w), router_off, 0);
         enc.setBuffer_offset_atIndex(Some(x_buf), 0, 1);
@@ -295,6 +298,7 @@ pub(crate) fn encode_moe_topk_softmax_batch(
     };
     let pipe = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, name)?;
     enc.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setBuffer_offset_atIndex(Some(logits), 0, 0);
         enc.setBuffer_offset_atIndex(Some(ids.buf), ids.offset, 1);
@@ -610,6 +614,7 @@ pub(crate) fn encode_moe_prefill_weighted_sum(
     const SUM_TG: usize = 256;
     let weighted_sum = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "moe_weighted_sum")?;
     encoder.setComputePipelineState(&weighted_sum.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(expert_out_buf), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(route_buf), 0, 1);
@@ -658,6 +663,7 @@ pub(crate) fn encode_mul_mm_id(
     src1_per_slot: u32,
 ) -> Result<(), MetalError> {
     let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_name)?;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);

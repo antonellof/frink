@@ -487,15 +487,7 @@ fn gpu_map0_tiles_match_the_host_twin() {
             ids.push((2 + (t * 7 + j * 13) % (n_experts - 2)) as i32);
         }
     }
-    let mut owned = ids.clone();
-    let ids_buf = unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(owned.as_mut_ptr() as *mut _).unwrap(),
-            owned.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .expect("ids");
+    let ids_buf = crate::host_copy::upload(device, &ids).expect("ids");
     let n_slots = n_tokens * top_k;
     let words = mm_id_tpe_words(n_slots, n_experts);
     let tpe_buf = device
@@ -531,16 +523,9 @@ fn gpu_map0_tiles_match_the_host_twin() {
         slices[e as usize].push(slot as i32);
     }
     let want = mm_id_tiles(&counts);
-    let got = unsafe {
-        std::slice::from_raw_parts(tpe_buf.contents().as_ptr() as *const u32, want.len())
-    };
-    assert_eq!(got, &want[..]);
-    let hids = unsafe {
-        std::slice::from_raw_parts(
-            hids_buf.contents().as_ptr() as *const i32,
-            n_experts * n_tokens,
-        )
-    };
+    let got = crate::host_copy::read::<u32>(&tpe_buf, want.len());
+    assert_eq!(got, want);
+    let hids = crate::host_copy::read::<i32>(&hids_buf, n_experts * n_tokens);
     for (e, slice) in slices.iter().enumerate() {
         assert_eq!(
             &hids[e * n_tokens..e * n_tokens + slice.len()],
@@ -560,17 +545,7 @@ fn moe_router_tile_is_bit_exact() {
     let shared = shared_metal().expect("metal device");
     let device = &shared.device;
     let queue = &shared.queue;
-    let new_buf = |v: &[f32]| {
-        let mut owned = v.to_vec();
-        unsafe {
-            device.newBufferWithBytes_length_options(
-                NonNull::new(owned.as_mut_ptr() as *mut _).unwrap(),
-                owned.len() * 4,
-                MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .expect("buffer")
-    };
+    let new_buf = |v: &[f32]| crate::host_copy::upload(device, v).expect("buffer");
     for (hidden, n_experts, n_tokens) in [(2048usize, 64usize, 512usize), (1000, 70, 13)] {
         let w: Vec<f32> = (0..n_experts * hidden)
             .map(|i| ((i * 2654435761) % 2001) as f32 / 1000.0 - 1.0)
@@ -598,13 +573,7 @@ fn moe_router_tile_is_bit_exact() {
             encoder.endEncoding();
             cmd_buf.commit();
             crate::dispatch::wait_counted(&cmd_buf);
-            unsafe {
-                std::slice::from_raw_parts(
-                    out.contents().as_ptr() as *const f32,
-                    n_tokens * n_experts,
-                )
-            }
-            .to_vec()
+            crate::host_copy::read::<f32>(&out, n_tokens * n_experts)
         };
         let tiled = run(("moe_router_mm_f32", ROUTER_TILE));
         let one = run(("moe_router_mm_f32_1x1", (1, 1)));
@@ -749,15 +718,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         let shared = shared_metal().expect("metal device");
         let device = &shared.device;
         let queue = &shared.queue;
-        let mut x_owned = x_batch.clone();
-        let x_buf = unsafe {
-            device.newBufferWithBytes_length_options(
-                NonNull::new(x_owned.as_mut_ptr() as *mut _).unwrap(),
-                x_owned.len() * 4,
-                MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .expect("x buffer");
+        let x_buf = crate::host_copy::upload(device, &x_batch).expect("x buffer");
         let xh_buf = device
             .newBufferWithLength_options(
                 n_tokens * hidden * 2,
@@ -795,9 +756,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         cmd_buf.commit();
         crate::dispatch::wait_counted(&cmd_buf);
 
-        let got = unsafe {
-            std::slice::from_raw_parts(out_buf.contents().as_ptr() as *const f32, n_tokens * hidden)
-        };
+        let got = crate::host_copy::read::<f32>(&out_buf, n_tokens * hidden);
         for (i, (&g, &w)) in got.iter().zip(&expected).enumerate() {
             let tol = rel * w.abs().max(1.0);
             assert!((g - w).abs() <= tol, "elem {i}: gpu={g} cpu={w} tol={tol}");

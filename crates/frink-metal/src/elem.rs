@@ -273,6 +273,7 @@ pub(crate) fn encode_f32_to_f16(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, VEC_ADD_KERNEL_SRC, "f32_to_f16")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(src), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(dst), 0, 1);
@@ -337,6 +338,7 @@ fn encode_vec_add_period(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, VEC_ADD_KERNEL_SRC, "vec_add_f32")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(a), a_offset_bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(b), 0, 1);
@@ -376,6 +378,7 @@ pub(crate) fn encode_silu_mul(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, SILU_MUL_KERNEL_SRC, "silu_mul_f32")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(gate), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(up), 0, 1);
@@ -415,6 +418,7 @@ pub(crate) fn encode_sigmoid_mul(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, SIGMOID_MUL_KERNEL_SRC, "sigmoid_mul_f32")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(x), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(g), 0, 1);
@@ -457,6 +461,7 @@ pub(crate) fn encode_softcap(
     }
     let pipe = ensure_pipeline(device, SOFTCAP_KERNEL_SRC, "softcap_f32")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(y), 0, 0);
         let mut n_u = n;
@@ -551,6 +556,7 @@ pub(crate) fn encode_axpy(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, AXPY_KERNEL_SRC, "axpy_f32")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(y), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(x), 0, 1);
@@ -606,6 +612,7 @@ pub(crate) fn encode_act_mul_f32_to_f16(
     };
     let pipe = ensure_pipeline(device, src, name)?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(gate), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(up), 0, 1);
@@ -645,6 +652,7 @@ pub(crate) fn encode_gelu_mul(
 ) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, GELU_MUL_KERNEL_SRC, "gelu_mul_f32")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(gate), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(up), 0, 1);
@@ -686,6 +694,7 @@ pub(crate) fn encode_argmax(
     encoder.setComputePipelineState(&pipe.0);
     // Power-of-two TG; 1024 covers vocab with ~128 iters/thread on Llama-3.
     let tg = 1024u32;
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(x), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(out_idx), 0, 1);
@@ -738,21 +747,12 @@ pub(crate) mod tests {
     use crate::gpu::{shared_metal, MetalError};
     use crate::norm::{encode_add_rms_norm, encode_rms_norm};
     use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLResourceOptions};
-    use std::ptr::NonNull;
 
     pub(crate) fn upload(
         device: &Retained<ProtocolObject<dyn MTLDevice>>,
         data: &[f32],
     ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-        let mut owned = data.to_vec();
-        unsafe {
-            device.newBufferWithBytes_length_options(
-                NonNull::new(owned.as_mut_ptr() as *mut _).unwrap(),
-                owned.len() * 4,
-                MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .ok_or(MetalError::BufferAllocFailed)
+        crate::host_copy::upload(device, data)
     }
 
     pub(crate) fn alloc(
@@ -765,8 +765,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn read_f32(buf: &ProtocolObject<dyn MTLBuffer>, n: usize) -> Vec<f32> {
-        let ptr = buf.contents();
-        unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n).to_vec() }
+        crate::host_copy::read::<f32>(buf, n)
     }
 
     #[test]
@@ -944,8 +943,7 @@ pub(crate) mod tests {
         enc.endEncoding();
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);
-        let ptr = idx_buf.contents();
-        let gpu = unsafe { *(ptr.as_ptr() as *const u32) as usize };
+        let gpu = crate::host_copy::read::<u32>(&idx_buf, 1)[0] as usize;
         assert_eq!(gpu, host);
 
         x[7] = 0.0;
@@ -973,8 +971,7 @@ pub(crate) mod tests {
         enc.endEncoding();
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);
-        let ptr = idx_buf.contents();
-        let gpu = unsafe { *(ptr.as_ptr() as *const u32) as usize };
+        let gpu = crate::host_copy::read::<u32>(&idx_buf, 1)[0] as usize;
         assert_eq!(
             gpu, host_tie,
             "gpu={gpu} host={host_tie}; x[2]={} x[9]={}",

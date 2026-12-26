@@ -1,6 +1,7 @@
 //! The KV cache on the device, and uploads.
 
 use super::*;
+use crate::host_copy;
 
 /// Growable Metal-resident KV for one layer (`[seq, n_kv, head_dim]`).
 ///
@@ -50,6 +51,7 @@ pub struct MetalKvBuffers {
 // SAFETY: shared-mode MTLBuffers created once and mutated only from the
 // decode thread that owns this cache (same justification as ResidentWeightBuffer).
 unsafe impl Send for MetalKvBuffers {}
+// SAFETY: as above; `&self` only reads.
 unsafe impl Sync for MetalKvBuffers {}
 
 fn kv_store_nbytes(dtype: MetalKvDtype, elems: usize) -> Result<usize, MetalError> {
@@ -155,18 +157,8 @@ impl MetalKvBuffers {
             d if d.is_q8_wire() => {
                 let k_q = frink_quant::quantize_q8_0(&k[..n]);
                 let v_q = frink_quant::quantize_q8_0(&v[..n]);
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        k_q.as_ptr(),
-                        self.k.contents().as_ptr() as *mut u8,
-                        k_q.len(),
-                    );
-                    std::ptr::copy_nonoverlapping(
-                        v_q.as_ptr(),
-                        self.v.contents().as_ptr() as *mut u8,
-                        v_q.len(),
-                    );
-                }
+                host_copy::write(&self.k, &k_q);
+                host_copy::write(&self.v, &v_q);
             }
             MetalKvDtype::Q4_0 => {
                 // The store holds K rotated, so host rows are rotated on
@@ -187,18 +179,8 @@ impl MetalKvBuffers {
                 };
                 let k_q = frink_quant::pack_q4_kv_blocks(k_in);
                 let v_q = frink_quant::pack_q4_kv_blocks(&v[..n]);
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        k_q.as_ptr(),
-                        self.k.contents().as_ptr() as *mut u8,
-                        k_q.len(),
-                    );
-                    std::ptr::copy_nonoverlapping(
-                        v_q.as_ptr(),
-                        self.v.contents().as_ptr() as *mut u8,
-                        v_q.len(),
-                    );
-                }
+                host_copy::write(&self.k, &k_q);
+                host_copy::write(&self.v, &v_q);
             }
             _ => {
                 let k_f16: Vec<u16> = k[..n]
@@ -209,19 +191,8 @@ impl MetalKvBuffers {
                     .iter()
                     .map(|&x| half::f16::from_f32(x).to_bits())
                     .collect();
-                let nbytes = n * 2;
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        k_f16.as_ptr() as *const u8,
-                        self.k.contents().as_ptr() as *mut u8,
-                        nbytes,
-                    );
-                    std::ptr::copy_nonoverlapping(
-                        v_f16.as_ptr() as *const u8,
-                        self.v.contents().as_ptr() as *mut u8,
-                        nbytes,
-                    );
-                }
+                host_copy::write(&self.k, &k_f16);
+                host_copy::write(&self.v, &v_f16);
             }
         }
         self.seq_len = seq_len;
@@ -247,13 +218,13 @@ impl MetalKvBuffers {
         if self.dtype != MetalKvDtype::F16 {
             return None;
         }
-        assert!(start + n <= self.seq_len);
+        // `seq_len` is public; the capacity is what was allocated.
+        assert!(start + n <= self.seq_len && self.seq_len <= self.capacity);
         let per = self.elems_per_token();
         let (off, elems) = (start * per, n * per);
-        // SAFETY: an f16 store's shared buffers hold `seq_len * per`
-        // u16s each (`tokens_host`'s f16 arm reads the same range), and
-        // the borrow of `self` keeps them alive and unwritten: every
-        // writer takes `&mut self`.
+        // SAFETY: an f16 store's shared buffers hold `capacity * per`
+        // u16s each, and the borrow of `self` keeps them alive and
+        // unwritten: every writer takes `&mut self`.
         let (k, v) = unsafe {
             (
                 std::slice::from_raw_parts(self.k.contents().as_ptr() as *const u16, off + elems),
@@ -278,31 +249,19 @@ impl MetalKvBuffers {
                     (elems / frink_quant::Q8_0_BLOCK_ELEMS) * frink_quant::Q8_0_BLOCK_BYTES;
                 let byte_off =
                     (off / frink_quant::Q8_0_BLOCK_ELEMS) * frink_quant::Q8_0_BLOCK_BYTES;
-                let k_ptr = self.k.contents();
-                let v_ptr = self.v.contents();
-                let k_bytes = unsafe {
-                    std::slice::from_raw_parts(k_ptr.as_ptr().add(byte_off) as *const u8, nbytes)
-                };
-                let v_bytes = unsafe {
-                    std::slice::from_raw_parts(v_ptr.as_ptr().add(byte_off) as *const u8, nbytes)
-                };
+                let k_bytes: Vec<u8> = host_copy::read_at(&self.k, byte_off, nbytes);
+                let v_bytes: Vec<u8> = host_copy::read_at(&self.v, byte_off, nbytes);
                 (
-                    frink_quant::dequant_q8_0(k_bytes).expect("q8 k aligned"),
-                    frink_quant::dequant_q8_0(v_bytes).expect("q8 v aligned"),
+                    frink_quant::dequant_q8_0(&k_bytes).expect("q8 k aligned"),
+                    frink_quant::dequant_q8_0(&v_bytes).expect("q8 v aligned"),
                 )
             }
             MetalKvDtype::Q4_0 => {
                 let nbytes = (elems / frink_quant::Q4_KV_GROUP) * frink_quant::Q4_KV_BLOCK_BYTES;
                 let byte_off = (off / frink_quant::Q4_KV_GROUP) * frink_quant::Q4_KV_BLOCK_BYTES;
-                let k_ptr = self.k.contents();
-                let v_ptr = self.v.contents();
-                let k_bytes = unsafe {
-                    std::slice::from_raw_parts(k_ptr.as_ptr().add(byte_off) as *const u8, nbytes)
-                };
-                let v_bytes = unsafe {
-                    std::slice::from_raw_parts(v_ptr.as_ptr().add(byte_off) as *const u8, nbytes)
-                };
-                let mut k = frink_quant::unpack_q4_kv_blocks(k_bytes).expect("q4 k");
+                let k_bytes: Vec<u8> = host_copy::read_at(&self.k, byte_off, nbytes);
+                let v_bytes: Vec<u8> = host_copy::read_at(&self.v, byte_off, nbytes);
+                let mut k = frink_quant::unpack_q4_kv_blocks(&k_bytes).expect("q4 k");
                 // The device store holds K rotated; the host cache this
                 // feeds is read by host kernels whose queries are not,
                 // so the rotation is undone on the way out. This is the
@@ -312,27 +271,14 @@ impl MetalKvBuffers {
                         frink_quant::kv_rotation::unrotate_row_inplace(row, self.head_dim);
                     }
                 }
-                (k, frink_quant::unpack_q4_kv_blocks(v_bytes).expect("q4 v"))
+                (k, frink_quant::unpack_q4_kv_blocks(&v_bytes).expect("q4 v"))
             }
             _ => {
-                let k_ptr = self.k.contents();
-                let v_ptr = self.v.contents();
-                let k = unsafe {
-                    std::slice::from_raw_parts(k_ptr.as_ptr() as *const u16, off + elems)
+                let widen = |buf: &ProtocolObject<dyn MTLBuffer>| -> Vec<f32> {
+                    let bits: Vec<half::f16> = host_copy::read_at(buf, off * 2, elems);
+                    bits.iter().map(|b| b.to_f32()).collect()
                 };
-                let v = unsafe {
-                    std::slice::from_raw_parts(v_ptr.as_ptr() as *const u16, off + elems)
-                };
-                (
-                    k[off..off + elems]
-                        .iter()
-                        .map(|&b| half::f16::from_bits(b).to_f32())
-                        .collect(),
-                    v[off..off + elems]
-                        .iter()
-                        .map(|&b| half::f16::from_bits(b).to_f32())
-                        .collect(),
-                )
+                (widen(&self.k), widen(&self.v))
             }
         }
     }
@@ -419,15 +365,7 @@ pub(crate) fn upload_f32(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     data: &[f32],
 ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-    let mut owned = data.to_vec();
-    unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(owned.as_mut_ptr() as *mut _).unwrap(),
-            owned.len() * 4,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)
+    crate::host_copy::upload(device, data)
 }
 
 /// Upload host f32 as packed f16 (Metal KV / host-probe GQA).
@@ -437,45 +375,20 @@ pub(crate) fn upload_f16(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     data: &[half::f16],
 ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-    // SAFETY: `newBufferWithBytes` copies `data.len() * 2` bytes out of
-    // the live slice before returning; an empty slice is never passed
-    // (the attention caller holds at least one key).
-    unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(data.as_ptr() as *mut _).unwrap(),
-            data.len() * 2,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)
+    crate::host_copy::upload(device, data)
 }
 
 pub(crate) fn upload_f16_from_f32(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     data: &[f32],
 ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
-    let mut bits: Vec<u16> = data
+    let bits: Vec<u16> = data
         .iter()
         .map(|&x| half::f16::from_f32(x).to_bits())
         .collect();
-    unsafe {
-        device.newBufferWithBytes_length_options(
-            NonNull::new(bits.as_mut_ptr() as *mut _).unwrap(),
-            bits.len() * 2,
-            MTLResourceOptions::StorageModeShared,
-        )
-    }
-    .ok_or(MetalError::BufferAllocFailed)
+    host_copy::upload(device, &bits)
 }
 
 pub(crate) fn copy_f32_into(buf: &ProtocolObject<dyn MTLBuffer>, data: &[f32]) {
-    let nbytes = data.len() * 4;
-    debug_assert!(buf.length() >= nbytes);
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            data.as_ptr() as *const u8,
-            buf.contents().as_ptr() as *mut u8,
-            nbytes,
-        );
-    }
+    host_copy::write(buf, data);
 }

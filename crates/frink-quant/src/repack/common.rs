@@ -43,6 +43,16 @@ pub enum AccelX4 {
 }
 
 impl AccelX4 {
+    /// Panics if this names a kernel the host cannot run. The variants
+    /// are public, so a caller can hold one [`Self::detect`] never gave.
+    #[inline]
+    pub(crate) fn assert_runs_here(self) {
+        assert!(
+            self == AccelX4::Portable || self == Self::detect(),
+            "{self:?} does not run on this host"
+        );
+    }
+
     /// The fastest kernel available on this host.
     ///
     /// Resolved once per process. The feature probe underneath is a
@@ -182,6 +192,8 @@ pub(crate) fn decode_scales_mins(
     utmp[1] = (utmp[2] & KMASK2) | (((utmp[0] >> 6) & KMASK3) << 4);
     utmp[2] = uaux_0;
     utmp[0] &= KMASK1;
+    // SAFETY: `utmp` is 16 initialised bytes, and a `u8` has no
+    // alignment to break.
     let bytes = unsafe { std::slice::from_raw_parts(utmp.as_ptr() as *const u8, 16) };
     scales_out.copy_from_slice(&bytes[0..8]);
     mins_out.copy_from_slice(&bytes[8..16]);
@@ -203,6 +215,21 @@ pub struct Q8ActsX4 {
     pub qs: Vec<i8>,
     /// Activation scales, `n_blocks * 4` long: `d[b*4 + a] = acts[a].d[b]`.
     pub d: Vec<f32>,
+}
+
+impl Q8ActsX4 {
+    /// Panics unless the quad is of exactly `blocks` blocks and holds
+    /// them: [`crate::Q8Activations::assert_covers`], for a quad.
+    #[inline]
+    pub(crate) fn assert_covers(&self, blocks: usize) {
+        assert!(
+            self.n_blocks == blocks
+                && self.na <= Q8K_ACTS_X4_NC
+                && self.qs.len() >= blocks * 128
+                && self.d.len() >= blocks * 4,
+            "a quad that is not of {blocks} blocks"
+        );
+    }
 }
 
 /// Interleave a quad of Q8_0 activations for the `4x8` i8mm GEMMs
@@ -268,6 +295,22 @@ pub struct Q8KActsX4 {
     pub bsums: Vec<i16>,
     /// Activation scales, `n_blocks * 4` long: `d[b*4 + a] = acts[a].d[b]`.
     pub d: Vec<f32>,
+}
+
+impl Q8KActsX4 {
+    /// Panics unless the quad is of exactly `blocks` blocks and holds
+    /// them: [`crate::Q8Activations::assert_covers`], for a quad.
+    #[inline]
+    pub(crate) fn assert_covers(&self, blocks: usize) {
+        assert!(
+            self.n_blocks == blocks
+                && self.na <= Q8K_ACTS_X4_NC
+                && self.qs.len() >= blocks * 1024
+                && self.d.len() >= blocks * 4
+                && self.bsums.len() >= blocks * 32,
+            "a quad that is not of {blocks} blocks"
+        );
+    }
 }
 
 /// Interleave a quad of activations for [`gemm_q4_kx8_group_x4`]

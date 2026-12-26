@@ -374,6 +374,7 @@ fn encode_fold_rows_on(
         },
     )?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(x_buf), 0, 0);
         // Metal requires a bound buffer even for the unused argument;
@@ -431,7 +432,7 @@ fn encode_fold_rows_on(
 #[cfg(all(test, feature = "metal"))]
 mod tests {
     use super::*;
-    use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLResourceOptions};
+    use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
     /// `perm -> signs -> FWHT` per row on the host: the definition
     /// `frink_core::weight_matrix::hadamard` states, written out again
@@ -485,15 +486,7 @@ mod tests {
     fn the_register_fold_is_the_tile_fold_to_the_bit() {
         let shared = crate::gpu::shared_metal().expect("metal");
         let device = &shared.device;
-        let new_buf = |data: &[f32]| unsafe {
-            device
-                .newBufferWithBytes_length_options(
-                    NonNull::new(data.as_ptr() as *mut _).unwrap(),
-                    std::mem::size_of_val(data),
-                    MTLResourceOptions::StorageModeShared,
-                )
-                .expect("buffer")
-        };
+        let new_buf = |data: &[f32]| crate::host_copy::upload(device, data).expect("buffer");
         for block in [128usize, 256, 512, 1024] {
             for signed in [false, true] {
                 let (rows, width) = (5usize, 3 * block);
@@ -527,15 +520,7 @@ mod tests {
                     enc.endEncoding();
                     cmd.commit();
                     crate::dispatch::wait_counted(&cmd);
-                    // SAFETY: shared storage of `rows * width` floats
-                    // the waited-for kernel wrote.
-                    unsafe {
-                        std::slice::from_raw_parts(
-                            x_buf.contents().as_ptr() as *const f32,
-                            rows * width,
-                        )
-                        .to_vec()
-                    }
+                    crate::host_copy::read::<f32>(&x_buf, rows * width)
                 };
                 let (tile, reg) = (run(false), run(true));
                 let want = host_rows(&x, width, &plan);
@@ -569,15 +554,7 @@ mod tests {
         let want = host_rows(&x, width, &plan);
         let shared = crate::gpu::shared_metal().expect("metal");
         let device = &shared.device;
-        let new_buf = |data: &[f32]| unsafe {
-            device
-                .newBufferWithBytes_length_options(
-                    NonNull::new(data.as_ptr() as *mut _).unwrap(),
-                    std::mem::size_of_val(data),
-                    MTLResourceOptions::StorageModeShared,
-                )
-                .expect("buffer")
-        };
+        let new_buf = |data: &[f32]| crate::host_copy::upload(device, data).expect("buffer");
         let signs_buf = new_buf(&signs);
         for rep in 0..8 {
             let x_buf = new_buf(&x);
@@ -588,11 +565,7 @@ mod tests {
             enc.endEncoding();
             cmd.commit();
             crate::dispatch::wait_counted(&cmd);
-            // SAFETY: shared storage of `rows * width` floats the
-            // waited-for kernel wrote.
-            let got = unsafe {
-                std::slice::from_raw_parts(x_buf.contents().as_ptr() as *const f32, rows * width)
-            };
+            let got = crate::host_copy::read::<f32>(&x_buf, rows * width);
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 assert!(
                     (g - w).abs() <= 1e-4 * (1.0 + w.abs()),

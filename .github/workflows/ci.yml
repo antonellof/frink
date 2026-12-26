@@ -319,6 +319,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # Vulnerable, yanked or unmaintained dependencies, licences not accepted
+  # in deny.toml, and sources other than crates.io.
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   # The llama.cpp oracle (ADR 0001, ADR 0011): libllama at the pin, every
   # fixture and every llama.cpp golden regenerated from it, and `frink
   # parity` (first-token logits and a 32-step greedy decode) on every

@@ -1319,6 +1319,13 @@ mod tests {
                     h.head_dim
                 );
             }
+            // The kernels wrapped the state in place, and dropping it
+            // drops the wrap: the next sequence may get this address.
+            let state = &device_state.ssm;
+            let (ptr, bytes) = (state.as_ptr(), state.alloc_bytes());
+            assert!(frink_metal::gdn::is_wrapped(ptr, bytes));
+            drop(device_state);
+            assert!(!frink_metal::gdn::is_wrapped(ptr, bytes));
             let _ = key_dim;
         }
     }

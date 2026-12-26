@@ -226,6 +226,8 @@ fn avx2_iq_kernels_match_scalar_directly_on_random_blocks() {
                 .map(|i| ((i as f32) * 0.017 + trial as f32).sin())
                 .collect();
             let s = scalar(&bytes, &x);
+            // SAFETY: the test checked for the features, and the inputs are
+            // of the same number of blocks.
             let v = unsafe { avx2(&bytes, &x) };
             // Tolerance covers accumulation-order drift only (the
             // 8-lane FMA sums in a different order than scalar,

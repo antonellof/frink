@@ -1146,11 +1146,7 @@ pub fn launch_decode_dense_stack(
         Download::Hidden => h_buf,
         Download::Logits => logits_buf.expect("logits buffer when downloading logits"),
     };
-    let out_ptr = src.contents();
-    // SAFETY: `src` is a StorageModeShared buffer allocated for at least
-    // `download_n` f32 and written by the command buffer waited on above.
-    let out =
-        unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, download_n).to_vec() };
+    let out = crate::host_copy::read::<f32>(src, download_n);
 
     // final_norm ran but no lm_head: `scratch.x` still holds exactly the
     // vector being returned, so say so and let the caller's next matvec

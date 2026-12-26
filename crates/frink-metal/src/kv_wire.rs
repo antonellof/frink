@@ -493,6 +493,7 @@ fn encode_dequant_q8_0_to_f16(
         "dequant_q8_0_to_f16",
     )?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(src), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(dst), 0, 1);
@@ -530,6 +531,7 @@ fn encode_dequant_q4_to_f16(
     }
     let pipe = ensure_pipeline(device, DEQUANT_Q4_TO_F16_KERNEL_SRC, "dequant_q4_to_f16")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(src), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(dst), 0, 1);
@@ -601,6 +603,7 @@ pub fn encode_kv_store_append(
     let units = (n_elems / unit) as usize;
     let pipe = ensure_pipeline(device, kernel.src, kernel.name)?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(k_src), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(&kv.k), 0, 1);
@@ -626,6 +629,7 @@ pub fn encode_kv_store_append(
             return Err(MetalError::CommandFailed);
         }
         let heads = (n_elems / head_dim as u32) as usize;
+        // SAFETY: arguments bound as `crate::host_copy` says.
         unsafe {
             let mut hd = head_dim as u32;
             encoder.setBytes_length_atIndex(
@@ -706,6 +710,7 @@ pub fn encode_rotate_q_q4(
     }
     let pipe = ensure_pipeline(device, ROTATE_Q_Q4_KERNEL_SRC, "rotate_q_q4")?;
     encoder.setComputePipelineState(&pipe.0);
+    // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(src), 0, 0);
         encoder.setBuffer_offset_atIndex(Some(dst), 0, 1);

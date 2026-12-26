@@ -346,11 +346,12 @@ fn dot_scalar<B: IqBlock>(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
 }
 
 fn dot_dispatch<B: IqBlock>(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    act.assert_covers(row_bytes.len() / B::BYTES);
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             // SAFETY: AVX2 and FMA detected; whole blocks, one Q8_K block
-            // each in `act` (asserted in debug inside).
+            // each in `act` (checked above).
             return unsafe { x86::dot_avx2::<B>(row_bytes, act) };
         }
     }

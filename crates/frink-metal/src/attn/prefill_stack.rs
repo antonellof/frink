@@ -800,10 +800,7 @@ pub fn launch_prefill_dense_stack(
     drop(ple_guard);
 
     let t_read = std::time::Instant::now();
-    let out_ptr = scratch.h.contents();
-    let out = unsafe {
-        std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, batch * hidden_dim).to_vec()
-    };
+    let out = crate::host_copy::read::<f32>(&scratch.h, batch * hidden_dim);
     if timing {
         crate::timing::mm_timing_add(setup_us, gpu_us, t_read.elapsed().as_micros());
     }

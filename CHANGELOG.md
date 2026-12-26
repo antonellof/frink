@@ -126,6 +126,28 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   Mamba state beside them, so a sequence decoded from its first token
   answered from the wrong state, without an error. CI now runs every Metal
   suite that needs no downloaded model; a test holds the list.
+- **A crafted JSON body can no longer abort the server**
+  (RUSTSEC-2026-0650): `serde_json` overflowed the stack on 127 KB of
+  nested raw values. It is updated and 1.0.157 is now the minimum. `h2`,
+  `rustls`, `rustls-webpki`, `webpki-roots`, `tokio` and `url` are updated
+  for their advisories, and CI runs `cargo deny`.
+- **`frink-core`'s batched attention kernel checks its bounds in
+  release.** Called directly with head counts that do not divide, it read
+  past the KV slices it was given; it panics now. Model files cannot
+  reach this: the loader refuses such head counts.
+- **`frink-quant`'s kernels check their inputs in release.** Called
+  directly, a dot product or an interleaved GEMV or GEMM whose activations
+  or weights were too short read past them, and a caller could name a
+  kernel the CPU does not have. Both panic now. frink's own matrix types
+  already checked the lengths.
+- **`frink-metal` checks every copy to and from a GPU buffer.** A
+  `MetalKvBuffers::seq_len` set past the capacity read past the buffer.
+  `launch_delta_step` and `launch_decode_attn_block` check their slices'
+  lengths, and `launch_gdn_tail_in_place`, which nothing called, is gone.
+- **A freed recurrent state takes its Metal buffer with it.** The buffer
+  was kept by address, so a new state at an address whose pages had been
+  returned to the system could be computed on the old pages. Not seen in a
+  running model.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a

@@ -163,6 +163,10 @@ impl Drop for AlignedF32 {
     fn drop(&mut self) {
         let layout = std::alloc::Layout::from_size_align(self.bytes, PAGE)
             .expect("the layout it was made with");
+        // A kernel may have wrapped these pages; the buffer must not
+        // outlive them.
+        #[cfg(feature = "metal")]
+        frink_metal::gdn::forget_no_copy(self.ptr.as_ptr());
         // SAFETY: allocated by `zeros` with this exact layout, and this
         // is the only owner.
         unsafe { std::alloc::dealloc(self.ptr.as_ptr() as *mut u8, layout) };
