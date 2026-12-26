@@ -44,6 +44,7 @@ use std::sync::OnceLock;
 
 use half::f16;
 
+use crate::attention::Score;
 use crate::ggml_f32::{contracted, vec_soft_max};
 
 /// `GGML_FA_TILE_KV` (`ggml-cpu/common.h`).
@@ -72,7 +73,7 @@ pub fn causal_gqa_attention_prefill_tiled(
     v_head_dim: usize,
     n_q: usize,
     kv_prefix: usize,
-    attn_softcap: Option<f32>,
+    score: Score,
     window: Option<usize>,
     alibi: Option<&[f32]>,
 ) -> Vec<f32> {
@@ -86,7 +87,7 @@ pub fn causal_gqa_attention_prefill_tiled(
         v_head_dim,
         n_q,
         Visible::Causal { kv_prefix, window },
-        attn_softcap,
+        score,
         alibi,
     )
 }
@@ -115,7 +116,7 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
         head_dim,
         n_q,
         Visible::Chosen { kv_prefix, held },
-        None,
+        Score::per_head_width(None),
         None,
     )
 }
@@ -341,7 +342,7 @@ pub(crate) fn tiled(
     v_head_dim: usize,
     n_q: usize,
     visible_rows: Visible<'_>,
-    attn_softcap: Option<f32>,
+    score: Score,
     alibi: Option<&[f32]>,
 ) -> Vec<f32> {
     const TQ: usize = super::GGML_FA_TILE_Q;
@@ -357,7 +358,7 @@ pub(crate) fn tiled(
         assert_eq!(slopes.len(), n_heads, "ALiBi slopes are per query head");
     }
     let group = (n_heads / n_kv_heads.max(1)).max(1);
-    let (scale, softcap) = super::kq_scale(1.0 / (hd as f32).sqrt(), attn_softcap);
+    let (scale, softcap) = super::kq_scale(score.kq_scale(hd), score.softcap);
     let n_tiles = n_q.div_ceil(TQ);
     let parts: Vec<OnceLock<Vec<f32>>> = (0..n_tiles * n_heads).map(|_| OnceLock::new()).collect();
 
@@ -487,8 +488,20 @@ mod tests {
         let (k, rest) = rest.split_at(2 * n);
         let (v, want) = rest.split_at(2 * n);
         let (q, k, v, want) = (f32s(q), f16s_wide(k), f16s_wide(v), f32s(want));
-        let got =
-            causal_gqa_attention_prefill_tiled(&q, &k, &v, 1, 1, HD, HD, T, 0, None, None, None);
+        let got = causal_gqa_attention_prefill_tiled(
+            &q,
+            &k,
+            &v,
+            1,
+            1,
+            HD,
+            HD,
+            T,
+            0,
+            Score::per_head_width(None),
+            None,
+            None,
+        );
         let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         for r in 0..T {
             assert_eq!(
@@ -545,7 +558,18 @@ mod tests {
         };
         let all = vec![true; n_q * n];
         let causal = causal_gqa_attention_prefill_tiled(
-            &q, &k, &v, nh, 1, hd, hd, n_q, prefix, None, None, None,
+            &q,
+            &k,
+            &v,
+            nh,
+            1,
+            hd,
+            hd,
+            n_q,
+            prefix,
+            Score::per_head_width(None),
+            None,
+            None,
         );
         assert_eq!(run(&v, &all), causal);
         // Drop the second tile and one row of the first.
@@ -568,7 +592,18 @@ mod tests {
         let (q, k) = (wave(n * heads * hd, 0.37), wave(n * hd, 0.73));
         let window = Some(90);
         let want = causal_gqa_attention_prefill_tiled(
-            &q, &k, &k, heads, 1, hd, hd, n, 0, None, window, None,
+            &q,
+            &k,
+            &k,
+            heads,
+            1,
+            hd,
+            hd,
+            n,
+            0,
+            Score::per_head_width(None),
+            window,
+            None,
         );
         let never = [f32::NEG_INFINITY; 2];
         for b in [0, 63, 64, 149] {

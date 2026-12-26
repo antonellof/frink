@@ -19,8 +19,9 @@
 //!   together so they cannot drift apart again.
 //! * **`attn_factor` and `attention_scale`.** Two multipliers that are
 //!   not the same thing: the first is YaRN's `mscale` on the rotated
-//!   channels of q and k, the second is llama.cpp's `f_attention_scale`
-//!   pre-baked into Q. `attention_scale` reached two of four host sites
+//!   channels of q and k, the second is llama.cpp's `f_attention_scale`,
+//!   multiplied into Q or handed to the kernel as the graph has it
+//!   (`ModelConfig::scales_query`). `attention_scale` reached two of four host sites
 //!   before it became one helper.
 //! * **The per-position attention temperature.** A THIRD multiplier on
 //!   Q, and the only one that varies by token
@@ -30,7 +31,7 @@
 
 use frink_core::attention::{
     apply_mrope, apply_rope, apply_rope_interleaved, apply_rope_interleaved_with_freq_factors,
-    apply_rope_with_freq_factors,
+    apply_rope_with_freq_factors, per_width, Score,
 };
 
 use super::embd_rows::RowPos;
@@ -191,30 +192,44 @@ impl Decoder {
         }
     }
 
-    /// An architecture's explicit attention score scale
-    /// (`ModelConfig::attention_scale`), applied to Q after RoPE.
-    ///
-    /// llama.cpp's Gemma graphs scale Q themselves and then call
-    /// `build_attn(..., 1.0f)`; frink's kernels always apply their own
-    /// `1/sqrt(head_dim)`, so the compensation has to be folded into Q
-    /// here for the NET score scale to equal `attention_scale`.
+    /// Q scaled after RoPE, where llama.cpp's graph does it: Gemma 1 to
+    /// 3, Phi-2 and Phi-3 multiply Q by their score scale and then call
+    /// `build_attn(..., 1.0f)` (`ModelConfig::scales_query`). Nothing for
+    /// every other graph, whose scale goes to the kernel
+    /// ([`Self::attn_score`]).
     ///
     /// One helper rather than one copy per host body, because that is
     /// exactly how this feature came to be applied at two of four sites:
     /// `forward_hidden_batch_inner` and `forward_multi_seq_kv` computed a
     /// plausible distribution at the wrong temperature and nothing
     /// failed. Elementwise, so a `[batch, n_heads*head_dim]` Q batch is
-    /// the same call as one row's. The kernels' `1/sqrt` is of layer
-    /// `layer_idx`'s head width (`crate::swa_head_dims`), so the
-    /// compensation is too.
+    /// the same call as one row's. The default is
+    /// `1/sqrt` of layer `layer_idx`'s head width
+    /// (`crate::swa_head_dims`).
     #[inline]
     pub(crate) fn apply_attention_scale(&self, q: &mut [f32], layer_idx: usize) {
-        let Some(scale) = self.config.attention_scale else {
+        if !self.config.scales_query {
             return;
-        };
-        let compensate = scale * (self.config.layer_head_dims(layer_idx).k as f32).sqrt();
+        }
+        let scale = self
+            .config
+            .attention_scale
+            .unwrap_or_else(|| per_width(self.config.layer_head_dims(layer_idx).k));
         for v in q.iter_mut() {
-            *v *= compensate;
+            *v *= scale;
+        }
+    }
+
+    /// The score operands the attention kernels take for the Q
+    /// [`Self::apply_attention_scale`] left: 1 where that scaled it, the
+    /// architecture's own `kq_scale` or `1/sqrt(head_dim)` elsewhere. A
+    /// layer with sinks carries no softcap, as llama.cpp's sink arm.
+    pub(crate) fn attn_score(&self, has_sinks: bool) -> Score {
+        let softcap = self.config.attn_logit_softcap.filter(|_| !has_sinks);
+        match (self.config.scales_query, self.config.attention_scale) {
+            (true, _) => Score::scaled(1.0, softcap),
+            (false, Some(kq_scale)) => Score::scaled(kq_scale, softcap),
+            (false, None) => Score::per_head_width(softcap),
         }
     }
 
@@ -535,5 +550,37 @@ mod tests {
             sliding, full,
             "both layers share one base and one divisor set here"
         );
+    }
+
+    /// The two places a graph puts its score scale. Q's own scale is the
+    /// layer's default or the model's override, and the kernel then gets
+    /// 1; every other graph leaves Q alone (#970).
+    #[test]
+    fn the_score_scale_goes_where_the_graph_puts_it() {
+        let decoder = |scales_query, attention_scale| {
+            let mut cfg = crate::config::test_dense_fixture();
+            cfg.head_dim = 12;
+            cfg.scales_query = scales_query;
+            cfg.attention_scale = attention_scale;
+            cfg.attn_logit_softcap = Some(30.0);
+            Decoder::new_random_small(cfg, 1, 32)
+        };
+        let q_after = |d: &Decoder| {
+            let mut q = [3.0f32, -5.0];
+            d.apply_attention_scale(&mut q, 0);
+            q
+        };
+        let own = 1.0 / 12f32.sqrt();
+        for (scale, on_q) in [(None, own), (Some(0.2), 0.2)] {
+            let d = decoder(true, scale);
+            assert_eq!(q_after(&d), [3.0 * on_q, -5.0 * on_q]);
+            assert_eq!(d.attn_score(false), Score::scaled(1.0, Some(30.0)));
+        }
+        for (scale, kq_scale) in [(None, own), (Some(0.2), 0.2)] {
+            let d = decoder(false, scale);
+            assert_eq!(q_after(&d), [3.0, -5.0]);
+            assert_eq!(d.attn_score(false).kq_scale(12), kq_scale);
+            assert_eq!(d.attn_score(true).softcap, None);
+        }
     }
 }

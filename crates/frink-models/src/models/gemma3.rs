@@ -51,6 +51,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
         // The Gemma family scales the embeddings by `sqrt(n_embd)`.
         embeddings_scaled_by_sqrt_n_embd: true,
+        scales_query: Some("gemma3.cpp:133"),
         ..ArchFacts::DEFAULT.scaling
     },
     rules: HparamRules {

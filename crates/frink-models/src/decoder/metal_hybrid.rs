@@ -179,8 +179,10 @@ impl Decoder {
         })
     }
 
-    /// Q's multiplier for a launch that scales Q after RoPE, as
-    /// [`Decoder::apply_attention_scale`] does on the host.
+    /// Q's multiplier for a launch whose attention always applies
+    /// `1/sqrt(head_dim)`: a model with another scale has it folded into
+    /// Q after RoPE. The host kernels take the scale itself
+    /// ([`Decoder::attn_score`]).
     pub(super) fn metal_q_scale(&self) -> Option<f32> {
         self.config
             .attention_scale

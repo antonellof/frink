@@ -1,7 +1,8 @@
 //! `qwen3_kv_q8_tiny` BIT FOR BIT against libllama with a q8_0 K/V cache
 //! (`-ctk q8_0 -ctv q8_0` on the CPU, #535; `tests/q8_0_host_kv.rs` has
 //! the rest), and with K and V of different types (`-ctk` and `-ctv`
-//! apart, #788).
+//! apart, #788); and `gemma_kv_q8_tiny`, whose graph scales Q itself
+//! (#970).
 //!
 //! Each golden under `fixtures/apple_silicon/` is libllama `ee467158`
 //! (the oracle's portable build, `tools/oracle/llama_build.sh`) decoding
@@ -12,6 +13,11 @@
 //!   on both halves (`n_rot_k` 128, `n_rot_v` 64).
 //! - `qwen3_kv_q8_q8_0_f16.txt`: q8_0 K over f16 V, K rotated only.
 //! - `qwen3_kv_q8_f16_q8_0.txt`: f16 K over q8_0 V, V rotated only.
+//! - `gemma_kv_q8_q8_0.txt` (libllama `752103e9`): both halves q8_0
+//!   under 96-wide heads. Gemma multiplies Q by `1/sqrt(96)` and passes
+//!   `kq_scale = 1` (`gemma.cpp:79,84`), so what is quantized is the
+//!   scaled Q; scaling the score instead read WRONG here, a decode KL of
+//!   4.1e-2.
 //!
 //! Every logit of every step must be the same bits here: the store's
 //! quantizer, its rotation, the K·Q dot of each K type, the V
@@ -39,7 +45,7 @@ mod common;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn qwen3_kv_q8_matches_libllama_bit_for_bit_with_each_k_and_v_pair() {
+fn a_q8_0_cache_matches_libllama_bit_for_bit() {
     use frink_core::kv_store::{KvDtype, KvTypes};
     use KvDtype::{F16, Q8_0};
 
@@ -47,18 +53,19 @@ fn qwen3_kv_q8_matches_libllama_bit_for_bit_with_each_k_and_v_pair() {
     // anything.
     std::env::set_var("FRINK_CPU_INT_DOT", "1");
     common::pin_backend(common::Backend::Cpu);
-    for (golden, k, v) in [
-        ("qwen3_kv_q8_q8_0", Q8_0, Q8_0),
-        ("qwen3_kv_q8_q8_0_f16", Q8_0, F16),
-        ("qwen3_kv_q8_f16_q8_0", F16, Q8_0),
+    for (model, golden, k, v) in [
+        ("qwen3_kv_q8", "qwen3_kv_q8_q8_0", Q8_0, Q8_0),
+        ("qwen3_kv_q8", "qwen3_kv_q8_q8_0_f16", Q8_0, F16),
+        ("qwen3_kv_q8", "qwen3_kv_q8_f16_q8_0", F16, Q8_0),
+        ("gemma_kv_q8", "gemma_kv_q8_q8_0", Q8_0, Q8_0),
     ] {
-        check(golden, KvTypes { k, v });
+        check(model, golden, KvTypes { k, v });
     }
 }
 
-/// One golden, decoded with K and V stored at `types`.
+/// One golden of `model`, decoded with K and V stored at `types`.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn check(golden: &str, types: frink_core::kv_store::KvTypes) {
+fn check(model: &str, golden: &str, types: frink_core::kv_store::KvTypes) {
     use common::{graph_caches, graph_fixture_path};
     use frink_models::config::ModelConfig;
 
@@ -77,7 +84,7 @@ fn check(golden: &str, types: frink_core::kv_store::KvTypes) {
         }
     }
     assert_eq!(rows.len(), 32);
-    let path = graph_fixture_path("qwen3_kv_q8");
+    let path = graph_fixture_path(model);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture");
     let mut config = ModelConfig::from_gguf(&file).expect("config");
     config.set_run_attention(types, Default::default());

@@ -11750,6 +11750,7 @@ pub(crate) mod tests {
             weightless_qk_norm: frink_models::weightless_qk_norm::WeightlessQkNorm::Off,
             logit_multiplier: None,
             attention_scale: None,
+            scales_query: false,
             rope_theta_swa: None,
             ffn_activation: frink_models::config::FfnActivation::Swiglu,
             best_effort_fields: &["synthetic test config, not a real preset"],

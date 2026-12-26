@@ -1,4 +1,5 @@
 use super::*;
+use crate::attention::Score;
 use crate::attention::{
     causal_gqa_attention_biased, causal_gqa_attention_paged_sinks, causal_gqa_attention_row,
     AttnGraph,
@@ -202,7 +203,7 @@ fn every_term_follows_the_graph_contiguous_and_paged() {
                 seq,
                 window,
                 sinks,
-                softcap,
+                Score::per_head_width(softcap),
                 alibi,
                 graph,
             );
@@ -216,7 +217,7 @@ fn every_term_follows_the_graph_contiguous_and_paged() {
                 seq,
                 window,
                 sinks,
-                softcap,
+                Score::per_head_width(softcap),
                 alibi,
                 graph,
             );

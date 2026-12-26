@@ -279,8 +279,8 @@ pub struct AttnMixer<'a> {
     pub rope: Option<LayerRope<'a>>,
     /// Q's multiplier after RoPE, `attention.scale * sqrt(head_dim)`, so
     /// the kernels' `1/sqrt(head_dim)` comes to the checkpoint's
-    /// `kq_scale` (`granite-hybrid.cpp:223-224`). The host bodies scale
-    /// Q the same way (`Decoder::apply_attention_scale`).
+    /// `kq_scale` (`granite-hybrid.cpp:223-224`). The host
+    /// kernels take the scale instead (`Decoder::attn_score`).
     pub q_scale: Option<f32>,
     /// Sliding-window size for this layer (`None` = full causal).
     pub window: Option<usize>,

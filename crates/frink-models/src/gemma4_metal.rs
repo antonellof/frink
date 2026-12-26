@@ -20,10 +20,10 @@
 //! | sandwich norms, GELU FFN, logit softcap   | already there                       |
 //!
 //! The attention scale: every Metal attention kernel scores with
-//! `1/sqrt(head_dim)`, and Gemma-4 wants `1.0`. The host body multiplies
-//! the roped Q by `attention_scale * sqrt(head_dim)`; RoPE is linear, so
-//! multiplying the Q norm's weight by the same factor before it is the
-//! same arithmetic, and it costs no dispatch.
+//! `1/sqrt(head_dim)`, and Gemma-4 wants `1.0`. The host kernels take
+//! that scale; here Q carries `attention_scale * sqrt(head_dim)` in its
+//! norm's weight, which RoPE, being linear, keeps, and which costs no
+//! dispatch.
 //!
 //! The whole prompt is batched: the prefill attention kernels take the
 //! sliding window, so a chunk past the window needs no per-token
@@ -104,7 +104,7 @@ impl Gemma4Engine {
                 .enumerate()
                 .map(|(il, l)| {
                     let hd = hp.head_dim(il);
-                    // The host body's `compensate`, from the same
+                    // These kernels always apply `1/sqrt(hd)`; from the same
                     // expression.
                     let compensate = hp.attention_scale * (hd as f32).sqrt();
                     let q = l.attn.q_norm.iter().map(|w| w * compensate).collect();

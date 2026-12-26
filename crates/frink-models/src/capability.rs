@@ -604,8 +604,8 @@ pub fn embeddings_scaled_by_sqrt_n_embd(arch: &str, family: DecoderFamily) -> bo
 }
 
 /// llama.cpp's `hparams.f_attention_scale`, but only when it DIFFERS
-/// from the `1/sqrt(head_dim)` every frink attention kernel already
-/// applies. `None` means "the kernels' own scale is already right", so
+/// from the `1/sqrt(head_dim)` a frink attention kernel applies unless
+/// told otherwise. `None` means "the kernels' own scale is already right", so
 /// a caller stores it straight into `ModelConfig::attention_scale`.
 ///
 /// Only the Gemma-2 and Gemma-3 27B checkpoints answer `Some`:
@@ -618,8 +618,8 @@ pub fn embeddings_scaled_by_sqrt_n_embd(arch: &str, family: DecoderFamily) -> bo
 /// ```
 ///
 /// and llama.cpp applies it as an explicit `ggml_scale` on Q followed by
-/// `build_attn(..., 1.0f)` (`gemma3.cpp:154`, `gemma2.cpp:110`), which is
-/// what [`crate::config::ModelConfig::attention_scale`] means here.
+/// `build_attn(..., 1.0f)` (`gemma3.cpp:133`, `gemma2.cpp:99`), which is
+/// [`crate::config::ModelConfig::scales_query`].
 ///
 /// **The selector is the LAYER COUNT, not a comparison of the two
 /// widths.** `LLM_TYPE_27B` comes from `switch (hparams.n_layer())`

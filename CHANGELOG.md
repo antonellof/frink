@@ -88,6 +88,13 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
+  Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
+  quantizes the Q it is given; frink scaled the score instead. On a
+  synthetic Gemma with 96-wide heads the decode was wrong (KL 4.1e-2) and
+  is now llama.cpp's bit for bit. Models with a score scale of their own
+  (Jais, Granite, Grok, Limite, Gemma 4, a DFlash draft) hand it to the CPU
+  kernel as llama.cpp does. Over the default f16 cache only last bits move.
 - **A grammar can no longer ask for unlimited work** (#992).
   `root ::= "(" root "b" | "(" root "c" | "a"` doubled its work with every
   `(`, and fifteen took 8 s. A token's work now has a limit, and a request

@@ -70,6 +70,7 @@ config: ModelConfig {
     residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
+    scales_query: false,
     clamp_kqv: Some(
         4.0,
     ),

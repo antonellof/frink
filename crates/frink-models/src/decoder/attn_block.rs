@@ -565,16 +565,11 @@ impl Decoder {
             .config
             .layer_spec(layer_idx)
             .window_for_query(query_pos);
-        // The sink arm carries no softcap, matching llama.cpp's.
-        let softcap = if sinks.is_some() {
-            None
-        } else {
-            self.config.attn_logit_softcap
-        };
+        let score = self.attn_score(sinks.is_some());
         // Derived from the variant rather than passed as a flag; see
         // `KvStep::Batched`. The CUDA resident hook serves the plain
         // full-attention arm only, at one head width, and applies the
-        // `softcap` above itself (#962): a windowed layer,
+        // softcap in `score` itself (#962): a windowed layer,
         // a layer with sinks, or a model whose V width differs
         // (`crate::kv_head_dims`) takes the host kernel.
         let cuda_resident_layer = match &kv {
@@ -604,7 +599,7 @@ impl Decoder {
                         n_kv_heads,
                         head_dim,
                         cache.rows(),
-                        softcap,
+                        score,
                     ),
                     // ONE kernel for plain, windowed, softcapped and
                     // sink-bearing layers, at the cache's own two widths.
@@ -619,7 +614,7 @@ impl Decoder {
                         cache.rows(),
                         window,
                         sinks,
-                        softcap,
+                        score,
                         self.alibi_slopes.as_deref(),
                         graph,
                     ),
@@ -657,7 +652,7 @@ impl Decoder {
                     cache.seq_len(),
                     window,
                     sinks,
-                    softcap,
+                    score,
                     self.alibi_slopes.as_deref(),
                     self.config.attn_graph(1),
                 )

@@ -754,6 +754,23 @@ fn the_step_9h_rows_are_pinned() {
         OutputHead::TiedOnly("bitnet.cpp:15,164")
     );
 
+    for (arch, line) in [
+        ("gemma", Some("gemma.cpp:79")),
+        ("gemma2", Some("gemma2.cpp:99")),
+        ("gemma3", Some("gemma3.cpp:133")),
+        ("phi2", Some("phi2.cpp:86")),
+        ("phi3", Some("phi3.cpp:112")),
+        // `phimoe.cpp` builds `phi3`'s graph.
+        ("phimoe", Some("phi3.cpp:112")),
+        // `kq_scale`, as every other row.
+        ("jais", None),
+        ("granite", None),
+        ("grok", None),
+        ("limite", None),
+    ] {
+        assert_eq!(ArchFacts::of(arch).scaling.scales_query, line, "{arch}");
+    }
+
     let gemma = ArchFacts::of("gemma");
     assert!(gemma.scaling.embeddings_scaled_by_sqrt_n_embd);
     assert_eq!(

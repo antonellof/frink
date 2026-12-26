@@ -35,6 +35,7 @@ pub fn swa_window_override(_arch: &str, _n_layers: usize) -> SwaWindowOverride {
 pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
         rope_factors: RopeFactors::Applied(FactorTensors::LongRopePair, "phi3.cpp:54-55,97-114"),
+        scales_query: Some("phi3.cpp:112"),
         ..ArchFacts::DEFAULT.scaling
     },
     rules: HparamRules {
