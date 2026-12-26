@@ -212,7 +212,7 @@ jobs:
       # The model-level Metal suites: a Metal decode that parts from the
       # CPU (KNOWN_METAL_DIVERGENCES) and the dispatch-path checks. These
       # were never run here, which is how #630 grew to 25 rows.
-      - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs --test falcon_h1_graphs --test granite_hybrid_graphs --test lfm2_graphs --test mamba_graphs --test gated_attention_graphs --test per_layer_activation_graphs --test dflash_graphs --test speculative_recurrent --test gguf_roundtrip -- --ignored
       # A streamed MoE on Metal (#406): its answers and launches, and by
       # mincore that the streamed experts stay out of core. Side by side,
       # like the next step: one thread hid #875 here.
@@ -223,7 +223,7 @@ jobs:
       # The delta net's kernels, the fused layers and the state-space
       # prefill against the host's code. These are unit tests of the
       # library, which no `--test` list above reaches (#927).
-      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill
+      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill inkling2::metal gemma4_metal metal_kv
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`

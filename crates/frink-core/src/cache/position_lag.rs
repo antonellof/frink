@@ -81,11 +81,14 @@ impl KvCache {
     /// appends: the same sequence, with its real values. What a Metal
     /// catch-up does to placeholder rows, and the one cut that keeps the
     /// lag of an image it goes back past, because the image's rows come
-    /// back.
+    /// back. A recurrent state stays too: it already counts these
+    /// positions, and a layer that attends beside its state space
+    /// (Falcon-H1) holds both in one cache.
     ///
     /// Panics if `push` leaves fewer positions than there were.
     pub fn rewrite_from(&mut self, from: usize, push: impl FnOnce(&mut Self)) {
         let (positions, lag) = (self.positions, self.lag.clone());
+        let recurrent = self.recurrent.take();
         self.truncate(from);
         push(self);
         assert!(
@@ -94,6 +97,7 @@ impl KvCache {
             self.positions
         );
         self.lag = lag;
+        self.recurrent = recurrent;
     }
 }
 
@@ -107,6 +111,30 @@ mod tests {
             c.push(&[i as f32; 2], &[i as f32; 2]).unwrap();
         }
         c
+    }
+
+    /// The rows of a sequence's first token are caught up from position
+    /// 0, where [`KvCache::truncate`] would start a new sequence and drop
+    /// the state that token left (#947: Falcon-H1 on Metal).
+    ///
+    /// Sabotage: leave `recurrent` where it is in `rewrite_from`; the
+    /// first case goes red, and the second panics in `truncate`.
+    #[test]
+    fn a_rewrite_keeps_the_recurrent_state() {
+        for (held, from) in [(0, 0), (4, 0), (4, 2)] {
+            let mut c = pushed(held);
+            let mut state = crate::recurrent_state::RecurrentState::zeros(1, 1);
+            state.ssm[0] = 7.0;
+            c.recurrent = Some(state);
+            c.rewrite_from(from, |c| {
+                for _ in from..=held {
+                    c.push(&[1.0; 2], &[1.0; 2]).unwrap();
+                }
+            });
+            assert_eq!(c.positions(), held + 1);
+            let kept = c.recurrent.as_ref().map(|r| r.ssm[0]);
+            assert_eq!(kept, Some(7.0), "{held} rows, from {from}");
+        }
     }
 
     /// The lag is set once, after an image, and every token after it

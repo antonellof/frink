@@ -121,6 +121,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **`logprobs` at temperature 0 on Metal cover the whole answer** (#915).
   The device returned the chosen id and no vocabulary, so only the first
   token had an entry, and `best_of` ranked by that token alone.
+- **Falcon-H1 on Metal keeps its first token's state** (#947, since
+  0.80.0): copying the token's K/V rows back to the host dropped the
+  Mamba state beside them, so a sequence decoded from its first token
+  answered from the wrong state, without an error. CI now runs every Metal
+  suite that needs no downloaded model; a test holds the list.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a
