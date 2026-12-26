@@ -92,6 +92,11 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Falcon-H1 on Metal keeps its first token's state** (#947, since
+  0.80.0): copying the token's K/V rows back to the host dropped the
+  Mamba state beside them, so a sequence decoded from its first token
+  answered from the wrong state, without an error. CI now runs every Metal
+  suite that needs no downloaded model; a test holds the list.
 - **`-ctk q8_0` answers as llama.cpp's for Gemma 1 to 3, Phi-2, Phi-3 and
   Phi-MoE** (#970). Those graphs scale Q before attention, and a q8_0 cache
   quantizes the Q it is given; frink scaled the score instead. On a
