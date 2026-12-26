@@ -3,6 +3,7 @@
 //! `WeightMatrix` that stays quantized on the mmap, and slicing rows or
 //! experts out of a packed tensor.
 
+use frink_core::load_mode::LoadMode;
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::quant_kind_for;
 use frink_core::weight_matrix::{WeightBytes, WeightMatrix};
@@ -119,7 +120,11 @@ pub(crate) fn widen_plain_float(
 /// `dtype` becomes: `Bf16` for BF16, whose ggml CPU product rounds the
 /// activations to bf16 (`vec_dot_type` BF16), `F32` for F32 and F16,
 /// whose `vec_dot_type` is F32.
+///
+/// Locked when `--load-mode` asks for it. A mode that does not parse has
+/// been refused by [`load_mode`] or the command line.
 pub(crate) fn plain_float_matrix(dtype: GgmlType, t: Tensor) -> WeightMatrix {
+    frink_core::load_mode::hold_widened(LoadMode::from_env().unwrap_or_default(), &t.data);
     match dtype {
         GgmlType::BF16 => WeightMatrix::Bf16(t),
         _ => WeightMatrix::F32(t),
@@ -203,15 +208,26 @@ pub(crate) fn dequant_bytes(
     }
 }
 
-/// Says a tensor left mapped may be bound by the GPU, so Metal aliases
-/// its bytes in the file (`frink_metal::weight_mmap`). Every loader that
-/// builds a `WeightBytes::Mapped` matrix goes through here; a tensor it
-/// misses is copied on first use. Nothing to do on other backends.
-pub(crate) fn register_resident(mmap: &Arc<MmapHandle>, range: &std::ops::Range<usize>) {
+/// `--load-mode` of this process.
+pub(crate) fn load_mode() -> Result<LoadMode, LoadError> {
+    LoadMode::from_env().map_err(|e| LoadError::UnsupportedFeature("--load-mode".to_string(), e))
+}
+
+/// The bytes a loader keeps for tensor `name`, as `--load-mode` places
+/// them (`frink_core::load_mode`). Says too that the GPU may bind them, so
+/// Metal aliases them (`frink_metal::weight_mmap`). Every loader that
+/// builds a `WeightBytes::Mapped` matrix from a GGUF goes through here; a
+/// tensor it misses is copied to the GPU on first use.
+pub(crate) fn resident_range(
+    file: &impl TensorSource,
+    name: &str,
+) -> Result<(Arc<MmapHandle>, std::ops::Range<usize>), LoadError> {
+    let (mmap, range) = file.tensor_mapped_range(name)?;
+    let (mmap, range) = frink_core::load_mode::place(load_mode()?, mmap, range)
+        .map_err(|e| LoadError::Gguf(GgufError::Io(e)))?;
     #[cfg(feature = "metal")]
-    frink_metal::weight_mmap::register_weight_tensor(mmap, range.clone());
-    #[cfg(not(feature = "metal"))]
-    let _ = (mmap, range);
+    frink_metal::weight_mmap::register_weight_tensor(&mmap, range.clone());
+    Ok((mmap, range))
 }
 
 /// Loads a 2D weight matrix, keeping Q8_0/Q4_0 tensors quantized (raw
@@ -289,8 +305,7 @@ pub(super) fn load_weight_matrix_unfolded(
         }
         other => match quant_kind_for(other) {
             Some(kind) => {
-                let (mmap, range) = file.tensor_mapped_range(name)?;
-                register_resident(&mmap, &range);
+                let (mmap, range) = resident_range(file, name)?;
                 Ok(WeightMatrix::Quantized {
                     data: WeightBytes::Mapped { mmap, range },
                     rows,
@@ -349,8 +364,7 @@ pub(crate) fn split_expert_tensor(
         }
         other => match quant_kind_for(other) {
             Some(kind) => {
-                let (mmap, full_range) = file.tensor_mapped_range(name)?;
-                register_resident(&mmap, &full_range);
+                let (mmap, full_range) = resident_range(file, name)?;
                 let bytes_per_expert = raw.len() / n_experts;
                 Ok((0..n_experts)
                     .map(|e| WeightMatrix::Quantized {

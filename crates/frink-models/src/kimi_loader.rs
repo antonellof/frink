@@ -312,8 +312,14 @@ fn load_mxfp4_weight_matrix(
     rows: usize,
     cols: usize,
 ) -> Result<WeightMatrix, KimiLoadError> {
-    let (packed_mmap, packed_range) = shard.tensor_mapped_range(packed_name)?;
-    let (scale_mmap, scale_range) = shard.tensor_mapped_range(scale_name)?;
+    let mode = frink_core::load_mode::LoadMode::from_env().map_err(KimiLoadError::Other)?;
+    let resident = |name: &str| {
+        let (mmap, range) = shard.tensor_mapped_range(name)?;
+        frink_core::load_mode::place(mode, mmap, range)
+            .map_err(|e| KimiLoadError::Other(format!("{name}: {e}")))
+    };
+    let (packed_mmap, packed_range) = resident(packed_name)?;
+    let (scale_mmap, scale_range) = resident(scale_name)?;
     let packed_per_row = cols / 2;
     let scale_per_row = cols / frink_quant::MXFP4_GROUP_SIZE;
     assert_eq!(

@@ -146,8 +146,7 @@ fn load_wv_b(
         }
         other => match quant_kind_for(other) {
             Some(kind) => {
-                let (mmap, full_range) = file.tensor_mapped_range(name)?;
-                crate::loader::register_resident(&mmap, &full_range);
+                let (mmap, full_range) = crate::loader::resident_range(file, name)?;
                 let bytes_per_head = (full_range.end - full_range.start) / n_head;
                 Ok((0..n_head)
                     .map(|h| WeightMatrix::Quantized {

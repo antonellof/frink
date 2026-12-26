@@ -24,9 +24,11 @@ below is a hypothesis until a person measures it.
 3. **CUDA kernels are compiled by NVRTC in every process.**
    `frink-cuda/src/modules.rs` keeps the PTX in memory only. Cache it on
    disk, keyed by source hash, target and compiler version.
-4. **A cold model file is read with no advice to the OS.** `--mlock` and
-   `--no-mmap` are not among the accepted llama.cpp flags. Accept them,
-   and look at first-token latency on a cold file.
+4. **A cold model file is read with no advice to the OS**, where
+   llama.cpp prefetches it. `--load-mode` is accepted now but for `dio`;
+   the pinned llama.cpp has no `--mlock` or `--no-mmap`, as the first
+   draft of this review said. Left: first-token latency on a cold file,
+   which needs a measurement.
 5. **Guards on speed that need no stopwatch.** Scheduler switches were
    already held by `tests/decode_scheduler_choice.rs`, which the first
    draft of this review missed. Allocations per decode step now are too,

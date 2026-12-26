@@ -3,6 +3,7 @@
 //! Moved out of `run.rs` verbatim (a pure move) so the flag surface can
 //! change without editing a 2500-line file.
 
+use frink_core::load_mode::{LoadMode, LOAD_MODE_ENV};
 use std::fmt;
 use std::str::FromStr;
 
@@ -565,6 +566,13 @@ pub struct InferArgs {
     )]
     pub flash_attn: Option<String>,
 
+    /// How weights are held, llama.cpp's `-lm`: `auto` (the default) or
+    /// `mmap` keep them mapped from the file, `none` reads them into
+    /// memory of their own, and `mmap+mlock` and `mlock` do the same and
+    /// lock them in RAM. `dio` is refused.
+    #[arg(long = "load-mode", visible_alias = "lm", value_name = "MODE", value_parser = LoadMode::parse)]
+    pub load_mode: Option<LoadMode>,
+
     /// Hugging Face access token for `-hf`, llama.cpp's `-hft` /
     /// `--hf-token`. Sets `HF_TOKEN`, the variable the downloader reads.
     #[arg(long = "hf-token", visible_alias = "hft", value_name = "TOKEN")]
@@ -727,6 +735,10 @@ impl InferArgs {
                  tokenizer.chat_template, which is what llama.cpp's --jinja turns on, and has \
                  no built-in template matcher to fall back to. Use --no-cnv for a raw completion"
             );
+        }
+        if let Some(mode) = self.load_mode {
+            // SAFETY: single-threaded, before any worker.
+            unsafe { std::env::set_var(LOAD_MODE_ENV, mode.name()) };
         }
         if let Some(mode) = &self.flash_attn {
             let mode = frink_core::argv::flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;

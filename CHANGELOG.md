@@ -19,6 +19,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **`-lm` / `--load-mode`** on `frink`, `frink-server`
+  (`LLAMA_ARG_LOAD_MODE`) and `frink bench`: `auto` and `mmap` keep the
+  weights mapped, as before, `none` reads them into memory of their own,
+  and `mmap+mlock` and `mlock` lock them in RAM, with the repacked copies
+  the CPU computes from. `dio` is refused.
+
 ### Fixed
 
 - **A batched CPU matmul no longer trusts the shared activations it is

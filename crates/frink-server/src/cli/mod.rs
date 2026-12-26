@@ -14,6 +14,7 @@
 //! read. Every override here runs in `apply_cli_overrides`, *before*
 //! the runtime and the model loader read the environment.
 
+use frink_core::load_mode::{LoadMode, LOAD_MODE_ENV};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
@@ -261,6 +262,13 @@ pub struct ServerArgs {
     /// elsewhere.
     #[arg(long = "flash-attn", visible_alias = "fa", value_name = "MODE", num_args = 0..=1, default_missing_value = "auto")]
     flash_attn: Option<String>,
+
+    /// How weights are held, llama.cpp's `-lm`: `auto` (the default) or
+    /// `mmap` keep them mapped from the file, `none` reads them into
+    /// memory of their own, and `mmap+mlock` and `mlock` do the same and
+    /// lock them in RAM. `dio` is refused.
+    #[arg(long = "load-mode", visible_alias = "lm", value_name = "MODE", value_parser = LoadMode::parse)]
+    load_mode: Option<LoadMode>,
 
     /// Hugging Face access token for `-hf`, llama.cpp's `-hft` /
     /// `--hf-token`. Sets `HF_TOKEN`, the variable the downloader
@@ -884,6 +892,10 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
              is no sniffing fallback to switch to. Use --no-cnv on `frink run` for a raw \
              completion"
         );
+    }
+    if let Some(mode) = args.load_mode {
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var(LOAD_MODE_ENV, mode.name()) };
     }
     if let Some(mode) = &args.flash_attn {
         let mode = frink_core::argv::flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
