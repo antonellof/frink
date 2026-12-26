@@ -69,8 +69,8 @@ below is a hypothesis until a person measures it.
 15. **`multimodal.md` is 2,500 lines, most of it about steps that
     landed.** Move what lasts into an ADR and keep the steps still open.
     Error messages cite the file, so its path stays while #407 is open.
-16. **`CHANGELOG.md` is over 7,000 lines.** Split the old versions out
-    by range.
+16. **`CHANGELOG.md` was over 7,000 lines.** Releases up to 0.69 are in
+    [`docs/changelog/`](../changelog/), by range.
 
 ## Cleanup
 
