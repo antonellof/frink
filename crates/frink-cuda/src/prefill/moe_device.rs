@@ -110,6 +110,7 @@ struct ExpertTables {
 // SAFETY: the slices live on the process-wide device and are only read
 // by kernels, as `ResidentCuda`'s are.
 unsafe impl Send for ExpertTables {}
+// SAFETY: as `Send`.
 unsafe impl Sync for ExpertTables {}
 
 /// `None` records a layer the device cannot route, so it is not tried
@@ -282,14 +283,16 @@ pub(super) fn run_device_routed(
     let n_tabs = if tables.biased { 6 } else { 3 };
     let slot = enqueue_gather_ptrs(dev, &tables.tabs, &ids.slice(..k), n, n_tabs, k)?;
     let tab = |t: usize| slot.slice(t * k..(t + 1) * k);
-    // SAFETY (all three): each slot table holds `k` pointers gathered from
+    // SAFETY: for all three matvecs, each slot table holds `k` pointers gathered from
     // the layer's tables, whose uploads the tables keep alive and the
     // stack holds below until its wait; the shapes were checked equal for
     // every expert when the tables were built, and the activations are
     // one row (gate, up) or `k` rows of `ffn_dim` (down).
     let mut g =
+        // SAFETY: above.
         unsafe { crate::gpu::enqueue_matvec_multi_table(dev, &gs, &tab(0), k, normed2, 0) }?;
     let mut u =
+        // SAFETY: as `g`.
         unsafe { crate::gpu::enqueue_matvec_multi_table(dev, &us, &tab(1), k, normed2, 0) }?;
     if tables.biased {
         enqueue_add_bias_tab_rows(dev, &mut g, &tab(3), None, k, ffn_dim)?;
@@ -299,6 +302,7 @@ pub(super) fn run_device_routed(
     drop((g, u));
     let act_in = MatvecInput::new(&act);
     let mut d =
+        // SAFETY: as `g`.
         unsafe { crate::gpu::enqueue_matvec_multi_table(dev, &ds, &tab(2), k, &act_in, ffn_dim) }?;
     drop(act_in);
     drop(act);

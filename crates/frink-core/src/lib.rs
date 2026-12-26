@@ -20,6 +20,8 @@
 //! holder. The policy half is ported from FreeToken (Apache-2.0); see
 //! docs/THIRD_PARTY_NOTICES.md.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod activation_tap;
 pub mod alibi;
 #[cfg(feature = "argv")]

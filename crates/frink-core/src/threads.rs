@@ -75,6 +75,7 @@ mod qos {
 pub fn set_user_interactive_qos() {
     #[cfg(target_os = "macos")]
     {
+        // SAFETY: reads the calling thread's QoS class; no preconditions.
         let before = unsafe { qos::qos_class_self() };
         // SAFETY: sets only the calling thread's QoS class.
         let rc = unsafe { qos::pthread_set_qos_class_self_np(qos::QOS_CLASS_USER_INTERACTIVE, 0) };
@@ -83,6 +84,7 @@ pub fn set_user_interactive_qos() {
                 "frink: worker {:?} qos {} -> {} (rc={rc})",
                 std::thread::current().id(),
                 qos::name(before),
+                // SAFETY: as `before`.
                 qos::name(unsafe { qos::qos_class_self() }),
             );
         }
@@ -94,6 +96,7 @@ pub fn set_user_interactive_qos() {
 pub fn current_qos_name() -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
+        // SAFETY: reads the calling thread's QoS class; no preconditions.
         Some(qos::name(unsafe { qos::qos_class_self() }))
     }
     #[cfg(not(target_os = "macos"))]

@@ -206,13 +206,13 @@ pub(crate) fn dtoh_staged(
         *guard = Some(Pinned { ptr: p.cast(), cap });
     }
     let pinned = guard.as_ref().expect("allocated above");
-    // SAFETY: the destination is `len <= cap` floats of the page-locked
-    // buffer, which this thread holds; `src` is a live device buffer of
-    // `len` floats on `dev`, and the copy is waited for before the
-    // buffer is read.
+    // SAFETY: `len <= cap` floats of the page-locked buffer, which this
+    // thread holds.
     let dst = unsafe { std::slice::from_raw_parts_mut(pinned.ptr, len) };
     counters::record_d2h(bytes);
     counters::record_sync();
+    // SAFETY: `src` is a live device buffer of `len` floats on `dev`, and
+    // the copy is waited for before `dst` is read.
     unsafe { crate::drv::memcpy_dtoh_async(dst, *src.device_ptr(), crate::drv::stream(dev)) }
         .map_err(|e| err(what, e))?;
     dev.synchronize().map_err(|e| err(what, e))?;

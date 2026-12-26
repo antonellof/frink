@@ -19,6 +19,8 @@
 //! The two features are exclusive, and nothing under `rocm` has run on
 //! an AMD GPU yet.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod capability;
 pub mod coalesced_twin;
 /// Syncs and copies per decode token / prefill step (`FRINK_CUDA_COUNT`).

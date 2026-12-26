@@ -524,6 +524,8 @@ pub fn launch_fused_add_rmsnorm(
         block_dim: (block, 1, 1),
         shared_mem_bytes: 256 * std::mem::size_of::<f32>() as u32,
     };
+    // SAFETY: the arguments are the kernel's, in its order; all four
+    // buffers hold `n` floats and outlive the download below, which waits.
     unsafe {
         func.launch(
             cfg,
