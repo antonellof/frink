@@ -41,6 +41,10 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **Sampling with a top-k sorts only the candidates it keeps**, not the
+  whole vocabulary, for every token. The tokens drawn are the same. Not
+  measured.
+
 - **A reply that continues your assistant message is now the whole
   message** (#941), as in llama-server. Without `stream`, the thought,
   text and calls you sent come back together with what the model added.

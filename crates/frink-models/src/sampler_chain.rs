@@ -57,8 +57,20 @@ impl Candidates {
     /// given a seed even when a model emits exactly equal logits, which
     /// `sort_unstable_by` on the logit alone does not guarantee.
     pub(crate) fn new(logits: &[f32]) -> Self {
+        Self::likeliest(logits, logits.len())
+    }
+
+    /// What [`Self::new`] followed by [`Self::top_k`] of `keep` leaves,
+    /// sorting only the `keep` candidates that stay. The order is total
+    /// (logit, then id), so there is one such list and both ways reach it.
+    pub(crate) fn likeliest(logits: &[f32], keep: usize) -> Self {
+        let by_rank = |&a: &usize, &b: &usize| logits[b].total_cmp(&logits[a]).then(a.cmp(&b));
         let mut ids: Vec<usize> = (0..logits.len()).collect();
-        ids.sort_unstable_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+        if keep < ids.len() {
+            ids.select_nth_unstable_by(keep, by_rank);
+            ids.truncate(keep);
+        }
+        ids.sort_unstable_by(by_rank);
         let ordered: Vec<f32> = ids.iter().map(|&i| logits[i]).collect();
         let probs = vec![0.0f32; ordered.len()];
         Candidates {
@@ -473,6 +485,26 @@ impl Candidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Selecting before sorting leaves the list a full sort does, ties
+    /// at the cut, repeated values, infinities and NaN included.
+    #[test]
+    fn the_likeliest_k_are_the_head_of_the_full_sort() {
+        let mut logits: Vec<f32> = (0..500).map(|i| ((i * 37) % 23) as f32 * 0.5).collect();
+        logits[7] = f32::NEG_INFINITY;
+        logits[8] = f32::INFINITY;
+        logits[9] = f32::NAN;
+        logits[10] = -0.0;
+        for k in [1, 2, 22, 40, 499, 500, 501] {
+            let mut sorted = Candidates::new(&logits);
+            sorted.top_k(k);
+            let selected = Candidates::likeliest(&logits, k);
+            assert_eq!(selected.ids, sorted.ids, "k = {k}");
+            let bits = |c: &Candidates| c.logits.iter().map(|l| l.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&selected), bits(&sorted), "k = {k}");
+            assert_eq!(selected.probs.len(), selected.ids.len());
+        }
+    }
 
     /// min-p's threshold is llama.cpp's, on the logits:
     /// `data[0].logit + ln(p)`.
