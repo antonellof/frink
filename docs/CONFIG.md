@@ -226,6 +226,29 @@ layers; its pages could not hold them. This is a different
 mechanism from `FRINK_PREFIX_CACHE_ENTRIES` (whole copied snapshots);
 the two cannot be on at once.
 
+## Containers
+
+Tagged releases publish Linux x86-64 server images to
+`ghcr.io/antonellof/frink`: `vX.Y.Z` for the CPU and `vX.Y.Z-cuda` for
+CUDA. Set `TAG` to a release and `FRINK_API_KEY` to a bearer token:
+
+```bash
+docker run --rm -p 127.0.0.1:8383:8383 \
+  --mount "type=bind,src=$PWD/models,dst=/models,readonly" \
+  -e FRINK_MODEL_PATH=/models/model.gguf -e FRINK_API_KEY \
+  "ghcr.io/antonellof/frink:$TAG"
+```
+
+For CUDA, add `--gpus all` and use `${TAG}-cuda`. The host needs the
+NVIDIA Container Toolkit and a driver compatible with CUDA 12.9.
+
+- The container runs as UID 10001, which must be able to read the model.
+- Requests to `/v1/*` need `Authorization: Bearer <token>`.
+- A volume at `/var/lib/frink` keeps conversations when the container is
+  replaced.
+- To build an image from this repository, Linux AArch64 included, run
+  `docker build --target cpu -t frink:cpu .`, or `--target cuda`.
+
 ## Security and transport
 
 Everything except `/health` sits behind `FRINK_API_KEY` when it is
