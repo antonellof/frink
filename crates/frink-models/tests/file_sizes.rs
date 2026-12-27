@@ -17,7 +17,6 @@ const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-cli/src/main.rs",
     "crates/frink-cli/src/run/args.rs",
     "crates/frink-cli/src/run/mod.rs",
-    "crates/frink-core/src/attention.rs",
     "crates/frink-core/src/cache.rs",
     "crates/frink-core/src/expert_cache.rs",
     "crates/frink-core/src/weight_matrix.rs",

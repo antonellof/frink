@@ -67,11 +67,15 @@ below is a hypothesis until a person measures it.
 10. **Files past the limit of ADR 0008.** The list is in
     `crates/frink-models/tests/file_sizes.rs`, which fails when a file
     joins it. `frink-quant/src/lib.rs`, `frink-metal/src/gpu.rs` and
-    `attn.rs`, the largest outside the server, are split. Next:
+    `attn.rs`, the largest outside the server, are split, and so is
+    `frink-core/src/attention.rs`. Next:
     `frink-server/src/lib.rs` and `generate.rs`, each as a pure move,
     when no open branch edits it.
-11. **About 270 `allow(clippy::too_many_arguments)`.** Give kernel
-    launches a parameter struct as their file is split.
+11. **About 250 `allow(clippy::too_many_arguments)`.** Give kernel
+    launches a parameter struct as their file is split. The CPU attention
+    tiles take a `KvTile`, which checks its bounds when it is made. The
+    public `causal_gqa_attention_*` functions keep their lists: they are
+    published API, for item 13 to replace.
 12. **Goldens compiled as Rust source: left as they are.** About 28,000
     lines under `tests/common/mmproj_*`, but a suite with 10,000 of them
     compiles in 0.40 s against 0.44 s for one with 15, and the oracle
