@@ -19,6 +19,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- **A paged server could stop for good under concurrent requests**: sizing
+  a request locked the paged store twice, and a request taking pages
+  between the two left both waiting on each other.
+
 ## [0.81.1] - 2026-12-26
 
 ### Added

@@ -56,7 +56,10 @@ below is a hypothesis until a person measures it.
    a change to it (`.github/workflows/sanitizers.yml`). Both are clean,
    and both report a race when the pool's orderings are relaxed. Miri
    cannot run the SIMD kernels or map a file, and the scalar twins are
-   safe code, so it goes no further.
+   safe code, so it goes no further. Neither covers the server's locks:
+   `PagedRoom::of` read-locked one layer of the paged store twice, which
+   deadlocks when a writer queues between the two. A stress test found
+   it; `sizing_a_request_never_waits_on_itself` holds it now.
 9. **Supply chain.** `cargo deny` runs in CI (`deny.toml`), and its
    advisories daily (`.github/workflows/advisories.yml`), so a new one is
    seen without a push. The first run found twelve published advisories

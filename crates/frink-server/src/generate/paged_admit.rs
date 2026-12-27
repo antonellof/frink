@@ -96,8 +96,11 @@ pub(crate) struct PagedRoom {
 
 impl PagedRoom {
     pub(crate) fn of(decoder: &Decoder, config: &PagedKvConfig) -> Self {
+        // Its own statement: in the literal the guard would live to the
+        // end of it, and the lines below lock the layer again.
+        let block_size = config.store.read(0).block_size();
         PagedRoom {
-            block_size: config.store.read(0).block_size(),
+            block_size,
             total_groups: config.store.total_groups(),
             window: paged_window_policy(decoder, config),
             shape: KvShape::host(&decoder.config),
@@ -144,5 +147,56 @@ impl PagedRoom {
                 for_choices(choices)
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    use super::super::tests::{paged_config_with_radix, small_decoder};
+    use super::*;
+
+    /// Sizing a request while others take pages must not lock a layer it
+    /// has already locked: a writer that queues between the two reads
+    /// stops all three for good.
+    ///
+    /// Sabotage: read `block_size` inside the struct literal in
+    /// `PagedRoom::of`, where its guard lives to the end of it; red.
+    #[test]
+    fn sizing_a_request_never_waits_on_itself() {
+        let (done, finished) = mpsc::channel();
+        // Not joined on failure: a deadlocked thread cannot be.
+        std::thread::spawn(move || {
+            let decoder = small_decoder();
+            let config = paged_config_with_radix(&decoder, 4, 16, true);
+            let stop = Arc::new(AtomicBool::new(false));
+            let writers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (store, stop) = (Arc::clone(&config.store), Arc::clone(&stop));
+                    std::thread::spawn(move || {
+                        while !stop.load(Relaxed) {
+                            if let Some(group) = store.acquire_group() {
+                                store.release_group(group);
+                            }
+                        }
+                    })
+                })
+                .collect();
+            for _ in 0..20_000 {
+                PagedRoom::of(&decoder, &config);
+            }
+            stop.store(true, Relaxed);
+            for writer in writers {
+                writer.join().unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        assert!(
+            finished.recv_timeout(Duration::from_secs(20)).is_ok(),
+            "sizing a request deadlocked with one taking pages"
+        );
     }
 }
