@@ -23,13 +23,14 @@
 </div>
 
 Frink runs GGUF language models from the command line or behind an
-OpenAI-compatible server. It takes llama.cpp's flags and is tested
-against llama.cpp's output, but does not link to it or to ggml: the
-loader, kernels, attention and expert routing are written in Rust.
+OpenAI-compatible server. The loader, kernels, attention and expert
+routing are written in Rust, with no C or C++ engine underneath.
+Commands and flags are the same as in llama.cpp, the reference it is
+tested against.
 
-- **Models.** 117 architectures run with a logit comparison against
-  llama.cpp, dense and mixture-of-experts. Any other is refused with an
-  error that names what is missing.
+- **Models.** 117 architectures run with a logit comparison against the
+  reference implementation, dense and mixture-of-experts. Any other is
+  refused with an error that names what is missing.
 - **Quantization.** K-quants, the IQ types, MXFP4, F16 and BF16.
   Weights are memory-mapped and stay quantized.
 - **Server.** OpenAI, Anthropic and Responses APIs, tool calls, JSON
@@ -41,7 +42,7 @@ loader, kernels, attention and expert routing are written in Rust.
 - **Speculative decoding.** A draft model, a DFlash draft or prompt
   lookup.
 - **Tools.** `download`, `quantize`, `imatrix`, `gguf-split`, `bench`,
-  and `parity`, which compares a model with libllama.
+  and `parity`, which checks a model against the reference.
 
 ## Install
 
@@ -90,10 +91,10 @@ Use `-m model.gguf` for a local file and `-ngl 0` to stay on the CPU.
 
 ## Performance
 
-Compared with `llama-bench` on the same file and machine. Every
+Speed relative to llama.cpp on the same file and machine. Every
 published row was measured on an older build than the current one.
 
-| Backend | Hardware, version | Against llama.cpp |
+| Backend | Hardware, version | Result |
 |---|---|---|
 | Metal | Apple M2 Pro, 0.20.0 | Prefill within 11%; decode level or ahead |
 | CUDA, dense 3B to 12B | NVIDIA L40S, 0.59.0 | Decode 1.2x to 1.4x slower; prefill 3x to 4x slower |
