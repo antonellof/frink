@@ -6,6 +6,9 @@ use super::*;
 
 const ROME: &str = r#"{"city":"Rome"}"#;
 const OSLO: &str = r#"{"city":"Oslo","days":3}"#;
+/// The calls of a reply: names and arguments.
+type Named = &'static [(&'static str, &'static str)];
+
 const THEIRS: &str = ", llama.cpp's id";
 
 /// llama.cpp has no id to return, as it takes it for a marker's.
@@ -16,10 +19,10 @@ const THEIRS: &str = ", llama.cpp's id";
 fn a_solar_reply_is_read_whatever_its_calls_ids_are() {
     let cases = include_str!("../../tests/llama_replies/solar_cases.json");
     let golden = include_str!("../../tests/llama_replies/upstage-Solar-Open-100B.json");
-    let weather: &[(&str, &str)] = &[("get_weather", ROME)];
-    let two: &[(&str, &str)] = &[("get_weather", ROME), ("get_weather", OSLO)];
-    let nested = r#"{"obj":{"a":"x"},"text":"a \"q\"\n</function"}"#;
-    let calls: [(&str, &str, &[(&str, &str)]); 13] = [
+    let weather: Named = &[("get_weather", ROME)];
+    let two: Named = &[("get_weather", ROME), ("get_weather", OSLO)];
+    const NESTED: &str = r#"{"obj":{"a":"x"},"text":"a \"q\"\n</function"}"#;
+    let calls: [(&str, &str, Named); 13] = [
         ("one", "", weather),
         ("text before", "Ok.", weather),
         ("two", "", two),
@@ -31,7 +34,7 @@ fn a_solar_reply_is_read_whatever_its_calls_ids_are() {
         ("no arguments", "", &[("ping", "{}")]),
         ("space before the arguments", "", weather),
         ("not json", "", &[("get_weather", "{")]),
-        ("nested", "", &[("put", nested)]),
+        ("nested", "", &[("put", NESTED)]),
         ("one call allowed", "", weather),
     ];
     let thought = (
