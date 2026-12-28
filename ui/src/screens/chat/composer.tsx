@@ -13,9 +13,9 @@ import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
 import {
   asksForImage,
   imageCommand,
-  imageControl,
   IMAGE_QUALITIES,
   imageServer,
+  imageServerInfo,
   IMAGE_SIZES,
   IMAGE_STEPS,
   lastImageRequest,
@@ -124,8 +124,8 @@ function ImageSwitch({
   useEffect(() => {
     if (!on) return;
     let live = true;
-    imageControl(imageServer()).then(
-      (next) => live && setControl(next),
+    imageServerInfo(imageServer()).then(
+      (info) => live && setControl(info.control),
       () => live && setControl("none"),
     );
     return () => {

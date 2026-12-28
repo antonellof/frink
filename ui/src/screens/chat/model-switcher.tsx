@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Link } from "react-router";
-import { Check, ChevronDown, Image as ImageIcon, Loader2, Search } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Image as ImageIcon,
+  ImagePlus,
+  Loader2,
+  Search,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError, getJson, postJson, routes, type Inventory } from "@/lib/api";
 import { fmtBytes } from "@/lib/format";
+import { imageServerInfo, type ImageServer } from "@/lib/image-server";
 import { fileKindOf, loadBody, projectorFor } from "@/lib/model-files";
 import { cn } from "@/lib/utils";
 
@@ -32,11 +40,19 @@ export function ModelSwitcher({
   active,
   onSwitched,
   onLoadingChange,
+  images,
+  imageOn,
+  onImage,
 }: {
   active: string | null;
   onSwitched: () => void;
   /** The id a load is in flight for, or `null` once it has a verdict. */
   onLoadingChange: (id: string | null) => void;
+  /** The image server, whose model is listed apart: it answers beside the
+   * loaded one and is not loaded by this menu. */
+  images: ImageServer;
+  imageOn: boolean;
+  onImage: (on: boolean) => void;
 }) {
   const [inventory, setInventory] = useState<Inventory | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -51,6 +67,19 @@ export function ModelSwitcher({
   // The parent disables the composer for the same window; one state,
   // reported outward, so the two cannot disagree about when it ends.
   useEffect(() => onLoadingChange(loading), [loading, onLoadingChange]);
+  // `null` while it is asked, `false` when nothing answered.
+  const [imageModel, setImageModel] = useState<string | false | null>(null);
+  useEffect(() => {
+    if (!images.base || !(open || imageOn)) return;
+    let live = true;
+    imageServerInfo(images).then(
+      (info) => live && setImageModel(info.model),
+      () => live && setImageModel(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [images, open, imageOn]);
   const needle = query.trim().toLowerCase();
   const files = inventory?.models ?? [];
   const models = files.filter((m) => fileKindOf(m) === "model");
@@ -103,6 +132,12 @@ export function ModelSwitcher({
     };
   }, [loading, refresh, onSwitched]);
 
+  const pick = (id: string) => {
+    onImage(false);
+    if (id === inventory?.active) setOpen(false);
+    else void swap(id);
+  };
+
   const swap = async (id: string) => {
     setError(null);
     try {
@@ -131,9 +166,11 @@ export function ModelSwitcher({
         >
           {loading ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin" />
+          ) : imageOn ? (
+            <ImagePlus className="size-3.5 shrink-0" aria-label="Creating images with" />
           ) : null}
           <span className="truncate font-mono text-2xs">
-            {loading ?? active ?? "no model loaded"}
+            {loading ?? ((imageOn && imageModel) || active || "no model loaded")}
           </span>
           <ChevronDown className="text-faint" />
         </Button>
@@ -178,7 +215,7 @@ export function ModelSwitcher({
               ) : null}
               <ul className="max-h-72 space-y-0.5 overflow-y-auto">
               {visible.map((entry) => {
-                const isActive = entry.id === inventory.active;
+                const isActive = entry.id === inventory.active && !imageOn;
                 // The server's own view, so a load started by another
                 // client shows here too, not only one this menu began.
                 const isLoading =
@@ -188,7 +225,7 @@ export function ModelSwitcher({
                     <button
                       type="button"
                       disabled={isActive || !!loading || isLoading}
-                      onClick={() => swap(entry.id)}
+                      onClick={() => pick(entry.id)}
                       className={cn(
                         "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
                         isActive
@@ -228,6 +265,48 @@ export function ModelSwitcher({
             </ul>
             </>
           )}
+          <div className="mt-1 border-t border-line pt-1">
+            <p className="px-2 py-1 text-2xs text-faint">Creates images</p>
+            {!images.base ? (
+              <p className="px-2 pb-1.5 text-xs text-faint">
+                No image server is set.{" "}
+                <Link to="/ui/connect" className="link">
+                  Set one up
+                </Link>
+                .
+              </p>
+            ) : (
+              <button
+                type="button"
+                disabled={!imageModel}
+                aria-pressed={imageOn}
+                onClick={() => {
+                  onImage(true);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
+                  imageOn ? "bg-inset font-medium text-fg" : "hover:bg-inset disabled:opacity-50",
+                )}
+              >
+                {imageOn ? (
+                  <Check className="size-3.5 shrink-0" />
+                ) : (
+                  <ImagePlus className="size-3.5 shrink-0 text-faint" />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono text-xs">
+                    {imageModel || new URL(images.base).host}
+                  </span>
+                  <span className="block truncate text-2xs text-faint">
+                    {imageModel === false
+                      ? "the image server does not answer"
+                      : `image server at ${new URL(images.base).host}`}
+                  </span>
+                </span>
+              </button>
+            )}
+          </div>
           {error ? (
             <p className="mt-1 rounded-lg bg-err-soft px-2 py-1.5 text-2xs text-err">
               {error}

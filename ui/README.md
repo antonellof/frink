@@ -286,6 +286,10 @@ same request (`loadBody` in `lib/model-files.ts`), so a model gets its
 projector from either: the mmproj whose name is the model's, less the
 quantisation. A projector, or a GGUF that holds no text model, has no Load.
 
+The image server's model is listed under **Creates images**. Picking it is the
+**Image** switch, and picking a chat model turns that off. It is not in
+**Models**: `frink-server` neither loads nor sees it.
+
 The sidebar's bottom control is **server status**, not a model picker. It
 never names a backend: `/health` says which backends are *available*, never
 which one is running, so "on Metal" there would be invented.

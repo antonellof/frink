@@ -9,7 +9,7 @@ import {
   generateImage,
   imageBase,
   imageCommand,
-  imageControl,
+  imageServerInfo,
   imageDataUrl,
   parseImageRequest,
 } from "./image-server.ts";
@@ -129,12 +129,13 @@ test("work is asked for in the terms the server reads", async () => {
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       if (url.endsWith("/capabilities"))
         return new Response(JSON.stringify(described), { status: described ? 200 : 404 });
+      if (!url.endsWith("/generations")) return new Response("", { status: 404 });
       bodies.push(JSON.parse(String(init?.body)));
       return new Response(JSON.stringify({ data: [{ b64_json: "iVBORw0KGgo=" }] }));
     }) as typeof fetch;
     const one = { ...server, base: `http://127.0.0.1:${++port}` };
     await generateImage(one, "a boat", { size: "512x512", ...request });
-    return { control: await imageControl(one), body: bodies[0]! };
+    return { control: (await imageServerInfo(one)).control, body: bodies[0]! };
   };
   const both = { steps: 30, quality: "high" };
 
@@ -169,4 +170,20 @@ test("stored image settings are checked one by one", () => {
   assert.deepEqual(parseImageRequest({ size: "512x512", steps: 9999, quality: "x" }), {
     size: "512x512",
   });
+});
+
+test("a server's model is called by its file, its list, or its address", async () => {
+  const name = async (replies: Record<string, unknown>, model = "") => {
+    globalThis.fetch = (async (url: string) => {
+      const reply = replies[new URL(url).pathname];
+      return new Response(JSON.stringify(reply ?? {}), { status: reply ? 200 : 404 });
+    }) as typeof fetch;
+    return (await imageServerInfo({ ...server, model })).model;
+  };
+  const described = { "/sdcpp/v1/capabilities": { model: { stem: "qwen_image" } } };
+  const listed = { "/v1/models": { data: [{ id: "gpt-image" }] } };
+  assert.equal(await name({ ...described, ...listed }), "qwen_image");
+  assert.equal(await name(listed), "gpt-image");
+  assert.equal(await name({}), "127.0.0.1:8391");
+  assert.equal(await name(described, "chosen"), "chosen");
 });

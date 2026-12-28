@@ -53,7 +53,8 @@ export function parseImageRequest(value: unknown): ImageRequest | null {
 
 const LAST_KEY = "frink.studio.imageRequest.v1";
 
-/** The settings last used, for the next image. */
+/** The settings last used, for the next image. The first is the size
+ * current models are made for, and the smallest OpenAI's take. */
 export function lastImageRequest(): ImageRequest {
   try {
     const last = parseImageRequest(JSON.parse(localStorage.getItem(LAST_KEY) ?? "null"));
@@ -61,7 +62,7 @@ export function lastImageRequest(): ImageRequest {
   } catch {
     /* no storage, or not ours */
   }
-  return { size: IMAGE_SIZES[0] };
+  return { size: "1024x1024" };
 }
 
 export function rememberImageRequest(request: ImageRequest): void {
@@ -81,29 +82,40 @@ export function rememberImageRequest(request: ImageRequest): void {
  */
 export type ImageControl = "steps" | "quality" | "none";
 
-const controls = new Map<string, Promise<ImageControl>>();
+/** What an image server says of itself. */
+export type ImageServerInfo = {
+  /** What to call its model: the file's name where it is told. */
+  model: string;
+  control: ImageControl;
+};
 
-export function imageControl(server: ImageServer): Promise<ImageControl> {
-  const known = controls.get(server.base);
-  if (known) return known;
-  const asked = askControl(server);
-  controls.set(server.base, asked);
-  // Not kept when nothing answered: the server may be started later.
-  asked.catch(() => controls.delete(server.base));
-  return asked;
-}
-
-async function askControl(server: ImageServer): Promise<ImageControl> {
-  const response = await fetch(`${server.base}/sdcpp/v1/capabilities`, {
-    headers: server.key ? { Authorization: `Bearer ${server.key}` } : {},
-  });
-  if (!response.ok) return "quality";
-  const body = (await response.json().catch(() => null)) as {
+/** Asked each time: the server at an address can be restarted with another
+ * model. Rejects when nothing answers there. */
+export async function imageServerInfo(server: ImageServer): Promise<ImageServerInfo> {
+  const init = {
+    headers: server.key ? { Authorization: `Bearer ${server.key}` } : undefined,
+    signal: AbortSignal.timeout(10_000),
+  };
+  const read = async (path: string) => {
+    const response = await fetch(`${server.base}${path}`, init);
+    return response.ok ? ((await response.json().catch(() => null)) as unknown) : null;
+  };
+  const said = (await read("/sdcpp/v1/capabilities")) as {
+    model?: { stem?: unknown };
     defaults?: { sample_params?: { custom_sigmas?: unknown[] | null } };
   } | null;
-  const sampling = body?.defaults?.sample_params;
-  if (!sampling) return "quality";
-  return sampling.custom_sigmas?.length ? "none" : "steps";
+  const sampling = said?.defaults?.sample_params;
+  const stem = said?.model?.stem;
+  let model = server.model || (typeof stem === "string" ? stem : "");
+  if (!model) {
+    const list = (await read("/v1/models")) as { data?: { id?: unknown }[] } | null;
+    const id = list?.data?.[0]?.id;
+    model = typeof id === "string" && id ? id : new URL(server.base).host;
+  }
+  return {
+    model,
+    control: !sampling ? "quality" : sampling.custom_sigmas?.length ? "none" : "steps",
+  };
 }
 
 /** The image request in a message's `metadata.custom`, if it is one. */
@@ -192,7 +204,10 @@ export async function generateImage(
 ): Promise<string> {
   // Asked again here: a retried message may go to another server than the
   // one its settings were chosen for.
-  const control = quality || steps ? await imageControl(server).catch(() => null) : null;
+  const control =
+    quality || steps
+      ? await imageServerInfo(server).then((info) => info.control, () => null)
+      : null;
   const extra =
     control === "steps" && steps
       ? ` <sd_cpp_extra_args>${JSON.stringify({ sample_params: { sample_steps: steps } })}</sd_cpp_extra_args>`

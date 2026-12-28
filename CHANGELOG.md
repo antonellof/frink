@@ -39,7 +39,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   paste or drop, for every model that has a projector beside it; pictures
   from a separate image server; rename, export and search of chats; light and
   dark themes; keyboard shortcuts. Images can be square, wide or tall, with a
-  choice of quality where the image server has one.
+  choice of quality where the image server has one, and its model is in the
+  model menu.
 
 ### Fixed
 

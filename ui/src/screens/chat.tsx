@@ -9,7 +9,12 @@ import { routes } from "@/lib/api";
 import type { HealthState } from "@/lib/use-health";
 import { useLatest } from "@/lib/use-latest";
 import { sendsImages } from "@/lib/history-wire";
-import { imageServer, onImageServerChange, type ImageRequest } from "@/lib/image-server";
+import {
+  imageServer,
+  lastImageRequest,
+  onImageServerChange,
+  type ImageRequest,
+} from "@/lib/image-server";
 import { ModelSwitcher } from "@/screens/chat/model-switcher";
 import { SamplingPanel } from "@/screens/chat/sampling-panel";
 import { ThinkControl } from "@/screens/chat/think-control";
@@ -102,11 +107,15 @@ function ChatInner({
           active={serving.label}
           onSwitched={refreshServing}
           onLoadingChange={setLoadingModel}
+          images={images}
+          imageOn={!!imageMode}
+          onImage={(on) => setImageMode(on ? (imageMode ?? lastImageRequest()) : null)}
         />
-        {serving.gears ? (
+        {/* Neither says anything to the image server. */}
+        {serving.gears && !imageMode ? (
           <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
         ) : null}
-        <SamplingPanel value={sampling} onChange={setSampling} />
+        {imageMode ? null : <SamplingPanel value={sampling} onChange={setSampling} />}
         <Button
           variant="ghost"
           size="sm"
