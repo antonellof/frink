@@ -319,6 +319,7 @@ mod tests {
             ToolCallFormat::Qwen25,
             ToolCallFormat::Qwen3Coder,
             ToolCallFormat::Glm47,
+            ToolCallFormat::Ling3,
             ToolCallFormat::Llama3,
             ToolCallFormat::Mistral,
             ToolCallFormat::DeepSeekV32,

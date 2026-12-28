@@ -397,7 +397,7 @@ impl ToolCallParser {
                         .is_some_and(|list| self.unnamed_list(list))
             }
             ToolCallFormat::Gemma4 => self.cut_gemma(body) == Ok(None),
-            ToolCallFormat::Glm47 => {
+            ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => {
                 let name = body.split('<').next().unwrap_or(body);
                 !name.contains(char::is_whitespace) && "<arg_key>".starts_with(&body[name.len()..])
             }

@@ -324,7 +324,12 @@ impl PromptTemplate {
             )
         } else {
             use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
-            let tools = probe_implied_tool_format(&template, bos, eos).or_else(|| {
+            let ling3 = template
+                .source()
+                .is_some_and(crate::tool_grammar::auto::is_ling3_template)
+                .then_some(ToolCallFormat::Ling3);
+            let shown = || probe_implied_tool_format(&template, bos, eos);
+            let tools = ling3.or_else(shown).or_else(|| {
                 // LFM3 lists its tools without showing a call, so only
                 // the text says how one is written.
                 template
@@ -345,7 +350,9 @@ impl PromptTemplate {
             } else if think_tags.as_ref().is_some_and(|tags| tags.used) || opened() {
                 Some(match tools {
                     // A `<tool_call>` ends this family's thought.
-                    Some(ToolCallFormat::Qwen3Coder) => ReasoningFormat::Qwen3Coder,
+                    Some(ToolCallFormat::Qwen3Coder | ToolCallFormat::Ling3) => {
+                        ReasoningFormat::Qwen3Coder
+                    }
                     _ if source.contains("｜DSML｜") => ReasoningFormat::DeepSeekV32,
                     _ => ReasoningFormat::Think,
                 })

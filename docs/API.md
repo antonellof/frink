@@ -1353,7 +1353,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Mistral | `[TOOL_CALLS] [{…}]` |
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
-| GLM, Laguna, Spark 2.5 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
+| GLM, Laguna, Spark 2.5, Ling 3 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 | DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
@@ -1876,6 +1876,7 @@ llama.cpp's own rule:
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
 | GLM 4.6 and 4.7, Laguna, Spark 2.5 | `<tool_call>` | the name and one `<arg_key>`, `<arg_value>` pair per argument; more blocks with `parallel_tool_calls` |
 | MiniMax-M2 | `<minimax:tool_call>` and a newline | one `<invoke>` with its `<parameter>`s; more in the same block, after `, `, with `parallel_tool_calls` |
+| Ling 3 | `<tool_call>` | GLM's call with the required arguments in any order; text may follow the calls, up to `<\|role_end\|>` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` | one invoke with an element per argument, nested for objects and arrays; more in the same block with `parallel_tool_calls` |
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
@@ -1886,7 +1887,7 @@ llama.cpp's own rule:
   closing tag, so its `enum`, `pattern` or length is not enforced; every
   other one, and one of no stated type, is JSON.
 - A turn without a call ends as before, and its text is unconstrained.
-- After a call only whitespace or another call may follow.
+- After a call only whitespace or another call may follow, except on Ling 3.
 - A marker that is one token of the vocabulary starts the grammar as that
   token, not when the same characters are spelled out.
 - An absent `parallel_tool_calls` is what the template supports, as in
@@ -1912,11 +1913,8 @@ llama-server constrains them:
 
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- Ling 3 and Mistral Small 3.2: llama.cpp's rule
-  holds whitespace, argument order or ids that frink's description of the
-  format does not.
-- Templates whose calls frink does not read, such as Hy3, Kimi, LFM2,
-  Command R and Apertus.
+- Templates whose calls frink does not read, such as Mistral Small 3.2,
+  Hy3, Kimi, LFM2, Command R and Apertus.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.

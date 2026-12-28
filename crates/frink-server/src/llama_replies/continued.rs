@@ -49,6 +49,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/deepseek-ai-DeepSeek-V3.2.json"),
     include_str!("../../tests/llama_replies/continued/deepseek-ai-DeepSeek-V4.json"),
     include_str!("../../tests/llama_replies/continued/google-gemma-4-31B-it.json"),
+    include_str!("../../tests/llama_replies/continued/inclusionai-ling-3.0-flash.json"),
     include_str!("../../tests/llama_replies/continued/meta-llama-Llama-3.1-8B-Instruct.json"),
     include_str!("../../tests/llama_replies/continued/mistralai-Mistral-Nemo-Instruct-2407.json"),
     include_str!("../../tests/llama_replies/continued/mistralai-NemoChonk.json"),
@@ -190,7 +191,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
     let (spec, goldens) = spec();
     assert_eq!(goldens.len(), spec.cases.len());
     let mut wrong = Vec::new();
-    let (mut early, mut repeated) = (0, 0);
+    let (mut early, mut late, mut repeated) = (0, 0, 0);
     for case in &spec.cases {
         let golden: Golden = serde_json::from_value(goldens[&case.name].clone()).unwrap();
         let whole = trimmed(reply(&golden.whole));
@@ -256,6 +257,12 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
                     start = next;
                 }
             }
+            // Ling 3's rule names a tool where its name is spelled; here
+            // the name has to end, since a longer one may be offered.
+            if case.format == "ling3" && ours.calls.len() < start.calls.len() {
+                late += 1;
+                start = reply(&golden.rows[at - 1].1);
+            }
             assert_eq!(ours.calls.len(), start.calls.len(), "{} {stop}", case.name);
             let read = (read.0, read.1);
             for (way, mut got) in [
@@ -299,7 +306,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             }
         }
     }
-    assert_eq!((early, repeated), (9, 60));
+    assert_eq!((early, late, repeated), (9, 1, 60));
     assert!(
         wrong.is_empty(),
         "{} differ\n{}",
@@ -317,7 +324,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         Mistral => Ministral3,
         Ministral3 => Qwen3Coder,
         Qwen3Coder => Glm47,
-        Glm47 => DeepSeekV32,
+        Glm47 => Ling3,
+        Ling3 => DeepSeekV32,
         DeepSeekV32 => DeepSeekV4,
         DeepSeekV4 => MiniMax,
         MiniMax => MiniMaxM3,

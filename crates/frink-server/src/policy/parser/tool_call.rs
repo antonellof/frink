@@ -163,6 +163,9 @@ pub enum ToolCallFormat {
     Qwen3Coder,
     /// `<arg_key>`/`<arg_value>` inside `<tool_call>`.
     Glm47,
+    /// Ling 3: GLM's tags with a rule of its own
+    /// (`common/parsers/ling3.cpp`).
+    Ling3,
     /// DeepSeek's DSML invoke/parameter grammar.
     DeepSeekV32,
     /// The same, in a block DeepSeek V4 names `tool_calls`.
@@ -231,6 +234,7 @@ impl ToolCallFormat {
             ToolCallFormat::Ministral3 => "ministral3",
             ToolCallFormat::Qwen3Coder => "qwen3_coder",
             ToolCallFormat::Glm47 => "glm47",
+            ToolCallFormat::Ling3 => "ling3",
             ToolCallFormat::DeepSeekV32 => "deepseekv32",
             ToolCallFormat::DeepSeekV4 => "deepseekv4",
             ToolCallFormat::MiniMax => "minimax",
@@ -252,6 +256,7 @@ impl ToolCallFormat {
             "ministral3" => Some(ToolCallFormat::Ministral3),
             "qwen3_coder" => Some(ToolCallFormat::Qwen3Coder),
             "glm47" => Some(ToolCallFormat::Glm47),
+            "ling3" => Some(ToolCallFormat::Ling3),
             "deepseekv32" => Some(ToolCallFormat::DeepSeekV32),
             "deepseekv4" => Some(ToolCallFormat::DeepSeekV4),
             "minimax" => Some(ToolCallFormat::MiniMax),
@@ -314,9 +319,10 @@ impl ToolCallFormat {
     /// tool call.
     pub fn opener(self) -> Option<&'static str> {
         match self {
-            ToolCallFormat::Qwen25 | ToolCallFormat::Qwen3Coder | ToolCallFormat::Glm47 => {
-                Some("<tool_call>")
-            }
+            ToolCallFormat::Qwen25
+            | ToolCallFormat::Qwen3Coder
+            | ToolCallFormat::Glm47
+            | ToolCallFormat::Ling3 => Some("<tool_call>"),
             ToolCallFormat::Llama3 => Some("<|python_tag|>"),
             ToolCallFormat::Mistral => Some("[TOOL_CALLS]"),
             ToolCallFormat::Ministral3 => Some(ministral3::CALL_OPEN),
@@ -356,6 +362,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::DeepSeekV4
                 | ToolCallFormat::MiniMax
                 | ToolCallFormat::Glm47
+                | ToolCallFormat::Ling3
                 | ToolCallFormat::MuseGlimmer
                 | ToolCallFormat::GptOss
                 | ToolCallFormat::Ministral3
@@ -374,6 +381,7 @@ impl ToolCallFormat {
             | ToolCallFormat::Ministral3
             | ToolCallFormat::Qwen3Coder
             | ToolCallFormat::Glm47
+            | ToolCallFormat::Ling3
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMax
@@ -523,7 +531,7 @@ impl ToolCallFormat {
                 close: "</｜DSML｜tool_calls>",
                 ..ToolCallFormat::DeepSeekV32.markers()
             },
-            ToolCallFormat::Glm47 => Markers {
+            ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => Markers {
                 open: "<tool_call>",
                 close: "</tool_call>",
                 invoke: None,
@@ -845,7 +853,7 @@ impl ToolCallParser {
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
             ToolCallFormat::Mistral => self.parse_mistral(text),
             ToolCallFormat::Gemma4 => self.parse_gemma(text),
-            ToolCallFormat::Glm47 => self.parse_glm(text),
+            ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => self.parse_glm(text),
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
             | ToolCallFormat::DeepSeekV32
@@ -1387,7 +1395,10 @@ impl ToolCallParser {
         if wire_says_string {
             return Value::String(trimmed.to_string());
         }
-        if self.format == ToolCallFormat::Qwen3Coder {
+        if matches!(
+            self.format,
+            ToolCallFormat::Qwen3Coder | ToolCallFormat::Ling3
+        ) {
             let declared = self.tools.get(tool).and_then(|t| {
                 let document = t.parameters.as_ref()?;
                 let property = document.get("properties")?.get(key)?;

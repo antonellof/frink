@@ -19,6 +19,19 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **Ling 3's tool calls under `tool_choice: "auto"` are held to their
+  schema** (#898), with llama.cpp's grammar. A call it makes inside its
+  thought is a call; it was left in `reasoning_content`.
+
+### Fixed
+
+- The token that ends an assistant turn is a stop string on templates that
+  open with a default system block too (Laguna, Apertus 1.5, Apriel 1.5,
+  Nemotron Nano v2, Kimi K3). A model that spelled it out had it returned as
+  text.
+
 ## [0.82.0] - 2026-12-28
 
 ### Added
