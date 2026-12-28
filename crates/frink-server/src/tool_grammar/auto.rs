@@ -8,8 +8,8 @@
 //! fact about the TEMPLATE, so it is read off one here
 //! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
-//! Five families have their upstream rule: Hermes/Qwen JSON blocks,
-//! Ministral 3, Qwen3-Coder's tags, gpt-oss's messages and Gemma 4's
+//! Six families have their upstream rule: Hermes/Qwen JSON blocks,
+//! Llama 3.x's bare JSON, Ministral 3, Qwen3-Coder's tags, gpt-oss's messages and Gemma 4's
 //! pairs. Every other one samples its calls freely under `auto`, and
 //! `docs/API.md` lists why.
 //! `crate::llama_grammars` holds both the rules and the list to libllama's
@@ -102,6 +102,7 @@ impl AutoCalls {
             ToolCallFormat::Ministral3 | ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
+            ToolCallFormat::Llama3 => turn(1).is_some_and(|text| is_llama_call(&text)),
             _ => false,
         };
         framed.then(|| AutoCalls {
@@ -143,12 +144,28 @@ fn is_hermes_block(text: &str) -> bool {
     let Some((body, _)) = body.split_once(ToolCallFormat::Qwen25.markers().close) else {
         return false;
     };
-    let body = body.trim();
+    is_probe_call(body.trim(), "arguments")
+}
+
+/// `{"name": …, "parameters": …}` with no marker of its own before it.
+fn is_llama_call(text: &str) -> bool {
+    let Some(at) = text.find('{') else {
+        return false;
+    };
+    let call = serde_json::Deserializer::from_str(&text[at..])
+        .into_iter::<Value>()
+        .next();
+    call.is_some_and(|call| call.is_ok_and(|call| is_probe_call(&call.to_string(), "parameters")))
+        && !text[..at].contains(ToolCallFormat::Llama3.markers().open)
+}
+
+/// The first probe's call: its name, then its arguments under `key`.
+fn is_probe_call(body: &str, key: &str) -> bool {
     body.starts_with("{\"name\"")
         && serde_json::from_str::<Value>(body).is_ok_and(|call| {
             call.as_object().is_some_and(|o| o.len() == 2)
                 && call["name"] == PROBE_TOOLS[0]
-                && call["arguments"]["probe"] == "x"
+                && call[key]["probe"] == "x"
         })
 }
 

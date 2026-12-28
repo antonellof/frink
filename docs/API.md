@@ -1349,7 +1349,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Family | Shape |
 |---|---|
 | Hermes / Qwen2.5 | `<tool_call>{"name": …, "arguments": {…}}</tool_call>` |
-| Llama 3 | `<\|python_tag\|>{"name": …, "parameters": {…}}`, or the same object bare. A bare turn that opens with `{` is read as a call; one naming no offered tool is returned as text |
+| Llama 3 | `{"name": …, "parameters": {…}}` anywhere in the turn, after `<\|python_tag\|>` or not, with `"type": "function"` before the name or not. An object that names no offered tool is text |
 | Mistral | `[TOOL_CALLS] [{…}]` |
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
@@ -1869,6 +1869,7 @@ llama.cpp's own rule:
 | Templates | The grammar starts at | Then |
 |---|---|---|
 | Hermes / Qwen (Qwen2.5, Qwen3, QwQ, Hermes, Granite 4, MiMo, Reka, Bielik) | `<tool_call>` and a newline | `{"name": …, "arguments": …}` and `</tool_call>`; more blocks may follow, and with `parallel_tool_calls` several objects in one block |
+| Llama 3.1, 3.2, 3.3 | `{"name":`, spaced or not, or `{"type": "function",` | the rest of `{"name": …, "parameters": …}`, repeated after commas with `parallel_tool_calls` |
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
@@ -1905,12 +1906,10 @@ llama-server constrains them:
   and Mistral Small 3.2:
   llama.cpp's rule holds whitespace, argument order or ids that frink's
   description of the format does not.
-- Llama 3: llama.cpp starts at a bare `{"name":` anywhere in the turn;
-  frink reads a bare call only at its start.
 - Templates whose calls frink does not read, such as Kimi, LFM2, Command R
   and Apertus.
 
-CI compares the five rules with libllama's grammar for every template
+CI compares the six rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
 
 ### Qwen3-Coder calls
@@ -2031,7 +2030,8 @@ a call runs to `max_tokens` and finishes `"length"`.
 
 | Shape | Formats | Root rule |
 |---|---|---|
-| JSON payload | Hermes/Qwen2.5, Llama 3, Mistral | a marker, a JSON object naming the tool, a closing marker |
+| JSON payload | Hermes/Qwen2.5, Mistral | a marker, a JSON object naming the tool, a closing marker |
+| Bare JSON | Llama 3 | `{"name": …, "parameters": …}`, triggered on its first key |
 | Named | `ministral3` | `[TOOL_CALLS]NAME[ARGS]`, then JSON |
 | Elements | `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
 | Inkling | `inkling` | `<\|content_invoke_tool_json\|>{"name":"NAME","args":{…}}<\|end_message\|>`, triggered on the call marker so the header and name before it are free |

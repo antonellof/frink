@@ -1,5 +1,5 @@
-//! The families whose payload is a JSON object behind a marker:
-//! hermes/qwen2.5, llama 3 and mistral.
+//! The families whose payload is a JSON object: hermes/qwen2.5 and
+//! mistral behind a marker, llama 3 behind none.
 //!
 //! Their arguments are the tool's `parameters` schema run straight
 //! through the JSON Schema converter, because the wire spelling of a
@@ -8,9 +8,9 @@
 use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
 
-use super::{auto_trigger, block, parameters, trigger};
+use super::{auto_trigger, block, parameters, trigger, Turn};
 use crate::policy::parser::ToolCallFormat;
-use crate::tool_grammar::{schema_refused, ToolSpec};
+use crate::tool_grammar::{internal, schema_refused, ToolSpec};
 use crate::ApiError;
 
 /// `OPEN {"name": …, "arguments": …} CLOSE`, the shape whose payload is
@@ -22,7 +22,7 @@ pub(super) fn json_root(
     array: bool,
 ) -> Result<(String, LazyTriggers), ApiError> {
     let markers = format.markers();
-    let call = call_rule(builder, tools)?;
+    let call = call_rule(builder, tools, &HERMES)?;
     let payload = if array {
         builder.add_rule("tool-call-list", &format!(r#""[" space {call} space "]""#))
     } else {
@@ -54,15 +54,10 @@ pub(super) fn hermes_auto_root(
     tools: &[ToolSpec<'_>],
     parallel: bool,
 ) -> Result<(String, LazyTriggers), ApiError> {
-    let call = call_rule(builder, tools)?;
-    let more = if parallel {
-        format!(r#" (space "," space {call})*"#)
-    } else {
-        String::new()
-    };
+    let calls = calls(builder, tools, &HERMES, parallel)?;
     let body = block(
         HERMES_AUTO_OPEN,
-        &format!("space {call}{more} space"),
+        &calls,
         ToolCallFormat::Qwen25.markers().close,
     );
     let one = builder.add_rule("tool-call-block", &body);
@@ -73,15 +68,80 @@ pub(super) fn hermes_auto_root(
     ))
 }
 
+/// Where a Llama 3.x call begins: upstream's two triggers
+/// (`common/chat-auto-parser-generator.cpp`, for a template that writes no
+/// marker). `<|python_tag|>` before one is the text's.
+const LLAMA_NAME: &str = r#"\{\s*"name"\s*:"#;
+const LLAMA_TYPE: &str = r#"{"type": "function","#;
+
+/// Llama 3.x calls, bare JSON under every `tool_choice`: a forced turn
+/// holds one and may not end before it.
+pub(super) fn llama_root(
+    builder: &mut GrammarBuilder,
+    tools: &[ToolSpec<'_>],
+    turn: Turn,
+) -> Result<(String, LazyTriggers), ApiError> {
+    let root = calls(builder, tools, &LLAMA, turn.parallel && !turn.forced)?;
+    let triggers = LazyTriggers::new()
+        .with_pattern(LLAMA_NAME)
+        .and_then(|t| t.with_vocab_word(LLAMA_TYPE))
+        .map_err(|e| internal(format!("tool-call trigger does not compile: {e}")))?;
+    Ok((
+        root,
+        if turn.forced {
+            triggers.mandatory()
+        } else {
+            triggers
+        },
+    ))
+}
+
+/// How a family spells its call object.
+struct Spelling {
+    /// What may stand before the name.
+    lead: &'static str,
+    arguments: &'static str,
+}
+
+const HERMES: Spelling = Spelling {
+    lead: "",
+    arguments: "arguments",
+};
+
+const LLAMA: Spelling = Spelling {
+    lead: r#"("\"type\"" space ":" space "\"function\"" space "," space)? "#,
+    arguments: "parameters",
+};
+
+/// One call, or with `parallel` several with commas between them.
+fn calls(
+    builder: &mut GrammarBuilder,
+    tools: &[ToolSpec<'_>],
+    spelling: &Spelling,
+    parallel: bool,
+) -> Result<String, ApiError> {
+    let call = call_rule(builder, tools, spelling)?;
+    let more = if parallel {
+        format!(r#" (space "," space {call})*"#)
+    } else {
+        String::new()
+    };
+    Ok(format!("space {call}{more} space"))
+}
+
 /// `{"name": …, "arguments": …}` for any of `tools`.
-fn call_rule(builder: &mut GrammarBuilder, tools: &[ToolSpec<'_>]) -> Result<String, ApiError> {
+fn call_rule(
+    builder: &mut GrammarBuilder,
+    tools: &[ToolSpec<'_>],
+    Spelling { lead, arguments }: &Spelling,
+) -> Result<String, ApiError> {
     let mut alternatives = Vec::with_capacity(tools.len());
     for tool in tools {
         let args = builder
             .add_schema_value(&format!("tool-{}-args", tool.name), parameters(tool))
             .map_err(|e| schema_refused(tool.name, &e))?;
         let body = format!(
-            r#""{{" space "\"name\"" space ":" space "\"{name}\"" space "," space "\"arguments\"" space ":" space {args} space "}}""#,
+            r#""{{" space {lead}"\"name\"" space ":" space "\"{name}\"" space "," space "\"{arguments}\"" space ":" space {args} space "}}""#,
             name = tool.name,
         );
         alternatives.push(builder.add_rule(&format!("tool-{}-call", tool.name), &body));

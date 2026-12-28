@@ -356,12 +356,9 @@ fn extract_tool_calls(
     posture: &OutputPosture,
 ) -> (String, Vec<ParsedToolCall>) {
     let native = posture.tools;
-    // The marker list is a shortcut, not the whole test: a Llama 3 call
-    // carries no marker at all when the model skips `<|python_tag|>` --
-    // which is how Llama 3.1/3.2 answer a custom (non built-in) tool, a
-    // bare `{"name": …, "parameters": {…}}`. Gating on markers alone
-    // returned every such call to the client as prose.
-    let bare_llama_call = native == ToolCallFormat::Llama3 && text.trim_start().starts_with('{');
+    // The marker list is a shortcut, not the whole test: Llama 3 calls a
+    // custom tool with a bare `{"name": …, "parameters": {…}}`.
+    let bare_llama_call = native == ToolCallFormat::Llama3 && text.contains('{');
     // These readers decide what is text, call or no call. Two of them name
     // the tool in a channel's header.
     let channels = matches!(

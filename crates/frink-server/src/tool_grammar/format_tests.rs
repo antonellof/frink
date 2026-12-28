@@ -116,8 +116,8 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
         ToolCallFormat::Llama3 => Some(Sample {
             model: "llama-3.1-8b-instruct",
             prose: "Let me look that up. ",
-            call: r#"<|python_tag|>{"name": "get_weather", "arguments": {"city": "Rome", "days": 3}}"#,
-            near_miss: r#"<|python_tag|>{"name": "get_weather", "arguments": {"days""#,
+            call: r#"{"name": "get_weather", "parameters": {"city": "Rome", "days": 3}}"#,
+            near_miss: r#"{"name": "get_weather", "parameters": {"days""#,
         }),
         ToolCallFormat::Mistral => Some(Sample {
             model: "mistral-7b-instruct",
