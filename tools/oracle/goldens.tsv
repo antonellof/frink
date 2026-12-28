@@ -12,7 +12,7 @@ attn_temperature_graphs.rs:MISTRAL3_TEMP_CTX_GOLDEN logits $F/mistral3_temp_ctx_
 attn_temperature_graphs.rs:MISTRAL3_YARN_GOLDEN logits $F/mistral3_yarn_tiny.gguf @GRAPH
 attn_temperature_graphs.rs:MISTRAL3_YARN_LOGMUL_GOLDEN logits $F/mistral3_yarn_logmul_tiny.gguf @GRAPH
 bert_family_graphs.rs:NOMIC_GOLDEN embed $F/nomic_bert_tiny.gguf "[MASK] [PAD] [MASK] [SEP]"
-bert_family_graphs.rs:JINA_V3_GOLDEN embed $F/jina_bert_v3_tiny.gguf "[MASK] [SEP] [PAD]"
+bert_family_graphs.rs:JINA_V3_GOLDEN embed $F/jina_bert_v3_tiny.gguf "[CLS] [PAD] [PAD]"
 bert_family_graphs.rs:JINA_V2_GOLDEN embed $F/jina_bert_v2_tiny.gguf "hello world"
 bert_family_graphs.rs:NEO_BERT_GOLDEN embed $F/neo_bert_tiny.gguf "hello hello [PAD]"
 bert_family_graphs.rs:EUROBERT_GOLDEN embed $F/eurobert_tiny.gguf "hello world"

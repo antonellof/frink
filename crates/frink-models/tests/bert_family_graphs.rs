@@ -51,14 +51,16 @@ use frink_models::EmbeddingModel;
 
 /// The suite's line for a graph against its golden (`common::GRAPH_TOL`).
 ///
-/// libllama casts K and V to f16 before its flash attention, so a value
-/// next to the middle of two f16 values becomes the other one when its
-/// last bit differs, one f16 step away. On "hello world" that happens
-/// between libllama's own arm64 builds on three of these fixtures: they
-/// part by 1.5e-4 (`nomic`), 1.0e-4 (`jina-v3`) and 5.4e-5 (`neo-bert`).
-/// Those three take a text whose K and V stay further from a tie than the
-/// builds are from each other. frink has a native libllama's bits on all
-/// five fixtures, on every text tried (#974).
+/// libllama rounds to f16 in two places on these graphs: K and V before
+/// its flash attention, and the input of the GELU table (`jina-bert-v2`
+/// and `v3`). A value next to the middle of two f16 values becomes the
+/// other one when its last bit differs. On "hello world" that parts
+/// libllama's own arm64 builds by 1.5e-4 (`nomic`), 1.0e-4 (`jina-v3`) and
+/// 5.4e-5 (`neo-bert`), so those three take another text, on which the
+/// native and the portable arm64 build and CI's x86 one agree within
+/// 1e-6. For `jina-v3` one GELU input decided it: 0.941162 is a tie on
+/// "[MASK] [SEP] [PAD]", where x86 parts from both arm64 builds by 2.6e-4.
+/// frink has a native arm64 libllama's bits on all five fixtures (#974).
 const GRAPH_TOL: f32 = 3e-5;
 
 /// Embeds `text` and holds every element to libllama's.
@@ -113,41 +115,41 @@ const NOMIC_GOLDEN: [f32; 32] = [
     0.16136414,
 ];
 
-/// llama.cpp's MEAN-pooled embedding for `"[MASK] [SEP] [PAD]"` on
+/// llama.cpp's MEAN-pooled embedding for `"[CLS] [PAD] [PAD]"` on
 /// `jina_bert_v3_tiny.gguf`, un-normalized.
 const JINA_V3_GOLDEN: [f32; 32] = [
-    -0.6166936,
-    0.13443208,
-    0.890961,
-    -1.7877777,
-    -0.89812815,
-    0.11271722,
-    0.6669731,
-    -1.7549132,
-    -0.2954583,
-    0.50476015,
-    1.4638233,
-    -0.22132638,
-    -0.02917782,
-    -1.0575184,
-    0.3533728,
-    1.9986058,
-    0.5301635,
-    0.11378468,
-    -0.1845194,
-    -3.2877388,
-    1.0169871,
-    1.6994193,
-    0.19783747,
-    0.4455853,
-    -0.39718735,
-    -0.53013504,
-    -0.43080795,
-    -0.11289074,
-    0.24216397,
-    -0.25501415,
-    -0.9027659,
-    1.746113,
+    -0.9989797,
+    0.0115849115,
+    1.027568,
+    -2.0330136,
+    -1.2705748,
+    -0.6639246,
+    0.6482739,
+    -2.065219,
+    -0.41617003,
+    0.6895279,
+    1.8398246,
+    -0.4924878,
+    -0.54907024,
+    -0.9747873,
+    0.37040412,
+    1.8660762,
+    0.09076576,
+    0.23934427,
+    0.5838298,
+    -2.8107972,
+    0.570212,
+    2.168852,
+    0.36203638,
+    0.477716,
+    0.122165516,
+    -0.19916582,
+    -0.34076798,
+    -0.7343874,
+    0.24314024,
+    -0.3577256,
+    -0.16947366,
+    1.5980852,
 ];
 
 /// llama.cpp's MEAN-pooled embedding for `"hello world"` on
@@ -300,7 +302,7 @@ fn jina_bert_v3_matches_llama_cpp_pooled_embedding() {
         frink_models::bert_encoder::BertFfn::GeluSeq,
         "bert.cpp:179-187 includes JINA_BERT_V3 in the ungated GELU arm"
     );
-    assert_matches(&model, "[MASK] [SEP] [PAD]", &JINA_V3_GOLDEN);
+    assert_matches(&model, "[CLS] [PAD] [PAD]", &JINA_V3_GOLDEN);
 }
 
 /// `jina-bert-v2` is the row on this graph whose position is neither a

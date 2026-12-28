@@ -292,12 +292,17 @@ frink uses.
   `ggml_mul_mat` by a column of `1 / n`. All five fixtures at 4 and 64
   tokens (both kernels), and bge-small-en-v1.5 Q8_0 on eight texts, have a
   native libllama's bits on an M5 Max.
-  The cast is a staircase, so a golden can belong to one build: on "hello
-  world" one to three of a layer's V or K values fall on the other side of
-  a tie in libllama's native and portable arm64 builds, whose vectors part
-  by 1.5e-4 (`nomic`), 1.0e-4 (`jina-v3`) and 5.4e-5 (`neo-bert`). Those
-  three goldens are taken on texts where no value is that close to a tie,
-  from the portable arm64 build; CI's oracle job holds them on x86.
+  The cast is a staircase, and so is the f16 input of the GELU table, so a
+  golden can belong to one build: on "hello world" libllama's native and
+  portable arm64 builds part by 1.5e-4 (`nomic`), 1.0e-4 (`jina-v3`) and
+  5.4e-5 (`neo-bert`). Those three goldens are taken on other texts, where
+  both arm64 builds and an x86 AVX2 one (GCC 13.3, CI's flags) agree within
+  1e-6. No text is far from every tie, since a run rounds about a thousand
+  values: of 3905 texts for `jina-v3`, ranked on arm64 and the best 80 run
+  on x86, the best keeps every value 0.4 of the builds' spread from one. So
+  the texts are chosen by running the builds, x86 included. The first one for `jina-v3` was chosen on arm64 by K and V
+  alone, and CI's x86 job moved its golden by 2.6e-4: a GELU input of
+  0.941162 is a tie there.
 - A parallel-residual layer adds its three terms in its graph's order
   (`parallel_residual::SumOrder`, #932): `(ffn + x) + attn` in `cohere2`,
   `cohere2moe`, `command-r` and `gptneox`, `(ffn + attn) + x` in
