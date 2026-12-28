@@ -449,6 +449,7 @@ pub(crate) fn tiled(
 mod tests {
     use super::*;
     use crate::ggml_f32::v_expf;
+    #[cfg(target_arch = "aarch64")]
     use half::f16;
 
     /// One head of libllama's layer 0 over an 80-token prompt, cached
