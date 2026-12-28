@@ -19,7 +19,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **A library API.** `frink_inference::Model` loads a GGUF and generates,
+  streams or chats. At the same settings it gives the text `frink run`
+  gives.
+
 ### Changed
+
+- `frink_core::weight_matrix::default_cpu_int_dot_on` is a safe function
+  and no longer writes `FRINK_CPU_INT_DOT` into the environment.
 
 - **A sampled token no longer allocates vocabulary-sized buffers.** The
   sampler keeps its copy of the logits, its candidate list and its
@@ -29,6 +38,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **`frink run` printed a character split across tokens as `�`.**
+  Emoji and rarer CJK characters often are. The server was fixed in #124;
+  the command and the server now share the code.
+- `frink run` gave a grammar the text of each token and not its bytes, so
+  half of a split character could never match.
 - Loading a model leaked its name and its list of assumed fields. The
   weekly fuzz run found it.
 

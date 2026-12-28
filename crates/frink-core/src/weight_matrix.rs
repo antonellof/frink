@@ -575,10 +575,9 @@ pub fn vulkan_dense_enabled() -> bool {
 /// (`frink_quant::x4_gemm_serves_matvec` and the `*_uses_acts_x4`
 /// family); whether the activations are quantized is not.
 ///
-/// Off by default *as a library*, and turned on by every binary (see
-/// [`default_cpu_int_dot_on`], which `frink` and `frink-server` call
-/// unless the caller already chose). The library default stays f32
-/// because this crate's golden cross-validation against the independent
+/// Off by default in this crate, and turned on by every binary and by
+/// `frink_inference::Model` (see [`default_cpu_int_dot_on`]). The default
+/// here stays f32 because this crate's golden cross-validation against the independent
 /// NumPy reference asserts exact agreement with f32 activations.
 /// `FRINK_CPU_INT_DOT=0` selects that f32 path in a binary too: a
 /// reference to compare against, not ggml's arithmetic, so a `frink
@@ -600,11 +599,9 @@ pub fn cpu_int_dot_enabled() -> bool {
     }
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        matches!(
-            std::env::var("FRINK_CPU_INT_DOT").ok().as_deref(),
-            Some("1") | Some("true") | Some("on")
-        )
+    *ENABLED.get_or_init(|| match std::env::var_os("FRINK_CPU_INT_DOT") {
+        Some(v) => matches!(v.to_str(), Some("1" | "true" | "on")),
+        None => INT_DOT_BY_DEFAULT.load(std::sync::atomic::Ordering::Acquire),
     })
 }
 
@@ -615,23 +612,22 @@ pub fn cpu_int_dot_enabled() -> bool {
 #[cfg(test)]
 static INT_DOT_TEST_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
 
-/// Sets `FRINK_CPU_INT_DOT=1` unless the caller already expressed a
-/// preference. Call from a binary's startup, before any worker threads
-/// exist. See [`cpu_int_dot_enabled`] for why the default lives here
-/// rather than in the getter.
+/// What [`cpu_int_dot_enabled`] answers with `FRINK_CPU_INT_DOT` unset.
+static INT_DOT_BY_DEFAULT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Turns the integer dot products on, as ggml runs them, unless
+/// `FRINK_CPU_INT_DOT` says otherwise. The binaries and
+/// `frink_inference::Model` call it before they load a model: the answer
+/// is read once per process, and a call after that changes nothing. See
+/// [`cpu_int_dot_enabled`] for why the default lives here rather than in
+/// the getter.
 ///
 /// Unconditional on the host since #721. It used to ask whether the
 /// integer tier was a speed win here, and on x86 the answer turned the
 /// decode half off: a numerics choice made by a benchmark.
-///
-/// # Safety
-/// Must be called while the process is still single-threaded, since it
-/// mutates the process environment.
-pub unsafe fn default_cpu_int_dot_on() {
-    if std::env::var_os("FRINK_CPU_INT_DOT").is_none() {
-        // SAFETY: the caller's contract: no other thread exists yet.
-        unsafe { std::env::set_var("FRINK_CPU_INT_DOT", "1") };
-    }
+pub fn default_cpu_int_dot_on() {
+    INT_DOT_BY_DEFAULT.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Whether ggml repacks a Q4_K, Q5_K or Q6_K weight of `rows` rows on

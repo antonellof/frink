@@ -78,14 +78,15 @@ below is a hypothesis until a person measures it.
     launches a parameter struct as their file is split. The CPU attention
     tiles take a `KvTile`, which checks its bounds when it is made. The
     public `causal_gqa_attention_*` functions keep their lists: they are
-    published API, for item 13 to replace.
+    published API of `frink-core`.
 12. **Goldens compiled as Rust source: left as they are.** About 28,000
     lines under `tests/common/mmproj_*`, but a suite with 10,000 of them
     compiles in 0.40 s against 0.44 s for one with 15, and the oracle
     rewrites the constants in place.
-13. **`frink-inference` only re-exports the other crates**, so every
-    internal change breaks its users. Give it a small load, generate and
-    stream API, and run its example on a fixture.
+13. **`frink-inference` only re-exported the other crates.** Landed:
+    `Model` loads, generates, streams and chats, over the token loop and
+    the tokenizer `frink run` uses, and its tests run on a fixture. The
+    dedicated engines are not behind it yet and are refused by name.
 
 ## Rules and docs
 

@@ -320,7 +320,7 @@ impl Model {
 
 /// What the DRY sampler needs to tokenise its sequence breakers.
 ///
-/// One trait, two implementations (`frink_cli`'s `CliTokenizer` has the
+/// One trait, two implementations (the CLI's `GgufTokenizer` has the
 /// other), so `--dry-sequence-breaker` and the `dry_sequence_breakers`
 /// request field cannot come to mean different things.
 /// So a route can tokenize a prompt through [`prompt_input::Prompt`]

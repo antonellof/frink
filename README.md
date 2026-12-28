@@ -115,15 +115,21 @@ engine to Rust programs. The `frink` crate on crates.io is unrelated.
 frink-inference = "0.81"
 ```
 
-```rust
-use frink_inference::gguf::ShardedGguf;
-use frink_inference::models::{Decoder, ModelConfig};
+```rust,no_run
+use frink_inference::{Error, GenerateOptions, Message, Model};
 
-let path = "model.gguf";
-let file = ShardedGguf::open(path)?;
-let config = ModelConfig::from_gguf(&file)?;
-let decoder = Decoder::from_gguf(path, config)?;
+fn main() -> Result<(), Error> {
+    let model = Model::load("model.gguf")?;
+    let options = GenerateOptions::default().max_tokens(128);
+    let answer = model.chat(&[Message::user("Name three rivers.")], &options)?;
+    println!("{}", answer.text);
+    Ok(())
+}
 ```
+
+`stream` and `chat_stream` hand the text over as it comes. Models that
+run on a dedicated engine (Gemma 4, GLM-5.2, DeepSeek-V4) are refused by
+name here; the command and the server run them.
 
 ## Contributing
 

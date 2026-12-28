@@ -54,11 +54,9 @@
 
 use std::collections::HashSet;
 
-use crate::sampling_loop::{earliest_stop_match, floor_char_boundary};
-
 /// What a piece of decoded output should do to the stream.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum StopStep {
+pub enum StopStep {
     /// Text that is provably safe to send. May be empty when the whole
     /// piece is still a possible partial match.
     Emit(String),
@@ -81,10 +79,7 @@ pub(crate) enum StopStep {
 /// sequence: a multi-token encoding is not a reliable statement about
 /// how the *model* will emit that text, since a different tokenization
 /// of the same string is still the same string.
-pub(crate) fn resolve_stop_tokens(
-    stops: &[String],
-    encode: impl Fn(&str) -> Vec<usize>,
-) -> Vec<usize> {
+pub fn resolve_stop_tokens(stops: &[String], encode: impl Fn(&str) -> Vec<usize>) -> Vec<usize> {
     let mut ids = Vec::new();
     for stop in stops {
         if stop.is_empty() {
@@ -99,7 +94,7 @@ pub(crate) fn resolve_stop_tokens(
 }
 
 /// Both layers, as one object a decode loop can hold per request.
-pub(crate) struct StopMatcher {
+pub struct StopMatcher {
     stops: Vec<String>,
     stop_tokens: HashSet<usize>,
     /// Output withheld because it might still complete a stop string.
@@ -107,7 +102,7 @@ pub(crate) struct StopMatcher {
 }
 
 impl StopMatcher {
-    pub(crate) fn new(stops: &[String], stop_tokens: &[usize]) -> Self {
+    pub fn new(stops: &[String], stop_tokens: &[usize]) -> Self {
         StopMatcher {
             // An empty stop string can never be matched against and
             // would make `earliest_stop_match` fire at position 0 on
@@ -120,12 +115,12 @@ impl StopMatcher {
 
     /// Layer 1. Checked before the token is detokenized, so a stop
     /// token contributes nothing to the answer whatever it renders as.
-    pub(crate) fn is_stop_token(&self, token: usize) -> bool {
+    pub fn is_stop_token(&self, token: usize) -> bool {
         self.stop_tokens.contains(&token)
     }
 
     /// Layer 2. Feeds one decoded piece through the buffer.
-    pub(crate) fn push(&mut self, piece: &str) -> StopStep {
+    pub fn push(&mut self, piece: &str) -> StopStep {
         if self.stops.is_empty() {
             // Nothing to match, so nothing to withhold. Not merely an
             // optimization: buffering with no stop strings would delay
@@ -143,7 +138,7 @@ impl StopMatcher {
             return matched;
         }
 
-        let keep = partial_suffix_len(&self.pending, &self.stops);
+        let keep = stop_prefix_holdback(&self.pending, &self.stops);
         let split = floor_char_boundary(&self.pending, self.pending.len() - keep);
         let out: String = self.pending.drain(..split).collect();
         StopStep::Emit(out)
@@ -156,7 +151,7 @@ impl StopMatcher {
     /// that never came, so it is ordinary output, and dropping it would
     /// silently truncate every answer whose tail happens to look like
     /// the start of a stop string.
-    pub(crate) fn flush(&mut self) -> String {
+    pub fn flush(&mut self) -> String {
         std::mem::take(&mut self.pending)
     }
 
@@ -167,28 +162,77 @@ impl StopMatcher {
     /// `push` would withhold a suffix against a match that can no
     /// longer arrive, so the final token of a `skip_special_tokens:
     /// false` answer would vanish.
-    pub(crate) fn flush_with(&mut self, tail: &str) -> String {
+    pub fn flush_with(&mut self, tail: &str) -> String {
         let mut out = std::mem::take(&mut self.pending);
         out.push_str(tail);
         out
     }
 }
 
-/// The length, in bytes, of the longest suffix of `pending` that is a
+/// The earliest byte offset in `text` at which any of `stops` begins,
+/// or `None` if none match yet.
+pub fn earliest_stop_match<'a>(text: &str, stops: &'a [String]) -> Option<(usize, &'a str)> {
+    stops
+        .iter()
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| text.find(s.as_str()).map(|at| (at, s.as_str())))
+        // Leftmost wins, because that is where the answer is cut. Two
+        // stops starting at the same place cut identically, so the tie
+        // is broken on LENGTH, longest first: `"</tool_call>"` and
+        // `"</tool"` both match at the same index and the longer one is
+        // the more specific claim about what the model produced. Some
+        // rule is needed either way -- without one the reported stop
+        // would depend on the order the caller happened to list them.
+        .min_by_key(|(at, s)| (*at, std::cmp::Reverse(s.len())))
+}
+
+/// Length in bytes of the longest trailing run of `text` that is a
 /// *proper* prefix of some stop string.
 ///
-/// Proper: a full match is layer 2's other branch and has already been
-/// checked, so a suffix equal to a whole stop string is not what this
-/// looks for.
+/// Those bytes are withheld until a later token resolves whether the
+/// stop completes, so a partial stop is never streamed and then needs
+/// retracting. A run equal to a whole stop string is not held back --
+/// that is a match, and the caller ends the generation instead.
 ///
-/// The rule itself lives in `crate::policy::detokenize::stop_prefix_holdback`, which
-/// the streaming detokenizer and both output parsers also withhold
-/// against. One implementation, because three copies of a rule this
-/// exact would disagree eventually, and the disagreement would show up
-/// as a partial stop string reaching a client on one code path and not
-/// another.
-fn partial_suffix_len(pending: &str, stops: &[String]) -> usize {
-    crate::policy::detokenize::stop_prefix_holdback(pending, stops)
+/// Byte comparison rather than character comparison is deliberate: the
+/// answer is a split point, and callers pass it through
+/// [`floor_char_boundary`], so a run that lands mid-character withholds
+/// slightly more rather than slicing a `str` invalidly.
+///
+/// The one implementation of the rule: [`StopMatcher`] and the server's
+/// output parsers withhold against it.
+///
+/// Ported from FreeToken's `python/freetoken/tokenizer/detokenize.py`
+/// (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
+pub fn stop_prefix_holdback(text: &str, stop_strs: &[String]) -> usize {
+    let bytes = text.as_bytes();
+    let longest = stop_strs
+        .iter()
+        .map(|s| s.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0);
+    let max_k = longest.min(bytes.len());
+    (1..=max_k)
+        .rev()
+        .find(|&k| {
+            let tail = &bytes[bytes.len() - k..];
+            stop_strs
+                .iter()
+                .any(|s| s.len() > k && s.as_bytes().starts_with(tail))
+        })
+        .unwrap_or(0)
+}
+
+/// The largest index `<= at` that is a char boundary of `text`.
+///
+/// `str::floor_char_boundary` is still unstable, and every split point
+/// derived from a byte-length rule above needs one.
+pub fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut idx = at.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 #[cfg(test)]
@@ -335,15 +379,15 @@ mod tests {
     #[test]
     fn partial_suffix_length_is_the_longest_real_partial() {
         let s = stops(&["abc"]);
-        assert_eq!(partial_suffix_len("xxab", &s), 2);
-        assert_eq!(partial_suffix_len("xxa", &s), 1);
-        assert_eq!(partial_suffix_len("xxb", &s), 0);
+        assert_eq!(stop_prefix_holdback("xxab", &s), 2);
+        assert_eq!(stop_prefix_holdback("xxa", &s), 1);
+        assert_eq!(stop_prefix_holdback("xxb", &s), 0);
         // A whole match is not a *proper* prefix and is not this
         // function's job.
-        assert_eq!(partial_suffix_len("abc", &s), 0);
+        assert_eq!(stop_prefix_holdback("abc", &s), 0);
         // Longest wins across several stops.
         let s = stops(&["ab", "abcd"]);
-        assert_eq!(partial_suffix_len("xabc", &s), 3);
+        assert_eq!(stop_prefix_holdback("xabc", &s), 3);
     }
 
     // ---------------- layer 1 -------------------------------------
@@ -402,5 +446,41 @@ mod tests {
         assert!(m.is_stop_token(42));
         assert!(!m.is_stop_token(43));
         assert_eq!(m.push("free text"), StopStep::Emit("free text".into()));
+    }
+
+    #[test]
+    fn earliest_stop_match_finds_the_leftmost_match_across_multiple_stops() {
+        assert_eq!(
+            earliest_stop_match("hello world", &["world".to_string(), "hello".to_string()]),
+            Some((0, "hello")),
+            "the leftmost match wins, not the caller's first entry"
+        );
+        assert_eq!(
+            earliest_stop_match("hello world", &["nope".to_string()]),
+            None
+        );
+    }
+
+    #[test]
+    fn holdback_covers_only_proper_prefixes() {
+        let stops = vec!["<|end|>".to_string(), "STOP".to_string()];
+        assert_eq!(stop_prefix_holdback("hello <|en", &stops), 4);
+        assert_eq!(stop_prefix_holdback("hello ST", &stops), 2);
+        assert_eq!(stop_prefix_holdback("hello", &stops), 0);
+        // A whole stop string is a match, not a partial one: the caller
+        // ends the generation rather than withholding it forever.
+        assert_eq!(stop_prefix_holdback("hello STOP", &stops), 0);
+    }
+
+    /// The holdback is a BYTE rule, so a caller must floor it to a char
+    /// boundary before slicing -- withholding slightly more rather than
+    /// panicking mid-character.
+    #[test]
+    fn a_split_point_is_floored_to_a_char_boundary() {
+        let text = "hi \u{e9}";
+        assert_eq!(floor_char_boundary(text, text.len()), text.len());
+        assert_eq!(floor_char_boundary(text, 4), 3);
+        assert_eq!(floor_char_boundary(text, 0), 0);
+        assert_eq!(floor_char_boundary(text, 99), text.len());
     }
 }

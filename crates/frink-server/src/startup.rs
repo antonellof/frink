@@ -196,8 +196,7 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
 
     // Before Tokio exists, so the decode pool's threads are not spawned
     // from (and do not inherit the QoS of) a blocking-pool thread.
-    // SAFETY: still single-threaded here.
-    unsafe { frink_core::weight_matrix::default_cpu_int_dot_on() };
+    frink_core::weight_matrix::default_cpu_int_dot_on();
     init_cpu_pool();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

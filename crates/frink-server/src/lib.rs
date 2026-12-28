@@ -126,7 +126,6 @@ mod sse;
 mod startup;
 mod stats;
 mod status_routes;
-mod stop;
 mod stream_events;
 #[cfg(test)]
 mod suppress_tests;
@@ -140,7 +139,6 @@ mod token_probs;
 mod tool_grammar;
 mod unimplemented_fields;
 mod unsupported_sampling;
-mod utf8_stream;
 
 use crate::off_worker::{off_worker, OffWorker};
 use std::cell::RefCell;
@@ -168,6 +166,7 @@ use frink_core::cache::KvBlockPool;
 use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
+use frink_models::{stop_strings as stop, utf8_stream};
 use frink_models::{
     Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
     PrefixCache, Scope,

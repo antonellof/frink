@@ -126,10 +126,7 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
     // Q8_K one by 3.6e-3 relative at `Qcur-0` and 1.9e-2 at `Vcur-0`,
     // from bit-identical inputs (#584). `FRINK_CPU_INT_DOT=0` still
     // selects the f32 path, as it does for `frink run`.
-    //
-    // SAFETY: `main` has started no thread before dispatching here; the
-    // rayon pool and the backends start in the prefill below.
-    unsafe { frink_core::weight_matrix::default_cpu_int_dot_on() };
+    frink_core::weight_matrix::default_cpu_int_dot_on();
 
     let path = crate::pull::resolve_model_path(&args.model)?;
 
