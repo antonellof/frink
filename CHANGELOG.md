@@ -37,6 +37,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   arguments are read by the tool's schema at every level: one behind a
   `$ref` or of no stated type came back as a string, and text that held a
   tag came back as an object.
+- **So are Ling 3's** (#898). A call it makes inside its thought is a call;
+  it was left in `reasoning_content`.
 
 ### Changed
 
@@ -51,6 +53,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- The token that ends an assistant turn is a stop string on Laguna, Apertus
+  1.5, Apriel 1.5, Nemotron Nano v2 and Kimi K3 too. The template check that
+  finds it gave up where the first turn carries a default system block, so a
+  model that spelled the token out had it returned as text.
 - **BERT-family embeddings are llama.cpp's** (#974), for BERT, nomic-bert,
   jina-bert-v2 and v3, NeoBERT and EuroBERT, on `/v1/embeddings` and in the
   rerank heads. They were up to 1.8e-3 off in an element on the F32 fixtures,

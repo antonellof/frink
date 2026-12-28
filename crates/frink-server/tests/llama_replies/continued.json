@@ -123,6 +123,14 @@
    "text": "<tool_call>put<arg_key>text</arg_key><arg_value>a</arg_value></tool_call><tool_call>put<arg_key>text</arg_key><arg_value>b</arg_value></tool_call>"
   },
   {
+   "name": "ling 3, in the thought",
+   "template": "inclusionai-ling-3.0-flash",
+   "format": "ling3",
+   "reasoning": "qwen3_coder",
+   "in": "reasoning_content",
+   "text": "Hm.<tool_call>put\n<arg_key>text</arg_key>\n<arg_value>a</arg_value>\n</tool_call>"
+  },
+  {
    "name": "minimax, in the thought",
    "template": "MiniMax-M2",
    "format": "minimax",

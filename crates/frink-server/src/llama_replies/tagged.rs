@@ -97,3 +97,47 @@ fn a_deepseek_v4_reply_reads_as_llama_cpp_reads_it() {
         &differ,
     );
 }
+
+/// Sabotage: read its thought as `ReasoningFormat::Think`, or its values as
+/// GLM's in `convert_value`; red.
+#[test]
+fn a_ling_3_reply_reads_as_llama_cpp_reads_it() {
+    let mut differ = failed_upstream("1");
+    // Text may follow its calls.
+    differ.remove(0);
+    differ.extend([
+        ("space where the grammar takes it", read("", &[ROME])),
+        ("a newline before the name", read("", &[ROME])),
+        // A stop string ends the reply before it.
+        (
+            "the end of the turn spelled out",
+            read("<|role_end|>", &[ROME]),
+        ),
+    ]);
+    check_replies(
+        include_str!("../../tests/llama_grammars/inclusionai-ling-3.0-flash.jinja"),
+        "<role>ASSISTANT</role>\n<think>",
+        include_str!("../../tests/llama_replies/ling3_cases.json"),
+        include_str!("../../tests/llama_replies/inclusionai-ling-3.0-flash.json"),
+        &differ,
+    );
+}
+
+/// llama.cpp adds these as stop strings (`additional_stops`), for a model
+/// that spells the token out. Here every template's own is one.
+#[test]
+fn a_spelled_out_end_of_turn_stops_the_reply() {
+    for (source, end) in [
+        (
+            include_str!("../../tests/llama_grammars/inclusionai-ling-3.0-flash.jinja"),
+            "<|role_end|>",
+        ),
+        (
+            include_str!("../../tests/llama_grammars/poolside-Laguna-XS.2.jinja"),
+            "</assistant>",
+        ),
+    ] {
+        let template = PromptTemplate::as_served(source, "<s>", "</s>", Map::new());
+        assert_eq!(template.end_of_turn(), Some(end));
+    }
+}

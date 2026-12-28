@@ -82,11 +82,6 @@ impl Framing {
         else {
             return None;
         };
-        // Ling 3.0's layout is GLM's and its rule is not
-        // (`common/parsers/ling3.cpp`).
-        if source.contains("<role>ASSISTANT</role>") {
-            return None;
-        }
         let call = &call[call.find(open)?..];
         if matches!(
             format,

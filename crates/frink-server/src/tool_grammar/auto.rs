@@ -118,7 +118,10 @@ impl AutoCalls {
             .and_then(|call| Framing::of(format, source, call, PROBE_TOOLS[0], PROBE_ARGS));
         let framed = match format {
             // Told by the template's text alone.
-            ToolCallFormat::Ministral3 | ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => true,
+            ToolCallFormat::Ministral3
+            | ToolCallFormat::GptOss
+            | ToolCallFormat::Gemma4
+            | ToolCallFormat::Ling3 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),
@@ -184,6 +187,12 @@ pub(crate) fn is_coder_template(source: &str) -> bool {
         .iter()
         .all(|tag| source.contains(tag))
         && !source.contains("'<tool_call><function=' ~ tool_call.name ~ '>'")
+}
+
+/// The templates upstream reads with its Ling 3 parser
+/// (`common/chat.cpp`).
+pub(crate) fn is_ling3_template(source: &str) -> bool {
+    source.contains("<role>ASSISTANT</role>") && source.contains("<arg_key>")
 }
 
 /// `<tool_call>\n{"name": …, "arguments": …}` and the block's closer.

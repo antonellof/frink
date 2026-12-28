@@ -39,6 +39,7 @@ mod elements;
 mod harmony;
 mod inkling;
 mod json;
+mod ling3;
 pub(super) mod m3;
 mod named;
 mod pairs;
@@ -125,6 +126,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Mistral => Ok(Shape::Json { array: true }),
         ToolCallFormat::Qwen3Coder => Ok(Shape::Coder),
         ToolCallFormat::Glm47
+        | ToolCallFormat::Ling3
         | ToolCallFormat::MiniMax
         | ToolCallFormat::DeepSeekV32
         | ToolCallFormat::DeepSeekV4
@@ -191,6 +193,9 @@ pub(super) fn build_root(
             Shape::Bare => json::llama_root(builder, tools, turn),
             Shape::Elements if format == ToolCallFormat::MiniMaxM3 => {
                 m3::m3_auto_root(builder, tools, turn.parallel)
+            }
+            Shape::Elements if format == ToolCallFormat::Ling3 => {
+                ling3::ling3_root(builder, tools, turn.parallel)
             }
             Shape::Elements => tagged::tagged_root(builder, turn.framing, tools, turn.parallel),
             _ => Err(internal(format!(

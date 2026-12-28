@@ -141,7 +141,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
                    </function>\n</tool_call>",
             near_miss: "<tool_call>\n<function=get_weather>\n<parameter=days>",
         }),
-        ToolCallFormat::Glm47 => Some(Sample {
+        ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => Some(Sample {
             model: "glm-4.7",
             prose: "Let me look that up. ",
             call: "<tool_call>get_weather\n\
@@ -258,12 +258,13 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 14] = [
+const EVERY_FORMAT: [ToolCallFormat; 15] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
     ToolCallFormat::Qwen3Coder,
     ToolCallFormat::Glm47,
+    ToolCallFormat::Ling3,
     ToolCallFormat::DeepSeekV32,
     ToolCallFormat::DeepSeekV4,
     ToolCallFormat::MiniMax,
@@ -327,11 +328,12 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
         };
 
         // The served model name is what picks the format when the
-        // template names none; the templates of the two families read by
+        // template names none; the templates of the families read by
         // upstream's own grammar always do.
         let own = match format {
             ToolCallFormat::Inkling => Some(ReasoningFormat::Inkling),
             ToolCallFormat::Ministral3 => Some(ReasoningFormat::Ministral3),
+            ToolCallFormat::Ling3 => Some(ReasoningFormat::Qwen3Coder),
             _ => None,
         };
         let posture = if own.is_some() {
@@ -457,7 +459,11 @@ fn an_element_format_refuses_an_argument_it_cannot_type() {
         parameters: Some(&untyped),
     }];
     // Qwen3-Coder's takes any text there, as llama.cpp's does.
-    for format in [ToolCallFormat::Glm47, ToolCallFormat::MiniMax] {
+    for format in [
+        ToolCallFormat::Glm47,
+        ToolCallFormat::Ling3,
+        ToolCallFormat::MiniMax,
+    ] {
         let (status, axum::Json(body)) = build_one(Forced::Any, &offered, format)
             .expect_err("an untyped argument has no value rule");
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{format:?}");

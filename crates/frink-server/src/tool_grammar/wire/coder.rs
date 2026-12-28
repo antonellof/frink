@@ -149,7 +149,11 @@ pub(super) fn coder_root(
 /// `permute` (`common/chat-peg-parser.cpp`): every one of `rules` once,
 /// in any order. One rule per set still to come, so the states are the
 /// subsets and not the orders.
-fn permute(builder: &mut GrammarBuilder, prefix: &str, rules: &[String]) -> Option<String> {
+pub(super) fn permute(
+    builder: &mut GrammarBuilder,
+    prefix: &str,
+    rules: &[String],
+) -> Option<String> {
     if rules.is_empty() {
         return None;
     }

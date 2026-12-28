@@ -62,6 +62,10 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <regex>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 
@@ -145,6 +149,65 @@ static common_chat_templates_inputs one_turn() {
     return inputs;
 }
 
+// `grammar` with its `until-N` rules numbered in the order the other rules
+// name them. libllama's own numbers follow the order the compiler evaluates
+// arguments in, which GCC and Clang do not share.
+static std::string renumbered(const std::string & grammar) {
+    static const std::regex            until("until-([0-9]+)");
+    const std::string                  is = " ::= ";
+    std::map<std::string, std::string> rules;
+    std::istringstream                 lines(grammar);
+    for (std::string line; std::getline(lines, line);) {
+        const auto at = line.find(is);
+        if (at == std::string::npos) {
+            throw std::runtime_error("a rule on two lines: " + line);
+        }
+        rules[line.substr(0, at)] = line.substr(at + is.size());
+    }
+    std::map<std::string, std::string> number;
+    for (const auto & [name, body] : rules) {
+        if (name.rfind("until-", 0) == 0) {
+            continue;
+        }
+        for (std::sregex_iterator m(body.begin(), body.end(), until), end; m != end; ++m) {
+            number.emplace((*m)[1], std::to_string(number.size() + 1));
+        }
+    }
+    // One that no rule names comes after them, by its text.
+    std::map<std::string, std::string> unnamed;
+    for (const auto & [name, body] : rules) {
+        std::smatch m;
+        if (std::regex_search(name, m, until) && !number.count(m[1])) {
+            unnamed[m[1]] += name.substr(m.length()) + is + std::regex_replace(body, until, "until-N") + "\n";
+        }
+    }
+    std::multimap<std::string, std::string> by_text;
+    for (const auto & [n, text] : unnamed) {
+        by_text.emplace(text, n);
+    }
+    for (const auto & [text, n] : by_text) {
+        number.emplace(n, std::to_string(number.size() + 1));
+    }
+    const auto rename = [&](const std::string & text) {
+        std::string out;
+        size_t      from = 0;
+        for (std::sregex_iterator m(text.begin(), text.end(), until), end; m != end; ++m) {
+            out += text.substr(from, m->position() - from) + "until-" + number.at((*m)[1]);
+            from = m->position() + m->length();
+        }
+        return out + text.substr(from);
+    };
+    std::map<std::string, std::string> renamed;
+    for (const auto & [name, body] : rules) {
+        renamed[rename(name)] = rename(body);
+    }
+    std::string out;
+    for (const auto & [name, body] : renamed) {
+        out += name + is + body + "\n";
+    }
+    return out;
+}
+
 static common_json grammar_of(const common_chat_templates * tmpls, const common_json & spec, const common_json & request) {
     common_json out = common_json::object();
     try {
@@ -175,7 +238,7 @@ static common_json grammar_of(const common_chat_templates * tmpls, const common_
         }
         out["lazy"]     = params.grammar_lazy;
         out["triggers"] = triggers;
-        out["grammar"]  = params.grammar;
+        out["grammar"]  = renumbered(params.grammar);
         if (!params.grammar_lazy && !params.grammar.empty()) {
             out["prompt"] = params.generation_prompt;
         }

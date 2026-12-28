@@ -322,6 +322,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/MiniMax-M3.json"),
             "minimax-m3",
         ),
+        (
+            include_str!("../tests/llama_grammars/inclusionai-ling-3.0-flash.jinja"),
+            include_str!("../tests/llama_grammars/inclusionai-ling-3.0-flash.json"),
+            "ling-3",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -507,6 +512,14 @@ const DIFFER: &[&str] = &[
     "minimax-m3/continue: answer, required: only one of the two waits for a trigger",
     "minimax-m3/continue: thought and answer, required: only one of the two waits for a trigger",
     "minimax-m3/continue: closed thought, required: only one of the two waits for a trigger",
+    "ling-3/schema: integer range: free",
+    "ling-3/required: only one of the two waits for a trigger",
+    "ling-3/required, one call: only one of the two waits for a trigger",
+    "ling-3/named: only one of the two waits for a trigger",
+    "ling-3/continue: thought, required: only one of the two waits for a trigger",
+    "ling-3/continue: answer, required: only one of the two waits for a trigger",
+    "ling-3/continue: thought and answer, required: only one of the two waits for a trigger",
+    "ling-3/continue: closed thought, required: only one of the two waits for a trigger",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -555,7 +568,6 @@ const FREE: &[&str] = &[
     "OVHaiLLM-Olala-v1.0-mini",
     "deepseek-ai-DeepSeek-R1-Distill-Qwen-32B",
     "deepseek-ai-DeepSeek-V3.1",
-    "inclusionai-ling-3.0-flash",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
     "meetkai-functionary-medium-v3.1",

@@ -220,7 +220,15 @@ where
     // marker: no marker leaves EOS to do the job, a truncated one claims
     // the job is done.
     let opener = bos.and_then(|b| opener.strip_prefix(b)).unwrap_or(opener);
-    let terminator = gap.strip_suffix(opener)?.trim();
+    let Some(terminator) = gap.strip_suffix(opener) else {
+        // The first turn's opener carries more than a later one's, such as
+        // Laguna's default system block. What closes the conversation's
+        // last answer is then the terminator, where it opens the gap too.
+        let last = render(&[user(USER_ONE), assistant(answer)]).ok()?;
+        let tail = last[last.rfind(answer)? + answer.len()..].trim();
+        return (!tail.is_empty() && gap.trim_start().starts_with(tail)).then(|| tail.to_string());
+    };
+    let terminator = terminator.trim();
     if !terminator.is_empty() {
         return Some(terminator.to_string());
     }
