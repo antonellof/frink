@@ -56,8 +56,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, kl_vs_golden, load_graph_fixture, worst_vs,
-    GRAPH_PROMPT,
+    assert_all_three_paths_match, assert_kl, graph_caches, kl_vs_golden, load_graph_fixture,
+    worst_vs, GRAPH_PROMPT,
 };
 use frink_models::rope_layers::RopeLayers;
 
@@ -130,7 +130,7 @@ fn report_kl_against_llama_cpp() {
     let kl = kl_vs_golden(&got, &GRANITE_SWA_GOLDEN);
     let worst = worst_vs(&got, &GRANITE_SWA_GOLDEN);
     println!("| `granite_swa` | {kl:.2e} | {worst:.2e} |");
-    assert!(kl < 1e-8, "granite_swa: KL {kl}");
+    assert_kl(GRANITE_SWA, kl, 1e-8);
 }
 
 /// The file's rope pattern reaches the config as a MASK, and it is not

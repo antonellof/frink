@@ -66,7 +66,7 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    assert_all_three_paths_match, assert_kl, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, EXAONE_MOE_GOLDEN, GRAPH_PROMPT,
 };
 use frink_models::loader::LoadError;
@@ -532,6 +532,6 @@ fn report_kl_against_llama_cpp() {
         let kl = kl_vs_golden(&got, want);
         let worst = worst_vs(&got, want);
         eprintln!("{name}: KL(llama.cpp || frink) = {kl:.3e} nats, max |delta| = {worst:.3e}");
-        assert!(kl < 1e-8, "{name}: KL {kl}");
+        assert_kl(name, kl, 1e-8);
     }
 }

@@ -278,6 +278,31 @@ frink uses.
   quantized activations' own spread (first-token KL 6.4e-5 before and
   3.8e-4 after on 6 tokens, 3.8e-7 and 5.6e-7 on 64). Metal and CUDA run
   the formula, as ggml's kernels do.
+- A BERT-family encoder's attention is `ggml_flash_attn_ext` over K and V
+  cast to f16, as in libllama's cache-less graph (`build_attn_mha` casts an
+  F32 K and V), through the kernels the vision towers take
+  (`frink_core::attention::ggml_fa::bidirectional`, #974), with ALiBi's
+  `-|i - j|` as its mask for `jina-bert-v2`. The encoder used to run its own
+  softmax over f32 K and V: on `nomic_bert_tiny` `kqv_out-0` was the first
+  tensor off by more than rounding (1.3e-3 from inputs within 4.8e-7), and
+  the pooled vectors of the five F32 fixtures were 4.5e-4 to 1.8e-3 off.
+  Rounding only K or only V leaves 2.7e-4 to 1.1e-3. The rest follows the
+  graph's nodes too: the SwiGLU is `ggml_vec_swiglu_f32` a row at a time,
+  the token type is added before the position, and MEAN pooling is a
+  `ggml_mul_mat` by a column of `1 / n`. All five fixtures at 4 and 64
+  tokens (both kernels), and bge-small-en-v1.5 Q8_0 on eight texts, have a
+  native libllama's bits on an M5 Max.
+  The cast is a staircase, and so is the f16 input of the GELU table, so a
+  golden can belong to one build: on "hello world" libllama's native and
+  portable arm64 builds part by 1.5e-4 (`nomic`), 1.0e-4 (`jina-v3`) and
+  5.4e-5 (`neo-bert`). Those three goldens are taken on other texts, where
+  both arm64 builds and an x86 AVX2 one (GCC 13.3, CI's flags) agree within
+  1e-6. No text is far from every tie, since a run rounds about a thousand
+  values: of 3905 texts for `jina-v3`, ranked on arm64 and the best 80 run
+  on x86, the best keeps every value 0.4 of the builds' spread from one. So
+  the texts are chosen by running the builds, x86 included. The first one for `jina-v3` was chosen on arm64 by K and V
+  alone, and CI's x86 job moved its golden by 2.6e-4: a GELU input of
+  0.941162 is a tie there.
 - A parallel-residual layer adds its three terms in its graph's order
   (`parallel_residual::SumOrder`, #932): `(ffn + x) + attn` in `cohere2`,
   `cohere2moe`, `command-r` and `gptneox`, `(ffn + attn) + x` in

@@ -40,7 +40,7 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    assert_all_three_paths_match, assert_kl, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::{FfnActivation, RopeLayout};
@@ -114,7 +114,7 @@ fn report_kl_against_llama_cpp() {
     let kl = kl_vs_golden(&got, &ARCEE_GOLDEN);
     let worst = worst_vs(&got, &ARCEE_GOLDEN);
     println!("| `arcee` | {kl:.2e} | {worst:.2e} |");
-    assert!(kl < 1e-8, "KL {kl}");
+    assert_kl(ARCEE, kl, 1e-8);
 }
 
 /// The loaded shape: the activation is the ungated one, and on every

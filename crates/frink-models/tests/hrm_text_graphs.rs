@@ -42,8 +42,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match_within, graph_caches, kl_vs_golden, load_graph_fixture, worst_vs,
-    GRAPH_PROMPT,
+    assert_all_three_paths_match_within, assert_kl, graph_caches, kl_vs_golden, load_graph_fixture,
+    worst_vs, GRAPH_PROMPT,
 };
 use frink_models::layer_loops::{HrmStream, LayerLoops, LoopNorm};
 use frink_models::norm::NormOp;
@@ -202,7 +202,7 @@ fn report_kl_against_llama_cpp() {
     let kl = kl_vs_golden(&got, &HRM_GOLDEN);
     let worst = worst_vs(&got, &HRM_GOLDEN);
     println!("| `hrm_text` | {kl:.2e} | {worst:.2e} |");
-    assert!(kl < 1e-8, "hrm_text: KL {kl}");
+    assert_kl(HRM, kl, 1e-8);
 }
 
 /// The file holds FOUR blocks and the model runs TWELVE slots, each
