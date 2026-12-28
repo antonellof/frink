@@ -1,0 +1,159 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hello."
+    },
+    {
+      "name": "one",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>"
+    },
+    {
+      "name": "text before",
+      "output": "Ok.<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>"
+    },
+    {
+      "name": "two",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}\n</tool_calls>"
+    },
+    {
+      "name": "two, comma",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}\n</tool_calls>"
+    },
+    {
+      "name": "two, no comma",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}} {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}\n</tool_calls>"
+    },
+    {
+      "name": "two blocks",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>\n<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}\n</tool_calls>"
+    },
+    {
+      "name": "text after",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>Done."
+    },
+    {
+      "name": "space after",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>\n"
+    },
+    {
+      "name": "not offered",
+      "output": "<tool_calls>\n{\"name\": \"nope\", \"arguments\": {}}\n</tool_calls>"
+    },
+    {
+      "name": "one offered, one not",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"nope\", \"arguments\": {}}\n</tool_calls>"
+    },
+    {
+      "name": "no closer",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "no arguments",
+      "output": "<tool_calls>\n{\"name\": \"ping\", \"arguments\": {}}\n</tool_calls>"
+    },
+    {
+      "name": "an id",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"abc\"}\n</tool_calls>"
+    },
+    {
+      "name": "arguments first",
+      "output": "<tool_calls>\n{\"arguments\": {\"city\": \"Rome\"}, \"name\": \"get_weather\"}\n</tool_calls>"
+    },
+    {
+      "name": "escapes",
+      "output": "<tool_calls>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n</tool\"}}\n</tool_calls>"
+    },
+    {
+      "name": "nested",
+      "output": "<tool_calls>\n{\"name\": \"put\", \"arguments\": {\"obj\": {\"a\": \"x\"}, \"ok\": true}}\n</tool_calls>"
+    },
+    {
+      "name": "empty list",
+      "output": "<tool_calls>\n\n</tool_calls>"
+    },
+    {
+      "name": "not json",
+      "output": "<tool_calls>\nget_weather(Rome)\n</tool_calls>"
+    },
+    {
+      "name": "one call allowed",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_calls>",
+      "tools": false
+    }
+  ]
+}

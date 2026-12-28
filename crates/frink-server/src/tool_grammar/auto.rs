@@ -28,6 +28,7 @@ use super::wire::m3::is_m3_call;
 use super::wire::{parameters, Framing, Turn, HERMES_AUTO_OPEN};
 use super::{compile, invalid, ToolSpec, SELF_REFERENCE, TOO_LARGE};
 use crate::off_worker::OffWorker;
+use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -129,6 +130,9 @@ impl AutoCalls {
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),
             ToolCallFormat::Mistral => one.is_some_and(|text| is_mistral_list(&text)),
+            ToolCallFormat::JsonList(wrapper) => {
+                one.is_some_and(|text| is_wrapped_call(&text, wrapper))
+            }
             ToolCallFormat::MiniMaxM3 => {
                 one.is_some_and(|text| is_m3_call(&text, PROBE_TOOLS[0], PROBE_ARGS[0]))
             }
@@ -207,6 +211,20 @@ fn is_hermes_block(text: &str) -> bool {
         return false;
     };
     is_probe_call(body.trim(), "arguments")
+}
+
+/// One call in the tags of `wrapper`, with an id or without.
+fn is_wrapped_call(text: &str, wrapper: Wrapper) -> bool {
+    let body = text.split_once(wrapper.auto_open()).map(|(_, body)| body);
+    let Some((body, _)) = body.and_then(|body| body.split_once(wrapper.tags().1)) else {
+        return false;
+    };
+    let body = body.trim();
+    let call = match wrapper.is_array() {
+        true => body.strip_prefix('[').and_then(|b| b.strip_suffix(']')),
+        false => Some(body),
+    };
+    call.is_some_and(|call| is_probe_call(call, "arguments"))
 }
 
 /// `{"name": …, "parameters": …}` with no marker of its own before it.

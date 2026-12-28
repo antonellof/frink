@@ -9,6 +9,7 @@ use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
 
 use super::{auto_trigger, block, parameters, trigger, Turn};
+use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::ToolCallFormat;
 use crate::tool_grammar::{internal, schema_refused, ToolSpec};
 use crate::ApiError;
@@ -66,6 +67,31 @@ pub(super) fn hermes_auto_root(
         format!("{one} | ({one}? space)+"),
         auto_trigger(HERMES_AUTO_OPEN)?,
     ))
+}
+
+/// The calls of a [`Wrapper`] under `tool_choice: "auto"`, by the same rule
+/// upstream derives for Hermes: in an array where the template writes one,
+/// and in one block where only Nemotron's may repeat.
+pub(super) fn wrapped_auto_root(
+    builder: &mut GrammarBuilder,
+    wrapper: Wrapper,
+    tools: &[ToolSpec<'_>],
+    parallel: bool,
+) -> Result<(String, LazyTriggers), ApiError> {
+    let open = wrapper.auto_open();
+    let calls = calls(builder, tools, &HERMES, parallel)?;
+    let body = if wrapper.is_array() {
+        format!(r#"space "[" {calls} "]" space"#)
+    } else {
+        calls
+    };
+    let one = builder.add_rule("tool-call-block", &block(open, &body, wrapper.tags().1));
+    let root = if wrapper.repeats() {
+        format!("{one} | ({one}? space)+")
+    } else {
+        one
+    };
+    Ok((root, auto_trigger(open)?))
 }
 
 /// An id: a JSON string or number, as `json_string` and `json_number` in

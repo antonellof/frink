@@ -14,6 +14,7 @@ use frink_models::grammar::Grammar;
 use super::wire::Turn;
 use super::{compile, Forced, ToolSpec};
 use crate::output::{parse_output, OutputPosture};
+use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
 use crate::policy::parser::{gemma, harmony};
 use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
@@ -268,6 +269,32 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<|tool_call_start|>[get_weather(city=3",
         }),
 
+        // As `tests/llama_replies/json_list_cases.json` has them.
+        // Sabotage: take `wrapper.is_array()` for false in `wire`; red.
+        ToolCallFormat::JsonList(wrapper) => Some(match wrapper {
+            Wrapper::Apriel => Sample {
+                model: "Apriel-1.5",
+                prose: "Let me look.",
+                call: "<tool_calls>[{\"name\": \"get_weather\", \"arguments\": \
+                       {\"city\":\"Rome\",\"days\":3}}]</tool_calls>",
+                near_miss: "<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"days\"",
+            },
+            Wrapper::NemotronNano2 => Sample {
+                model: "Nemotron-Nano-v2",
+                prose: "Let me look.",
+                call: "<TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": \
+                       {\"city\":\"Rome\",\"days\":3}}]</TOOLCALL>",
+                near_miss: "<TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"days\"",
+            },
+            Wrapper::MiniMaxM1 => Sample {
+                model: "MiniMax-M1",
+                prose: "Let me look.",
+                call: "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": \
+                       {\"city\":\"Rome\",\"days\":3}}\n</tool_calls>",
+                near_miss: "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"days\"",
+            },
+        }),
+
         // Kimi K2, as `common/parsers/kimi-k2.cpp` reads a call.
         // Sabotage: leave the index out in `wire::kimi`; red.
         ToolCallFormat::KimiK2 => Some(Sample {
@@ -287,7 +314,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 18] = [
+const EVERY_FORMAT: [ToolCallFormat; 21] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -306,6 +333,9 @@ const EVERY_FORMAT: [ToolCallFormat; 18] = [
     ToolCallFormat::KimiK2,
     ToolCallFormat::MistralSmall32,
     ToolCallFormat::Lfm2,
+    ToolCallFormat::JsonList(Wrapper::Apriel),
+    ToolCallFormat::JsonList(Wrapper::NemotronNano2),
+    ToolCallFormat::JsonList(Wrapper::MiniMaxM1),
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -372,7 +402,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
         let posture = if own.is_some()
             || matches!(
                 format,
-                ToolCallFormat::MistralSmall32 | ToolCallFormat::Lfm2
+                ToolCallFormat::MistralSmall32 | ToolCallFormat::Lfm2 | ToolCallFormat::JsonList(_)
             ) {
             OutputPosture::resolve_full(own, format, "")
         } else {

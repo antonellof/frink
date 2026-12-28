@@ -43,6 +43,9 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/cuts/Kimi-K2-Thinking.json"),
     include_str!("../../tests/llama_replies/cuts/Mistral-Small-3.2-24B-Instruct-2506.json"),
     include_str!("../../tests/llama_replies/cuts/LFM2.5-8B-A1B.json"),
+    include_str!("../../tests/llama_replies/cuts/unsloth-Apriel-1.5.json"),
+    include_str!("../../tests/llama_replies/cuts/NVIDIA-Nemotron-Nano-v2.json"),
+    include_str!("../../tests/llama_replies/cuts/MiniMax-M1.json"),
 ];
 
 fn reply(row: &[Value]) -> Reply {
@@ -161,7 +164,7 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
             want = last;
         }
     }
-    assert_eq!(early, 11, "cuts read a newline early");
+    assert_eq!(early, 12, "cuts read a newline early");
     assert!(
         wrong.is_empty(),
         "{} differ\n{}",

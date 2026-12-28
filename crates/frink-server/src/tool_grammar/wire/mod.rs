@@ -57,6 +57,7 @@ use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
 
 use super::{escape, internal, invalid, unsupported, ToolSpec};
+use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -120,6 +121,8 @@ enum Shape {
     Inkling,
     /// LFM2's Python-like list of calls.
     Python,
+    /// JSON calls between tags of the family's own.
+    Wrapped(Wrapper),
 }
 
 /// The shape a format's root rule takes, or the refusal naming it.
@@ -153,6 +156,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Ministral3 => Ok(Shape::Named),
         ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => Ok(Shape::Headed),
         ToolCallFormat::Lfm2 => Ok(Shape::Python),
+        ToolCallFormat::JsonList(wrapper) => Ok(Shape::Wrapped(wrapper)),
         // The one that stays refused, for a reason about the format
         // rather than about effort.
         ToolCallFormat::MuseGlimmer => Err(refused(
@@ -199,6 +203,9 @@ pub(super) fn build_root(
         match shape {
             Shape::Json { array: false } => json::hermes_auto_root(builder, tools, turn.parallel),
             Shape::Json { array: true } => json::mistral_auto_root(builder, tools, turn.parallel),
+            Shape::Wrapped(wrapper) => {
+                json::wrapped_auto_root(builder, wrapper, tools, turn.parallel)
+            }
             Shape::Named => named::named_root(builder, tools, turn),
             Shape::Headed => headed::headed_root(builder, format, tools, turn),
             Shape::Python => lfm2::lfm2_root(builder, tools, turn),
@@ -232,6 +239,7 @@ fn forced_root(
             format.as_str()
         ))),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
+        Shape::Wrapped(wrapper) => json::json_root(builder, format, tools, wrapper.is_array()),
         Shape::Bare => json::llama_root(builder, tools, turn),
         Shape::Elements => elements::elements_root(builder, format, tools),
         Shape::Named => named::named_root(builder, tools, turn),

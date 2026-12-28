@@ -162,7 +162,7 @@
       "format": "deepseekv32",
       "reasoning": "qwen3",
       "prompt": "<think>",
-      "output": "</think>Ok.\n\n<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"put\">\n<｜DSML｜parameter name=\"text\" string=\"true\"> a \"q\"\n</｜DSML｜parameter>\n<｜DSML｜parameter name=\"ok\" string=\"false\">true</｜DSML｜parameter>\n<｜DSML｜parameter name=\"obj\" string=\"false\">{\"a\": \"x\", \"b\": [1, 2]}</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>"
+      "output": "</think>Ok.\n\n<\uff5cDSML\uff5cfunction_calls>\n<\uff5cDSML\uff5cinvoke name=\"put\">\n<\uff5cDSML\uff5cparameter name=\"text\" string=\"true\"> a \"q\"\n</\uff5cDSML\uff5cparameter>\n<\uff5cDSML\uff5cparameter name=\"ok\" string=\"false\">true</\uff5cDSML\uff5cparameter>\n<\uff5cDSML\uff5cparameter name=\"obj\" string=\"false\">{\"a\": \"x\", \"b\": [1, 2]}</\uff5cDSML\uff5cparameter>\n</\uff5cDSML\uff5cinvoke>\n</\uff5cDSML\uff5cfunction_calls>"
     },
     {
       "name": "muse-glimmer",
@@ -217,6 +217,28 @@
       "reasoning": "qwen3",
       "prompt": "<|im_start|>assistant\n",
       "output": "<think>Hm.</think>Ok.<|tool_call_start|>[put(text='a \"q\" it\\'s\\n\\u00e9\n', ok=True, obj={'a': \"x\", 'b': [1, -2.5e3, None]}), put(text=\"b\"), go()]<|tool_call_end|>"
+    },
+    {
+      "name": "apriel",
+      "template": "unsloth-Apriel-1.5",
+      "format": "apriel",
+      "prompt": "",
+      "output": "Ok.<tool_calls>[{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}, {\"name\": \"put\", \"arguments\": {\"text\": \"b\"}}]</tool_calls>"
+    },
+    {
+      "name": "nemotron",
+      "template": "NVIDIA-Nemotron-Nano-v2",
+      "format": "nemotron_nano_v2",
+      "reasoning": "qwen3",
+      "prompt": "<think>\n",
+      "output": "Hm.</think>Ok.<TOOLCALL>[{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}, {\"name\": \"put\", \"arguments\": {\"text\": \"b\"}}]</TOOLCALL>"
+    },
+    {
+      "name": "minimax-m1",
+      "template": "MiniMax-M1",
+      "format": "minimax_m1",
+      "prompt": "",
+      "output": "Ok.<tool_calls>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}, {\"name\": \"put\", \"arguments\": {\"text\": \"b\"}}\n</tool_calls>"
     }
   ]
 }

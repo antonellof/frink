@@ -1293,6 +1293,22 @@ Where llama-server answers a reply that does not fit with an error, frink
 returns the text and the calls in it. Arguments that cannot be read are
 returned as far as they go.
 
+### Apriel, Nemotron Nano v2 and MiniMax-M1
+
+Their calls are Hermes' JSON objects between tags of their own: a list in
+`<tool_calls>` for Apriel 1.5 and 1.6 and in `<TOOLCALL>` for Nemotron Nano
+v2, and one object per line in `<tool_calls>` for MiniMax-M1.
+
+- Two MiniMax-M1 calls written as its template writes them, with a newline
+  and no comma between, are both returned. llama-server's grammar asks for
+  the comma, and its reader fails the reply without one.
+- Where llama-server answers any other reply that does not fit with an
+  error, frink returns the text and the calls in it. A block that holds no
+  call to an offered tool is not text.
+- Apriel 1.6 ends its thought with `[BEGIN FINAL RESPONSE]`. frink does not
+  split the thought off there, so it is in `content`; llama-server returns it
+  in `reasoning_content`.
+
 ### Replaying it
 
 `reasoning_content` (alias `reasoning`) is accepted on request
@@ -1388,6 +1404,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>[name(key=value)]<\|tool_call_end\|>`, see [above](#lfm2-and-lfm25) |
+| Apriel 1.5 and 1.6, MiniMax-M1 | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>`, on MiniMax-M1 without the brackets; see [above](#apriel-nemotron-nano-v2-and-minimax-m1) |
+| Nemotron Nano v2 | `<TOOLCALL>[{"name": …, "arguments": {…}}, …]</TOOLCALL>` |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
 | GLM, Laguna, Spark 2.5, Ling 3 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 | DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
@@ -1416,8 +1434,8 @@ implies, resolved the same way on `/v1/chat/completions`,
   `tool_use` block then `input_json_delta`; `/v1/responses` streams
   `response.output_item.added` then
   `response.function_call_arguments.delta`.
-- The JSON-payload families (Hermes, Llama 3, Mistral, MiniMax-M3,
-  Gemma, Inkling) arrive whole. Inkling's `arguments` are the
+- The JSON-payload families (Hermes, Llama 3, Mistral, Apriel, Nemotron
+  Nano v2, MiniMax-M1, MiniMax-M3, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
@@ -1925,6 +1943,9 @@ llama.cpp's own rule:
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
 | Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>` | the list of calls [above](#lfm2-and-lfm25), several with `parallel_tool_calls`. An argument the schema calls a string is a quoted one; nothing else of the schema is enforced, and a tool that was not offered may be named |
+| Apriel 1.5 and 1.6 | `<tool_calls>` | a list of `{"name": …, "arguments": …}` and the closer, more than one with `parallel_tool_calls` |
+| Nemotron Nano v2 | `<TOOLCALL>` | the same list in its tags; more blocks may follow |
+| MiniMax-M1 | `<tool_calls>` and a newline | the same objects with no brackets around them |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
 - On GLM, Laguna, Spark and MiniMax-M2 the newlines between the tags are the

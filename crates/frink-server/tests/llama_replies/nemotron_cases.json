@@ -1,0 +1,163 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hm.</think>Hello."
+    },
+    {
+      "name": "one",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>"
+    },
+    {
+      "name": "text before",
+      "output": "Hm.</think>Ok.<TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>"
+    },
+    {
+      "name": "two",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}]</TOOLCALL>"
+    },
+    {
+      "name": "two, comma",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}]</TOOLCALL>"
+    },
+    {
+      "name": "two, no comma",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}} {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}]</TOOLCALL>"
+    },
+    {
+      "name": "two blocks",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>\n<TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}]</TOOLCALL>"
+    },
+    {
+      "name": "text after",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>Done."
+    },
+    {
+      "name": "space after",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>\n"
+    },
+    {
+      "name": "not offered",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"nope\", \"arguments\": {}}]</TOOLCALL>"
+    },
+    {
+      "name": "one offered, one not",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"nope\", \"arguments\": {}}]</TOOLCALL>"
+    },
+    {
+      "name": "no closer",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "no arguments",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"ping\", \"arguments\": {}}]</TOOLCALL>"
+    },
+    {
+      "name": "an id",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"abc\"}]</TOOLCALL>"
+    },
+    {
+      "name": "arguments first",
+      "output": "Hm.</think><TOOLCALL>[{\"arguments\": {\"city\": \"Rome\"}, \"name\": \"get_weather\"}]</TOOLCALL>"
+    },
+    {
+      "name": "escapes",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n</tool\"}}]</TOOLCALL>"
+    },
+    {
+      "name": "nested",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"put\", \"arguments\": {\"obj\": {\"a\": \"x\"}, \"ok\": true}}]</TOOLCALL>"
+    },
+    {
+      "name": "empty list",
+      "output": "Hm.</think><TOOLCALL>[]</TOOLCALL>"
+    },
+    {
+      "name": "not json",
+      "output": "Hm.</think><TOOLCALL>[get_weather(Rome)]</TOOLCALL>"
+    },
+    {
+      "name": "call in the thought",
+      "output": "Hm.<TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>"
+    },
+    {
+      "name": "one call allowed",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>",
+      "tools": false
+    }
+  ]
+}

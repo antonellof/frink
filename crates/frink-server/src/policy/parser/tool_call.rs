@@ -17,6 +17,9 @@
 //! | MiniMax-M2 | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 //! | MiniMax-M3 | `]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="…">]<]minimax[>[<key>…` |
 //! | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
+//! | Apriel | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>` |
+//! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
+//! | MiniMax-M1 | `<tool_calls>`, one `{…}` per line, `</tool_calls>` |
 //! | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>` |
 //! | muse-glimmer | `<\|start\|>assistant to=tool<\|message\|><atem:function_calls>…<\|eot\|>` |
 //! | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>` |
@@ -78,6 +81,7 @@ use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
 use crate::policy::parser::headed;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
+use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::kimi;
 use crate::policy::parser::lfm2;
 use crate::policy::parser::ministral3;
@@ -218,12 +222,15 @@ pub enum ToolCallFormat {
     /// LFM2's and LFM2.5's Python-like list of calls, read by
     /// [`super::lfm2`]. The template selects it.
     Lfm2,
+    /// JSON calls in a wrapper of the family's own. The template selects
+    /// it.
+    JsonList(Wrapper),
 }
 
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 17] = [
+pub const TOOL_MARKERS: [&str; 19] = [
     "<tool_call>",
     "<function=",
     "<|python_tag|>",
@@ -241,6 +248,8 @@ pub const TOOL_MARKERS: [&str; 17] = [
     kimi::SECTION_OPEN,
     kimi::CALL_OPEN,
     lfm2::CALL_OPEN,
+    "<tool_calls>",
+    "<TOOLCALL>",
 ];
 
 /// MiniMax-M3's namespace prefix, in front of every structural tag.
@@ -281,6 +290,7 @@ impl ToolCallFormat {
             ToolCallFormat::KimiK2 => "kimi_k2",
             ToolCallFormat::MistralSmall32 => "mistral_small_3_2",
             ToolCallFormat::Lfm2 => "lfm2",
+            ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
         }
     }
 
@@ -315,7 +325,10 @@ impl ToolCallFormat {
             "kimi_k2" => Some(ToolCallFormat::KimiK2),
             "mistral_small_3_2" => Some(ToolCallFormat::MistralSmall32),
             "lfm2" => Some(ToolCallFormat::Lfm2),
-            _ => None,
+            _ => Wrapper::ALL
+                .into_iter()
+                .find(|wrapper| wrapper.as_str() == name)
+                .map(ToolCallFormat::JsonList),
         }
     }
 
@@ -396,6 +409,7 @@ impl ToolCallFormat {
             ToolCallFormat::KimiK2 => Some(kimi::CALL_OPEN),
             ToolCallFormat::MistralSmall32 => Some(ministral3::CALL_OPEN),
             ToolCallFormat::Lfm2 => Some(lfm2::CALL_OPEN),
+            ToolCallFormat::JsonList(wrapper) => Some(wrapper.tags().0),
         }
     }
 
@@ -448,7 +462,8 @@ impl ToolCallFormat {
             | ToolCallFormat::Gemma4
             | ToolCallFormat::MuseGlimmer
             | ToolCallFormat::Inkling
-            | ToolCallFormat::Lfm2 => false,
+            | ToolCallFormat::Lfm2
+            | ToolCallFormat::JsonList(_) => false,
         }
     }
 
@@ -494,6 +509,10 @@ impl ToolCallFormat {
             ToolCallFormat::MistralSmall32 => Markers::block(ministral3::CALL_OPEN, ""),
             // The list between them is `super::lfm2`'s.
             ToolCallFormat::Lfm2 => Markers::block(lfm2::CALL_OPEN, lfm2::CALL_CLOSE),
+            ToolCallFormat::JsonList(wrapper) => {
+                let (open, close) = wrapper.tags();
+                Markers::block(open, close)
+            }
             ToolCallFormat::Gemma4 => Markers::block(gemma::BLOCK_OPEN, gemma::BLOCK_CLOSE),
             ToolCallFormat::GptOss => Markers::block("<|channel|>", "<|call|>"),
             // The element grammar is scanned by `parse_m3` rather than
@@ -940,7 +959,9 @@ impl ToolCallParser {
             | ToolCallFormat::Lfm2 => {
                 unreachable!("handled above")
             }
-            ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
+            ToolCallFormat::Qwen25 | ToolCallFormat::JsonList(_) => {
+                self.parse_json_blocks(text, self.markers.open, self.markers.close)
+            }
             ToolCallFormat::Mistral => self.parse_mistral(text),
             ToolCallFormat::Gemma4 => self.parse_gemma(text),
             ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => self.parse_glm(text),
@@ -1578,7 +1599,14 @@ impl ToolCallParser {
                 cursor = text.len();
                 break;
             };
-            calls.extend(self.calls_from_list(text[body_start..end].trim(), calls.len()));
+            let body = text[body_start..end].trim();
+            let read = self.calls_from_list(body, calls.len());
+            if read.is_empty() && matches!(self.format, ToolCallFormat::JsonList(_)) {
+                // An array, or MiniMax-M1's lines with no comma between.
+                self.cut_list(body, &mut calls);
+            } else {
+                calls.extend(read);
+            }
             cursor = end + close.len();
         }
         if calls.is_empty() || !self.begins_marker(&text[cursor..]) {

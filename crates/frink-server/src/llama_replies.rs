@@ -16,6 +16,7 @@ mod continued;
 mod cuts;
 mod gemma;
 mod harmony;
+mod json_list;
 mod kimi;
 mod lfm2;
 mod llama;
