@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-28
+
 ### Added
 
 - **Ling 3's tool calls under `tool_choice: "auto"` are held to their
