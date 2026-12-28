@@ -332,6 +332,7 @@ mod tests {
             ToolCallFormat::Lfm2,
             ToolCallFormat::FunctionaryV31,
             ToolCallFormat::Solar,
+            ToolCallFormat::MiniCpm5,
             ToolCallFormat::JsonList(Wrapper::Apriel),
         ] {
             assert_eq!(

@@ -48,6 +48,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/cuts/MiniMax-M1.json"),
     include_str!("../../tests/llama_replies/cuts/meetkai-functionary-medium-v3.1.json"),
     include_str!("../../tests/llama_replies/cuts/upstage-Solar-Open-100B.json"),
+    include_str!("../../tests/llama_replies/cuts/openbmb-MiniCPM5-1B.json"),
 ];
 
 fn reply(row: &[Value]) -> Reply {

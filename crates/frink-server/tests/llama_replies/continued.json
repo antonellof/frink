@@ -281,6 +281,15 @@
    "format": "solar",
    "in": "content",
    "text": "Ok.<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"text\": \"a b\", \"ok\": true}<|tool_call:end|><|calls|>"
+  },
+  {
+   "name": "minicpm5",
+   "template": "openbmb-MiniCPM5-1B",
+   "format": "minicpm5",
+   "reasoning": "qwen3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<function name=\"put\"><param name=\"text\">a b</param><param name=\"ok\">true</param></function>"
   }
  ]
 }

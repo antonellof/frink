@@ -87,6 +87,7 @@ use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::kimi;
 use crate::policy::parser::lfm2;
+use crate::policy::parser::minicpm5;
 use crate::policy::parser::ministral3;
 use crate::policy::parser::mistral_small;
 use crate::policy::parser::reasoning::{
@@ -232,6 +233,9 @@ pub enum ToolCallFormat {
     /// Solar Open's section of calls, read by [`super::solar`]. The
     /// template selects it.
     Solar,
+    /// MiniCPM5's `<function name=`/`<param name=`, with values that may be
+    /// CDATA ([`super::minicpm5`]). The template selects it.
+    MiniCpm5,
     /// JSON calls in a wrapper of the family's own. The template selects
     /// it.
     JsonList(Wrapper),
@@ -240,9 +244,10 @@ pub enum ToolCallFormat {
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 21] = [
+pub const TOOL_MARKERS: [&str; 22] = [
     "<tool_call>",
     "<function=",
+    minicpm5::CALL_OPEN,
     "<|python_tag|>",
     "[TOOL_CALLS]",
     "<minimax:tool_call>",
@@ -304,6 +309,7 @@ impl ToolCallFormat {
             ToolCallFormat::Lfm2 => "lfm2",
             ToolCallFormat::FunctionaryV31 => "functionary_v3_1",
             ToolCallFormat::Solar => "solar",
+            ToolCallFormat::MiniCpm5 => "minicpm5",
             ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
         }
     }
@@ -343,6 +349,7 @@ impl ToolCallFormat {
             "lfm2" => Some(ToolCallFormat::Lfm2),
             "functionary_v3_1" => Some(ToolCallFormat::FunctionaryV31),
             "solar" => Some(ToolCallFormat::Solar),
+            "minicpm5" => Some(ToolCallFormat::MiniCpm5),
             _ => Wrapper::ALL
                 .into_iter()
                 .find(|wrapper| wrapper.as_str() == name)
@@ -429,6 +436,7 @@ impl ToolCallFormat {
             ToolCallFormat::Lfm2 => Some(lfm2::CALL_OPEN),
             ToolCallFormat::FunctionaryV31 => Some(functionary::CALL_OPEN),
             ToolCallFormat::Solar => Some(solar::CALL_OPEN),
+            ToolCallFormat::MiniCpm5 => Some(minicpm5::CALL_OPEN),
             ToolCallFormat::JsonList(wrapper) => Some(wrapper.tags().0),
         }
     }
@@ -448,6 +456,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::DeepSeekV32
                 | ToolCallFormat::DeepSeekV4
                 | ToolCallFormat::MiniMax
+                | ToolCallFormat::MiniCpm5
                 | ToolCallFormat::Glm47
                 | ToolCallFormat::Ling3
                 | ToolCallFormat::MuseGlimmer
@@ -487,6 +496,7 @@ impl ToolCallFormat {
             | ToolCallFormat::Inkling
             | ToolCallFormat::Lfm2
             | ToolCallFormat::FunctionaryV31
+            | ToolCallFormat::MiniCpm5
             | ToolCallFormat::JsonList(_) => false,
         }
     }
@@ -624,6 +634,24 @@ impl ToolCallFormat {
                     open: "<parameter",
                     name: NameStyle::Attribute,
                     close: "</parameter>",
+                }),
+                value_close: None,
+                trim_newlines: TrimStyle::None,
+                undeclared: Undeclared::Loose,
+            },
+            // No block stands around the calls, so the call is the block.
+            ToolCallFormat::MiniCpm5 => Markers {
+                open: minicpm5::CALL_OPEN,
+                close: minicpm5::CALL_CLOSE,
+                invoke: Some(TagGrammar {
+                    open: minicpm5::CALL_OPEN,
+                    name: NameStyle::Attribute,
+                    close: minicpm5::CALL_CLOSE,
+                }),
+                param: Some(TagGrammar {
+                    open: minicpm5::PARAM_OPEN,
+                    name: NameStyle::Attribute,
+                    close: minicpm5::PARAM_CLOSE,
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
@@ -830,6 +858,10 @@ pub struct ToolCallParser {
     harmony: harmony::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
     one_call: bool,
+    /// Whether the call being read is to a tool that was not offered, and
+    /// how many were: see [`Self::allowed`].
+    dropping: bool,
+    dropped: usize,
     /// [`Self::finish`] was called: nothing more arrives.
     ended: bool,
     /// muse-glimmer: who the open channel is for, until a call in it has
@@ -899,6 +931,8 @@ impl ToolCallParser {
             lfm2: lfm2::Calls::default(),
             harmony: harmony::Calls::default(),
             one_call: false,
+            dropping: false,
+            dropped: 0,
             ended: false,
             recipient: None,
         }
@@ -911,8 +945,29 @@ impl ToolCallParser {
         self
     }
 
-    /// Drops what [`Self::one_call`] rules out.
-    fn allowed(&self, mut events: Vec<ToolCallEvent>) -> Vec<ToolCallEvent> {
+    /// Drops the calls to tools the request did not offer, and what
+    /// [`Self::one_call`] rules out.
+    fn allowed(&mut self, mut events: Vec<ToolCallEvent>) -> Vec<ToolCallEvent> {
+        // Upstream's Inkling and LFM2 parsers return such a call
+        // (`tests/test-chat.cpp`, "A tool that is not in the list";
+        // `allow_undeclared`).
+        let any = matches!(self.format, ToolCallFormat::Inkling | ToolCallFormat::Lfm2);
+        events.retain_mut(|event| {
+            let index = match event {
+                ToolCallEvent::Text(_) => return true,
+                ToolCallEvent::CallStart { index, name, .. } => {
+                    self.dropping = !any && !offers(&self.tools, name);
+                    self.dropped += usize::from(self.dropping);
+                    index
+                }
+                ToolCallEvent::CallArguments { index, .. }
+                | ToolCallEvent::CallEnd { index, .. } => index,
+            };
+            if !self.dropping {
+                *index -= self.dropped;
+            }
+            !self.dropping
+        });
         if self.one_call {
             events.retain(|event| match event {
                 ToolCallEvent::Text(_) => true,
@@ -999,6 +1054,7 @@ impl ToolCallParser {
             ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => self.parse_glm(text),
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
+            | ToolCallFormat::MiniCpm5
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4 => self.parse_invoke(text),
         }
@@ -1242,6 +1298,9 @@ impl ToolCallParser {
             ToolCallFormat::MiniMax | ToolCallFormat::DeepSeekV32 | ToolCallFormat::DeepSeekV4
         );
         let text = text.trim();
+        if self.format == ToolCallFormat::MiniCpm5 {
+            return self.emitted > 0 && text.is_empty();
+        }
         shared && self.in_block && (text.is_empty() || text == ",")
     }
 
@@ -1354,8 +1413,12 @@ impl ToolCallParser {
         };
         let attrs = &self.buffer[attrs_start..gt];
         let Some(name) = read_name(attrs, invoke.name) else {
-            // A malformed opener: drop it rather than stalling.
-            self.buffer.drain(..gt + 1);
+            // A malformed opener: drop it rather than stalling. With no
+            // block around it, it is text.
+            let opener: String = self.buffer.drain(..gt + 1).collect();
+            if self.format == ToolCallFormat::MiniCpm5 {
+                events.push(ToolCallEvent::Text(opener));
+            }
             return true;
         };
         let name = self.canonical_name(name);
@@ -1503,6 +1566,10 @@ impl ToolCallParser {
     /// a client already has.
     fn value_end(&self, start: usize, close: &str) -> Option<(usize, usize)> {
         let rest = &self.buffer[start..];
+        if self.format == ToolCallFormat::MiniCpm5 {
+            let at = start + minicpm5::value_end(rest)?;
+            return Some((at, at + close.len()));
+        }
         if let Some(full) = self.markers.value_close {
             if let Some(at) = rest.find(full) {
                 // The newline before the tag stays with the value, whose
@@ -1569,6 +1636,7 @@ impl ToolCallParser {
     /// `"1.0"` intact.
     fn convert_value(&self, tool: &str, key: &str, raw: &str, wire_says_string: bool) -> Value {
         let trimmed = match self.markers.trim_newlines {
+            TrimStyle::None if self.format == ToolCallFormat::MiniCpm5 => minicpm5::unwrapped(raw),
             TrimStyle::None => raw,
             TrimStyle::One => raw
                 .strip_prefix('\n')
@@ -1594,7 +1662,10 @@ impl ToolCallParser {
                 return value;
             }
         }
-        if matches!(self.format, ToolCallFormat::Glm47 | ToolCallFormat::MiniMax) {
+        if matches!(
+            self.format,
+            ToolCallFormat::Glm47 | ToolCallFormat::MiniMax | ToolCallFormat::MiniCpm5
+        ) {
             let text = self.tools.get(tool).is_some_and(|t| {
                 t.parameters.as_ref().is_some_and(|document| {
                     let property = document.get("properties").and_then(|p| p.get(key));
@@ -1768,21 +1839,12 @@ impl ToolCallParser {
                 ToolCallEvent::CallArguments { .. } => {}
                 ToolCallEvent::CallEnd { index, arguments } => {
                     if let Some((name, id)) = opened.remove(&index) {
-                        // Upstream's Inkling and LFM2 parsers return a call
-                        // to a tool the request did not offer
-                        // (`tests/test-chat.cpp`, "A tool that is not in
-                        // the list"; `allow_undeclared`), and so does the
-                        // stream.
-                        let any =
-                            matches!(self.format, ToolCallFormat::Inkling | ToolCallFormat::Lfm2);
-                        if any || self.known(&name) {
-                            calls.push(ToolCall {
-                                index: calls.len(),
-                                name,
-                                arguments,
-                                id,
-                            });
-                        }
+                        calls.push(ToolCall {
+                            index: calls.len(),
+                            name,
+                            arguments,
+                            id,
+                        });
                     }
                 }
             }

@@ -34,6 +34,7 @@ mod json_args;
 pub(crate) mod json_list;
 pub(crate) mod kimi;
 pub(crate) mod lfm2;
+pub(crate) mod minicpm5;
 pub(crate) mod ministral3;
 pub(crate) mod mistral_small;
 pub mod reasoning;

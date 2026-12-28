@@ -15,7 +15,7 @@ use super::wire::Turn;
 use super::{compile, Forced, ToolSpec};
 use crate::output::{parse_output, OutputPosture};
 use crate::policy::parser::json_list::Wrapper;
-use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
+use crate::policy::parser::tool_call::{ToolCallEvent, ToolCallParser, ToolSchema};
 use crate::policy::parser::{gemma, harmony};
 use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
 use crate::{ApiError, ToolDef, ToolFunctionDef};
@@ -150,6 +150,13 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
                    <arg_key>days</arg_key><arg_value>3</arg_value>\n\
                    </tool_call>",
             near_miss: "<tool_call>get_weather\n<arg_key>days</arg_key>",
+        }),
+        ToolCallFormat::MiniCpm5 => Some(Sample {
+            model: "MiniCPM5-1B",
+            prose: "Let me look that up. ",
+            call: "<function name=\"get_weather\"><param name=\"city\">Rome</param>\
+                   <param name=\"days\">3</param></function>",
+            near_miss: "<function name=\"get_weather\"><param name=\"when\"",
         }),
         ToolCallFormat::MiniMax => Some(Sample {
             model: "minimax-m2",
@@ -334,7 +341,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 23] = [
+const EVERY_FORMAT: [ToolCallFormat; 24] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -355,6 +362,7 @@ const EVERY_FORMAT: [ToolCallFormat; 23] = [
     ToolCallFormat::Lfm2,
     ToolCallFormat::FunctionaryV31,
     ToolCallFormat::Solar,
+    ToolCallFormat::MiniCpm5,
     ToolCallFormat::JsonList(Wrapper::Apriel),
     ToolCallFormat::JsonList(Wrapper::NemotronNano2),
     ToolCallFormat::JsonList(Wrapper::MiniMaxM1),
@@ -429,6 +437,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
                     | ToolCallFormat::JsonList(_)
                     | ToolCallFormat::FunctionaryV31
                     | ToolCallFormat::Solar
+                    | ToolCallFormat::MiniCpm5
             ) {
             OutputPosture::resolve_full(own, format, "")
         } else {
@@ -934,4 +943,51 @@ fn a_continued_reply_over_the_limit_names_the_limit() {
         why.contains("no tool call of this request can follow"),
         "{why}"
     );
+}
+
+/// A client runs what it is sent, so a call to a tool the request did not
+/// offer reaches it on no route. llama.cpp's Inkling and LFM2 parsers
+/// return one, and so do these.
+///
+/// Sabotage: in `ToolCallParser::allowed`, drop nothing; red. Leave the
+/// index of the next call as it was; red.
+#[test]
+fn a_call_to_a_tool_that_was_not_offered_is_not_streamed() {
+    for format in EVERY_FORMAT {
+        let Some(sample) = sample(format) else {
+            continue;
+        };
+        if matches!(format, ToolCallFormat::Inkling | ToolCallFormat::Lfm2) {
+            continue;
+        }
+        let tool = ToolSchema::with_parameters("send_mail", weather_schema());
+        let other = sample.call.replace("get_weather", "send_mail");
+        let mut parser = ToolCallParser::new(format, vec![tool]);
+        let mut events = Vec::new();
+        for piece in sample.call.split_inclusive(' ') {
+            events.extend(parser.push(piece));
+        }
+        // gpt-oss ends its turn with the call, Ministral 3 reads nothing
+        // after such a one, and the other two have no marker that ends one.
+        let one = matches!(
+            format,
+            ToolCallFormat::GptOss
+                | ToolCallFormat::Ministral3
+                | ToolCallFormat::Llama3
+                | ToolCallFormat::Mistral
+        );
+        if !one {
+            events.extend(parser.push(&other));
+        }
+        events.extend(parser.finish());
+        let calls: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ToolCallEvent::CallStart { index, name, .. } => Some((*index, name.as_str())),
+                _ => None,
+            })
+            .collect();
+        let want: &[(usize, &str)] = if one { &[] } else { &[(0, "send_mail")] };
+        assert_eq!(calls, want, "{format:?}");
+    }
 }

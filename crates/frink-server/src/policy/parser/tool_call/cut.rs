@@ -237,8 +237,10 @@ impl ToolCallParser {
     /// A value as far as it was written. A string's closing tag, if part
     /// of it has arrived, is still text: that it closes is not certain.
     fn cut_value(&self, tool: &str, key: &str, raw: &str, wire_says_string: bool) -> String {
+        let whole = raw;
         let raw = match self.markers.trim_newlines {
             TrimStyle::One => raw.strip_prefix('\n').unwrap_or(raw),
+            TrimStyle::None if self.format == ToolCallFormat::MiniCpm5 => minicpm5::unwrapped(raw),
             TrimStyle::None => raw,
         };
         let schema = self.tools.get(tool);
@@ -253,6 +255,12 @@ impl ToolCallParser {
             };
         if !string {
             json_prefix(raw.trim_start()).0.to_string()
+        } else if self.format == ToolCallFormat::MiniCpm5
+            && whole != minicpm5::CDATA_OPEN
+            && minicpm5::CDATA_OPEN.starts_with(whole)
+        {
+            // Whether it is text or CDATA is not certain.
+            String::new()
         } else if raw.is_empty() && self.markers.trim_newlines == TrimStyle::One {
             // The newline before the value has not arrived.
             String::new()
@@ -407,6 +415,8 @@ impl ToolCallParser {
                         .is_some_and(|list| self.unnamed_list(list))
             }
             ToolCallFormat::Gemma4 => self.cut_gemma(body) == Ok(None),
+            // Its opener is the start of the tag that names the tool.
+            ToolCallFormat::MiniCpm5 => !body.contains('>'),
             ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => {
                 let name = body.split('<').next().unwrap_or(body);
                 !name.contains(char::is_whitespace) && "<arg_key>".starts_with(&body[name.len()..])

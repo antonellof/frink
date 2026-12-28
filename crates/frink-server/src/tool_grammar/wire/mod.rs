@@ -44,6 +44,7 @@ mod json;
 mod lfm2;
 mod ling3;
 pub(super) mod m3;
+mod minicpm5;
 mod named;
 mod pairs;
 mod tagged;
@@ -121,6 +122,8 @@ enum Shape {
     Inkling,
     /// LFM2's Python-like list of calls.
     Python,
+    /// MiniCPM5's elements, whose text values may be CDATA.
+    Cdata,
     /// JSON calls between tags of the family's own.
     Wrapped(Wrapper),
 }
@@ -159,6 +162,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         | ToolCallFormat::FunctionaryV31
         | ToolCallFormat::Solar => Ok(Shape::Headed),
         ToolCallFormat::Lfm2 => Ok(Shape::Python),
+        ToolCallFormat::MiniCpm5 => Ok(Shape::Cdata),
         ToolCallFormat::JsonList(wrapper) => Ok(Shape::Wrapped(wrapper)),
         // The one that stays refused, for a reason about the format
         // rather than about effort.
@@ -212,6 +216,7 @@ pub(super) fn build_root(
             Shape::Named => named::named_root(builder, tools, turn),
             Shape::Headed => headed::headed_root(builder, format, tools, turn),
             Shape::Python => lfm2::lfm2_root(builder, tools, turn),
+            Shape::Cdata => minicpm5::minicpm5_root(builder, tools, turn),
             Shape::Bare => json::llama_root(builder, tools, turn),
             Shape::Elements if format == ToolCallFormat::MiniMaxM3 => {
                 m3::m3_auto_root(builder, tools, turn.parallel)
@@ -249,6 +254,7 @@ fn forced_root(
         Shape::Headed => headed::headed_root(builder, format, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),
         Shape::Python => lfm2::lfm2_root(builder, tools, turn),
+        Shape::Cdata => minicpm5::minicpm5_root(builder, tools, turn),
     }
 }
 

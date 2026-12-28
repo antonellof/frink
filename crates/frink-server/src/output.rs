@@ -370,6 +370,13 @@ fn extract_tool_calls(
             | ToolCallFormat::GptOss
             | ToolCallFormat::Gemma4
             | ToolCallFormat::JsonList(_)
+            | ToolCallFormat::MiniCpm5
+            | ToolCallFormat::MiniMax
+            | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::DeepSeekV4
+            | ToolCallFormat::Glm47
+            | ToolCallFormat::Ling3
+            | ToolCallFormat::Qwen3Coder
     );
     if tools.is_empty()
         || !(bare_llama_call || channels || ToolCallParser::text_may_contain_call(text))

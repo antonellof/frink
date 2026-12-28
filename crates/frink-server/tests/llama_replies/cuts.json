@@ -253,6 +253,14 @@
       "format": "solar",
       "prompt": "",
       "output": "Ok.<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}<|tool_call:end|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"text\": \"b\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "minicpm5",
+      "template": "openbmb-MiniCPM5-1B",
+      "format": "minicpm5",
+      "reasoning": "qwen3",
+      "prompt": "<|im_start|>assistant\n<think>\n",
+      "output": "Hm.\n</think>\n\nOk.<function name=\"put\"><param name=\"text\"><![CDATA[a \"q\"\n</param>]]></param><param name=\"ok\">true</param><param name=\"obj\">{\"a\": \"x\", \"b\": [1, 2]}</param></function>\n<function name=\"put\"><param name=\"text\">b</param></function><function name=\"go\"></function>"
     }
   ]
 }
