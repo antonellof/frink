@@ -30,6 +30,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **So are the calls of GLM 4.6 and 4.7, Laguna, Spark 2.5, MiniMax-M2 and
   DeepSeek V3.2 and V4** (#898). The text between the tags is measured on
   the template, as llama.cpp measures it.
+- **So are Mistral Nemo's** (#898), and its list is recognised by the
+  template, not only by the served name. Text after the list is returned; it
+  was dropped.
 
 ### Changed
 

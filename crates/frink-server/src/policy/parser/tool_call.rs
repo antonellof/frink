@@ -1451,7 +1451,7 @@ impl ToolCallParser {
         let Some(index) = text.find(marker) else {
             return (text.to_string(), Vec::new());
         };
-        let normal = text[..index].to_string();
+        let mut normal = text[..index].to_string();
         let rest = text[index + marker.len()..].trim_start();
         let Some(end) = json_array_end(rest) else {
             let mut calls = Vec::new();
@@ -1463,14 +1463,20 @@ impl ToolCallParser {
             }
             return (normal, calls);
         };
-        let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&rest[..end]) else {
-            return (text.to_string(), Vec::new());
-        };
         let mut calls = Vec::new();
-        for item in items {
-            if let Some(call) = self.call_from_value(&item, calls.len()) {
-                calls.push(call);
+        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&rest[..end]) {
+            for item in items {
+                calls.extend(self.call_from_value(&item, calls.len()));
             }
+        } else {
+            let list = rest[..end].strip_prefix('[');
+            let list = list.and_then(|list| list.strip_suffix(']'));
+            if list.is_none_or(|list| self.cut_list(list, &mut calls) != cut::Tail::Read) {
+                return (text.to_string(), Vec::new());
+            }
+        }
+        if !rest[end..].trim().is_empty() {
+            normal.push_str(&rest[end..]);
         }
         (normal, calls)
     }
@@ -1603,7 +1609,14 @@ impl ToolCallParser {
     }
 
     fn call_from_json(&self, text: &str, index: usize) -> Option<ToolCall> {
-        let value: Value = serde_json::from_str(text).ok()?;
+        let value: Value = serde_json::from_str(text).ok().or_else(|| {
+            // llama.cpp's Mistral grammar writes the comma before an id and
+            // may then leave the id out.
+            let body = text.trim_end().strip_suffix('}')?.trim_end();
+            let body = body.strip_suffix(',')?;
+            let mistral = self.format == ToolCallFormat::Mistral;
+            mistral.then(|| serde_json::from_str(&format!("{body}}}")).ok())?
+        })?;
         self.call_from_value(&value, index)
     }
 

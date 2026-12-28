@@ -1,0 +1,153 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "plain text",
+   "output": "Hello, world!\nWhat's up? \n"
+  },
+  {
+   "name": "one call",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "typed call",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}, \"id\": \"call00002\"}]"
+  },
+  {
+   "name": "no arguments",
+   "output": "[TOOL_CALLS][{\"name\": \"ping\", \"arguments\": {}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "two calls",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"call00001\"}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}, \"id\": \"call00002\"}]"
+  },
+  {
+   "name": "text before a call",
+   "output": "Let me look.\n\n[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "text after a call",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"call00001\"}] Done."
+  },
+  {
+   "name": "space after the call",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"call00001\"}]\n"
+  },
+  {
+   "name": "space after the marker",
+   "output": "[TOOL_CALLS] [{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "a comma and no id",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, }]"
+  },
+  {
+   "name": "two calls, a comma and no id",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"},}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}, \"id\": \"call00002\"}]"
+  },
+  {
+   "name": "no id",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]"
+  },
+  {
+   "name": "a number for an id",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": 7}]"
+  },
+  {
+   "name": "space inside",
+   "output": "[TOOL_CALLS][\n {\"name\" : \"get_weather\" , \"arguments\" : { \"city\" : \"Rome\" } , \"id\" : \"a\" } ]"
+  },
+  {
+   "name": "nested arguments",
+   "output": "[TOOL_CALLS][{\"name\": \"put\", \"arguments\": {\"obj\": {\"a\": \"x\", \"b\": [1, 2]}, \"ok\": true}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "a bracket in a string",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"a]}, [\\\"b\\\"\"}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "a comma and a brace in a string",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"x, }\"}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "the marker alone",
+   "output": "[TOOL_CALLS]"
+  },
+  {
+   "name": "an undeclared argument",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\", \"zone\": 1}, \"id\": \"call00001\"}]"
+  },
+  {
+   "name": "a missing argument",
+   "output": "[TOOL_CALLS][{\"name\": \"get_weather\", \"arguments\": {\"days\": 1}, \"id\": \"call00001\"}]"
+  }
+ ]
+}

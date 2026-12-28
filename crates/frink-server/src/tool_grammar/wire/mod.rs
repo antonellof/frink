@@ -185,6 +185,7 @@ pub(super) fn build_root(
     } else {
         match shape {
             Shape::Json { array: false } => json::hermes_auto_root(builder, tools, turn.parallel),
+            Shape::Json { array: true } => json::mistral_auto_root(builder, tools, turn.parallel),
             Shape::Named => named::named_root(builder, tools, turn),
             Shape::Bare => json::llama_root(builder, tools, turn),
             Shape::Elements => tagged::tagged_root(builder, turn.framing, tools, turn.parallel),

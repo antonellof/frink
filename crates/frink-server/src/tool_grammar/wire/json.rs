@@ -68,6 +68,27 @@ pub(super) fn hermes_auto_root(
     ))
 }
 
+/// An id: a JSON string or number, as `json_string` and `json_number` in
+/// `common/peg-parser.cpp` spell them.
+const CALL_ID: &str = r#""\"" ( [^"\\] | "\\" ( ["\\/ bfnrt] | "u" [0-9a-fA-F]{4} ) )* "\"" | "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)? (("e" | "E") [+-]? [0-9]+)?"#;
+
+/// Mistral Nemo's list under `tool_choice: "auto"`: `[TOOL_CALLS][{…}]`,
+/// each call with the id its template writes.
+pub(super) fn mistral_auto_root(
+    builder: &mut GrammarBuilder,
+    tools: &[ToolSpec<'_>],
+    parallel: bool,
+) -> Result<(String, LazyTriggers), ApiError> {
+    let open = ToolCallFormat::Mistral.markers().open;
+    let id = builder.add_rule("call-id", CALL_ID);
+    debug_assert_eq!(id, "call-id", "MISTRAL names this rule");
+    let calls = calls(builder, tools, &MISTRAL, parallel)?;
+    Ok((
+        block(open, &format!(r#"space "[" {calls} "]" space"#), ""),
+        auto_trigger(open)?,
+    ))
+}
+
 /// Where a Llama 3.x call begins: upstream's two triggers
 /// (`common/chat-auto-parser-generator.cpp`, for a template that writes no
 /// marker). `<|python_tag|>` before one is the text's.
@@ -101,16 +122,29 @@ struct Spelling {
     /// What may stand before the name.
     lead: &'static str,
     arguments: &'static str,
+    /// What may stand after the arguments.
+    tail: &'static str,
 }
 
 const HERMES: Spelling = Spelling {
     lead: "",
     arguments: "arguments",
+    tail: "",
+};
+
+/// The comma is not the id's: upstream's rule has one before an id that may
+/// be left out (`standard_json_tools`, `common/chat-peg-parser.cpp`).
+/// `call-id` is [`CALL_ID`].
+const MISTRAL: Spelling = Spelling {
+    lead: "",
+    arguments: "arguments",
+    tail: r#" "," space ("\"id\"" space ":" space call-id)? space"#,
 };
 
 const LLAMA: Spelling = Spelling {
     lead: r#"("\"type\"" space ":" space "\"function\"" space "," space)? "#,
     arguments: "parameters",
+    tail: "",
 };
 
 /// One call, or with `parallel` several with commas between them.
@@ -133,7 +167,11 @@ fn calls(
 fn call_rule(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-    Spelling { lead, arguments }: &Spelling,
+    Spelling {
+        lead,
+        arguments,
+        tail,
+    }: &Spelling,
 ) -> Result<String, ApiError> {
     let mut alternatives = Vec::with_capacity(tools.len());
     for tool in tools {
@@ -141,7 +179,7 @@ fn call_rule(
             .add_schema_value(&format!("tool-{}-args", tool.name), parameters(tool))
             .map_err(|e| schema_refused(tool.name, &e))?;
         let body = format!(
-            r#""{{" space {lead}"\"name\"" space ":" space "\"{name}\"" space "," space "\"{arguments}\"" space ":" space {args} space "}}""#,
+            r#""{{" space {lead}"\"name\"" space ":" space "\"{name}\"" space "," space "\"{arguments}\"" space ":" space {args} space{tail} "}}""#,
             name = tool.name,
         );
         alternatives.push(builder.add_rule(&format!("tool-{}-call", tool.name), &body));
