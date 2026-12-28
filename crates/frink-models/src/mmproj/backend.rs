@@ -18,7 +18,7 @@
 
 use half::f16;
 
-use frink_core::attention::ggml_fa::bidirectional::bidirectional_attention;
+use frink_core::attention::ggml_fa::bidirectional::{bidirectional_attention, EncoderMask};
 
 use super::config::{MmprojError, Qkv};
 use super::ops::{gelu_quick_row, mul_mat_f16, Cols, Linear, Matrix, Norm, NormKind, VisionRope};
@@ -269,11 +269,11 @@ impl VisionOps for Host {
             q,
             k,
             v,
-            n_head,
+            (n_head, n_head),
             d_head,
             counts,
             1.0 / (d_head as f32).sqrt(),
-            window_ends,
+            window_ends.map_or(EncoderMask::None, EncoderMask::Windows),
         ))
     }
 
