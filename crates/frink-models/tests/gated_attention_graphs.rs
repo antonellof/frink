@@ -64,7 +64,7 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    assert_all_three_paths_match, assert_kl, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::attn_gate::{GateAct, GateWidth};
@@ -421,7 +421,7 @@ fn report_kl_against_llama_cpp() {
         let kl = kl_vs_golden(&got, golden);
         let worst = worst_vs(&got, golden);
         println!("| `{name}` | {kl:.2e} | {worst:.2e} |");
-        assert!(kl < kl_line, "{name}: KL {kl}");
+        assert_kl(name, kl, kl_line);
     }
 }
 

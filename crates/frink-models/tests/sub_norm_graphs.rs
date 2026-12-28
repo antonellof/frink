@@ -54,7 +54,7 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    assert_all_three_paths_match, assert_kl, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::config::RopeLayout;
@@ -130,7 +130,7 @@ fn report_kl_against_llama_cpp() {
     let kl = kl_vs_golden(&got, &BITNET_GOLDEN);
     let worst = worst_vs(&got, &BITNET_GOLDEN);
     println!("| `{BITNET}` | {kl:.2e} | {worst:.2e} |");
-    assert!(kl < 1e-8, "{BITNET}: KL {kl}");
+    assert_kl(BITNET, kl, 1e-8);
 }
 
 /// What the loader resolved, value by value: the fact, the two

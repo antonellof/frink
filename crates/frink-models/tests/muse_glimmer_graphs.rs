@@ -48,8 +48,8 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, kl_vs_golden, load_graph_fixture, worst_vs,
-    GRAPH_PROMPT,
+    assert_all_three_paths_match, assert_kl, graph_caches, kl_vs_golden, load_graph_fixture,
+    worst_vs, GRAPH_PROMPT,
 };
 use frink_models::norm::NormOp;
 use frink_models::rope_layers::RopeLayers;
@@ -176,7 +176,7 @@ fn report_kl_against_llama_cpp() {
     let kl = kl_vs_golden(&got, &MUSE_GOLDEN);
     let worst = worst_vs(&got, &MUSE_GOLDEN);
     println!("| `muse-glimmer` | {kl:.2e} | {worst:.2e} |");
-    assert!(kl < 1e-8, "muse-glimmer: KL {kl}");
+    assert_kl(MUSE, kl, 1e-8);
 }
 
 /// The two norm facts reached the config, and they are two different
