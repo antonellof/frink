@@ -28,6 +28,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   model wrote, on the three K2 templates, and held to their schema under
   `tool_choice: "auto"` with llama.cpp's grammar. Their markup came back as
   text before.
+- **Mistral Small 3.2's tool calls** (#898), in the same way. llama.cpp at
+  the pin fails on them when the checkpoint names its end token; frink reads
+  what the template writes.
 
 ### Fixed
 

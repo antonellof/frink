@@ -44,6 +44,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/Kimi-K2-Thinking.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M2.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M3.json"),
+    include_str!("../../tests/llama_replies/continued/Mistral-Small-3.2-24B-Instruct-2506.json"),
     include_str!("../../tests/llama_replies/continued/Qwen-Qwen3-0.6B.json"),
     include_str!("../../tests/llama_replies/continued/Qwen3-Coder.json"),
     include_str!("../../tests/llama_replies/continued/Qwen3.5-4B.json"),
@@ -341,7 +342,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         Gemma4 => MuseGlimmer,
         MuseGlimmer => Inkling,
         Inkling => KimiK2,
-        KimiK2 => return None,
+        KimiK2 => MistralSmall32,
+        MistralSmall32 => return None,
     })
 }
 

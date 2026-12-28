@@ -2,7 +2,7 @@
 //! has arrived of them can go out before the call ends.
 //!
 //! Shared by the formats that name the tool in a header and then write its
-//! arguments ([`super::ministral3`], [`super::kimi`]), as they share
+//! arguments ([`super::ministral3`], [`super::headed`]), as they share
 //! `p.tool_args(p.json())` in llama.cpp.
 
 /// `std::isspace` in the C locale.

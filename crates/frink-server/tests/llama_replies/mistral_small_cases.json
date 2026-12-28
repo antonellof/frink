@@ -1,0 +1,158 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "text",
+   "output": "Hello."
+  },
+  {
+   "name": "one call",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "text before",
+   "output": "Ok.[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "two calls",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}[TOOL_CALLS]get_weather[CALL_ID]abcdefghj[ARGS]{\"city\": \"Oslo\", \"days\": 3}"
+  },
+  {
+   "name": "space between calls",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"} [TOOL_CALLS]get_weather[CALL_ID]abcdefghj[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "newline between calls",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}\n[TOOL_CALLS]get_weather[CALL_ID]abcdefghj[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "no id",
+   "output": "[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "short id",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abc[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "empty id",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID][ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "text after",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}Done."
+  },
+  {
+   "name": "space after",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"} "
+  },
+  {
+   "name": "space before the arguments",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS] {\"city\": \"Rome\"}"
+  },
+  {
+   "name": "not offered",
+   "output": "[TOOL_CALLS]nope[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "no arguments",
+   "output": "[TOOL_CALLS]ping[CALL_ID]abcdefghi[ARGS]{}"
+  },
+  {
+   "name": "arguments that are a list",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS][\"Rome\"]"
+  },
+  {
+   "name": "not json",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{city: Rome}"
+  },
+  {
+   "name": "bare json list",
+   "output": "[TOOL_CALLS] [{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"abcdefghi\"}]"
+  },
+  {
+   "name": "args twice",
+   "output": "[TOOL_CALLS]get_weather[ARGS][CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "args twice, no id",
+   "output": "[TOOL_CALLS]get_weather[ARGS][ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "think text",
+   "output": "[THINK]Hm.[/THINK]Ok.[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}"
+  },
+  {
+   "name": "one call allowed",
+   "output": "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\": \"Rome\"}[TOOL_CALLS]get_weather[CALL_ID]abcdefghj[ARGS]{\"city\": \"Oslo\", \"days\": 3}",
+   "parallel_tool_calls": false
+  }
+ ]
+}

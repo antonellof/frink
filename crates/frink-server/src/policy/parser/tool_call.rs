@@ -76,9 +76,11 @@ use serde_json::{Map, Value};
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
+use crate::policy::parser::headed;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::kimi;
 use crate::policy::parser::ministral3;
+use crate::policy::parser::mistral_small;
 use crate::policy::parser::reasoning::{
     atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
     AtemBoundary, ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
@@ -209,6 +211,9 @@ pub enum ToolCallFormat {
     /// Kimi K2's section of calls, read by [`super::kimi`]. The template
     /// selects it.
     KimiK2,
+    /// Mistral Small 3.2's `[TOOL_CALLS]NAME[CALL_ID]ID[ARGS]{…}`, read by
+    /// [`super::mistral_small`]. The template selects it.
+    MistralSmall32,
 }
 
 /// Every marker that means "a tool call may be starting", across all
@@ -269,6 +274,16 @@ impl ToolCallFormat {
             ToolCallFormat::MuseGlimmer => "muse_glimmer",
             ToolCallFormat::Inkling => "inkling",
             ToolCallFormat::KimiK2 => "kimi_k2",
+            ToolCallFormat::MistralSmall32 => "mistral_small_3_2",
+        }
+    }
+
+    /// How [`headed`] reads this format, if it does.
+    fn dialect(self) -> Option<&'static headed::Dialect> {
+        match self {
+            ToolCallFormat::KimiK2 => Some(&kimi::DIALECT),
+            ToolCallFormat::MistralSmall32 => Some(&mistral_small::DIALECT),
+            _ => None,
         }
     }
 
@@ -292,6 +307,7 @@ impl ToolCallFormat {
             "muse_glimmer" => Some(ToolCallFormat::MuseGlimmer),
             "inkling" => Some(ToolCallFormat::Inkling),
             "kimi_k2" => Some(ToolCallFormat::KimiK2),
+            "mistral_small_3_2" => Some(ToolCallFormat::MistralSmall32),
             _ => None,
         }
     }
@@ -371,6 +387,7 @@ impl ToolCallFormat {
             // that makes one a call comes after a name.
             ToolCallFormat::Inkling => None,
             ToolCallFormat::KimiK2 => Some(kimi::CALL_OPEN),
+            ToolCallFormat::MistralSmall32 => Some(ministral3::CALL_OPEN),
         }
     }
 
@@ -395,6 +412,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::GptOss
                 | ToolCallFormat::Ministral3
                 | ToolCallFormat::KimiK2
+                | ToolCallFormat::MistralSmall32
         )
     }
 
@@ -404,7 +422,9 @@ impl ToolCallFormat {
     /// id says that it is the same one.
     pub fn calls_bring_an_id(self) -> bool {
         match self {
-            ToolCallFormat::Mistral | ToolCallFormat::KimiK2 => true,
+            ToolCallFormat::Mistral | ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => {
+                true
+            }
             ToolCallFormat::Qwen25
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
@@ -429,7 +449,10 @@ impl ToolCallFormat {
     pub fn reads_whole_reply(self) -> bool {
         matches!(
             self,
-            ToolCallFormat::Inkling | ToolCallFormat::Ministral3 | ToolCallFormat::KimiK2
+            ToolCallFormat::Inkling
+                | ToolCallFormat::Ministral3
+                | ToolCallFormat::KimiK2
+                | ToolCallFormat::MistralSmall32
         )
     }
 
@@ -457,6 +480,7 @@ impl ToolCallFormat {
             ToolCallFormat::Ministral3 => Markers::block(ministral3::CALL_OPEN, ""),
             // The id and the arguments marker after it are `super::kimi`'s.
             ToolCallFormat::KimiK2 => Markers::block(kimi::CALL_OPEN, kimi::CALL_CLOSE),
+            ToolCallFormat::MistralSmall32 => Markers::block(ministral3::CALL_OPEN, ""),
             ToolCallFormat::Gemma4 => Markers::block(gemma::BLOCK_OPEN, gemma::BLOCK_CLOSE),
             ToolCallFormat::GptOss => Markers::block("<|channel|>", "<|call|>"),
             // The element grammar is scanned by `parse_m3` rather than
@@ -736,8 +760,8 @@ pub struct ToolCallParser {
     inkling: Calls,
     /// Ministral 3 only: the call reader.
     ministral3: ministral3::Calls,
-    /// Kimi K2 only: the call reader.
-    kimi: kimi::Calls,
+    /// Kimi K2 and Mistral Small 3.2 only: the call reader.
+    headed: Option<headed::Calls>,
     /// gpt-oss only: the call reader.
     harmony: harmony::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
@@ -807,7 +831,7 @@ impl ToolCallParser {
             llama: llama::Place::default(),
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
-            kimi: kimi::Calls::default(),
+            headed: format.dialect().map(headed::Calls::new),
             harmony: harmony::Calls::default(),
             one_call: false,
             ended: false,
@@ -895,7 +919,8 @@ impl ToolCallParser {
             | ToolCallFormat::Inkling
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
-            | ToolCallFormat::KimiK2 => {
+            | ToolCallFormat::KimiK2
+            | ToolCallFormat::MistralSmall32 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
@@ -942,11 +967,13 @@ impl ToolCallParser {
                 let names = self.tools.keys().map(String::as_str);
                 self.ministral3.push(&chunk, names, &mut events);
             }
-            ToolCallFormat::KimiK2 => {
+            ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => {
                 let chunk = std::mem::take(&mut self.buffer);
                 let tools = &self.tools;
                 let offered = |name: &str| offers(tools, name);
-                self.kimi.push(&chunk, offered, &mut events);
+                if let Some(calls) = &mut self.headed {
+                    calls.push(&chunk, offered, &mut events);
+                }
             }
             ToolCallFormat::GptOss => {
                 let chunk = std::mem::take(&mut self.buffer);
@@ -991,10 +1018,10 @@ impl ToolCallParser {
             self.ministral3.finish(&mut events);
             return events;
         }
-        if self.format == ToolCallFormat::KimiK2 {
-            self.last_has_id = self.kimi.has_call();
-            self.last_is_cut = self.kimi.in_a_call();
-            self.kimi.finish(&mut events);
+        if let Some(calls) = &mut self.headed {
+            self.last_has_id = calls.last_has_id();
+            self.last_is_cut = calls.in_a_call();
+            calls.finish(&mut events);
             return events;
         }
         if self.format == ToolCallFormat::GptOss {

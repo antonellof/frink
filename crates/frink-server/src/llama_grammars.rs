@@ -332,6 +332,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/Kimi-K2-Thinking.json"),
             "kimi-k2",
         ),
+        (
+            include_str!("../tests/llama_grammars/Mistral-Small-3.2-24B-Instruct-2506.jinja"),
+            include_str!("../tests/llama_grammars/Mistral-Small-3.2-24B-Instruct-2506.json"),
+            "mistral-small-3.2",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -538,6 +543,21 @@ const DIFFER: &[&str] = &[
     "kimi-k2/continue: answer, required: only one of the two waits for a trigger",
     "kimi-k2/continue: thought and answer, required: only one of the two waits for a trigger",
     "kimi-k2/continue: closed thought, required: only one of the two waits for a trigger",
+    "mistral-small-3.2/schema: integer range: free",
+    "mistral-small-3.2/schema: unanchored pattern: free",
+    "mistral-small-3.2/schema: broken pattern: free",
+    "mistral-small-3.2/schema: email format: free",
+    "mistral-small-3.2/schema: allOf: free",
+    "mistral-small-3.2/schema: not: free",
+    "mistral-small-3.2/required: only one of the two waits for a trigger",
+    "mistral-small-3.2/required, one call: only one of the two waits for a trigger",
+    "mistral-small-3.2/named: only one of the two waits for a trigger",
+    "mistral-small-3.2/continue: thought: 501",
+    "mistral-small-3.2/continue: thought, required: 501",
+    "mistral-small-3.2/continue: answer, required: only one of the two waits for a trigger",
+    "mistral-small-3.2/continue: thought and answer: 501",
+    "mistral-small-3.2/continue: thought and answer, required: 501",
+    "mistral-small-3.2/continue: closed thought, required: 501",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -579,7 +599,6 @@ const FREE: &[&str] = &[
     "LFM2.5-Instruct",
     "LFM2.5-VL",
     "MiniMax-M1",
-    "Mistral-Small-3.2-24B-Instruct-2506",
     "NVIDIA-Nemotron-Nano-v2",
     "OVHaiLLM-Olala-v1.0-mini",
     "deepseek-ai-DeepSeek-R1-Distill-Qwen-32B",

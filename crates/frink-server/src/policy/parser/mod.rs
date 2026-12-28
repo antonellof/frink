@@ -25,12 +25,14 @@
 
 pub(crate) mod gemma;
 pub(crate) mod harmony;
+pub(crate) mod headed;
 #[cfg(test)]
 mod hostile;
 pub(crate) mod inkling;
 mod json_args;
 pub(crate) mod kimi;
 pub(crate) mod ministral3;
+pub(crate) mod mistral_small;
 pub mod reasoning;
 #[cfg(test)]
 mod reasoning_agreement;
