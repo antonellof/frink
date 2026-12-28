@@ -77,6 +77,7 @@ use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
+use crate::policy::parser::kimi;
 use crate::policy::parser::ministral3;
 use crate::policy::parser::reasoning::{
     atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
@@ -98,6 +99,11 @@ pub struct ToolCall {
     /// The id the model wrote the call, once it is whole. Only where
     /// [`ToolCallFormat::calls_bring_an_id`].
     pub id: Option<String>,
+}
+
+/// See [`ToolCallParser::known`].
+fn offers(tools: &BTreeMap<String, ToolSchema>, name: &str) -> bool {
+    tools.contains_key(name) || name.contains(':')
 }
 
 /// A call's id as the model wrote it: llama.cpp takes a number too.
@@ -200,12 +206,15 @@ pub enum ToolCallFormat {
     /// stage ([`super::ReasoningFormat::Inkling`]) decides which blocks
     /// are calls and forwards each whole; this reads them back.
     Inkling,
+    /// Kimi K2's section of calls, read by [`super::kimi`]. The template
+    /// selects it.
+    KimiK2,
 }
 
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 14] = [
+pub const TOOL_MARKERS: [&str; 16] = [
     "<tool_call>",
     "<function=",
     "<|python_tag|>",
@@ -220,6 +229,8 @@ pub const TOOL_MARKERS: [&str; 14] = [
     "to=functions.",
     "<atem:function_calls>",
     inkling::TOOL_JSON,
+    kimi::SECTION_OPEN,
+    kimi::CALL_OPEN,
 ];
 
 /// MiniMax-M3's namespace prefix, in front of every structural tag.
@@ -257,6 +268,7 @@ impl ToolCallFormat {
             ToolCallFormat::Gemma4 => "gemma4",
             ToolCallFormat::MuseGlimmer => "muse_glimmer",
             ToolCallFormat::Inkling => "inkling",
+            ToolCallFormat::KimiK2 => "kimi_k2",
         }
     }
 
@@ -279,6 +291,7 @@ impl ToolCallFormat {
             "gemma4" => Some(ToolCallFormat::Gemma4),
             "muse_glimmer" => Some(ToolCallFormat::MuseGlimmer),
             "inkling" => Some(ToolCallFormat::Inkling),
+            "kimi_k2" => Some(ToolCallFormat::KimiK2),
             _ => None,
         }
     }
@@ -357,6 +370,7 @@ impl ToolCallFormat {
             // `<|message_model|>` opens every block, and the marker
             // that makes one a call comes after a name.
             ToolCallFormat::Inkling => None,
+            ToolCallFormat::KimiK2 => Some(kimi::CALL_OPEN),
         }
     }
 
@@ -380,6 +394,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::MuseGlimmer
                 | ToolCallFormat::GptOss
                 | ToolCallFormat::Ministral3
+                | ToolCallFormat::KimiK2
         )
     }
 
@@ -389,7 +404,7 @@ impl ToolCallFormat {
     /// id says that it is the same one.
     pub fn calls_bring_an_id(self) -> bool {
         match self {
-            ToolCallFormat::Mistral => true,
+            ToolCallFormat::Mistral | ToolCallFormat::KimiK2 => true,
             ToolCallFormat::Qwen25
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
@@ -412,7 +427,10 @@ impl ToolCallFormat {
     /// not: it decides what is text, so its text is kept as written and
     /// no other format is tried on the reply after it.
     pub fn reads_whole_reply(self) -> bool {
-        matches!(self, ToolCallFormat::Inkling | ToolCallFormat::Ministral3)
+        matches!(
+            self,
+            ToolCallFormat::Inkling | ToolCallFormat::Ministral3 | ToolCallFormat::KimiK2
+        )
     }
 
     /// Whether this format's parser has to be told where the turn
@@ -437,6 +455,8 @@ impl ToolCallFormat {
             // The name and `[ARGS]` after the opener are
             // `super::ministral3`'s.
             ToolCallFormat::Ministral3 => Markers::block(ministral3::CALL_OPEN, ""),
+            // The id and the arguments marker after it are `super::kimi`'s.
+            ToolCallFormat::KimiK2 => Markers::block(kimi::CALL_OPEN, kimi::CALL_CLOSE),
             ToolCallFormat::Gemma4 => Markers::block(gemma::BLOCK_OPEN, gemma::BLOCK_CLOSE),
             ToolCallFormat::GptOss => Markers::block("<|channel|>", "<|call|>"),
             // The element grammar is scanned by `parse_m3` rather than
@@ -683,6 +703,9 @@ pub struct ToolCallParser {
     /// Whether the last call of the finished reply brought its own id
     /// ([`ToolCall::id`]).
     last_has_id: bool,
+    /// Whether the reply ended inside the last call, where its id came
+    /// before its arguments.
+    last_is_cut: bool,
     /// Set while a streamed call is open.
     open: Option<OpenCall>,
     /// MiniMax-M3 only: whether the buffer's head is a wrapper that has
@@ -713,6 +736,8 @@ pub struct ToolCallParser {
     inkling: Calls,
     /// Ministral 3 only: the call reader.
     ministral3: ministral3::Calls,
+    /// Kimi K2 only: the call reader.
+    kimi: kimi::Calls,
     /// gpt-oss only: the call reader.
     harmony: harmony::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
@@ -771,6 +796,7 @@ impl ToolCallParser {
             },
             emitted: 0,
             last_has_id: false,
+            last_is_cut: false,
             open: None,
             m3_in_block: false,
             in_block: false,
@@ -781,6 +807,7 @@ impl ToolCallParser {
             llama: llama::Place::default(),
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
+            kimi: kimi::Calls::default(),
             harmony: harmony::Calls::default(),
             one_call: false,
             ended: false,
@@ -811,6 +838,12 @@ impl ToolCallParser {
     /// See [`ToolCall::id`], of the last call once the reply ended.
     pub(crate) fn last_has_id(&self) -> bool {
         self.last_has_id
+    }
+
+    /// Whether the last call has its id and more of its arguments may
+    /// follow, once the reply ended.
+    pub(crate) fn last_is_cut(&self) -> bool {
+        self.last_is_cut
     }
 
     /// Whether `text` could contain a call in *any* known format.
@@ -861,7 +894,8 @@ impl ToolCallParser {
             | ToolCallFormat::GptOss
             | ToolCallFormat::Inkling
             | ToolCallFormat::Llama3
-            | ToolCallFormat::Ministral3 => {
+            | ToolCallFormat::Ministral3
+            | ToolCallFormat::KimiK2 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
@@ -908,6 +942,12 @@ impl ToolCallParser {
                 let names = self.tools.keys().map(String::as_str);
                 self.ministral3.push(&chunk, names, &mut events);
             }
+            ToolCallFormat::KimiK2 => {
+                let chunk = std::mem::take(&mut self.buffer);
+                let tools = &self.tools;
+                let offered = |name: &str| offers(tools, name);
+                self.kimi.push(&chunk, offered, &mut events);
+            }
             ToolCallFormat::GptOss => {
                 let chunk = std::mem::take(&mut self.buffer);
                 let tools = &self.tools;
@@ -949,6 +989,12 @@ impl ToolCallParser {
         }
         if self.format == ToolCallFormat::Ministral3 {
             self.ministral3.finish(&mut events);
+            return events;
+        }
+        if self.format == ToolCallFormat::KimiK2 {
+            self.last_has_id = self.kimi.has_call();
+            self.last_is_cut = self.kimi.in_a_call();
+            self.kimi.finish(&mut events);
             return events;
         }
         if self.format == ToolCallFormat::GptOss {
@@ -1705,7 +1751,7 @@ impl ToolCallParser {
     /// name (`skills:read`) is forwarded anyway -- those are routed by
     /// the client, which is where the namespace is resolved.
     fn known(&self, name: &str) -> bool {
-        self.tools.contains_key(name) || name.contains(':')
+        offers(&self.tools, name)
     }
 
     /// Normalize an invoke's function name before it is reported.

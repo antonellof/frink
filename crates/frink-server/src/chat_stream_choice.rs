@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 
+use crate::policy::parser::ToolCallEvent;
 use crate::reply_reader::{Piece, ReplyReader};
 use crate::{tool_call_deltas, ChatCompletionChunkChoice, ChatCompletionChunkDelta, ToolCallDelta};
 
@@ -96,7 +97,14 @@ impl ChoiceEmitter {
         self.delta(piece)
     }
 
-    fn delta(&mut self, piece: Piece) -> Delta {
+    fn delta(&mut self, mut piece: Piece) -> Delta {
+        // The message this goes on from has the id of its last call, so the
+        // chunks after it need no name, as llama-server sends none. The
+        // other routes open an item for it.
+        let had = self.reader.start().calls.len();
+        piece.events.retain(|event| {
+            !matches!(event, ToolCallEvent::CallStart { index, id: Some(_), .. } if *index < had)
+        });
         let (content, tool_calls) = tool_call_deltas(piece.events, &self.calls);
         Delta {
             reasoning: piece.reasoning,

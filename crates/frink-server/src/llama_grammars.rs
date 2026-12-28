@@ -327,6 +327,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/inclusionai-ling-3.0-flash.json"),
             "ling-3",
         ),
+        (
+            include_str!("../tests/llama_grammars/Kimi-K2-Thinking.jinja"),
+            include_str!("../tests/llama_grammars/Kimi-K2-Thinking.json"),
+            "kimi-k2",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -520,6 +525,19 @@ const DIFFER: &[&str] = &[
     "ling-3/continue: answer, required: only one of the two waits for a trigger",
     "ling-3/continue: thought and answer, required: only one of the two waits for a trigger",
     "ling-3/continue: closed thought, required: only one of the two waits for a trigger",
+    "kimi-k2/schema: integer range: free",
+    "kimi-k2/schema: unanchored pattern: free",
+    "kimi-k2/schema: broken pattern: free",
+    "kimi-k2/schema: email format: free",
+    "kimi-k2/schema: allOf: free",
+    "kimi-k2/schema: not: free",
+    "kimi-k2/required: only one of the two waits for a trigger",
+    "kimi-k2/required, one call: only one of the two waits for a trigger",
+    "kimi-k2/named: only one of the two waits for a trigger",
+    "kimi-k2/continue: thought, required: only one of the two waits for a trigger",
+    "kimi-k2/continue: answer, required: only one of the two waits for a trigger",
+    "kimi-k2/continue: thought and answer, required: only one of the two waits for a trigger",
+    "kimi-k2/continue: closed thought, required: only one of the two waits for a trigger",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -555,8 +573,6 @@ const FREE: &[&str] = &[
     "GigaChat3-10B-A1.8B",
     "GigaChat3.1-10B-A1.8B",
     "IFM-K2-Horizon",
-    "Kimi-K2-Instruct",
-    "Kimi-K2-Thinking",
     "Kimi-K3",
     "LFM2-8B-A1B",
     "LFM2.5-8B-A1B",
@@ -572,7 +588,6 @@ const FREE: &[&str] = &[
     "llm-jp-llm-jp-4.1-8b-thinking",
     "meetkai-functionary-medium-v3.1",
     "meetkai-functionary-medium-v3.2",
-    "moonshotai-Kimi-K2",
     "muse-glimmer",
     "muse-spark",
     "openbmb-MiniCPM5-1B",

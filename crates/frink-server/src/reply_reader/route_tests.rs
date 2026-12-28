@@ -321,3 +321,44 @@ fn a_call_that_brought_its_id_is_not_named_again() {
         assert_eq!(chat.opened_calls(), 1 + new);
     }
 }
+
+/// Kimi K2 writes a call's id before its arguments, so a message can stop
+/// between them. The chat stream then sends the rest of the arguments alone,
+/// and the other two open their item for the call, by the id it has.
+///
+/// Sabotage, each red: in `ReplyReader::new`, take a call with an id for a
+/// whole one; in `ChoiceEmitter::delta`, keep the event that names it.
+#[test]
+fn a_call_stopped_after_its_id_goes_on_under_it() {
+    use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
+    let id = "functions.get_weather:0";
+    let had = format!("<|tool_call_begin|>{id}<|tool_call_argument_begin|>{{\"city\": \"Ro");
+    let rest = "me\"}<|tool_call_end|><|tool_calls_section_end|>";
+    let posture =
+        OutputPosture::resolve_full(Some(ReasoningFormat::KimiK2), ToolCallFormat::KimiK2, "")
+            .continuing(Some(&had), false);
+
+    let mut chat = crate::chat_stream_choice::ChoiceEmitter::new(&posture, &tools());
+    let mut deltas = chat.push(rest).tool_calls;
+    deltas.extend(chat.flush().tool_calls);
+    assert!(deltas
+        .iter()
+        .all(|d| d.id.is_none() && d.function.name.is_none()));
+    let sent = deltas
+        .iter()
+        .filter_map(|d| d.function.arguments.as_deref());
+    assert_eq!(sent.collect::<String>(), "me\"}");
+
+    let frames = crate::responses::frames_for(rest, &posture, &tools(), "stop");
+    let (_, last) = frames.last().unwrap();
+    let output = last["response"]["output"].as_array().unwrap();
+    assert_eq!(output.len(), 1, "{output:?}");
+    assert_eq!(output[0]["call_id"], id);
+    assert_eq!(output[0]["arguments"], r#"{"city": "Rome"}"#);
+
+    let frames = crate::anthropic::frames_for(rest, &posture, &tools(), "stop");
+    let opened = frames
+        .iter()
+        .find(|(_, data)| data["content_block"]["type"] == "tool_use");
+    assert_eq!(opened.unwrap().1["content_block"]["id"], id);
+}

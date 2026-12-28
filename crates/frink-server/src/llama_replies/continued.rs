@@ -41,6 +41,7 @@ struct Golden {
 const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/GLM-4.6.json"),
     include_str!("../../tests/llama_replies/continued/GLM-4.7-Flash.json"),
+    include_str!("../../tests/llama_replies/continued/Kimi-K2-Thinking.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M2.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M3.json"),
     include_str!("../../tests/llama_replies/continued/Qwen-Qwen3-0.6B.json"),
@@ -339,7 +340,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         GptOss => Gemma4,
         Gemma4 => MuseGlimmer,
         MuseGlimmer => Inkling,
-        Inkling => return None,
+        Inkling => KimiK2,
+        KimiK2 => return None,
     })
 }
 

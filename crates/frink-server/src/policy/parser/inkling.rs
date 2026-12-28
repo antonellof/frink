@@ -39,7 +39,7 @@
 //! whole, like every JSON-payload family.
 
 use crate::policy::detokenize::floor_char_boundary;
-use crate::policy::parser::ministral3::json_prefix;
+use crate::policy::parser::json_args::json_prefix;
 use crate::policy::parser::reasoning::{BlockState, ReasoningDelta};
 
 /// Opens every block the model writes.
