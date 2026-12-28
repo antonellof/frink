@@ -1,0 +1,329 @@
+import { useEffect, useRef, useState } from "react";
+import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
+import {
+  ArrowUp,
+  CircleAlert,
+  ImagePlus,
+  Plus,
+  Square,
+} from "lucide-react";
+import { Link } from "react-router";
+import { Button } from "@/components/ui/button";
+import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
+import {
+  asksForImage,
+  imageCommand,
+  IMAGE_SIZES,
+  parseImageRequest,
+  type ImageRequest,
+  type ImageSize,
+} from "@/lib/image-server";
+import { cn } from "@/lib/utils";
+import { ComposerAttachment } from "@/screens/chat/attachments";
+import { ACCEPT } from "@/screens/chat/read-file";
+
+/** Files only: photos for a model that sees, text files for any. */
+function AddFiles({
+  imageRefusal,
+  disabled,
+  onClosed,
+}: {
+  imageRefusal: string | null;
+  disabled: boolean;
+  onClosed: () => void;
+}) {
+  const aui = useAui();
+  const input = useRef<HTMLInputElement>(null);
+
+  const add = async (picked: HTMLInputElement) => {
+    const files = [...(picked.files ?? [])];
+    // Cleared so that picking the same file again is a change.
+    picked.value = "";
+    // One at a time, so they line up in the order they were picked. A
+    // file that cannot be read has already said why, in the composer.
+    for (const file of files) await aui.composer.addAttachment(file).catch(() => {});
+    onClosed();
+  };
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Add photos and files"
+        title={imageRefusal ? `Add text files. ${imageRefusal}` : "Add photos and files"}
+        disabled={disabled}
+        onClick={() => input.current?.click()}
+      >
+        <Plus />
+      </Button>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        accept={ACCEPT}
+        onChange={(e) => void add(e.currentTarget)}
+      />
+    </>
+  );
+}
+
+/**
+ * The image switch. Lit, every message goes to the image server at the
+ * size beside it, until it is pressed again.
+ */
+function ImageSwitch({
+  value,
+  onToggle,
+  onChange,
+}: {
+  value: ImageRequest | null;
+  onToggle: () => void;
+  onChange: (next: ImageRequest) => void;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-9 items-center rounded-lg border text-xs font-medium transition-colors",
+        value
+          ? "border-line-strong bg-inset text-fg"
+          : "border-transparent text-muted hover:bg-inset hover:text-fg",
+      )}
+    >
+      <button
+        type="button"
+        aria-pressed={!!value}
+        aria-label="Create an image"
+        title={value ? "Back to chat" : "Create an image (or type /image)"}
+        onClick={onToggle}
+        className="flex h-full items-center gap-1.5 rounded-lg px-2.5"
+      >
+        <ImagePlus className="size-4" aria-hidden />
+        Image
+      </button>
+      {value ? (
+        <select
+          aria-label="Image size"
+          value={value.size}
+          onChange={(e) => onChange({ size: e.target.value as ImageSize })}
+          className="mr-1.5 border-l border-line bg-transparent pl-2 text-2xs text-muted outline-none"
+        >
+          {IMAGE_SIZES.map((size) => (
+            <option key={size} value={size}>
+              {size.replace("x", " × ")}
+            </option>
+          ))}
+        </select>
+      ) : null}
+    </span>
+  );
+}
+
+/** Offered when the text reads like a request for a picture. */
+function ImageOffer({ ready, onAccept }: { ready: boolean; onAccept: () => void }) {
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-1 text-xs text-muted">
+      <ImagePlus className="size-3.5 shrink-0 text-faint" aria-hidden />
+      {ready ? (
+        <>
+          The chat model answers in words.
+          <button type="button" className="link" onClick={onAccept}>
+            Create an image instead
+          </button>
+        </>
+      ) : (
+        <span>
+          The chat model answers in words. Creating images needs an image server:{" "}
+          <Link to="/ui/connect" className="link">
+            set one up
+          </Link>
+          .
+        </span>
+      )}
+    </p>
+  );
+}
+
+export type ComposerProps = {
+  /** Why a message to the model cannot be sent now, or null. */
+  disabledReason: string | null;
+  /** Why the served model cannot be shown an image, or null. */
+  imageRefusal: string | null;
+  imageServerSet: boolean;
+  /** Why the last file was not added. */
+  error: string | null;
+  imageMode: ImageRequest | null;
+  onImageMode: (next: ImageRequest | null) => void;
+};
+
+export function Composer({
+  disabledReason,
+  imageRefusal,
+  imageServerSet,
+  error,
+  imageMode,
+  onImageMode,
+}: ComposerProps) {
+  const aui = useAui();
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  const isEmpty = useAuiState((s) => s.composer.isEmpty);
+  const hasFiles = useAuiState((s) => s.composer.attachments.length > 0);
+  const text = useAuiState((s) => s.composer.text);
+  // Pressed with no image server set: the line above the box says so.
+  const [asked, setAsked] = useState(false);
+  const wantsImage = asked || asksForImage(text);
+  const form = useRef<HTMLFormElement>(null);
+  const focusInput = () => form.current?.querySelector("textarea")?.focus();
+  const startImage = () => {
+    if (imageServerSet) onImageMode({ size: IMAGE_SIZES[0] });
+    else setAsked(true);
+    focusInput();
+  };
+
+  // `/image a tree` is the switch and the prompt in one line.
+  const command = imageServerSet ? imageCommand(text) : null;
+  useEffect(() => {
+    if (command === null) return;
+    aui.composer.setText(command);
+    if (!imageMode) onImageMode({ size: IMAGE_SIZES[0] });
+  }, [command, aui, imageMode, onImageMode]);
+
+  // The image server answers whether or not a model is loaded here.
+  const blocked = imageMode ? null : disabledReason;
+
+  return (
+    <ComposerPrimitive.Root
+      ref={form}
+      onSubmit={(event) => {
+        if (!imageMode) return;
+        // An image request is marked on the message itself, so an edit, a
+        // retry and a reloaded chat all know where it was sent.
+        event.preventDefault();
+        const text = aui.composer.getState().text.trim();
+        if (!text || isRunning) return;
+        aui.composer.setText("");
+        aui.thread.append({
+          role: "user",
+          content: [{ type: "text", text }],
+          metadata: { custom: { [IMAGE_REQUEST_KEY]: imageMode } },
+        });
+      }}
+      className={cn(
+        "flex w-full flex-col rounded-2xl border border-line bg-raised p-2 transition-colors focus-within:border-line-strong",
+        blocked && "opacity-70",
+      )}
+    >
+      {hasFiles && !imageMode ? (
+        <div className="flex flex-wrap gap-2.5 px-1.5 pt-1.5 pb-1">
+          <ComposerPrimitive.Attachments components={{ Attachment: ComposerAttachment }} />
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="flex items-start gap-1.5 px-2 pt-1 text-xs text-err">
+          <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+          {error}
+        </p>
+      ) : null}
+      {wantsImage && !imageMode ? (
+        <ImageOffer ready={imageServerSet} onAccept={startImage} />
+      ) : null}
+      <ComposerPrimitive.Input
+        rows={1}
+        autoFocus
+        disabled={!!blocked}
+        placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
+        className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"
+      />
+      <div className="flex items-center gap-1.5">
+        <AddFiles
+          imageRefusal={imageRefusal}
+          disabled={!!disabledReason || !!imageMode}
+          onClosed={focusInput}
+        />
+        <ImageSwitch
+          value={imageMode}
+          onToggle={() => {
+            if (!imageMode) return startImage();
+            onImageMode(null);
+            focusInput();
+          }}
+          onChange={onImageMode}
+        />
+        <span className="flex-1" />
+        {isRunning ? (
+          // Stop is both tiers: assistant-ui aborts the fetch, and the
+          // adapter POSTs /v1/cancel with the request_id the server named
+          // on the first chunk. It cancels on the server, not just here.
+          <ComposerPrimitive.Cancel asChild>
+            <Button variant="default" size="round" aria-label="Stop generating">
+              {/* A square is optically larger than a circle of the same
+                  box, so the stop glyph is drawn smaller than the arrow
+                  rather than at the size class's default. */}
+              <Square className="size-3 fill-current" />
+            </Button>
+          </ComposerPrimitive.Cancel>
+        ) : (
+          <Button
+            type="submit"
+            variant="primary"
+            size="round"
+            aria-label="Send"
+            disabled={!!blocked || isEmpty}
+          >
+            {/* The head of an up arrow holds more ink than its shaft, so
+                the perceived centre sits high; half a pixel brings it
+                back. */}
+            <ArrowUp className="translate-y-[0.5px]" />
+          </Button>
+        )}
+      </div>
+    </ComposerPrimitive.Root>
+  );
+}
+
+/** Editing a sent turn. An image request stays one. */
+export function EditComposer() {
+  const aui = useAui();
+  const request = useAuiState((s) => s.message.metadata.custom?.[IMAGE_REQUEST_KEY]);
+  return (
+    <ComposerPrimitive.Root
+      onSubmit={(event) => {
+        const imageRequest = parseImageRequest(request);
+        if (!imageRequest) return;
+        event.preventDefault();
+        const text = aui.composer.getState().text.trim();
+        const { id, parentId } = aui.message.getState();
+        if (!text) return;
+        aui.composer.cancel();
+        aui.thread.append({
+          parentId,
+          sourceId: id,
+          role: "user",
+          content: [{ type: "text", text }],
+          metadata: { custom: { [IMAGE_REQUEST_KEY]: imageRequest } },
+        });
+      }}
+      className="ml-auto w-full max-w-[min(44rem,88%)] rounded-2xl border border-line bg-raised p-2"
+    >
+      <div className="flex flex-wrap gap-2.5 px-1.5 pt-1.5 pb-1 empty:hidden">
+        <ComposerPrimitive.Attachments components={{ Attachment: ComposerAttachment }} />
+      </div>
+      <ComposerPrimitive.Input
+        autoFocus
+        className="w-full resize-none bg-transparent px-1.5 py-1 text-base outline-none"
+      />
+      <div className="mt-1.5 flex justify-end gap-2">
+        <ComposerPrimitive.Cancel asChild>
+          <Button variant="ghost" size="sm">
+            Cancel
+          </Button>
+        </ComposerPrimitive.Cancel>
+        <Button type="submit" variant="primary" size="sm">
+          Send
+        </Button>
+      </div>
+    </ComposerPrimitive.Root>
+  );
+}

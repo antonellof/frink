@@ -18,7 +18,7 @@ const BACKEND = process.env.FRINK_BACKEND ?? "http://127.0.0.1:8383";
  * shape) and points the app at the API with its base-URL setting on the
  * Connect screen.
  */
-const API_PREFIXES = ["/v1", "/admin", "/health", "/metrics", "/cache"];
+const API_PREFIXES = ["/v1", "/admin", "/health", "/metrics", "/cache", "/props"];
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

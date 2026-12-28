@@ -5,6 +5,7 @@ import {
 } from "@assistant-ui/react";
 import { ApiError } from "@/lib/api";
 import {
+  CONVERSATIONS_CHANGED,
   createConversation,
   deleteConversation,
   getConversation,
@@ -14,6 +15,7 @@ import {
   storedIds,
   toBranchable,
   updateConversation,
+  type Conversation,
   type ConversationSummary,
   type ExportedRepository,
 } from "@/lib/conversations";
@@ -89,20 +91,23 @@ function readLocal(): LocalTranscript | null {
   }
 }
 
-function writeLocal(exported: { messages: unknown[] }) {
+/** `false` when the browser would not take it. */
+function writeLocal(exported: { messages: unknown[] }): boolean {
   try {
     // An empty transcript is never written, and never clears a stored
     // one. A new chat starts empty while the previous transcript is
     // still being offered back, and a write here would delete the thing
     // the offer points at. Clearing is an explicit act: `newChat`.
-    if (!exported.messages.length) return;
+    if (!exported.messages.length) return true;
     localStorage.setItem(
       LOCAL_KEY,
       JSON.stringify({ savedAt: Date.now(), exported } satisfies LocalTranscript),
     );
     localStorage.removeItem(LEGACY_LOCAL_KEY);
+    return true;
   } catch {
     /* quota or private browsing — the in-memory thread still works */
+    return false;
   }
 }
 
@@ -177,6 +182,9 @@ type SyncState = {
    * back as if the user had typed it. */
   suspended: boolean;
   migrating: boolean;
+  /** Counts the times the thread was replaced. A write that finishes
+   * after one belongs to the conversation that was open before it. */
+  epoch: number;
   /**
    * The conversation the entry rule DECLINED to open.
    *
@@ -252,6 +260,7 @@ export function useTranscript(
     dirty: false,
     suspended: true,
     migrating: false,
+    epoch: 0,
     declined: null,
   });
 
@@ -276,7 +285,10 @@ export function useTranscript(
     if (s.suspended) return;
 
     if (s.mode === "local") {
-      writeLocal(runtime.thread.export() as { messages: unknown[] });
+      const saved = writeLocal(runtime.thread.export() as { messages: unknown[] });
+      setError(
+        saved ? null : "this browser's storage is full, which images do quickly.",
+      );
       return;
     }
     if (s.mode !== "server") return;
@@ -293,6 +305,7 @@ export function useTranscript(
     if (!hasWork(pending, s.storedHead)) return;
 
     s.busy = true;
+    const epoch = s.epoch;
     setSaving(true);
     try {
       const head = pending.headId ? { head_id: pending.headId } : {};
@@ -310,6 +323,9 @@ export function useTranscript(
             // worth keeping when the answer is later read back.
             ...(depsRef.current.model() ? { model: depsRef.current.model()! } : {}),
           });
+      // Another conversation was opened while this one was being saved.
+      // Taking its id now would file the next message under it.
+      if (s.epoch !== epoch) return;
       s.conversationId = conversation.id;
       s.stored = storedIds(conversation);
       s.storedHead = conversation.head_id;
@@ -334,7 +350,7 @@ export function useTranscript(
       // `stored` is deliberately untouched, so the same nodes are
       // offered again on the next change rather than being counted as
       // saved.
-      setError(sentence(cause));
+      if (s.epoch === epoch) setError(sentence(cause));
     } finally {
       s.busy = false;
       setSaving(false);
@@ -350,6 +366,7 @@ export function useTranscript(
   const resetThread = useCallback(() => {
     const s = sync.current;
     s.suspended = true;
+    s.epoch += 1;
     runtime.thread.cancelRun();
     runtime.thread.reset();
     s.conversationId = null;
@@ -368,9 +385,12 @@ export function useTranscript(
     async (id: string) => {
       const s = sync.current;
       s.suspended = true;
+      const epoch = ++s.epoch;
       setError(null);
       try {
         const conversation = await getConversation(id);
+        // Two quick clicks: the first answer must not replace the second.
+        if (s.epoch !== epoch) return;
         runtime.thread.cancelRun();
         const { items, headId } = toBranchable(conversation);
         runtime.thread.import(
@@ -381,9 +401,9 @@ export function useTranscript(
         s.storedHead = conversation.head_id;
         setCurrent({ id: conversation.id, title: conversation.title });
       } catch (cause) {
-        setError(sentence(cause));
+        if (s.epoch === epoch) setError(sentence(cause));
       } finally {
-        s.suspended = false;
+        if (s.epoch === epoch) s.suspended = false;
       }
     },
     [runtime],
@@ -596,6 +616,17 @@ export function useTranscript(
     if (routeId === null) resetThread();
     else void load(routeId);
   }, [routeId, mode, load, resetThread]);
+
+  // A rename in the sidebar is a write this hook did not make.
+  useEffect(() => {
+    const onChange = (event: Event) => {
+      const changed = (event as CustomEvent<Partial<Conversation> | null>).detail;
+      if (!changed?.id || changed.id !== sync.current.conversationId) return;
+      setCurrent({ id: changed.id, title: changed.title ?? null });
+    };
+    window.addEventListener(CONVERSATIONS_CHANGED, onChange);
+    return () => window.removeEventListener(CONVERSATIONS_CHANGED, onChange);
+  }, []);
 
   // Coalesced writes. The thread notifies once per decoded token, and a
   // request per token would stutter the stream it is recording.

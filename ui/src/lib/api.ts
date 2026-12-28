@@ -10,7 +10,7 @@
 // to point it at one:
 //
 //  - **Dev, and the default**: `npm run dev` proxies `/v1`, `/admin`,
-//    `/health`, `/metrics` and `/cache` to the backend, so requests go
+//    `/health`, `/metrics`, `/cache` and `/props` to the backend, so requests go
 //    out same-origin and CORS never applies. The base URL stays empty
 //    and every path below is used as-is.
 //  - **A different origin**: set the base URL on the Connect screen (or
@@ -26,6 +26,7 @@
 export const routes = {
   health: "/health",
   metrics: "/metrics",
+  props: "/props",
   cacheStats: "/cache/stats",
   models: "/v1/models",
   chatCompletions: "/v1/chat/completions",
@@ -330,9 +331,14 @@ export type Usage = {
   cached_tokens?: number | null;
 };
 
+/** One part of a user turn that holds an image. */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export type ChatMessage = {
   role: string;
-  content: string;
+  content: string | ContentPart[];
   /**
    * A replayed assistant turn's chain of thought, in the server's own
    * field. Sent only on the one turn being CONTINUED: for ordinary

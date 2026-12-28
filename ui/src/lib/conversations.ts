@@ -15,6 +15,13 @@
 // byte-identical.
 
 import { getJson, postJson, routes } from "./api.ts";
+import {
+  attachedTo,
+  ATTACHMENTS_KEY,
+  parseAttached,
+  toAttachments,
+  toPart,
+} from "./attachments.ts";
 import { readThought, THOUGHT_KEY, type Thought } from "./thought.ts";
 
 export type ConversationRole = "user" | "assistant" | "system";
@@ -113,13 +120,15 @@ export async function listConversations(): Promise<ConversationSummary[]> {
  * Fired on `window` after any write to the conversation store succeeds,
  * so a listing kept somewhere other than the chat (the sidebar) can
  * re-read without polling the store on a timer. Every write goes
- * through the three functions below; there is no other writer.
+ * through the three functions below; there is no other writer. The
+ * event's `detail` is what the server answered: the conversation as it
+ * now stands, for a create or an update.
  */
 export const CONVERSATIONS_CHANGED = "frink:conversations-changed";
 
 function notifyChanged<T>(value: T): T {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(CONVERSATIONS_CHANGED));
+    window.dispatchEvent(new CustomEvent(CONVERSATIONS_CHANGED, { detail: value }));
   }
   return value;
 }
@@ -162,7 +171,12 @@ export type ExportedItem = {
   message: {
     id?: string;
     role: string;
-    content: readonly { type: string; text?: string }[];
+    content: readonly { type: string; text?: string; image?: string }[];
+    attachments?: readonly {
+      type?: string;
+      name?: string;
+      content?: readonly { type: string; text?: string; image?: string }[];
+    }[];
     status?: { type: string; reason?: string };
     metadata?: Record<string, unknown>;
   };
@@ -266,7 +280,8 @@ export function pendingAppend(
     if (parentId !== null && !reachable.has(parentId)) continue;
     reachable.add(message.id);
     const reasoning = plainReasoning(message.content);
-    const { metadata, thoughtMs } = liftThought(message.metadata);
+    const { metadata: rest, thoughtMs } = liftThought(message.metadata);
+    const metadata = withAttached(rest, message);
     messages.push({
       id: message.id,
       parent_id: parentId,
@@ -320,6 +335,28 @@ function liftThought(metadata: Record<string, unknown> | undefined): {
     metadata: { ...metadata, custom },
     thoughtMs: thought.state === "done" ? thought.ms : undefined,
   };
+}
+
+/** The metadata a message is stored with: its images and files beside
+ * whatever it already carried. */
+function withAttached(
+  metadata: Record<string, unknown> | undefined,
+  message: ExportedItem["message"],
+): Record<string, unknown> | undefined {
+  const files = attachedTo(message);
+  if (!files.length) return metadata;
+  const custom = metadata?.custom as Record<string, unknown> | undefined;
+  return { ...metadata, custom: { ...custom, [ATTACHMENTS_KEY]: files } };
+}
+
+/** The other way: the files, and the metadata without them, so a restored
+ * message holds each image once. */
+function takeAttached(metadata: Record<string, unknown> | null) {
+  const custom = metadata?.custom as Record<string, unknown> | undefined;
+  const files = parseAttached(custom?.[ATTACHMENTS_KEY]);
+  if (!files.length) return { metadata, files };
+  const { [ATTACHMENTS_KEY]: _files, ...rest } = custom ?? {};
+  return { metadata: { ...metadata, custom: rest }, files };
 }
 
 /** The status an assistant node gets back, from the outcome its own
@@ -389,7 +426,9 @@ export function toBranchable(conversation: Conversation): {
       content: (
         | { type: "text"; text: string }
         | { type: "reasoning"; text: string }
+        | { type: "image"; image: string; filename: string }
       )[];
+      attachments?: ReturnType<typeof toAttachments>;
       createdAt: Date;
       status?: RestoredStatus;
       metadata?: Record<string, unknown>;
@@ -399,7 +438,7 @@ export function toBranchable(conversation: Conversation): {
 } {
   return {
     items: conversation.messages.map((node) => {
-      const metadata = restoredMetadata(node);
+      const { metadata, files } = takeAttached(restoredMetadata(node));
       return {
         parentId: node.parent_id,
         message: {
@@ -410,7 +449,14 @@ export function toBranchable(conversation: Conversation): {
               ? [{ type: "reasoning" as const, text: node.reasoning_content }]
               : []),
             { type: "text" as const, text: node.content },
+            // A picture an assistant turn holds is part of its answer.
+            ...(node.role === "assistant"
+              ? files.map(toPart).filter((part) => part.type === "image")
+              : []),
           ],
+          ...(node.role === "user" && files.length
+            ? { attachments: toAttachments(node.id, files) }
+            : {}),
           createdAt: new Date(node.created_at * 1000),
           ...(node.role === "assistant"
             ? { status: restoredStatus(node.metadata) }

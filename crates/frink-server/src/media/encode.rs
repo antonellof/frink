@@ -11,6 +11,7 @@
 //! encodes on its slot loop, so one at a time as well.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use frink_models::mmproj::config::{MmprojError, VisionTower};
@@ -24,13 +25,16 @@ use crate::prompt_input::RequestMedia;
 /// A loaded projector, and the line of prompts waiting for it.
 pub(crate) struct ImageEncoder {
     pub(crate) tower: VisionTower,
+    /// The mmproj file, so a model put to sleep wakes with it.
+    pub(crate) path: PathBuf,
     pub(crate) turns: EncodeTurns,
 }
 
 impl ImageEncoder {
-    pub(crate) fn new(tower: VisionTower) -> Self {
+    pub(crate) fn new(tower: VisionTower, path: PathBuf) -> Self {
         ImageEncoder {
             tower,
+            path,
             turns: EncodeTurns::default(),
         }
     }

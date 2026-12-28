@@ -3,9 +3,13 @@ import { ApiError } from "./api.ts";
 import {
   CONVERSATIONS_CHANGED,
   deleteConversation,
+  getConversation,
   listConversations,
+  updateConversation,
   type ConversationSummary,
 } from "./conversations.ts";
+import { saveText } from "./download.ts";
+import { conversationToMarkdown, exportName } from "./export-chat.ts";
 
 /** Re-read this often even when nothing here wrote: another client may have. */
 const REFRESH_MS = 30_000;
@@ -18,7 +22,11 @@ export type ConversationList = {
   fetchedAt: number;
   error: string | null;
   refresh: () => void;
-  remove: (id: string) => Promise<void>;
+  /** Whether it was removed; `error` says why not. */
+  remove: (id: string) => Promise<boolean>;
+  rename: (id: string, title: string) => Promise<boolean>;
+  /** Save the conversation as a Markdown file. */
+  download: (id: string) => Promise<boolean>;
 };
 
 /**
@@ -66,18 +74,31 @@ export function useConversationList(): ConversationList {
     };
   }, [refresh]);
 
-  const remove = useCallback(
-    async (id: string) => {
-      try {
-        await deleteConversation(id);
-      } catch (e) {
-        setError((e as Error).message);
-      }
-    },
-    [],
-  );
+  const attempt = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+      setError(null);
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    }
+  };
 
-  return { mode, summaries, fetchedAt, error, refresh, remove };
+  return {
+    mode,
+    summaries,
+    fetchedAt,
+    error,
+    refresh,
+    remove: (id) => attempt(() => deleteConversation(id)),
+    rename: (id, title) => attempt(() => updateConversation(id, { title })),
+    download: (id) =>
+      attempt(async () => {
+        const conversation = await getConversation(id);
+        saveText(exportName(conversation), conversationToMarkdown(conversation));
+      }),
+  };
 }
 
 /** Sidebar groups, in display order. */

@@ -14,6 +14,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+import { THEME_KEY } from "./theme.ts";
+
 const css = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "..", "index.css"),
   "utf8",
@@ -31,20 +33,17 @@ function declarations(block: string): Map<string, string> {
   return out;
 }
 
-/** The `:root { … }` block that follows `from`, up to its closing brace. */
-function rootBlock(source: string, from: number): string {
-  const open = source.indexOf(":root {", from);
-  assert.notEqual(open, -1, "expected a :root block");
+/** The block that `selector` opens, up to its closing brace. */
+function blockOf(source: string, selector: string): string {
+  const open = source.indexOf(`${selector} {`);
+  assert.notEqual(open, -1, `expected a ${selector} block`);
   const close = source.indexOf("}", open);
-  assert.notEqual(close, -1, "unterminated :root block");
+  assert.notEqual(close, -1, `unterminated ${selector} block`);
   return source.slice(open, close);
 }
 
-const darkAt = css.indexOf("@media (prefers-color-scheme: dark)");
-assert.notEqual(darkAt, -1, "the dark theme block is missing");
-
-const light = declarations(rootBlock(css, 0));
-const dark = declarations(rootBlock(css, darkAt));
+const light = declarations(blockOf(css, ":root"));
+const dark = declarations(blockOf(css, ':root[data-theme="dark"]'));
 
 test("the two themes define the same token names", () => {
   assert.deepEqual([...dark.keys()].sort(), [...light.keys()].sort());
@@ -86,4 +85,14 @@ test("the semantic states are all still declared", () => {
   for (const name of SEMANTIC) {
     assert.ok(light.has(`--${name}`), `--${name} went missing`);
   }
+});
+
+test("the page reads the saved theme before it paints", () => {
+  const html = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "..", "index.html"),
+    "utf8",
+  );
+  // The script runs before any module, so it cannot import the key.
+  assert.ok(html.includes(`localStorage.getItem("${THEME_KEY}")`));
+  assert.ok(html.indexOf("<script>") < html.indexOf("<body>"));
 });

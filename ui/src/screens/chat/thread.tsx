@@ -11,26 +11,29 @@ import {
 } from "@assistant-ui/react";
 import {
   ArrowDown,
-  ArrowUp,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   Copy,
+  ImageUp,
   Pencil,
   Play,
   RefreshCw,
-  Square,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FrinkMark } from "@/components/logo";
+import { ImageView } from "@/components/ui/image-view";
 import { fmtInt } from "@/lib/format";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
+import { MessageAttachment } from "@/screens/chat/attachments";
+import { Composer, EditComposer, type ComposerProps } from "@/screens/chat/composer";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { ReasoningPart } from "@/screens/chat/reasoning";
 import {
   canContinue,
   continuationRun,
+  DRAWING_KEY,
   partsText,
   type AnswerStats,
 } from "@/screens/chat/runtime";
@@ -128,24 +131,50 @@ function CutOff() {
 function StatLine() {
   const stats = useStats();
   if (!stats) return null;
-  const outcome = OUTCOME_LABEL[stats.outcome];
-  const pieces = [outcome, stats.line].filter(Boolean);
-  if (!pieces.length) {
-    return stats.requestId ? (
-      <p className="mt-2 font-mono text-2xs text-faint">
-        {stats.requestId}
-      </p>
-    ) : null;
-  }
+  const pieces = [OUTCOME_LABEL[stats.outcome], stats.line].filter(Boolean);
+  if (!pieces.length) return null;
   return (
     <p
       className="mt-2 font-mono text-2xs leading-relaxed text-faint"
-      title="Reported by the server in the final SSE chunk's usage block. The browser holds no stopwatch."
+      title={`Measured by the server, not by this page.${
+        stats.requestId ? ` Request ${stats.requestId}` : ""
+      }`}
     >
       {pieces.join("  ·  ")}
     </p>
   );
 }
+
+/** What an answer shows before there is any of it. */
+function Waiting() {
+  const waiting = useAuiState(
+    (s) => s.message.status?.type === "running" && !s.message.content.length,
+  );
+  const drawing = useAuiState((s) => !!s.message.metadata.custom?.[DRAWING_KEY]);
+  if (!waiting) return null;
+  return drawing ? (
+    <div
+      role="status"
+      className="grid aspect-square w-full max-w-sm animate-pulse place-items-center rounded-xl border border-line bg-inset text-xs text-muted"
+    >
+      Creating the image…
+    </div>
+  ) : (
+    <span
+      role="status"
+      aria-label="Waiting for the first token"
+      className="mt-2 block size-2.5 animate-pulse rounded-full bg-fg"
+    />
+  );
+}
+
+const AnswerImage: FC<{ image: string; filename?: string }> = ({ image, filename }) => (
+  <ImageView
+    src={image}
+    name={filename ?? "image"}
+    className="max-h-[70vh] max-w-full sm:max-w-md"
+  />
+);
 
 function BranchPicker({ className }: { className?: string }) {
   return (
@@ -170,14 +199,26 @@ function BranchPicker({ className }: { className?: string }) {
   );
 }
 
-const UserMessage: FC = () => (
-  <MessagePrimitive.Root className="group flex w-full flex-col items-end gap-1">
-    {/* A raised neutral, not a filled block. A solid bubble in the one
-        emphasis colour the app has would turn a long conversation into a
-        stripe; the tail and the alignment already say who is speaking. */}
+/** The typed words. A turn that is only a file has none, and no bubble. */
+function Bubble() {
+  const empty = useAuiState((s) => !partsText(s.message.content).text.trim());
+  if (empty) return null;
+  return (
     <div className="max-w-[min(44rem,88%)] rounded-2xl rounded-br-md border border-line bg-inset px-3.5 py-2 text-fg">
       <MessagePrimitive.Parts />
     </div>
+  );
+}
+
+const UserMessage: FC = () => (
+  <MessagePrimitive.Root className="group flex w-full flex-col items-end gap-1 pt-4">
+    <div className="flex max-w-full flex-wrap justify-end gap-2 empty:hidden">
+      <MessagePrimitive.Attachments components={{ Attachment: MessageAttachment }} />
+    </div>
+    {/* A raised neutral, not a filled block. A solid bubble in the one
+        emphasis colour the app has would turn a long conversation into a
+        stripe; the tail and the alignment already say who is speaking. */}
+    <Bubble />
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
       <BranchPicker />
       <ActionBarPrimitive.Root>
@@ -191,27 +232,6 @@ const UserMessage: FC = () => (
   </MessagePrimitive.Root>
 );
 
-const EditComposer: FC = () => (
-  <ComposerPrimitive.Root className="ml-auto w-full max-w-[min(44rem,88%)] rounded-2xl border border-line bg-raised p-2">
-    <ComposerPrimitive.Input
-      autoFocus
-      className="w-full resize-none bg-transparent px-1.5 py-1 text-sm outline-none"
-    />
-    <div className="mt-1.5 flex justify-end gap-2">
-      <ComposerPrimitive.Cancel asChild>
-        <Button variant="ghost" size="sm">
-          Cancel
-        </Button>
-      </ComposerPrimitive.Cancel>
-      <ComposerPrimitive.Send asChild>
-        <Button variant="primary" size="sm">
-          Send
-        </Button>
-      </ComposerPrimitive.Send>
-    </div>
-  </ComposerPrimitive.Root>
-);
-
 const AssistantMessage: FC = () => (
   <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
     <div className="flex gap-3">
@@ -221,8 +241,13 @@ const AssistantMessage: FC = () => (
       <div className="min-w-0 flex-1">
         <div className="min-w-0">
           <MessagePrimitive.Parts
-            components={{ Text: MarkdownText, Reasoning: ReasoningPart }}
+            components={{
+              Text: MarkdownText,
+              Reasoning: ReasoningPart,
+              Image: AnswerImage,
+            }}
           />
+          <Waiting />
         </div>
 
         <MessagePrimitive.Error>
@@ -260,30 +285,28 @@ const AssistantMessage: FC = () => (
 );
 
 const STARTERS = [
-  "Write a haiku about a quantized tensor.",
-  "Explain KV caching in three sentences.",
-  "Give me a Python snippet that streams from this server.",
+  "Explain KV caching in three sentences",
+  "Write a Python function that parses a CSV file",
+  "Plan a three-day trip to Rome",
+  "Make this email shorter: ",
 ];
 
-function Empty({ disabledReason }: { disabledReason: string | null }) {
+function Empty({ composer }: { composer: ComposerProps }) {
   return (
     <ThreadPrimitive.Empty>
-      <div className="flex flex-col items-center gap-5 px-4 py-14 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-6 px-4 py-10 text-center">
         <FrinkMark className="size-11 text-fg" />
         <div className="space-y-1.5">
-          <p className="text-base font-semibold tracking-tight">
-            Talk to your local model
-          </p>
-          <p className="mx-auto max-w-md text-xs text-faint">
-            This screen posts to{" "}
-            <code className="font-mono">/v1/chat/completions</code> with{" "}
-            <code className="font-mono">stream: true</code> — the same endpoint
-            any other client uses. Timings under each answer are the server's
-            own <code className="font-mono">usage</code>.
-          </p>
+          <p className="text-xl font-semibold tracking-tight">What can I help with?</p>
+          {composer.imageRefusal ? null : (
+            <p className="flex items-center justify-center gap-1.5 text-sm text-muted">
+              <ImageUp className="size-4 text-faint" aria-hidden />
+              This model reads images. Paste one, drop one, or add it with +.
+            </p>
+          )}
         </div>
-        {disabledReason ? null : (
-          <div className="flex flex-wrap justify-center gap-2">
+        {composer.disabledReason ? null : (
+          <div className="grid w-full max-w-2xl gap-2 sm:grid-cols-2">
             {STARTERS.map((prompt) => (
               // Fills the composer rather than sending: a starter that
               // fires a generation on one click can spend a minute of a
@@ -292,11 +315,9 @@ function Empty({ disabledReason }: { disabledReason: string | null }) {
                 key={prompt}
                 prompt={prompt}
                 method="replace"
-                asChild
+                className="rounded-xl border border-line bg-raised px-3.5 py-3 text-left text-sm text-muted transition-colors hover:border-line-strong hover:text-fg"
               >
-                <Button variant="default" size="sm" className="max-w-xs">
-                  <span className="truncate">{prompt}</span>
-                </Button>
+                {prompt.replace(/: $/, "…")}
               </ThreadPrimitive.Suggestion>
             ))}
           </div>
@@ -306,106 +327,57 @@ function Empty({ disabledReason }: { disabledReason: string | null }) {
   );
 }
 
-function Composer({ disabledReason }: { disabledReason: string | null }) {
-  const isRunning = useAuiState((s) => s.thread.isRunning);
-
-  return (
-    <ComposerPrimitive.Root
-      className={cn(
-        "flex w-full items-end gap-2 rounded-2xl border border-line bg-raised p-2 transition-colors focus-within:border-line-strong",
-        disabledReason && "opacity-70",
-      )}
-    >
-      <ComposerPrimitive.Input
-        rows={1}
-        autoFocus
-        disabled={!!disabledReason}
-        placeholder={
-          disabledReason ?? "Message…  (Enter to send, Shift+Enter for a newline)"
-        }
-        className="max-h-56 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-faint disabled:cursor-not-allowed"
-      />
-      {isRunning ? (
-        // Stop is both tiers: assistant-ui aborts the fetch, and the
-        // adapter POSTs /v1/cancel with the request_id the server named
-        // on the first chunk. It cancels on the server, not just here.
-        <ComposerPrimitive.Cancel asChild>
-          <Button variant="default" size="round" aria-label="Stop generating">
-            {/* A square is optically larger than a circle of the same
-                box, so the stop glyph is drawn smaller than the arrow
-                rather than at the size class's default. */}
-            <Square className="size-3 fill-current" />
-          </Button>
-        </ComposerPrimitive.Cancel>
-      ) : (
-        <ComposerPrimitive.Send asChild>
-          <Button
-            variant="primary"
-            size="round"
-            aria-label="Send"
-            disabled={!!disabledReason}
-          >
-            {/* An up arrow, not the ↵ corner-arrow that was here. The
-                corner glyph hangs its mass down and to the left, so in a
-                circle it is off-centre on BOTH axes and can only be
-                fixed by a nudge nobody can check. This one is symmetric
-                left-to-right, so the horizontal centre is free; the head
-                puts more ink in the top half than the shaft puts in the
-                bottom, so the perceived centre sits high and the glyph
-                is dropped half a pixel to bring it back. */}
-            <ArrowUp className="translate-y-[0.5px]" />
-          </Button>
-        </ComposerPrimitive.Send>
-      )}
-    </ComposerPrimitive.Root>
-  );
-}
-
 export function Thread({
-  disabledReason,
+  composer,
   footer,
 }: {
-  /** Why sending is blocked right now, or null. Always says why. */
-  disabledReason: string | null;
+  composer: ComposerProps;
   footer?: React.ReactNode;
 }) {
   return (
     <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col bg-bg">
-      <ThreadPrimitive.Viewport
-        autoScroll
-        className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
-      >
-        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6">
-          <Empty disabledReason={disabledReason} />
-          <ThreadPrimitive.Messages
-            components={{
-              UserMessage,
-              EditComposer,
-              AssistantMessage,
-            }}
-          />
-          <div className="min-h-4 flex-1" />
+      {/* A file can be dropped anywhere on the chat, not only on the box. */}
+      <ComposerPrimitive.AttachmentDropzone className="group/drop relative flex min-h-0 flex-1 flex-col">
+        <div className="pointer-events-none absolute inset-3 z-20 hidden place-items-center rounded-2xl border-2 border-dashed border-line-strong bg-raised/90 text-sm font-medium group-data-[dragging=true]/drop:grid">
+          Drop images or text files to add them
         </div>
-
-        <ThreadPrimitive.ViewportFooter className="sticky bottom-0 z-10 mt-auto w-full bg-linear-to-t from-bg via-bg to-transparent pt-4">
-          <div className="mx-auto w-full max-w-3xl px-4 pb-3">
-            <div className="relative">
-              <ThreadPrimitive.ScrollToBottom asChild>
-                <Button
-                  variant="default"
-                  size="iconSm"
-                  aria-label="Scroll to latest"
-                  className="absolute -top-9 left-1/2 -translate-x-1/2 rounded-full shadow-pop disabled:invisible"
-                >
-                  <ArrowDown />
-                </Button>
-              </ThreadPrimitive.ScrollToBottom>
-            </div>
-            <Composer disabledReason={disabledReason} />
-            {footer ? <div className="mt-2">{footer}</div> : null}
+        {/* A question goes to the top and its answer grows below it, so a
+            long answer never pushes the question out of sight. */}
+        <ThreadPrimitive.Viewport
+          turnAnchor="top"
+          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
+        >
+          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pb-6">
+            <Empty composer={composer} />
+            <ThreadPrimitive.Messages
+              components={{
+                UserMessage,
+                EditComposer,
+                AssistantMessage,
+              }}
+            />
           </div>
-        </ThreadPrimitive.ViewportFooter>
-      </ThreadPrimitive.Viewport>
+
+          <ThreadPrimitive.ViewportFooter className="sticky bottom-0 z-10 mt-auto w-full bg-linear-to-t from-bg via-bg to-transparent pt-4">
+            <div className="mx-auto w-full max-w-3xl px-4 pb-3">
+              <div className="relative">
+                <ThreadPrimitive.ScrollToBottom asChild>
+                  <Button
+                    variant="default"
+                    size="iconSm"
+                    aria-label="Scroll to latest"
+                    className="absolute -top-9 left-1/2 -translate-x-1/2 rounded-full shadow-pop disabled:invisible"
+                  >
+                    <ArrowDown />
+                  </Button>
+                </ThreadPrimitive.ScrollToBottom>
+              </div>
+              <Composer {...composer} />
+              {footer ? <div className="mt-2">{footer}</div> : null}
+            </div>
+          </ThreadPrimitive.ViewportFooter>
+        </ThreadPrimitive.Viewport>
+      </ComposerPrimitive.AttachmentDropzone>
     </ThreadPrimitive.Root>
   );
 }

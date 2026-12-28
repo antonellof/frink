@@ -94,8 +94,14 @@ fn a_load_takes_a_model_the_store_fits_and_refuses_another() {
     };
     let paged = paged_config_with_radix(&first.decoder, 4, 64, true);
     let free = paged.store.free_groups();
-    let (loaded, batcher, ceiling) =
-        crate::activate_loaded_model(LoadedModel::Gguf(first), false, None, Some(&paged), None);
+    let (loaded, batcher, ceiling) = crate::activate_loaded_model(
+        LoadedModel::Gguf(first),
+        false,
+        None,
+        Some(&paged),
+        None,
+        None,
+    );
     let mut state = crate::tests::test_state(
         crate::tests::test_model_full_byte_vocab(),
         crate::ResponseCache::new(16, std::time::Duration::from_secs(60)),
@@ -113,7 +119,7 @@ fn a_load_takes_a_model_the_store_fits_and_refuses_another() {
     let serving = || state.active().unwrap().id.clone().unwrap();
     let load = |name: &str| {
         let task: Arc<Task> = state.tasks.create(TaskKind::Load, name);
-        crate::admin::run_load_task(Arc::clone(&state), task, name.into(), fixture(name));
+        crate::admin::run_load_task(Arc::clone(&state), task, name.into(), fixture(name), None);
     };
 
     load("gemma3_text_tiny.gguf");

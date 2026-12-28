@@ -4,8 +4,9 @@
 /* Frink Studio theme.
  *
  * Every colour is declared exactly once on `:root`, and the dark theme is
- * one `prefers-color-scheme` block that redefines the SAME names and
- * nothing else. No component below hard-codes a colour, so the two themes
+ * one `[data-theme="dark"]` block that redefines the SAME names and
+ * nothing else. `lib/theme.ts` sets the attribute, from the person's
+ * choice or the system's. No component below hard-codes a colour, so the two themes
  * cannot drift apart. `lib/theme.test.ts` asserts that: the two blocks
  * must define the same key set, every `--color-*` must point at a token
  * that exists, and the neutral ramp must be provably hueless.
@@ -80,40 +81,38 @@
   --shadow-strength: 0.07;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: oklch(0.178 0 0);
-    --bg-raised: oklch(0.216 0 0);
-    --bg-sunken: oklch(0.152 0 0);
-    --bg-inset: oklch(0.262 0 0);
-    --border: oklch(0.301 0 0);
-    --border-strong: oklch(0.408 0 0);
-    --fg: oklch(0.962 0 0);
-    --fg-muted: oklch(0.719 0 0);
-    --fg-faint: oklch(0.586 0 0);
+:root[data-theme="dark"] {
+  --bg: oklch(0.178 0 0);
+  --bg-raised: oklch(0.216 0 0);
+  --bg-sunken: oklch(0.152 0 0);
+  --bg-inset: oklch(0.262 0 0);
+  --border: oklch(0.301 0 0);
+  --border-strong: oklch(0.408 0 0);
+  --fg: oklch(0.962 0 0);
+  --fg-muted: oklch(0.719 0 0);
+  --fg-faint: oklch(0.586 0 0);
 
-    /* Ink inverts with the page: the loudest fill is always the one
-     * furthest from the background, which in the dark is white. */
-    --ink: oklch(0.962 0 0);
-    --ink-hover: oklch(0.865 0 0);
-    --on-ink: oklch(0.178 0 0);
+  /* Ink inverts with the page: the loudest fill is always the one
+   * furthest from the background, which in the dark is white. */
+  --ink: oklch(0.962 0 0);
+  --ink-hover: oklch(0.865 0 0);
+  --on-ink: oklch(0.178 0 0);
 
-    --select: oklch(0.345 0 0);
+  --select: oklch(0.345 0 0);
 
-    --ok: oklch(0.762 0.143 158);
-    --ok-soft: oklch(0.276 0.045 158);
-    --warn: oklch(0.79 0.132 79);
-    --warn-soft: oklch(0.293 0.045 79);
-    --err: oklch(0.712 0.163 21);
-    --err-soft: oklch(0.293 0.06 21);
+  --ok: oklch(0.762 0.143 158);
+  --ok-soft: oklch(0.276 0.045 158);
+  --warn: oklch(0.79 0.132 79);
+  --warn-soft: oklch(0.293 0.045 79);
+  --err: oklch(0.712 0.163 21);
+  --err-soft: oklch(0.293 0.06 21);
 
-    --shadow-color: 0 0 0;
-    --shadow-strength: 0.45;
-  }
+  --shadow-color: 0 0 0;
+  --shadow-strength: 0.45;
 }
 
 /* Tailwind reads the same variables; `inline` means the utilities emit
- * `var(--bg)` rather than a copied value, so the media query above still
+ * `var(--bg)` rather than a copied value, so the block above still
  * governs every `bg-bg` in the app. */
 @theme inline {
   --color-bg: var(--bg);
@@ -179,7 +178,10 @@
   }
 
   html {
-    color-scheme: light dark;
+    color-scheme: light;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
   }
 
   body {

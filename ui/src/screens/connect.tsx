@@ -11,7 +11,7 @@
 // or a static host, not the API. See `snippetBase()`.
 
 import { useEffect, useMemo, useState } from "react";
-import { KeyRound } from "lucide-react";
+import { ImageIcon, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -33,6 +33,12 @@ import {
   setApiKey,
   snippetBase,
 } from "@/lib/api";
+import {
+  imageBase,
+  imageServer,
+  NO_IMAGE_SERVER,
+  setImageServer,
+} from "@/lib/image-server";
 
 function Snippet({
   heading,
@@ -56,6 +62,98 @@ function Snippet({
           <code>{code}</code>
         </pre>
       </CardBody>
+    </Card>
+  );
+}
+
+/** The second server Chat's "Create an image" talks to. */
+function ImageServerCard() {
+  const [saved, setSaved] = useState(imageServer);
+  const [draft, setDraft] = useState(saved);
+  const [error, setError] = useState<string | null>(null);
+  const set = (part: Partial<typeof draft>) => setDraft({ ...draft, ...part });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Image server</CardTitle>
+        <span className="flex-1" />
+        <span className="font-mono text-2xs text-faint">
+          {saved.base ? saved.base : "not set"}
+        </span>
+      </CardHeader>
+      <CardBody>
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const base = imageBase(draft.base);
+            if (base === null) {
+              setError("That is not an http:// or https:// address.");
+              return;
+            }
+            const next = base
+              ? { base, key: draft.key.trim(), model: draft.model.trim() }
+              : NO_IMAGE_SERVER;
+            setImageServer(next);
+            setSaved(next);
+            setDraft(next);
+            setError(null);
+          }}
+        >
+          <Field label="Address" className="min-w-56 flex-1" htmlFor="imagebase">
+            <Input
+              id="imagebase"
+              value={draft.base}
+              onChange={(e) => set({ base: e.target.value })}
+              placeholder="http://127.0.0.1:8368  (empty = off)"
+              className="font-mono text-xs"
+            />
+          </Field>
+          <Field label="API key, if it needs one" className="min-w-40 flex-1" htmlFor="imagekey">
+            <Input
+              id="imagekey"
+              type="password"
+              autoComplete="off"
+              value={draft.key}
+              onChange={(e) => set({ key: e.target.value })}
+            />
+          </Field>
+          <Field label="Model, if it has several" className="min-w-40 flex-1" htmlFor="imagemodel">
+            <Input
+              id="imagemodel"
+              value={draft.model}
+              onChange={(e) => set({ model: e.target.value })}
+              className="font-mono text-xs"
+            />
+          </Field>
+          <Button type="submit" variant="primary">
+            <ImageIcon />
+            Save
+          </Button>
+        </form>
+        {error ? (
+          <p role="alert" className="mt-2 text-xs text-err">
+            {error}
+          </p>
+        ) : null}
+      </CardBody>
+      <CardFooter className="space-y-1">
+        <p>
+          frink generates text, not images. With another server that has OpenAI's{" "}
+          <code className="font-mono">/v1/images/generations</code>, Chat's Image button can create
+          pictures. For stable-diffusion.cpp:
+        </p>
+        <pre className="overflow-x-auto font-mono text-2xs">
+          <code>
+            sd-server -m model.gguf --listen-port 8368 --cors-origins {window.location.origin}
+          </code>
+        </pre>
+        <p>
+          Your prompts go straight from this browser to that address. The frink API key is
+          never sent there.
+        </p>
+      </CardFooter>
     </Card>
   );
 }
@@ -247,6 +345,8 @@ curl -s ${base}${routes.adminStats} | jq '.recent[-1]'`,
           </p>
         </CardFooter>
       </Card>
+
+      <ImageServerCard />
 
       {snippets.map((snippet) => (
         <Snippet key={snippet.heading} {...snippet} />

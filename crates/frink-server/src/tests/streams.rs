@@ -702,7 +702,7 @@ async fn an_encoder_can_be_the_loaded_model() {
         matches!(loaded, model::LoadedModel::Encoder(_)),
         "an encoder-only GGUF reached a decoder loader"
     );
-    let (loaded, batcher, ceiling) = activate_loaded_model(loaded, true, None, None, None);
+    let (loaded, batcher, ceiling) = activate_loaded_model(loaded, true, None, None, None, None);
     assert!(
         matches!(loaded, Loaded::Encoder(_)),
         "the encoder did not stay an encoder through activation"
