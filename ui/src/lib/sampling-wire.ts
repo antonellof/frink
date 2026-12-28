@@ -12,6 +12,11 @@
 export type WireKnobs = {
   temperature: number;
   topP: number;
+  /** llama.cpp's two default filters. The server applies neither when a
+   * request leaves it out, and without them a high temperature draws from
+   * the whole vocabulary: noise. So they are always sent. */
+  topK: number;
+  minP: number;
   /** `null` sends no `max_tokens`: the context is the only limit. */
   maxTokens: number | null;
   /**
@@ -28,6 +33,8 @@ export type WireKnobs = {
 export type WireFields = {
   temperature: number;
   top_p: number;
+  top_k: number;
+  min_p: number;
   max_tokens?: number;
   reasoning_budget_tokens?: number;
 };
@@ -36,6 +43,8 @@ export function samplingToWire(knobs: WireKnobs): WireFields {
   return {
     temperature: knobs.temperature,
     top_p: knobs.topP,
+    top_k: knobs.topK,
+    min_p: knobs.minP,
     ...(knobs.maxTokens !== null ? { max_tokens: knobs.maxTokens } : {}),
     ...(knobs.reasoningBudget !== null
       ? { reasoning_budget_tokens: knobs.reasoningBudget }
@@ -59,4 +68,21 @@ export function parseReasoningBudget(
   if (n === -1) return null;
   if (n < 0) return previous;
   return n;
+}
+
+/**
+ * The settings to use with `model`. They belong to the model they were
+ * chosen for: a temperature one model copes with makes another write
+ * noise, and nothing on screen would say why. Another model starts from
+ * the defaults. The system prompt is not about the model and stays.
+ *
+ * `model` is null while none is known, which changes nothing.
+ */
+export function settingsFor<T extends { system: string; model: string | null }>(
+  saved: T,
+  model: string | null,
+  defaults: T,
+): T {
+  if (!model || saved.model === model) return saved;
+  return { ...defaults, system: saved.system, model };
 }

@@ -9,6 +9,7 @@ import {
   generateImage,
   imageBase,
   imageCommand,
+  imageServerInfo,
   imageDataUrl,
   parseImageRequest,
 } from "./image-server.ts";
@@ -38,7 +39,7 @@ test("an address is reduced to the part before /v1", () => {
 test("a request asks for one inline image, with its own key only", async () => {
   const calls = answer(200, { data: [{ b64_json: "iVBORw0KGgo=" }] });
   assert.equal(
-    await generateImage({ ...server, key: "k", model: "sd" }, "an apple", "512x512"),
+    await generateImage({ ...server, key: "k", model: "sd" }, "an apple", { size: "512x512" }),
     "data:image/png;base64,iVBORw0KGgo=",
   );
   assert.equal(calls[0]?.url, "http://127.0.0.1:8391/v1/images/generations");
@@ -51,13 +52,13 @@ test("a request asks for one inline image, with its own key only", async () => {
   });
   assert.equal((calls[0]?.init.headers as Record<string, string>).Authorization, "Bearer k");
   answer(200, { data: [{ b64_json: "/9j/4AAQ" }] });
-  assert.match(await generateImage(server, "x", "512x512"), /^data:image\/jpeg/);
+  assert.match(await generateImage(server, "x", { size: "512x512" }), /^data:image\/jpeg/);
 });
 
 test("every way of failing says which", async () => {
   const fails = (status: number, body: unknown) => {
     answer(status, body);
-    return generateImage(server, "x", "512x512").then(
+    return generateImage(server, "x", { size: "512x512" }).then(
       () => "no error",
       (e: Error) => e.message,
     );
@@ -70,7 +71,7 @@ test("every way of failing says which", async () => {
   globalThis.fetch = (async () => {
     throw new TypeError("Failed to fetch");
   }) as typeof fetch;
-  await assert.rejects(generateImage(server, "x", "512x512"), /could not be reached.*cors-origins/s);
+  await assert.rejects(generateImage(server, "x", { size: "512x512" }), /could not be reached.*cors-origins/s);
 });
 
 test("bytes that are no image, and sizes nobody offered, are refused", () => {
@@ -115,4 +116,74 @@ test("/image takes the rest of the line as the prompt", () => {
 test("space between /image and the prompt is not part of it", () => {
   assert.equal(imageCommand("/image   a boat "), "a boat ");
   assert.equal(imageCommand("/images of boats"), null);
+});
+
+test("work is asked for in the terms the server reads", async () => {
+  const capabilities = (custom_sigmas: number[] | null) => ({
+    defaults: { sample_params: { custom_sigmas } },
+  });
+  let port = 9000;
+  // What reaches a server that describes itself like this.
+  const sent = async (described: unknown, request: object) => {
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/capabilities"))
+        return new Response(JSON.stringify(described), { status: described ? 200 : 404 });
+      if (!url.endsWith("/generations")) return new Response("", { status: 404 });
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ data: [{ b64_json: "iVBORw0KGgo=" }] }));
+    }) as typeof fetch;
+    const one = { ...server, base: `http://127.0.0.1:${++port}` };
+    await generateImage(one, "a boat", { size: "512x512", ...request });
+    return { control: (await imageServerInfo(one)).control, body: bodies[0]! };
+  };
+  const both = { steps: 30, quality: "high" };
+
+  const sdcpp = await sent(capabilities(null), both);
+  assert.equal(sdcpp.control, "steps");
+  assert.equal(
+    sdcpp.body.prompt,
+    'a boat <sd_cpp_extra_args>{"sample_params":{"sample_steps":30}}</sd_cpp_extra_args>',
+  );
+  assert.equal("quality" in sdcpp.body, false);
+
+  const other = await sent(null, both);
+  assert.equal(other.control, "quality");
+  assert.equal(other.body.prompt, "a boat");
+  assert.equal(other.body.quality, "high");
+
+  // A fixed schedule leaves nothing to choose.
+  const turbo = await sent(capabilities([1, 0.5, 0]), both);
+  assert.equal(turbo.control, "none");
+  assert.equal(turbo.body.prompt, "a boat");
+  assert.equal("quality" in turbo.body, false);
+
+  assert.equal((await sent(capabilities(null), {})).body.prompt, "a boat");
+});
+
+test("stored image settings are checked one by one", () => {
+  assert.deepEqual(parseImageRequest({ size: "1536x1024", steps: 30, quality: "low" }), {
+    size: "1536x1024",
+    steps: 30,
+    quality: "low",
+  });
+  assert.deepEqual(parseImageRequest({ size: "512x512", steps: 9999, quality: "x" }), {
+    size: "512x512",
+  });
+});
+
+test("a server's model is called by its file, its list, or its address", async () => {
+  const name = async (replies: Record<string, unknown>, model = "") => {
+    globalThis.fetch = (async (url: string) => {
+      const reply = replies[new URL(url).pathname];
+      return new Response(JSON.stringify(reply ?? {}), { status: reply ? 200 : 404 });
+    }) as typeof fetch;
+    return (await imageServerInfo({ ...server, model })).model;
+  };
+  const described = { "/sdcpp/v1/capabilities": { model: { stem: "qwen_image" } } };
+  const listed = { "/v1/models": { data: [{ id: "gpt-image" }] } };
+  assert.equal(await name({ ...described, ...listed }), "qwen_image");
+  assert.equal(await name(listed), "gpt-image");
+  assert.equal(await name({}), "127.0.0.1:8391");
+  assert.equal(await name(described, "chosen"), "chosen");
 });

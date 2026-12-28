@@ -38,7 +38,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Frink Studio** (#407): images and text files with a message, by button,
   paste or drop, for every model that has a projector beside it; pictures
   from a separate image server; rename, export and search of chats; light and
-  dark themes; keyboard shortcuts.
+  dark themes; keyboard shortcuts. Images can be square, wide or tall, with a
+  choice of quality where the image server has one, and its model is in the
+  model menu.
 
 ### Changed
 
@@ -58,6 +60,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   100 MiB, as in llama-server.
 - A model with an mmproj file beside it no longer logs that image input is not
   implemented. The note says how to name the projector.
+- In Studio, a high temperature gave noise, and stayed set for the next model.
+  `top_k` 40 and `min_p` 0.05 are now sent, as llama.cpp applies them, and the
+  sampling settings go back to the defaults when the model changes.
 - In Studio, an answer stopped by hand kept no sign of it and offered no
   Continue, and a reply saved after a switch of chats could redirect the next
   message to the wrong one.

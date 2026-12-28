@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { AssistantRuntimeProvider, useAuiState } from "@assistant-ui/react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 import { History, SquarePen } from "lucide-react";
@@ -9,14 +9,25 @@ import { routes } from "@/lib/api";
 import type { HealthState } from "@/lib/use-health";
 import { useLatest } from "@/lib/use-latest";
 import { sendsImages } from "@/lib/history-wire";
-import { imageServer, onImageServerChange, type ImageRequest } from "@/lib/image-server";
+import {
+  imageServer,
+  lastImageRequest,
+  onImageServerChange,
+  type ImageRequest,
+} from "@/lib/image-server";
 import { ModelSwitcher } from "@/screens/chat/model-switcher";
 import { SamplingPanel } from "@/screens/chat/sampling-panel";
 import { ThinkControl } from "@/screens/chat/think-control";
 import { useServingModel, type Serving } from "@/screens/chat/serving";
 import { loadSampling, loadThink, saveSampling, saveThink } from "@/screens/chat/settings";
 import { Thread } from "@/screens/chat/thread";
-import { toTurns, useFrinkRuntime, type Sampling } from "@/screens/chat/runtime";
+import {
+  DEFAULT_SAMPLING,
+  toTurns,
+  useFrinkRuntime,
+  type Sampling,
+} from "@/screens/chat/runtime";
+import { settingsFor } from "@/lib/sampling-wire";
 import {
   useTranscript,
   type Transcript,
@@ -96,11 +107,15 @@ function ChatInner({
           active={serving.label}
           onSwitched={refreshServing}
           onLoadingChange={setLoadingModel}
+          images={images}
+          imageOn={!!imageMode}
+          onImage={(on) => setImageMode(on ? (imageMode ?? lastImageRequest()) : null)}
         />
-        {serving.gears ? (
+        {/* Neither says anything to the image server. */}
+        {serving.gears && !imageMode ? (
           <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
         ) : null}
-        <SamplingPanel value={sampling} onChange={setSampling} />
+        {imageMode ? null : <SamplingPanel value={sampling} onChange={setSampling} />}
         <Button
           variant="ghost"
           size="sm"
@@ -210,10 +225,15 @@ export function ChatScreen() {
   // The URL is the only place that says which one is open, so the
   // address bar cannot disagree with the screen — see `lib/entry-state`.
   const { conversationId } = useParams();
-  const [sampling, setSamplingState] = useState<Sampling>(loadSampling);
+  const [saved, setSampling] = useState<Sampling>(loadSampling);
   const [serving, refreshServing] = useServingModel(
     health?.health?.model?.id ?? null,
   );
+  // Settled while rendering, so no message can go out in between with the
+  // last model's settings.
+  const sampling = settingsFor(saved, serving.modelId, DEFAULT_SAMPLING);
+  if (sampling !== saved) setSampling(sampling);
+  useEffect(() => saveSampling(sampling), [sampling]);
   const [stall, setStall] = useState<string | null>(null);
   const [transport, setTransport] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -227,11 +247,6 @@ export function ChatScreen() {
   const samplingRef = useLatest(sampling);
   const servingRef = useLatest(serving);
   const gearRef = useLatest(gear);
-
-  const setSampling = useCallback((next: Sampling) => {
-    setSamplingState(next);
-    saveSampling(next);
-  }, []);
 
   const setGear = useCallback(
     (next: string) => {

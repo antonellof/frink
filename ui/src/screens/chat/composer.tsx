@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -13,8 +13,15 @@ import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
 import {
   asksForImage,
   imageCommand,
+  IMAGE_QUALITIES,
+  imageServer,
+  imageServerInfo,
   IMAGE_SIZES,
+  IMAGE_STEPS,
+  lastImageRequest,
   parseImageRequest,
+  rememberImageRequest,
+  type ImageControl,
   type ImageRequest,
   type ImageSize,
 } from "@/lib/image-server";
@@ -70,9 +77,38 @@ function AddFiles({
   );
 }
 
+/** One setting beside the image switch. */
+function Choice({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: string[][];
+  onChange: (next: string) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      title={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="mr-1.5 border-l border-line bg-transparent pl-2 text-2xs text-muted outline-none"
+    >
+      {options.map(([id, text]) => (
+        <option key={id} value={id}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 /**
- * The image switch. Lit, every message goes to the image server at the
- * size beside it, until it is pressed again.
+ * The image switch. Lit, every message goes to the image server with the
+ * settings beside it, until it is pressed again.
  */
 function ImageSwitch({
   value,
@@ -83,6 +119,19 @@ function ImageSwitch({
   onToggle: () => void;
   onChange: (next: ImageRequest) => void;
 }) {
+  const [control, setControl] = useState<ImageControl>("none");
+  const on = !!value;
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    imageServerInfo(imageServer()).then(
+      (info) => live && setControl(info.control),
+      () => live && setControl("none"),
+    );
+    return () => {
+      live = false;
+    };
+  }, [on]);
   return (
     <span
       className={cn(
@@ -104,18 +153,33 @@ function ImageSwitch({
         Image
       </button>
       {value ? (
-        <select
-          aria-label="Image size"
-          value={value.size}
-          onChange={(e) => onChange({ size: e.target.value as ImageSize })}
-          className="mr-1.5 border-l border-line bg-transparent pl-2 text-2xs text-muted outline-none"
-        >
-          {IMAGE_SIZES.map((size) => (
-            <option key={size} value={size}>
-              {size.replace("x", " × ")}
-            </option>
-          ))}
-        </select>
+        <>
+          <Choice
+            label="Image size"
+            value={value.size}
+            options={IMAGE_SIZES.map((size) => [size, size.replace("x", " × ")])}
+            onChange={(size) => onChange({ ...value, size: size as ImageSize })}
+          />
+          {control === "steps" ? (
+            <Choice
+              label="Image quality, in steps"
+              value={String(value.steps ?? "")}
+              options={[["", "Auto quality"], ...IMAGE_STEPS.map((n) => [`${n}`, `${n} steps`])]}
+              onChange={(n) =>
+                onChange({ ...value, steps: IMAGE_STEPS.find((step) => `${step}` === n) })
+              }
+            />
+          ) : control === "quality" ? (
+            <Choice
+              label="Image quality"
+              value={value.quality ?? ""}
+              options={[["", "Auto quality"], ...IMAGE_QUALITIES.map((q) => [q, `${q} quality`])]}
+              onChange={(q) =>
+                onChange({ ...value, quality: IMAGE_QUALITIES.find((name) => name === q) })
+              }
+            />
+          ) : null}
+        </>
       ) : null}
     </span>
   );
@@ -177,7 +241,7 @@ export function Composer({
   const form = useRef<HTMLFormElement>(null);
   const focusInput = () => form.current?.querySelector("textarea")?.focus();
   const startImage = () => {
-    if (imageServerSet) onImageMode({ size: IMAGE_SIZES[0] });
+    if (imageServerSet) onImageMode(lastImageRequest());
     else setAsked(true);
     focusInput();
   };
@@ -187,7 +251,7 @@ export function Composer({
   useLayoutEffect(() => {
     if (command === null) return;
     aui.composer.setText(command);
-    if (!imageMode) onImageMode({ size: IMAGE_SIZES[0] });
+    if (!imageMode) onImageMode(lastImageRequest());
   }, [command, aui, imageMode, onImageMode]);
 
   // The image server answers whether or not a model is loaded here.
@@ -200,7 +264,7 @@ export function Composer({
         // Read again here: Enter can arrive before the switch above has.
         const typed = aui.composer.getState().text;
         const prompt = imageServerSet ? imageCommand(typed) : null;
-        const request = imageMode ?? (prompt === null ? null : { size: IMAGE_SIZES[0] });
+        const request = imageMode ?? (prompt === null ? null : lastImageRequest());
         if (!request) return;
         // An image request is marked on the message itself, so an edit, a
         // retry and a reloaded chat all know where it was sent.
@@ -254,7 +318,10 @@ export function Composer({
             onImageMode(null);
             focusInput();
           }}
-          onChange={onImageMode}
+          onChange={(next) => {
+            rememberImageRequest(next);
+            onImageMode(next);
+          }}
         />
         <span className="flex-1" />
         {isRunning ? (

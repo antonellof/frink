@@ -19,7 +19,15 @@ under each answer are the server's own usage numbers.
 **Chat.** One model selector, conversations addressed by URL, and the
 server's timings under every answer. `+`, a paste or a drop attaches images
 (for a model that reads them) and text files. **Image** asks the image server
-for a picture instead, and so does `/image` before the prompt.
+for a picture instead, and so does `/image` before the prompt. Beside it are
+the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
+`quality` for any other server, and nothing where the server has a fixed
+schedule.
+
+**Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
+always sent: the API applies neither when a request leaves it out, and at a high
+temperature the answer is then noise. The settings go back to the defaults when
+the model changes; the system prompt stays.
 
 <img src="../docs/assets/studio-chat.webp" alt="Chat" width="100%" />
 
@@ -67,6 +75,20 @@ preset it with `VITE_IMAGE_SERVER`. With stable-diffusion.cpp:
 sd-server -m image-model.gguf --listen-port 8368 --cors-origins http://127.0.0.1:5173
 VITE_IMAGE_SERVER=http://127.0.0.1:8368 npm run dev
 ```
+
+A model in several files names each. Qwen-Image 2.1 Turbo, from
+`Comfy-Org/Qwen-Image-2.1` (32 GB on disk and about as much memory; its
+licence is non-commercial):
+
+```bash
+sd-server --diffusion-model qwen_image_2.1_turbo_bf16.safetensors \
+  --llm qwen3vl_8b_bf16.safetensors --vae qwen_image_2.1_vae_bf16.safetensors \
+  --sigmas qwen-image-2.1-turbo --steps 8 --cfg-scale 1 --sampling-method euler \
+  --listen-port 8368 --cors-origins http://127.0.0.1:5173
+```
+
+On an M5 Max the int8 text encoder is reported to crash
+(leejet/stable-diffusion.cpp issue 2567), so this uses the full one.
 
 ```bash
 npm run typecheck   # tsc, no emit
@@ -263,6 +285,10 @@ the menu has no room for: size, state, downloads and `Unload`. Both send the
 same request (`loadBody` in `lib/model-files.ts`), so a model gets its
 projector from either: the mmproj whose name is the model's, less the
 quantisation. A projector, or a GGUF that holds no text model, has no Load.
+
+The image server's model is listed under **Creates images**. Picking it is the
+**Image** switch, and picking a chat model turns that off. It is not in
+**Models**: `frink-server` neither loads nor sees it.
 
 The sidebar's bottom control is **server status**, not a model picker. It
 never names a backend: `/health` says which backends are *available*, never
