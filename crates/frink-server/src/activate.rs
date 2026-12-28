@@ -390,6 +390,7 @@ pub(crate) fn build_app_state(
         slept: Mutex::new(None),
         embedding,
         active: std::sync::RwLock::new(Some(Arc::new(ActiveModel {
+            load: crate::loaded::LoadId::next(),
             id,
             loaded,
             batcher,

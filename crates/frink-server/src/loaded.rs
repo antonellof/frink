@@ -82,7 +82,24 @@ pub(crate) struct SleptModel {
     pub(crate) props: serde_json::Value,
 }
 
+/// One load of a checkpoint, never the same twice in a process.
+///
+/// What the response cache is keyed by. Not a name: a request names a model
+/// however it likes, and two quantisations of one model share the name in
+/// their files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LoadId(u64);
+
+impl LoadId {
+    pub(crate) fn next() -> Self {
+        static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 pub(crate) struct ActiveModel {
+    /// Which load this is. See [`LoadId`].
+    pub(crate) load: LoadId,
     /// Admin-surface id (see `admin::discover`), or `None` for a model
     /// that was not discovered through it -- the synthetic fallback, or
     /// a `FRINK_MODEL_PATH` outside the scanned directory.

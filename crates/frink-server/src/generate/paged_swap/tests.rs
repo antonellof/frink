@@ -109,6 +109,7 @@ fn a_load_takes_a_model_the_store_fits_and_refuses_another() {
     state.paged_kv = Some(paged.clone());
     let state = Arc::new(state);
     state.swap_active(Some(Arc::new(crate::ActiveModel {
+        load: crate::loaded::LoadId::next(),
         id: Some("first".into()),
         loaded,
         batcher,

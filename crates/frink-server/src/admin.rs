@@ -662,6 +662,7 @@ pub(crate) fn run_load_task(
         projector,
     );
     let previous = state.swap_active(Some(Arc::new(ActiveModel {
+        load: crate::loaded::LoadId::next(),
         id: Some(id.clone()),
         loaded,
         batcher,

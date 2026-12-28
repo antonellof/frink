@@ -129,7 +129,7 @@ pub(crate) async fn chat_completions_full(
     // A prompt holding an image is keyed by nothing: its text carries a
     // marker drawn for this request, and the image is not in the text.
     let key = (req.is_cacheable(&params, fixed_seed) && prompt.media().is_none())
-        .then(|| req.cache_key(prompt.text(), &params, fixed_seed));
+        .then(|| req.cache_key(active.load, prompt.text(), &params, fixed_seed));
 
     // Per choice, alongside `completion`: a cache HIT carries none,
     // and cannot -- which is safe only because a request that asked
@@ -272,7 +272,7 @@ pub(crate) async fn chat_completions_full(
     state.record_request(stats::Record {
         request_id: &request_id,
         route: frink_api::routes::V1_CHAT_COMPLETIONS,
-        // The handle this request decoded against, not `req.model`: a
+        // The handle this request decoded against: a
         // swap mid-flight does not change which weights answered.
         model: Some(active.name().to_string()),
         status: 200,
@@ -286,7 +286,7 @@ pub(crate) async fn chat_completions_full(
         id: request_id.clone(),
         request_id,
         object: "chat.completion",
-        model: req.model.clone(),
+        model: active.name().to_string(),
         choices: rendered,
         usage: completion.usage,
         frink_cache: cache_status,
@@ -310,7 +310,6 @@ pub(crate) async fn chat_completions_stream(
     let template = active.generative()?.chat_template();
     let kwargs = req.resolve_template_kwargs(&template);
     let prompt = req.render_prompt(&history, &template, &req.tools, kwargs, active.name())?;
-    let model_name = req.model.clone();
     let session_id = req.session_id.clone();
     let sessions = state.sessions.clone();
 
@@ -338,6 +337,7 @@ pub(crate) async fn chat_completions_stream(
     // Read now, off the handle this stream will decode against. Read
     // later it would name whatever a swap had made current by then.
     let served_model = active.name().to_string();
+    let model_name = served_model.clone();
     // How to read this stream, fixed before the first token: the family
     // from the served checkpoint, and whether the prompt that was
     // actually rendered left the model inside a reasoning block.

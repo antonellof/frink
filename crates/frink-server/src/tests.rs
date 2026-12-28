@@ -149,6 +149,7 @@ pub(crate) fn test_state_at(
         embedding: None,
         paged_kv: None,
         active: std::sync::RwLock::new(Some(Arc::new(ActiveModel {
+            load: crate::loaded::LoadId::next(),
             id: None,
             loaded: Loaded::Generative(Arc::new(model)),
             batcher: None,
@@ -265,6 +266,7 @@ fn model_with_template(name: &'static str, source: &str) -> Model {
 
 fn active_model(state: &AppState, name: &'static str) -> Arc<ActiveModel> {
     Arc::new(ActiveModel {
+        load: crate::loaded::LoadId::next(),
         id: Some(name.to_string()),
         loaded: Loaded::Generative(Arc::new(named_test_model(name, 256))),
         batcher: None,
