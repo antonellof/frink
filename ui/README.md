@@ -19,7 +19,15 @@ under each answer are the server's own usage numbers.
 **Chat.** One model selector, conversations addressed by URL, and the
 server's timings under every answer. `+`, a paste or a drop attaches images
 (for a model that reads them) and text files. **Image** asks the image server
-for a picture instead, and so does `/image` before the prompt.
+for a picture instead, and so does `/image` before the prompt. Beside it are
+the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
+`quality` for any other server, and nothing where the server has a fixed
+schedule.
+
+**Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
+always sent: the API applies neither when a request leaves it out, and at a high
+temperature the answer is then noise. The settings go back to the defaults when
+the model changes; the system prompt stays.
 
 <img src="../docs/assets/studio-chat.webp" alt="Chat" width="100%" />
 

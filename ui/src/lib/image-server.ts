@@ -25,15 +25,85 @@ const PRESET = imageBase(import.meta.env?.VITE_IMAGE_SERVER ?? "") ?? "";
 
 export const NO_IMAGE_SERVER: ImageServer = { base: "", key: "", model: "" };
 
-export const IMAGE_SIZES = ["512x512", "768x768", "1024x1024"] as const;
+export const IMAGE_SIZES = ["512x512", "768x768", "1024x1024", "1536x1024", "1024x1536"] as const;
 export type ImageSize = (typeof IMAGE_SIZES)[number];
 
-/** What a user turn carries when it asked for an image. */
-export type ImageRequest = { size: ImageSize };
+/** OpenAI's `quality`, for a server that reads it. */
+export const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
+/** The sampling steps offered for stable-diffusion.cpp. */
+export const IMAGE_STEPS = [4, 8, 20, 30, 50] as const;
+
+/** What a user turn carries when it asked for an image. Neither `quality`
+ * nor `steps` leaves the choice to the image server. */
+export type ImageRequest = {
+  size: ImageSize;
+  quality?: (typeof IMAGE_QUALITIES)[number];
+  steps?: (typeof IMAGE_STEPS)[number];
+};
 
 export function parseImageRequest(value: unknown): ImageRequest | null {
-  const size = (value as Partial<ImageRequest> | null | undefined)?.size;
-  return IMAGE_SIZES.includes(size as ImageSize) ? { size: size as ImageSize } : null;
+  const { size, quality, steps } = (value ?? {}) as Partial<ImageRequest>;
+  if (!IMAGE_SIZES.includes(size as ImageSize)) return null;
+  return {
+    size: size as ImageSize,
+    ...(quality && IMAGE_QUALITIES.includes(quality) ? { quality } : {}),
+    ...(steps && IMAGE_STEPS.includes(steps) ? { steps } : {}),
+  };
+}
+
+const LAST_KEY = "frink.studio.imageRequest.v1";
+
+/** The settings last used, for the next image. */
+export function lastImageRequest(): ImageRequest {
+  try {
+    const last = parseImageRequest(JSON.parse(localStorage.getItem(LAST_KEY) ?? "null"));
+    if (last) return last;
+  } catch {
+    /* no storage, or not ours */
+  }
+  return { size: IMAGE_SIZES[0] };
+}
+
+export function rememberImageRequest(request: ImageRequest): void {
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify(request));
+  } catch {
+    /* a private window: the choice lasts until the page closes */
+  }
+}
+
+/**
+ * How a server is told how much work to put into an image.
+ *
+ * stable-diffusion.cpp does not read OpenAI's `quality`. It takes a number
+ * of steps, unless it was started with a fixed schedule (`--sigmas`), whose
+ * length is the number of steps: then there is nothing to choose.
+ */
+export type ImageControl = "steps" | "quality" | "none";
+
+const controls = new Map<string, Promise<ImageControl>>();
+
+export function imageControl(server: ImageServer): Promise<ImageControl> {
+  const known = controls.get(server.base);
+  if (known) return known;
+  const asked = askControl(server);
+  controls.set(server.base, asked);
+  // Not kept when nothing answered: the server may be started later.
+  asked.catch(() => controls.delete(server.base));
+  return asked;
+}
+
+async function askControl(server: ImageServer): Promise<ImageControl> {
+  const response = await fetch(`${server.base}/sdcpp/v1/capabilities`, {
+    headers: server.key ? { Authorization: `Bearer ${server.key}` } : {},
+  });
+  if (!response.ok) return "quality";
+  const body = (await response.json().catch(() => null)) as {
+    defaults?: { sample_params?: { custom_sigmas?: unknown[] | null } };
+  } | null;
+  const sampling = body?.defaults?.sample_params;
+  if (!sampling) return "quality";
+  return sampling.custom_sigmas?.length ? "none" : "steps";
 }
 
 /** The image request in a message's `metadata.custom`, if it is one. */
@@ -117,9 +187,16 @@ type ImagesBody = {
 export async function generateImage(
   server: ImageServer,
   prompt: string,
-  size: ImageSize,
+  { size, quality, steps }: ImageRequest,
   signal?: AbortSignal,
 ): Promise<string> {
+  // Asked again here: a retried message may go to another server than the
+  // one its settings were chosen for.
+  const control = quality || steps ? await imageControl(server).catch(() => null) : null;
+  const extra =
+    control === "steps" && steps
+      ? ` <sd_cpp_extra_args>${JSON.stringify({ sample_params: { sample_steps: steps } })}</sd_cpp_extra_args>`
+      : "";
   let response: Response;
   try {
     response = await fetch(`${server.base}/v1/images/generations`, {
@@ -130,9 +207,10 @@ export async function generateImage(
       },
       body: JSON.stringify({
         ...(server.model ? { model: server.model } : {}),
-        prompt,
+        prompt: prompt + extra,
         n: 1,
         size,
+        ...(control === "quality" && quality ? { quality } : {}),
         response_format: "b64_json",
       }),
       signal,

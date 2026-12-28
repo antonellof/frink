@@ -3,7 +3,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Textarea } from "@/components/ui/field";
 import { parseReasoningBudget } from "@/lib/sampling-wire";
-import type { Sampling } from "@/screens/chat/runtime";
+import { DEFAULT_SAMPLING, type Sampling } from "@/screens/chat/runtime";
 
 export function SamplingPanel({
   value,
@@ -14,6 +14,15 @@ export function SamplingPanel({
 }) {
   const set = <K extends keyof Sampling>(key: K, next: Sampling[K]) =>
     onChange({ ...value, [key]: next });
+  // The system prompt is not a sampling setting, so a reset leaves it.
+  const defaults: Sampling = {
+    ...DEFAULT_SAMPLING,
+    system: value.system,
+    model: value.model,
+  };
+  const changed = (Object.keys(defaults) as (keyof Sampling)[]).some(
+    (key) => value[key] !== defaults[key],
+  );
 
   return (
     <Popover.Root>
@@ -21,6 +30,14 @@ export function SamplingPanel({
         <Button variant="default" size="sm">
           <SlidersHorizontal />
           <span className="hidden sm:inline">Sampling</span>
+          {changed ? (
+            <span
+              role="img"
+              aria-label="changed from the defaults"
+              title="Changed from the defaults"
+              className="size-1.5 rounded-full bg-warn"
+            />
+          ) : null}
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -51,6 +68,25 @@ export function SamplingPanel({
                 onChange={(e) => set("topP", Number(e.target.value))}
               />
             </Field>
+            <Field label="top_k">
+              <Input
+                type="number"
+                min="0"
+                step="1"
+                value={value.topK}
+                onChange={(e) => set("topK", Math.max(0, Math.round(Number(e.target.value))))}
+              />
+            </Field>
+            <Field label="min_p">
+              <Input
+                type="number"
+                min="0"
+                max="1"
+                step="0.01"
+                value={value.minP}
+                onChange={(e) => set("minP", Number(e.target.value))}
+              />
+            </Field>
             <Field label="max_tokens">
               {/* Empty is a value: no cap, the context is the limit. A
                   reasoning model counts its thinking against this
@@ -69,8 +105,22 @@ export function SamplingPanel({
               />
             </Field>
           </div>
+          {value.temperature > 1.2 ? (
+            <p role="status" className="text-2xs text-warn">
+              Above about 1.2, small models start to write nonsense
+              {value.topK === 0 && value.minP === 0
+                ? ", and with top_k and min_p at 0 nothing holds them back"
+                : ""}
+              . Most answers are best between 0 and 1.
+            </p>
+          ) : null}
+          {changed ? (
+            <Button size="sm" onClick={() => onChange(defaults)}>
+              Reset to defaults
+            </Button>
+          ) : null}
           <p className="text-2xs text-faint">
-            With no cap, an answer runs until the model stops or the context
+            These go back to the defaults when the model changes. With no cap, an answer runs until the model stops or the context
             fills; Stop cancels it on the server. A cap counts thinking too.
           </p>
           <Field

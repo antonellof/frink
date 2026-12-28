@@ -353,6 +353,8 @@ export type ChatRequest = {
   messages: ChatMessage[];
   temperature?: number;
   top_p?: number;
+  top_k?: number;
+  min_p?: number;
   /** Omitted, the server bounds the answer by the context alone. */
   max_tokens?: number;
   /**

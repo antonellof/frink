@@ -43,9 +43,13 @@ import { attachmentAdapter, readImage } from "@/screens/chat/read-file";
 type RunConfig = ChatModelRunOptions["runConfig"];
 
 export type Sampling = {
+  /** The model these were chosen for (`settingsFor`). */
+  model: string | null;
   system: string;
   temperature: number;
   topP: number;
+  topK: number;
+  minP: number;
   /**
    * `null` sends no `max_tokens` at all, and the server then bounds the
    * answer by the context window alone -- llama.cpp's `n_predict: -1`,
@@ -73,9 +77,12 @@ export type Sampling = {
 };
 
 export const DEFAULT_SAMPLING: Sampling = {
+  model: null,
   system: "",
   temperature: 0.7,
   topP: 0.95,
+  topK: 40,
+  minP: 0.05,
   maxTokens: null,
   reasoningBudget: null,
 };
@@ -198,7 +205,7 @@ async function* drawImage(
     throw new Error("No image server is set. Add one on the Connect screen.");
   yield { content: [], metadata: { custom: { [DRAWING_KEY]: true } } };
   try {
-    const drawn = await generateImage(server, prompt, request.size, signal);
+    const drawn = await generateImage(server, prompt, request, signal);
     const image = await readImage(await (await fetch(drawn)).blob(), "The image");
     yield {
       content: [{ type: "image", image, filename: imageName(prompt) }],
