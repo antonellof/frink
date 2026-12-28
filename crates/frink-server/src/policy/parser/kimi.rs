@@ -241,3 +241,37 @@ fn name_in(id: &str) -> &str {
         _ => name,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream sends every text event, so space between the markers must
+    /// not be one, wherever the reply is cut.
+    ///
+    /// Sabotage, red: in `step_between`, let nothing be blank.
+    #[test]
+    fn space_between_two_markers_is_no_text() {
+        let call = |n: usize| format!("{CALL_OPEN}functions.put:{n}{ARGS}{{}}{CALL_CLOSE}");
+        let reply = format!(
+            "Ok.{SECTION_OPEN}\n{} {}\n{SECTION_CLOSE}\n",
+            call(0),
+            call(1)
+        );
+        for cut in 0..=reply.len() {
+            let (mut calls, mut events) = (Calls::default(), Vec::new());
+            for piece in [&reply[..cut], &reply[cut..]] {
+                calls.push(piece, |_| true, &mut events);
+            }
+            calls.finish(&mut events);
+            let text: String = events
+                .iter()
+                .filter_map(|event| match event {
+                    ToolCallEvent::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, "Ok.", "cut at {cut}");
+        }
+    }
+}

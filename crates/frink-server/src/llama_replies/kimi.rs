@@ -22,10 +22,9 @@ fn read(content: &str, calls: &[(&str, &str)]) -> Reply {
 /// Where llama.cpp's parser fails a reply its own grammar would not have
 /// let the model write, this server returns the text and the calls in it.
 ///
-/// Sabotage, each red: in `kimi::Calls`, keep the space between two
-/// markers; go back to `Mode::Between` after arguments that are no JSON;
-/// take the name for the id; leave `CALL_OPEN` out of the thought's
-/// `tool_starts`.
+/// Sabotage, each red: in `kimi::Calls`, go back to `Mode::Between` after
+/// arguments that are no JSON, take the name for the id, or leave a list
+/// unclosed; leave `CALL_OPEN` out of the thought's `tool_starts`.
 #[test]
 fn a_kimi_k2_reply_reads_as_llama_cpp_reads_it() {
     let first = "functions.get_weather:0";
