@@ -445,7 +445,9 @@ test("the thought's duration is stored once, as a column, and comes back where i
   assert.equal(thought.reasoning_ms, 15_250);
   assert.deepEqual(thought.metadata, { custom: { stats: { outcome: "ok" } } });
   assert.equal("reasoning_ms" in running, false);
-  assert.deepEqual(running.metadata, { custom: {} });
+  assert.deepEqual(running.metadata, {
+    custom: { stats: { line: "", outcome: "stopped-by-you", requestId: null, usage: null } },
+  });
   assert.equal("reasoning_ms" in plain, false);
 
   const { items } = toBranchable({

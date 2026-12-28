@@ -10,6 +10,7 @@ import {
   deleteConversation,
   getConversation,
   hasWork,
+  initialTitle,
   listConversations,
   pendingAppend,
   storedIds,
@@ -306,6 +307,7 @@ export function useTranscript(
 
     s.busy = true;
     const epoch = s.epoch;
+    const title = initialTitle(pending.messages);
     setSaving(true);
     try {
       const head = pending.headId ? { head_id: pending.headId } : {};
@@ -318,6 +320,7 @@ export function useTranscript(
         : await createConversation({
             messages: pending.messages,
             ...head,
+            ...(title ? { title } : {}),
             // Recorded, not enforced. It says which checkpoint was
             // loaded when the conversation started, which is a fact
             // worth keeping when the answer is later read back.

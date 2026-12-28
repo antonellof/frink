@@ -23,6 +23,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { FrinkMark } from "@/components/logo";
 import { ImageView } from "@/components/ui/image-view";
+import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
@@ -35,7 +36,6 @@ import {
   continuationRun,
   DRAWING_KEY,
   partsText,
-  type AnswerStats,
 } from "@/screens/chat/runtime";
 
 // The transcript, the composer, autoscroll, branching and the abort
@@ -52,11 +52,12 @@ import {
 // is the gap between two deltas of the stream (`lib/thought.ts`).
 
 function useStats(): AnswerStats | undefined {
-  return useAuiState(
-    (s) =>
-      (s.message.metadata as { custom?: { stats?: AnswerStats } } | undefined)
-        ?.custom?.stats,
-  );
+  return useAuiState((s) => statsOf(s.message));
+}
+
+/** An answer the image server was drawing, or had been when stopped. */
+function useDrawing(): boolean {
+  return useAuiState((s) => !!s.message.metadata.custom?.[DRAWING_KEY]);
 }
 
 const OUTCOME_LABEL: Record<AnswerStats["outcome"], string | null> = {
@@ -92,7 +93,11 @@ function CutOff() {
   const thought = parseThought(
     useAuiState((s) => s.message.metadata.custom?.[THOUGHT_KEY]),
   );
+  const drawing = useDrawing();
   if (!stats || !canContinue(stats.outcome)) return null;
+  // Half an image is nothing to carry on from; Regenerate starts again.
+  if (drawing)
+    return <p className="mt-1 text-sm text-muted">Stopped before the image was ready.</p>;
 
   const from = {
     ...partsText(content),
@@ -130,7 +135,8 @@ function CutOff() {
 
 function StatLine() {
   const stats = useStats();
-  if (!stats) return null;
+  const drawing = useDrawing();
+  if (!stats || drawing) return null;
   const pieces = [OUTCOME_LABEL[stats.outcome], stats.line].filter(Boolean);
   if (!pieces.length) return null;
   return (
@@ -150,7 +156,7 @@ function Waiting() {
   const waiting = useAuiState(
     (s) => s.message.status?.type === "running" && !s.message.content.length,
   );
-  const drawing = useAuiState((s) => !!s.message.metadata.custom?.[DRAWING_KEY]);
+  const drawing = useDrawing();
   if (!waiting) return null;
   return drawing ? (
     <div

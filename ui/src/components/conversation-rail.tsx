@@ -50,7 +50,7 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      {list.mode === "server" ? (
+      {list.mode !== "unsupported" ? (
         <>
           <p className="px-2.5 pt-1 text-2xs font-medium tracking-wide text-faint uppercase">
             Chats
@@ -71,7 +71,7 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
             {list.error ? (
               <p className="px-2.5 py-2 text-2xs text-err">{list.error}</p>
             ) : null}
-            {!summaries.length ? (
+            {list.mode === "checking" ? null : !summaries.length ? (
               <p className="px-2.5 py-2 text-2xs text-faint">
                 No saved chats yet. One is created the first time you send a
                 message.
@@ -110,13 +110,11 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
             )}
           </div>
         </>
-      ) : list.mode === "unsupported" ? (
+      ) : (
         <p className="px-2.5 py-2 text-2xs text-faint">
           This server keeps no conversations; the transcript lives in this
           browser.
         </p>
-      ) : (
-        <div className="flex-1" />
       )}
     </div>
   );

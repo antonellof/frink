@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { attachedTo, fileKind, fitWithin, isImageData, parseAttached } from "./attachments.ts";
-import { pendingAppend, toBranchable, type Conversation } from "./conversations.ts";
+import { initialTitle, pendingAppend, toBranchable, type Conversation } from "./conversations.ts";
 import { historyToWire, sendsImages } from "./history-wire.ts";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
@@ -127,4 +127,17 @@ test("a large image is scaled to fit and a small one is left alone", () => {
   assert.deepEqual(fitWithin(4032, 3024, 1536), { width: 1536, height: 1152 });
   assert.deepEqual(fitWithin(640, 480, 1536), { width: 640, height: 480 });
   assert.deepEqual(fitWithin(10000, 1, 1536), { width: 1536, height: 1 });
+});
+
+test("a chat that opens with only a picture is named after it", () => {
+  const turn = (content: string) => ({
+    id: "u",
+    parent_id: null,
+    role: "user" as const,
+    content,
+    metadata: { custom: { attachments: [image] } },
+  });
+  assert.equal(initialTitle([turn("")]), "cat.png");
+  assert.equal(initialTitle([turn("What is it?")]), undefined);
+  assert.equal(initialTitle([]), undefined);
 });

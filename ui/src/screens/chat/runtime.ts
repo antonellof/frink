@@ -29,6 +29,7 @@ import {
   type Usage,
 } from "@/lib/api";
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
+import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
@@ -82,22 +83,6 @@ export const DEFAULT_SAMPLING: Sampling = {
 /** The `max_tokens` the previous default sent. A saved settings blob
  * still carrying it was never a choice, so it is not kept. */
 export const LEGACY_MAX_TOKENS = 512;
-
-/**
- * What the UI prints under an answer.
- *
- * `line` is the server's `usage`, formatted. `outcome` says how the
- * generation ended when that is not simply "it finished" -- a short
- * answer and a truncated one look identical otherwise, and `length` is
- * the one that used to render as silence: the model was cut off, most
- * often inside its own thinking, and nothing said so.
- */
-export type AnswerStats = {
-  line: string;
-  requestId: string | null;
-  outcome: "ok" | "length" | "stopped-by-you" | "stopped-by-server" | "error";
-  usage: Usage | null;
-};
 
 /** Whether an answer with this outcome can be picked up where it stopped. */
 export function canContinue(outcome: AnswerStats["outcome"]): boolean {
@@ -222,15 +207,11 @@ async function* drawImage(
     };
   } catch (cause) {
     if (!signal.aborted) throw cause;
-    yield {
-      content: [{ type: "text", text: "_(stopped before the image was ready)_" }],
-      status: { type: "incomplete", reason: "cancelled" },
-      metadata: { custom: {} },
-    };
   }
 }
 
-/** On an assistant turn while the image server works on it. */
+/** On an assistant turn while the image server works on it, and after a
+ * stop, which is what says an image was on its way. */
 export const DRAWING_KEY = "drawing";
 
 function imageName(prompt: string): string {
@@ -465,33 +446,9 @@ function makeAdapter(
         return;
       }
 
-      if (error instanceof Error && error.name === "AbortError") {
-        // A stopped generation is not a failure: the tokens that did
-        // arrive are kept, and the line says why there are no timings.
-        yield {
-          content: [
-            ...(reasoning
-              ? [{ type: "reasoning" as const, text: reasoning }]
-              : []),
-            {
-              type: "text" as const,
-              text: text || "_(stopped before any token arrived)_",
-            },
-          ],
-          status: { type: "incomplete", reason: "cancelled" },
-          metadata: {
-            custom: custom({
-              stats: {
-                line: "",
-                requestId,
-                outcome: "stopped-by-you",
-                usage: null,
-              } satisfies AnswerStats,
-            }),
-          },
-        } satisfies ChatModelRunResult;
-        return;
-      }
+      // Stopped, not failed: the tokens that did arrive are kept, and
+      // `statsOf` reads the rest from the message's status.
+      if (error instanceof Error && error.name === "AbortError") return;
 
       const message =
         error instanceof ApiError && error.isAuth

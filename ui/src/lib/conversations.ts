@@ -15,6 +15,7 @@
 // byte-identical.
 
 import { getJson, postJson, routes } from "./api.ts";
+import { statsOf } from "./answer-stats.ts";
 import {
   attachedTo,
   ATTACHMENTS_KEY,
@@ -281,7 +282,7 @@ export function pendingAppend(
     reachable.add(message.id);
     const reasoning = plainReasoning(message.content);
     const { metadata: rest, thoughtMs } = liftThought(message.metadata);
-    const metadata = withAttached(rest, message);
+    const metadata = withAttached(withOutcome(rest, message), message);
     messages.push({
       id: message.id,
       parent_id: parentId,
@@ -335,6 +336,17 @@ function liftThought(metadata: Record<string, unknown> | undefined): {
     metadata: { ...metadata, custom },
     thoughtMs: thought.state === "done" ? thought.ms : undefined,
   };
+}
+
+/** The outcome of an answer that was stopped, written down: the status
+ * that says so is not stored (`statsOf`). */
+function withOutcome(
+  metadata: Record<string, unknown> | undefined,
+  message: ExportedItem["message"],
+): Record<string, unknown> | undefined {
+  const custom = metadata?.custom as Record<string, unknown> | undefined;
+  const stats = custom?.stats ?? statsOf(message);
+  return stats && !custom?.stats ? { ...metadata, custom: { ...custom, stats } } : metadata;
 }
 
 /** The metadata a message is stored with: its images and files beside
@@ -473,6 +485,17 @@ export function toBranchable(conversation: Conversation): {
  * "already stored" set. */
 export function storedIds(conversation: Conversation): Set<string> {
   return new Set(conversation.messages.map((m) => m.id));
+}
+
+/**
+ * The title to create a conversation with, when the server cannot make
+ * one: it reads the first typed words, and a turn that is only a picture
+ * has none.
+ */
+export function initialTitle(messages: readonly NewMessage[]): string | undefined {
+  if (messages.some((m) => m.role === "user" && m.content.trim())) return undefined;
+  const custom = messages[0]?.metadata?.custom as Record<string, unknown> | undefined;
+  return parseAttached(custom?.[ATTACHMENTS_KEY])[0]?.name.slice(0, 200);
 }
 
 /** What to call a conversation with no title yet. */

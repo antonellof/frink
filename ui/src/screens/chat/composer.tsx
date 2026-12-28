@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -184,7 +184,7 @@ export function Composer({
 
   // `/image a tree` is the switch and the prompt in one line.
   const command = imageServerSet ? imageCommand(text) : null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (command === null) return;
     aui.composer.setText(command);
     if (!imageMode) onImageMode({ size: IMAGE_SIZES[0] });
@@ -197,17 +197,22 @@ export function Composer({
     <ComposerPrimitive.Root
       ref={form}
       onSubmit={(event) => {
-        if (!imageMode) return;
+        // Read again here: Enter can arrive before the switch above has.
+        const typed = aui.composer.getState().text;
+        const prompt = imageServerSet ? imageCommand(typed) : null;
+        const request = imageMode ?? (prompt === null ? null : { size: IMAGE_SIZES[0] });
+        if (!request) return;
         // An image request is marked on the message itself, so an edit, a
         // retry and a reloaded chat all know where it was sent.
         event.preventDefault();
-        const text = aui.composer.getState().text.trim();
+        const text = (prompt ?? typed).trim();
         if (!text || isRunning) return;
+        onImageMode(request);
         aui.composer.setText("");
         aui.thread.append({
           role: "user",
           content: [{ type: "text", text }],
-          metadata: { custom: { [IMAGE_REQUEST_KEY]: imageMode } },
+          metadata: { custom: { [IMAGE_REQUEST_KEY]: request } },
         });
       }}
       className={cn(

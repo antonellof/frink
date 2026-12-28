@@ -115,6 +115,7 @@ export function AppShell() {
           // The box has to be on screen before it can take the focus.
           flushSync(() => {
             setHidden(false);
+            rememberSidebar(false);
             if (!isDesktop()) setDrawer(true);
           });
           [...document.querySelectorAll<HTMLInputElement>("[data-search-chats]")]
