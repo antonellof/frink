@@ -228,6 +228,13 @@
    "thought": "Hm",
    "in": "content",
    "text": "Ok.<|tool_calls_section_begin|><|tool_call_begin|>functions.put:0<|tool_call_argument_begin|>{\"text\": \"a b\", \"ok\": true}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "mistral-small-3.2",
+   "template": "Mistral-Small-3.2-24B-Instruct-2506",
+   "format": "mistral_small_3_2",
+   "in": "content",
+   "text": "Ok.[TOOL_CALLS]put[CALL_ID]abcdefghi[ARGS]{\"text\": \"a b\", \"ok\": true}"
   }
  ]
 }

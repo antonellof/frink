@@ -202,6 +202,13 @@
       "reasoning": "kimi_k2",
       "prompt": "",
       "output": "<think>Hm.</think>Ok.<|tool_calls_section_begin|><|tool_call_begin|>functions.put:0<|tool_call_argument_begin|>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}<|tool_call_end|><|tool_call_begin|>functions.put:1<|tool_call_argument_begin|>{\"text\": \"b\"}<|tool_call_end|><|tool_calls_section_end|>"
+    },
+    {
+      "name": "mistral-small-3.2",
+      "template": "Mistral-Small-3.2-24B-Instruct-2506",
+      "format": "mistral_small_3_2",
+      "prompt": "",
+      "output": "Ok.[TOOL_CALLS]put[CALL_ID]abcdefghi[ARGS]{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}[TOOL_CALLS]put[CALL_ID]abcdefghj[ARGS]{\"text\": \"b\"}"
     }
   ]
 }
