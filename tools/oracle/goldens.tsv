@@ -11,10 +11,10 @@ attn_temperature_graphs.rs:MISTRAL3_TEMP_GOLDEN logits $F/mistral3_temp_tiny.ggu
 attn_temperature_graphs.rs:MISTRAL3_TEMP_CTX_GOLDEN logits $F/mistral3_temp_ctx_tiny.gguf @GRAPH
 attn_temperature_graphs.rs:MISTRAL3_YARN_GOLDEN logits $F/mistral3_yarn_tiny.gguf @GRAPH
 attn_temperature_graphs.rs:MISTRAL3_YARN_LOGMUL_GOLDEN logits $F/mistral3_yarn_logmul_tiny.gguf @GRAPH
-bert_family_graphs.rs:NOMIC_GOLDEN embed $F/nomic_bert_tiny.gguf "hello world"
-bert_family_graphs.rs:JINA_V3_GOLDEN embed $F/jina_bert_v3_tiny.gguf "hello world"
+bert_family_graphs.rs:NOMIC_GOLDEN embed $F/nomic_bert_tiny.gguf "[MASK] [PAD] [MASK] [SEP]"
+bert_family_graphs.rs:JINA_V3_GOLDEN embed $F/jina_bert_v3_tiny.gguf "[CLS] [PAD] [PAD]"
 bert_family_graphs.rs:JINA_V2_GOLDEN embed $F/jina_bert_v2_tiny.gguf "hello world"
-bert_family_graphs.rs:NEO_BERT_GOLDEN embed $F/neo_bert_tiny.gguf "hello world"
+bert_family_graphs.rs:NEO_BERT_GOLDEN embed $F/neo_bert_tiny.gguf "hello hello [PAD]"
 bert_family_graphs.rs:EUROBERT_GOLDEN embed $F/eurobert_tiny.gguf "hello world"
 biased_layer_norm_graphs.rs:ORION_GOLDEN logits $F/orion_tiny.gguf @GRAPH
 biased_layer_norm_graphs.rs:NEMOTRON_GOLDEN logits $F/nemotron_tiny.gguf @GRAPH

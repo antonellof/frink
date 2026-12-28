@@ -38,6 +38,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **BERT-family embeddings are llama.cpp's** (#974), for BERT, nomic-bert,
+  jina-bert-v2 and v3, NeoBERT and EuroBERT, on `/v1/embeddings` and in the
+  rerank heads. They were up to 1.8e-3 off in an element on the F32 fixtures,
+  because llama.cpp rounds an encoder's K and V to f16 before attention and
+  frink kept them in f32. On an M5 Max they now have a native libllama's
+  bits on every fixture and on bge-small-en-v1.5 Q8_0. Vectors stored from
+  an earlier version differ in about the third decimal.
 - **`frink run` printed a character split across tokens as `�`.**
   Emoji and rarer CJK characters often are. The server was fixed in #124;
   the command and the server now share the code.
