@@ -14,6 +14,7 @@ pub enum Wrapper {
 }
 
 impl Wrapper {
+    #[cfg(test)]
     pub(crate) const ALL: [Wrapper; 3] =
         [Wrapper::Apriel, Wrapper::NemotronNano2, Wrapper::MiniMaxM1];
 
