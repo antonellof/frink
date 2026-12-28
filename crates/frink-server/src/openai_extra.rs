@@ -103,8 +103,6 @@ pub(crate) struct TokenizeRequest {
     /// llama.cpp's spelling.
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
     /// llama.cpp: prepend `BOS`. Default `false`, as upstream. Honoured
     /// -- it prepends exactly the id the generation path prepends, so
     /// a caller counting a prompt's tokens gets the count the model
@@ -201,8 +199,6 @@ pub(crate) struct CompletionsRequest {
     /// `/v1/chat/completions` stream.
     #[serde(default)]
     stream: Option<bool>,
-    #[serde(default)]
-    model: Option<String>,
     // Sampler knobs. These four were NOT declared until now, so serde
     // dropped `top_k`, `repetition_penalty`, `presence_penalty` and
     // `frequency_penalty` on this route while the chat route honoured
@@ -517,7 +513,6 @@ fn tokenize_inner(
     state: &AppState,
     req: TokenizeRequest,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _ = &req.model;
     req.reject_unsupported()?;
     let text = req.text()?;
     // Tokenizing needs the loaded vocabulary, so this is a 503 like any
@@ -787,10 +782,6 @@ pub async fn completions(
             })
         })
         .collect();
-    let model_name = req
-        .model
-        .clone()
-        .unwrap_or_else(|| active.name().to_string());
     call.record_success(
         &state,
         frink_api::routes::V1_COMPLETIONS,
@@ -801,7 +792,7 @@ pub async fn completions(
     Ok(Json(serde_json::json!({
         "id": call.request_id,
         "object": "text_completion",
-        "model": model_name,
+        "model": active.name(),
         "choices": rendered,
         "usage": usage,
         // One entry per PROMPT token, the first `null`

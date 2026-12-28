@@ -424,12 +424,13 @@ impl ChatCompletionRequest {
     /// (`RequestDefaults::fixed_seed`): the one the run used.
     pub(crate) fn cache_key(
         &self,
+        load: crate::loaded::LoadId,
         prompt: &str,
         params: &GenerationParams,
         fixed_seed: Option<u64>,
     ) -> CacheKey {
         CacheKey {
-            model: self.model.clone(),
+            load,
             prompt: prompt.to_string(),
             generation: response_cache::generation_key(params),
             seed: fixed_seed,

@@ -537,6 +537,7 @@ pub(crate) mod http_tests {
             )
         });
         crate::ActiveModel {
+            load: crate::loaded::LoadId::next(),
             id: None,
             loaded: crate::Loaded::Generative(model),
             batcher,

@@ -520,3 +520,24 @@ fn is_cacheable_true_for_greedy_or_seeded_requests() {
         "sampling with an explicit seed is deterministic and must be cacheable"
     );
 }
+
+/// A cached answer belongs to the weights that made it. The name says
+/// nothing: here both loads have one name and the request gives another.
+#[tokio::test]
+async fn a_cached_answer_does_not_outlive_its_model() {
+    let state = Arc::new(test_state(
+        named_test_model("one-name", 256),
+        ResponseCache::new(4, Duration::from_secs(60)),
+    ));
+    let app = test_app_with_state(Arc::clone(&state));
+    let body = serde_json::json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": "\u{1}\u{2}"}],
+        "max_tokens": 3,
+        "temperature": 0,
+    });
+    assert_eq!(post_json(&app, body.clone()).await["frink_cache"], "miss");
+    assert_eq!(post_json(&app, body.clone()).await["frink_cache"], "hit");
+    active_model(&state, "one-name");
+    assert_eq!(post_json(&app, body).await["frink_cache"], "miss");
+}

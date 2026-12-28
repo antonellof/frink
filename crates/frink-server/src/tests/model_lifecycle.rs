@@ -232,6 +232,7 @@ fn a_swapped_out_model_lives_until_its_last_holder_releases_it() {
     assert!(Arc::strong_count(&weights) >= 2);
 
     let previous = state.swap_active(Some(Arc::new(ActiveModel {
+        load: crate::loaded::LoadId::next(),
         id: Some("model-b".to_string()),
         loaded: Loaded::Generative(Arc::new(named_test_model("model-b", 256))),
         batcher: None,

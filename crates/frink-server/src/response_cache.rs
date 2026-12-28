@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
-    pub model: String,
+    /// The load that answers, never the name a request gives.
+    pub load: crate::loaded::LoadId,
     pub prompt: String,
     /// Every resolved generation parameter that decides the answer.
     /// See [`GenerationKey`] for why it is a struct built by one
@@ -163,7 +164,7 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // NOT KEYED. `reasoning` is `ReasoningFormat::infer` of the
         // SERVED model name, so it is a pure function of the checkpoint
         // answering -- and the checkpoint is already keyed, by
-        // `CacheKey::model`. Two entries that agree on the model cannot
+        // `CacheKey::load`. Two entries that agree on the model cannot
         // disagree on this. Keying it as well would add a field that can
         // never differ when the rest matches, which is a key that looks
         // stricter than it is rather than a cache that is safer.
@@ -629,11 +630,15 @@ mod tests {
     /// this module's `Eq`/`Hash` and nothing else -- it passes happily
     /// against the broken key that shipped, because the broken part was
     /// the BUILDER dropping the field on its way in.
+    /// One load for every key here: what differs is the request.
+    static LOAD: std::sync::LazyLock<crate::loaded::LoadId> =
+        std::sync::LazyLock::new(crate::loaded::LoadId::next);
+
     fn key_under(prompt: &str, tweak: impl FnOnce(&mut GenerationParams)) -> CacheKey {
         let mut params = params();
         tweak(&mut params);
         CacheKey {
-            model: "test-model".to_string(),
+            load: *LOAD,
             prompt: prompt.to_string(),
             generation: generation_key(&params),
             seed: None,

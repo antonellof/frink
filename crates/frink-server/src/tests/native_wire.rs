@@ -561,3 +561,70 @@ async fn the_queue_gauge_is_null_when_nothing_can_queue() {
         "work in progress is measured and really is zero here"
     );
 }
+
+/// llama-server puts `meta->model_name` in every generation's reply and
+/// never reads the request's `model`: absent, wrong or not a string, it is
+/// answered by what is loaded, under that name.
+#[tokio::test]
+async fn a_reply_names_the_loaded_model_whatever_the_request_says() {
+    use tower::ServiceExt;
+    let state = Arc::new(test_state(
+        named_test_model("really-loaded", 256),
+        ResponseCache::new(4, Duration::from_secs(60)),
+    ));
+    let app = test_app_with_state(state);
+    let messages = serde_json::json!([{"role": "user", "content": "hi"}]);
+    for (route, body) in [
+        (
+            "/v1/chat/completions",
+            serde_json::json!({"messages": messages, "max_tokens": 2}),
+        ),
+        (
+            "/v1/completions",
+            serde_json::json!({"prompt": "hi", "max_tokens": 2}),
+        ),
+        (
+            "/v1/responses",
+            serde_json::json!({"input": "hi", "max_output_tokens": 2}),
+        ),
+        (
+            "/v1/messages",
+            serde_json::json!({"messages": messages, "max_tokens": 2}),
+        ),
+    ] {
+        for asked in [None, Some("not-loaded".into()), Some(serde_json::json!(7))] {
+            for stream in [false, true] {
+                if stream && route == "/v1/completions" {
+                    continue; // refused there
+                }
+                let mut body = body.clone();
+                if let Some(asked) = &asked {
+                    body["model"] = asked.clone();
+                }
+                body["stream"] = stream.into();
+                let response = app
+                    .clone()
+                    .oneshot(
+                        axum::http::Request::builder()
+                            .method("POST")
+                            .uri(route)
+                            .header("content-type", "application/json")
+                            .body(axum::body::Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{route} {body}");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let text = String::from_utf8(bytes.to_vec()).unwrap();
+                assert!(
+                    text.contains(r#""model":"really-loaded""#),
+                    "{route}: {text}"
+                );
+                assert!(!text.contains("not-loaded"), "{route}: {text}");
+            }
+        }
+    }
+}
