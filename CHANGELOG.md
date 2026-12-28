@@ -19,6 +19,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **Tool calls of Apriel 1.5 and 1.6, Nemotron Nano v2 and MiniMax-M1**
+  (#898): read back from the reply, and held to their schema under
+  `tool_choice: "auto"` with llama.cpp's grammar. Their markup came back as
+  text before, and Apriel 1.5 was asked for Hermes calls when one was forced.
+
 ## [0.83.0] - 2026-12-28
 
 ### Added
