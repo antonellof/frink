@@ -9,7 +9,7 @@
 //! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
 //! These rules are upstream's: Hermes/Qwen JSON blocks, Llama 3.x's bare
-//! JSON, Mistral Nemo's list, Ministral 3, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
+//! JSON, Mistral Nemo's list, Ministral 3, Kimi K2, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
 //! pairs, and the tags of GLM, Laguna, Spark, MiniMax-M2 and DeepSeek
 //! V3.2 and V4 ([`super::wire`]'s `tagged`). Every other one samples its calls freely under `auto`, and
 //! `docs/API.md` lists why.
@@ -121,7 +121,8 @@ impl AutoCalls {
             ToolCallFormat::Ministral3
             | ToolCallFormat::GptOss
             | ToolCallFormat::Gemma4
-            | ToolCallFormat::Ling3 => true,
+            | ToolCallFormat::Ling3
+            | ToolCallFormat::KimiK2 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),

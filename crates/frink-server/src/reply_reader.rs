@@ -24,8 +24,8 @@ pub(crate) struct Start {
     pub(crate) reasoning: String,
     pub(crate) content: String,
     pub(crate) calls: Vec<ParsedToolCall>,
-    /// Whether the last call brought its own id. The stream does not name
-    /// it again.
+    /// Whether the last call brought its own id and is whole. The stream
+    /// does not name it again.
     pub(crate) identified: bool,
 }
 
@@ -190,7 +190,9 @@ impl ReplyReader {
         let mut events = ended.push(&continued.text).events;
         events.extend(ended.finish().events);
         let calls = calls_of(events);
-        let identified = ended.tools.is_some_and(|tools| tools.last_has_id());
+        let identified = ended
+            .tools
+            .is_some_and(|tools| tools.last_has_id() && !tools.last_is_cut());
         if let Some(last) = calls.len().checked_sub(1).filter(|_| !identified) {
             let sent = read.events.iter().filter_map(|event| match event {
                 ToolCallEvent::CallArguments { index, fragment } if *index == last => {
@@ -199,12 +201,12 @@ impl ReplyReader {
                 _ => None,
             });
             reader.again = Some(sent.collect());
-            let name = calls[last].name.clone();
+            let ParsedToolCall { name, id, .. } = calls[last].clone();
             reader.first = Some(Piece {
                 events: vec![ToolCallEvent::CallStart {
                     index: last,
                     name,
-                    id: None,
+                    id,
                 }],
                 ..Piece::default()
             });

@@ -1,0 +1,238 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "a thought and a call",
+   "output": "<think>Hm.</think><|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "a thought and text",
+   "output": "<think>Hm.</think>Hi."
+  },
+  {
+   "name": "a call ends the thought",
+   "output": "<think>Hm.<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "a bare call ends the thought",
+   "output": "<think>Hm.<|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|>"
+  },
+  {
+   "name": "a thought cut off",
+   "output": "<think>Hm"
+  },
+  {
+   "name": "a thought, text and a call",
+   "output": "<think>Hm.</think>Ok.<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "no thought",
+   "output": "Hi."
+  },
+  {
+   "name": "plain text",
+   "output": "Hello, world!\nWhat's up? \n"
+  },
+  {
+   "name": "one call",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "typed call",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "no arguments",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.ping:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "two calls",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_call_begin|>functions.get_weather:1<|tool_call_argument_begin|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "text before a call",
+   "output": "Looking.<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "text after the section",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>Done."
+  },
+  {
+   "name": "text after a call",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|>Done.<|tool_calls_section_end|>"
+  },
+  {
+   "name": "no section",
+   "output": "<|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|>"
+  },
+  {
+   "name": "no section, two calls",
+   "output": "<|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_call_begin|>functions.get_weather:1<|tool_call_argument_begin|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call_end|>"
+  },
+  {
+   "name": "no section close",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|>"
+  },
+  {
+   "name": "no call close",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_calls_section_end|>"
+  },
+  {
+   "name": "no call close, two calls",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_begin|>functions.get_weather:1<|tool_call_argument_begin|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "an index of two digits",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:12<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "no index",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "no functions prefix",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "another id",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>call_abc<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "a tool not offered",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.delete:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "one offered, one not",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_call_begin|>functions.delete:1<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "space between calls",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|>\n<|tool_call_begin|>functions.get_weather:1<|tool_call_argument_begin|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "space inside the section",
+   "output": "<|tool_calls_section_begin|>\n<|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "space before the arguments",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|> {\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "space after the arguments",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"} <|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "space after the section",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_calls_section_end|>\n"
+  },
+  {
+   "name": "space inside",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{ \"city\" : \"Rome\" }<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "nested arguments",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.put:0<|tool_call_argument_begin|>{\"obj\": {\"a\": \"x\", \"b\": [1, 2]}, \"ok\": true}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "a marker in a string",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"a<|tool_call_end|>}\"}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "arguments that are not json",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{city: Rome}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "arguments that are a list",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>[1]<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "the marker alone",
+   "output": "<|tool_calls_section_begin|>"
+  },
+  {
+   "name": "an empty section",
+   "output": "<|tool_calls_section_begin|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "an undeclared argument",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\", \"zone\": 1}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "a missing argument",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"days\": 1}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "one call allowed",
+   "output": "<|tool_calls_section_begin|><|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>{\"city\": \"Rome\"}<|tool_call_end|><|tool_call_begin|>functions.get_weather:1<|tool_call_argument_begin|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call_end|><|tool_calls_section_end|>",
+   "parallel_tool_calls": false
+  }
+ ]
+}

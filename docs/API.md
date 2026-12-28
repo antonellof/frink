@@ -1359,6 +1359,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
 | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>`; see [below](#gpt-oss-calls) |
 | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>`; see [below](#gemma-4-calls) |
+| Kimi K2 | `<\|tool_call_begin\|>functions.name:0<\|tool_call_argument_begin\|>{…}<\|tool_call_end\|>`, inside `<\|tool_calls_section_begin\|>` or not. `functions.name:0` is the call's id |
 | muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
 | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
 
@@ -1372,7 +1373,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
-  muse-glimmer, gpt-oss and Ministral 3 stream arguments as deltas: the first delta carries
+  muse-glimmer, gpt-oss, Ministral 3 and Kimi K2 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1884,6 +1885,7 @@ llama.cpp's own rule:
 | Ling 3 | `<tool_call>` | GLM's call with the required arguments in any order; text may follow the calls, up to `<\|role_end\|>` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` | one invoke with an element per argument, nested for objects and arrays; more in the same block with `parallel_tool_calls` |
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
+| Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
 - On GLM, Laguna, Spark and MiniMax-M2 the newlines between the tags are the
@@ -1919,7 +1921,7 @@ llama-server constrains them:
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
 - Templates whose calls frink does not read, such as Mistral Small 3.2,
-  Hy3, Kimi, LFM2, Command R and Apertus.
+  Hy3, Kimi K3, LFM2, Command R and Apertus.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.

@@ -28,6 +28,8 @@ pub(crate) mod harmony;
 #[cfg(test)]
 mod hostile;
 pub(crate) mod inkling;
+mod json_args;
+pub(crate) mod kimi;
 pub(crate) mod ministral3;
 pub mod reasoning;
 #[cfg(test)]

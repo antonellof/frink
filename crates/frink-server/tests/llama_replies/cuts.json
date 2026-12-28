@@ -194,6 +194,14 @@
       "reasoning": "ministral3",
       "prompt": "",
       "output": "Ok.[TOOL_CALLS]put[ARGS]{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}"
+    },
+    {
+      "name": "kimi-k2",
+      "template": "Kimi-K2-Thinking",
+      "format": "kimi_k2",
+      "reasoning": "kimi_k2",
+      "prompt": "",
+      "output": "<think>Hm.</think>Ok.<|tool_calls_section_begin|><|tool_call_begin|>functions.put:0<|tool_call_argument_begin|>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}<|tool_call_end|><|tool_call_begin|>functions.put:1<|tool_call_argument_begin|>{\"text\": \"b\"}<|tool_call_end|><|tool_calls_section_end|>"
     }
   ]
 }
