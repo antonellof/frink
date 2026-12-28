@@ -1305,9 +1305,23 @@ v2, and one object per line in `<tool_calls>` for MiniMax-M1.
 - Where llama-server answers any other reply that does not fit with an
   error, frink returns the text and the calls in it. A block that holds no
   call to an offered tool is not text.
-- Apriel 1.6 ends its thought with `[BEGIN FINAL RESPONSE]`. frink does not
-  split the thought off there, so it is in `content`; llama-server returns it
-  in `reasoning_content`.
+- Apriel 1.6's thought ends at `[BEGIN FINAL RESPONSE]`. The prompt opens it
+  with the sentence "Here are my reasoning steps:", which llama-server puts in
+  front of `reasoning_content`; frink returns what the model wrote. A call
+  inside the thought is part of it, on both.
+
+### Functionary v3.1 and Solar Open
+
+Functionary v3.1 writes `<function=name>{...}</function>`, read and enforced
+with the rule llama.cpp derives from the template. A call of its `python`
+tool, which the template writes after `<|python_tag|>`, is text on both.
+
+Solar Open writes an id into each call, and frink returns it as written.
+llama.cpp takes the id of its own probe, `call00001`, for a part of the
+marker, so at the pin llama-server fails a call with any other id, and its
+grammar makes the model write that one. Here the id is any text without a
+`<`. The rest of the rule is llama.cpp's. The blocks around a Solar thought
+and answer (`<|think|>`, `<|content|>`) are not taken apart, there or here.
 
 ### Replaying it
 
@@ -1362,7 +1376,7 @@ census:
   thought between (`deviation:continued-thought-refused`). llama-server
   drops the thought on a template that shows none (Llama 3, Qwen2.5,
   Qwen3-Coder). On families whose thoughts frink does not write back
-  (Cohere, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS) it continues it.
+  (Cohere, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS, Apriel) it continues it.
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).
@@ -1404,6 +1418,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>[name(key=value)]<\|tool_call_end\|>`, see [above](#lfm2-and-lfm25) |
+| Functionary v3.1 | `<function=name>{…}</function>` |
+| Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>`, inside `<\|tool_calls\|>` or not; see [above](#functionary-v31-and-solar-open) |
 | Apriel 1.5 and 1.6, MiniMax-M1 | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>`, on MiniMax-M1 without the brackets; see [above](#apriel-nemotron-nano-v2-and-minimax-m1) |
 | Nemotron Nano v2 | `<TOOLCALL>[{"name": …, "arguments": {…}}, …]</TOOLCALL>` |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
@@ -1427,7 +1443,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
-  muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2 and LFM2 stream arguments as deltas: the first delta carries
+  muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
+  Functionary v3.1 and Solar stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1943,6 +1960,8 @@ llama.cpp's own rule:
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
 | Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>` | the list of calls [above](#lfm2-and-lfm25), several with `parallel_tool_calls`. An argument the schema calls a string is a quoted one; nothing else of the schema is enforced, and a tool that was not offered may be named |
+| Functionary v3.1 | `<function=` | `NAME>`, the arguments and `</function>`, repeated with `parallel_tool_calls` |
+| Solar Open | `<\|tool_calls\|>` | the calls [above](#functionary-v31-and-solar-open), several with `parallel_tool_calls`, and `<\|calls\|>` |
 | Apriel 1.5 and 1.6 | `<tool_calls>` | a list of `{"name": …, "arguments": …}` and the closer, more than one with `parallel_tool_calls` |
 | Nemotron Nano v2 | `<TOOLCALL>` | the same list in its tags; more blocks may follow |
 | MiniMax-M1 | `<tool_calls>` and a newline | the same objects with no brackets around them |

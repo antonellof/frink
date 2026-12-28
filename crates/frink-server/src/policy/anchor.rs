@@ -330,6 +330,8 @@ mod tests {
             ToolCallFormat::KimiK2,
             ToolCallFormat::MistralSmall32,
             ToolCallFormat::Lfm2,
+            ToolCallFormat::FunctionaryV31,
+            ToolCallFormat::Solar,
             ToolCallFormat::JsonList(Wrapper::Apriel),
         ] {
             assert_eq!(

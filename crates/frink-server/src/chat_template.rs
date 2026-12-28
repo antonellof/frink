@@ -338,6 +338,13 @@ impl PromptTemplate {
                 None,
                 Some(crate::policy::parser::ToolCallFormat::MistralSmall32),
             )
+        } else if crate::policy::parser::functionary::is_functionary_template(source) {
+            (
+                None,
+                Some(crate::policy::parser::ToolCallFormat::FunctionaryV31),
+            )
+        } else if crate::policy::parser::solar::is_solar_template(source) {
+            (None, Some(crate::policy::parser::ToolCallFormat::Solar))
         } else if crate::policy::parser::lfm2::is_lfm2_template(source)
             // LFM3 lists its tools this way and calls them as Qwen3-Coder.
             && !crate::tool_grammar::auto::is_coder_template(source)
@@ -374,6 +381,8 @@ impl PromptTemplate {
             let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
             let reasoning = if source.contains("<mm:think>") {
                 Some(ReasoningFormat::MiniMaxM3)
+            } else if crate::policy::parser::reasoning::is_apriel_template(source) {
+                Some(ReasoningFormat::Apriel)
             } else if source.contains("<atem:function_calls>")
                 && source.contains("<|eom|>")
                 // Muse Spark's, which upstream looks for first.
@@ -476,6 +485,11 @@ impl PromptTemplate {
         &self,
         format: crate::policy::parser::ReasoningFormat,
     ) -> Option<ThoughtTags> {
+        // The template writes the thought back without the sentence that
+        // opens it, so nothing in the prompt would say that it is open.
+        if format == crate::policy::parser::ReasoningFormat::Apriel {
+            return None;
+        }
         let (open, close) = format.continuation_markers()?;
         if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS {
             return self.inner.think_tags.clone();

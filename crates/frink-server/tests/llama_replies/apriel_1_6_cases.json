@@ -1,0 +1,70 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "thought, answer",
+      "output": "Two and two.\n[BEGIN FINAL RESPONSE]\nFour."
+    },
+    {
+      "name": "no newline",
+      "output": "Two and two.[BEGIN FINAL RESPONSE]Four."
+    },
+    {
+      "name": "with end marker",
+      "output": "Two.\n[BEGIN FINAL RESPONSE]\nFour.\n<|end|>"
+    },
+    {
+      "name": "thought, call",
+      "output": "Hm.\n[BEGIN FINAL RESPONSE]\n<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</tool_calls>"
+    },
+    {
+      "name": "call in the thought",
+      "output": "Hm.\n<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</tool_calls>"
+    },
+    {
+      "name": "cut off in the thought",
+      "output": "Two and"
+    },
+    {
+      "name": "cut off in the marker",
+      "output": "Two and two.\n[BEGIN FINAL"
+    },
+    {
+      "name": "the marker twice",
+      "output": "Hm.[BEGIN FINAL RESPONSE]a [BEGIN FINAL RESPONSE] b"
+    },
+    {
+      "name": "empty thought",
+      "output": "[BEGIN FINAL RESPONSE]\nFour."
+    },
+    {
+      "name": "no tools",
+      "output": "Hm.\n[BEGIN FINAL RESPONSE]\nFour.",
+      "tools": false
+    },
+    {
+      "name": "left in the text",
+      "output": "Hm.\n[BEGIN FINAL RESPONSE]\nFour.",
+      "reasoning_format": "none"
+    }
+  ]
+}

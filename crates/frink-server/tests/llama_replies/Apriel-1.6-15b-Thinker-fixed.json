@@ -1,0 +1,144 @@
+{
+  "thought, answer": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nTwo and two.\n",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nTwo and two.\n",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "no newline": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nTwo and two.",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nTwo and two.",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "with end marker": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nTwo.\n",
+      "content": "Four.\n<|end|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nTwo.\n",
+      "content": "Four.\n<|end|>",
+      "calls": []
+    }
+  },
+  "thought, call": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nHm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nHm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "call in the thought": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nHm.\n<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</tool_calls>",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nHm.\n<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</tool_calls>",
+      "content": "",
+      "calls": []
+    }
+  },
+  "cut off in the thought": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nTwo and",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nTwo and",
+      "content": "",
+      "calls": []
+    }
+  },
+  "cut off in the marker": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nTwo and two.\n[BEGIN FINAL",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nTwo and two.\n[BEGIN FINAL",
+      "content": "",
+      "calls": []
+    }
+  },
+  "the marker twice": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nHm.",
+      "content": "a [BEGIN FINAL RESPONSE] b",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nHm.",
+      "content": "a [BEGIN FINAL RESPONSE] b",
+      "calls": []
+    }
+  },
+  "empty thought": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\n",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\n",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "no tools": {
+    "whole": {
+      "reasoning": "Here are my reasoning steps:\nHm.\n",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Here are my reasoning steps:\nHm.\n",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "left in the text": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|begin_assistant|>\nHere are my reasoning steps:\nHm.\n[BEGIN FINAL RESPONSE]\nFour.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|begin_assistant|>\nHere are my reasoning steps:\nHm.\n[BEGIN FINAL RESPONSE]\nFour.",
+      "calls": []
+    }
+  }
+}

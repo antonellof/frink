@@ -152,7 +152,7 @@
    "format": "deepseekv32",
    "reasoning": "deepseekv32",
    "in": "reasoning_content",
-   "text": "Hm.\n\n<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"put\">\n<｜DSML｜parameter name=\"text\" string=\"true\">a</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>"
+   "text": "Hm.\n\n<\uff5cDSML\uff5cfunction_calls>\n<\uff5cDSML\uff5cinvoke name=\"put\">\n<\uff5cDSML\uff5cparameter name=\"text\" string=\"true\">a</\uff5cDSML\uff5cparameter>\n</\uff5cDSML\uff5cinvoke>\n</\uff5cDSML\uff5cfunction_calls>"
   },
   {
    "name": "deepseek-v4, in the thought",
@@ -160,7 +160,7 @@
    "format": "deepseekv4",
    "reasoning": "deepseekv32",
    "in": "reasoning_content",
-   "text": "Hm.\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"put\">\n<｜DSML｜parameter name=\"text\" string=\"true\">a</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>"
+   "text": "Hm.\n\n<\uff5cDSML\uff5ctool_calls>\n<\uff5cDSML\uff5cinvoke name=\"put\">\n<\uff5cDSML\uff5cparameter name=\"text\" string=\"true\">a</\uff5cDSML\uff5cparameter>\n</\uff5cDSML\uff5cinvoke>\n</\uff5cDSML\uff5ctool_calls>"
   },
   {
    "name": "qwen3-coder",
@@ -267,6 +267,20 @@
    "format": "minimax_m1",
    "in": "content",
    "text": "Ok.<tool_calls>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}\n</tool_calls>"
+  },
+  {
+   "name": "functionary-v3.1",
+   "template": "meetkai-functionary-medium-v3.1",
+   "format": "functionary_v3_1",
+   "in": "content",
+   "text": "Ok.<function=put>{\"text\": \"a b\", \"ok\": true}</function>"
+  },
+  {
+   "name": "solar",
+   "template": "upstage-Solar-Open-100B",
+   "format": "solar",
+   "in": "content",
+   "text": "Ok.<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"text\": \"a b\", \"ok\": true}<|tool_call:end|><|calls|>"
   }
  ]
 }
