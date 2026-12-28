@@ -8,9 +8,10 @@
 //! fact about the TEMPLATE, so it is read off one here
 //! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
-//! Six families have their upstream rule: Hermes/Qwen JSON blocks,
-//! Llama 3.x's bare JSON, Ministral 3, Qwen3-Coder's tags, gpt-oss's messages and Gemma 4's
-//! pairs. Every other one samples its calls freely under `auto`, and
+//! Seven rules are upstream's: Hermes/Qwen JSON blocks, Llama 3.x's bare
+//! JSON, Ministral 3, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
+//! pairs, and the tags of GLM, Laguna, Spark, MiniMax-M2 and DeepSeek
+//! V3.2 and V4 ([`super::wire`]'s `tagged`). Every other one samples its calls freely under `auto`, and
 //! `docs/API.md` lists why.
 //! `crate::llama_grammars` holds both the rules and the list to libllama's
 //! own answer for every template llama.cpp bundles.
@@ -23,14 +24,14 @@ use frink_models::grammar::json_schema::{GrammarBuilder, GrammarSize};
 use frink_models::grammar::{Grammar, SchemaError};
 use serde_json::{json, Value};
 
-use super::wire::{parameters, Turn, HERMES_AUTO_OPEN};
+use super::wire::{parameters, Framing, Turn, HERMES_AUTO_OPEN};
 use super::{compile, invalid, ToolSpec, SELF_REFERENCE, TOO_LARGE};
 use crate::off_worker::OffWorker;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
 /// A template whose `auto` rule this server has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AutoCalls {
     format: ToolCallFormat,
     /// What an absent `parallel_tool_calls` means: whether the template
@@ -42,20 +43,29 @@ pub(crate) struct AutoCalls {
     /// before it, so that opens a call too (`is_qwen3_coder`,
     /// `common/parsers/qwen3-coder.cpp`).
     bare_invoke: bool,
+    /// The tagged families only: the text between their tags.
+    framing: Option<Framing>,
 }
 
+/// The string arguments of a probed call.
+const PROBE_ARGS: [(&str, &str); 2] = [("probe", "x"), ("extra", "y")];
 const PROBE_TOOLS: [&str; 2] = ["frink_probe_a", "frink_probe_b"];
 
 impl AutoCalls {
     /// The rule for a template read in `format`. `render` renders a
     /// conversation with these tools offered and no generation prompt,
-    /// and `source` is the template's text.
+    /// and `source` is the template's text. With no `format`, the call it
+    /// renders may still tell one.
     pub(crate) fn of(
         format: Option<ToolCallFormat>,
         source: &str,
         render: impl Fn(&[Value], &[Value]) -> Result<String, TemplateError>,
     ) -> Option<Self> {
-        let format = format?;
+        let args: Value = PROBE_ARGS
+            .iter()
+            .map(|(name, value)| (name.to_string(), json!(value)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
         let turn = |calls: usize| {
             let names = &PROBE_TOOLS[..calls];
             let calls: Vec<Value> = names
@@ -64,7 +74,7 @@ impl AutoCalls {
                     json!({
                         "id": "frinkcall",
                         "type": "function",
-                        "function": {"name": name, "arguments": {"probe": "x"}},
+                        "function": {"name": name, "arguments": args},
                     })
                 })
                 .collect();
@@ -78,7 +88,10 @@ impl AutoCalls {
                             "description": "No-op probe tool.",
                             "parameters": {
                                 "type": "object",
-                                "properties": {"probe": {"type": "string"}},
+                                "properties": {
+                                    "probe": {"type": "string"},
+                                    "extra": {"type": "string"},
+                                },
                             },
                         },
                     })
@@ -97,33 +110,62 @@ impl AutoCalls {
             let at = (0..=same).rev().find(|&i| after.is_char_boundary(i))?;
             Some(after[at..].to_string())
         };
+        let one = turn(1);
+        let format = format.or_else(|| written_in(one.as_deref()?))?;
+        let framing = one
+            .as_deref()
+            .and_then(|call| Framing::of(format, source, call, PROBE_TOOLS[0], PROBE_ARGS));
         let framed = match format {
             // Told by the template's text alone.
             ToolCallFormat::Ministral3 | ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
-            ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
-            ToolCallFormat::Llama3 => turn(1).is_some_and(|text| is_llama_call(&text)),
+            ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
+            ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),
+            ToolCallFormat::Glm47
+            | ToolCallFormat::MiniMax
+            | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::DeepSeekV4 => framing.is_some(),
             _ => false,
         };
         framed.then(|| AutoCalls {
             format,
             parallel: turn(2).is_some_and(|text| text.contains(PROBE_TOOLS[1])),
             bare_invoke: format == ToolCallFormat::Qwen3Coder && !source.contains("<think>"),
+            framing,
         })
     }
 
-    pub(crate) fn format(self) -> ToolCallFormat {
+    pub(crate) fn format(&self) -> ToolCallFormat {
         self.format
     }
 
-    pub(crate) fn bare_invoke(self) -> bool {
+    pub(crate) fn bare_invoke(&self) -> bool {
         self.bare_invoke
     }
 
     /// Whether this turn may hold several calls.
-    pub(crate) fn parallel(self, requested: Option<bool>) -> bool {
+    pub(crate) fn parallel(&self, requested: Option<bool>) -> bool {
         requested.unwrap_or(self.parallel)
     }
+}
+
+/// The format of a call no marker in the prompt gave away: these templates
+/// offer their tools without showing how one is called.
+fn written_in(call: &str) -> Option<ToolCallFormat> {
+    if is_llama_call(call) {
+        return Some(ToolCallFormat::Llama3);
+    }
+    [
+        ToolCallFormat::Glm47,
+        ToolCallFormat::DeepSeekV32,
+        ToolCallFormat::DeepSeekV4,
+    ]
+    .into_iter()
+    .find(|format| {
+        let markers = format.markers();
+        let param = markers.param.expect("a tagged format");
+        call.contains(markers.open) && call.contains(param.open)
+    })
 }
 
 /// The templates upstream reads with its Qwen3-Coder parser
@@ -189,7 +231,7 @@ fn refused_upstream(e: &SchemaError) -> bool {
 /// takes any arguments for a schema it cannot read, and so does this one.
 pub(crate) fn build(
     _off: &OffWorker,
-    auto: AutoCalls,
+    auto: &AutoCalls,
     tools: &[ToolSpec<'_>],
     parallel: bool,
     prompt: &str,
@@ -218,6 +260,7 @@ pub(crate) fn build(
         forced: false,
         parallel,
         bare_invoke: auto.bare_invoke,
+        framing: auto.framing.as_ref(),
     };
     match compile(tools, auto.format, turn) {
         Ok(grammar) => grammar.start(prompt).map(Some),

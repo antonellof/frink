@@ -322,6 +322,7 @@ mod tests {
             ToolCallFormat::Llama3,
             ToolCallFormat::Mistral,
             ToolCallFormat::DeepSeekV32,
+            ToolCallFormat::DeepSeekV4,
             ToolCallFormat::MiniMax,
             ToolCallFormat::Gemma4,
         ] {

@@ -1353,8 +1353,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Mistral | `[TOOL_CALLS] [{…}]` |
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
-| GLM-4.7 | `<arg_key>k</arg_key><arg_value>v</arg_value>` |
-| DeepSeek | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…` |
+| GLM, Laguna, Spark 2.5 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
+| DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
 | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>`; see [below](#gpt-oss-calls) |
@@ -1863,7 +1863,7 @@ after the reasoning split, not the thought.
 With `tools` and no `tool_choice` (or `"auto"`), llama-server samples
 freely until the family's call marker and under a grammar from there: the
 name is one that was offered, and the arguments are complete and match the
-tool's `parameters`. frink does the same on five families, with
+tool's `parameters`. frink does the same on these families, with
 llama.cpp's own rule:
 
 | Templates | The grammar starts at | Then |
@@ -1873,8 +1873,16 @@ llama.cpp's own rule:
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
+| GLM 4.6 and 4.7, Laguna, Spark 2.5 | `<tool_call>` | the name and one `<arg_key>`, `<arg_value>` pair per argument; more blocks with `parallel_tool_calls` |
+| MiniMax-M2 | `<minimax:tool_call>` and a newline | one `<invoke>` with its `<parameter>`s; more in the same block, after `, `, with `parallel_tool_calls` |
+| DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
+- On GLM, Laguna, Spark, MiniMax-M2 and DeepSeek, the newlines between the
+  tags are the ones the template writes. The required arguments come first,
+  in the schema's order. One that may be a string is free text up to its
+  closing tag, so its `enum`, `pattern` or length is not enforced; every
+  other one, and one of no stated type, is JSON.
 - A turn without a call ends as before, and its text is unconstrained.
 - After a call only whitespace or another call may follow.
 - A marker that is one token of the vocabulary starts the grammar as that
@@ -1902,14 +1910,13 @@ llama-server constrains them:
 
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- GLM, Ling 3, Laguna, Spark 2.5, MiniMax, DeepSeek, Hy3, Mistral Nemo
-  and Mistral Small 3.2:
-  llama.cpp's rule holds whitespace, argument order or ids that frink's
-  description of the format does not.
-- Templates whose calls frink does not read, such as Kimi, LFM2, Command R
-  and Apertus.
+- Ling 3, MiniMax-M3, Mistral Nemo and Mistral Small 3.2: llama.cpp's rule
+  holds whitespace, argument order or ids that frink's description of the
+  format does not.
+- Templates whose calls frink does not read, such as Hy3, Kimi, LFM2,
+  Command R and Apertus.
 
-CI compares the six rules with libllama's grammar for every template
+CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
 
 ### Qwen3-Coder calls
@@ -2033,7 +2040,7 @@ a call runs to `max_tokens` and finishes `"length"`.
 | JSON payload | Hermes/Qwen2.5, Mistral | a marker, a JSON object naming the tool, a closing marker |
 | Bare JSON | Llama 3 | `{"name": …, "parameters": …}`, triggered on its first key |
 | Named | `ministral3` | `[TOOL_CALLS]NAME[ARGS]`, then JSON |
-| Elements | `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
+| Elements | `glm47`, `minimax`, `deepseekv32`, `deepseekv4`, `minimax_m3` | an invoke element holding one element per argument |
 | Inkling | `inkling` | `<\|content_invoke_tool_json\|>{"name":"NAME","args":{…}}<\|end_message\|>`, triggered on the call marker so the header and name before it are free |
 
 The grammar's literals come from the same marker description the

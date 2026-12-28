@@ -30,9 +30,8 @@
 //! number of times.
 
 use frink_models::grammar::json_schema::GrammarBuilder;
-use serde_json::Value;
 
-use super::{check_key, parameters, Turn};
+use super::{arguments, check_key, parameters, Turn};
 use crate::policy::parser::tool_call::Markers;
 use crate::policy::parser::value_types::Types;
 use crate::policy::parser::ToolCallFormat;
@@ -50,7 +49,7 @@ const ARG_TEXT: &str = "arg-text";
 pub(super) fn coder_root(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<String, ApiError> {
     let Markers {
         open,
@@ -169,39 +168,4 @@ fn permute(builder: &mut GrammarBuilder, prefix: &str, rules: &[String]) -> Opti
         named[set] = builder.add_rule(&format!("{prefix}-{set}"), &alternatives.join(" | "));
     }
     named.pop()
-}
-
-/// The tool's arguments: name, schema, and whether it is required.
-/// Empty for a schema upstream does not read as an object
-/// (`build_node_impl`, `common/json-schema.cpp`), whose call then takes
-/// none.
-fn arguments(schema: &Value) -> Vec<(&str, &Value, bool)> {
-    let has = |key: &str| schema.get(key).is_some();
-    let shaped = has("properties")
-        || schema
-            .get("additionalProperties")
-            .is_some_and(|v| *v != Value::Bool(true));
-    let object = !has("$ref")
-        && (has("properties") || !(has("oneOf") || has("anyOf")))
-        && !has("const")
-        && !has("enum")
-        && match schema.get("type") {
-            None | Some(Value::Null) => shaped,
-            Some(Value::String(t)) => t == "object" && (shaped || !has("allOf")),
-            Some(_) => false,
-        };
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    if !object {
-        return Vec::new();
-    }
-    let required = schema.get("required").and_then(Value::as_array);
-    properties
-        .iter()
-        .map(|(key, property)| {
-            let needed = required.is_some_and(|names| names.iter().any(|n| n == key.as_str()));
-            (key.as_str(), property, needed)
-        })
-        .collect()
 }

@@ -411,6 +411,7 @@ impl ToolCallParser {
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
             | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMaxM3 => {
                 let invoke = self.markers.invoke.expect("these have one").open;
                 invoke.starts_with(body)

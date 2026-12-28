@@ -25,7 +25,7 @@
 //! | [`Shape::Json`] | hermes/qwen2.5, mistral | a marker, a JSON object naming the tool, a closing marker |
 //! | [`Shape::Bare`] | llama3 | a JSON object naming the tool, after free text |
 //! | [`Shape::Coder`] | qwen3_coder | free text, then an invoke element holding one element per argument, one tag per line |
-//! | [`Shape::Elements`] | glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
+//! | [`Shape::Elements`] | glm47, minimax, deepseekv32, deepseekv4, minimax_m3 | an invoke element holding one element per argument |
 //! | [`Shape::Harmony`] | gpt_oss | free text or whole messages, then a header addressed to `functions.<name>` and JSON |
 //! | [`Shape::Pairs`] | gemma4 | free text or a thought, then a name and `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
@@ -41,8 +41,10 @@ mod inkling;
 mod json;
 mod named;
 mod pairs;
+mod tagged;
 
 pub(super) use json::HERMES_AUTO_OPEN;
+pub(super) use tagged::Framing;
 
 use serde_json::Value;
 
@@ -66,7 +68,7 @@ pub(super) enum Start {
 
 /// What the request and the template let a turn do with its calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Turn {
+pub(super) struct Turn<'a> {
     /// A forced `tool_choice`: no end before a call begins. Otherwise
     /// `tool_choice: "auto"`: upstream's own rule for the family, in a
     /// turn that may end without a call.
@@ -77,6 +79,9 @@ pub(super) struct Turn {
     /// Qwen3-Coder's rule only: whether `<function=NAME>` opens a call
     /// without its `<tool_call>` ([`super::auto::AutoCalls`]).
     pub(super) bare_invoke: bool,
+    /// The tagged families' rule only, under `auto`: the text between
+    /// their tags.
+    pub(super) framing: Option<&'a Framing>,
 }
 
 /// What kind of root rule a format's calls need.
@@ -121,6 +126,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Glm47
         | ToolCallFormat::MiniMax
         | ToolCallFormat::DeepSeekV32
+        | ToolCallFormat::DeepSeekV4
         // MiniMax-M3 is the same shape with its own tags: an invoke
         // naming the call, one element per argument. The doubt about it
         // was that a REPEATED element means an array, so what an element
@@ -162,7 +168,7 @@ pub(super) fn build_root(
     builder: &mut GrammarBuilder,
     format: ToolCallFormat,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<(String, Start), ApiError> {
     let shape = shape(format)?;
     match shape {
@@ -181,6 +187,7 @@ pub(super) fn build_root(
             Shape::Json { array: false } => json::hermes_auto_root(builder, tools, turn.parallel),
             Shape::Named => named::named_root(builder, tools, turn),
             Shape::Bare => json::llama_root(builder, tools, turn),
+            Shape::Elements => tagged::tagged_root(builder, turn.framing, tools, turn.parallel),
             _ => Err(internal(format!(
                 "{} has no tool_choice \"auto\" grammar",
                 format.as_str()
@@ -195,7 +202,7 @@ fn forced_root(
     shape: Shape,
     format: ToolCallFormat,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
         Shape::Coder | Shape::Harmony | Shape::Pairs => Err(internal(format!(
@@ -255,6 +262,41 @@ pub(super) fn parameters<'a>(tool: &ToolSpec<'a>) -> &'a Value {
             })
         })
     })
+}
+
+/// The tool's arguments: name, schema, and whether it is required.
+/// Empty for a schema upstream does not read as an object
+/// (`build_node_impl`, `common/json-schema.cpp`), whose call then takes
+/// none.
+pub(super) fn arguments(schema: &Value) -> Vec<(&str, &Value, bool)> {
+    let has = |key: &str| schema.get(key).is_some();
+    let shaped = has("properties")
+        || schema
+            .get("additionalProperties")
+            .is_some_and(|v| *v != Value::Bool(true));
+    let object = !has("$ref")
+        && (has("properties") || !(has("oneOf") || has("anyOf")))
+        && !has("const")
+        && !has("enum")
+        && match schema.get("type") {
+            None | Some(Value::Null) => shaped,
+            Some(Value::String(t)) => t == "object" && (shaped || !has("allOf")),
+            Some(_) => false,
+        };
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if !object {
+        return Vec::new();
+    }
+    let required = schema.get("required").and_then(Value::as_array);
+    properties
+        .iter()
+        .map(|(key, property)| {
+            let needed = required.is_some_and(|names| names.iter().any(|n| n == key.as_str()));
+            (key.as_str(), property, needed)
+        })
+        .collect()
 }
 
 /// Every character of an argument's name reaches the grammar as a

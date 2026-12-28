@@ -17,6 +17,7 @@ mod cuts;
 mod gemma;
 mod harmony;
 mod llama;
+mod tagged;
 mod thoughts;
 
 use coder::trimmed;
@@ -162,7 +163,13 @@ fn check_replies(source: &str, prompt: &str, cases: &str, golden: &str, differ: 
     for case in &spec.cases {
         let read = posture_of(source, "served", prompt, &spec, case);
         let failed = golden[&case.name]["whole"]["error"].is_string();
-        let theirs = || trimmed(expected(&golden, &case.name, "whole"));
+        let theirs = || match golden[&case.name]["whole"]["error"].as_str() {
+            Some(error) => Reply {
+                error: Some(error.to_string()),
+                ..Reply::default()
+            },
+            None => trimmed(expected(&golden, &case.name, "whole")),
+        };
         let want = match differ.iter().find(|d| d.0 == case.name) {
             None => theirs(),
             Some((name, ours)) => {

@@ -147,6 +147,14 @@
    "text": "Hm.\n\n<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"put\">\n<｜DSML｜parameter name=\"text\" string=\"true\">a</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>"
   },
   {
+   "name": "deepseek-v4, in the thought",
+   "template": "deepseek-ai-DeepSeek-V4",
+   "format": "deepseekv4",
+   "reasoning": "deepseekv32",
+   "in": "reasoning_content",
+   "text": "Hm.\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"put\">\n<｜DSML｜parameter name=\"text\" string=\"true\">a</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>"
+  },
+  {
    "name": "qwen3-coder",
    "template": "Qwen3-Coder",
    "format": "qwen3_coder",

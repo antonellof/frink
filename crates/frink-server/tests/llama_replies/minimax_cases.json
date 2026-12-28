@@ -1,0 +1,165 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "plain text",
+   "output": "Hm.</think>Hello, world!\nWhat's up? \n"
+  },
+  {
+   "name": "one call",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "typed call",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Oslo</parameter>\n<parameter name=\"days\">3</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "no arguments",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"ping\">\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "text before a call",
+   "output": "Hm.</think>Let me look.\n\n<minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "text after a call",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n</invoke>\n</minimax:tool_call> Done."
+  },
+  {
+   "name": "two calls",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n</invoke>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Oslo</parameter>\n<parameter name=\"days\">3</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "a number for a string",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">018956</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "true for a string",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">true</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "a quoted string",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">\"Rome\"</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "space around a string",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\"> \nRome \n</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "an empty string",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\"></parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "markup in a string",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">a <b> & </c> \"q\" \\n</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "object and boolean",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"put\">\n<parameter name=\"obj\">{\"a\": \"x\", \"b\": [1, 2]}</parameter>\n<parameter name=\"ok\">true</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "a string or a number",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"put\">\n<parameter name=\"any\">3</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "no declared type",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"put\">\n<parameter name=\"free\">{\"a\": 1}</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "optional ones out of order",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"put\">\n<parameter name=\"ok\">false</parameter>\n<parameter name=\"text\">x</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "an argument twice",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n<parameter name=\"days\">1</parameter>\n<parameter name=\"days\">2</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "an undeclared argument",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n<parameter name=\"zone\">1</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "a missing argument",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"days\">1</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "two calls, as the grammar parts them",
+   "output": "Hm.</think><minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n</invoke>\n, <invoke name=\"get_weather\">\n<parameter name=\"city\">Oslo</parameter>\n<parameter name=\"days\">3</parameter>\n</invoke>\n</minimax:tool_call>"
+  },
+  {
+   "name": "space where the grammar takes it",
+   "output": "Hm.</think><minimax:tool_call>\n\n<invoke name=\"get_weather\">\n \n<parameter name=\"city\">Oslo</parameter>\n<parameter name=\"days\">3</parameter>\n</invoke>\n\n</minimax:tool_call>"
+  },
+  {
+   "name": "comma in the text",
+   "output": "Hm.</think>Yes, <minimax:tool_call>\n<invoke name=\"get_weather\">\n<parameter name=\"city\">Rome</parameter>\n</invoke>\n</minimax:tool_call>"
+  }
+ ]
+}

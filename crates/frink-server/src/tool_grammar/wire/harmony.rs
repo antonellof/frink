@@ -31,7 +31,7 @@ const IN_CHANNEL: &str = "tool-call-in-channel-rest";
 pub(super) fn harmony_root(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<(String, Start), ApiError> {
     let (prompt, to) = (harmony::PROMPT, harmony::TO_FUNCTION);
     let mut openers = vec![(format!("{prompt}{to}"), IN_ROLE)];
