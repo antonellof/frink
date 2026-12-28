@@ -1,0 +1,99 @@
+//! The replies of the families whose arguments are elements, held to the
+//! pin's reading. Every reply closes the thought its prompt opened, and
+//! the served name says nothing: the template picks the reader.
+//!
+//! Where llama.cpp's parser fails a reply its own grammar would not have
+//! let the model write, this server returns the text and the calls in it.
+
+use super::*;
+
+const ROME: &str = r#"{"city":"Rome"}"#;
+
+fn read(content: &str, arguments: &[&str]) -> Reply {
+    Reply {
+        reasoning: "Hm.".to_string(),
+        content: content.to_string(),
+        calls: arguments
+            .iter()
+            .map(|arguments| Call {
+                name: "get_weather".to_string(),
+                arguments: arguments.to_string(),
+            })
+            .collect(),
+        error: None,
+    }
+}
+
+/// The replies every family's parser fails, as this server reads them.
+/// `zone` is what an undeclared `1` is worth.
+fn failed_upstream(zone: &str) -> Vec<(&'static str, Reply)> {
+    let undeclared = format!(r#"{{"city":"Rome","zone":{zone}}}"#);
+    vec![
+        ("text after a call", read("Done.", &[ROME])),
+        ("an undeclared argument", read("", &[&undeclared])),
+        ("a missing argument", read("", &[r#"{"days":1}"#])),
+    ]
+}
+
+/// Sabotage: in `start_glm_call`, keep the space before the name; read a
+/// string by `parameter_type` in `convert_value`; red.
+#[test]
+fn a_glm_4_7_reply_reads_as_llama_cpp_reads_it() {
+    let mut differ = failed_upstream("1");
+    differ.push(("space where the grammar takes it", read("", &[ROME])));
+    check_replies(
+        include_str!("../../tests/llama_renders/GLM-4.7-Flash.jinja"),
+        "<|assistant|><think>",
+        include_str!("../../tests/llama_replies/glm47_cases.json"),
+        include_str!("../../tests/llama_replies/GLM-4.7-Flash.json"),
+        &differ,
+    );
+}
+
+#[test]
+fn a_laguna_reply_reads_as_llama_cpp_reads_it() {
+    check_replies(
+        include_str!("../../tests/llama_grammars/poolside-Laguna-XS.2.jinja"),
+        "<assistant>\n<think>",
+        include_str!("../../tests/llama_replies/laguna_cases.json"),
+        include_str!("../../tests/llama_replies/poolside-Laguna-XS.2.json"),
+        &failed_upstream("1"),
+    );
+}
+
+/// Sabotage: in `ToolCallParser::between_calls`, answer `false`; red.
+#[test]
+fn a_minimax_m2_reply_reads_as_llama_cpp_reads_it() {
+    let mut differ = failed_upstream("1");
+    // As its template writes them; its grammar wants a comma.
+    differ.push((
+        "two calls",
+        read("", &[ROME, r#"{"city":"Oslo","days":3}"#]),
+    ));
+    check_replies(
+        include_str!("../../tests/llama_renders/MiniMax-M2.jinja"),
+        "]~b]ai\n<think>\n",
+        include_str!("../../tests/llama_replies/minimax_cases.json"),
+        include_str!("../../tests/llama_replies/MiniMax-M2.json"),
+        &differ,
+    );
+}
+
+/// Sabotage: let DeepSeek's invoke tag open a call in `invoke_opener`;
+/// red.
+#[test]
+fn a_deepseek_v4_reply_reads_as_llama_cpp_reads_it() {
+    let mut differ = failed_upstream(r#""1""#);
+    differ.push(("tight", read("", &[r#"{"city":"Oslo","days":3}"#])));
+    // The tag says string where the grammar would have it say JSON.
+    let mut free = read("", &[r#"{"free":"{\"a\": 1}"}"#]);
+    free.calls[0].name = "put".to_string();
+    differ.push(("no declared type", free));
+    check_replies(
+        include_str!("../../tests/llama_renders/deepseek-ai-DeepSeek-V4.jinja"),
+        "<｜Assistant｜><think>",
+        include_str!("../../tests/llama_replies/dsml_cases.json"),
+        include_str!("../../tests/llama_replies/deepseek-ai-DeepSeek-V4.json"),
+        &differ,
+    );
+}

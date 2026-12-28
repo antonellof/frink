@@ -19,7 +19,7 @@ use crate::ApiError;
 pub(super) fn named_root(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
     let mut alternatives = Vec::with_capacity(tools.len());
     for tool in tools {

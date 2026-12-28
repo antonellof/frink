@@ -173,6 +173,17 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
                         <｜DSML｜parameter name=\"days\"",
         }),
 
+        ToolCallFormat::DeepSeekV4 => Some(Sample {
+            model: "deepseek-v4",
+            prose: "Let me look that up. ",
+            call: "<｜DSML｜tool_calls><｜DSML｜invoke name=\"get_weather\">\
+                   <｜DSML｜parameter name=\"city\">Rome</｜DSML｜parameter>\
+                   <｜DSML｜parameter name=\"days\">3</｜DSML｜parameter>\
+                   </｜DSML｜invoke></｜DSML｜tool_calls>",
+            near_miss: "<｜DSML｜tool_calls><｜DSML｜invoke name=\"get_weather\">\
+                        <｜DSML｜parameter name=\"days\"",
+        }),
+
         // gpt-oss. `common_chat_params_init_gpt_oss` writes the same
         // header -- `<|channel|>(commentary|analysis) to=functions.NAME
         // [<|constrain|>TYPE] <|message|>ARGS` -- and leaves the
@@ -247,13 +258,14 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 13] = [
+const EVERY_FORMAT: [ToolCallFormat; 14] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
     ToolCallFormat::Qwen3Coder,
     ToolCallFormat::Glm47,
     ToolCallFormat::DeepSeekV32,
+    ToolCallFormat::DeepSeekV4,
     ToolCallFormat::MiniMax,
     ToolCallFormat::MiniMaxM3,
     ToolCallFormat::GptOss,
@@ -665,6 +677,7 @@ fn a_gemma_turn_holds_one_call_unless_parallel() {
                 forced,
                 parallel,
                 bare_invoke: false,
+                framing: None,
             };
             let grammar = compile(&offered, ToolCallFormat::Gemma4, turn)
                 .and_then(|compiled| compiled.start(gemma::PROMPT))
@@ -748,6 +761,7 @@ fn a_harmony_call_is_held_to_its_schema_wherever_its_header_names_it() {
             forced: false,
             parallel: true,
             bare_invoke: false,
+            framing: None,
         },
     )
     .and_then(|compiled| compiled.start(harmony::PROMPT))

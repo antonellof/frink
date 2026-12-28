@@ -135,7 +135,7 @@ pub(crate) fn build(
     forced: Forced<'_>,
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
-    layout: Option<auto::AutoCalls>,
+    layout: Option<&auto::AutoCalls>,
     parallel: bool,
     prompt: &str,
 ) -> Result<Arc<Grammar>, ApiError> {
@@ -144,6 +144,7 @@ pub(crate) fn build(
         forced: true,
         parallel,
         bare_invoke: layout.is_some_and(auto::AutoCalls::bare_invoke),
+        framing: None,
     };
     compile(&chosen, format, turn)?.start(prompt)
 }
@@ -152,7 +153,7 @@ pub(crate) fn build(
 fn compile(
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
-    turn: wire::Turn,
+    turn: wire::Turn<'_>,
 ) -> Result<Compiled, ApiError> {
     for tool in tools {
         check_name(tool.name)?;

@@ -27,6 +27,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Llama 3.1, 3.2 and 3.3 tool calls are held to their schema under
   `tool_choice: "auto"`** (#898), with llama.cpp's grammar and triggers. A
   call may also follow text now; it was returned as text there.
+- **So are the calls of GLM 4.6 and 4.7, Laguna, Spark 2.5, MiniMax-M2 and
+  DeepSeek V3.2 and V4** (#898). The text between the tags is measured on
+  the template, as llama.cpp measures it.
 
 ### Changed
 
@@ -57,7 +60,15 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   model does not write before a custom tool, so the turn could run to
   `max_tokens`. It now waits for the call itself.
 - Llama 3's reader is chosen by the call its template writes, and no longer
-  by the served name.
+  by the served name. So are DeepSeek's, Spark's and Laguna-S's, whose
+  calls were returned as text under a name that did not give them away.
+- DeepSeek V4's calls open with `<｜DSML｜tool_calls>`; the reader knew V3.2's
+  `function_calls` alone, left V4's tags in `content`, and a forced call
+  wrote V3.2's.
+- On GLM and MiniMax an argument that may be a string is a string: one
+  typed `["string", "integer"]` came back as a number.
+- A stream removed closing tags such as `</parameter>` from an answer that
+  made no call.
 - Loading a model leaked its name and its list of assumed fields. The
   weekly fuzz run found it.
 

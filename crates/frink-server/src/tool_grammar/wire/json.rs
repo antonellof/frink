@@ -79,7 +79,7 @@ const LLAMA_TYPE: &str = r#"{"type": "function","#;
 pub(super) fn llama_root(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
     let root = calls(builder, tools, &LLAMA, turn.parallel && !turn.forced)?;
     let triggers = LazyTriggers::new()

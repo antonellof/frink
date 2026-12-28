@@ -102,9 +102,10 @@ fn sampled_under(
 }
 
 /// The characters tried in every state: printable ASCII, the whitespace
-/// the rules name, and two that only a string may hold or must refuse.
+/// the rules name, two that only a string may hold or must refuse, and
+/// the one DeepSeek's tags are spelled with.
 fn alphabet() -> impl Iterator<Item = char> {
-    (' '..='~').chain(['\n', '\t', '\u{e9}', '\u{7f}'])
+    (' '..='~').chain(['\n', '\t', '\u{e9}', '\u{7f}', '｜'])
 }
 
 /// How many pairs of states one comparison visits at most. Only nested
@@ -286,6 +287,31 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/meta-llama-Llama-3.1-8B-Instruct.json"),
             "llama-3.1",
         ),
+        (
+            include_str!("../tests/llama_renders/GLM-4.6.jinja"),
+            include_str!("../tests/llama_grammars/GLM-4.6.json"),
+            "glm-4.6",
+        ),
+        (
+            include_str!("../tests/llama_renders/GLM-4.7-Flash.jinja"),
+            include_str!("../tests/llama_grammars/GLM-4.7-Flash.json"),
+            "glm-4.7",
+        ),
+        (
+            include_str!("../tests/llama_grammars/poolside-Laguna-XS.2.jinja"),
+            include_str!("../tests/llama_grammars/poolside-Laguna-XS.2.json"),
+            "laguna",
+        ),
+        (
+            include_str!("../tests/llama_renders/MiniMax-M2.jinja"),
+            include_str!("../tests/llama_grammars/MiniMax-M2.json"),
+            "minimax-m2",
+        ),
+        (
+            include_str!("../tests/llama_renders/deepseek-ai-DeepSeek-V4.jinja"),
+            include_str!("../tests/llama_grammars/deepseek-ai-DeepSeek-V4.json"),
+            "deepseek-v4",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -321,7 +347,7 @@ fn checked_in_grammars_match_libllama() {
 /// `allOf`) or leaves it out of the grammar; and Ministral 3 and gpt-oss
 /// arguments that are no object, which their reply parse cannot hand
 /// back. And the
-/// forced calls of the three lazy families, which wait for the call's
+/// forced calls of the lazy families, which wait for the call's
 /// marker here and run from the first token there
 /// (`crate::tool_grammar`). In an open thought llama.cpp's forced rule
 /// also takes a `<tool_call>` that starts no call, as the end of one
@@ -402,6 +428,51 @@ const DIFFER: &[&str] = &[
     "llama-3.1/continue: thought and answer: 501",
     "llama-3.1/continue: thought and answer, required: 501",
     "llama-3.1/continue: closed thought, required: 501",
+    "glm-4.6/schema: integer range: free",
+    "glm-4.6/schema: not: free",
+    "glm-4.6/required: only one of the two waits for a trigger",
+    "glm-4.6/required, one call: only one of the two waits for a trigger",
+    "glm-4.6/named: only one of the two waits for a trigger",
+    "glm-4.6/continue: thought, required: only one of the two waits for a trigger",
+    "glm-4.6/continue: answer, required: only one of the two waits for a trigger",
+    "glm-4.6/continue: thought and answer, required: only one of the two waits for a trigger",
+    "glm-4.6/continue: closed thought, required: only one of the two waits for a trigger",
+    "glm-4.7/schema: integer range: free",
+    "glm-4.7/schema: not: free",
+    "glm-4.7/required: only one of the two waits for a trigger",
+    "glm-4.7/required, one call: only one of the two waits for a trigger",
+    "glm-4.7/named: only one of the two waits for a trigger",
+    "glm-4.7/continue: thought, required: only one of the two waits for a trigger",
+    "glm-4.7/continue: answer, required: only one of the two waits for a trigger",
+    "glm-4.7/continue: thought and answer, required: only one of the two waits for a trigger",
+    "glm-4.7/continue: closed thought, required: only one of the two waits for a trigger",
+    "laguna/schema: integer range: free",
+    "laguna/schema: not: free",
+    "laguna/required: only one of the two waits for a trigger",
+    "laguna/required, one call: only one of the two waits for a trigger",
+    "laguna/named: only one of the two waits for a trigger",
+    "laguna/continue: thought, required: only one of the two waits for a trigger",
+    "laguna/continue: answer, required: only one of the two waits for a trigger",
+    "laguna/continue: thought and answer, required: only one of the two waits for a trigger",
+    "laguna/continue: closed thought, required: only one of the two waits for a trigger",
+    "minimax-m2/schema: integer range: free",
+    "minimax-m2/schema: not: free",
+    "minimax-m2/required: only one of the two waits for a trigger",
+    "minimax-m2/required, one call: only one of the two waits for a trigger",
+    "minimax-m2/named: only one of the two waits for a trigger",
+    "minimax-m2/continue: thought, required: only one of the two waits for a trigger",
+    "minimax-m2/continue: answer, required: only one of the two waits for a trigger",
+    "minimax-m2/continue: thought and answer, required: only one of the two waits for a trigger",
+    "minimax-m2/continue: closed thought, required: only one of the two waits for a trigger",
+    "deepseek-v4/schema: integer range: free",
+    "deepseek-v4/schema: not: free",
+    "deepseek-v4/required: only one of the two waits for a trigger",
+    "deepseek-v4/required, one call: only one of the two waits for a trigger",
+    "deepseek-v4/named: only one of the two waits for a trigger",
+    "deepseek-v4/continue: thought, required: only one of the two waits for a trigger",
+    "deepseek-v4/continue: answer, required: only one of the two waits for a trigger",
+    "deepseek-v4/continue: thought and answer, required: only one of the two waits for a trigger",
+    "deepseek-v4/continue: closed thought, required: only one of the two waits for a trigger",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -434,8 +505,6 @@ const FREE: &[&str] = &[
     "ByteDance-Seed-OSS",
     "Cohere2MoE",
     "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
-    "GLM-4.6",
-    "GLM-4.7-Flash",
     "GigaChat3-10B-A1.8B",
     "GigaChat3.1-10B-A1.8B",
     "IFM-K2-Horizon",
@@ -447,17 +516,12 @@ const FREE: &[&str] = &[
     "LFM2.5-Instruct",
     "LFM2.5-VL",
     "MiniMax-M1",
-    "MiniMax-M2",
     "MiniMax-M3",
     "Mistral-Small-3.2-24B-Instruct-2506",
     "NVIDIA-Nemotron-Nano-v2",
     "OVHaiLLM-Olala-v1.0-mini",
-    "Spark2.5",
     "deepseek-ai-DeepSeek-R1-Distill-Qwen-32B",
     "deepseek-ai-DeepSeek-V3.1",
-    "deepseek-ai-DeepSeek-V3.2",
-    "deepseek-ai-DeepSeek-V4-Flash-0731",
-    "deepseek-ai-DeepSeek-V4",
     "inclusionai-ling-3.0-flash",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
@@ -468,9 +532,6 @@ const FREE: &[&str] = &[
     "muse-glimmer",
     "muse-spark",
     "openbmb-MiniCPM5-1B",
-    "poolside-Laguna-S-2.1",
-    "poolside-Laguna-XS-2.1",
-    "poolside-Laguna-XS.2",
     "swiss-ai-Apertus-v1.5",
     "tencent-Hy3",
     "thinkingmachines-Inkling-2-Small",

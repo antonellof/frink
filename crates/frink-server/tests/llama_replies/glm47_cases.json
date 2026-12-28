@@ -1,0 +1,165 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "plain text",
+   "output": "Hm.</think>Hello, world!\nWhat's up? \n"
+  },
+  {
+   "name": "one call",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call>"
+  },
+  {
+   "name": "typed call",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Oslo</arg_value><arg_key>days</arg_key><arg_value>3</arg_value></tool_call>"
+  },
+  {
+   "name": "no arguments",
+   "output": "Hm.</think><tool_call>ping</tool_call>"
+  },
+  {
+   "name": "text before a call",
+   "output": "Hm.</think>Let me look.\n\n<tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call>"
+  },
+  {
+   "name": "text after a call",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call> Done."
+  },
+  {
+   "name": "two calls",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call><tool_call>get_weather<arg_key>city</arg_key><arg_value>Oslo</arg_value><arg_key>days</arg_key><arg_value>3</arg_value></tool_call>"
+  },
+  {
+   "name": "a number for a string",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>018956</arg_value></tool_call>"
+  },
+  {
+   "name": "true for a string",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>true</arg_value></tool_call>"
+  },
+  {
+   "name": "a quoted string",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>\"Rome\"</arg_value></tool_call>"
+  },
+  {
+   "name": "space around a string",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value> \nRome \n</arg_value></tool_call>"
+  },
+  {
+   "name": "an empty string",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value></arg_value></tool_call>"
+  },
+  {
+   "name": "markup in a string",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>a <b> & </c> \"q\" \\n</arg_value></tool_call>"
+  },
+  {
+   "name": "object and boolean",
+   "output": "Hm.</think><tool_call>put<arg_key>obj</arg_key><arg_value>{\"a\": \"x\", \"b\": [1, 2]}</arg_value><arg_key>ok</arg_key><arg_value>true</arg_value></tool_call>"
+  },
+  {
+   "name": "a string or a number",
+   "output": "Hm.</think><tool_call>put<arg_key>any</arg_key><arg_value>3</arg_value></tool_call>"
+  },
+  {
+   "name": "no declared type",
+   "output": "Hm.</think><tool_call>put<arg_key>free</arg_key><arg_value>{\"a\": 1}</arg_value></tool_call>"
+  },
+  {
+   "name": "optional ones out of order",
+   "output": "Hm.</think><tool_call>put<arg_key>ok</arg_key><arg_value>false</arg_value><arg_key>text</arg_key><arg_value>x</arg_value></tool_call>"
+  },
+  {
+   "name": "an argument twice",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value><arg_key>days</arg_key><arg_value>1</arg_value><arg_key>days</arg_key><arg_value>2</arg_value></tool_call>"
+  },
+  {
+   "name": "an undeclared argument",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value><arg_key>zone</arg_key><arg_value>1</arg_value></tool_call>"
+  },
+  {
+   "name": "a missing argument",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>days</arg_key><arg_value>1</arg_value></tool_call>"
+  },
+  {
+   "name": "two calls, a newline between",
+   "output": "Hm.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call>\n<tool_call>get_weather<arg_key>city</arg_key><arg_value>Oslo</arg_value><arg_key>days</arg_key><arg_value>3</arg_value></tool_call>"
+  },
+  {
+   "name": "space where the grammar takes it",
+   "output": "Hm.</think><tool_call> get_weather\n <arg_key>city</arg_key><arg_value>Rome</arg_value>\n</tool_call>\n"
+  },
+  {
+   "name": "a newline before the name",
+   "output": "Hm.</think><tool_call>\nget_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call>"
+  }
+ ]
+}

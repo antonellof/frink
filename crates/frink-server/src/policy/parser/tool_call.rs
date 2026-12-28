@@ -165,6 +165,8 @@ pub enum ToolCallFormat {
     Glm47,
     /// DeepSeek's DSML invoke/parameter grammar.
     DeepSeekV32,
+    /// The same, in a block DeepSeek V4 names `tool_calls`.
+    DeepSeekV4,
     /// MiniMax-M2's `<minimax:tool_call>` invoke/parameter grammar.
     MiniMax,
     /// MiniMax-M3's `]<]minimax[>[`-namespaced recursive element
@@ -186,7 +188,7 @@ pub enum ToolCallFormat {
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 13] = [
+pub const TOOL_MARKERS: [&str; 14] = [
     "<tool_call>",
     "<function=",
     "<|python_tag|>",
@@ -194,6 +196,7 @@ pub const TOOL_MARKERS: [&str; 13] = [
     "<minimax:tool_call>",
     "]<]minimax[>[<tool_call>",
     "<｜DSML｜function_calls>",
+    "<｜DSML｜tool_calls>",
     "<｜DSML｜invoke",
     "<|channel|>",
     "<|tool_call>",
@@ -227,6 +230,7 @@ impl ToolCallFormat {
             ToolCallFormat::Qwen3Coder => "qwen3_coder",
             ToolCallFormat::Glm47 => "glm47",
             ToolCallFormat::DeepSeekV32 => "deepseekv32",
+            ToolCallFormat::DeepSeekV4 => "deepseekv4",
             ToolCallFormat::MiniMax => "minimax",
             ToolCallFormat::MiniMaxM3 => "minimax_m3",
             ToolCallFormat::GptOss => "gpt_oss",
@@ -247,6 +251,7 @@ impl ToolCallFormat {
             "qwen3_coder" => Some(ToolCallFormat::Qwen3Coder),
             "glm47" => Some(ToolCallFormat::Glm47),
             "deepseekv32" => Some(ToolCallFormat::DeepSeekV32),
+            "deepseekv4" => Some(ToolCallFormat::DeepSeekV4),
             "minimax" => Some(ToolCallFormat::MiniMax),
             "minimax_m3" => Some(ToolCallFormat::MiniMaxM3),
             "gpt_oss" | "gpt-oss" => Some(ToolCallFormat::GptOss),
@@ -289,7 +294,9 @@ impl ToolCallFormat {
             ToolCallFormat::Qwen3Coder
         } else if has("qwen") {
             ToolCallFormat::Qwen25
-        } else if has("deepseek") && (has("v4") || has("v3.2") || has("v32")) {
+        } else if has("deepseek") && has("v4") {
+            ToolCallFormat::DeepSeekV4
+        } else if has("deepseek") && (has("v3.2") || has("v32")) {
             ToolCallFormat::DeepSeekV32
         } else if has("glm") {
             ToolCallFormat::Glm47
@@ -312,6 +319,7 @@ impl ToolCallFormat {
             ToolCallFormat::Mistral => Some("[TOOL_CALLS]"),
             ToolCallFormat::Ministral3 => Some(ministral3::CALL_OPEN),
             ToolCallFormat::DeepSeekV32 => Some("<｜DSML｜function_calls>"),
+            ToolCallFormat::DeepSeekV4 => Some("<｜DSML｜tool_calls>"),
             ToolCallFormat::MiniMax => Some("<minimax:tool_call>"),
             ToolCallFormat::MiniMaxM3 => Some(M3_OPEN),
             ToolCallFormat::Gemma4 => Some("<|tool_call>"),
@@ -343,6 +351,7 @@ impl ToolCallFormat {
             self,
             ToolCallFormat::Qwen3Coder
                 | ToolCallFormat::DeepSeekV32
+                | ToolCallFormat::DeepSeekV4
                 | ToolCallFormat::MiniMax
                 | ToolCallFormat::Glm47
                 | ToolCallFormat::MuseGlimmer
@@ -364,6 +373,7 @@ impl ToolCallFormat {
             | ToolCallFormat::Qwen3Coder
             | ToolCallFormat::Glm47
             | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMax
             | ToolCallFormat::MiniMaxM3
             | ToolCallFormat::GptOss
@@ -505,6 +515,11 @@ impl ToolCallFormat {
                 value_close: None,
                 trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
+            },
+            ToolCallFormat::DeepSeekV4 => Markers {
+                open: "<｜DSML｜tool_calls>",
+                close: "</｜DSML｜tool_calls>",
+                ..ToolCallFormat::DeepSeekV32.markers()
             },
             ToolCallFormat::Glm47 => Markers {
                 open: "<tool_call>",
@@ -829,9 +844,10 @@ impl ToolCallParser {
             ToolCallFormat::Mistral => self.parse_mistral(text),
             ToolCallFormat::Gemma4 => self.parse_gemma(text),
             ToolCallFormat::Glm47 => self.parse_glm(text),
-            ToolCallFormat::Qwen3Coder | ToolCallFormat::MiniMax | ToolCallFormat::DeepSeekV32 => {
-                self.parse_invoke(text)
-            }
+            ToolCallFormat::Qwen3Coder
+            | ToolCallFormat::MiniMax
+            | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::DeepSeekV4 => self.parse_invoke(text),
         }
     }
 
@@ -936,7 +952,7 @@ impl ToolCallParser {
         if rest.is_empty() {
             return events;
         }
-        if self.emitted > 0 && self.begins_marker(&rest) {
+        if self.emitted > 0 && (self.begins_marker(&rest) || self.between_calls(&rest)) {
             return events;
         }
         let cut = self.cut_opener(&rest);
@@ -994,7 +1010,9 @@ impl ToolCallParser {
             Some(index) => {
                 if index > 0 {
                     let text: String = self.buffer.drain(..index).collect();
-                    self.emit_text(text, events);
+                    if !self.between_calls(&text) {
+                        self.emit_text(text, events);
+                    }
                 }
                 if self.format.streams_arguments() {
                     self.start_streamed_block(events)
@@ -1019,7 +1037,7 @@ impl ToolCallParser {
                     .collect();
                 let hold = stop_prefix_holdback(&self.buffer, &markers);
                 let split = floor_char_boundary(&self.buffer, self.buffer.len() - hold);
-                if split == 0 {
+                if split == 0 || self.between_calls(&self.buffer[..split]) {
                     return false;
                 }
                 let text: String = self.buffer.drain(..split).collect();
@@ -1029,12 +1047,28 @@ impl ToolCallParser {
         }
     }
 
+    /// Whether `text` stands between two calls of one block:
+    /// the `, ` llama.cpp's grammar has a MiniMax model write there, or
+    /// space. It is no text of the answer.
+    fn between_calls(&self, text: &str) -> bool {
+        let shared = matches!(
+            self.format,
+            ToolCallFormat::MiniMax | ToolCallFormat::DeepSeekV32 | ToolCallFormat::DeepSeekV4
+        );
+        let text = text.trim();
+        shared && self.in_block && (text.is_empty() || text == ",")
+    }
+
     /// Where an invoke tag opens a call by itself, with no block opener
-    /// ahead of it.
+    /// ahead of it. DeepSeek's does not: outside a block llama.cpp reads
+    /// it as text, like MiniMax's.
     fn invoke_opener(&self) -> Option<usize> {
         let open = self.markers.invoke?.open;
         let at = self.buffer.find(open)?;
-        let bare = self.format == ToolCallFormat::MuseGlimmer || TOOL_MARKERS.contains(&open);
+        let bare = matches!(
+            self.format,
+            ToolCallFormat::MuseGlimmer | ToolCallFormat::Qwen3Coder
+        );
         let in_block = self.in_block && !self.buffer[..at].contains(self.markers.close);
         (bare || in_block).then_some(at)
     }
@@ -1056,7 +1090,7 @@ impl ToolCallParser {
         }
         let mut text = text;
         for marker in self.closing_markers() {
-            if text.contains(marker) {
+            if self.emitted > 0 && text.contains(marker) {
                 text = text.replace(marker, "");
             }
         }
@@ -1159,6 +1193,8 @@ impl ToolCallParser {
             return false;
         };
         let after = start + open.len();
+        // Space may stand before the name, as in llama.cpp's grammar.
+        let after = self.buffer.len() - self.buffer[after..].trim_start().len();
         let rest = &self.buffer[after..];
         // The name ends at the first newline, the first argument, or
         // the end of the block -- whichever comes first.
@@ -1359,6 +1395,17 @@ impl ToolCallParser {
             // writes, is read as the other families read theirs.
             if let Some(value) = declared {
                 return value;
+            }
+        }
+        if matches!(self.format, ToolCallFormat::Glm47 | ToolCallFormat::MiniMax) {
+            let text = self.tools.get(tool).is_some_and(|t| {
+                t.parameters.as_ref().is_some_and(|document| {
+                    let property = document.get("properties").and_then(|p| p.get(key));
+                    property.is_some_and(|p| Types::of(p, document).may_be_string())
+                })
+            });
+            if text {
+                return Value::String(trimmed.to_string());
             }
         }
         let declared = self.tools.get(tool).and_then(|t| t.parameter_type(key));
@@ -3365,6 +3412,10 @@ mod tests {
         assert_eq!(ToolCallFormat::infer("Qwen2.5-7B"), ToolCallFormat::Qwen25);
         assert_eq!(
             ToolCallFormat::infer("DeepSeek-V4-Flash"),
+            ToolCallFormat::DeepSeekV4
+        );
+        assert_eq!(
+            ToolCallFormat::infer("DeepSeek-V3.2"),
             ToolCallFormat::DeepSeekV32
         );
         assert_eq!(ToolCallFormat::infer("GLM-5.2"), ToolCallFormat::Glm47);

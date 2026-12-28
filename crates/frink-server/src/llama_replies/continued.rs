@@ -47,6 +47,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/Qwen3-Coder.json"),
     include_str!("../../tests/llama_replies/continued/Qwen3.5-4B.json"),
     include_str!("../../tests/llama_replies/continued/deepseek-ai-DeepSeek-V3.2.json"),
+    include_str!("../../tests/llama_replies/continued/deepseek-ai-DeepSeek-V4.json"),
     include_str!("../../tests/llama_replies/continued/google-gemma-4-31B-it.json"),
     include_str!("../../tests/llama_replies/continued/meta-llama-Llama-3.1-8B-Instruct.json"),
     include_str!("../../tests/llama_replies/continued/mistralai-Mistral-Nemo-Instruct-2407.json"),
@@ -298,7 +299,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             }
         }
     }
-    assert_eq!((early, repeated), (8, 60));
+    assert_eq!((early, repeated), (9, 60));
     assert!(
         wrong.is_empty(),
         "{} differ\n{}",
@@ -317,7 +318,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         Ministral3 => Qwen3Coder,
         Qwen3Coder => Glm47,
         Glm47 => DeepSeekV32,
-        DeepSeekV32 => MiniMax,
+        DeepSeekV32 => DeepSeekV4,
+        DeepSeekV4 => MiniMax,
         MiniMax => MiniMaxM3,
         MiniMaxM3 => GptOss,
         GptOss => Gemma4,

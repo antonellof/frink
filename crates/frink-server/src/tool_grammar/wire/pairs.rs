@@ -37,7 +37,7 @@ const PAIR: &str = "gemma4-dict-kv";
 pub(super) fn pairs_root(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-    turn: Turn,
+    turn: Turn<'_>,
 ) -> Result<(String, Start), ApiError> {
     let open = escape(gemma::BLOCK_OPEN);
     // The automata first: their states name each other, and the rules

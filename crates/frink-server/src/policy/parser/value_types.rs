@@ -1,9 +1,12 @@
 //! The JSON types a value of a schema may have, as llama.cpp reads them
 //! (`common_chat_schema::value_types`, `common/json-schema.cpp`).
 //!
-//! Qwen3-Coder writes every argument as text. The grammar asks here
-//! whether an argument may be any text or must be JSON, and the reader
-//! asks what the text then means, so the two cannot disagree.
+//! Qwen3-Coder and the tagged families write every argument as text. The
+//! grammar asks here whether an argument may be any text or must be JSON,
+//! and the reader asks what the text then means, so the two cannot
+//! disagree. Upstream answers for an argument of no stated type in two
+//! ways: Qwen3-Coder's may be a string ([`Types::has`]), another's may not
+//! ([`Types::may_be_string`]).
 
 use serde_json::Value;
 
@@ -20,10 +23,18 @@ impl Types {
     const ARRAY: Types = Types(16);
     const OBJECT: Types = Types(32);
     const ALL: Types = Types(63);
+    /// A string the schema names, and not one that only nothing rules out.
+    const NAMED_STRING: Types = Types(64 | 1);
 
     /// Of `schema`, a part of `document`, which its `$ref`s point into.
     pub(crate) fn of(schema: &Value, document: &Value) -> Types {
         walk(schema, document, &mut Vec::new())
+    }
+
+    /// `common_chat_schema::may_be_string`: whether a tagged argument is
+    /// bare text. One the schema says nothing about is JSON.
+    pub(crate) fn may_be_string(self) -> bool {
+        self.has(Types::NAMED_STRING)
     }
 
     pub(crate) fn has(self, other: Types) -> bool {
@@ -35,7 +46,7 @@ impl Types {
             Value::Null => Types::NULL,
             Value::Bool(_) => Types::BOOLEAN,
             Value::Number(_) => Types::NUMBER,
-            Value::String(_) => Types::STRING,
+            Value::String(_) => Types::NAMED_STRING,
             Value::Array(_) => Types::ARRAY,
             Value::Object(_) => Types::OBJECT,
         }
@@ -63,7 +74,20 @@ impl Types {
     }
 
     fn every(all: impl Iterator<Item = Types>) -> Types {
-        all.fold(Types::ALL, |a, b| Types(a.0 & b.0))
+        // A child that says nothing names no string and rules none out.
+        let (mut types, mut named) = (Types::ALL.0, None);
+        for child in all {
+            types &= child.0;
+            if child != Types::ALL {
+                named = Some(named.unwrap_or(true) && child.may_be_string());
+            }
+        }
+        let named = if named == Some(true) {
+            Types::NAMED_STRING.0
+        } else {
+            0
+        };
+        Types(types | named)
     }
 }
 
@@ -129,10 +153,10 @@ fn walk<'a>(schema: &'a Value, document: &'a Value, seen: &mut Vec<&'a str>) -> 
                 .any(|key| object.contains_key(*key))
                 || object.get("format").is_some_and(is_string_format) =>
             {
-                Types::STRING
+                Types::NAMED_STRING
             }
             None => Types::ALL,
-            Some("string") => Types::STRING,
+            Some("string") => Types::NAMED_STRING,
             Some("null") => Types::NULL,
             Some("boolean") => Types::BOOLEAN,
             Some("integer" | "number") => Types::NUMBER,
@@ -180,17 +204,23 @@ mod tests {
         }});
         let or = |a: Types, b: Types| Types(a.0 | b.0);
         for (types, schema) in [
-            (Types::STRING, json!({"type": "string", "enum": ["a"]})),
+            (
+                Types::NAMED_STRING,
+                json!({"type": "string", "enum": ["a"]}),
+            ),
             (Types::ALL, json!({"description": "anything"})),
             (Types::ALL, json!(true)),
             (Types::ALL, json!({"not": {"type": "string"}})),
             (Types::ALL, json!({"format": "email"})),
-            (Types::STRING, json!({"format": "date"})),
-            (Types::STRING, json!({"const": "x"})),
+            (Types::NAMED_STRING, json!({"format": "date"})),
+            (Types::NAMED_STRING, json!({"const": "x"})),
             (Types::NUMBER, json!({"const": 1})),
-            (or(Types::NUMBER, Types::STRING), json!({"enum": [1, "x"]})),
             (
-                or(Types::NULL, Types::STRING),
+                or(Types::NUMBER, Types::NAMED_STRING),
+                json!({"enum": [1, "x"]}),
+            ),
+            (
+                or(Types::NULL, Types::NAMED_STRING),
                 json!({"type": ["null", "string"]}),
             ),
             (
@@ -198,10 +228,13 @@ mod tests {
                 json!({"type": ["null", "array"]}),
             ),
             (
-                or(Types::NULL, Types::STRING),
+                or(Types::NULL, Types::NAMED_STRING),
                 json!({"anyOf": [{"type": "null"}, {"$ref": "#/$defs/s"}]}),
             ),
-            (Types::STRING, json!({"allOf": [{}, {"type": "string"}]})),
+            (
+                Types::NAMED_STRING,
+                json!({"allOf": [{}, {"type": "string"}]}),
+            ),
             (
                 Types::NONE,
                 json!({"allOf": [{"type": "null"}, {"type": "string"}]}),

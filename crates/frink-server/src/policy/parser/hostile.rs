@@ -10,7 +10,7 @@
 
 use super::tool_call::{ToolCallEvent, ToolCallFormat, ToolCallParser, ToolSchema, TOOL_MARKERS};
 
-const FORMATS: [ToolCallFormat; 13] = [
+const FORMATS: [ToolCallFormat; 14] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -18,6 +18,7 @@ const FORMATS: [ToolCallFormat; 13] = [
     ToolCallFormat::Qwen3Coder,
     ToolCallFormat::Glm47,
     ToolCallFormat::DeepSeekV32,
+    ToolCallFormat::DeepSeekV4,
     ToolCallFormat::MiniMax,
     ToolCallFormat::MiniMaxM3,
     ToolCallFormat::GptOss,
