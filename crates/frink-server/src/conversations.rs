@@ -1023,7 +1023,7 @@ async fn delete(
 /// Generic over the router's state and carrying the store as an
 /// `Extension` instead of reaching into `AppState`: the store has
 /// nothing to do with the loaded model, so it does not belong in the
-/// state that guards one, and this keeps `lib.rs`'s diff to the module
+/// state that guards one, and this keeps the router's diff to the module
 /// declaration and one `.merge`.
 pub(crate) fn router<S>() -> Router<S>
 where

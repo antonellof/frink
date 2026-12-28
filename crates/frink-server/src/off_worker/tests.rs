@@ -151,6 +151,7 @@ fn only_guarded_code_compiles_a_grammar() {
             let name = name.split("/src/").last().unwrap().to_string();
             if !name.ends_with(".rs")
                 || name.ends_with("tests.rs")
+                || name.starts_with("tests/")
                 || name.contains("/tests/")
                 || name == "llama_grammars.rs"
             {
