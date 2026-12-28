@@ -67,8 +67,7 @@ oracle makes each of these cheap to verify.
    ggml's order: Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and
    Q5_0 on ARM. On Metal, the vision tower's batches of up to 16 rows
    and Inkling's routed experts.
-2. **Responses that differ from llama-server's**: `logprobs` after the
-   samplers instead of the model's own (#915), and tool calls left
+2. **Responses that differ from llama-server's**: tool calls left
    unconstrained under `tool_choice: "auto"` (#898).
 
 ### B. The reference
@@ -91,9 +90,9 @@ oracle makes each of these cheap to verify.
 The backend at parity. Everything here can be checked on our own Mac,
 without a rental.
 
-5. **Say what runs where** (#980): `-ngl` names a model whose attention
-   stays on the CPU. And a KL line the Metal golden mode can meet with
-   an f16 cache (#978).
+5. **Say what runs where.** Done: `-ngl` names a model whose attention
+   stays on the CPU (#980), and the Metal golden mode holds each KL line
+   to what an f16 cache costs llama.cpp itself (#978).
 6. **Re-measure the stale Metal rows** (#542) and publish the M5's
    tensor-API paths (#692), on a quiet host, by a person (ADR 0006).
 7. **MoE larger than memory** (#406,

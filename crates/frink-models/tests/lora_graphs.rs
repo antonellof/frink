@@ -46,8 +46,9 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths, graph_caches,
-    graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
+    assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths, assert_kl,
+    graph_caches, graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT,
+    GRAPH_TOL,
 };
 use frink_gguf::GgufFile;
 use frink_models::lora::{LoraAdapter, LoraError};
@@ -393,7 +394,7 @@ fn report_kl_against_llama_cpp() {
         let kl = kl_vs_golden(&got, golden);
         let worst = worst_vs(&got, golden);
         println!("| `{label}` | {kl:.2e} | {worst:.2e} |");
-        assert!(kl < 1e-8, "{label}: KL {kl}");
+        assert_kl(label, kl, 1e-8);
     }
 }
 
