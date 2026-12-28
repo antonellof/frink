@@ -69,11 +69,11 @@ below is a hypothesis until a person measures it.
 
 10. **Files past the limit of ADR 0008.** The list is in
     `crates/frink-models/tests/file_sizes.rs`, which fails when a file
-    joins it. `frink-quant/src/lib.rs`, `frink-metal/src/gpu.rs` and
-    `attn.rs`, the largest outside the server, are split, and so is
-    `frink-core/src/attention.rs`. Next:
-    `frink-server/src/lib.rs` and `generate.rs`, each as a pure move,
-    when no open branch edits it.
+    joins it. The largest are split, each as a pure move:
+    `frink-server/src/lib.rs` and `generate.rs`, `frink-quant/src/lib.rs`,
+    `frink-metal/src/gpu.rs` and `attn.rs`, and
+    `frink-core/src/attention.rs`. The rest are split before their next
+    feature.
 11. **About 250 `allow(clippy::too_many_arguments)`.** Give kernel
     launches a parameter struct as their file is split. The CPU attention
     tiles take a `KvTile`, which checks its bounds when it is made. The

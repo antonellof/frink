@@ -22,13 +22,13 @@
 //!
 //! Behind the same `FRINK_API_KEY` gate as `/v1/chat/completions`,
 //! because a stored transcript is the text a caller paid to generate.
-//! It is mounted into the `protected` router in `lib.rs`, so it
+//! It is mounted into the `protected` router in `router.rs`, so it
 //! inherits the auth, rate-limit and CORS layers applied there and
 //! cannot accidentally be reachable when `/v1/chat/completions` is not.
 //!
 //! ### Why delete is a POST
 //!
-//! Because the CORS allow-list in `lib.rs` permits `GET` and `POST` and
+//! Because the CORS allow-list in `startup.rs` permits `GET` and `POST` and
 //! nothing else, a `DELETE` route would be mounted, would work from
 //! `curl`, and would fail the preflight for every cross-origin browser
 //! client -- which, since the split that made Studio a standalone app,

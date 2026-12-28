@@ -28,7 +28,7 @@
 //!    looking for the word -- gets them as structured JSON and owns the
 //!    whole tool grammar. A template that does not gets the text
 //!    preamble this server has always used (`tool_preamble` in
-//!    `lib.rs`), and replayed calls are folded back into `content` as
+//!    `chat_prompt.rs`), and replayed calls are folded back into `content` as
 //!    the same `<tool_call>{…}</tool_call>` marker text the preamble
 //!    asks for -- so a conversation looks consistent to the model on
 //!    every turn regardless of which half of that split it lands in.
