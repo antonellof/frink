@@ -27,6 +27,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **A tool conversation with Mistral Nemo failed on its second turn.** A
+  call was returned with the id `call_0` and not the one the model wrote,
+  and the template refuses a replayed call with any other, so the request
+  was a 400. The model's id is now returned on every route, as llama.cpp
+  returns it.
 - The token that ends an assistant turn is a stop string on templates that
   open with a default system block too (Laguna, Apertus 1.5, Apriel 1.5,
   Nemotron Nano v2, Kimi K3). A model that spelled it out had it returned as

@@ -22,6 +22,7 @@ fn a_llama_reply_reads_as_llama_cpp_reads_it_whole_and_at_every_cut() {
             .map(|(name, arguments)| Call {
                 name: name.to_string(),
                 arguments: arguments.to_string(),
+                ..Call::default()
             })
             .collect(),
         ..Reply::default()

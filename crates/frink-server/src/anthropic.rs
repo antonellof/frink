@@ -1081,7 +1081,7 @@ fn message_body(
     for (index, call) in parsed.calls.iter().enumerate() {
         content.push(json!({
             "type": "tool_use",
-            "id": tool_use_id(&call.name, index),
+            "id": call.id.clone().unwrap_or_else(|| tool_use_id(&call.name, index)),
             "name": call.name,
             "input": parse_json_args(&call.arguments),
         }));
@@ -1114,6 +1114,7 @@ pub(crate) enum GenEvent {
     CallStart {
         index: usize,
         name: String,
+        id: Option<String>,
     },
     CallArguments {
         index: usize,
@@ -1153,8 +1154,8 @@ impl crate::stream_events::StreamEvent for GenEvent {
     fn content(text: String) -> Self {
         GenEvent::Content(text)
     }
-    fn call_start(index: usize, name: String) -> Self {
-        GenEvent::CallStart { index, name }
+    fn call_start(index: usize, name: String, id: Option<String>) -> Self {
+        GenEvent::CallStart { index, name, id }
     }
     fn call_arguments(index: usize, fragment: String) -> Self {
         GenEvent::CallArguments { index, fragment }
@@ -1306,10 +1307,10 @@ impl MessagesStream {
         frames
     }
 
-    fn open_tool(&mut self, name: &str, ordinal: usize) -> Vec<Frame> {
+    fn open_tool(&mut self, name: &str, id: Option<String>, ordinal: usize) -> Vec<Frame> {
         let mut frames = self.close_open();
         let index = self.index;
-        let id = tool_use_id(name, index);
+        let id = id.unwrap_or_else(|| tool_use_id(name, index));
         self.open = Some(OpenBlock::Tool {
             ordinal,
             sent: self.start.arguments_of(ordinal).to_string(),
@@ -1380,7 +1381,7 @@ impl MessagesStream {
                 ));
                 frames
             }
-            GenEvent::CallStart { index, name } => self.open_tool(&name, index),
+            GenEvent::CallStart { index, name, id } => self.open_tool(&name, id, index),
             GenEvent::CallArguments { fragment, .. } => {
                 self.arguments_delta(&fragment).into_iter().collect()
             }
@@ -2731,6 +2732,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "read".into(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,
@@ -2799,6 +2801,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "read_file".into(),
+                id: None,
             },
             GenEvent::CallArguments {
                 index: 0,
@@ -2845,6 +2848,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".into(),
+                id: None,
             },
             GenEvent::CallArguments {
                 index: 0,
@@ -2870,6 +2874,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".into(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,
@@ -2900,6 +2905,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".into(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,
@@ -2926,6 +2932,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".into(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,
@@ -3083,6 +3090,7 @@ mod tests {
             calls: vec![crate::output::ParsedToolCall {
                 name: "read".into(),
                 arguments: r#"{"path":"a"}"#.into(),
+                id: Some("call00001".into()),
             }],
         };
         let body = message_body(parsed, "stop", None, &usage(11, 3), "msg_1", "m");
@@ -3094,6 +3102,7 @@ mod tests {
             .collect();
         assert_eq!(kinds, vec!["thinking", "text", "tool_use"]);
         assert_eq!(body["content"][0]["signature"], json!(""));
+        assert_eq!(body["content"][2]["id"], json!("call00001"));
         assert_eq!(body["content"][2]["input"], json!({"path": "a"}));
         assert_eq!(body["stop_reason"], json!("tool_use"));
         assert_eq!(
@@ -3112,6 +3121,7 @@ mod tests {
             calls: vec![crate::output::ParsedToolCall {
                 name: "t".into(),
                 arguments: "not json".into(),
+                id: None,
             }],
         };
         let body = message_body(parsed, "stop", None, &usage(1, 1), "msg_1", "m");
@@ -3333,6 +3343,7 @@ mod tests {
         let call = || crate::output::ParsedToolCall {
             name: "read".into(),
             arguments: "{}".into(),
+            id: None,
         };
 
         let truncated = ParsedOutput {

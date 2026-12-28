@@ -18,7 +18,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     },
@@ -28,7 +29,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     }
@@ -40,7 +42,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "call00002"
         }
       ]
     },
@@ -50,7 +53,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "call00002"
         }
       ]
     }
@@ -62,7 +66,8 @@
       "calls": [
         {
           "name": "ping",
-          "arguments": "{}"
+          "arguments": "{}",
+          "id": "call00001"
         }
       ]
     },
@@ -72,7 +77,8 @@
       "calls": [
         {
           "name": "ping",
-          "arguments": "{}"
+          "arguments": "{}",
+          "id": "call00001"
         }
       ]
     }
@@ -84,11 +90,13 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         },
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "call00002"
         }
       ]
     },
@@ -98,11 +106,13 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         },
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "call00002"
         }
       ]
     }
@@ -114,7 +124,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     },
@@ -124,7 +135,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     }
@@ -139,7 +151,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ],
       "error": "The model produced output that does not match the expected peg-native format"
@@ -152,7 +165,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     },
@@ -162,7 +176,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     }
@@ -174,7 +189,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     },
@@ -184,7 +200,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "call00001"
         }
       ]
     }
@@ -222,7 +239,8 @@
         },
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "call00002"
         }
       ]
     },
@@ -236,7 +254,8 @@
         },
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "call00002"
         }
       ]
     }
@@ -264,7 +283,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "7"
         }
       ]
     },
@@ -274,7 +294,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\"}"
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "7"
         }
       ]
     }
@@ -286,7 +307,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{ \"city\" : \"Rome\" }"
+          "arguments": "{ \"city\" : \"Rome\" }",
+          "id": "a"
         }
       ]
     },
@@ -296,7 +318,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{ \"city\" : \"Rome\" }"
+          "arguments": "{ \"city\" : \"Rome\" }",
+          "id": "a"
         }
       ]
     }
@@ -308,7 +331,8 @@
       "calls": [
         {
           "name": "put",
-          "arguments": "{\"obj\": {\"a\": \"x\", \"b\": [1, 2]}, \"ok\": true}"
+          "arguments": "{\"obj\": {\"a\": \"x\", \"b\": [1, 2]}, \"ok\": true}",
+          "id": "call00001"
         }
       ]
     },
@@ -318,7 +342,8 @@
       "calls": [
         {
           "name": "put",
-          "arguments": "{\"obj\": {\"a\": \"x\", \"b\": [1, 2]}, \"ok\": true}"
+          "arguments": "{\"obj\": {\"a\": \"x\", \"b\": [1, 2]}, \"ok\": true}",
+          "id": "call00001"
         }
       ]
     }
@@ -330,7 +355,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"a]}, [\\\"b\\\"\"}"
+          "arguments": "{\"city\": \"a]}, [\\\"b\\\"\"}",
+          "id": "call00001"
         }
       ]
     },
@@ -340,7 +366,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"a]}, [\\\"b\\\"\"}"
+          "arguments": "{\"city\": \"a]}, [\\\"b\\\"\"}",
+          "id": "call00001"
         }
       ]
     }
@@ -352,7 +379,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"x, }\"}"
+          "arguments": "{\"city\": \"x, }\"}",
+          "id": "call00001"
         }
       ]
     },
@@ -362,7 +390,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"x, }\"}"
+          "arguments": "{\"city\": \"x, }\"}",
+          "id": "call00001"
         }
       ]
     }
@@ -386,7 +415,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\", \"zone\": 1}"
+          "arguments": "{\"city\": \"Rome\", \"zone\": 1}",
+          "id": "call00001"
         }
       ]
     },
@@ -396,7 +426,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"city\": \"Rome\", \"zone\": 1}"
+          "arguments": "{\"city\": \"Rome\", \"zone\": 1}",
+          "id": "call00001"
         }
       ]
     }
@@ -408,7 +439,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"days\": 1}"
+          "arguments": "{\"days\": 1}",
+          "id": "call00001"
         }
       ]
     },
@@ -418,7 +450,8 @@
       "calls": [
         {
           "name": "get_weather",
-          "arguments": "{\"days\": 1}"
+          "arguments": "{\"days\": 1}",
+          "id": "call00001"
         }
       ]
     }

@@ -1362,8 +1362,13 @@ implies, resolved the same way on `/v1/chat/completions`,
 | muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
 | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
 
-- Every call is returned, with ids `call_0`, `call_1`, …; correlate by
-  index.
+- Every call is returned. Its `id` is the one the model wrote, where the
+  format has one (Mistral Nemo), as llama.cpp returns it, on every route:
+  that template refuses a replayed call with any other. Otherwise it is
+  `call_0`, `call_1`, … on `/v1/chat/completions`, and unique on
+  `/v1/responses` and `/v1/messages`. Within one reply, correlate by index.
+  llama-server puts `call_` in front of the model's id on `/v1/responses`;
+  here it is as written, so that it can be sent back.
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,

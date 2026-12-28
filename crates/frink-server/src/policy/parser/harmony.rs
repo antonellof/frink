@@ -135,7 +135,11 @@ impl Calls {
             self.buffer.drain(..body);
             // Open from the first, as a call cut off here is sent.
             self.sent = Some("{".to_string());
-            events.push(ToolCallEvent::CallStart { index: 0, name });
+            events.push(ToolCallEvent::CallStart {
+                index: 0,
+                name,
+                id: None,
+            });
             events.push(ToolCallEvent::CallArguments {
                 index: 0,
                 fragment: "{".to_string(),

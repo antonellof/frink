@@ -108,8 +108,16 @@ impl ToolCallParser {
             self.buffer.drain(..found.object.end - found.text);
             self.llama = Place::AfterCall;
             match found.read {
-                Read::Whole(call) => self.emit_call(call.name, call.arguments, events),
-                Read::Open(name, arguments) => self.emit_call(name, arguments, events),
+                Read::Whole(call) => self.emit_call(call, events),
+                Read::Open(name, arguments) => {
+                    let call = ToolCall {
+                        index: self.emitted,
+                        name,
+                        arguments,
+                        id: None,
+                    };
+                    self.emit_call(call, events);
+                }
                 Read::Unnamed => {}
             }
         }

@@ -38,6 +38,7 @@ fn a_thought_is_read_under_a_name_that_says_nothing() {
                 calls: vec![Call {
                     name: "write_file".to_string(),
                     arguments: r#"{"path":"a"}"#.to_string(),
+                    ..Call::default()
                 }],
                 ..Reply::default()
             },
