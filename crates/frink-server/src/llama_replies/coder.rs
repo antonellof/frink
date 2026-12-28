@@ -123,6 +123,7 @@ fn a_reply_reads_as_llama_cpp_reads_it_whole_and_at_every_cut() {
                     .map(|call| Call {
                         name: call.name,
                         arguments: call.arguments,
+                        ..Call::default()
                     })
                     .collect(),
                 error: None,
@@ -136,6 +137,7 @@ fn a_reply_reads_as_llama_cpp_reads_it_whole_and_at_every_cut() {
                 want.calls = vec![Call {
                     name: tool.to_string(),
                     arguments: arguments.to_string(),
+                    ..Call::default()
                 }];
             }
             if whole != want {

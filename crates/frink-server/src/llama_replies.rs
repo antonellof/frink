@@ -66,6 +66,19 @@ struct Reply {
 struct Call {
     name: String,
     arguments: String,
+    /// The one the model wrote, if it wrote one.
+    #[serde(default)]
+    id: Option<String>,
+}
+
+impl Reply {
+    /// For the goldens that hold a call's name and arguments alone.
+    fn without_ids(mut self) -> Self {
+        for call in &mut self.calls {
+            call.id = None;
+        }
+        self
+    }
 }
 
 fn oracle() -> (Spec, Map<String, Value>) {
@@ -144,6 +157,10 @@ fn streamed<'a>(
                 .calls
                 .resize(reply.calls.len().max(index + 1), Call::default());
             let call = &mut reply.calls[index];
+            let made_up = crate::chat_reply::call_id(index);
+            if let Some(id) = wire["id"].as_str().filter(|id| *id != made_up) {
+                call.id = Some(id.to_string());
+            }
             let function = &wire["function"];
             call.name += function["name"].as_str().unwrap_or("");
             call.arguments += function["arguments"].as_str().unwrap_or("");
@@ -189,6 +206,7 @@ fn check_replies(source: &str, prompt: &str, cases: &str, golden: &str, differ: 
                 .map(|call| Call {
                     name: call.name,
                     arguments: call.arguments,
+                    id: call.id,
                 })
                 .collect(),
             error: None,
@@ -235,6 +253,7 @@ fn a_whole_reply_reads_as_llama_cpp_reads_it() {
                 .map(|call| Call {
                     name: call.name,
                     arguments: call.arguments,
+                    id: call.id,
                 })
                 .collect(),
             error: None,
@@ -380,6 +399,7 @@ fn a_hermes_block_with_several_calls_is_all_of_them() {
     let call = |name: &str, arguments: &str| Call {
         name: name.to_string(),
         arguments: arguments.to_string(),
+        ..Call::default()
     };
     let calls = vec![call("f", "{\"a\":1}"), call("g", "{}"), call("f", "{}")];
     let whole: Vec<Call> = parse_output(text, &request.tools, posture.clone())

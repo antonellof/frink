@@ -963,7 +963,7 @@ fn build_response(
     for call in &parsed.calls {
         output.push(function_call_item(
             &new_id("fc_"),
-            &new_id("call_"),
+            &call.id.clone().unwrap_or_else(|| new_id("call_")),
             &call.name,
             &call.arguments,
             "completed",
@@ -996,6 +996,7 @@ pub(crate) enum GenEvent {
     CallStart {
         index: usize,
         name: String,
+        id: Option<String>,
     },
     CallArguments {
         index: usize,
@@ -1029,8 +1030,8 @@ impl crate::stream_events::StreamEvent for GenEvent {
     fn content(text: String) -> Self {
         GenEvent::Content(text)
     }
-    fn call_start(index: usize, name: String) -> Self {
-        GenEvent::CallStart { index, name }
+    fn call_start(index: usize, name: String, id: Option<String>) -> Self {
+        GenEvent::CallStart { index, name, id }
     }
     fn call_arguments(index: usize, fragment: String) -> Self {
         GenEvent::CallArguments { index, fragment }
@@ -1312,11 +1313,11 @@ impl ResponsesStream {
         frames
     }
 
-    fn open_call(&mut self, name: &str, ordinal: usize) -> Vec<Frame> {
+    fn open_call(&mut self, name: &str, call_id: Option<String>, ordinal: usize) -> Vec<Frame> {
         let mut frames = self.close_current();
         frames.extend(self.settle(ordinal + 2));
         let id = new_id("fc_");
-        let call_id = new_id("call_");
+        let call_id = call_id.unwrap_or_else(|| new_id("call_"));
         let item = function_call_item(&id, &call_id, name, "", "in_progress");
         let output_index = self.output_index;
         self.current = Some(Current::Call {
@@ -1452,7 +1453,7 @@ impl ResponsesStream {
                 self.start.content += &had.content;
                 Vec::new()
             }
-            GenEvent::CallStart { index, name } => self.open_call(&name, index),
+            GenEvent::CallStart { index, name, id } => self.open_call(&name, id, index),
             GenEvent::CallArguments { fragment, .. } => {
                 self.arguments_delta(&fragment).into_iter().collect()
             }
@@ -2458,12 +2459,14 @@ mod tests {
             calls: vec![output::ParsedToolCall {
                 name: "t".to_string(),
                 arguments: "{}".to_string(),
+                id: Some("call00001".to_string()),
             }],
         };
         let body = build_response(parsed, "stop", &usage(3, 4), "resp_1", 1, "m");
         assert_eq!(body["status"], "completed");
         assert!(body["incomplete_details"].is_null());
         assert_eq!(body["output"][1]["type"], "function_call");
+        assert_eq!(body["output"][1]["call_id"], "call00001");
         assert_eq!(body["usage"]["input_tokens"], 3);
         assert_eq!(body["usage"]["total_tokens"], 7);
     }
@@ -2482,6 +2485,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".to_string(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,
@@ -2711,6 +2715,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "get_weather".to_string(),
+                id: None,
             },
             GenEvent::CallArguments {
                 index: 0,
@@ -2762,6 +2767,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".to_string(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,
@@ -2787,6 +2793,7 @@ mod tests {
             GenEvent::CallStart {
                 index: 0,
                 name: "t".to_string(),
+                id: None,
             },
             GenEvent::CallEnd {
                 index: 0,

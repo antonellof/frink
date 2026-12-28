@@ -155,6 +155,7 @@ fn reply(row: &[Value]) -> Reply {
             .map(|at| Call {
                 name: text(at),
                 arguments: text(at + 1),
+                ..Call::default()
             })
             .collect(),
         error: None,
@@ -233,6 +234,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
                     .map(|call| Call {
                         name: call.name,
                         arguments: call.arguments,
+                        ..Call::default()
                     })
                     .collect(),
                 error: None,
@@ -242,7 +244,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             let (posture, tools, _) = read_of(&spec, &template, case, *stop, true);
             check(
                 "echoed",
-                trimmed(streamed(&(posture, tools), each())),
+                trimmed(streamed(&(posture, tools), each()).without_ids()),
                 whole.clone(),
             );
 
@@ -266,8 +268,11 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             assert_eq!(ours.calls.len(), start.calls.len(), "{} {stop}", case.name);
             let read = (read.0, read.1);
             for (way, mut got) in [
-                ("streamed", streamed(&read, each())),
-                ("in one piece", streamed(&read, [new].into_iter())),
+                ("streamed", streamed(&read, each()).without_ids()),
+                (
+                    "in one piece",
+                    streamed(&read, [new].into_iter()).without_ids(),
+                ),
             ] {
                 let names = |reply: &Reply| Reply {
                     calls: reply
@@ -276,6 +281,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
                         .map(|call| Call {
                             name: call.name.clone(),
                             arguments: String::new(),
+                            ..Call::default()
                         })
                         .collect(),
                     ..Reply::default()

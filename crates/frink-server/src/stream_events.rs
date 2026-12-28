@@ -53,7 +53,8 @@ pub(crate) trait StreamEvent: Send + 'static {
     fn keepalive() -> Self;
     fn reasoning(text: String) -> Self;
     fn content(text: String) -> Self;
-    fn call_start(index: usize, name: String) -> Self;
+    /// `id` is the one the model wrote, if it wrote one.
+    fn call_start(index: usize, name: String, id: Option<String>) -> Self;
     fn call_arguments(index: usize, fragment: String) -> Self;
     fn call_end(index: usize, arguments: String) -> Self;
     /// Thought or text that the client already has, for a protocol whose
@@ -89,8 +90,8 @@ pub(crate) fn map_tool_event<E: StreamEvent>(
     match event {
         crate::policy::parser::ToolCallEvent::Text(text) if text.is_empty() => Vec::new(),
         crate::policy::parser::ToolCallEvent::Text(text) => vec![E::content(text)],
-        crate::policy::parser::ToolCallEvent::CallStart { index, name } => {
-            vec![E::call_start(index, name)]
+        crate::policy::parser::ToolCallEvent::CallStart { index, name, id } => {
+            vec![E::call_start(index, name, id)]
         }
         crate::policy::parser::ToolCallEvent::CallArguments { fragment, .. }
             if fragment.is_empty() =>
@@ -149,7 +150,7 @@ mod tests {
         fn content(text: String) -> Self {
             Ev::Content(text)
         }
-        fn call_start(index: usize, name: String) -> Self {
+        fn call_start(index: usize, name: String, _id: Option<String>) -> Self {
             Ev::CallStart(index, name)
         }
         fn call_arguments(index: usize, fragment: String) -> Self {
@@ -187,7 +188,8 @@ mod tests {
         assert_eq!(
             map_tool_event::<Ev>(crate::policy::parser::ToolCallEvent::CallStart {
                 index: 2,
-                name: "search".into()
+                name: "search".into(),
+                id: None
             }),
             vec![Ev::CallStart(2, "search".into())]
         );

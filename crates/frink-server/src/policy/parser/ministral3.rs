@@ -142,6 +142,7 @@ impl Calls {
                         events.push(ToolCallEvent::CallStart {
                             index,
                             name: name.to_string(),
+                            id: None,
                         });
                         // Upstream's mapper writes the brace with the
                         // name, before any argument has arrived.

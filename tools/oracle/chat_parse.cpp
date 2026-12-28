@@ -78,6 +78,10 @@ static common_json message(const common_chat_msg & msg) {
         common_json one   = common_json::object();
         one["name"]       = call.name;
         one["arguments"]  = call.arguments;
+        // The model's own: llama-server makes one up for a call without.
+        if (!call.id.empty()) {
+            one["id"] = call.id;
+        }
         calls.push_back(one);
     }
     out["calls"] = calls;
@@ -128,6 +132,9 @@ struct added_up {
                 // twice, by the whole name.
                 if (!diff.tool_call_delta.name.empty()) {
                     call.name = diff.tool_call_delta.name;
+                }
+                if (!diff.tool_call_delta.id.empty()) {
+                    call.id = diff.tool_call_delta.id;
                 }
                 call.arguments += diff.tool_call_delta.arguments;
             }

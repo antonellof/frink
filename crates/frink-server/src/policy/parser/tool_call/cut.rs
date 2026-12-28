@@ -41,12 +41,12 @@ fn open_object(arguments: &str) -> String {
 }
 
 /// One call object that may not have closed: its name, if that is whole,
-/// its arguments, and whether it has an id that is whole. `Err` is an
+/// its arguments, and its id if that is whole. `Err` is an
 /// object that is no call.
-pub(super) fn json_call(text: &str) -> Result<Option<(String, String, bool)>, ()> {
+pub(super) fn json_call(text: &str) -> Result<Option<(String, String, Option<String>)>, ()> {
     const KEYS: [&str; 5] = ["name", "arguments", "parameters", "id", "type"];
     let mut rest = text.strip_prefix('{').ok_or(())?;
-    let (mut name, mut arguments, mut has_id) = (None, String::new(), false);
+    let (mut name, mut arguments, mut id) = (None, String::new(), None);
     loop {
         rest = rest.trim_start().trim_start_matches(',').trim_start();
         if rest.starts_with('}') {
@@ -79,7 +79,12 @@ pub(super) fn json_call(text: &str) -> Result<Option<(String, String, bool)>, ()
                 name = Some(value);
             }
             "arguments" | "parameters" => arguments = value.to_string(),
-            "id" => has_id = whole,
+            "id" if whole => {
+                id = serde_json::from_str(value)
+                    .ok()
+                    .as_ref()
+                    .and_then(written_id);
+            }
             _ => {}
         }
         if !whole {
@@ -87,7 +92,7 @@ pub(super) fn json_call(text: &str) -> Result<Option<(String, String, bool)>, ()
         }
         rest = &rest[value.len()..];
     }
-    Ok(name.map(|name| (name, open_object(&arguments), has_id)))
+    Ok(name.map(|name| (name, open_object(&arguments), id)))
 }
 
 /// Gemma 4's arguments, from past their `{`, as JSON up to where they
@@ -296,13 +301,13 @@ impl ToolCallParser {
                 Err(()) if calls.len() > first => Tail::Read,
                 Err(()) => Tail::Text,
                 Ok(None) => Tail::Unnamed,
-                Ok(Some((name, arguments, has_id))) => {
+                Ok(Some((name, arguments, id))) => {
                     if self.known(&name) {
                         calls.push(ToolCall {
                             index: calls.len(),
                             name,
                             arguments,
-                            has_id: has_id && self.format.calls_bring_an_id(),
+                            id: id.filter(|_| self.format.calls_bring_an_id()),
                         });
                     }
                     Tail::Read
@@ -338,6 +343,7 @@ impl ToolCallParser {
         events.push(ToolCallEvent::CallStart {
             index,
             name: name.clone(),
+            id: None,
         });
         self.buffer.clear();
         let open = OpenCall {

@@ -108,9 +108,9 @@ pub(crate) fn tool_call_deltas(
     for event in events {
         match event {
             crate::policy::parser::ToolCallEvent::Text(chunk) => text.push_str(&chunk),
-            crate::policy::parser::ToolCallEvent::CallStart { index, name } => {
+            crate::policy::parser::ToolCallEvent::CallStart { index, name, id } => {
                 opened.set(opened.get().max(index + 1));
-                deltas.push(ToolCallDelta::opening(index, name));
+                deltas.push(ToolCallDelta::opening(index, name, id));
             }
             crate::policy::parser::ToolCallEvent::CallArguments { index, fragment } => {
                 if !fragment.is_empty() {
@@ -146,7 +146,7 @@ pub(crate) fn build_response_message(
         .into_iter()
         .enumerate()
         .map(|(index, call)| ToolCallOut {
-            id: format!("call_{index}"),
+            id: call.id.unwrap_or_else(|| crate::chat_reply::call_id(index)),
             kind: "function",
             function: ToolCallFunctionOut {
                 name: call.name,

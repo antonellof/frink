@@ -158,7 +158,7 @@ fn read<'a>(
     for event in events {
         match event {
             ToolCallEvent::Text(t) => text.push_str(&t),
-            ToolCallEvent::CallStart { index, name } => {
+            ToolCallEvent::CallStart { index, name, .. } => {
                 if index != calls.len() || open.is_some() {
                     return Err(format!("call {index} starts out of turn"));
                 }

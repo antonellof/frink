@@ -201,7 +201,11 @@ impl ReplyReader {
             reader.again = Some(sent.collect());
             let name = calls[last].name.clone();
             reader.first = Some(Piece {
-                events: vec![ToolCallEvent::CallStart { index: last, name }],
+                events: vec![ToolCallEvent::CallStart {
+                    index: last,
+                    name,
+                    id: None,
+                }],
                 ..Piece::default()
             });
         }
@@ -300,8 +304,9 @@ fn calls_of(events: Vec<ToolCallEvent>) -> Vec<ParsedToolCall> {
     for event in events {
         match event {
             ToolCallEvent::Text(_) => {}
-            ToolCallEvent::CallStart { name, .. } => calls.push(ParsedToolCall {
+            ToolCallEvent::CallStart { name, id, .. } => calls.push(ParsedToolCall {
                 name,
+                id,
                 arguments: String::new(),
             }),
             ToolCallEvent::CallArguments { index, fragment } => {

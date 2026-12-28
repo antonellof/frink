@@ -18,6 +18,7 @@ fn read(content: &str, arguments: &[&str]) -> Reply {
             .map(|arguments| Call {
                 name: "get_weather".to_string(),
                 arguments: arguments.to_string(),
+                ..Call::default()
             })
             .collect(),
         error: None,

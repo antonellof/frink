@@ -52,6 +52,7 @@ fn reply(row: &[Value]) -> Reply {
             .map(|at| Call {
                 name: text(at),
                 arguments: text(at + 1),
+                ..Call::default()
             })
             .collect(),
         error: None,
@@ -137,12 +138,13 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
                     .map(|call| Call {
                         name: call.name,
                         arguments: call.arguments,
+                        ..Call::default()
                     })
                     .collect(),
                 error: None,
             });
-            let each = trimmed(streamed(&read, cut.split_inclusive(|_: char| true)));
-            let once = trimmed(streamed(&read, [cut].into_iter()));
+            let each = trimmed(streamed(&read, cut.split_inclusive(|_: char| true)).without_ids());
+            let once = trimmed(streamed(&read, [cut].into_iter()).without_ids());
             for (way, got) in [("whole", whole), ("streamed", each), ("in one piece", once)] {
                 if got != want {
                     wrong.push(format!(

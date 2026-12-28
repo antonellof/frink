@@ -108,12 +108,17 @@ pub(crate) struct ToolCallFunctionDelta {
     pub(crate) arguments: Option<String>,
 }
 
+/// The id of a call the model wrote none.
+pub(crate) fn call_id(index: usize) -> String {
+    format!("call_{index}")
+}
+
 impl ToolCallDelta {
     /// The opening delta: identity, and no arguments yet.
-    pub(crate) fn opening(index: usize, name: String) -> Self {
+    pub(crate) fn opening(index: usize, name: String, id: Option<String>) -> Self {
         ToolCallDelta {
             index,
-            id: Some(format!("call_{index}")),
+            id: Some(id.unwrap_or_else(|| call_id(index))),
             kind: Some("function"),
             function: ToolCallFunctionDelta {
                 name: Some(name),

@@ -95,9 +95,18 @@ pub struct ToolCall {
     /// by the end of the reply keeps what it had, its JSON open, as in
     /// llama.cpp (`cut.rs`).
     pub arguments: String,
-    /// Whether the model wrote the call an id, and the id is whole. Only
-    /// where [`ToolCallFormat::calls_bring_an_id`].
-    pub has_id: bool,
+    /// The id the model wrote the call, once it is whole. Only where
+    /// [`ToolCallFormat::calls_bring_an_id`].
+    pub id: Option<String>,
+}
+
+/// A call's id as the model wrote it: llama.cpp takes a number too.
+fn written_id(value: &Value) -> Option<String> {
+    match value {
+        Value::String(id) => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
 }
 
 /// What a streaming parse produced, in wire order.
@@ -106,7 +115,12 @@ pub enum ToolCallEvent {
     /// Ordinary output, safe to send.
     Text(String),
     /// A call has begun. Its arguments follow.
-    CallStart { index: usize, name: String },
+    CallStart {
+        index: usize,
+        name: String,
+        /// See [`ToolCall::id`].
+        id: Option<String>,
+    },
     /// A literal continuation of the call's arguments JSON.
     CallArguments { index: usize, fragment: String },
     /// The call is complete, with its whole arguments object.
@@ -667,7 +681,7 @@ pub struct ToolCallParser {
     /// Calls emitted so far, which is also the next call's index.
     emitted: usize,
     /// Whether the last call of the finished reply brought its own id
-    /// ([`ToolCall::has_id`]).
+    /// ([`ToolCall::id`]).
     last_has_id: bool,
     /// Set while a streamed call is open.
     open: Option<OpenCall>,
@@ -794,7 +808,7 @@ impl ToolCallParser {
         events
     }
 
-    /// See [`ToolCall::has_id`], of the last call once the reply ended.
+    /// See [`ToolCall::id`], of the last call once the reply ended.
     pub(crate) fn last_has_id(&self) -> bool {
         self.last_has_id
     }
@@ -982,21 +996,27 @@ impl ToolCallParser {
         // once the stream ends -- this is the only point at which its
         // calls can be emitted at all.
         let (text, calls) = self.parse_complete(&rest);
-        self.last_has_id = calls.last().is_some_and(|call| call.has_id);
+        self.last_has_id = calls.last().is_some_and(|call| call.id.is_some());
         if !text.trim().is_empty() {
             events.push(ToolCallEvent::Text(text));
         }
         for call in calls {
-            self.emit_call(call.name, call.arguments, &mut events);
+            self.emit_call(call, &mut events);
         }
         events
     }
 
     /// A call that arrived whole.
-    fn emit_call(&mut self, name: String, arguments: String, events: &mut Vec<ToolCallEvent>) {
+    fn emit_call(&mut self, call: ToolCall, events: &mut Vec<ToolCallEvent>) {
+        let ToolCall {
+            name,
+            arguments,
+            id,
+            ..
+        } = call;
         let index = self.emitted;
         self.emitted += 1;
-        events.push(ToolCallEvent::CallStart { index, name });
+        events.push(ToolCallEvent::CallStart { index, name, id });
         events.push(ToolCallEvent::CallArguments {
             index,
             fragment: arguments.clone(),
@@ -1145,7 +1165,7 @@ impl ToolCallParser {
         let block: String = self.buffer.drain(..end + close.len()).collect();
         let (_, calls) = self.parse_complete(&block);
         for call in calls {
-            self.emit_call(call.name, call.arguments, events);
+            self.emit_call(call, events);
         }
         true
     }
@@ -1191,7 +1211,11 @@ impl ToolCallParser {
             started: false,
         });
         self.buffer.drain(..gt + 1);
-        events.push(ToolCallEvent::CallStart { index, name });
+        events.push(ToolCallEvent::CallStart {
+            index,
+            name,
+            id: None,
+        });
         true
     }
 
@@ -1227,7 +1251,11 @@ impl ToolCallParser {
             started: false,
         });
         self.buffer.drain(..after + end);
-        events.push(ToolCallEvent::CallStart { index, name });
+        events.push(ToolCallEvent::CallStart {
+            index,
+            name,
+            id: None,
+        });
         true
     }
 
@@ -1510,7 +1538,7 @@ impl ToolCallParser {
                         index: calls.len(),
                         name,
                         arguments,
-                        has_id: false,
+                        id: None,
                     }),
                     Ok(_) => {}
                     Err(()) => normal.push_str(&text[start..]),
@@ -1529,7 +1557,7 @@ impl ToolCallParser {
                             index: calls.len(),
                             name: name.to_string(),
                             arguments: cut::gemma_whole(args),
-                            has_id: false,
+                            id: None,
                         });
                     }
                 }
@@ -1567,16 +1595,16 @@ impl ToolCallParser {
 
         let mut normal = String::new();
         let mut calls = Vec::new();
-        let mut names: BTreeMap<usize, String> = BTreeMap::new();
+        let mut opened: BTreeMap<usize, (String, Option<String>)> = BTreeMap::new();
         for event in events {
             match event {
                 ToolCallEvent::Text(text) => normal.push_str(&text),
-                ToolCallEvent::CallStart { index, name } => {
-                    names.insert(index, name);
+                ToolCallEvent::CallStart { index, name, id } => {
+                    opened.insert(index, (name, id));
                 }
                 ToolCallEvent::CallArguments { .. } => {}
                 ToolCallEvent::CallEnd { index, arguments } => {
-                    if let Some(name) = names.remove(&index) {
+                    if let Some((name, id)) = opened.remove(&index) {
                         // Upstream's Inkling parser returns a call to a
                         // tool the request did not offer
                         // (`tests/test-chat.cpp`, "A tool that is not in
@@ -1586,7 +1614,7 @@ impl ToolCallParser {
                                 index: calls.len(),
                                 name,
                                 arguments,
-                                has_id: false,
+                                id,
                             });
                         }
                     }
@@ -1607,6 +1635,7 @@ impl ToolCallParser {
                     events.push(ToolCallEvent::CallStart {
                         index,
                         name: call.name,
+                        id: None,
                     });
                     events.push(ToolCallEvent::CallArguments {
                         index,
@@ -1662,8 +1691,10 @@ impl ToolCallParser {
             index,
             name,
             arguments: serde_json::to_string(&arguments).unwrap_or_else(|_| "{}".into()),
-            has_id: self.format.calls_bring_an_id()
-                && value.get("id").is_some_and(Value::is_string),
+            id: value
+                .get("id")
+                .and_then(written_id)
+                .filter(|_| self.format.calls_bring_an_id()),
         })
     }
 
@@ -1768,7 +1799,11 @@ impl ToolCallParser {
                     self.buffer = format!("{M3_OPEN}{rest}");
                     let index = self.emitted;
                     self.emitted += 1;
-                    events.push(ToolCallEvent::CallStart { index, name });
+                    events.push(ToolCallEvent::CallStart {
+                        index,
+                        name,
+                        id: None,
+                    });
                     events.push(ToolCallEvent::CallArguments {
                         index,
                         fragment: arguments.clone(),
@@ -1824,7 +1859,7 @@ impl ToolCallParser {
                     index: calls.len(),
                     name,
                     arguments,
-                    has_id: false,
+                    id: None,
                 });
             }
             match closer {
@@ -2891,7 +2926,7 @@ mod tests {
         let mut out = Vec::new();
         for event in events {
             match event {
-                ToolCallEvent::CallStart { index, name } => {
+                ToolCallEvent::CallStart { index, name, .. } => {
                     names.insert(*index, name.clone());
                 }
                 ToolCallEvent::CallEnd { index, arguments } => {

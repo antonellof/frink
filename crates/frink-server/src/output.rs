@@ -38,6 +38,9 @@ use crate::{ToolDef, ToolFunctionDef};
 pub(crate) struct ParsedToolCall {
     pub(crate) name: String,
     pub(crate) arguments: String,
+    /// The id the model wrote it, which a replay of the call has to carry:
+    /// Mistral's templates refuse any other.
+    pub(crate) id: Option<String>,
 }
 
 /// Everything a response body needs from the generated text.
@@ -398,6 +401,7 @@ fn extract_tool_calls(
                     .map(|call| ParsedToolCall {
                         name: call.name,
                         arguments: call.arguments,
+                        id: call.id,
                     })
                     .collect(),
             );
