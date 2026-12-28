@@ -366,7 +366,10 @@ fn extract_tool_calls(
     // the tool in a channel's header.
     let channels = matches!(
         native,
-        ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss | ToolCallFormat::Gemma4
+        ToolCallFormat::MuseGlimmer
+            | ToolCallFormat::GptOss
+            | ToolCallFormat::Gemma4
+            | ToolCallFormat::JsonList(_)
     );
     if tools.is_empty()
         || !(bare_llama_call || channels || ToolCallParser::text_may_contain_call(text))

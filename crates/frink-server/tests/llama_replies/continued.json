@@ -244,6 +244,29 @@
    "thought": "Hm",
    "in": "content",
    "text": "Ok.<|tool_call_start|>[put(text='a b', ok=True)]<|tool_call_end|>"
+  },
+  {
+   "name": "apriel",
+   "template": "unsloth-Apriel-1.5",
+   "format": "apriel",
+   "in": "content",
+   "text": "Ok.<tool_calls>[{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}]</tool_calls>"
+  },
+  {
+   "name": "nemotron",
+   "template": "NVIDIA-Nemotron-Nano-v2",
+   "format": "nemotron_nano_v2",
+   "reasoning": "qwen3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<TOOLCALL>[{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}]</TOOLCALL>"
+  },
+  {
+   "name": "minimax-m1",
+   "template": "MiniMax-M1",
+   "format": "minimax_m1",
+   "in": "content",
+   "text": "Ok.<tool_calls>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}\n</tool_calls>"
   }
  ]
 }

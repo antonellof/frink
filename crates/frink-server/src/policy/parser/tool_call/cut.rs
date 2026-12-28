@@ -279,6 +279,10 @@ impl ToolCallParser {
     pub(super) fn cut_list(&self, body: &str, calls: &mut Vec<ToolCall>) -> Tail {
         let first = calls.len();
         let mut rest = body;
+        if matches!(self.format, ToolCallFormat::JsonList(_)) {
+            rest = rest.trim_start();
+            rest = rest.strip_prefix('[').unwrap_or(rest);
+        }
         loop {
             rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ";,".contains(c));
             if rest.is_empty() {
@@ -395,7 +399,7 @@ impl ToolCallParser {
         let body = text[first..].strip_prefix(open).unwrap_or(&text[first..]);
         let body = body.trim_start();
         let unnamed = match self.format {
-            ToolCallFormat::Qwen25 => self.unnamed_list(body),
+            ToolCallFormat::Qwen25 | ToolCallFormat::JsonList(_) => self.unnamed_list(body),
             ToolCallFormat::Mistral => {
                 body.is_empty()
                     || body

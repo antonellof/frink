@@ -279,6 +279,7 @@ fn release_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::parser::json_list::Wrapper;
     use crate::policy::parser::ToolCallFormat;
 
     const WINDOW: usize = 512;
@@ -329,6 +330,7 @@ mod tests {
             ToolCallFormat::KimiK2,
             ToolCallFormat::MistralSmall32,
             ToolCallFormat::Lfm2,
+            ToolCallFormat::JsonList(Wrapper::Apriel),
         ] {
             assert_eq!(
                 resolve_anchor_token(format.opener(), |_| vec![7]),

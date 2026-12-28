@@ -357,7 +357,12 @@ impl PromptTemplate {
                 .is_some_and(crate::tool_grammar::auto::is_ling3_template)
                 .then_some(ToolCallFormat::Ling3);
             let shown = || probe_implied_tool_format(&template, bos, eos);
-            let tools = ling3.or_else(shown).or_else(|| {
+            // Before what is shown: Apriel 1.5 speaks of `<tool_call>`.
+            let json_list = || {
+                crate::policy::parser::json_list::Wrapper::of_template(source)
+                    .map(ToolCallFormat::JsonList)
+            };
+            let tools = ling3.or_else(json_list).or_else(shown).or_else(|| {
                 // LFM3 lists its tools without showing a call, so only
                 // the text says how one is written.
                 template

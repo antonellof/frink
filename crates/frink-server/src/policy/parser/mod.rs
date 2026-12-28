@@ -30,6 +30,7 @@ pub(crate) mod headed;
 mod hostile;
 pub(crate) mod inkling;
 mod json_args;
+pub(crate) mod json_list;
 pub(crate) mod kimi;
 pub(crate) mod lfm2;
 pub(crate) mod ministral3;
