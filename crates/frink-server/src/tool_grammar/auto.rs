@@ -24,6 +24,7 @@ use frink_models::grammar::json_schema::{GrammarBuilder, GrammarSize};
 use frink_models::grammar::{Grammar, SchemaError};
 use serde_json::{json, Value};
 
+use super::wire::m3::is_m3_call;
 use super::wire::{parameters, Framing, Turn, HERMES_AUTO_OPEN};
 use super::{compile, invalid, ToolSpec, SELF_REFERENCE, TOO_LARGE};
 use crate::off_worker::OffWorker;
@@ -122,6 +123,9 @@ impl AutoCalls {
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),
             ToolCallFormat::Mistral => one.is_some_and(|text| is_mistral_list(&text)),
+            ToolCallFormat::MiniMaxM3 => {
+                one.is_some_and(|text| is_m3_call(&text, PROBE_TOOLS[0], PROBE_ARGS[0]))
+            }
             ToolCallFormat::Glm47
             | ToolCallFormat::MiniMax
             | ToolCallFormat::DeepSeekV32

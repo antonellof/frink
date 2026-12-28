@@ -317,6 +317,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/mistralai-Mistral-Nemo-Instruct-2407.json"),
             "nemo",
         ),
+        (
+            include_str!("../tests/llama_renders/MiniMax-M3.jinja"),
+            include_str!("../tests/llama_grammars/MiniMax-M3.json"),
+            "minimax-m3",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -493,6 +498,15 @@ const DIFFER: &[&str] = &[
     "nemo/continue: thought and answer: 501",
     "nemo/continue: thought and answer, required: 501",
     "nemo/continue: closed thought, required: 501",
+    "minimax-m3/schema: integer range: free",
+    "minimax-m3/schema: not: free",
+    "minimax-m3/required: only one of the two waits for a trigger",
+    "minimax-m3/required, one call: only one of the two waits for a trigger",
+    "minimax-m3/named: only one of the two waits for a trigger",
+    "minimax-m3/continue: thought, required: only one of the two waits for a trigger",
+    "minimax-m3/continue: answer, required: only one of the two waits for a trigger",
+    "minimax-m3/continue: thought and answer, required: only one of the two waits for a trigger",
+    "minimax-m3/continue: closed thought, required: only one of the two waits for a trigger",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -536,7 +550,6 @@ const FREE: &[&str] = &[
     "LFM2.5-Instruct",
     "LFM2.5-VL",
     "MiniMax-M1",
-    "MiniMax-M3",
     "Mistral-Small-3.2-24B-Instruct-2506",
     "NVIDIA-Nemotron-Nano-v2",
     "OVHaiLLM-Olala-v1.0-mini",

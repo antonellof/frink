@@ -33,6 +33,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **So are Mistral Nemo's** (#898), and its list is recognised by the
   template, not only by the served name. Text after the list is returned; it
   was dropped.
+- **So are MiniMax-M3's** (#898), nested objects and arrays included. Its
+  arguments are read by the tool's schema at every level: one behind a
+  `$ref` or of no stated type came back as a string, and text that held a
+  tag came back as an object.
 
 ### Changed
 

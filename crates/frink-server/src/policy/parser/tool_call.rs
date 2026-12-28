@@ -82,7 +82,7 @@ use crate::policy::parser::reasoning::{
     atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
     AtemBoundary, ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
 };
-use crate::policy::parser::value_types::Types;
+use crate::policy::parser::value_types::{Kind, Types};
 
 /// One recognized call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +215,8 @@ const M3_OPEN: &str = "]<]minimax[>[<tool_call>";
 const M3_CLOSE: &str = "]<]minimax[>[</tool_call>";
 const M3_INVOKE_OPEN: &str = "]<]minimax[>[<invoke";
 const M3_INVOKE_CLOSE: &str = "]<]minimax[>[</invoke>";
+/// The element of an array's member.
+pub(crate) const M3_ITEM: &str = "item";
 /// Characters that cannot appear in an element's tag name. A "name"
 /// holding one of these is not a parameter element at all -- it is an
 /// `<invoke …>` echo or model noise -- and is stepped over.
@@ -1837,7 +1839,7 @@ impl ToolCallParser {
         // The properties map when there is one, the schema itself
         // otherwise -- some requests send the properties bare.
         let props = params.map(|schema| schema.get("properties").unwrap_or(schema));
-        let value = m3_args_from_items(items, props);
+        let value = m3_args_from_items(items, props, params);
         serde_json::to_string(&value).unwrap_or_else(|_| "{}".into())
     }
 
@@ -2359,10 +2361,21 @@ fn m3_invoke_open_at(text: &str, at: usize) -> Option<(String, usize)> {
 }
 
 /// Build an invoke's arguments object from its top-level elements.
-fn m3_args_from_items(items: &[(String, String)], props: Option<&Value>) -> Value {
+///
+/// A value the tool's schema has a reading for is read by the schema, as
+/// llama.cpp reads it; what follows is for one it does not fit.
+fn m3_args_from_items(
+    items: &[(String, String)],
+    props: Option<&Value>,
+    document: Option<&Value>,
+) -> Value {
     let mut out = Map::new();
     for (key, raw) in items {
         let prop = props.and_then(|p| p.get(key));
+        if let Some(value) = prop.and_then(|p| m3_read(raw, p, document.unwrap_or(p))) {
+            m3_insert(&mut out, key, value);
+            continue;
+        }
         let (nested, stray) = m3_scan_elements(raw);
         let value = if nested.is_empty() {
             m3_typed_leaf(raw, prop)
@@ -2372,6 +2385,36 @@ fn m3_args_from_items(items: &[(String, String)], props: Option<&Value>) -> Valu
         m3_insert(&mut out, key, value);
     }
     Value::Object(out)
+}
+
+/// `raw` as `common/parsers/minimax-m3.cpp` reads a value of `schema`, a
+/// part of `document`; `None` where it does not fit.
+fn m3_read(raw: &str, schema: &Value, document: &Value) -> Option<Value> {
+    if Types::of(schema, document).may_be_string() {
+        return Some(Value::String(raw.to_string()));
+    }
+    let elements = || {
+        let (elements, stray) = m3_scan_elements(raw);
+        stray.trim().is_empty().then_some(elements)
+    };
+    match Kind::of(schema) {
+        Kind::AnyOf(children) => children.iter().find_map(|c| m3_read(raw, c, document)),
+        Kind::Object(properties) => {
+            let mut out = Map::new();
+            for (name, value) in elements()? {
+                let (_, schema, _) = properties.iter().find(|(key, ..)| *key == name)?;
+                out.insert(name, m3_read(&value, schema, document)?);
+            }
+            Some(Value::Object(out))
+        }
+        Kind::Array(items) => elements()?
+            .iter()
+            .map(|(name, value)| (name == M3_ITEM).then(|| m3_read(value, items, document))?)
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
+        // Any JSON: the grammar held it to the schema.
+        Kind::Json => serde_json::from_str(raw).ok(),
+    }
 }
 
 /// Insert a key, turning a repeat into an array rather than losing the
@@ -2408,7 +2451,7 @@ fn m3_structure(items: &[(String, String)], schema: Option<&Value>, stray: &str)
                 .filter(|value| value.is_object())
         })
     };
-    if !items.is_empty() && items.iter().all(|(name, _)| name == "item") {
+    if !items.is_empty() && items.iter().all(|(name, _)| name == M3_ITEM) {
         return Value::Array(
             items
                 .iter()

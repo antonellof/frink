@@ -190,6 +190,108 @@ fn is_string_format(format: &Value) -> bool {
     )
 }
 
+/// The tool's arguments: name, schema, and whether it is required.
+/// Empty for a schema upstream does not read as an object
+/// (`build_node_impl`, `common/json-schema.cpp`), whose call then takes
+/// none.
+pub(crate) fn arguments(schema: &Value) -> Vec<(&str, &Value, bool)> {
+    let has = |key: &str| schema.get(key).is_some();
+    let shaped = has("properties")
+        || schema
+            .get("additionalProperties")
+            .is_some_and(|v| *v != Value::Bool(true));
+    let object = !has("$ref")
+        && (has("properties") || !(has("oneOf") || has("anyOf")))
+        && !has("const")
+        && !has("enum")
+        && match schema.get("type") {
+            None | Some(Value::Null) => shaped,
+            Some(Value::String(t)) => t == "object" && (shaped || !has("allOf")),
+            Some(_) => false,
+        };
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if !object {
+        return Vec::new();
+    }
+    let required = schema.get("required").and_then(Value::as_array);
+    properties
+        .iter()
+        .map(|(key, property)| {
+            let needed = required.is_some_and(|names| names.iter().any(|n| n == key.as_str()));
+            (key.as_str(), property, needed)
+        })
+        .collect()
+}
+
+/// How MiniMax-M3 writes a value that is no string, for its grammar and its
+/// reader (`common_chat_schema::kind`).
+pub(crate) enum Kind<'a> {
+    AnyOf(Vec<Value>),
+    /// An object that names its properties.
+    Object(Vec<(&'a str, &'a Value, bool)>),
+    /// The schema of its items.
+    Array(&'a Value),
+    Json,
+}
+
+impl Kind<'_> {
+    pub(crate) fn of(schema: &Value) -> Kind<'_> {
+        static ANY: Value = Value::Bool(true);
+        let has = |key: &str| schema.get(key).is_some();
+        if has("$ref") {
+            return Kind::Json;
+        }
+        if let Some(Value::Array(children)) = schema
+            .get("oneOf")
+            .or_else(|| schema.get("anyOf"))
+            .filter(|_| !has("properties"))
+        {
+            return Kind::AnyOf(children.clone());
+        }
+        if let Some(Value::Array(types)) = schema.get("type") {
+            let of_type = |one: &Value| {
+                let mut child = schema.clone();
+                child["type"] = one.clone();
+                child
+            };
+            // A type named twice adds nothing, and nested would double the
+            // work at every level.
+            let mut distinct: Vec<&Value> = Vec::new();
+            for one in types {
+                if !distinct.contains(&one) {
+                    distinct.push(one);
+                }
+            }
+            return Kind::AnyOf(distinct.into_iter().map(of_type).collect());
+        }
+        let properties = arguments(schema);
+        if !properties.is_empty() {
+            return Kind::Object(properties);
+        }
+        if has("const") || has("enum") {
+            return Kind::Json;
+        }
+        let items = schema.get("items").or_else(|| schema.get("prefixItems"));
+        let array = match schema.get("type").and_then(Value::as_str) {
+            Some(declared) => declared == "array",
+            None => {
+                let shaped = schema
+                    .get("additionalProperties")
+                    .is_some_and(|v| *v != Value::Bool(true));
+                items.is_some() && !shaped && !has("properties") && !has("allOf")
+            }
+        };
+        match items {
+            // A tuple.
+            Some(Value::Array(_)) => Kind::Json,
+            _ if array => Kind::Array(items.unwrap_or(&ANY)),
+            _ => Kind::Json,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +350,52 @@ mod tests {
             (Types::ARRAY, json!({"items": {}})),
         ] {
             assert_eq!(Types::of(&schema, &document), types, "{schema}");
+        }
+    }
+
+    /// `build_node_impl` for a value that is no string. Sabotage, each red:
+    /// follow a `$ref`; read a tuple or an array of no stated type as
+    /// something else; keep a type named twice.
+    #[test]
+    fn a_value_is_written_as_the_kind_upstream_reads() {
+        fn spell(kind: Kind<'_>) -> String {
+            match kind {
+                Kind::AnyOf(children) => {
+                    let of: Vec<_> = children.iter().map(|c| spell(Kind::of(c))).collect();
+                    format!("any of {}", of.join(", "))
+                }
+                Kind::Object(properties) => format!("object of {}", properties.len()),
+                Kind::Array(items) => format!("array of {items}"),
+                Kind::Json => "json".to_string(),
+            }
+        }
+        for (schema, kind) in [
+            (json!({"type": "array", "items": {}}), "array of {}"),
+            (json!({"type": "array"}), "array of true"),
+            (json!({"items": {}}), "array of {}"),
+            (json!({"prefixItems": {}}), "array of {}"),
+            (json!({"items": {}, "allOf": []}), "json"),
+            (json!({"items": {}, "additionalProperties": false}), "json"),
+            (json!({"type": "integer", "items": {}}), "json"),
+            (json!({"type": "array", "items": [{}, {}]}), "json"),
+            (json!({"$ref": "#/a", "type": "array"}), "json"),
+            (json!({"const": [1], "type": "array"}), "json"),
+            (json!({"type": "object"}), "json"),
+            (json!({"properties": {"a": {}}}), "object of 1"),
+            (
+                json!({"properties": {"a": {}}, "anyOf": [{}]}),
+                "object of 1",
+            ),
+            (
+                json!({"oneOf": [{"type": "array"}, {"type": "null"}]}),
+                "any of array of true, json",
+            ),
+            (
+                json!({"type": ["array", "array", "null"], "items": {}}),
+                "any of array of {}, json",
+            ),
+        ] {
+            assert_eq!(spell(Kind::of(&schema)), kind, "{schema}");
         }
     }
 }

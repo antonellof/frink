@@ -1,105 +1,344 @@
 {
-  "tools": [
-    {
-      "type": "function",
-      "function": {
-        "name": "write_file",
-        "description": "d",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string"
-            },
-            "text": {
-              "type": "string"
-            },
-            "lines": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "path"
-          ]
-        }
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "write_file",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "lines": {
+       "type": "integer"
       }
-    },
-    {
-      "type": "function",
-      "function": {
-        "name": "typed",
-        "description": "d",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "any": {
-              "description": "anything"
-            },
-            "maybe": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "pick": {
-              "enum": [
-                "1",
-                "2"
-              ]
-            },
-            "obj": {
-              "type": "object"
-            },
-            "num": {
-              "type": "number"
-            },
-            "flag": {
-              "type": "boolean"
-            },
-            "ref": {
-              "$ref": "#/$defs/n"
-            }
-          },
-          "$defs": {
-            "n": {
-              "type": "integer"
-            }
-          }
-        }
+     },
+     "required": [
+      "path"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "typed",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "any": {
+       "description": "anything"
+      },
+      "maybe": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "pick": {
+       "enum": [
+        "1",
+        "2"
+       ]
+      },
+      "obj": {
+       "type": "object"
+      },
+      "num": {
+       "type": "number"
+      },
+      "flag": {
+       "type": "boolean"
+      },
+      "ref": {
+       "$ref": "#/$defs/n"
       }
+     },
+     "$defs": {
+      "n": {
+       "type": "integer"
+      }
+     }
     }
-  ],
-  "cases": [
-    {
-      "name": "thought, answer",
-      "output": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
-      "tools": false
-    },
-    {
-      "name": "answer alone",
-      "output": "Four.",
-      "tools": false
-    },
-    {
-      "name": "empty thought",
-      "output": "<mm:think>\n\n</mm:think>\n\nFour.",
-      "tools": false
-    },
-    {
-      "name": "cut off in the thought",
-      "output": "<mm:think>\nTwo and",
-      "tools": false
-    },
-    {
-      "name": "the opener later in the answer",
-      "output": "Write <mm:think> and </mm:think> around it.",
-      "tools": false
-    },
-    {
-      "name": "the thought left in the text",
-      "output": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
-      "tools": false,
-      "reasoning_format": "none"
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "nest",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "list": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "nums": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       }
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "zip": {
+         "type": "string"
+        },
+        "n": {
+         "type": "integer"
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "zip"
+       ]
+      },
+      "rows": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "a": {
+          "type": "string"
+         },
+         "b": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "a"
+        ]
+       }
+      },
+      "grid": {
+       "type": "array",
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "integer"
+        }
+       }
+      },
+      "either": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       ]
+      },
+      "free": {
+       "type": "array"
+      },
+      "opt": {
+       "type": [
+        "object",
+        "null"
+       ],
+       "properties": {
+        "x": {
+         "type": "integer"
+        }
+       }
+      },
+      "pair": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      }
+     }
     }
-  ]
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "thought, answer",
+   "output": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
+   "tools": false
+  },
+  {
+   "name": "answer alone",
+   "output": "Four.",
+   "tools": false
+  },
+  {
+   "name": "empty thought",
+   "output": "<mm:think>\n\n</mm:think>\n\nFour.",
+   "tools": false
+  },
+  {
+   "name": "cut off in the thought",
+   "output": "<mm:think>\nTwo and",
+   "tools": false
+  },
+  {
+   "name": "the opener later in the answer",
+   "output": "Write <mm:think> and </mm:think> around it.",
+   "tools": false
+  },
+  {
+   "name": "the thought left in the text",
+   "output": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
+   "tools": false,
+   "reasoning_format": "none"
+  },
+  {
+   "name": "one call",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a.rs]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "typed arguments",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a.rs]<]minimax[>[</path>]<]minimax[>[<lines>3]<]minimax[>[</lines>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a string kept as written",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>018956]<]minimax[>[</path>]<]minimax[>[<text>  a\n  b\n]<]minimax[>[</text>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "two calls",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>b]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "text before a call",
+   "output": "Let me.\n]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "text after a call",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>\nDone."
+  },
+  {
+   "name": "a thought and a call",
+   "output": "<mm:think>\nHm.\n</mm:think>\n\n]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "no arguments",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "an empty string",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>]<]minimax[>[</path>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "another tag in a string",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[<text>]<]minimax[>[<b>x]<]minimax[>[</b>]<]minimax[>[</text>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "angle brackets in a string",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[<text><path>x</path>]<]minimax[>[</text>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a list of strings",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<list>]<]minimax[>[<item>a]<]minimax[>[</item>]<]minimax[>[<item>007]<]minimax[>[</item>]<]minimax[>[<item> b ]<]minimax[>[</item>]<]minimax[>[</list>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a list of one",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<list>]<]minimax[>[<item>a]<]minimax[>[</item>]<]minimax[>[</list>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "an empty list",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<list>]<]minimax[>[</list>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a list of numbers",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<nums>]<]minimax[>[<item>1]<]minimax[>[</item>]<]minimax[>[<item>2]<]minimax[>[</item>]<]minimax[>[</nums>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "an object",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<obj>]<]minimax[>[<zip>018956]<]minimax[>[</zip>]<]minimax[>[<n>4]<]minimax[>[</n>]<]minimax[>[</obj>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a list in an object",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<obj>]<]minimax[>[<zip>1]<]minimax[>[</zip>]<]minimax[>[<tags>]<]minimax[>[<item>2]<]minimax[>[</item>]<]minimax[>[<item>x]<]minimax[>[</item>]<]minimax[>[</tags>]<]minimax[>[</obj>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a list of objects",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<rows>]<]minimax[>[<item>]<]minimax[>[<a>1]<]minimax[>[</a>]<]minimax[>[<b>true]<]minimax[>[</b>]<]minimax[>[</item>]<]minimax[>[<item>]<]minimax[>[<a>y]<]minimax[>[</a>]<]minimax[>[</item>]<]minimax[>[</rows>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a list of lists",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<grid>]<]minimax[>[<item>]<]minimax[>[<item>1]<]minimax[>[</item>]<]minimax[>[<item>2]<]minimax[>[</item>]<]minimax[>[</item>]<]minimax[>[<item>]<]minimax[>[<item>3]<]minimax[>[</item>]<]minimax[>[</item>]<]minimax[>[<item>]<]minimax[>[</item>]<]minimax[>[</grid>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "either, a number",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<either>5]<]minimax[>[</either>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "either, a list",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<either>]<]minimax[>[<item>5]<]minimax[>[</item>]<]minimax[>[</either>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a free list",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<free>]<]minimax[>[<item>1]<]minimax[>[</item>]<]minimax[>[<item>true]<]minimax[>[</item>]<]minimax[>[<item>\"x\"]<]minimax[>[</item>]<]minimax[>[<item>{\"a\": 1}]<]minimax[>[</item>]<]minimax[>[</free>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "an object or null",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<opt>]<]minimax[>[<x>1]<]minimax[>[</x>]<]minimax[>[</opt>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "null for an object",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<opt>null]<]minimax[>[</opt>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "an object with nothing",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<opt>]<]minimax[>[</opt>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a string or a number",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"nest\">]<]minimax[>[<pair>5]<]minimax[>[</pair>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "anything",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<any>{\"a\": [1]}]<]minimax[>[</any>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a string or null",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<maybe>null]<]minimax[>[</maybe>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a string from a list",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<pick>1]<]minimax[>[</pick>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "an open object",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<obj>{\"a\": 1}]<]minimax[>[</obj>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a number",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<num>5.0]<]minimax[>[</num>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a flag",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<flag>false]<]minimax[>[</flag>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a reference",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"typed\">]<]minimax[>[<ref>5]<]minimax[>[</ref>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  },
+  {
+   "name": "a word for a number",
+   "output": "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"write_file\">]<]minimax[>[<path>a]<]minimax[>[</path>]<]minimax[>[<lines>true]<]minimax[>[</lines>]<]minimax[>[</invoke>\n]<]minimax[>[</tool_call>"
+  }
+ ]
 }

@@ -23,9 +23,9 @@
 use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
 
-use super::{arguments, auto_trigger, check_key, parameters};
+use super::{auto_trigger, check_key, parameters};
 use crate::policy::parser::tool_call::{Markers, NameStyle};
-use crate::policy::parser::value_types::Types;
+use crate::policy::parser::value_types::{arguments, Types};
 use crate::policy::parser::ToolCallFormat;
 use crate::tool_grammar::exclude::text_until;
 use crate::tool_grammar::{escape, internal, schema_refused, ToolSpec};
