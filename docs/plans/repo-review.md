@@ -11,12 +11,11 @@ below is a hypothesis until a person measures it.
 
 ## Performance
 
-1. **Sampled decode allocates for every token.** A top-k that runs first
-   no longer sorts the whole vocabulary (`Candidates::likeliest`), but
-   the chain still copies the logits (`sampling/penalties.rs`), lists
-   every id, and returns a vocabulary-sized distribution. Keep them as
-   scratch buffers owned by `Sampler`. With `--top-k 0` the full sort
-   stays.
+1. **Sampled decode allocated for every token.** Done: a top-k that
+   runs first no longer sorts the whole vocabulary
+   (`Candidates::refill`), and `Sampler` keeps the scores, the candidate
+   list and the distribution between tokens. With `--top-k 0` the full
+   sort stays.
 2. **There is no `[profile.release]`**, so releases build with 16
    codegen units and no LTO, while `frink-core` calls the `frink-quant`
    kernels across a crate boundary. Compare thin LTO and
@@ -48,8 +47,9 @@ below is a hypothesis until a person measures it.
    than their buffers (`frink-cuda`). All are checked now.
 7. **Nothing was fuzzed.** [`fuzz/`](../../fuzz/README.md) has targets
    for GGUF, safetensors, the grammar and JSON-schema parsers and the
-   PNG and JPEG decoders, run weekly. The first run found one bug, a
-   panic on a PNG palette with a cut colour, now refused. The tool-call
+   PNG and JPEG decoders, run weekly. The first run found a panic on a
+   PNG palette with a cut colour, now refused, and the first scheduled
+   one a leak in `ModelConfig::from_gguf`, now fixed. The tool-call
    parsers, private to the server, are held by
    `policy::parser::hostile` instead.
 8. **Miri and the thread sanitizer run over `cpu_pool`**, weekly and on

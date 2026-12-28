@@ -339,7 +339,7 @@ impl Model {
 
     pub(crate) fn name(&self) -> &str {
         match self.view() {
-            ModelView::Gguf(m) => m.decoder.config.name,
+            ModelView::Gguf(m) => &m.decoder.config.name,
             ModelView::Kimi(_) => "kimi-k3",
             ModelView::Engine(m) => m.name,
         }
@@ -5739,7 +5739,7 @@ pub(crate) mod tests {
 
     fn named_test_model(name: &'static str, vocab_size: usize) -> Model {
         let mut cfg = test_dense_fixture();
-        cfg.name = name;
+        cfg.name = name.into();
         cfg.vocab_size = vocab_size;
         Model::Gguf(GgufModel {
             decoder: Arc::new(Decoder::new_random_small(cfg, 2, 256)),
@@ -5759,7 +5759,7 @@ pub(crate) mod tests {
     /// gets advertised for a checkpoint that actually has gears.
     fn model_with_template(name: &'static str, source: &str) -> Model {
         let mut cfg = test_dense_fixture();
-        cfg.name = name;
+        cfg.name = name.into();
         cfg.vocab_size = 256;
         Model::Gguf(GgufModel {
             decoder: Arc::new(Decoder::new_random_small(cfg, 2, 256)),
@@ -11659,7 +11659,7 @@ pub(crate) mod tests {
             flash_attn_forced_off: false,
             rope_layers: frink_models::rope_layers::RopeLayers::All,
             layer_shapes: frink_models::layer_shapes::LayerShapes::Uniform,
-            name: "synthetic-kimi-server-test",
+            name: "synthetic-kimi-server-test".into(),
             n_layers: 1,
             n_mtp_blocks: 0,
             hidden_dim,
@@ -11757,7 +11757,9 @@ pub(crate) mod tests {
             scales_query: false,
             rope_theta_swa: None,
             ffn_activation: frink_models::config::FfnActivation::Swiglu,
-            best_effort_fields: &["synthetic test config, not a real preset"],
+            best_effort_fields: std::borrow::Cow::Borrowed(&[
+                "synthetic test config, not a real preset",
+            ]),
         };
         let hp = KimiRealHparams {
             hidden_dim,

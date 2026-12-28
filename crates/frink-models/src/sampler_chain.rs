@@ -38,6 +38,10 @@
 /// filter that cares either sorts first or only reads the maximum, so
 /// maintaining the invariant eagerly reaches the same sets with less
 /// state to get wrong.
+///
+/// Its buffers outlive a token: [`Self::refill`] starts the next list in
+/// the same memory.
+#[derive(Default)]
 pub(crate) struct Candidates {
     /// Token id of each live candidate.
     ids: Vec<usize>,
@@ -68,14 +72,21 @@ impl Candidates {
     /// better half stays and its worst logit is the bar from there on. An
     /// equal logit does not pass it: a later id loses the tie.
     pub(crate) fn likeliest(logits: &[f32], keep: usize) -> Self {
+        let mut list = Self::default();
+        list.refill(logits, keep);
+        list
+    }
+
+    /// [`Self::likeliest`], in the memory of the list before.
+    pub(crate) fn refill(&mut self, logits: &[f32], keep: usize) {
         let by_rank = |&a: &usize, &b: &usize| logits[b].total_cmp(&logits[a]).then(a.cmp(&b));
-        let mut ids: Vec<usize>;
-        if keep == 0 || keep >= logits.len() {
-            ids = (0..logits.len()).collect();
-            ids.truncate(keep);
-        } else {
+        let ids = &mut self.ids;
+        ids.clear();
+        if keep >= logits.len() {
+            ids.extend(0..logits.len());
+        } else if keep > 0 {
             let room = keep.saturating_mul(2);
-            ids = Vec::with_capacity(room.min(logits.len()));
+            ids.reserve(room.min(logits.len()));
             let mut bar: Option<f32> = None;
             for (id, logit) in logits.iter().enumerate() {
                 if bar.is_some_and(|b| logit.total_cmp(&b).is_le()) {
@@ -94,17 +105,20 @@ impl Candidates {
             }
         }
         ids.sort_unstable_by(by_rank);
-        let ordered: Vec<f32> = ids.iter().map(|&i| logits[i]).collect();
-        let probs = vec![0.0f32; ordered.len()];
-        Candidates {
-            ids,
-            logits: ordered,
-            probs,
-        }
+        self.logits.clear();
+        self.logits.extend(self.ids.iter().map(|&i| logits[i]));
+        self.probs.clear();
+        self.probs.resize(self.ids.len(), 0.0);
     }
 
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// Room in the list's buffers, for the test that they are reused.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.ids.capacity()
     }
 
     /// The likeliest candidate, the lowest id on a tie.
@@ -491,25 +505,32 @@ impl Candidates {
     }
 
     /// The live candidates and their probabilities, by ascending id: the
-    /// entries of [`Self::into_distribution`] that can be drawn.
-    pub(crate) fn into_draw_list(mut self) -> Vec<(usize, f32)> {
+    /// entries of [`Self::distribution_into`] that can be drawn.
+    pub(crate) fn draw_list_into(&mut self, list: &mut Vec<(usize, f32)>) {
         self.softmax();
-        let mut list: Vec<_> = self.ids.into_iter().zip(self.probs).collect();
+        list.clear();
+        list.extend(self.ids.iter().copied().zip(self.probs.iter().copied()));
         list.sort_unstable_by_key(|&(id, _)| id);
-        list
     }
 
     /// The surviving candidates as a full-vocabulary distribution:
     /// softmaxed over the survivors, scattered back to token ids, zero
     /// everywhere the chain filtered out.
-    pub(crate) fn into_distribution(mut self, vocab: usize) -> Vec<f32> {
+    pub(crate) fn distribution_into(&mut self, vocab: usize, out: &mut Vec<f32>) {
         self.softmax();
-        let mut out = vec![0.0f32; vocab];
+        out.clear();
+        out.resize(vocab, 0.0);
         for (&id, &p) in self.ids.iter().zip(self.probs.iter()) {
             if let Some(slot) = out.get_mut(id) {
                 *slot = p;
             }
         }
+    }
+
+    /// [`Self::distribution_into`] a new vector.
+    pub(crate) fn into_distribution(mut self, vocab: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.distribution_into(vocab, &mut out);
         out
     }
 }

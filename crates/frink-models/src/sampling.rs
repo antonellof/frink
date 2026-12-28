@@ -78,15 +78,17 @@ pub(crate) fn spread_logits(vocab: usize) -> Vec<f32> {
 /// Read off the logits, never off the probabilities: two logits that
 /// differ in their last bits can have equal probabilities.
 fn greedy_choice(
-    scores: Vec<f32>,
+    candidates: &mut Candidates,
+    scores: &[f32],
     params: &SamplingParams,
     history: PenaltyWindow<'_>,
     xtc_roll: Option<f32>,
 ) -> usize {
     if params.chain_keeps_the_argmax() {
-        return argmax(&scores);
+        return argmax(scores);
     }
-    run_chain(&scores, params, history, xtc_roll).top()
+    run_chain(candidates, scores, params, history, xtc_roll);
+    candidates.top()
 }
 
 /// The **exact** distribution [`Sampler::sample`] draws from for these
@@ -117,7 +119,13 @@ pub fn sampling_distribution(
     let scores = chain_input(logits, params, history);
     if params.temperature <= 0.0 {
         let vocab = scores.len();
-        let chosen = greedy_choice(scores, params, history, xtc_roll);
+        let chosen = greedy_choice(
+            &mut Candidates::default(),
+            &scores,
+            params,
+            history,
+            xtc_roll,
+        );
         let mut probs = vec![0.0f32; vocab];
         if let Some(p) = probs.get_mut(chosen) {
             *p = 1.0;
@@ -177,7 +185,9 @@ fn filtered_distribution(
     history: PenaltyWindow<'_>,
     xtc_roll: Option<f32>,
 ) -> Vec<f32> {
-    run_chain(scores, params, history, xtc_roll).into_distribution(scores.len())
+    let mut candidates = Candidates::default();
+    run_chain(&mut candidates, scores, params, history, xtc_roll);
+    candidates.into_distribution(scores.len())
 }
 
 /// The `k` of a top-k that is the first step to do anything, so the
@@ -202,17 +212,16 @@ fn leading_top_k(params: &SamplingParams) -> Option<usize> {
     None
 }
 
-/// The candidates the chain leaves.
+/// Leave in `candidates` what the chain leaves of `scores`. What the list
+/// held before is gone; only its memory is reused.
 fn run_chain(
+    candidates: &mut Candidates,
     scores: &[f32],
     params: &SamplingParams,
     history: PenaltyWindow<'_>,
     xtc_roll: Option<f32>,
-) -> Candidates {
-    let mut candidates = match leading_top_k(params) {
-        Some(k) => Candidates::likeliest(scores, k),
-        None => Candidates::new(scores),
-    };
+) {
+    candidates.refill(scores, leading_top_k(params).unwrap_or(scores.len()));
     for &step in params.sampler_order.steps() {
         match step {
             // Already applied to `scores`, before the candidate list
@@ -242,7 +251,6 @@ fn run_chain(
             ),
         }
     }
-    candidates
 }
 
 /// The first maximum: a later equal value does not replace it, as in
