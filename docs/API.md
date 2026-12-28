@@ -1256,8 +1256,19 @@ text, as llama.cpp chooses it: `[SYSTEM_PROMPT]`, `[TOOL_CALLS]` and
 - With `reasoning_format: "none"` the thought stays in `content` with its
   markers.
 
-Mistral Small 3.2 writes a `[CALL_ID]` between the name and `[ARGS]`.
-That is another format, which is not read.
+### Mistral Small 3.2
+
+Its calls have an id between the name and the arguments,
+`[TOOL_CALLS]name[CALL_ID]id[ARGS]{...}`, and the template refuses a
+replayed call without one of nine characters. The id is returned as the
+model wrote it.
+
+llama.cpp derives this format from the template. At the pin the
+derivation goes wrong when it knows the end token `</s>`, which every
+checkpoint has: llama-server then fails the calls the template describes,
+and its grammar asks for `[ARGS]` before the id as well as after it.
+Without an end token, as in llama.cpp's own test of this template, it
+derives the format above, and that is what frink reads and enforces.
 
 ### Replaying it
 
@@ -1352,6 +1363,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Llama 3 | `{"name": …, "parameters": {…}}` anywhere in the turn, after `<\|python_tag\|>` or not, with `"type": "function"` before the name or not. An object that names no offered tool is text |
 | Mistral | `[TOOL_CALLS] [{…}]` |
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
+| Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
 | GLM, Laguna, Spark 2.5, Ling 3 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 | DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
@@ -1359,6 +1371,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
 | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>`; see [below](#gpt-oss-calls) |
 | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>`; see [below](#gemma-4-calls) |
+| Kimi K2 | `<\|tool_call_begin\|>functions.name:0<\|tool_call_argument_begin\|>{…}<\|tool_call_end\|>`, inside `<\|tool_calls_section_begin\|>` or not. `functions.name:0` is the call's id |
 | muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
 | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
 
@@ -1372,7 +1385,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
-  muse-glimmer, gpt-oss and Ministral 3 stream arguments as deltas: the first delta carries
+  muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2 and Kimi K2 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1876,6 +1889,7 @@ llama.cpp's own rule:
 | Hermes / Qwen (Qwen2.5, Qwen3, QwQ, Hermes, Granite 4, MiMo, Reka, Bielik) | `<tool_call>` and a newline | `{"name": …, "arguments": …}` and `</tool_call>`; more blocks may follow, and with `parallel_tool_calls` several objects in one block |
 | Llama 3.1, 3.2, 3.3 | `{"name":`, spaced or not, or `{"type": "function",` | the rest of `{"name": …, "parameters": …}`, repeated after commas with `parallel_tool_calls` |
 | Mistral Nemo | `[TOOL_CALLS]` | a list of `{"name": …, "arguments": …, "id": …}`, more than one with `parallel_tool_calls` |
+| Mistral Small 3.2 | `[TOOL_CALLS]` | `NAME[CALL_ID]ID[ARGS]{…}`, the id left out or not, repeated with `parallel_tool_calls` |
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
@@ -1884,6 +1898,7 @@ llama.cpp's own rule:
 | Ling 3 | `<tool_call>` | GLM's call with the required arguments in any order; text may follow the calls, up to `<\|role_end\|>` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` | one invoke with an element per argument, nested for objects and arrays; more in the same block with `parallel_tool_calls` |
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
+| Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
 - On GLM, Laguna, Spark and MiniMax-M2 the newlines between the tags are the
@@ -1918,8 +1933,8 @@ llama-server constrains them:
 
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- Templates whose calls frink does not read, such as Mistral Small 3.2,
-  Hy3, Kimi, LFM2, Command R and Apertus.
+- Templates whose calls frink does not read, such as Hy3,
+  Kimi K3, LFM2, Command R and Apertus.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.

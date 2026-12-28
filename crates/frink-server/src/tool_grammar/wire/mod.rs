@@ -37,6 +37,7 @@
 mod coder;
 mod elements;
 mod harmony;
+mod headed;
 mod inkling;
 mod json;
 mod ling3;
@@ -109,6 +110,9 @@ enum Shape {
     Coder,
     /// Ministral 3's `[TOOL_CALLS]NAME[ARGS]{…}`.
     Named,
+    /// Kimi K2's and Mistral Small 3.2's head, with the name and the id,
+    /// and the arguments after it.
+    Headed,
     /// Inkling's call block: the marker, the JSON naming the tool, the
     /// block's closer.
     Inkling,
@@ -143,6 +147,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Gemma4 => Ok(Shape::Pairs),
         ToolCallFormat::Inkling => Ok(Shape::Inkling),
         ToolCallFormat::Ministral3 => Ok(Shape::Named),
+        ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => Ok(Shape::Headed),
         // The one that stays refused, for a reason about the format
         // rather than about effort.
         ToolCallFormat::MuseGlimmer => Err(refused(
@@ -190,6 +195,7 @@ pub(super) fn build_root(
             Shape::Json { array: false } => json::hermes_auto_root(builder, tools, turn.parallel),
             Shape::Json { array: true } => json::mistral_auto_root(builder, tools, turn.parallel),
             Shape::Named => named::named_root(builder, tools, turn),
+            Shape::Headed => headed::headed_root(builder, format, tools, turn),
             Shape::Bare => json::llama_root(builder, tools, turn),
             Shape::Elements if format == ToolCallFormat::MiniMaxM3 => {
                 m3::m3_auto_root(builder, tools, turn.parallel)
@@ -223,6 +229,7 @@ fn forced_root(
         Shape::Bare => json::llama_root(builder, tools, turn),
         Shape::Elements => elements::elements_root(builder, format, tools),
         Shape::Named => named::named_root(builder, tools, turn),
+        Shape::Headed => headed::headed_root(builder, format, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),
     }
 }

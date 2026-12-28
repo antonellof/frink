@@ -1,0 +1,457 @@
+{
+  "text": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "one call": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "text before": {
+    "whole": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "two calls": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "abcdefghj"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}",
+          "id": "abcdefghj"
+        }
+      ]
+    }
+  },
+  "space between calls": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghj"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghj"
+        }
+      ]
+    }
+  },
+  "newline between calls": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghj"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghj"
+        }
+      ]
+    }
+  },
+  "no id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "short id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abc"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abc"
+        }
+      ]
+    }
+  },
+  "empty id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "text after": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "space after": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "space before the arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "not offered": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "no arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "arguments that are a list": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "not json": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{",
+          "id": "abcdefghi"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "bare json list": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "args twice": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "args twice, no id": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "think text": {
+    "whole": {
+      "reasoning": "",
+      "content": "[THINK]Hm.[/THINK]Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "[THINK]Hm.[/THINK]Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ]
+    }
+  },
+  "one call allowed": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}",
+          "id": "abcdefghi"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  }
+}

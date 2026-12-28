@@ -11,7 +11,7 @@
 //! every character of a call.
 
 use super::*;
-use crate::policy::parser::ministral3::json_prefix;
+use crate::policy::parser::json_args::json_prefix;
 
 /// The end of a list of calls written as JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,6 +413,8 @@ impl ToolCallParser {
             | ToolCallFormat::Inkling
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
+            | ToolCallFormat::KimiK2
+            | ToolCallFormat::MistralSmall32
             | ToolCallFormat::MuseGlimmer => false,
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax

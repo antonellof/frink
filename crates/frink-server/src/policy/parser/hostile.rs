@@ -10,7 +10,7 @@
 
 use super::tool_call::{ToolCallEvent, ToolCallFormat, ToolCallParser, ToolSchema, TOOL_MARKERS};
 
-const FORMATS: [ToolCallFormat; 15] = [
+const FORMATS: [ToolCallFormat; 17] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -26,6 +26,8 @@ const FORMATS: [ToolCallFormat; 15] = [
     ToolCallFormat::Gemma4,
     ToolCallFormat::MuseGlimmer,
     ToolCallFormat::Inkling,
+    ToolCallFormat::KimiK2,
+    ToolCallFormat::MistralSmall32,
 ];
 
 const ROUNDS: usize = 400;

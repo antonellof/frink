@@ -273,8 +273,8 @@ static bool is_rest(const common_chat_msg & sent, const common_chat_msg & start,
     for (size_t i = 0; i < end.tool_calls.size(); i++) {
         const common_chat_tool_call got  = i < sent.tool_calls.size() ? sent.tool_calls[i] : common_chat_tool_call();
         const char *                rest = less(end.tool_calls[i].arguments, i < had ? start.tool_calls[i].arguments : "");
-        // One that came with its own id and is whole is not announced.
-        if (i + 1 == had && got.name.empty() && !start.tool_calls[i].id.empty() && *rest == '\0') {
+        // One that came with its own id is not announced again.
+        if (i + 1 == had && rest && got.name.empty() && !start.tool_calls[i].id.empty() && got.arguments == rest) {
             continue;
         }
         if (i + 1 < had ? !got.name.empty() || !got.arguments.empty() :

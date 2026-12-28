@@ -14,7 +14,7 @@
 //! call is sampled under is spelled from the same literals
 //! (`crate::tool_grammar`).
 
-use super::ministral3::json_prefix;
+use super::json_args::json_prefix;
 use super::tool_call::ToolCallEvent;
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 

@@ -40,6 +40,8 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/cuts/muse-glimmer.json"),
     include_str!("../../tests/llama_replies/cuts/openai-gpt-oss-120b.json"),
     include_str!("../../tests/llama_replies/cuts/thinkingmachines-Inkling.json"),
+    include_str!("../../tests/llama_replies/cuts/Kimi-K2-Thinking.json"),
+    include_str!("../../tests/llama_replies/cuts/Mistral-Small-3.2-24B-Instruct-2506.json"),
 ];
 
 fn reply(row: &[Value]) -> Reply {

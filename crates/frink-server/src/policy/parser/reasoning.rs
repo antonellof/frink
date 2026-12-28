@@ -54,7 +54,8 @@
 use super::gemma;
 use super::harmony;
 use super::inkling::Blocks;
-use super::ministral3::{self, is_c_space};
+use super::json_args::is_c_space;
+use super::{kimi, ministral3};
 
 /// How much text may be held after a mid-reasoning tool marker before
 /// it is committed as a real tool call.
@@ -98,6 +99,10 @@ pub enum ReasoningFormat {
     /// as well. Chosen by the template's text, as in llama.cpp; see
     /// [`super::ministral3`].
     Ministral3,
+    /// Kimi K2's `<think>`, which the opener of its tool section or of a
+    /// call ends as well: the model calls from inside a thought. Chosen by
+    /// the template's text; see [`super::kimi`].
+    KimiK2,
 }
 
 /// What the template's generation prompt did with the reasoning block,
@@ -129,6 +134,7 @@ impl ReasoningFormat {
             ReasoningFormat::MuseGlimmer => "muse_glimmer",
             ReasoningFormat::Inkling => "inkling",
             ReasoningFormat::Ministral3 => "ministral3",
+            ReasoningFormat::KimiK2 => "kimi_k2",
         }
     }
 
@@ -145,6 +151,7 @@ impl ReasoningFormat {
             "muse_glimmer" => Some(ReasoningFormat::MuseGlimmer),
             "inkling" => Some(ReasoningFormat::Inkling),
             "ministral3" => Some(ReasoningFormat::Ministral3),
+            "kimi_k2" => Some(ReasoningFormat::KimiK2),
             _ => None,
         }
     }
@@ -289,7 +296,8 @@ impl ReasoningFormat {
             | ReasoningFormat::Qwen3Coder
             | ReasoningFormat::MiniMaxM3
             | ReasoningFormat::Gemma4
-            | ReasoningFormat::Ministral3 => {
+            | ReasoningFormat::Ministral3
+            | ReasoningFormat::KimiK2 => {
                 let m = self.markers();
                 Some((m.start, m.end))
             }
@@ -302,8 +310,15 @@ impl ReasoningFormat {
     /// both: the closer it forces, and every sequence that ends a
     /// thought naturally (`common/chat.cpp:1135,2142` list the tool
     /// opener as a second end tag for the same reason).
+    ///
+    /// Kimi K2's budget ends at the closer alone upstream
+    /// (`thinking_end_tags`, `common/parsers/kimi-k2.cpp`), though its
+    /// reader ends the thought at a call too.
     pub fn tool_marker(self) -> Option<&'static str> {
-        self.markers().tool_start
+        match self {
+            ReasoningFormat::KimiK2 => None,
+            _ => self.markers().tool_starts.first().copied(),
+        }
     }
 
     fn markers(self) -> Markers {
@@ -313,35 +328,42 @@ impl ReasoningFormat {
                 end: "</think>",
                 // The tool grammar can open before the reasoning block
                 // closes, so the reasoning parser has to know about it.
-                tool_start: Some("<｜DSML｜"),
+                tool_starts: &["<｜DSML｜"],
                 tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::Think => Markers {
                 start: "<think>",
                 end: "</think>",
-                tool_start: None,
+                tool_starts: &[],
                 tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::Qwen3Coder => Markers {
                 start: "<think>",
                 end: "</think>",
-                tool_start: Some("<tool_call>"),
+                tool_starts: &["<tool_call>"],
                 tool_ends: true,
                 exact: false,
             },
             ReasoningFormat::MiniMaxM3 => Markers {
                 start: "<mm:think>",
                 end: "</mm:think>",
-                tool_start: Some("]<]minimax[>[<tool_call>"),
+                tool_starts: &["]<]minimax[>[<tool_call>"],
                 tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::Ministral3 => Markers {
                 start: ministral3::THINK_OPEN,
                 end: ministral3::THINK_CLOSE,
-                tool_start: Some(ministral3::CALL_OPEN),
+                tool_starts: &[ministral3::CALL_OPEN],
+                tool_ends: true,
+                exact: true,
+            },
+            ReasoningFormat::KimiK2 => Markers {
+                start: "<think>",
+                end: "</think>",
+                tool_starts: &[kimi::SECTION_OPEN, kimi::CALL_OPEN],
                 tool_ends: true,
                 exact: true,
             },
@@ -350,7 +372,7 @@ impl ReasoningFormat {
             ReasoningFormat::Gemma4 => Markers {
                 start: "<|channel>thought\n",
                 end: "<channel|>",
-                tool_start: Some("<|tool_call>"),
+                tool_starts: &["<|tool_call>"],
                 tool_ends: true,
                 exact: false,
             },
@@ -358,7 +380,7 @@ impl ReasoningFormat {
             ReasoningFormat::GptOss => Markers {
                 start: "",
                 end: "",
-                tool_start: None,
+                tool_starts: &[],
                 tool_ends: false,
                 exact: false,
             },
@@ -372,7 +394,7 @@ impl ReasoningFormat {
             ReasoningFormat::MuseGlimmer => Markers {
                 start: ATEM_START,
                 end: ATEM_MESSAGE,
-                tool_start: None,
+                tool_starts: &[],
                 tool_ends: false,
                 exact: false,
             },
@@ -380,7 +402,7 @@ impl ReasoningFormat {
             ReasoningFormat::Inkling => Markers {
                 start: "",
                 end: "",
-                tool_start: None,
+                tool_starts: &[],
                 tool_ends: false,
                 exact: false,
             },
@@ -603,7 +625,8 @@ pub fn atem_boundary(text: &str) -> Option<AtemBoundary> {
 struct Markers {
     start: &'static str,
     end: &'static str,
-    tool_start: Option<&'static str>,
+    /// What opens a call, any of them.
+    tool_starts: &'static [&'static str],
     /// Whether whichever of the closer and the tool opener comes first
     /// ends the thought, as in the grammar the family's calls are
     /// sampled under. Otherwise an opener that a closer follows soon was
@@ -614,6 +637,14 @@ struct Markers {
     /// first byte, whitespace inside the block is the thought's, and a
     /// thought of nothing else is none.
     exact: bool,
+}
+
+impl Markers {
+    /// Where the first call opens in `text`.
+    fn tool_at(&self, text: &str) -> Option<usize> {
+        let found = self.tool_starts.iter().filter_map(|tool| text.find(tool));
+        found.min()
+    }
 }
 
 /// One increment's worth of split output. Either side may be empty.
@@ -848,12 +879,7 @@ impl ReasoningParser {
             },
             _ => match self.phase {
                 Phase::Head => BlockState::Between,
-                Phase::Reasoning { .. }
-                    if self
-                        .markers
-                        .tool_start
-                        .is_some_and(|tool| self.buffer.contains(tool)) =>
-                {
+                Phase::Reasoning { .. } if self.markers.tool_at(&self.buffer).is_some() => {
                     BlockState::Between
                 }
                 Phase::Reasoning { .. } => BlockState::Reasoning,
@@ -962,7 +988,7 @@ impl ReasoningParser {
             Phase::Reasoning { begun: true } => {
                 // A held run from a tool marker on is a tool call,
                 // whatever the block state said.
-                let tool_at = self.markers.tool_start.and_then(|tool| held.find(tool));
+                let tool_at = self.markers.tool_at(&held);
                 match tool_at {
                     Some(at) => {
                         out.reasoning.push_str(held[..at].trim_end());
@@ -1235,8 +1261,8 @@ impl ReasoningParser {
                 }
                 Phase::Reasoning { begun: false } if self.markers.exact => {
                     let body = self.buffer.trim_start_matches(is_c_space);
-                    let ends = [Some(self.markers.end), self.markers.tool_start];
-                    let mut ends = ends.into_iter().flatten();
+                    let tools = self.markers.tool_starts.iter().copied();
+                    let mut ends = std::iter::once(self.markers.end).chain(tools);
                     if body.is_empty() || ends.clone().any(|end| is_partial_prefix(body, end)) {
                         return out;
                     }
@@ -1279,10 +1305,7 @@ impl ReasoningParser {
         } else {
             self.buffer.find(self.markers.end)
         };
-        let tool_at = self
-            .markers
-            .tool_start
-            .and_then(|tool| self.buffer.find(tool));
+        let tool_at = self.markers.tool_at(&self.buffer);
         if self.markers.tool_ends {
             let tool_first = tool_at.filter(|tool| end_at.is_none_or(|end| *tool < end));
             if let Some(at) = tool_first.or(end_at) {
@@ -1362,9 +1385,7 @@ impl ReasoningParser {
         if !self.markers.end.is_empty() {
             candidates.push(self.markers.end.to_string());
         }
-        if let Some(tool) = self.markers.tool_start {
-            candidates.push(tool.to_string());
-        }
+        candidates.extend(self.markers.tool_starts.iter().map(|tool| tool.to_string()));
         let hold = crate::policy::detokenize::stop_prefix_holdback(&self.buffer, &candidates);
         let split =
             crate::policy::detokenize::floor_char_boundary(&self.buffer, self.buffer.len() - hold);

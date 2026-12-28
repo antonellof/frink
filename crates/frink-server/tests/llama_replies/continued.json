@@ -219,6 +219,22 @@
    "reasoning": "qwen3",
    "in": "reasoning_content",
    "text": "1 < 2 </t>.</think>\n\nIf a <b or [0] <too, it is."
+  },
+  {
+   "name": "kimi-k2",
+   "template": "Kimi-K2-Thinking",
+   "format": "kimi_k2",
+   "reasoning": "kimi_k2",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<|tool_calls_section_begin|><|tool_call_begin|>functions.put:0<|tool_call_argument_begin|>{\"text\": \"a b\", \"ok\": true}<|tool_call_end|><|tool_calls_section_end|>"
+  },
+  {
+   "name": "mistral-small-3.2",
+   "template": "Mistral-Small-3.2-24B-Instruct-2506",
+   "format": "mistral_small_3_2",
+   "in": "content",
+   "text": "Ok.[TOOL_CALLS]put[CALL_ID]abcdefghi[ARGS]{\"text\": \"a b\", \"ok\": true}"
   }
  ]
 }

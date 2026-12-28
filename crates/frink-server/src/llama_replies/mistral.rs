@@ -100,3 +100,43 @@ fn a_call_can_be_sent_back_with_the_id_the_model_gave_it() {
     assert!(replayed("call00001").is_ok());
     assert!(replayed("call_0").is_err());
 }
+
+/// Mistral Small 3.2, recorded without an end token
+/// (`crate::policy::parser::mistral_small`). Where llama.cpp's parser fails
+/// a reply its own grammar would not have let the model write, this server
+/// returns the text and the calls in it.
+///
+/// Sabotage, each red: in `mistral_small::DIALECT`, return an empty id, or
+/// split the head at nothing; in `headed::Calls`, let `[ARGS]` end broken
+/// arguments.
+#[test]
+fn a_mistral_small_3_2_reply_reads_as_llama_cpp_reads_it() {
+    let read = |content: &str, calls: &[(&str, Option<&str>)]| Reply {
+        content: content.to_string(),
+        calls: calls
+            .iter()
+            .map(|(arguments, id)| Call {
+                name: "get_weather".to_string(),
+                arguments: arguments.to_string(),
+                id: id.map(str::to_string),
+            })
+            .collect(),
+        ..Reply::default()
+    };
+    let (rome, id) = (r#"{"city":"Rome"}"#, Some("abcdefghi"));
+    check_replies(
+        include_str!("../../tests/llama_grammars/Mistral-Small-3.2-24B-Instruct-2506.jinja"),
+        "",
+        include_str!("../../tests/llama_replies/mistral_small_cases.json"),
+        include_str!("../../tests/llama_replies/Mistral-Small-3.2-24B-Instruct-2506.json"),
+        &[
+            ("text after", read("Done.", &[(rome, id)])),
+            ("not offered", read("", &[])),
+            ("not json", read("", &[("{", id)])),
+            ("bare json list", read("", &[])),
+            ("args twice", read("", &[("{", None)])),
+            ("args twice, no id", read("", &[("{", None)])),
+            ("one call allowed", read("", &[(rome, id)])),
+        ],
+    );
+}

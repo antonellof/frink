@@ -282,27 +282,45 @@ fn a_message_nothing_was_added_to_is_still_the_reply() {
 /// one of the reply's: in the Responses items, in the reason to stop, and
 /// by the index of the next one.
 ///
-/// Sabotage, each red: in `ToolCallFormat::calls_bring_an_id`, say `false`;
+/// Sabotage, each red: in `headed::Calls`, never say the last
+/// call has an id; in `ToolCallFormat::calls_bring_an_id`, say `false`;
 /// in `MessagesStream::push`, count only the calls opened; in
 /// `ResponsesStream::settle`, stop before the last call.
 #[test]
 fn a_call_that_brought_its_id_is_not_named_again() {
-    let call = |name: &str, id: &str| {
-        format!("{{\"name\": \"get_weather\", \"arguments\": {{\"city\": \"{name}\"}}, \"id\": \"{id}\"}}")
+    use crate::policy::parser::ToolCallFormat;
+    let nemo = |city: &str, id: &str| {
+        format!("{{\"name\": \"get_weather\", \"arguments\": {{\"city\": \"{city}\"}}, \"id\": \"{id}\"}}")
     };
-    let posture = OutputPosture::resolve("Mistral-Nemo", "").continuing(
-        Some(&format!("[TOOL_CALLS][{}", call("Rome", "abcdefghi"))),
-        false,
-    );
-    for (rest, new) in [
-        ("]".to_string(), 0),
-        (format!(", {}]", call("Oslo", "abcdefghj")), 1),
-    ] {
+    let small = |city: &str, id: &str| {
+        format!("[TOOL_CALLS]get_weather[CALL_ID]{id}[ARGS]{{\"city\": \"{city}\"}}")
+    };
+    let (rome, oslo) = (("Rome", "abcdefghi"), ("Oslo", "abcdefghj"));
+    let cases = [
+        (
+            ToolCallFormat::Mistral,
+            format!("[TOOL_CALLS][{}", nemo(rome.0, rome.1)),
+            ["]".to_string(), format!(", {}]", nemo(oslo.0, oslo.1))],
+        ),
+        (
+            ToolCallFormat::MistralSmall32,
+            small(rome.0, rome.1),
+            [" ".to_string(), small(oslo.0, oslo.1)],
+        ),
+    ];
+    let each = cases.into_iter().flat_map(|(format, had, rests)| {
+        let posture = OutputPosture::resolve_full(None, format, "").continuing(Some(&had), false);
+        let rests = rests.into_iter().enumerate();
+        rests.map(move |(new, rest)| (posture.clone(), rest, new))
+    });
+    for (posture, rest, new) in each {
         let frames = crate::responses::frames_for(&rest, &posture, &tools(), "stop");
         let (_, last) = frames.last().unwrap();
         let output = last["response"]["output"].as_array().unwrap();
         assert_eq!(output.len(), 1 + new, "{output:?}");
-        assert_eq!(output[0]["arguments"], r#"{"city":"Rome"}"#);
+        let arguments = output[0]["arguments"].as_str().unwrap();
+        let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap();
+        assert_eq!(arguments, serde_json::json!({"city": "Rome"}));
 
         let frames = crate::anthropic::frames_for(&rest, &posture, &tools(), "stop");
         let named = frames
@@ -320,4 +338,45 @@ fn a_call_that_brought_its_id_is_not_named_again() {
         assert_eq!(deltas.is_empty(), new == 0);
         assert_eq!(chat.opened_calls(), 1 + new);
     }
+}
+
+/// Kimi K2 writes a call's id before its arguments, so a message can stop
+/// between them. The chat stream then sends the rest of the arguments alone,
+/// and the other two open their item for the call, by the id it has.
+///
+/// Sabotage, each red: in `ReplyReader::new`, take a call with an id for a
+/// whole one; in `ChoiceEmitter::delta`, keep the event that names it.
+#[test]
+fn a_call_stopped_after_its_id_goes_on_under_it() {
+    use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
+    let id = "functions.get_weather:0";
+    let had = format!("<|tool_call_begin|>{id}<|tool_call_argument_begin|>{{\"city\": \"Ro");
+    let rest = "me\"}<|tool_call_end|><|tool_calls_section_end|>";
+    let posture =
+        OutputPosture::resolve_full(Some(ReasoningFormat::KimiK2), ToolCallFormat::KimiK2, "")
+            .continuing(Some(&had), false);
+
+    let mut chat = crate::chat_stream_choice::ChoiceEmitter::new(&posture, &tools());
+    let mut deltas = chat.push(rest).tool_calls;
+    deltas.extend(chat.flush().tool_calls);
+    assert!(deltas
+        .iter()
+        .all(|d| d.id.is_none() && d.function.name.is_none()));
+    let sent = deltas
+        .iter()
+        .filter_map(|d| d.function.arguments.as_deref());
+    assert_eq!(sent.collect::<String>(), "me\"}");
+
+    let frames = crate::responses::frames_for(rest, &posture, &tools(), "stop");
+    let (_, last) = frames.last().unwrap();
+    let output = last["response"]["output"].as_array().unwrap();
+    assert_eq!(output.len(), 1, "{output:?}");
+    assert_eq!(output[0]["call_id"], id);
+    assert_eq!(output[0]["arguments"], r#"{"city": "Rome"}"#);
+
+    let frames = crate::anthropic::frames_for(rest, &posture, &tools(), "stop");
+    let opened = frames
+        .iter()
+        .find(|(_, data)| data["content_block"]["type"] == "tool_use");
+    assert_eq!(opened.unwrap().1["content_block"]["id"], id);
 }

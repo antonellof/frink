@@ -322,6 +322,22 @@ impl PromptTemplate {
                 Some(crate::policy::parser::ReasoningFormat::Gemma4),
                 Some(crate::policy::parser::ToolCallFormat::Gemma4),
             )
+        } else if template
+            .source()
+            .is_some_and(crate::policy::parser::kimi::is_kimi_k2_template)
+        {
+            (
+                Some(crate::policy::parser::ReasoningFormat::KimiK2),
+                Some(crate::policy::parser::ToolCallFormat::KimiK2),
+            )
+        } else if template
+            .source()
+            .is_some_and(crate::policy::parser::mistral_small::is_mistral_small_template)
+        {
+            (
+                None,
+                Some(crate::policy::parser::ToolCallFormat::MistralSmall32),
+            )
         } else {
             use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
             let ling3 = template

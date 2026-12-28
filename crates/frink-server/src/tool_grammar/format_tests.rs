@@ -250,6 +250,26 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "[TOOL_CALLS]get_weather[ARGS]{\"days\"",
         }),
 
+        // Mistral Small 3.2, as `tests/test-chat.cpp` has its call.
+        // Sabotage: ask for the id before the name in `wire::headed`; red.
+        ToolCallFormat::MistralSmall32 => Some(Sample {
+            model: "Mistral-Small-3.2-24B",
+            prose: "Let me look.",
+            call: "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"city\":\"Rome\",\"days\":3}",
+            near_miss: "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"days\"",
+        }),
+
+        // Kimi K2, as `common/parsers/kimi-k2.cpp` reads a call.
+        // Sabotage: leave the index out in `wire::kimi`; red.
+        ToolCallFormat::KimiK2 => Some(Sample {
+            model: "Kimi-K2-Instruct",
+            prose: "<think>They want the weather.</think>Let me look.<|tool_calls_section_begin|>",
+            call: "<|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>\
+                   {\"city\":\"Rome\",\"days\":3}<|tool_call_end|><|tool_calls_section_end|>",
+            near_miss: "<|tool_call_begin|>functions.get_weather:0<|tool_call_argument_begin|>\
+                        {\"days\"",
+        }),
+
         // The one that refuses. See `wire::shape` for the reason.
         ToolCallFormat::MuseGlimmer => None,
     }
@@ -258,7 +278,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 15] = [
+const EVERY_FORMAT: [ToolCallFormat; 17] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -274,6 +294,8 @@ const EVERY_FORMAT: [ToolCallFormat; 15] = [
     ToolCallFormat::MuseGlimmer,
     ToolCallFormat::Inkling,
     ToolCallFormat::Ministral3,
+    ToolCallFormat::KimiK2,
+    ToolCallFormat::MistralSmall32,
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -334,9 +356,10 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
             ToolCallFormat::Inkling => Some(ReasoningFormat::Inkling),
             ToolCallFormat::Ministral3 => Some(ReasoningFormat::Ministral3),
             ToolCallFormat::Ling3 => Some(ReasoningFormat::Qwen3Coder),
+            ToolCallFormat::KimiK2 => Some(ReasoningFormat::KimiK2),
             _ => None,
         };
-        let posture = if own.is_some() {
+        let posture = if own.is_some() || format == ToolCallFormat::MistralSmall32 {
             OutputPosture::resolve_full(own, format, "")
         } else {
             assert_eq!(

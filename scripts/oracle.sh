@@ -106,14 +106,22 @@ python3 tools/oracle/chat_renders.py "$WORK/chat_render" "$WORK/src/models/templ
 FRINK_LLAMA_RENDERS="$WORK/chat_renders" \
   cargo test --release -p frink-server --lib llama_renders::census -- --ignored --nocapture || status=1
 REPLIES=crates/frink-server/tests/llama_replies
+# The end token a template is read with. llama.cpp derives a wrong rule for
+# Mistral Small 3.2 when it has one (`policy/parser/mistral_small.rs`).
+eos_of() {
+  case "$1" in
+    Mistral-Small-3.2-24B-Instruct-2506) ;;
+    *) printf '</s>' ;;
+  esac
+}
 for template in mistralai-NemoChonk; do
-  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' "$(eos_of "$template")" \
     < "$REPLIES/cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
 for template in Qwen3-Coder Qwen3.5-4B; do
-  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' "$(eos_of "$template")" \
     < "$REPLIES/coder_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
@@ -121,10 +129,11 @@ done
 for pair in openai-gpt-oss-120b:harmony google-gemma-4-31B-it:gemma \
   Qwen-Qwen3-0.6B:think GLM-4.6:think MiniMax-M3:minimax_m3 \
   meta-llama-Llama-3.1-8B-Instruct:llama GLM-4.7-Flash:glm47 \
-  mistralai-Mistral-Nemo-Instruct-2407:mistral inclusionai-ling-3.0-flash:ling3 \
+  mistralai-Mistral-Nemo-Instruct-2407:mistral inclusionai-ling-3.0-flash:ling3 Kimi-K2-Thinking:kimi \
+  Mistral-Small-3.2-24B-Instruct-2506:mistral_small \
   poolside-Laguna-XS.2:laguna MiniMax-M2:minimax deepseek-ai-DeepSeek-V4:dsml; do
   template="${pair%:*}"
-  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' "$(eos_of "$template")" \
     < "$REPLIES/${pair#*:}_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
@@ -132,7 +141,7 @@ done
 # Every cut of a call in each format.
 for path in "$REPLIES"/cuts/*.json; do
   template="$(basename "$path" .json)"
-  "$WORK/chat_parse" --cuts "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+  "$WORK/chat_parse" --cuts "$WORK/src/models/templates/$template.jinja" '<s>' "$(eos_of "$template")" \
     < "$REPLIES/cuts.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
     cp "$WORK/replies.json" "$path" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
@@ -140,7 +149,7 @@ done
 # A continued message, stopped at every character.
 for path in "$REPLIES"/continued/*.json; do
   template="$(basename "$path" .json)"
-  "$WORK/chat_parse" --continued "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+  "$WORK/chat_parse" --continued "$WORK/src/models/templates/$template.jinja" '<s>' "$(eos_of "$template")" \
     < "$REPLIES/continued.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
     cp "$WORK/replies.json" "$path" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
@@ -152,11 +161,11 @@ rm -rf "$WORK/chat_grammars" && mkdir "$WORK/chat_grammars"
 for path in "$WORK"/src/models/templates/*.jinja; do
   template="$(basename "$path" .jinja)"
   cp "$path" "$WORK/chat_grammars/"
-  "$WORK/chat_parse" --grammars "$path" '<s>' '</s>' < "$GRAMMARS/requests.json" \
+  "$WORK/chat_parse" --grammars "$path" '<s>' "$(eos_of "$template")" < "$GRAMMARS/requests.json" \
     > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it,meta-llama-Llama-3.1-8B-Instruct,poolside-Laguna-XS.2,mistralai-Mistral-Nemo-Instruct-2407,inclusionai-ling-3.0-flash}.{json,jinja} \
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it,meta-llama-Llama-3.1-8B-Instruct,poolside-Laguna-XS.2,mistralai-Mistral-Nemo-Instruct-2407,inclusionai-ling-3.0-flash,Kimi-K2-Thinking,Mistral-Small-3.2-24B-Instruct-2506}.{json,jinja} \
   "$WORK"/chat_grammars/{GLM-4.6,GLM-4.7-Flash,MiniMax-M2,MiniMax-M3,deepseek-ai-DeepSeek-V4}.json \
   "$WORK/chat_grammars/mistralai-NemoChonk.json" \
   "$GRAMMARS/" || status=1
