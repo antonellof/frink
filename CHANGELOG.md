@@ -19,6 +19,19 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Changed
+
+- **A sampled token no longer allocates vocabulary-sized buffers.** The
+  sampler keeps its copy of the logits, its candidate list and its
+  distribution from one token to the next. The tokens drawn are the same.
+- `ModelConfig::name` and `ModelConfig::best_effort_fields` are `Cow`s
+  and no longer `&'static`.
+
+### Fixed
+
+- Loading a model leaked its name and its list of assumed fields. The
+  weekly fuzz run found it.
+
 ## [0.81.2] - 2026-12-27
 
 ### Fixed

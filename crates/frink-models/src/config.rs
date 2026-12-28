@@ -2,6 +2,8 @@
 //! Unconfirmed preset fields must be listed in `best_effort_fields`.
 //! What actually runs: `docs/MODELS.md`.
 
+use std::borrow::Cow;
+
 use frink_core::attention::FlashAttn;
 use frink_moe::{GatingFunction, MoeLayerConfig};
 
@@ -165,7 +167,7 @@ impl RopeLayout {
 
 #[derive(Debug, Clone)]
 pub struct ModelConfig {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// What every host K/V cache this model builds stores its K and its
     /// V rows as (`frink_core::kv_store`). A RUN choice, not a fact of
     /// the file: the loader sets it from `kv_budget::host_kv_types`,
@@ -612,7 +614,7 @@ pub struct ModelConfig {
     pub ffn_activation: FfnActivation,
     /// Every field on this config that is a best-effort estimate rather
     /// than a confirmed value from an official config.json / GGUF file.
-    pub best_effort_fields: &'static [&'static str],
+    pub best_effort_fields: Cow<'static, [&'static str]>,
 }
 
 /// One layer's RoPE, as [`ModelConfig::layer_rope`] hands it out: the
@@ -1100,7 +1102,7 @@ pub fn glm_5_2() -> ModelConfig {
         flash_attn: Default::default(),
         flash_attn_forced_off: false,
         sliding_window: None,
-        name: "glm-5.2",
+        name: Cow::Borrowed("glm-5.2"),
         attention: AttentionKind::Gqa,
         n_layers: 92,
         n_mtp_blocks: 0,
@@ -1187,7 +1189,7 @@ pub fn glm_5_2() -> ModelConfig {
         scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
-        best_effort_fields: &[
+        best_effort_fields: Cow::Borrowed(&[
             "n_layers",
             "hidden_dim",
             "n_heads",
@@ -1197,7 +1199,7 @@ pub fn glm_5_2() -> ModelConfig {
             "moe.expert_ffn_dim",
             "moe.n_shared_experts",
             "moe.gating (sigmoid assumed from GLM4-MoE-family convention found in ik_llama.cpp source, not confirmed for GLM-5.2 specifically)",
-        ],
+        ]),
     }
 }
 
@@ -1211,7 +1213,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         flash_attn: Default::default(),
         flash_attn_forced_off: false,
         sliding_window: None,
-        name: "deepseek-v4-pro",
+        name: Cow::Borrowed("deepseek-v4-pro"),
         attention: AttentionKind::Gqa,
         n_layers: 96,
         n_mtp_blocks: 0,
@@ -1304,7 +1306,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
-        best_effort_fields: &[
+        best_effort_fields: Cow::Borrowed(&[
             "n_layers",
             "hidden_dim",
             "n_heads",
@@ -1314,7 +1316,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
             "attention_variant (CSA/HCA hybrid NOT implemented, GQA fallback in use)",
             "moe.gating (sqrtsoftplus: confirmed for real V4 in llama.cpp PR #24162; this preset still uses Sigmoid on the wrong GQA sketch path)",
             "n_dense_leading_layers (3: same confidence basis as gating above, DeepSeek-V3 technical report + ik_llama.cpp source, not confirmed for V4 Pro)",
-        ],
+        ]),
     }
 }
 
@@ -1328,7 +1330,7 @@ pub fn kimi_k3() -> ModelConfig {
         flash_attn: Default::default(),
         flash_attn_forced_off: false,
         sliding_window: None,
-        name: "kimi-k3",
+        name: Cow::Borrowed("kimi-k3"),
         n_layers: 93,
         n_mtp_blocks: 0,
         hidden_dim: 7168,
@@ -1454,11 +1456,11 @@ pub fn kimi_k3() -> ModelConfig {
         scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
-        best_effort_fields: &[
+        best_effort_fields: Cow::Borrowed(&[
             "n_heads/n_kv_heads/head_dim (describe the unimplemented Gqa placeholder, not Kimi K3's real MLA/KDA attention -- see `attention` field)",
             "rope_theta (not present in the published config; real architecture only applies RoPE to Gated MLA's qk_rope_head_dim slice, which Decoder doesn't implement)",
             "entire preset beyond hyperparameters (the real 2.8T-parameter checkpoint has not been run end to end; only real slices have, via the dedicated kimi_decoder/kimi_loader stack -- see docs/MODELS.md)",
-        ],
+        ]),
     }
 }
 
@@ -1474,7 +1476,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         flash_attn: Default::default(),
         flash_attn_forced_off: false,
         sliding_window: None,
-        name: "frink-test-dense",
+        name: Cow::Borrowed("frink-test-dense"),
         attention: AttentionKind::Gqa,
         n_layers: 2,
         n_mtp_blocks: 0,
@@ -1550,7 +1552,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
-        best_effort_fields: &["this is a synthetic test fixture, not a real model"],
+        best_effort_fields: Cow::Borrowed(&["this is a synthetic test fixture, not a real model"]),
     }
 }
 
@@ -1566,7 +1568,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         flash_attn: Default::default(),
         flash_attn_forced_off: false,
         sliding_window: None,
-        name: "frink-test-moe",
+        name: Cow::Borrowed("frink-test-moe"),
         attention: AttentionKind::Gqa,
         n_layers: 2,
         n_mtp_blocks: 0,
@@ -1641,7 +1643,9 @@ pub fn test_moe_fixture() -> ModelConfig {
         scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
-        best_effort_fields: &["this is a synthetic multi-expert test fixture, not a real model"],
+        best_effort_fields: Cow::Borrowed(&[
+            "this is a synthetic multi-expert test fixture, not a real model",
+        ]),
     }
 }
 
@@ -1660,7 +1664,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         flash_attn: Default::default(),
         flash_attn_forced_off: false,
         sliding_window: None,
-        name: "frink-test-mixed",
+        name: Cow::Borrowed("frink-test-mixed"),
         attention: AttentionKind::Gqa,
         n_layers: 3,
         n_mtp_blocks: 0,
@@ -1735,7 +1739,9 @@ pub fn test_mixed_fixture() -> ModelConfig {
         scales_query: false,
         rope_theta_swa: None,
         ffn_activation: FfnActivation::Swiglu,
-        best_effort_fields: &["this is a synthetic mixed dense/MoE test fixture, not a real model"],
+        best_effort_fields: Cow::Borrowed(&[
+            "this is a synthetic mixed dense/MoE test fixture, not a real model",
+        ]),
     }
 }
 

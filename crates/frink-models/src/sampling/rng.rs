@@ -8,9 +8,10 @@
 //! every draw -- the token, speculative decoding's accept coin, and
 //! XTC's -- has to come off this one stream in this one order.
 
-use super::penalties::chain_input;
+use super::penalties::chain_input_into;
 use super::{filtered_distribution, greedy_choice, run_chain, SamplingParams};
 use crate::penalty_window::PenaltyWindow;
+use crate::sampler_chain::Candidates;
 
 /// Sets logits a caller wants to forbid to `-inf`, in place, before the
 /// sampler looks at them.
@@ -28,6 +29,19 @@ pub type LogitMask<'a> = &'a mut dyn FnMut(&mut [f32]);
 /// seed, which greedy argmax already was for free.
 pub struct Sampler {
     state: u64,
+    scratch: Scratch,
+}
+
+/// The vocabulary-sized buffers of a draw, kept from token to token.
+/// Nothing in them carries over: each is refilled before it is read.
+#[derive(Default)]
+struct Scratch {
+    scores: Vec<f32>,
+    candidates: Candidates,
+    /// The survivors by ascending id, when they are few.
+    few: Vec<(usize, f32)>,
+    /// The whole distribution, when they are many.
+    probs: Vec<f32>,
 }
 
 impl Sampler {
@@ -35,6 +49,7 @@ impl Sampler {
         // xorshift64* requires a nonzero seed.
         Sampler {
             state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed },
+            scratch: Scratch::default(),
         }
     }
 
@@ -171,9 +186,31 @@ impl Sampler {
         logits: &[f32],
         params: &SamplingParams,
         history: PenaltyWindow<'_>,
+        mask: Option<LogitMask<'_>>,
+        want_probs: bool,
+    ) -> (usize, Option<Vec<f32>>) {
+        // Out of `self` for the draw, which advances the generator.
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let drawn = self.sample_in(&mut scratch, logits, params, history, mask, want_probs);
+        self.scratch = scratch;
+        drawn
+    }
+
+    fn sample_in(
+        &mut self,
+        scratch: &mut Scratch,
+        logits: &[f32],
+        params: &SamplingParams,
+        history: PenaltyWindow<'_>,
         mut mask: Option<LogitMask<'_>>,
         want_probs: bool,
     ) -> (usize, Option<Vec<f32>>) {
+        let Scratch {
+            scores,
+            candidates,
+            few,
+            probs,
+        } = scratch;
         let xtc_roll = self.xtc_roll(params);
         // A device-folded argmax: one element holding the chosen id,
         // no vocabulary behind it.
@@ -190,9 +227,9 @@ impl Sampler {
             return (logits[0] as usize, None);
         }
 
-        let mut scores = chain_input(logits, params, history);
+        chain_input_into(scores, logits, params, history);
         if let Some(m) = mask.as_mut() {
-            m(&mut scores);
+            m(scores);
         }
 
         if params.temperature <= 0.0 {
@@ -202,20 +239,24 @@ impl Sampler {
             // Asking for the probabilities must not change the token,
             // so both answers choose the same way.
             let probs =
-                want_probs.then(|| filtered_distribution(&scores, params, history, xtc_roll));
-            return (greedy_choice(scores, params, history, xtc_roll), probs);
+                want_probs.then(|| filtered_distribution(scores, params, history, xtc_roll));
+            return (
+                greedy_choice(candidates, scores, params, history, xtc_roll),
+                probs,
+            );
         }
 
-        let candidates = run_chain(&scores, params, history, xtc_roll);
+        run_chain(candidates, scores, params, history, xtc_roll);
         // Few survivors: walk them alone, in the order the distribution
         // holds them. The rest would add zeros to the running sum, so the
         // draw lands on the same token.
         if !want_probs && candidates.len() <= scores.len() / 8 {
-            return (self.draw(candidates.into_draw_list().into_iter()), None);
+            candidates.draw_list_into(few);
+            return (self.draw(few.iter().copied()), None);
         }
-        let probs = candidates.into_distribution(scores.len());
-        let chosen = self.sample_from(&probs);
-        (chosen, want_probs.then_some(probs))
+        candidates.distribution_into(scores.len(), probs);
+        let chosen = self.sample_from(probs);
+        (chosen, want_probs.then(|| std::mem::take(probs)))
     }
 
     /// A uniform draw in `[0.0, 1.0)`.
@@ -284,6 +325,54 @@ mod tests {
                 seen.insert(got);
             }
             assert!(seen.len() > 3, "one token every time proves nothing");
+        }
+    }
+
+    /// A draw reuses the vocabulary-sized buffers of the draw before it,
+    /// on each path that fills one: few survivors, many, and greedy past a
+    /// filter that can move the argmax.
+    #[test]
+    fn a_draw_reuses_the_buffers_of_the_one_before() {
+        let logits = spread_logits(4096);
+        let base = SamplingParams {
+            temperature: 0.8,
+            repetition_penalty: 1.1,
+            ..SamplingParams::default()
+        };
+        let few = SamplingParams {
+            top_k: 40,
+            ..base.clone()
+        };
+        let many = SamplingParams {
+            top_k: 0,
+            ..base.clone()
+        };
+        let greedy = SamplingParams {
+            temperature: 0.0,
+            top_k: 0,
+            typical_p: 0.5,
+            ..base
+        };
+        let buffers = |s: &Sampler| {
+            let s = &s.scratch;
+            let list = s.candidates.capacity();
+            (s.scores.as_ptr(), s.few.as_ptr(), s.probs.as_ptr(), list)
+        };
+        for (params, fills) in [(few, "few"), (many, "many"), (greedy, "greedy")] {
+            let mut sampler = Sampler::new(5);
+            let mut fresh = Sampler::new(5);
+            let window = || PenaltyWindow::new(&[], &[]);
+            sampler.sample(&logits, &params, window());
+            fresh.sample(&logits, &params, window());
+            let warm = buffers(&sampler);
+            assert!(sampler.scratch.scores.capacity() >= logits.len());
+            for step in 0..20 {
+                // A sampler whose buffers are always new draws the same.
+                fresh.scratch = Scratch::default();
+                let want = fresh.sample(&logits, &params, window());
+                assert_eq!(sampler.sample(&logits, &params, window()), want);
+                assert_eq!(buffers(&sampler), warm, "{fills}, draw {step}");
+            }
         }
     }
 
