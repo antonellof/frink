@@ -534,7 +534,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         .unwrap_or("unknown")
         .to_string();
     if args.mmproj.is_none() {
-        frink_models::mmproj::eprint_mmproj_if_present(path, Some(arch_early.as_str()));
+        frink_models::mmproj::note_mmproj_beside(path);
     }
     // Parsed for every path, so a malformed spec is refused by name
     // whichever engine the checkpoint selects.

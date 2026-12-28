@@ -107,6 +107,7 @@ pub(crate) fn activate_loaded_model(
     path: Option<&str>,
     paged_kv: Option<&generate::PagedKvConfig>,
     draft: Option<&server_draft::ServerDraft>,
+    mmproj: Option<Arc<media::ImageEncoder>>,
 ) -> Activated {
     match loaded {
         model::LoadedModel::Gguf(g) => {
@@ -148,7 +149,7 @@ pub(crate) fn activate_loaded_model(
                     is_synthetic: g.is_synthetic,
                     chat_template: g.chat_template,
                     draft: draft.cloned(),
-                    mmproj: media::projector_for(path),
+                    mmproj,
                 }))),
                 batcher,
                 Some(ceiling),
@@ -367,6 +368,7 @@ pub(crate) fn build_app_state(
         configured_path.as_deref(),
         paged_kv.as_ref(),
         draft.as_ref(),
+        media::projector_for(configured_path.as_deref()),
     );
     // The startup model's admin id is whichever discovered entry sits
     // at the configured path; `None` when it was not discovered (the

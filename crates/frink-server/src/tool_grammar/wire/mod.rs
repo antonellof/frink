@@ -30,6 +30,7 @@
 //! | [`Shape::Pairs`] | gemma4 | free text or a thought, then a name and `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
+//! | [`Shape::Python`] | lfm2 | the marker, a list of `name(key=value)`, the closer |
 //!
 //! One module per shape, beside this one. What each does about a
 //! value's TYPE is written where that shape is built.
@@ -40,6 +41,7 @@ mod harmony;
 mod headed;
 mod inkling;
 mod json;
+mod lfm2;
 mod ling3;
 pub(super) mod m3;
 mod named;
@@ -116,6 +118,8 @@ enum Shape {
     /// Inkling's call block: the marker, the JSON naming the tool, the
     /// block's closer.
     Inkling,
+    /// LFM2's Python-like list of calls.
+    Python,
 }
 
 /// The shape a format's root rule takes, or the refusal naming it.
@@ -148,6 +152,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Inkling => Ok(Shape::Inkling),
         ToolCallFormat::Ministral3 => Ok(Shape::Named),
         ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => Ok(Shape::Headed),
+        ToolCallFormat::Lfm2 => Ok(Shape::Python),
         // The one that stays refused, for a reason about the format
         // rather than about effort.
         ToolCallFormat::MuseGlimmer => Err(refused(
@@ -196,6 +201,7 @@ pub(super) fn build_root(
             Shape::Json { array: true } => json::mistral_auto_root(builder, tools, turn.parallel),
             Shape::Named => named::named_root(builder, tools, turn),
             Shape::Headed => headed::headed_root(builder, format, tools, turn),
+            Shape::Python => lfm2::lfm2_root(builder, tools, turn),
             Shape::Bare => json::llama_root(builder, tools, turn),
             Shape::Elements if format == ToolCallFormat::MiniMaxM3 => {
                 m3::m3_auto_root(builder, tools, turn.parallel)
@@ -231,6 +237,7 @@ fn forced_root(
         Shape::Named => named::named_root(builder, tools, turn),
         Shape::Headed => headed::headed_root(builder, format, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),
+        Shape::Python => lfm2::lfm2_root(builder, tools, turn),
     }
 }
 

@@ -805,8 +805,9 @@ Refused by name, and why:
   several images are served now.
 - **Audio and video** parts (501; audio is #855).
 - **No projector for the model** (501): a projector is checked against
-  the model the server starts with and serves that model only; one
-  `/admin/models/load` swaps in gets none.
+  the model it is named for and serves that model only. `--mmproj` names
+  the startup model's; `mmproj` in `/admin/models/load` names the loaded
+  one's.
 - **At startup**: `--mmproj` on a CUDA, ROCm or Vulkan build (step 6), on
   a dedicated engine, an encoder or the synthetic demo, beside a draft
   model (below), and a projector whose rows are not the text model's width.

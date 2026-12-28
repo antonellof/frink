@@ -73,6 +73,9 @@ pub(crate) enum Loaded {
 pub(crate) struct SleptModel {
     pub(crate) id: Option<String>,
     pub(crate) path: std::path::PathBuf,
+    /// The projector it was loaded with, so it wakes able to read images
+    /// if it could before.
+    pub(crate) mmproj: Option<std::path::PathBuf>,
     /// `GET /props` while asleep: llama-server answers from a snapshot
     /// taken as it went to sleep, because the model it describes is
     /// gone, and so does this one (`crate::props::snapshot`).

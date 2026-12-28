@@ -29,11 +29,15 @@ import {
   type Usage,
 } from "@/lib/api";
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
-import { historyToWire } from "@/lib/history-wire";
+import type { AnswerStats } from "@/lib/answer-stats";
+import { attachedTo } from "@/lib/attachments";
+import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
+import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
 import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
 import type { ThinkWire } from "@/lib/think-gears";
 import { useLatest } from "@/lib/use-latest";
+import { attachmentAdapter, readImage } from "@/screens/chat/read-file";
 
 /** Not re-exported by the react package under its own name. */
 type RunConfig = ChatModelRunOptions["runConfig"];
@@ -79,22 +83,6 @@ export const DEFAULT_SAMPLING: Sampling = {
 /** The `max_tokens` the previous default sent. A saved settings blob
  * still carrying it was never a choice, so it is not kept. */
 export const LEGACY_MAX_TOKENS = 512;
-
-/**
- * What the UI prints under an answer.
- *
- * `line` is the server's `usage`, formatted. `outcome` says how the
- * generation ended when that is not simply "it finished" -- a short
- * answer and a truncated one look identical otherwise, and `length` is
- * the one that used to render as silence: the model was cut off, most
- * often inside its own thinking, and nothing said so.
- */
-export type AnswerStats = {
-  line: string;
-  requestId: string | null;
-  outcome: "ok" | "length" | "stopped-by-you" | "stopped-by-server" | "error";
-  usage: Usage | null;
-};
 
 /** Whether an answer with this outcome can be picked up where it stopped. */
 export function canContinue(outcome: AnswerStats["outcome"]): boolean {
@@ -157,10 +145,7 @@ export function partsText(
 }
 
 /** Turns the server's `usage` into one line, omitting anything absent. */
-export function statLine(
-  usage: Usage | null | undefined,
-  requestId: string | null,
-): string {
+export function statLine(usage: Usage | null | undefined): string {
   const parts: string[] = [];
   if (isNum(usage?.time_to_first_token_ms))
     parts.push(`TTFT ${fmtMs(usage.time_to_first_token_ms)}`);
@@ -182,20 +167,55 @@ export function statLine(
     if (isNum(usage.cached_tokens))
       parts.push(`cached ${fmtInt(usage.cached_tokens)} tok`);
   }
-  if (requestId) parts.push(requestId);
   return parts.join("  ·  ");
 }
 
-/** Flattens assistant-ui's parts back into the wire format. */
-function toWire(messages: readonly ThreadMessage[]): ChatMessage[] {
-  return historyToWire(
-    messages.map((message) => ({
-      role: message.role,
-      text: partsText(message.content).text,
-      failed:
-        message.status?.type === "incomplete" && message.status.reason === "error",
-    })),
-  );
+/** Flattens assistant-ui's messages into the turns `historyToWire` reads. */
+export function toTurns(messages: readonly ThreadMessage[]): HistoryTurn[] {
+  return messages.map((message) => ({
+    role: message.role,
+    text: partsText(message.content).text,
+    failed:
+      message.status?.type === "incomplete" && message.status.reason === "error",
+    files: message.role === "user" ? attachedTo(message) : [],
+    imageRequest: !!imageRequestIn(message.metadata.custom),
+  }));
+}
+
+/**
+ * A run answered by the image server instead of the model.
+ *
+ * The picture is redrawn through `readImage`, so what is saved with the
+ * chat is a file of a size the conversation store will take.
+ */
+async function* drawImage(
+  prompt: string,
+  request: ImageRequest,
+  signal: AbortSignal,
+): AsyncGenerator<ChatModelRunResult, void> {
+  const server = imageServer();
+  if (!server.base)
+    throw new Error("No image server is set. Add one on the Connect screen.");
+  yield { content: [], metadata: { custom: { [DRAWING_KEY]: true } } };
+  try {
+    const drawn = await generateImage(server, prompt, request.size, signal);
+    const image = await readImage(await (await fetch(drawn)).blob(), "The image");
+    yield {
+      content: [{ type: "image", image, filename: imageName(prompt) }],
+      status: { type: "complete", reason: "stop" },
+      metadata: { custom: {} },
+    };
+  } catch (cause) {
+    if (!signal.aborted) throw cause;
+  }
+}
+
+/** On an assistant turn while the image server works on it, and after a
+ * stop, which is what says an image was on its way. */
+export const DRAWING_KEY = "drawing";
+
+function imageName(prompt: string): string {
+  return prompt.replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 48) || "image";
 }
 
 /** A callback stream turned into something `for await` can drain. */
@@ -236,6 +256,10 @@ export type ChatDeps = {
    * default (`lib/think-gears.ts`).
    */
   think: () => ThinkWire;
+  /** Why the served model cannot be shown an image, or null. */
+  imageRefusal: () => string | null;
+  /** A file could not be added, and why; `null` once that is past. */
+  onFileError: (message: string | null) => void;
   /** `ms` when the stream has gone quiet, `null` when it came back. */
   onStall: (ms: number | null) => void;
   /**
@@ -247,14 +271,23 @@ export type ChatDeps = {
   onTransport: (transport: Transport) => void;
 };
 
-function makeAdapter(deps: ChatDeps): ChatModelAdapter {
+function makeAdapter(
+  deps: Omit<ChatDeps, "imageRefusal" | "onFileError">,
+): ChatModelAdapter {
   return {
     async *run({ messages, abortSignal, runConfig }) {
+      const asked = messages.filter((message) => message.role === "user").at(-1);
+      const request = imageRequestIn(asked?.metadata.custom);
+      if (asked && request) {
+        yield* drawImage(partsText(asked.content).text, request, abortSignal);
+        return;
+      }
+
       const sampling = deps.sampling();
       const wire: ChatMessage[] = [];
       if (sampling.system.trim())
         wire.push({ role: "system", content: sampling.system.trim() });
-      wire.push(...toWire(messages));
+      wire.push(...historyToWire(toTurns(messages)));
 
       // A continuation: the cut-off turn goes back as the trailing
       // assistant message, thought and all, and the server is asked to
@@ -393,7 +426,7 @@ function makeAdapter(deps: ChatDeps): ChatModelAdapter {
         // that chose to say nothing.
         const cutOff = finished?.finishReason === "length";
         const stats: AnswerStats = {
-          line: statLine(finished?.usage, id),
+          line: statLine(finished?.usage),
           requestId: id,
           outcome: cancelled ? "stopped-by-server" : cutOff ? "length" : "ok",
           usage: finished?.usage ?? null,
@@ -413,33 +446,9 @@ function makeAdapter(deps: ChatDeps): ChatModelAdapter {
         return;
       }
 
-      if (error instanceof Error && error.name === "AbortError") {
-        // A stopped generation is not a failure: the tokens that did
-        // arrive are kept, and the line says why there are no timings.
-        yield {
-          content: [
-            ...(reasoning
-              ? [{ type: "reasoning" as const, text: reasoning }]
-              : []),
-            {
-              type: "text" as const,
-              text: text || "_(stopped before any token arrived)_",
-            },
-          ],
-          status: { type: "incomplete", reason: "cancelled" },
-          metadata: {
-            custom: custom({
-              stats: {
-                line: "",
-                requestId,
-                outcome: "stopped-by-you",
-                usage: null,
-              } satisfies AnswerStats,
-            }),
-          },
-        } satisfies ChatModelRunResult;
-        return;
-      }
+      // Stopped, not failed: the tokens that did arrive are kept, and
+      // `statsOf` reads the rest from the message's status.
+      if (error instanceof Error && error.name === "AbortError") return;
 
       const message =
         error instanceof ApiError && error.isAuth
@@ -486,5 +495,13 @@ export function useFrinkRuntime(deps: ChatDeps) {
     }),
   );
 
-  return useLocalRuntime(adapter);
+  // eslint-disable-next-line react-hooks/refs -- as above
+  const [attachments] = useState(() =>
+    attachmentAdapter({
+      imageRefusal: () => ref.current.imageRefusal(),
+      onError: (message) => ref.current.onFileError(message),
+    }),
+  );
+
+  return useLocalRuntime(adapter, { adapters: { attachments } });
 }

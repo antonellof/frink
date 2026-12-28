@@ -72,6 +72,7 @@ import {
   fmtRate,
   isNum,
 } from "@/lib/format";
+import { fileKindOf, loadBody, projectorFor } from "@/lib/model-files";
 import { parseHfSource } from "@/lib/hf-source";
 import { cn } from "@/lib/utils";
 
@@ -302,7 +303,9 @@ export function ModelsScreen() {
   const loadModel = async (id: string) => {
     setLoadingId(id);
     try {
-      await act("Load", () => postJson(routes.adminModelsLoad, { id }));
+      await act("Load", () =>
+        postJson(routes.adminModelsLoad, loadBody(id, inventory?.models ?? [])),
+      );
     } finally {
       setLoadingId(null);
     }
@@ -440,7 +443,7 @@ export function ModelsScreen() {
               />
             </Field>
             <Field
-              label="file (name or glob) when the source names none"
+              label="File, if not named above"
               className="w-56"
               htmlFor="file"
             >
@@ -548,7 +551,7 @@ export function ModelsScreen() {
             }
           >
             {inventory.model_dir ? (
-              <>Download one below, or drop a file into that directory.</>
+              <>Download one above, or drop a file into that directory.</>
             ) : (
               <>
                 Set <code className="font-mono">FRINK_MODEL_PATH</code> or{" "}
@@ -586,12 +589,26 @@ export function ModelsScreen() {
               </thead>
               <tbody>
                 {visible.map((entry) => {
+                  const kind = fileKindOf(entry);
+                  const projector = projectorFor(entry, inventory.models);
                   return (
                     <Tr key={entry.id}>
                       <Td mono className="max-w-[22rem]">
                         <span className="block truncate" title={entry.path}>
                           {entry.id}
                         </span>
+                        {kind !== "model" || projector ? (
+                          <span
+                            className="block truncate font-sans text-2xs text-faint"
+                            title={projector ? `Loaded with ${projector.id}` : undefined}
+                          >
+                            {projector
+                              ? "reads images"
+                              : kind === "projector"
+                                ? "image projector, loaded with its model"
+                                : "not a text model"}
+                          </span>
+                        ) : null}
                       </Td>
                       <Td>{entry.quant || "—"}</Td>
                       <Td>{entry.arch || "—"}</Td>
@@ -624,7 +641,7 @@ export function ModelsScreen() {
                           >
                             Unload
                           </Button>
-                        ) : (
+                        ) : kind !== "model" ? null : (
                           <Button
                             variant="primary"
                             size="sm"

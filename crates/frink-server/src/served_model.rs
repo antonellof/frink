@@ -33,8 +33,9 @@ pub(crate) struct GgufModel {
     /// `--model-draft`, checked against this model when it was
     /// activated (`server_draft::ServerDraft::check`).
     pub(crate) draft: Option<server_draft::ServerDraft>,
-    /// `--mmproj`, when this is the model it was checked against at
-    /// startup (`media::projector_for`). `None` refuses an image.
+    /// The projector it was loaded with, by `--mmproj` at startup
+    /// (`media::projector_for`) or by `/admin/models/load`
+    /// (`media::projector_for_load`). `None` refuses an image.
     pub(crate) mmproj: Option<Arc<media::ImageEncoder>>,
 }
 
@@ -101,10 +102,18 @@ impl Model {
         }
     }
 
-    /// Whether an image reaches this model: a projector `--mmproj`
-    /// loaded for it (`/props`' `modalities.vision`).
+    /// Whether an image reaches this model: a projector was
+    /// loaded with it (`/props`' `modalities.vision`).
     pub(crate) fn has_vision(&self) -> bool {
-        matches!(self, Model::Gguf(m) if m.mmproj.is_some())
+        self.mmproj_path().is_some()
+    }
+
+    /// The file of the projector this model was loaded with.
+    pub(crate) fn mmproj_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Model::Gguf(m) => m.mmproj.as_ref().map(|encoder| encoder.path.as_path()),
+            _ => None,
+        }
     }
 
     pub(crate) fn chat_template(&self) -> chat_template::PromptTemplate {

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Frink Studio — the web frontend embedded in frink-server.",
+  "description": "Frink Studio — the web frontend for frink-server.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=20.19"

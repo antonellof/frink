@@ -337,6 +337,16 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/Mistral-Small-3.2-24B-Instruct-2506.json"),
             "mistral-small-3.2",
         ),
+        (
+            include_str!("../tests/llama_grammars/LFM2.5-8B-A1B.jinja"),
+            include_str!("../tests/llama_grammars/LFM2.5-8B-A1B.json"),
+            "lfm2.5",
+        ),
+        (
+            include_str!("../tests/llama_grammars/LFM2-8B-A1B.jinja"),
+            include_str!("../tests/llama_grammars/LFM2-8B-A1B.json"),
+            "lfm2",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -558,6 +568,22 @@ const DIFFER: &[&str] = &[
     "mistral-small-3.2/continue: thought and answer: 501",
     "mistral-small-3.2/continue: thought and answer, required: 501",
     "mistral-small-3.2/continue: closed thought, required: 501",
+    "lfm2.5/required: only one of the two waits for a trigger",
+    "lfm2.5/required, one call: only one of the two waits for a trigger",
+    "lfm2.5/named: only one of the two waits for a trigger",
+    "lfm2.5/continue: thought, required: only one of the two waits for a trigger",
+    "lfm2.5/continue: answer, required: only one of the two waits for a trigger",
+    "lfm2.5/continue: thought and answer, required: only one of the two waits for a trigger",
+    "lfm2.5/continue: closed thought, required: only one of the two waits for a trigger",
+    "lfm2/required: only one of the two waits for a trigger",
+    "lfm2/required, one call: only one of the two waits for a trigger",
+    "lfm2/named: only one of the two waits for a trigger",
+    "lfm2/continue: thought: 501",
+    "lfm2/continue: thought, required: 501",
+    "lfm2/continue: answer, required: only one of the two waits for a trigger",
+    "lfm2/continue: thought and answer: 501",
+    "lfm2/continue: thought and answer, required: 501",
+    "lfm2/continue: closed thought, required: 501",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -594,10 +620,6 @@ const FREE: &[&str] = &[
     "GigaChat3.1-10B-A1.8B",
     "IFM-K2-Horizon",
     "Kimi-K3",
-    "LFM2-8B-A1B",
-    "LFM2.5-8B-A1B",
-    "LFM2.5-Instruct",
-    "LFM2.5-VL",
     "MiniMax-M1",
     "NVIDIA-Nemotron-Nano-v2",
     "OVHaiLLM-Olala-v1.0-mini",

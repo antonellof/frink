@@ -78,7 +78,7 @@ impl JsonArgs {
 
 /// What one character did to a [`JsonReader`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     /// Part of the value.
     Take,
     /// Part of the value, once something after it is: whitespace, or an
@@ -99,7 +99,7 @@ enum Step {
 /// does not, and a reader that resumes does not read a long argument
 /// again for every token.
 #[derive(Debug)]
-struct JsonReader {
+pub(super) struct JsonReader {
     /// The open containers, by their closing bracket.
     open: Vec<char>,
     at: At,
@@ -207,11 +207,11 @@ pub(super) fn json_prefix(text: &str) -> (&str, bool) {
 }
 
 impl JsonReader {
-    fn is_unfed(&self) -> bool {
+    pub(super) fn is_unfed(&self) -> bool {
         self.at == At::Start
     }
 
-    fn step(&mut self, c: char) -> Step {
+    pub(super) fn step(&mut self, c: char) -> Step {
         match self.at {
             At::Str { key, escape } => self.string(c, key, escape),
             At::Number(number) => match number.step(c) {

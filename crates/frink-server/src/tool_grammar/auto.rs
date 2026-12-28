@@ -9,7 +9,7 @@
 //! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
 //! These rules are upstream's: Hermes/Qwen JSON blocks, Llama 3.x's bare
-//! JSON, Mistral Nemo's list, Ministral 3, Mistral Small 3.2, Kimi K2, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
+//! JSON, Mistral Nemo's list, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
 //! pairs, and the tags of GLM, Laguna, Spark, MiniMax-M2 and DeepSeek
 //! V3.2 and V4 ([`super::wire`]'s `tagged`). Every other one samples its calls freely under `auto`, and
 //! `docs/API.md` lists why.
@@ -123,7 +123,8 @@ impl AutoCalls {
             | ToolCallFormat::Gemma4
             | ToolCallFormat::Ling3
             | ToolCallFormat::KimiK2
-            | ToolCallFormat::MistralSmall32 => true,
+            | ToolCallFormat::MistralSmall32
+            | ToolCallFormat::Lfm2 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),
@@ -267,8 +268,9 @@ fn refused_upstream(e: &SchemaError) -> bool {
 /// `None` samples the call freely, for tools upstream can write a rule
 /// for and this server cannot: its schema converter refuses keywords
 /// llama.cpp's drops. A schema llama.cpp refuses as well is the 400
-/// llama-server answers with, but for Gemma 4: there llama.cpp's rule
-/// takes any arguments for a schema it cannot read, and so does this one.
+/// llama-server answers with, but for Gemma 4 and LFM2: there llama.cpp's
+/// rule takes any arguments for a schema it cannot read, and so does this
+/// one.
 pub(crate) fn build(
     _off: &OffWorker,
     auto: &AutoCalls,
@@ -276,7 +278,7 @@ pub(crate) fn build(
     parallel: bool,
     prompt: &str,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
-    let any_schema = auto.format == ToolCallFormat::Gemma4;
+    let any_schema = matches!(auto.format, ToolCallFormat::Gemma4 | ToolCallFormat::Lfm2);
     // One size for all of them, so that this stops where `compile` does.
     let mut size = GrammarSize::default();
     for tool in tools.iter().filter(|_| !any_schema) {

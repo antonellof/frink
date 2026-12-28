@@ -12,6 +12,8 @@ use super::*;
 
 mod unknown_parts;
 
+mod loading;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../frink-models/tests/fixtures")
 }
@@ -490,7 +492,10 @@ mod served {
             is_synthetic: false,
             chat_template: chat_template::PromptTemplate::from_source(Some(template), None, None),
             draft: None,
-            mmproj: Some(Arc::new(crate::media::ImageEncoder::new(tower))),
+            mmproj: Some(Arc::new(crate::media::ImageEncoder::new(
+                tower,
+                PathBuf::new(),
+            ))),
         });
         let mut state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
         let active = state.active.get_mut().unwrap().as_mut().unwrap();
@@ -637,7 +642,7 @@ mod served {
             panic!("the text fixture loads on the generic decoder");
         };
         let tower = VisionTower::open(fixture("idefics3_mmproj_tiny.gguf")).unwrap();
-        let encoder = crate::media::ImageEncoder::new(tower);
+        let encoder = crate::media::ImageEncoder::new(tower, PathBuf::new());
         let (prompt, _, rows) = golden(IDEFICS3);
         let images = IDEFICS3.images.iter().map(|name| {
             let png = std::fs::read(fixture(&format!("images/{name}.png"))).unwrap();

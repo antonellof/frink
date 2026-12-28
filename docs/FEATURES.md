@@ -249,7 +249,12 @@ fields are in [`API.md`](API.md), switches in [`CONFIG.md`](CONFIG.md).
 | Telemetry and elastic cache | `GET /v1/stats`, `GET /v1/requests`, `GET /v1/cache/status`, `POST /v1/cache/rebuild`. A request that arrives mid-rebuild is turned away, not queued |
 
 Frink Studio ([`ui/`](../ui)) is a separate app over HTTP;
-`frink-server` does not serve it, and `GET /` is a 404. Its chat can run
+`frink-server` does not serve it, and `GET /` is a 404. It loads any
+model in the inventory, with its projector when one lies beside it, sends
+images and text files with a message, and keeps chats on the server. It can
+ask a separate image server (any with OpenAI's `/v1/images/generations`,
+such as stable-diffusion.cpp's) for a picture; frink itself generates none
+([ADR 0012](adr/0012-generation-outside-llama-cpp.md)). Its chat can run
 a JavaScript or Python code block, or preview an HTML block, from an
 answer on an explicit click, in a sandbox in the browser (Python
 through Pyodide, with matplotlib figures shown; DOM code and HTML in a

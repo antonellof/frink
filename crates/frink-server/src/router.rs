@@ -132,7 +132,13 @@ pub(crate) fn protected_routes() -> Router<Arc<AppState>> {
         // the same key gate as the endpoint that generated the text it
         // stores. Routes and store both live in `conversations`.
         .merge(conversations::router())
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BYTES))
 }
+
+/// The largest request body, llama-server's: it leaves cpp-httplib's
+/// `CPPHTTPLIB_PAYLOAD_MAX_LENGTH` as it is. axum's own default is 2 MB,
+/// which one photo in an `image_url` part passes.
+pub(crate) const MAX_REQUEST_BYTES: usize = 100 * 1024 * 1024;
 
 pub(crate) fn axum_path(template: &str) -> String {
     let mut out = String::with_capacity(template.len());

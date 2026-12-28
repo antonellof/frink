@@ -91,6 +91,11 @@ pub struct ModelsResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadModelRequest {
     pub id: String,
+    /// The id of the multimodal projector (an mmproj GGUF, listed with
+    /// `arch: "clip"`) that lets this model read images: what
+    /// `--mmproj` is at startup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj: Option<String>,
 }
 
 /// `202` body for anything that starts a background job.

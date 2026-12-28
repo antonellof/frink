@@ -10,7 +10,10 @@ import { ChatScreen } from "@/screens/chat";
 import { ModelsScreen } from "@/screens/models";
 import { ActivityScreen } from "@/screens/activity";
 import { ConnectScreen } from "@/screens/connect";
+import { watchTheme } from "@/lib/theme";
 import "@/index.css";
+
+watchTheme();
 
 // `/` and `/ui` both land on Chat; `/ui/<screen>` deep links resolve
 // directly. A static host answers every one of these paths with the same

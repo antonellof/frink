@@ -496,12 +496,24 @@ pub(crate) async fn load_model(
             )
         }
     };
-    let Some(target) = found.into_iter().find(|d| d.id == id) else {
+    let Some(target) = found.iter().find(|d| d.id == id) else {
         return json_error(
             StatusCode::NOT_FOUND,
             &format!("no model with id '{id}' in the scanned model directories"),
             "not_found",
         );
+    };
+    let mmproj = match req.mmproj.as_deref().map(|id| find_projector(&found, id)) {
+        None => None,
+        Some(Ok(projector)) => Some(projector.path.display().to_string()),
+        Some(Err((status, why))) => {
+            let kind = if status == StatusCode::NOT_FOUND {
+                "not_found"
+            } else {
+                "invalid_request_error"
+            };
+            return json_error(status, &why, kind);
+        }
     };
 
     // One load at a time. Two concurrent loads would each allocate a
@@ -532,10 +544,36 @@ pub(crate) async fn load_model(
         // nothing awaits this handle, so a panic inside would otherwise
         // leave the task at `running` forever.
         let _guard = TaskGuard::new(Arc::clone(&task));
-        run_load_task(state_for_task, task, model_id, path);
+        run_load_task(state_for_task, task, model_id, path, mmproj);
     });
 
     (StatusCode::ACCEPTED, Json(TaskAccepted { task_id })).into_response()
+}
+
+/// The projector a load names, by its inventory id. A file that is no
+/// projector is the caller's mistake and is refused before the load: the
+/// model it was meant for would come up without its images.
+fn find_projector<'a>(
+    found: &'a [Discovered],
+    id: &str,
+) -> Result<&'a Discovered, (StatusCode, String)> {
+    let Some(projector) = found.iter().find(|d| d.id == id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("mmproj: no file with id '{id}' in the scanned model directories"),
+        ));
+    };
+    if projector.arch.as_deref() != Some("clip") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "mmproj: '{id}' is not a multimodal projector (its architecture is {}, a \
+                 projector's is clip)",
+                projector.arch.as_deref().unwrap_or("not stated")
+            ),
+        ));
+    }
+    Ok(projector)
 }
 
 /// The load worker. Runs on `spawn_blocking` -- `model::load_from_path`
@@ -547,7 +585,13 @@ pub(crate) async fn load_model(
 /// arrives mid-load discards the finished result instead of pretending
 /// the work stopped early. That costs the wasted load and keeps the
 /// reported state true.
-pub(crate) fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, path: String) {
+pub(crate) fn run_load_task(
+    state: Arc<AppState>,
+    task: Arc<Task>,
+    id: String,
+    path: String,
+    mmproj: Option<String>,
+) {
     struct Guard(Arc<AppState>);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -582,19 +626,28 @@ pub(crate) fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, p
         return;
     }
 
-    // A drafter or a paged store that cannot serve the new model refuses
-    // the swap, as the drafter would have refused the model at startup.
-    {
+    // A drafter, a paged store or a projector that cannot serve the new
+    // model refuses the swap, as it would have at startup.
+    let projector = {
         let target = crate::server_draft::generic_decoder(&loaded);
         let fits = crate::server_draft::check_swap(state.draft.as_ref(), target, &id)
-            .and_then(|()| crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id));
-        if let Err(e) = fits {
-            tracing::warn!("admin load of '{id}' refused: {e}");
-            state.set_last_load_error(Some((id, e.to_string())));
-            task.fail(e);
-            return;
+            .and_then(|()| crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id))
+            .and_then(|()| {
+                let conflicts = crate::media::Conflicts {
+                    draft: state.draft.is_some(),
+                };
+                crate::media::projector_for_load(&loaded, &path, mmproj.as_deref(), conflicts)
+            });
+        match fits {
+            Ok(projector) => projector,
+            Err(e) => {
+                tracing::warn!("admin load of '{id}' refused: {e}");
+                state.set_last_load_error(Some((id, e.to_string())));
+                task.fail(e);
+                return;
+            }
         }
-    }
+    };
     // The path this task resolved, not `FRINK_MODEL_PATH`: a swapped-in
     // model must be priced against its own weights, or the new model
     // would admit on the startup model's arithmetic.
@@ -606,6 +659,7 @@ pub(crate) fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, p
         // pages are the deployment's memory, not the model's.
         state.paged_kv.as_ref(),
         state.draft.as_ref(),
+        projector,
     );
     let previous = state.swap_active(Some(Arc::new(ActiveModel {
         id: Some(id.clone()),
@@ -686,6 +740,10 @@ pub(crate) async fn sleep(State(state): State<Arc<AppState>>) -> Response {
     *state.slept.lock().unwrap_or_else(|p| p.into_inner()) = Some(crate::SleptModel {
         id: active.id.clone(),
         path,
+        mmproj: active
+            .generative_opt()
+            .and_then(|model| model.mmproj_path())
+            .map(Path::to_path_buf),
         props: crate::props::snapshot(&active),
     });
     // After the record, so a wake between the two cannot find an empty
@@ -727,10 +785,11 @@ pub(crate) async fn wake_up(State(state): State<Arc<AppState>>) -> Response {
     }
     let id = slept.id.clone().unwrap_or_else(|| "<startup>".to_string());
     let path = slept.path.display().to_string();
+    let mmproj = slept.mmproj.map(|p| p.display().to_string());
     let task = state.tasks.create(TaskKind::Load, &id);
     let handle = task.clone();
     let inner = Arc::clone(&state);
-    tokio::task::spawn_blocking(move || run_load_task(inner, handle, id, path));
+    tokio::task::spawn_blocking(move || run_load_task(inner, handle, id, path, mmproj));
     // The record is cleared only once the load is under way, so a
     // failed wake leaves the server asleep and retryable rather than
     // awake with nothing loaded.
@@ -1040,6 +1099,36 @@ pub(crate) fn cancel_route() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a projector can be named as one: any other file is refused
+    /// before the load, and an unknown id is a 404 of its own.
+    #[test]
+    fn a_load_names_its_projector_by_inventory_id() {
+        let entry = |id: &str, arch: Option<&str>| Discovered {
+            id: id.into(),
+            path: PathBuf::from(id),
+            size_bytes: 0,
+            arch: arch.map(Into::into),
+            quant: None,
+            context_length: None,
+            param_count: None,
+        };
+        let found = [
+            entry("text", Some("qwen2vl")),
+            entry("mmproj", Some("clip")),
+            entry("image-model", None),
+        ];
+        assert_eq!(find_projector(&found, "mmproj").unwrap().id, "mmproj");
+        for (id, status, named) in [
+            ("text", StatusCode::BAD_REQUEST, "qwen2vl"),
+            ("image-model", StatusCode::BAD_REQUEST, "not stated"),
+            ("absent", StatusCode::NOT_FOUND, "absent"),
+        ] {
+            let (got, why) = find_projector(&found, id).unwrap_err();
+            assert_eq!(got, status, "{id}");
+            assert!(why.contains(named), "{why}");
+        }
+    }
 
     #[test]
     fn the_axum_cancel_pattern_matches_the_published_template() {

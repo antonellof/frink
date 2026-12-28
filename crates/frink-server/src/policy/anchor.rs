@@ -328,6 +328,7 @@ mod tests {
             ToolCallFormat::Gemma4,
             ToolCallFormat::KimiK2,
             ToolCallFormat::MistralSmall32,
+            ToolCallFormat::Lfm2,
         ] {
             assert_eq!(
                 resolve_anchor_token(format.opener(), |_| vec![7]),

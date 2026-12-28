@@ -131,7 +131,7 @@ pub(crate) fn install(
     );
     PROJECTOR
         .set(Projector {
-            encoder: Arc::new(ImageEncoder::new(tower)),
+            encoder: Arc::new(ImageEncoder::new(tower, canonical(Path::new(&path)))),
             model_path,
         })
         .map_err(|_| anyhow::anyhow!("--mmproj was installed twice"))
@@ -184,14 +184,34 @@ fn check(
     Ok(tower)
 }
 
-/// The projector for the checkpoint at `path`: the one `--mmproj`
-/// loaded, when `path` is the model it was checked against at startup.
-/// A model `/admin/models/load` swaps in gets none, since nothing
-/// checked the projector against it.
+/// The projector `--mmproj` loaded, when `path` is the model it was
+/// checked against at startup.
 pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<ImageEncoder>> {
     let projector = PROJECTOR.get()?;
     let path = canonical(Path::new(path?));
     (path == projector.model_path).then(|| Arc::clone(&projector.encoder))
+}
+
+/// The projector for a model `/admin/models/load` brings in: the file at
+/// `mmproj`, held to every check `--mmproj` is held to at startup, else
+/// the startup model's own when `path` is that model again. A model
+/// loaded with neither has none.
+pub(crate) fn projector_for_load(
+    loaded: &crate::model::LoadedModel,
+    path: &str,
+    mmproj: Option<&str>,
+    conflicts: Conflicts,
+) -> anyhow::Result<Option<Arc<ImageEncoder>>> {
+    let startup = projector_for(Some(path));
+    let Some(mmproj) = mmproj else {
+        return Ok(startup);
+    };
+    let file = canonical(Path::new(mmproj));
+    if let Some(same) = startup.filter(|encoder| encoder.path == file) {
+        return Ok(Some(same));
+    }
+    let tower = check(loaded, Some(path), mmproj, conflicts)?;
+    Ok(Some(Arc::new(ImageEncoder::new(tower, file))))
 }
 
 /// Where a projector's encoder runs: `--mmproj-offload` and `-dev` as
@@ -744,10 +764,9 @@ fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &ImageEncoder),
         return Err(DecodeError::Unsupported(match image_backend_refusal() {
             Some(why) => format!("image input is not supported: {why}"),
             None => "image input is not supported: no multimodal projector is loaded for \
-                     this model. Start frink-server with --mmproj FILE beside -m (a projector \
-                     serves the model it was started with, not one /admin/models/load swaps \
-                     in)"
-            .into(),
+                     this model. Start frink-server with --mmproj FILE beside -m, or name \
+                     the projector as `mmproj` in the /admin/models/load that loads the model"
+                .into(),
         }));
     };
     Ok((m, encoder))
