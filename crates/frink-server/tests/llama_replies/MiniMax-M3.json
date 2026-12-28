@@ -70,5 +70,756 @@
       "content": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
       "calls": []
     }
+  },
+  "one call": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.rs\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.rs\"}"
+        }
+      ]
+    }
+  },
+  "typed arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.rs\",\"lines\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.rs\",\"lines\":3}"
+        }
+      ]
+    }
+  },
+  "a string kept as written": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"018956\",\"text\":\"  a\\n  b\\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"018956\",\"text\":\"  a\\n  b\\n\"}"
+        }
+      ]
+    }
+  },
+  "two calls": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"b\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"b\"}"
+        }
+      ]
+    }
+  },
+  "text before a call": {
+    "whole": {
+      "reasoning": "",
+      "content": "Let me.\n",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Let me.\n",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    }
+  },
+  "text after a call": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-minimax-m3 format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-minimax-m3 format"
+    }
+  },
+  "a thought and a call": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "\n\n",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "\n\n",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    }
+  },
+  "no arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{}"
+        }
+      ]
+    }
+  },
+  "an empty string": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"\"}"
+        }
+      ]
+    }
+  },
+  "another tag in a string": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"]<]minimax[>[<b>x]<]minimax[>[</b>\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"]<]minimax[>[<b>x]<]minimax[>[</b>\"}"
+        }
+      ]
+    }
+  },
+  "angle brackets in a string": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"<path>x</path>\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"<path>x</path>\"}"
+        }
+      ]
+    }
+  },
+  "a list of strings": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"list\":[\"a\",\"007\",\" b \"]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"list\":[\"a\",\"007\",\" b \"]}"
+        }
+      ]
+    }
+  },
+  "a list of one": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"list\":[\"a\"]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"list\":[\"a\"]}"
+        }
+      ]
+    }
+  },
+  "an empty list": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"list\":[]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"list\":[]}"
+        }
+      ]
+    }
+  },
+  "a list of numbers": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"nums\":[1,2]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"nums\":[1,2]}"
+        }
+      ]
+    }
+  },
+  "an object": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"obj\":{\"zip\":\"018956\",\"n\":4}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"obj\":{\"zip\":\"018956\",\"n\":4}}"
+        }
+      ]
+    }
+  },
+  "a list in an object": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"obj\":{\"zip\":\"1\",\"tags\":[\"2\",\"x\"]}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"obj\":{\"zip\":\"1\",\"tags\":[\"2\",\"x\"]}}"
+        }
+      ]
+    }
+  },
+  "a list of objects": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"rows\":[{\"a\":\"1\",\"b\":true},{\"a\":\"y\"}]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"rows\":[{\"a\":\"1\",\"b\":true},{\"a\":\"y\"}]}"
+        }
+      ]
+    }
+  },
+  "a list of lists": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"grid\":[[1,2],[3],[]]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"grid\":[[1,2],[3],[]]}"
+        }
+      ]
+    }
+  },
+  "either, a number": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"either\":5}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"either\":5}"
+        }
+      ]
+    }
+  },
+  "either, a list": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"either\":[\"5\"]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"either\":[\"5\"]}"
+        }
+      ]
+    }
+  },
+  "a free list": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"free\":[1,true,\"x\",{\"a\": 1}]}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"free\":[1,true,\"x\",{\"a\": 1}]}"
+        }
+      ]
+    }
+  },
+  "an object or null": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"opt\":{\"x\":1}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"opt\":{\"x\":1}}"
+        }
+      ]
+    }
+  },
+  "null for an object": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"opt\":null}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"opt\":{"
+        }
+      ],
+      "error": "Invalid diff: '{\"opt\":{' not found at start of '{\"opt\":n'"
+    }
+  },
+  "an object with nothing": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"opt\":{}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"opt\":{}}"
+        }
+      ]
+    }
+  },
+  "a string or a number": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"pair\":\"5\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "nest",
+          "arguments": "{\"pair\":\"5\"}"
+        }
+      ]
+    }
+  },
+  "anything": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":{\"a\": [1]}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":{\"a\": [1]}}"
+        }
+      ]
+    }
+  },
+  "a string or null": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"null\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"null\"}"
+        }
+      ]
+    }
+  },
+  "a string from a list": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"pick\":\"1\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"pick\":\"1\"}"
+        }
+      ]
+    }
+  },
+  "an open object": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"obj\":{\"a\": 1}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"obj\":{\"a\": 1}}"
+        }
+      ]
+    }
+  },
+  "a number": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":5.0}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":5.0}"
+        }
+      ]
+    }
+  },
+  "a flag": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":false}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":false}"
+        }
+      ]
+    }
+  },
+  "a reference": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"ref\":5}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"ref\":5}"
+        }
+      ]
+    }
+  },
+  "a word for a number": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":true}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":true}"
+        }
+      ]
+    }
   }
 }

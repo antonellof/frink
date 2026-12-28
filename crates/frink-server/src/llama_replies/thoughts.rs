@@ -6,7 +6,8 @@ use super::*;
 
 /// Sabotage: ask `ReasoningFormat::infer` alone in
 /// `PromptTemplate::reasoning_format`, or leave `ThoughtTags::used` out of
-/// what the template implies; the thought stays in `content`.
+/// what the template implies; the thought stays in `content`. MiniMax-M3's
+/// cases hold its calls too: return `None` from `m3_read`.
 #[test]
 fn a_thought_is_read_under_a_name_that_says_nothing() {
     let think = include_str!("../../tests/llama_replies/think_cases.json");
@@ -29,7 +30,18 @@ fn a_thought_is_read_under_a_name_that_says_nothing() {
         "]~b]ai\n",
         include_str!("../../tests/llama_replies/minimax_m3_cases.json"),
         include_str!("../../tests/llama_replies/MiniMax-M3.json"),
-        &[],
+        // Its parser fails what its grammar would not have let through.
+        &[(
+            "text after a call",
+            Reply {
+                content: "Done.".to_string(),
+                calls: vec![Call {
+                    name: "write_file".to_string(),
+                    arguments: r#"{"path":"a"}"#.to_string(),
+                }],
+                ..Reply::default()
+            },
+        )],
     );
 }
 

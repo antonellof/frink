@@ -1876,11 +1876,12 @@ llama.cpp's own rule:
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
 | GLM 4.6 and 4.7, Laguna, Spark 2.5 | `<tool_call>` | the name and one `<arg_key>`, `<arg_value>` pair per argument; more blocks with `parallel_tool_calls` |
 | MiniMax-M2 | `<minimax:tool_call>` and a newline | one `<invoke>` with its `<parameter>`s; more in the same block, after `, `, with `parallel_tool_calls` |
+| MiniMax-M3 | `]<]minimax[>[<tool_call>` | one invoke with an element per argument, nested for objects and arrays; more in the same block with `parallel_tool_calls` |
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
-- On GLM, Laguna, Spark, MiniMax-M2 and DeepSeek, the newlines between the
-  tags are the ones the template writes. The required arguments come first,
+- On GLM, Laguna, Spark and MiniMax-M2 the newlines between the tags are the
+  ones the template writes. On these, DeepSeek and MiniMax-M3 the required arguments come first,
   in the schema's order. One that may be a string is free text up to its
   closing tag, so its `enum`, `pattern` or length is not enforced; every
   other one, and one of no stated type, is JSON.
@@ -1911,7 +1912,7 @@ llama-server constrains them:
 
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- Ling 3, MiniMax-M3 and Mistral Small 3.2: llama.cpp's rule
+- Ling 3 and Mistral Small 3.2: llama.cpp's rule
   holds whitespace, argument order or ids that frink's description of the
   format does not.
 - Templates whose calls frink does not read, such as Hy3, Kimi, LFM2,
