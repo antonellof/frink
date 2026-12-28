@@ -23,5 +23,6 @@ instead of an integration and 5,400 of its lines were never called.
 
 ## Consequences
 
-The largest files today (`frink-server/src/lib.rs` and `generate.rs`) are
-each split before their next feature.
+The files still past the limit are listed in
+`crates/frink-models/tests/file_sizes.rs`. Each is split before its next
+feature, and the list only shrinks.

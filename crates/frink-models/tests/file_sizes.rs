@@ -61,8 +61,6 @@ const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-server/src/chat_template.rs",
     "crates/frink-server/src/cli/mod.rs",
     "crates/frink-server/src/conversations.rs",
-    "crates/frink-server/src/generate.rs",
-    "crates/frink-server/src/lib.rs",
     "crates/frink-server/src/openai_extra.rs",
     "crates/frink-server/src/policy/parser/reasoning.rs",
     "crates/frink-server/src/policy/parser/tool_call.rs",
