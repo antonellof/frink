@@ -40,8 +40,20 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   from a separate image server; rename, export and search of chats; light and
   dark themes; keyboard shortcuts.
 
+### Changed
+
+- A reply's `model` is the loaded model's name on `/v1/chat/completions`,
+  `/v1/completions`, `/v1/responses` and `/v1/messages`, as in llama-server.
+  It repeated the request's.
+
 ### Fixed
 
+- **After a model swap, a repeated request could be answered by the model that
+  was swapped out.** The response cache was keyed by the name the request gave.
+  It is now keyed by the load. It only holds unstreamed chat replies at
+  temperature 0 or with a fixed seed.
+- `/v1/chat/completions` refused a request without `model`. It is not read, as
+  in llama-server.
 - **A request over 2 MB was a 413**, so most photos were refused. The limit is
   100 MiB, as in llama-server.
 - A model with an mmproj file beside it no longer logs that image input is not
@@ -49,7 +61,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - In Studio, an answer stopped by hand kept no sign of it and offered no
   Continue, and a reply saved after a switch of chats could redirect the next
   message to the wrong one.
-
 - **A tool conversation with Mistral Nemo failed on its second turn.** A
   call was returned with the id `call_0` and not the one the model wrote,
   and the template refuses a replayed call with any other, so the request
