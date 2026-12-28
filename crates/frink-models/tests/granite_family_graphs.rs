@@ -89,7 +89,7 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, graph_caches, graph_fixture_path, kl_vs_golden,
+    assert_all_three_paths_match, assert_kl, graph_caches, graph_fixture_path, kl_vs_golden,
     load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::{LoadError, ModelConfig, RopeLayout};
@@ -370,10 +370,7 @@ fn every_granite_row_agrees_with_llama_cpp_in_kl() {
         let kl = kl_vs_golden(&got, golden(arch));
         let worst = worst_vs(&got, golden(arch));
         println!("{arch}: KL(llama.cpp || frink) = {kl:.3e}, max |dlogit| = {worst:.3e}");
-        assert!(
-            kl < 1e-9,
-            "`{arch}` KL {kl} is far above float32 accumulation noise"
-        );
+        assert_kl(arch, kl, 1e-9);
     }
 }
 

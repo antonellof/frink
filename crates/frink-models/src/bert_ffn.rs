@@ -3,8 +3,8 @@
 //! (`frink_core::ggml_gelu`, #969).
 
 use crate::bert_encoder::BertFfn;
+use frink_core::ggml_f32::silu_row;
 use frink_core::ggml_gelu::{vec_gelu, GeluTable};
-use frink_core::matmul::silu;
 
 impl BertFfn {
     /// `ffn_down`'s input. `up` is `ffn_up`'s output and `gate`
@@ -15,35 +15,41 @@ impl BertFfn {
                 vec_gelu(&mut up);
                 up
             }
-            BertFfn::SwigluPar | BertFfn::SwigluFusedUp => gated(up, gate, n_ff, silu),
+            BertFfn::SwigluPar | BertFfn::SwigluFusedUp => gated(up, gate, n_ff, silu_row),
             BertFfn::GegluPar | BertFfn::GegluFusedUp => {
                 let table = GeluTable::host();
-                gated(up, gate, n_ff, |x| table.at(x))
+                gated(up, gate, n_ff, |row| {
+                    row.iter().map(|&x| table.at(x)).collect()
+                })
             }
         }
     }
 }
 
-/// `act(gate) * up`. With no `gate`, each row of `up` is `2 * n_ff` wide
+/// `act(gate) * up`, `act` over one row of the gate at a time, as ggml's
+/// nodes run it (where a row ends decides which SiLU values are left over
+/// from its lanes, [`silu_row`]). With no `gate`, each row of `up` is `2 * n_ff` wide
 /// and its first half is the gate (`ggml_swiglu`, `ggml_geglu`).
 fn gated(
     mut up: Vec<f32>,
     gate: Option<&[f32]>,
     n_ff: usize,
-    act: impl Fn(f32) -> f32,
+    act: impl Fn(&[f32]) -> Vec<f32>,
 ) -> Vec<f32> {
     let Some(gate) = gate else {
         let rows = up.chunks_exact(2 * n_ff);
         return rows
             .flat_map(|row| {
                 let (gate, up) = row.split_at(n_ff);
-                gate.iter().zip(up).map(|(&g, u)| act(g) * u)
+                act(gate).into_iter().zip(up).map(|(g, u)| g * u)
             })
             .collect();
     };
     assert_eq!(gate.len(), up.len(), "one gate value a hidden value");
-    for (u, &g) in up.iter_mut().zip(gate) {
-        *u *= act(g);
+    for (up, gate) in up.chunks_exact_mut(n_ff).zip(gate.chunks_exact(n_ff)) {
+        for (u, g) in up.iter_mut().zip(act(gate)) {
+            *u *= g;
+        }
     }
     up
 }
@@ -76,9 +82,26 @@ mod tests {
         assert_eq!(fused, want);
     }
 
+    /// The SiLU is `ggml_vec_swiglu_f32`'s over one row of `n_ff`: a row of
+    /// six has values left over from its lanes, whichever row it is.
+    ///
+    /// Sabotage: hand `act` the whole gate.
+    #[test]
+    fn a_swiglu_row_ends_where_ggmls_does() {
+        let gate: Vec<f32> = (0..600).map(|i| (i as f32 * 0.37).sin() * 4.0).collect();
+        let want: Vec<f32> = gate.chunks(6).flat_map(silu_row).collect();
+        assert_ne!(want, silu_row(&gate), "the row length changes nothing here");
+        let ones = vec![1.0; gate.len()];
+        assert_eq!(BertFfn::SwigluPar.activate(ones, Some(&gate), 6), want);
+        let rows = gate.chunks(6);
+        let fused = rows.flat_map(|g| g.iter().copied().chain([1.0; 6]));
+        let fused = BertFfn::SwigluFusedUp.activate(fused.collect(), None, 6);
+        assert_eq!(fused, want);
+    }
+
     #[test]
     fn a_swiglu_form_gates_with_silu() {
-        let want = vec![silu(0.7) * 2.0];
+        let want = vec![silu_row(&[0.7])[0] * 2.0];
         let par = BertFfn::SwigluPar.activate(vec![2.0], Some(&[0.7]), 1);
         assert_eq!(par, want);
         let fused = BertFfn::SwigluFusedUp.activate(vec![0.7, 2.0], None, 1);

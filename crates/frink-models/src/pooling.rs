@@ -30,14 +30,21 @@
 //! `/v1/embeddings` request against a reranker checkpoint refuses here,
 //! deliberately, and that is what sends the caller to `/v1/rerank`.
 
+use frink_core::ggml_f32::mul_mat_dot;
 use thiserror::Error;
+
+/// The columns of `build_inp_mean`'s matrix (`llm_graph_n_pooled`, 64 in a
+/// default context, one of them used). The count picks the product's
+/// kernel, and so its order of sums.
+const MEAN_COLUMNS: usize = 64;
 
 /// `enum llama_pooling_type`, by its wire values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolingType {
     /// No pooling: every token's hidden state is returned.
     None,
-    /// Arithmetic mean over the sequence.
+    /// Arithmetic mean over the sequence: `ggml_mul_mat` of each channel
+    /// by a column of `1 / n_tokens`.
     Mean,
     /// The first token's row. What BERT/BGE checkpoints use, because
     /// their `[CLS]` position is the one the model was trained to put
@@ -160,17 +167,11 @@ pub fn pool(hidden: &[f32], n_embd: usize, ty: PoolingType) -> Result<Vec<f32>, 
         PoolingType::Cls => hidden[..n_embd].to_vec(),
         PoolingType::Last => hidden[(n_tokens - 1) * n_embd..].to_vec(),
         PoolingType::Mean => {
-            let mut out = vec![0.0f32; n_embd];
-            for row in hidden.chunks_exact(n_embd) {
-                for (o, v) in out.iter_mut().zip(row) {
-                    *o += *v;
-                }
-            }
-            let inv = 1.0 / n_tokens as f32;
-            for o in out.iter_mut() {
-                *o *= inv;
-            }
-            out
+            let weights = vec![1.0 / n_tokens as f32; n_tokens];
+            let dot = mul_mat_dot(n_embd, MEAN_COLUMNS, n_tokens);
+            let channel =
+                |c| -> Vec<f32> { hidden.iter().skip(c).step_by(n_embd).copied().collect() };
+            (0..n_embd).map(|c| dot(&channel(c), &weights)).collect()
         }
         PoolingType::Rank => return Err(PoolingError::Unimplemented),
     })
@@ -195,6 +196,26 @@ pub fn l2_normalize(v: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MEAN is `ggml_mul_mat` by a column of `1 / n`: each value is
+    /// weighed before it is added, in the kernel's lanes. It is not the
+    /// running sum divided at the end.
+    ///
+    /// Sabotage: sum the rows, then scale.
+    #[test]
+    fn mean_is_the_product_by_a_column_of_weights() {
+        let (n, width) = (23, 8);
+        let hidden: Vec<f32> = (0..n * width).map(|i| (i as f32 * 0.71).sin()).collect();
+        let weights = vec![1.0 / n as f32; n];
+        let column = |c: usize| -> Vec<f32> { (0..n).map(|t| hidden[t * width + c]).collect() };
+        let dot = mul_mat_dot(width, MEAN_COLUMNS, n);
+        let want: Vec<f32> = (0..width).map(|c| dot(&column(c), &weights)).collect();
+        let summed: Vec<f32> = (0..width)
+            .map(|c| column(c).iter().sum::<f32>() * (1.0 / n as f32))
+            .collect();
+        assert_ne!(want, summed, "the two forms agree on this input");
+        assert_eq!(pool(&hidden, width, PoolingType::Mean).unwrap(), want);
+    }
 
     #[test]
     fn cls_takes_the_first_row_and_last_takes_the_last() {
