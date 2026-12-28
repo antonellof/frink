@@ -19,30 +19,22 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-28
+
 ### Added
 
 - **A library API.** `frink_inference::Model` loads a GGUF and generates,
   streams or chats. At the same settings it gives the text `frink run`
   gives.
-- **Llama 3.1, 3.2 and 3.3 tool calls are held to their schema under
-  `tool_choice: "auto"`** (#898), with llama.cpp's grammar and triggers. A
-  call may also follow text now; it was returned as text there.
-- **So are the calls of GLM 4.6 and 4.7, Laguna, Spark 2.5, MiniMax-M2 and
-  DeepSeek V3.2 and V4** (#898). The text between the tags is measured on
-  the template, as llama.cpp measures it.
-- **So are Mistral Nemo's** (#898), and its list is recognised by the
-  template, not only by the served name. Text after the list is returned; it
-  was dropped.
-- **So are MiniMax-M3's** (#898), nested objects and arrays included. Its
-  arguments are read by the tool's schema at every level: one behind a
-  `$ref` or of no stated type came back as a string, and text that held a
-  tag came back as an object.
+- **Tool calls under `tool_choice: "auto"` are held to their schema on more
+  models** (#898), with llama.cpp's grammars: Llama 3.1, 3.2 and 3.3, GLM
+  4.6 and 4.7, Laguna, Spark 2.5, MiniMax-M2 and M3, DeepSeek V3.2 and V4,
+  and Mistral Nemo.
 
 ### Changed
 
 - `frink_core::weight_matrix::default_cpu_int_dot_on` is a safe function
   and no longer writes `FRINK_CPU_INT_DOT` into the environment.
-
 - **A sampled token no longer allocates vocabulary-sized buffers.** The
   sampler keeps its copy of the logits, its candidate list and its
   distribution from one token to the next. The tokens drawn are the same.
@@ -74,6 +66,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   wrote V3.2's.
 - On GLM and MiniMax an argument that may be a string is a string: one
   typed `["string", "integer"]` came back as a number.
+- MiniMax-M3's arguments are read by the tool's schema at every level. One
+  behind a `$ref` or of no stated type came back as a string, and text that
+  held a tag came back as an object.
+- Mistral Nemo's list is recognised by the template, and text after it is
+  returned. A call after text on Llama 3 is a call.
 - A stream removed closing tags such as `</parameter>` from an answer that
   made no call.
 - Loading a model leaked its name and its list of assumed fields. The
