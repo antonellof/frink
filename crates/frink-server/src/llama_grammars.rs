@@ -312,6 +312,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/deepseek-ai-DeepSeek-V4.json"),
             "deepseek-v4",
         ),
+        (
+            include_str!("../tests/llama_grammars/mistralai-Mistral-Nemo-Instruct-2407.jinja"),
+            include_str!("../tests/llama_grammars/mistralai-Mistral-Nemo-Instruct-2407.json"),
+            "nemo",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -473,6 +478,21 @@ const DIFFER: &[&str] = &[
     "deepseek-v4/continue: answer, required: only one of the two waits for a trigger",
     "deepseek-v4/continue: thought and answer, required: only one of the two waits for a trigger",
     "deepseek-v4/continue: closed thought, required: only one of the two waits for a trigger",
+    "nemo/schema: integer range: free",
+    "nemo/schema: unanchored pattern: free",
+    "nemo/schema: broken pattern: free",
+    "nemo/schema: email format: free",
+    "nemo/schema: allOf: free",
+    "nemo/schema: not: free",
+    "nemo/required: only one of the two waits for a trigger",
+    "nemo/required, one call: only one of the two waits for a trigger",
+    "nemo/named: only one of the two waits for a trigger",
+    "nemo/continue: thought: 501",
+    "nemo/continue: thought, required: 501",
+    "nemo/continue: answer, required: only one of the two waits for a trigger",
+    "nemo/continue: thought and answer: 501",
+    "nemo/continue: thought and answer, required: 501",
+    "nemo/continue: closed thought, required: 501",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -527,7 +547,6 @@ const FREE: &[&str] = &[
     "llm-jp-llm-jp-4.1-8b-thinking",
     "meetkai-functionary-medium-v3.1",
     "meetkai-functionary-medium-v3.2",
-    "mistralai-Mistral-Nemo-Instruct-2407",
     "moonshotai-Kimi-K2",
     "muse-glimmer",
     "muse-spark",

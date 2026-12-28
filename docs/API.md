@@ -1870,6 +1870,7 @@ llama.cpp's own rule:
 |---|---|---|
 | Hermes / Qwen (Qwen2.5, Qwen3, QwQ, Hermes, Granite 4, MiMo, Reka, Bielik) | `<tool_call>` and a newline | `{"name": …, "arguments": …}` and `</tool_call>`; more blocks may follow, and with `parallel_tool_calls` several objects in one block |
 | Llama 3.1, 3.2, 3.3 | `{"name":`, spaced or not, or `{"type": "function",` | the rest of `{"name": …, "parameters": …}`, repeated after commas with `parallel_tool_calls` |
+| Mistral Nemo | `[TOOL_CALLS]` | a list of `{"name": …, "arguments": …, "id": …}`, more than one with `parallel_tool_calls` |
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
@@ -1910,7 +1911,7 @@ llama-server constrains them:
 
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- Ling 3, MiniMax-M3, Mistral Nemo and Mistral Small 3.2: llama.cpp's rule
+- Ling 3, MiniMax-M3 and Mistral Small 3.2: llama.cpp's rule
   holds whitespace, argument order or ids that frink's description of the
   format does not.
 - Templates whose calls frink does not read, such as Hy3, Kimi, LFM2,

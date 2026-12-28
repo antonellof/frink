@@ -1,0 +1,416 @@
+{
+  "default": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\n"
+  },
+  "parallel": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\n"
+  },
+  "one call": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) space \"]\" space \"\"\n"
+  },
+  "schema: no parameters": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: empty": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: object only": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "array ::= \"[\" space ( value (\",\" space value)* )? space \"]\"\nboolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nobject ::= \"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= object\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\nvalue ::= object | array | string | number | boolean | null\n"
+  },
+  "schema: closed object": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space string\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: open object": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "array ::= \"[\" space ( value (\",\" space value)* )? space \"]\"\nboolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nobject ::= \"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv ( \",\" space ( tool-0-schema-additional-kv ( \",\" space tool-0-schema-additional-kv )* ) )? space \"}\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space string\ntool-0-schema-additional-k ::= [\"] ( [a] char+ | [^\"a] char* )? [\"]\ntool-0-schema-additional-kv ::= tool-0-schema-additional-k \":\" space value\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\nvalue ::= object | array | string | number | boolean | null\n"
+  },
+  "schema: scalars": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "boolean ::= (\"true\" | \"false\")\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv \",\" space tool-0-schema-b-kv ( \",\" space ( tool-0-schema-c-kv ) )? space \"}\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space number\ntool-0-schema-b-kv ::= \"\\\"b\\\"\" space \":\" space boolean\ntool-0-schema-c-kv ::= \"\\\"c\\\"\" space \":\" space null\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: all optional": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "boolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space  (tool-0-schema-a-kv tool-0-schema-a-rest | tool-0-schema-b-kv tool-0-schema-b-rest | tool-0-schema-c-kv )? space \"}\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space string\ntool-0-schema-a-rest ::= ( \",\" space tool-0-schema-b-kv )? tool-0-schema-b-rest\ntool-0-schema-b-kv ::= \"\\\"b\\\"\" space \":\" space integer\ntool-0-schema-b-rest ::= ( \",\" space tool-0-schema-c-kv )?\ntool-0-schema-c-kv ::= \"\\\"c\\\"\" space \":\" space boolean\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: enum": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= (\"\\\"x\\\"\" | \"\\\"y z\\\"\")\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: const": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= \"\\\"x\\\"\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: array": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= \"[\" space (string (\",\" space string)*)? space \"]\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: bounded array": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= \"[\" space integer (\",\" space integer){0,2} space \"]\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: nested": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= \"{\" space tool-0-schema-a-b-kv space \"}\"\ntool-0-schema-a-b-kv ::= \"\\\"b\\\"\" space \":\" space integer\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: anyOf": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= string | null\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: type list": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= string | null\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: untyped property": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "array ::= \"[\" space ( value (\",\" space value)* )? space \"]\"\nboolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nobject ::= \"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= value\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\nvalue ::= object | array | string | number | boolean | null\n"
+  },
+  "schema: integer range": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= ([1-9] | ([1] [0-9] | [2] \"0\"))\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: string length": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= \"\\\"\" char{1,4} \"\\\"\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: described": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space string\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: local ref": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= integer\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: pattern": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= \"\\\"\" (tool-0-schema-a-1{2,2}) \"\\\"\"\ntool-0-schema-a-1 ::= [a-c]\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: unanchored pattern": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= string\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: broken pattern": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= string\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: email format": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space string\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: date format": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "date ::= [0-9]{4} \"-\" ( \"0\" [1-9] | \"1\" [0-2] ) \"-\" ( \"0\" [1-9] | [1-2] [0-9] | \"3\" [0-1] )\ndate-string ::= \"\\\"\" date \"\\\"\"\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= date-string\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: allOf": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: not": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "array ::= \"[\" space ( value (\",\" space value)* )? space \"]\"\nboolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nobject ::= \"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-a-kv space \"}\"\ntool-0-schema-a ::= value\ntool-0-schema-a-kv ::= \"\\\"a\\\"\" space \":\" space tool-0-schema-a\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\nvalue ::= object | array | string | number | boolean | null\n"
+  },
+  "schema: dangling ref": {
+    "error": "Unable to generate parser for this template. Automatic parser generation failed: JSON schema error at #/properties/a: cannot resolve $ref #/nope, nope not found"
+  },
+  "schema: remote ref": {
+    "error": "Unable to generate parser for this template. Automatic parser generation failed: JSON schema error at #/properties/a: unsupported $ref https://example.com/x.json, only references into the same document are supported"
+  },
+  "schema: unknown type": {
+    "error": "Unable to generate parser for this template. Automatic parser generation failed: JSON schema error at #: unrecognized type banana"
+  },
+  "schema: unknown property type": {
+    "error": "Unable to generate parser for this template. Automatic parser generation failed: JSON schema error at #/properties/a: unrecognized type any"
+  },
+  "schema: not an object": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space string space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "required": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-281? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\nuntil-281 ::= | [\\[] until-281-01 | [^\\[] until-281\nuntil-281-01 ::= | [\\[] until-281-01 | [T] until-281-02 | [^T\\[] until-281\nuntil-281-02 ::= | [\\[] until-281-01 | [O] until-281-03 | [^O\\[] until-281\nuntil-281-03 ::= | [\\[] until-281-01 | [O] until-281-04 | [^O\\[] until-281\nuntil-281-04 ::= | [\\[] until-281-01 | [L] until-281-05 | [^L\\[] until-281\nuntil-281-05 ::= | [\\[] until-281-01 | [_] until-281-06 | [^\\[_] until-281\nuntil-281-06 ::= | [\\[] until-281-01 | [C] until-281-07 | [^C\\[] until-281\nuntil-281-07 ::= | [\\[] until-281-01 | [A] until-281-08 | [^A\\[] until-281\nuntil-281-08 ::= | [\\[] until-281-01 | [L] until-281-09 | [^L\\[] until-281\nuntil-281-09 ::= | [\\[] until-281-01 | [L] until-281-10 | [^L\\[] until-281\nuntil-281-10 ::= | [\\[] until-281-01 | [S] until-281-11 | [^S\\[] until-281\nuntil-281-11 ::= | [\\[] until-281-01 | [^\\[\\]] until-281\n",
+    "prompt": ""
+  },
+  "required, one call": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-273? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) space \"]\" space \"\"\nuntil-273 ::= | [\\[] until-273-01 | [^\\[] until-273\nuntil-273-01 ::= | [\\[] until-273-01 | [T] until-273-02 | [^T\\[] until-273\nuntil-273-02 ::= | [\\[] until-273-01 | [O] until-273-03 | [^O\\[] until-273\nuntil-273-03 ::= | [\\[] until-273-01 | [O] until-273-04 | [^O\\[] until-273\nuntil-273-04 ::= | [\\[] until-273-01 | [L] until-273-05 | [^L\\[] until-273\nuntil-273-05 ::= | [\\[] until-273-01 | [_] until-273-06 | [^\\[_] until-273\nuntil-273-06 ::= | [\\[] until-273-01 | [C] until-273-07 | [^C\\[] until-273\nuntil-273-07 ::= | [\\[] until-273-01 | [A] until-273-08 | [^A\\[] until-273\nuntil-273-08 ::= | [\\[] until-273-01 | [L] until-273-09 | [^L\\[] until-273\nuntil-273-09 ::= | [\\[] until-273-01 | [L] until-273-10 | [^L\\[] until-273\nuntil-273-10 ::= | [\\[] until-273-01 | [S] until-273-11 | [^S\\[] until-273\nuntil-273-11 ::= | [\\[] until-273-01 | [^\\[\\]] until-273\n",
+    "prompt": ""
+  },
+  "named": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-201? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-1) (space \",\" space (tool-1))* space \"]\" space \"\"\nuntil-201 ::= | [\\[] until-201-01 | [^\\[] until-201\nuntil-201-01 ::= | [\\[] until-201-01 | [T] until-201-02 | [^T\\[] until-201\nuntil-201-02 ::= | [\\[] until-201-01 | [O] until-201-03 | [^O\\[] until-201\nuntil-201-03 ::= | [\\[] until-201-01 | [O] until-201-04 | [^O\\[] until-201\nuntil-201-04 ::= | [\\[] until-201-01 | [L] until-201-05 | [^L\\[] until-201\nuntil-201-05 ::= | [\\[] until-201-01 | [_] until-201-06 | [^\\[_] until-201\nuntil-201-06 ::= | [\\[] until-201-01 | [C] until-201-07 | [^C\\[] until-201\nuntil-201-07 ::= | [\\[] until-201-01 | [A] until-201-08 | [^A\\[] until-201\nuntil-201-08 ::= | [\\[] until-201-01 | [L] until-201-09 | [^L\\[] until-201\nuntil-201-09 ::= | [\\[] until-201-01 | [L] until-201-10 | [^L\\[] until-201\nuntil-201-10 ::= | [\\[] until-201-01 | [S] until-201-11 | [^S\\[] until-201\nuntil-201-11 ::= | [\\[] until-201-01 | [^\\[\\]] until-201\n",
+    "prompt": ""
+  },
+  "schema: three required": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-p0-kv \",\" space tool-0-schema-p1-kv \",\" space tool-0-schema-p2-kv ( \",\" space ( tool-0-schema-o-kv ) )? space \"}\"\ntool-0-schema-o-kv ::= \"\\\"o\\\"\" space \":\" space string\ntool-0-schema-p0-kv ::= \"\\\"p0\\\"\" space \":\" space integer\ntool-0-schema-p1-kv ::= \"\\\"p1\\\"\" space \":\" space integer\ntool-0-schema-p2-kv ::= \"\\\"p2\\\"\" space \":\" space integer\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "schema: seven required": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"f\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-p0-kv \",\" space tool-0-schema-p1-kv \",\" space tool-0-schema-p2-kv \",\" space tool-0-schema-p3-kv \",\" space tool-0-schema-p4-kv \",\" space tool-0-schema-p5-kv \",\" space tool-0-schema-p6-kv ( \",\" space ( tool-0-schema-o-kv ) )? space \"}\"\ntool-0-schema-o-kv ::= \"\\\"o\\\"\" space \":\" space string\ntool-0-schema-p0-kv ::= \"\\\"p0\\\"\" space \":\" space integer\ntool-0-schema-p1-kv ::= \"\\\"p1\\\"\" space \":\" space integer\ntool-0-schema-p2-kv ::= \"\\\"p2\\\"\" space \":\" space integer\ntool-0-schema-p3-kv ::= \"\\\"p3\\\"\" space \":\" space integer\ntool-0-schema-p4-kv ::= \"\\\"p4\\\"\" space \":\" space integer\ntool-0-schema-p5-kv ::= \"\\\"p5\\\"\" space \":\" space integer\ntool-0-schema-p6-kv ::= \"\\\"p6\\\"\" space \":\" space integer\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0) (space \",\" space (tool-0))* space \"]\" space \"\"\n"
+  },
+  "continue: thought": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\n"
+  },
+  "continue: thought, required": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-281? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\nuntil-281 ::= | [\\[] until-281-01 | [^\\[] until-281\nuntil-281-01 ::= | [\\[] until-281-01 | [T] until-281-02 | [^T\\[] until-281\nuntil-281-02 ::= | [\\[] until-281-01 | [O] until-281-03 | [^O\\[] until-281\nuntil-281-03 ::= | [\\[] until-281-01 | [O] until-281-04 | [^O\\[] until-281\nuntil-281-04 ::= | [\\[] until-281-01 | [L] until-281-05 | [^L\\[] until-281\nuntil-281-05 ::= | [\\[] until-281-01 | [_] until-281-06 | [^\\[_] until-281\nuntil-281-06 ::= | [\\[] until-281-01 | [C] until-281-07 | [^C\\[] until-281\nuntil-281-07 ::= | [\\[] until-281-01 | [A] until-281-08 | [^A\\[] until-281\nuntil-281-08 ::= | [\\[] until-281-01 | [L] until-281-09 | [^L\\[] until-281\nuntil-281-09 ::= | [\\[] until-281-01 | [L] until-281-10 | [^L\\[] until-281\nuntil-281-10 ::= | [\\[] until-281-01 | [S] until-281-11 | [^S\\[] until-281\nuntil-281-11 ::= | [\\[] until-281-01 | [^\\[\\]] until-281\n",
+    "prompt": ""
+  },
+  "continue: answer": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\n"
+  },
+  "continue: answer, required": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-281? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\nuntil-281 ::= | [\\[] until-281-01 | [^\\[] until-281\nuntil-281-01 ::= | [\\[] until-281-01 | [T] until-281-02 | [^T\\[] until-281\nuntil-281-02 ::= | [\\[] until-281-01 | [O] until-281-03 | [^O\\[] until-281\nuntil-281-03 ::= | [\\[] until-281-01 | [O] until-281-04 | [^O\\[] until-281\nuntil-281-04 ::= | [\\[] until-281-01 | [L] until-281-05 | [^L\\[] until-281\nuntil-281-05 ::= | [\\[] until-281-01 | [_] until-281-06 | [^\\[_] until-281\nuntil-281-06 ::= | [\\[] until-281-01 | [C] until-281-07 | [^C\\[] until-281\nuntil-281-07 ::= | [\\[] until-281-01 | [A] until-281-08 | [^A\\[] until-281\nuntil-281-08 ::= | [\\[] until-281-01 | [L] until-281-09 | [^L\\[] until-281\nuntil-281-09 ::= | [\\[] until-281-01 | [L] until-281-10 | [^L\\[] until-281\nuntil-281-10 ::= | [\\[] until-281-01 | [S] until-281-11 | [^S\\[] until-281\nuntil-281-11 ::= | [\\[] until-281-01 | [^\\[\\]] until-281\n",
+    "prompt": "Let me"
+  },
+  "continue: thought and answer": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\n"
+  },
+  "continue: thought and answer, required": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-281? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\nuntil-281 ::= | [\\[] until-281-01 | [^\\[] until-281\nuntil-281-01 ::= | [\\[] until-281-01 | [T] until-281-02 | [^T\\[] until-281\nuntil-281-02 ::= | [\\[] until-281-01 | [O] until-281-03 | [^O\\[] until-281\nuntil-281-03 ::= | [\\[] until-281-01 | [O] until-281-04 | [^O\\[] until-281\nuntil-281-04 ::= | [\\[] until-281-01 | [L] until-281-05 | [^L\\[] until-281\nuntil-281-05 ::= | [\\[] until-281-01 | [_] until-281-06 | [^\\[_] until-281\nuntil-281-06 ::= | [\\[] until-281-01 | [C] until-281-07 | [^C\\[] until-281\nuntil-281-07 ::= | [\\[] until-281-01 | [A] until-281-08 | [^A\\[] until-281\nuntil-281-08 ::= | [\\[] until-281-01 | [L] until-281-09 | [^L\\[] until-281\nuntil-281-09 ::= | [\\[] until-281-01 | [L] until-281-10 | [^L\\[] until-281\nuntil-281-10 ::= | [\\[] until-281-01 | [S] until-281-11 | [^S\\[] until-281\nuntil-281-11 ::= | [\\[] until-281-01 | [^\\[\\]] until-281\n",
+    "prompt": "Let me"
+  },
+  "continue: closed thought, required": {
+    "lazy": false,
+    "triggers": [],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= space until-281? tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\nuntil-281 ::= | [\\[] until-281-01 | [^\\[] until-281\nuntil-281-01 ::= | [\\[] until-281-01 | [T] until-281-02 | [^T\\[] until-281\nuntil-281-02 ::= | [\\[] until-281-01 | [O] until-281-03 | [^O\\[] until-281\nuntil-281-03 ::= | [\\[] until-281-01 | [O] until-281-04 | [^O\\[] until-281\nuntil-281-04 ::= | [\\[] until-281-01 | [L] until-281-05 | [^L\\[] until-281\nuntil-281-05 ::= | [\\[] until-281-01 | [_] until-281-06 | [^\\[_] until-281\nuntil-281-06 ::= | [\\[] until-281-01 | [C] until-281-07 | [^C\\[] until-281\nuntil-281-07 ::= | [\\[] until-281-01 | [A] until-281-08 | [^A\\[] until-281\nuntil-281-08 ::= | [\\[] until-281-01 | [L] until-281-09 | [^L\\[] until-281\nuntil-281-09 ::= | [\\[] until-281-01 | [L] until-281-10 | [^L\\[] until-281\nuntil-281-10 ::= | [\\[] until-281-01 | [S] until-281-11 | [^S\\[] until-281\nuntil-281-11 ::= | [\\[] until-281-01 | [^\\[\\]] until-281\n",
+    "prompt": ""
+  },
+  "continue: inside a call": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "[TOOL_CALLS]"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"get_weather\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-0-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-0-schema ::= \"{\" space tool-0-schema-city-kv ( \",\" space ( tool-0-schema-days-kv ) )? space \"}\"\ntool-0-schema-city-kv ::= \"\\\"city\\\"\" space \":\" space string\ntool-0-schema-days-kv ::= \"\\\"days\\\"\" space \":\" space integer\ntool-1 ::= \"{\" space \"\\\"name\\\"\" space \":\" space (\"\\\"\" \"ping\" \"\\\"\") space \",\" space \"\\\"arguments\\\"\" space \":\" space tool-1-schema space \",\" space (\"\\\"id\\\"\" space \":\" space (\"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\" | json-number))? space \"}\"\ntool-1-schema ::= \"{\" space \"}\"\ntool-call ::= \"[TOOL_CALLS]\" space \"[\" space (tool-0 | tool-1) (space \",\" space (tool-0 | tool-1))* space \"]\" space \"\"\n"
+  }
+}

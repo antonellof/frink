@@ -8,8 +8,8 @@
 //! fact about the TEMPLATE, so it is read off one here
 //! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
-//! Seven rules are upstream's: Hermes/Qwen JSON blocks, Llama 3.x's bare
-//! JSON, Ministral 3, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
+//! These rules are upstream's: Hermes/Qwen JSON blocks, Llama 3.x's bare
+//! JSON, Mistral Nemo's list, Ministral 3, Qwen3-Coder's tags, gpt-oss's messages, Gemma 4's
 //! pairs, and the tags of GLM, Laguna, Spark, MiniMax-M2 and DeepSeek
 //! V3.2 and V4 ([`super::wire`]'s `tagged`). Every other one samples its calls freely under `auto`, and
 //! `docs/API.md` lists why.
@@ -121,6 +121,7 @@ impl AutoCalls {
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),
+            ToolCallFormat::Mistral => one.is_some_and(|text| is_mistral_list(&text)),
             ToolCallFormat::Glm47
             | ToolCallFormat::MiniMax
             | ToolCallFormat::DeepSeekV32
@@ -154,6 +155,9 @@ impl AutoCalls {
 fn written_in(call: &str) -> Option<ToolCallFormat> {
     if is_llama_call(call) {
         return Some(ToolCallFormat::Llama3);
+    }
+    if is_mistral_list(call) {
+        return Some(ToolCallFormat::Mistral);
     }
     [
         ToolCallFormat::Glm47,
@@ -199,6 +203,27 @@ fn is_llama_call(text: &str) -> bool {
         .next();
     call.is_some_and(|call| call.is_ok_and(|call| is_probe_call(&call.to_string(), "parameters")))
         && !text[..at].contains(ToolCallFormat::Llama3.markers().open)
+}
+
+/// `[TOOL_CALLS][{"name": …, "arguments": …, "id": …}]`.
+fn is_mistral_list(text: &str) -> bool {
+    let open = ToolCallFormat::Mistral.markers().open;
+    let Some(list) = text.split_once(open).map(|(_, list)| list) else {
+        return false;
+    };
+    let mut values = serde_json::Deserializer::from_str(list).into_iter::<Value>();
+    let Some(Ok(Value::Array(calls))) = values.next() else {
+        return false;
+    };
+    let keys = |call: &Value| {
+        call.as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+    };
+    list.starts_with('[')
+        && calls.len() == 1
+        && keys(&calls[0]).is_some_and(|keys| keys == ["name", "arguments", "id"])
+        && calls[0]["name"] == PROBE_TOOLS[0]
+        && calls[0]["arguments"]["probe"] == "x"
 }
 
 /// The first probe's call: its name, then its arguments under `key`.
