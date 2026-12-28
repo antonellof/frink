@@ -19,6 +19,23 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **A library API.** `frink_inference::Model` loads a GGUF and generates,
+  streams or chats. At the same settings it gives the text `frink run`
+  gives.
+
+### Changed
+
+- `frink_core::weight_matrix::default_cpu_int_dot_on` is a safe function
+  and no longer writes `FRINK_CPU_INT_DOT` into the environment.
+
+- **A sampled token no longer allocates vocabulary-sized buffers.** The
+  sampler keeps its copy of the logits, its candidate list and its
+  distribution from one token to the next. The tokens drawn are the same.
+- `ModelConfig::name` and `ModelConfig::best_effort_fields` are `Cow`s
+  and no longer `&'static`.
+
 ### Fixed
 
 - **BERT-family embeddings are llama.cpp's** (#974), for BERT, nomic-bert,
@@ -28,6 +45,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   frink kept them in f32. On an M5 Max they now have a native libllama's
   bits on every fixture and on bge-small-en-v1.5 Q8_0. Vectors stored from
   an earlier version differ in about the third decimal.
+- **`frink run` printed a character split across tokens as `�`.**
+  Emoji and rarer CJK characters often are. The server was fixed in #124;
+  the command and the server now share the code.
+- `frink run` gave a grammar the text of each token and not its bytes, so
+  half of a split character could never match.
+- Loading a model leaked its name and its list of assumed fields. The
+  weekly fuzz run found it.
 
 ## [0.81.2] - 2026-12-27
 

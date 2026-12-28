@@ -11,12 +11,11 @@ below is a hypothesis until a person measures it.
 
 ## Performance
 
-1. **Sampled decode allocates for every token.** A top-k that runs first
-   no longer sorts the whole vocabulary (`Candidates::likeliest`), but
-   the chain still copies the logits (`sampling/penalties.rs`), lists
-   every id, and returns a vocabulary-sized distribution. Keep them as
-   scratch buffers owned by `Sampler`. With `--top-k 0` the full sort
-   stays.
+1. **Sampled decode allocated for every token.** Done: a top-k that
+   runs first no longer sorts the whole vocabulary
+   (`Candidates::refill`), and `Sampler` keeps the scores, the candidate
+   list and the distribution between tokens. With `--top-k 0` the full
+   sort stays.
 2. **There is no `[profile.release]`**, so releases build with 16
    codegen units and no LTO, while `frink-core` calls the `frink-quant`
    kernels across a crate boundary. Compare thin LTO and
@@ -48,8 +47,9 @@ below is a hypothesis until a person measures it.
    than their buffers (`frink-cuda`). All are checked now.
 7. **Nothing was fuzzed.** [`fuzz/`](../../fuzz/README.md) has targets
    for GGUF, safetensors, the grammar and JSON-schema parsers and the
-   PNG and JPEG decoders, run weekly. The first run found one bug, a
-   panic on a PNG palette with a cut colour, now refused. The tool-call
+   PNG and JPEG decoders, run weekly. The first run found a panic on a
+   PNG palette with a cut colour, now refused, and the first scheduled
+   one a leak in `ModelConfig::from_gguf`, now fixed. The tool-call
    parsers, private to the server, are held by
    `policy::parser::hostile` instead.
 8. **Miri and the thread sanitizer run over `cpu_pool`**, weekly and on
@@ -69,23 +69,24 @@ below is a hypothesis until a person measures it.
 
 10. **Files past the limit of ADR 0008.** The list is in
     `crates/frink-models/tests/file_sizes.rs`, which fails when a file
-    joins it. `frink-quant/src/lib.rs`, `frink-metal/src/gpu.rs` and
-    `attn.rs`, the largest outside the server, are split, and so is
-    `frink-core/src/attention.rs`. Next:
-    `frink-server/src/lib.rs` and `generate.rs`, each as a pure move,
-    when no open branch edits it.
+    joins it. The largest are split, each as a pure move:
+    `frink-server/src/lib.rs` and `generate.rs`, `frink-quant/src/lib.rs`,
+    `frink-metal/src/gpu.rs` and `attn.rs`, and
+    `frink-core/src/attention.rs`. The rest are split before their next
+    feature.
 11. **About 250 `allow(clippy::too_many_arguments)`.** Give kernel
     launches a parameter struct as their file is split. The CPU attention
     tiles take a `KvTile`, which checks its bounds when it is made. The
     public `causal_gqa_attention_*` functions keep their lists: they are
-    published API, for item 13 to replace.
+    published API of `frink-core`.
 12. **Goldens compiled as Rust source: left as they are.** About 28,000
     lines under `tests/common/mmproj_*`, but a suite with 10,000 of them
     compiles in 0.40 s against 0.44 s for one with 15, and the oracle
     rewrites the constants in place.
-13. **`frink-inference` only re-exports the other crates**, so every
-    internal change breaks its users. Give it a small load, generate and
-    stream API, and run its example on a fixture.
+13. **`frink-inference` only re-exported the other crates.** Landed:
+    `Model` loads, generates, streams and chats, over the token loop and
+    the tokenizer `frink run` uses, and its tests run on a fixture. The
+    dedicated engines are not behind it yet and are refused by name.
 
 ## Rules and docs
 

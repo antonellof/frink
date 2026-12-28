@@ -1,22 +1,42 @@
 # frink-inference
 
-Facade crate for [Frink](https://github.com/antonellof/frink), a
+The library of [Frink](https://github.com/antonellof/frink), a
 pure-Rust GGUF / MoE inference engine: mmap loaders, quantized CPU +
 Apple Metal + CUDA kernels, and an OpenAI-compatible server.
 
-It contains no logic: it re-exports the workspace under one name (the
-`frink` crate on crates.io is unrelated).
+`Model` loads a GGUF and generates text. The engine's crates are
+re-exported beside it. The `frink` crate on crates.io is unrelated.
 
 ```toml
 [dependencies]
 frink-inference = "0.81"
 ```
 
-```rust
-use frink_inference::gguf::ShardedGguf;
+```rust,no_run
+use frink_inference::{Error, GenerateOptions, Message, Model};
 
-let file = ShardedGguf::open("model.gguf")?;
+fn main() -> Result<(), Error> {
+    let model = Model::load("model.gguf")?;
+    let options = GenerateOptions::default().max_tokens(128);
+    let answer = model.chat(&[Message::user("Name three rivers.")], &options)?;
+    println!("{}", answer.text);
+    Ok(())
+}
 ```
+
+At the same settings it gives the text `frink run` gives. Sampling is
+greedy unless you set a temperature.
+
+| Call | What it does |
+|---|---|
+| `Model::load`, `load_with` | Loads a GGUF, with the context size of your choice |
+| `generate`, `stream` | Continues a prompt as it is |
+| `chat`, `chat_stream` | Answers a conversation through the model's chat template |
+
+A `Model` can be shared between threads. Each call starts from an empty
+context, so send the whole conversation every time. Models that run on a
+dedicated engine (Gemma 4, GLM-5.2, DeepSeek-V4) are refused by name; the
+command and the server run them.
 
 ## The binaries are elsewhere
 

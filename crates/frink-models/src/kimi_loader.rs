@@ -1909,7 +1909,7 @@ mod tests {
             // no `use_rope` for it (`crate::rope_layers`).
             rope_layers: crate::rope_layers::RopeLayers::All,
             layer_shapes: crate::layer_shapes::LayerShapes::Uniform,
-            name: "synthetic-kimi-test",
+            name: "synthetic-kimi-test".into(),
             n_layers: 3,
             n_mtp_blocks: 0,
             hidden_dim: d.hidden_dim,
@@ -2006,7 +2006,9 @@ mod tests {
             scales_query: false,
             rope_theta_swa: None,
             ffn_activation: crate::config::FfnActivation::Swiglu,
-            best_effort_fields: &["synthetic test config, not a real preset"],
+            best_effort_fields: std::borrow::Cow::Borrowed(&[
+                "synthetic test config, not a real preset",
+            ]),
         };
 
         let mut tensors: Vec<(String, &'static str, Vec<usize>, Vec<u8>)> = Vec::new();

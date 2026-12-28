@@ -26,6 +26,8 @@ frink-moe = { workspace = true }
 frink-models = { workspace = true }
 frink-safetensors = { workspace = true }
 frink-api = { workspace = true, optional = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
 
 [features]
 default = []

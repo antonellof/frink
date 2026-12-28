@@ -10,9 +10,8 @@ use frink_gguf::ShardedGguf;
 use frink_models::tokenizer::SpecialTokens;
 use frink_models::{
     ensure_generic_decoder, load_gemma4_engine_from_path, load_glm52_engine_from_path,
-    load_mla_engine_from_path, select_engine_kind, Decoder, Engine, GgufBpeTokenizer,
-    GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer, ModelConfig, PenaltyWindow,
-    Sampler, SelectedEngineKind, ServedEngine,
+    load_mla_engine_from_path, select_engine_kind, Decoder, Engine, GgufTokenizer, ModelConfig,
+    PenaltyWindow, Sampler, SelectedEngineKind, ServedEngine,
 };
 
 mod args;
@@ -21,14 +20,30 @@ mod media;
 use frink_models::sampling::logit_bias_arg as logit_bias;
 mod prompt;
 mod rope_args;
-mod tokenizer;
 pub use args::*;
 use engines::{
     refuse_what_dedicated_engines_ignore, run_deepseek4_infer, run_gemma4_infer, run_glm52_infer,
     run_inkling2_infer, run_mla_infer, run_nemochonk_infer,
 };
+use frink_models::text_loop::{TextLoop, TextOut};
+use frink_models::tokenizer::StopTokens;
 use prompt::*;
-use tokenizer::*;
+
+/// The tokens that end this run: none under `--ignore-eos`.
+fn run_stops(args: &InferArgs, model: &StopTokens) -> StopTokens {
+    if args.ignore_eos {
+        StopTokens::from_eos(None)
+    } else {
+        model.clone()
+    }
+}
+
+/// Text to the terminal as it comes.
+fn print_piece(out: &mut impl Write, piece: &str) -> anyhow::Result<std::ops::ControlFlow<()>> {
+    out.write_all(piece.as_bytes())?;
+    out.flush()?;
+    Ok(std::ops::ControlFlow::Continue(()))
+}
 
 /// Build the shared decode step, compiling the grammar against this
 /// model's vocabulary if one was asked for.
@@ -38,7 +53,7 @@ use tokenizer::*;
 fn token_step(
     args: &InferArgs,
     sampler: Sampler,
-    tokenizer: &CliTokenizer,
+    tokenizer: &GgufTokenizer,
     stop_tokens: &frink_models::tokenizer::StopTokens,
     vocab_size: usize,
 ) -> anyhow::Result<TokenStep> {
@@ -52,7 +67,7 @@ fn token_step(
     let grammar = frink_models::grammar_sampler::GrammarSampler::new(
         grammar,
         vocab_size,
-        |id| tokenizer.decode(&[id]).into_bytes(),
+        |id| tokenizer.decode_bytes(&[id]),
         |id| stop_tokens.contains(id),
     );
     Ok(TokenStep::new(sampler, Some(grammar)))
@@ -408,8 +423,7 @@ fn apply_backend_env(args: &InferArgs) -> anyhow::Result<()> {
             std::env::set_var("FRINK_CPU_THREADS", args.threads.to_string());
         }
     }
-    // SAFETY: still single-threaded here; rayon/Metal workers below.
-    unsafe { frink_core::weight_matrix::default_cpu_int_dot_on() };
+    frink_core::weight_matrix::default_cpu_int_dot_on();
     // Same pool policy as `frink-server`: explicit width (performance
     // cores by default, as llama.cpp does) and explicit QoS.
     frink_core::threads::init_cpu_pool();
@@ -618,7 +632,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         );
     }
 
-    let tokenizer = cli_tokenizer_from_gguf(&file)?;
+    let tokenizer = GgufTokenizer::from_gguf(&file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(&file);
@@ -761,8 +775,8 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     }
 
     let prefill_t = Instant::now();
-    let mut pos;
-    let mut logits = if let Some(prompt) = with_images {
+    let pos;
+    let logits = if let Some(prompt) = with_images {
         let done = media::prefill(&decoder, prompt, &mut caches)?;
         debug_assert_eq!(done.rows, prompt_rows);
         debug_assert_eq!(done.text_tokens, tokens);
@@ -779,26 +793,23 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     };
     let prefill_secs = prefill_t.elapsed().as_secs_f64();
 
-    let mut generated: Vec<usize> = Vec::with_capacity(max_new);
     let mut stdout = io::stdout().lock();
     let decode_t = Instant::now();
-    for _ in 0..max_new {
-        let Some(next) = step.next(&logits, &sampling, PenaltyWindow::new(&tokens, &generated))?
-        else {
-            // The grammar is satisfied and permits nothing further: a
-            // finished answer, not a failure.
-            break;
-        };
-        if !args.ignore_eos && stop_tokens.contains(next) {
-            break;
-        }
-        generated.push(next);
-        let piece = tokenizer.decode(&[next]);
-        stdout.write_all(piece.as_bytes())?;
-        stdout.flush()?;
-        logits = decoder.forward_token(next, pos, &mut caches);
-        pos += 1;
-    }
+    let looped = TextLoop {
+        prompt: &tokens,
+        max_new,
+        tokenizer: &tokenizer,
+        stop_tokens: &run_stops(&args, &stop_tokens),
+        stop_strings: &[],
+    };
+    let generated = looped
+        .run(
+            logits,
+            |row, window| step.next(row, &sampling, window),
+            |token, n| decoder.forward_token(token, pos + n, &mut caches),
+            |piece| print_piece(&mut stdout, piece),
+        )?
+        .ids;
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 
@@ -858,7 +869,7 @@ fn run_infer_speculative(
     args: &InferArgs,
     decoder: &frink_models::Decoder,
     draft_path: &str,
-    tokenizer: &CliTokenizer,
+    tokenizer: &GgufTokenizer,
     tokens: &[usize],
     max_new: usize,
     sampling: &frink_models::sampling::SamplingParams,
@@ -948,6 +959,7 @@ fn run_infer_speculative(
 
     let mut stdout = io::stdout().lock();
     let decode_t = Instant::now();
+    let mut text = TextOut::new(tokenizer, &[]);
     let result = frink_models::speculative::speculative_decode_drawn(
         decoder,
         tokens,
@@ -963,11 +975,11 @@ fn run_infer_speculative(
             if !args.ignore_eos && stop_tokens.contains(next) {
                 return Ok(Drawn::Ended(Some(next)));
             }
-            stdout.write_all(tokenizer.decode(&[next]).as_bytes())?;
-            stdout.flush()?;
+            let _ = print_piece(&mut stdout, &text.push(next).0)?;
             Ok(Drawn::Live(next))
         },
     )?;
+    let _ = print_piece(&mut stdout, &text.finish())?;
     let emitted = result.tokens_generated;
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;

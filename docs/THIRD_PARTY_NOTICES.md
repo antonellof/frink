@@ -390,7 +390,7 @@ code and not the crate name.
 | `policy::parser::reasoning` | `python/freetoken/server/reasoning_parser.py` |
 | `policy::parser::tool_call` | `python/freetoken/server/function_call_parser.py` |
 | `policy::effort` | `python/freetoken/tokenizer/effort.py`, part of `tokenizer/tokenize.py` (the thinking-state probe and the advertised gears; the effort levels follow llama.cpp's `common/jinja/caps.cpp`) |
-| `policy::detokenize` | `python/freetoken/tokenizer/detokenize.py` |
+| `frink_models::stop_strings` | `python/freetoken/tokenizer/detokenize.py` |
 | `policy::anchor` | `python/freetoken/scheduler/cache.py` (tool-call anchor, window slide) |
 | `policy::pool_budget` | `python/freetoken/engine/cache_budget.py` |
 | `policy::rebuild` | the live re-split in `python/freetoken/engine/engine.py` |
@@ -470,9 +470,8 @@ Adding either is mechanical: both slot into the same `ReasoningFormat` /
 Where frink already had a mechanism the port would have duplicated, the
 port plugs into it rather than shadowing it. `frink-core::expert_store`
 (the SSD expert tier), `frink-server::serving::batch` (continuous batching),
-`frink-server::stop` (which delegates its withhold rule to
-`policy::detokenize` so there is one implementation of it in the
-workspace).
+`frink-models::stop_strings` (which holds the one implementation of the
+withhold rule in the workspace).
 
 ## Design inspiration, not code reuse
 

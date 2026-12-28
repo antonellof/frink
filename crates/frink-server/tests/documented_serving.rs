@@ -52,7 +52,11 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ),
     // Paged KV.
     ("crates/frink-core/src/cache.rs", 58, "fn new"),
-    ("crates/frink-server/src/generate.rs", 484, "fn fork"),
+    (
+        "crates/frink-server/src/generate/paged_lease.rs",
+        287,
+        "fn fork",
+    ),
     (
         "crates/frink-server/src/serving/batch/prefill.rs",
         238,
@@ -100,7 +104,11 @@ const CITATIONS: &[(&str, usize, &str)] = &[
         282,
         "fn evict",
     ),
-    ("crates/frink-server/src/generate.rs", 1078, "tree.evict("),
+    (
+        "crates/frink-server/src/generate/paged_acquire.rs",
+        285,
+        "tree.evict(",
+    ),
     // Preemption.
     (
         "crates/frink-server/src/serving/batch/preempt.rs",

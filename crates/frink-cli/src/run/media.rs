@@ -151,7 +151,7 @@ pub(super) struct Tokenized {
 pub(super) fn tokenize_prompt(
     media: &Media,
     prompt: &str,
-    tokenizer: &CliTokenizer,
+    tokenizer: &GgufTokenizer,
     file: &ShardedGguf,
     ctx_size: usize,
 ) -> anyhow::Result<Tokenized> {

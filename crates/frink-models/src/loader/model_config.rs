@@ -141,12 +141,10 @@ impl ModelConfig {
         }
         let key = |suffix: &str| format!("{arch}.{suffix}");
 
-        let name: &'static str = Box::leak(
-            file.metadata_str("general.name")
-                .unwrap_or(&arch)
-                .to_string()
-                .into_boxed_str(),
-        );
+        let name = file
+            .metadata_str("general.name")
+            .unwrap_or(&arch)
+            .to_string();
 
         let block_count =
             file.metadata_u64(&key("block_count"))
@@ -1444,7 +1442,7 @@ impl ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             flash_attn: Default::default(),
             flash_attn_forced_off: facts.scaling.no_flash_attn,
-            name,
+            name: name.into(),
             n_layers,
             n_mtp_blocks: trunk.n_mtp_blocks,
             layer_loops,
@@ -1563,7 +1561,7 @@ impl ModelConfig {
             rope_orig_ctx,
             rope_theta_swa,
             ffn_activation,
-            best_effort_fields: Box::leak(best_effort_fields.into_boxed_slice()),
+            best_effort_fields: best_effort_fields.into(),
         };
         // The throws that hold a key to what the loader resolved
         // (`HparamRules::config_checks`).

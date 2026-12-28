@@ -41,14 +41,13 @@ use std::sync::Arc;
 
 use frink_gguf::ShardedGguf;
 use frink_models::expert_fit::{expert_budget, Weights};
-use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
+use frink_models::tokenizer::{StopTokens, SuppressedTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
-    load_mla_engine_from_path, load_nemochonk_engine_from_path, select_engine_kind, ByteTokenizer,
-    Decoder, Deepseek4Engine, Gemma4Engine, GgufBpeTokenizer, GgufPlamo2Tokenizer,
-    GgufSpmTokenizer, GgufUnigramTokenizer, Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine,
-    ModelConfig, NemochonkEngine, SelectedEngineKind, ServedEngine, TextTokenizer,
+    load_mla_engine_from_path, load_nemochonk_engine_from_path, select_engine_kind, Decoder,
+    Deepseek4Engine, Gemma4Engine, Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig,
+    NemochonkEngine, SelectedEngineKind, ServedEngine,
 };
 
 /// The expert store's budget for a checkpoint of `weights`, `None` to
@@ -64,184 +63,7 @@ fn expert_cache_bytes_for(weights: Weights) -> anyhow::Result<Option<u64>> {
     Ok(budget.cache_bytes)
 }
 
-/// Whichever real tokenizer a loaded GGUF file's own metadata named, or
-/// the byte-level fallback when no real vocabulary is available.
-pub enum ServerTokenizer {
-    // Boxed: GgufBpeTokenizer's merge-rank table makes it far larger
-    // than the other variants (~1.2KB vs Spm's ~96 bytes vs Byte's 0),
-    // so leaving it unboxed would size every ServerTokenizer value --
-    // even Byte -- to the size of the largest variant.
-    Bpe(Box<GgufBpeTokenizer>),
-    Spm(GgufSpmTokenizer),
-    Unigram(GgufUnigramTokenizer),
-    Plamo2(Box<GgufPlamo2Tokenizer>),
-    Byte,
-}
-
-impl ServerTokenizer {
-    /// `specials` is llama.cpp's `parse_special`. Every route picks the
-    /// setting its llama.cpp counterpart uses; see the callers of
-    /// `Model::encode`.
-    pub fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<usize> {
-        match self {
-            ServerTokenizer::Bpe(t) => t
-                .encode(text, specials)
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-            ServerTokenizer::Spm(t) => t
-                .encode(text, specials)
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-            ServerTokenizer::Unigram(t) => t
-                .encode(text, specials)
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-            ServerTokenizer::Plamo2(t) => t
-                .encode(text, specials)
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-            // A byte vocabulary has no special entries, so the setting
-            // has nothing to select.
-            ServerTokenizer::Byte => ByteTokenizer::encode(text)
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-        }
-    }
-
-    pub fn decode(&self, ids: &[usize]) -> String {
-        let ids32: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
-        match self {
-            ServerTokenizer::Bpe(t) => t.decode(&ids32),
-            ServerTokenizer::Spm(t) => t.decode(&ids32),
-            ServerTokenizer::Unigram(t) => t.decode(&ids32),
-            ServerTokenizer::Plamo2(t) => t.decode(&ids32),
-            ServerTokenizer::Byte => ByteTokenizer::decode(&ids32),
-        }
-    }
-
-    /// libmtmd's `lookup_token`: the token whose own text is `text`. A
-    /// byte vocabulary has none of a projector's markers.
-    pub fn find_piece(&self, text: &str) -> Option<usize> {
-        match self {
-            ServerTokenizer::Bpe(t) => t.find_piece(text),
-            ServerTokenizer::Spm(t) => t.find_piece(text),
-            ServerTokenizer::Unigram(t) => t.find_piece(text),
-            ServerTokenizer::Plamo2(t) => t.find_piece(text),
-            ServerTokenizer::Byte => None,
-        }
-        .map(|id| id as usize)
-    }
-
-    /// The text `ids` spell with every special token written out, as
-    /// llama.cpp's `common_detokenize(ctx, tokens, true)` gives it: what
-    /// llama-server echoes as `/completion`'s `prompt`. Unlike
-    /// [`Self::decode`] it follows upstream's leading-space and
-    /// `clean_spaces` rules (`frink_models::tokenizer`'s `detokenize`).
-    pub fn render(&self, ids: &[usize]) -> String {
-        let ids32: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
-        match self {
-            ServerTokenizer::Bpe(t) => t.render(&ids32),
-            ServerTokenizer::Spm(t) => t.render(&ids32),
-            ServerTokenizer::Unigram(t) => t.render(&ids32),
-            ServerTokenizer::Plamo2(t) => t.render(&ids32),
-            // No llama.cpp counterpart, and no special entries.
-            ServerTokenizer::Byte => ByteTokenizer::decode(&ids32),
-        }
-    }
-
-    /// The raw bytes, before any UTF-8 decision is made about them.
-    /// See `crate::utf8_stream` for why a per-token caller needs them.
-    pub fn decode_bytes(&self, ids: &[usize]) -> Vec<u8> {
-        let ids32: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
-        match self {
-            ServerTokenizer::Bpe(t) => t.decode_bytes(&ids32),
-            ServerTokenizer::Spm(t) => t.decode_bytes(&ids32),
-            ServerTokenizer::Unigram(t) => t.decode_bytes(&ids32),
-            ServerTokenizer::Plamo2(t) => t.decode_bytes(&ids32),
-            ServerTokenizer::Byte => frink_models::tokenizer::ByteTokenizer::decode_bytes(&ids32),
-        }
-    }
-
-    pub fn kind(&self) -> &'static str {
-        match self {
-            ServerTokenizer::Bpe(_) => "gguf-bpe",
-            ServerTokenizer::Spm(_) => "gguf-spm",
-            ServerTokenizer::Unigram(_) => "gguf-unigram",
-            ServerTokenizer::Plamo2(_) => "gguf-plamo2",
-            ServerTokenizer::Byte => "byte (no real vocabulary loaded)",
-        }
-    }
-}
-
-impl TextTokenizer for ServerTokenizer {
-    fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<usize> {
-        ServerTokenizer::encode(self, text, specials)
-    }
-
-    fn decode(&self, ids: &[usize]) -> String {
-        ServerTokenizer::decode(self, ids)
-    }
-
-    fn decode_bytes(&self, ids: &[usize]) -> Vec<u8> {
-        ServerTokenizer::decode_bytes(self, ids)
-    }
-}
-
-fn tokenizer_from_gguf(file: &ShardedGguf) -> anyhow::Result<ServerTokenizer> {
-    match file.metadata_str("tokenizer.ggml.model") {
-        Some("gpt2" | "gemma4") => Ok(ServerTokenizer::Bpe(Box::new(GgufBpeTokenizer::from_gguf(
-            file,
-        )?))),
-        Some("llama") => Ok(ServerTokenizer::Spm(GgufSpmTokenizer::from_gguf(file)?)),
-        // "t5" is the real GGUF tag for a SentencePiece Unigram (ULM)
-        // vocabulary -- confirmed against llama.cpp's own real
-        // vocab-type-loading source, not guessed (see
-        // GgufUnigramTokenizer's doc comment).
-        Some("t5") => Ok(ServerTokenizer::Unigram(GgufUnigramTokenizer::from_gguf(
-            file,
-        )?)),
-        Some("plamo2") => Ok(ServerTokenizer::Plamo2(Box::new(
-            GgufPlamo2Tokenizer::from_gguf(file)?,
-        ))),
-        // A vocabulary this engine cannot read is not a warning, it is a
-        // refusal.
-        //
-        // Falling back to raw bytes here produced FLUENT GARBAGE: the
-        // model was fed ids from a vocabulary it was never trained on,
-        // so it generated confidently and wrongly, and nothing in the
-        // response said so. That is the exact failure this project
-        // refuses everywhere else, and this was the one place that did
-        // not. `ByteTokenizer` stays for synthetic-weight test models,
-        // which have no real vocabulary to mismatch.
-        Some(known @ ("bert" | "rwkv" | "none")) => anyhow::bail!(
-            "this checkpoint's tokenizer is `{known}`, which frink cannot read yet. \
-             Supported: `llama` (SentencePiece), `gpt2` and `gemma4` (BPE), `t5` \
-             (Unigram). {}",
-            match known {
-                "bert" =>
-                    "WordPiece is what BERT-family embedding models use, and a BERT \
-                           checkpoint is an ENCODER: it has no output head and cannot \
-                           generate text at all, so there is nothing for this path to \
-                           serve. Frink can embed with it — set \
-                           FRINK_EMBEDDING_MODEL_PATH to this file and \
-                           POST /v1/embeddings.",
-                "rwkv" => "RWKV uses a trie tokenizer frink does not implement.",
-                _ => "`none` means the file carries no vocabulary at all.",
-            }
-        ),
-        other => anyhow::bail!(
-            "this checkpoint declares tokenizer.ggml.model = {other:?}, which frink does \
-             not recognise. Supported: `llama`, `gpt2`, `gemma4`, `t5`. Serving it would \
-             mean feeding the model ids from a vocabulary it was not trained on, which \
-             produces fluent text that is wrong rather than an error."
-        ),
-    }
-}
+pub use frink_models::GgufTokenizer as ServerTokenizer;
 
 /// What a GGUF's header says that the decoder never reads, kept from the
 /// load so the routes that report or need it do not reopen the file.
@@ -505,7 +327,7 @@ fn load_engine_checkpoint<E>(
     let engine = unwrap(served)
         .ok_or_else(|| anyhow::anyhow!("expected the {label} engine for architecture {arch}"))?;
 
-    let tokenizer = tokenizer_from_gguf(file)?;
+    let tokenizer = ServerTokenizer::from_gguf(file)?;
     // The whole EOG set, not `eos_token_id` alone: see
     // `frink_models::tokenizer::StopTokens`.
     let stop_tokens = StopTokens::from_gguf(file);
@@ -674,7 +496,7 @@ fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<G
         );
     }
 
-    let tokenizer = tokenizer_from_gguf(file)?;
+    let tokenizer = ServerTokenizer::from_gguf(file)?;
 
     // The whole EOG set, not `eos_token_id` alone: see
     // `frink_models::tokenizer::StopTokens`.

@@ -88,10 +88,22 @@ pub(crate) fn chain_input(
     params: &SamplingParams,
     history: PenaltyWindow<'_>,
 ) -> Vec<f32> {
-    let mut scores = logits.to_vec();
-    logit_bias_arg::apply(&params.logit_bias, &mut scores);
-    apply_history_penalties(&mut scores, params, history);
+    let mut scores = Vec::new();
+    chain_input_into(&mut scores, logits, params, history);
     scores
+}
+
+/// [`chain_input`], in a buffer the caller keeps between tokens.
+pub(crate) fn chain_input_into(
+    scores: &mut Vec<f32>,
+    logits: &[f32],
+    params: &SamplingParams,
+    history: PenaltyWindow<'_>,
+) {
+    scores.clear();
+    scores.extend_from_slice(logits);
+    logit_bias_arg::apply(&params.logit_bias, scores);
+    apply_history_penalties(scores, params, history);
 }
 
 /// Why a penalty cannot be sampled with, or `None`.

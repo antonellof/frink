@@ -229,7 +229,7 @@ carries.
 lease, not a contiguous buffer, so its KV is scattered and its pages
 are returned when it ends.
 
-- Copy-on-write fork: `generate.rs:484`. A fork shares whole page
+- Copy-on-write fork: `generate/paged_lease.rs:287`. A fork shares whole page
   groups and copies only the part-written tail. It REFUSES on a
   sliding-window model (`ForkRefused::SlidingWindow`), because two
   sequences recycling out of one page set is a use-after-free that
@@ -258,7 +258,7 @@ matched unlocked leaf and cascading into a newly childless parent.
   across namespaces. Two callers with byte-identical prompts share
   nothing, and neither do two models. A swapped-out model's pages are
   freed at the swap, or with their last reader.
-- Reclamation is wired on both decode paths: `generate.rs:1078`
+- Reclamation is wired on both decode paths: `generate/paged_acquire.rs:285`
   (`reclaim_from_tree`) calls `evict` for `acquire_paged_caches`,
   which the private loop and the batched worker both go through, and
   for a lease growing mid-answer (`PagedLease::grow_to`, #690); the

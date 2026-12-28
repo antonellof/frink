@@ -33,7 +33,7 @@
 
 /// Accumulates decoded bytes and yields only whole characters.
 #[derive(Debug, Default)]
-pub(crate) struct Utf8Stream {
+pub struct Utf8Stream {
     /// Bytes of a character whose remaining bytes have not arrived.
     /// Never longer than 3: a UTF-8 sequence is at most 4 bytes, and a
     /// 4th byte always completes one.
@@ -46,7 +46,7 @@ impl Utf8Stream {
     /// Returns an empty string when the token added nothing but the
     /// middle of a character -- the caller emits nothing and asks again
     /// with the next token.
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
         loop {
@@ -85,7 +85,7 @@ impl Utf8Stream {
     /// A character that was never completed cannot be recovered, so it
     /// surfaces as U+FFFD. Dropping it instead would turn a truncated
     /// answer into a shorter one that looks whole.
-    pub(crate) fn flush(&mut self) -> String {
+    pub fn flush(&mut self) -> String {
         if self.pending.is_empty() {
             return String::new();
         }

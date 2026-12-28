@@ -1,9 +1,9 @@
 //! Frink — a pure-Rust GGUF / MoE inference engine.
 //!
-//! This crate is a **facade**. It contains no logic of its own: it
-//! re-exports the workspace under one name so a dependent writes one
-//! line in `Cargo.toml` instead of six, and so the project is findable
-//! on crates.io (the name `frink` belongs to an unrelated crate).
+//! [`Model`] loads a checkpoint and generates text. The engine's own
+//! crates are re-exported beside it, under one name, for a program that
+//! needs more than that; they change more often. (The name `frink` on
+//! crates.io belongs to an unrelated crate.)
 //!
 //! The command-line tools are not here. `cargo install frink-cli`
 //! installs the `frink` binary; `frink-server` is the
@@ -21,7 +21,6 @@
 //! | [`quant`] | `frink-quant` | Block layouts and fused dequant+dot |
 //! | [`safetensors`] | `frink-safetensors` | SafeTensors mmap reader |
 //! | [`core`] | `frink-core` | Tensor ops, RoPE, GQA, KV cache |
-//! | [`edge`] | `frink-edge` | Serving policy: `q*` split, radix prefix caches, output parsers |
 //! | [`moe`] | `frink-moe` | Expert routing and dispatch |
 //! | [`models`] | `frink-models` | Loaders and decoder stacks |
 //! | [`api`] | `frink-api` | Route constants + wire DTOs (feature `api`) |
@@ -29,26 +28,29 @@
 //! # Example
 //!
 //! ```no_run
-//! use frink_inference::gguf::ShardedGguf;
+//! use frink_inference::{GenerateOptions, Message, Model};
 //!
-//! let file = ShardedGguf::open("model.gguf")?;
-//! println!("{} tensors", file.tensor_count());
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! let model = Model::load("model.gguf")?;
+//! let answer = model.chat(&[Message::user("Hello")], &GenerateOptions::default())?;
+//! println!("{}", answer.text);
+//! # Ok::<(), frink_inference::Error>(())
 //! ```
 //!
 //! # Features
 //!
 //! - `metal` — Apple Metal kernels. Apple Silicon only.
-//! - `cuda` — CUDA/NVRTC kernels. Needs a CUDA toolkit at build time.
-//!   Held to "must compile": there is no pinned benchmark host and no
-//!   published receipts for it. See `docs/FEATURES.md`.
+//! - `cuda` — CUDA/NVRTC kernels. Builds without a CUDA toolkit and
+//!   loads the driver at run time. See `docs/FEATURES.md`.
 //! - `api` — pull in `frink-api` for client-side route constants.
 //!
-//! Neither GPU feature is on by default, because both are wrong to
-//! assume: `metal` does not build off Apple Silicon and `cuda` needs a
-//! toolkit that most machines do not have.
+//! Neither GPU feature is on by default.
 
 #![forbid(unsafe_code)]
+
+mod model;
+
+pub use frink_models::SamplingParams;
+pub use model::{Answer, Error, Finish, GenerateOptions, LoadOptions, Message, Model};
 
 pub use frink_core as core;
 pub use frink_gguf as gguf;
@@ -65,6 +67,11 @@ pub use frink_api as api;
 /// Every crate in the workspace shares one version, so this is the
 /// version of the whole engine, not just of the facade.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Compiles the README's example.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 #[cfg(test)]
 mod tests {
