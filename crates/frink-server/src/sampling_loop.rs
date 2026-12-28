@@ -163,32 +163,6 @@ fn speculate(
     Ok(true)
 }
 
-/// The earliest byte offset in `text` at which any of `stops` begins,
-/// or `None` if none match yet.
-pub(crate) fn earliest_stop_match<'a>(text: &str, stops: &'a [String]) -> Option<(usize, &'a str)> {
-    stops
-        .iter()
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| text.find(s.as_str()).map(|at| (at, s.as_str())))
-        // Leftmost wins, because that is where the answer is cut. Two
-        // stops starting at the same place cut identically, so the tie
-        // is broken on LENGTH, longest first: `"</tool_call>"` and
-        // `"</tool"` both match at the same index and the longer one is
-        // the more specific claim about what the model produced. Some
-        // rule is needed either way -- without one the reported stop
-        // would depend on the order the caller happened to list them.
-        .min_by_key(|(at, s)| (*at, std::cmp::Reverse(s.len())))
-}
-
-/// The largest char boundary `<= idx`. `str::floor_char_boundary` is
-/// still nightly-only in stable Rust as of this writing; the
-/// walk-backward-to-a-boundary logic lives in `frink-edge`, next to
-/// the byte-length withhold rules that produce the indices it is
-/// applied to.
-pub(crate) fn floor_char_boundary(s: &str, idx: usize) -> usize {
-    crate::policy::detokenize::floor_char_boundary(s, idx)
-}
-
 /// Tokens a prompt-lookup round drafts.
 ///
 /// llama.cpp's `--draft-max` default is 16 and its drafter is a second
@@ -533,22 +507,6 @@ mod tests {
         assert!(
             matches!(finish, FinishReason::Stop),
             "ended by {finish:?}, not by the model's EOG"
-        );
-    }
-
-    /// Moved here with `earliest_stop_match` itself: a test that stays
-    /// behind when its subject moves is a test nobody runs against the
-    /// thing it names.
-    #[test]
-    fn earliest_stop_match_finds_the_leftmost_match_across_multiple_stops() {
-        assert_eq!(
-            earliest_stop_match("hello world", &["world".to_string(), "hello".to_string()]),
-            Some((0, "hello")),
-            "the leftmost match wins, not the caller's first entry"
-        );
-        assert_eq!(
-            earliest_stop_match("hello world", &["nope".to_string()]),
-            None
         );
     }
 }

@@ -164,7 +164,7 @@ frink-api        wire DTOs, serde only
 frink-cuda / frink-metal / frink-vulkan   kernels, below frink-core
                     (frink-cuda's `rocm` feature: the same stack over HIP, AMD)
 frink-safetensors   beside frink-gguf
-frink-inference     published facade
+frink-inference     published library: `Model`, and the crates re-exported
 ui/                 Frink Studio, a standalone web app (`npm run check`)
 scripts/            fixture generators (`make_<arch>_fixture.py`), oracle.sh
 tools/              the llama.cpp pin and the oracle's dumpers

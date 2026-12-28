@@ -97,7 +97,7 @@ fn run_token_engine<E: Engine>(
     label: &str,
     load: impl FnOnce(&Path, &InferArgs) -> anyhow::Result<E>,
 ) -> anyhow::Result<()> {
-    let tokenizer = cli_tokenizer_from_gguf(file)?;
+    let tokenizer = GgufTokenizer::from_gguf(file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
@@ -166,7 +166,7 @@ fn run_token_engine<E: Engine>(
     crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
     let prefill_t = Instant::now();
     let mut pos = 0usize;
-    let mut logits = if tokens.is_empty() {
+    let logits = if tokens.is_empty() {
         let l = engine.forward_token(0, 0, &mut state);
         pos = 1;
         l
@@ -179,26 +179,23 @@ fn run_token_engine<E: Engine>(
     };
     let prefill_secs = prefill_t.elapsed().as_secs_f64();
 
-    let mut generated: Vec<usize> = Vec::with_capacity(max_new);
     let mut stdout = io::stdout().lock();
     let decode_t = Instant::now();
-    for _ in 0..max_new {
-        let Some(next) = step.next(&logits, &sampling, PenaltyWindow::new(&tokens, &generated))?
-        else {
-            // The grammar is satisfied and permits nothing further: a
-            // finished answer, not a failure.
-            break;
-        };
-        if !args.ignore_eos && stop_tokens.contains(next) {
-            break;
-        }
-        generated.push(next);
-        let piece = tokenizer.decode(&[next]);
-        stdout.write_all(piece.as_bytes())?;
-        stdout.flush()?;
-        logits = engine.forward_token(next, pos, &mut state);
-        pos += 1;
-    }
+    let looped = TextLoop {
+        prompt: &tokens,
+        max_new,
+        tokenizer: &tokenizer,
+        stop_tokens: &run_stops(&args, &stop_tokens),
+        stop_strings: &[],
+    };
+    let generated = looped
+        .run(
+            logits,
+            |row, window| step.next(row, &sampling, window),
+            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |piece| print_piece(&mut stdout, piece),
+        )?
+        .ids;
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 
@@ -222,7 +219,7 @@ pub(super) fn run_gemma4_infer(
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let tokenizer = cli_tokenizer_from_gguf(file)?;
+    let tokenizer = GgufTokenizer::from_gguf(file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
@@ -299,7 +296,7 @@ pub(super) fn run_gemma4_infer(
     crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
     let prefill_t = Instant::now();
     let mut pos = 0usize;
-    let mut logits = if tokens.is_empty() {
+    let logits = if tokens.is_empty() {
         let l = engine.forward_token(0, 0, &mut state);
         pos = 1;
         l
@@ -312,26 +309,23 @@ pub(super) fn run_gemma4_infer(
     };
     let prefill_secs = prefill_t.elapsed().as_secs_f64();
 
-    let mut generated: Vec<usize> = Vec::with_capacity(max_new);
     let mut stdout = io::stdout().lock();
     let decode_t = Instant::now();
-    for _ in 0..max_new {
-        let Some(next) = step.next(&logits, &sampling, PenaltyWindow::new(&tokens, &generated))?
-        else {
-            // The grammar is satisfied and permits nothing further: a
-            // finished answer, not a failure.
-            break;
-        };
-        if !args.ignore_eos && stop_tokens.contains(next) {
-            break;
-        }
-        generated.push(next);
-        let piece = tokenizer.decode(&[next]);
-        stdout.write_all(piece.as_bytes())?;
-        stdout.flush()?;
-        logits = engine.forward_token(next, pos, &mut state);
-        pos += 1;
-    }
+    let looped = TextLoop {
+        prompt: &tokens,
+        max_new,
+        tokenizer: &tokenizer,
+        stop_tokens: &run_stops(&args, &stop_tokens),
+        stop_strings: &[],
+    };
+    let generated = looped
+        .run(
+            logits,
+            |row, window| step.next(row, &sampling, window),
+            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |piece| print_piece(&mut stdout, piece),
+        )?
+        .ids;
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 
@@ -353,7 +347,7 @@ pub(super) fn run_glm52_infer(
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let tokenizer = cli_tokenizer_from_gguf(file)?;
+    let tokenizer = GgufTokenizer::from_gguf(file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
     let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
@@ -425,7 +419,7 @@ pub(super) fn run_glm52_infer(
     crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
     let prefill_t = Instant::now();
     let mut pos = 0usize;
-    let mut logits = if tokens.is_empty() {
+    let logits = if tokens.is_empty() {
         let l = engine.forward_token(0, 0, &mut state);
         pos = 1;
         l
@@ -438,26 +432,23 @@ pub(super) fn run_glm52_infer(
     };
     let prefill_secs = prefill_t.elapsed().as_secs_f64();
 
-    let mut generated: Vec<usize> = Vec::with_capacity(max_new);
     let mut stdout = io::stdout().lock();
     let decode_t = Instant::now();
-    for _ in 0..max_new {
-        let Some(next) = step.next(&logits, &sampling, PenaltyWindow::new(&tokens, &generated))?
-        else {
-            // The grammar is satisfied and permits nothing further: a
-            // finished answer, not a failure.
-            break;
-        };
-        if !args.ignore_eos && stop_tokens.contains(next) {
-            break;
-        }
-        generated.push(next);
-        let piece = tokenizer.decode(&[next]);
-        stdout.write_all(piece.as_bytes())?;
-        stdout.flush()?;
-        logits = engine.forward_token(next, pos, &mut state);
-        pos += 1;
-    }
+    let looped = TextLoop {
+        prompt: &tokens,
+        max_new,
+        tokenizer: &tokenizer,
+        stop_tokens: &run_stops(&args, &stop_tokens),
+        stop_strings: &[],
+    };
+    let generated = looped
+        .run(
+            logits,
+            |row, window| step.next(row, &sampling, window),
+            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |piece| print_piece(&mut stdout, piece),
+        )?
+        .ids;
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 

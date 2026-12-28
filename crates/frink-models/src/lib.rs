@@ -24,6 +24,7 @@ pub mod bert_gguf_loader;
 pub mod block_residual;
 mod c_number;
 pub mod capability;
+pub mod chat_prompt;
 pub mod chat_template;
 pub mod chunked_swa;
 pub mod clamp_kqv;
@@ -61,6 +62,7 @@ pub mod gemma4_engine;
 pub mod gemma4_gguf_loader;
 #[cfg(feature = "metal")]
 pub(crate) mod gemma4_metal;
+pub mod gguf_tokenizer;
 pub mod glm52_decoder;
 pub mod glm52_gguf_loader;
 pub mod glm_dsa;
@@ -153,6 +155,7 @@ pub mod slot_bank;
 mod sparse_index;
 pub mod speculative;
 pub mod ssm_block;
+pub mod stop_strings;
 pub mod sub_norms;
 pub mod swa_geometry;
 pub mod swa_head_dims;
@@ -163,8 +166,10 @@ pub mod tensor_dump;
 pub mod tensor_role;
 #[cfg(test)]
 pub(crate) mod test_source;
+pub mod text_loop;
 pub mod tokenizer;
 pub mod unread_tensors;
+pub mod utf8_stream;
 pub mod value_embd;
 pub mod value_experts;
 pub mod value_residual;
@@ -198,6 +203,7 @@ pub use engine_factory::{
     EngineSelectError, SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
+pub use gguf_tokenizer::GgufTokenizer;
 pub use kv_budget::{
     engine_kv_dtype, host_flash_attn, host_flash_attn_from_env, host_kv_dtype, host_kv_types,
     host_kv_types_from_env, kv_types_from_env, refuse_flash_attn_off, Ceiling, ContextCap,
