@@ -76,6 +76,20 @@ sd-server -m image-model.gguf --listen-port 8368 --cors-origins http://127.0.0.1
 VITE_IMAGE_SERVER=http://127.0.0.1:8368 npm run dev
 ```
 
+A model in several files names each. Qwen-Image 2.1 Turbo, from
+`Comfy-Org/Qwen-Image-2.1` (32 GB on disk and about as much memory; its
+licence is non-commercial):
+
+```bash
+sd-server --diffusion-model qwen_image_2.1_turbo_bf16.safetensors \
+  --llm qwen3vl_8b_bf16.safetensors --vae qwen_image_2.1_vae_bf16.safetensors \
+  --sigmas qwen-image-2.1-turbo --steps 8 --cfg-scale 1 --sampling-method euler \
+  --listen-port 8368 --cors-origins http://127.0.0.1:5173
+```
+
+On an M5 Max the int8 text encoder is reported to crash
+(leejet/stable-diffusion.cpp issue 2567), so this uses the full one.
+
 ```bash
 npm run typecheck   # tsc, no emit
 npm run lint        # eslint
