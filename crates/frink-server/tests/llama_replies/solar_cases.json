@@ -1,0 +1,209 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hello."
+    },
+    {
+      "name": "one",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "text before",
+      "output": "Ok.<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "two",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|tool_call:begin|>abcdefgh2<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "two, newline",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|>\n<|tool_call:begin|>abcdefgh2<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "two blocks",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>\n<|tool_calls|><|tool_call:begin|>abcdefgh2<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "text after",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>Done."
+    },
+    {
+      "name": "space after",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>\n"
+    },
+    {
+      "name": "not offered",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>nope<|tool_call:args|>{}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "no arguments",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>ping<|tool_call:args|>{}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "space before the arguments",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|> {\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "not json",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>Rome<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "nested",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>put<|tool_call:args|>{\"obj\": {\"a\": \"x\"}, \"text\": \"a \\\"q\\\"\\n</function\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "one call allowed",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "tools": false
+    },
+    {
+      "name": "thought, answer",
+      "output": "<|think|>Hm.<|end|><|begin|>assistant<|content|>Hi."
+    },
+    {
+      "name": "content first",
+      "output": "<|content|>Hi.<|end|>"
+    },
+    {
+      "name": "thought, call",
+      "output": "<|think|>Hm.<|end|><|begin|>assistant<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "one, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "text before, llama.cpp's id",
+      "output": "Ok.<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "two, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "two, newline, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|>\n<|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "two blocks, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>\n<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Oslo\", \"days\": 3}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "text after, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>Done."
+    },
+    {
+      "name": "space after, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>\n"
+    },
+    {
+      "name": "not offered, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>nope<|tool_call:args|>{}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "no arguments, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>ping<|tool_call:args|>{}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "space before the arguments, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|> {\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "not json, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>Rome<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "nested, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"obj\": {\"a\": \"x\"}, \"text\": \"a \\\"q\\\"\\n</function\"}<|tool_call:end|><|calls|>"
+    },
+    {
+      "name": "one call allowed, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools, llama.cpp's id",
+      "output": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "tools": false
+    },
+    {
+      "name": "thought, call, llama.cpp's id",
+      "output": "<|think|>Hm.<|end|><|begin|>assistant<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>"
+    }
+  ]
+}

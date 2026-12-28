@@ -1,0 +1,505 @@
+{
+  "text": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "one": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "text before": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "two": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "two, newline": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "two blocks": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "text after": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "space after": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "not offered": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "no arguments": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "space before the arguments": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "not json": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "nested": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "one call allowed": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "no tools": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tool_calls|><|tool_call:begin|>abcdefgh1<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "calls": []
+    }
+  },
+  "thought, answer": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|think|>Hm.<|end|><|begin|>assistant<|content|>Hi.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|think|>Hm.<|end|><|begin|>assistant<|content|>Hi.",
+      "calls": []
+    }
+  },
+  "content first": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|content|>Hi.<|end|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|content|>Hi.<|end|>",
+      "calls": []
+    }
+  },
+  "thought, call": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|think|>Hm.<|end|><|begin|>assistant",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "one, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "text before, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "two, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    }
+  },
+  "two, newline, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    }
+  },
+  "two blocks, llama.cpp's id": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "text after, llama.cpp's id": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "space after, llama.cpp's id": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "not offered, llama.cpp's id": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "no arguments, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    }
+  },
+  "space before the arguments, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "not json, llama.cpp's id": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "nested, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"obj\": {\"a\": \"x\"}, \"text\": \"a \\\"q\\\"\\n</function\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"obj\": {\"a\": \"x\"}, \"text\": \"a \\\"q\\\"\\n</function\"}"
+        }
+      ]
+    }
+  },
+  "one call allowed, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "no tools, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>get_weather<|tool_call:args|>{\"city\": \"Rome\"}<|tool_call:end|><|calls|>",
+      "calls": []
+    }
+  },
+  "thought, call, llama.cpp's id": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|think|>Hm.<|end|><|begin|>assistant",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|think|>Hm.<|end|><|begin|>assistant",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  }
+}

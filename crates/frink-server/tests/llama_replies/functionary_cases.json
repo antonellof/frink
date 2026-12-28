@@ -1,0 +1,135 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hello."
+    },
+    {
+      "name": "one",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>"
+    },
+    {
+      "name": "text before",
+      "output": "Ok.<function=get_weather>{\"city\": \"Rome\"}</function>"
+    },
+    {
+      "name": "two",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function><function=get_weather>{\"city\": \"Oslo\", \"days\": 3}</function>"
+    },
+    {
+      "name": "two, newline",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>\n<function=get_weather>{\"city\": \"Oslo\", \"days\": 3}</function>"
+    },
+    {
+      "name": "two blocks",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>\n<function=get_weather>{\"city\": \"Oslo\", \"days\": 3}</function>"
+    },
+    {
+      "name": "text after",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>Done."
+    },
+    {
+      "name": "space after",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>\n"
+    },
+    {
+      "name": "not offered",
+      "output": "<function=nope>{}</function>"
+    },
+    {
+      "name": "no arguments",
+      "output": "<function=ping>{}</function>"
+    },
+    {
+      "name": "space before the arguments",
+      "output": "<function=get_weather> {\"city\": \"Rome\"}</function>"
+    },
+    {
+      "name": "not json",
+      "output": "<function=get_weather>Rome</function>"
+    },
+    {
+      "name": "nested",
+      "output": "<function=put>{\"obj\": {\"a\": \"x\"}, \"text\": \"a \\\"q\\\"\\n</function\"}</function>"
+    },
+    {
+      "name": "one call allowed",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "<function=get_weather>{\"city\": \"Rome\"}</function>",
+      "tools": false
+    }
+  ]
+}

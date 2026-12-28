@@ -239,6 +239,20 @@
       "format": "minimax_m1",
       "prompt": "",
       "output": "Ok.<tool_calls>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}, {\"name\": \"put\", \"arguments\": {\"text\": \"b\"}}\n</tool_calls>"
+    },
+    {
+      "name": "functionary-v3.1",
+      "template": "meetkai-functionary-medium-v3.1",
+      "format": "functionary_v3_1",
+      "prompt": "",
+      "output": "Ok.<function=put>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}</function><function=put>{\"text\": \"b\"}</function>"
+    },
+    {
+      "name": "solar",
+      "template": "upstage-Solar-Open-100B",
+      "format": "solar",
+      "prompt": "",
+      "output": "Ok.<|tool_calls|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}<|tool_call:end|><|tool_call:begin|>call00001<|tool_call:name|>put<|tool_call:args|>{\"text\": \"b\"}<|tool_call:end|><|calls|>"
     }
   ]
 }

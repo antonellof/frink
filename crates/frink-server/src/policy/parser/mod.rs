@@ -23,6 +23,7 @@
 //! hands any tool-call text through verbatim, so the tool parser sees a
 //! stream with the thinking already removed.
 
+pub(crate) mod functionary;
 pub(crate) mod gemma;
 pub(crate) mod harmony;
 pub(crate) mod headed;
@@ -38,6 +39,7 @@ pub(crate) mod mistral_small;
 pub mod reasoning;
 #[cfg(test)]
 mod reasoning_agreement;
+pub(crate) mod solar;
 pub mod tool_call;
 pub(crate) mod value_types;
 

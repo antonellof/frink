@@ -25,6 +25,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   (#898): read back from the reply, and held to their schema under
   `tool_choice: "auto"` with llama.cpp's grammar. Their markup came back as
   text before, and Apriel 1.5 was asked for Hermes calls when one was forced.
+- **Tool calls of Functionary v3.1 and Solar Open** (#898), in the same way.
+  llama.cpp at the pin fails a Solar call unless its id is `call00001`; frink
+  reads any id.
+- **Apriel 1.6's thought is `reasoning_content`** (#898). It was in `content`,
+  with the `[BEGIN FINAL RESPONSE]` that ends it.
 
 ## [0.83.0] - 2026-12-28
 

@@ -17,6 +17,8 @@
 //! | MiniMax-M2 | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 //! | MiniMax-M3 | `]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="…">]<]minimax[>[<key>…` |
 //! | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
+//! | Functionary v3.1 | `<function=name>{…}</function>` |
+//! | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>` |
 //! | Apriel | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>` |
 //! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
 //! | MiniMax-M1 | `<tool_calls>`, one `{…}` per line, `</tool_calls>` |
@@ -77,6 +79,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
+use crate::policy::parser::functionary;
 use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
 use crate::policy::parser::headed;
@@ -90,6 +93,7 @@ use crate::policy::parser::reasoning::{
     atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
     AtemBoundary, ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
 };
+use crate::policy::parser::solar;
 use crate::policy::parser::value_types::{Kind, Types};
 
 /// One recognized call.
@@ -222,6 +226,12 @@ pub enum ToolCallFormat {
     /// LFM2's and LFM2.5's Python-like list of calls, read by
     /// [`super::lfm2`]. The template selects it.
     Lfm2,
+    /// Functionary v3.1's `<function=NAME>{…}</function>`, read by
+    /// [`super::functionary`]. The template selects it.
+    FunctionaryV31,
+    /// Solar Open's section of calls, read by [`super::solar`]. The
+    /// template selects it.
+    Solar,
     /// JSON calls in a wrapper of the family's own. The template selects
     /// it.
     JsonList(Wrapper),
@@ -230,7 +240,7 @@ pub enum ToolCallFormat {
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 19] = [
+pub const TOOL_MARKERS: [&str; 21] = [
     "<tool_call>",
     "<function=",
     "<|python_tag|>",
@@ -250,6 +260,8 @@ pub const TOOL_MARKERS: [&str; 19] = [
     lfm2::CALL_OPEN,
     "<tool_calls>",
     "<TOOLCALL>",
+    solar::SECTION_OPEN,
+    solar::CALL_OPEN,
 ];
 
 /// MiniMax-M3's namespace prefix, in front of every structural tag.
@@ -290,6 +302,8 @@ impl ToolCallFormat {
             ToolCallFormat::KimiK2 => "kimi_k2",
             ToolCallFormat::MistralSmall32 => "mistral_small_3_2",
             ToolCallFormat::Lfm2 => "lfm2",
+            ToolCallFormat::FunctionaryV31 => "functionary_v3_1",
+            ToolCallFormat::Solar => "solar",
             ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
         }
     }
@@ -299,6 +313,8 @@ impl ToolCallFormat {
         match self {
             ToolCallFormat::KimiK2 => Some(&kimi::DIALECT),
             ToolCallFormat::MistralSmall32 => Some(&mistral_small::DIALECT),
+            ToolCallFormat::FunctionaryV31 => Some(&functionary::DIALECT),
+            ToolCallFormat::Solar => Some(&solar::DIALECT),
             _ => None,
         }
     }
@@ -325,6 +341,8 @@ impl ToolCallFormat {
             "kimi_k2" => Some(ToolCallFormat::KimiK2),
             "mistral_small_3_2" => Some(ToolCallFormat::MistralSmall32),
             "lfm2" => Some(ToolCallFormat::Lfm2),
+            "functionary_v3_1" => Some(ToolCallFormat::FunctionaryV31),
+            "solar" => Some(ToolCallFormat::Solar),
             _ => Wrapper::ALL
                 .into_iter()
                 .find(|wrapper| wrapper.as_str() == name)
@@ -409,6 +427,8 @@ impl ToolCallFormat {
             ToolCallFormat::KimiK2 => Some(kimi::CALL_OPEN),
             ToolCallFormat::MistralSmall32 => Some(ministral3::CALL_OPEN),
             ToolCallFormat::Lfm2 => Some(lfm2::CALL_OPEN),
+            ToolCallFormat::FunctionaryV31 => Some(functionary::CALL_OPEN),
+            ToolCallFormat::Solar => Some(solar::CALL_OPEN),
             ToolCallFormat::JsonList(wrapper) => Some(wrapper.tags().0),
         }
     }
@@ -436,6 +456,8 @@ impl ToolCallFormat {
                 | ToolCallFormat::KimiK2
                 | ToolCallFormat::MistralSmall32
                 | ToolCallFormat::Lfm2
+                | ToolCallFormat::FunctionaryV31
+                | ToolCallFormat::Solar
         )
     }
 
@@ -445,9 +467,10 @@ impl ToolCallFormat {
     /// id says that it is the same one.
     pub fn calls_bring_an_id(self) -> bool {
         match self {
-            ToolCallFormat::Mistral | ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => {
-                true
-            }
+            ToolCallFormat::Mistral
+            | ToolCallFormat::KimiK2
+            | ToolCallFormat::MistralSmall32
+            | ToolCallFormat::Solar => true,
             ToolCallFormat::Qwen25
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
@@ -463,6 +486,7 @@ impl ToolCallFormat {
             | ToolCallFormat::MuseGlimmer
             | ToolCallFormat::Inkling
             | ToolCallFormat::Lfm2
+            | ToolCallFormat::FunctionaryV31
             | ToolCallFormat::JsonList(_) => false,
         }
     }
@@ -479,6 +503,8 @@ impl ToolCallFormat {
                 | ToolCallFormat::KimiK2
                 | ToolCallFormat::MistralSmall32
                 | ToolCallFormat::Lfm2
+                | ToolCallFormat::FunctionaryV31
+                | ToolCallFormat::Solar
         )
     }
 
@@ -509,6 +535,10 @@ impl ToolCallFormat {
             ToolCallFormat::MistralSmall32 => Markers::block(ministral3::CALL_OPEN, ""),
             // The list between them is `super::lfm2`'s.
             ToolCallFormat::Lfm2 => Markers::block(lfm2::CALL_OPEN, lfm2::CALL_CLOSE),
+            ToolCallFormat::FunctionaryV31 => {
+                Markers::block(functionary::CALL_OPEN, functionary::CALL_CLOSE)
+            }
+            ToolCallFormat::Solar => Markers::block(solar::CALL_OPEN, solar::CALL_CLOSE),
             ToolCallFormat::JsonList(wrapper) => {
                 let (open, close) = wrapper.tags();
                 Markers::block(open, close)
@@ -956,7 +986,9 @@ impl ToolCallParser {
             | ToolCallFormat::Ministral3
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
-            | ToolCallFormat::Lfm2 => {
+            | ToolCallFormat::Lfm2
+            | ToolCallFormat::FunctionaryV31
+            | ToolCallFormat::Solar => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 | ToolCallFormat::JsonList(_) => {
@@ -1005,7 +1037,10 @@ impl ToolCallParser {
                 let names = self.tools.keys().map(String::as_str);
                 self.ministral3.push(&chunk, names, &mut events);
             }
-            ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => {
+            ToolCallFormat::KimiK2
+            | ToolCallFormat::MistralSmall32
+            | ToolCallFormat::FunctionaryV31
+            | ToolCallFormat::Solar => {
                 let chunk = std::mem::take(&mut self.buffer);
                 let tools = &self.tools;
                 let offered = |name: &str| offers(tools, name);

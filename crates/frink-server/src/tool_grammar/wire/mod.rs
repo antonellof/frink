@@ -113,8 +113,8 @@ enum Shape {
     Coder,
     /// Ministral 3's `[TOOL_CALLS]NAME[ARGS]{…}`.
     Named,
-    /// Kimi K2's and Mistral Small 3.2's head, with the name and the id,
-    /// and the arguments after it.
+    /// A head with the name and maybe an id between two markers, and the
+    /// arguments after it.
     Headed,
     /// Inkling's call block: the marker, the JSON naming the tool, the
     /// block's closer.
@@ -154,7 +154,10 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Gemma4 => Ok(Shape::Pairs),
         ToolCallFormat::Inkling => Ok(Shape::Inkling),
         ToolCallFormat::Ministral3 => Ok(Shape::Named),
-        ToolCallFormat::KimiK2 | ToolCallFormat::MistralSmall32 => Ok(Shape::Headed),
+        ToolCallFormat::KimiK2
+        | ToolCallFormat::MistralSmall32
+        | ToolCallFormat::FunctionaryV31
+        | ToolCallFormat::Solar => Ok(Shape::Headed),
         ToolCallFormat::Lfm2 => Ok(Shape::Python),
         ToolCallFormat::JsonList(wrapper) => Ok(Shape::Wrapped(wrapper)),
         // The one that stays refused, for a reason about the format

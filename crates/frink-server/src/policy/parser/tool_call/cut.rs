@@ -420,6 +420,8 @@ impl ToolCallParser {
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
             | ToolCallFormat::Lfm2
+            | ToolCallFormat::FunctionaryV31
+            | ToolCallFormat::Solar
             | ToolCallFormat::MuseGlimmer => false,
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax

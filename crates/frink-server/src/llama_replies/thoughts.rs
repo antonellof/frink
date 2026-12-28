@@ -173,3 +173,32 @@ fn minimax_m1_opens_its_thought_itself() {
     assert_eq!(sent.content, "Four.");
     assert_eq!(sent.reasoning.trim(), "Two and two.");
 }
+
+/// Apriel 1.6's prompt opens the thought with a sentence, which llama.cpp
+/// puts in front of the thought it returns. Here a reply is what the model
+/// wrote.
+///
+/// Sabotage: in `reasoning::is_apriel_template`, say `false`; red. In
+/// `PromptTemplate::thought_tags`, return Apriel's; the grammar comparison
+/// is red.
+#[test]
+fn an_apriel_thought_ends_at_the_final_response() {
+    let sentence = "\"reasoning\": \"Here are my reasoning steps:\\n";
+    let golden = include_str!("../../tests/llama_replies/Apriel-1.6-15b-Thinker-fixed.json");
+    assert!(golden.contains(sentence));
+    check_replies(
+        include_str!("../../tests/llama_grammars/Apriel-1.6-15b-Thinker-fixed.jinja"),
+        "\n<|begin_assistant|>\nHere are my reasoning steps:\n",
+        include_str!("../../tests/llama_replies/apriel_1_6_cases.json"),
+        &golden.replace(sentence, "\"reasoning\": \""),
+        // llama.cpp has the turn's own `<|begin_assistant|>` in it.
+        &[(
+            "left in the text",
+            Reply {
+                content: "Here are my reasoning steps:\nHm.\n[BEGIN FINAL RESPONSE]\nFour."
+                    .to_string(),
+                ..Reply::default()
+            },
+        )],
+    );
+}

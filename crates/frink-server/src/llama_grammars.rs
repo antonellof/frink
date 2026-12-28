@@ -160,7 +160,13 @@ fn first_disagreement(ours: &Grammar, theirs: &Grammar) -> Option<String> {
 fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
     let triggers = golden["triggers"].as_array().unwrap();
 
-    let mut theirs = Grammar::from_str_with_root(golden["grammar"].as_str().unwrap(), "root")
+    // Solar's call has the id of llama.cpp's own probe in it
+    // (`crate::policy::parser::solar`); here an id is any text.
+    let grammar = golden["grammar"].as_str().unwrap().replace(
+        r#""call00001<|tool_call:name|>""#,
+        r#"[^<]+ "<|tool_call:name|>""#,
+    );
+    let mut theirs = Grammar::from_str_with_root(&grammar, "root")
         .map_err(|e| format!("llama.cpp's grammar does not parse here: {e}"))?;
     if golden["lazy"] == json!(true) {
         for trigger in triggers {
@@ -366,6 +372,16 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/MiniMax-M1.jinja"),
             include_str!("../tests/llama_grammars/MiniMax-M1.json"),
             "minimax-m1",
+        ),
+        (
+            include_str!("../tests/llama_grammars/upstage-Solar-Open-100B.jinja"),
+            include_str!("../tests/llama_grammars/upstage-Solar-Open-100B.json"),
+            "solar",
+        ),
+        (
+            include_str!("../tests/llama_grammars/meetkai-functionary-medium-v3.1.jinja"),
+            include_str!("../tests/llama_grammars/meetkai-functionary-medium-v3.1.json"),
+            "functionary-v3.1",
         ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
@@ -662,6 +678,36 @@ const DIFFER: &[&str] = &[
     "minimax-m1/continue: thought and answer: 501",
     "minimax-m1/continue: thought and answer, required: 501",
     "minimax-m1/continue: closed thought, required: 501",
+    "solar/schema: integer range: free",
+    "solar/schema: unanchored pattern: free",
+    "solar/schema: broken pattern: free",
+    "solar/schema: email format: free",
+    "solar/schema: allOf: free",
+    "solar/schema: not: free",
+    "solar/required: only one of the two waits for a trigger",
+    "solar/required, one call: only one of the two waits for a trigger",
+    "solar/named: only one of the two waits for a trigger",
+    "solar/continue: thought: 501",
+    "solar/continue: thought, required: 501",
+    "solar/continue: answer, required: only one of the two waits for a trigger",
+    "solar/continue: thought and answer: 501",
+    "solar/continue: thought and answer, required: 501",
+    "solar/continue: closed thought, required: 501",
+    "functionary-v3.1/schema: integer range: free",
+    "functionary-v3.1/schema: unanchored pattern: free",
+    "functionary-v3.1/schema: broken pattern: free",
+    "functionary-v3.1/schema: email format: free",
+    "functionary-v3.1/schema: allOf: free",
+    "functionary-v3.1/schema: not: free",
+    "functionary-v3.1/required: only one of the two waits for a trigger",
+    "functionary-v3.1/required, one call: only one of the two waits for a trigger",
+    "functionary-v3.1/named: only one of the two waits for a trigger",
+    "functionary-v3.1/continue: thought: 501",
+    "functionary-v3.1/continue: thought, required: 501",
+    "functionary-v3.1/continue: answer, required: only one of the two waits for a trigger",
+    "functionary-v3.1/continue: thought and answer: 501",
+    "functionary-v3.1/continue: thought and answer, required: 501",
+    "functionary-v3.1/continue: closed thought, required: 501",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -702,7 +748,6 @@ const FREE: &[&str] = &[
     "deepseek-ai-DeepSeek-V3.1",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
-    "meetkai-functionary-medium-v3.1",
     "meetkai-functionary-medium-v3.2",
     "muse-glimmer",
     "muse-spark",
@@ -711,7 +756,6 @@ const FREE: &[&str] = &[
     "tencent-Hy3",
     "thinkingmachines-Inkling-2-Small",
     "thinkingmachines-Inkling",
-    "upstage-Solar-Open-100B",
 ];
 
 /// gpt-oss's grammar after each reply llama.cpp continues. This server

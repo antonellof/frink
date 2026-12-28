@@ -269,7 +269,27 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<|tool_call_start|>[get_weather(city=3",
         }),
 
-        // As `tests/llama_replies/json_list_cases.json` has them.
+        // Functionary v3.1, as its template writes a call.
+        // Sabotage: leave `>` out in `wire::headed`; red.
+        ToolCallFormat::FunctionaryV31 => Some(Sample {
+            model: "Functionary-v3.1",
+            prose: "Let me look.",
+            call: "<function=get_weather>{\"city\":\"Rome\",\"days\":3}</function>",
+            near_miss: "<function=get_weather>{\"days\"",
+        }),
+
+        // Solar Open, as its template writes a call.
+        // Sabotage: leave the section out in `wire::headed`; red.
+        ToolCallFormat::Solar => Some(Sample {
+            model: "Solar-Open",
+            prose: "Let me look.",
+            call: "<|tool_calls|><|tool_call:begin|>abc<|tool_call:name|>get_weather\
+                   <|tool_call:args|>{\"city\":\"Rome\",\"days\":3}<|tool_call:end|><|calls|>",
+            near_miss: "<|tool_calls|><|tool_call:begin|>abc<|tool_call:name|>get_weather\
+                        <|tool_call:args|>{\"days\"",
+        }),
+
+        // As `tests/llama_replies/` has them.
         // Sabotage: take `wrapper.is_array()` for false in `wire`; red.
         ToolCallFormat::JsonList(wrapper) => Some(match wrapper {
             Wrapper::Apriel => Sample {
@@ -314,7 +334,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 21] = [
+const EVERY_FORMAT: [ToolCallFormat; 23] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -333,6 +353,8 @@ const EVERY_FORMAT: [ToolCallFormat; 21] = [
     ToolCallFormat::KimiK2,
     ToolCallFormat::MistralSmall32,
     ToolCallFormat::Lfm2,
+    ToolCallFormat::FunctionaryV31,
+    ToolCallFormat::Solar,
     ToolCallFormat::JsonList(Wrapper::Apriel),
     ToolCallFormat::JsonList(Wrapper::NemotronNano2),
     ToolCallFormat::JsonList(Wrapper::MiniMaxM1),
@@ -402,7 +424,11 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
         let posture = if own.is_some()
             || matches!(
                 format,
-                ToolCallFormat::MistralSmall32 | ToolCallFormat::Lfm2 | ToolCallFormat::JsonList(_)
+                ToolCallFormat::MistralSmall32
+                    | ToolCallFormat::Lfm2
+                    | ToolCallFormat::JsonList(_)
+                    | ToolCallFormat::FunctionaryV31
+                    | ToolCallFormat::Solar
             ) {
             OutputPosture::resolve_full(own, format, "")
         } else {

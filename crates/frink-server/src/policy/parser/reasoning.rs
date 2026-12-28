@@ -103,6 +103,17 @@ pub enum ReasoningFormat {
     /// call ends as well: the model calls from inside a thought. Chosen by
     /// the template's text; see [`super::kimi`].
     KimiK2,
+    /// Apriel 1.6's: a sentence its generation prompt writes, up to
+    /// `[BEGIN FINAL RESPONSE]`. Chosen by the template's text.
+    Apriel,
+}
+
+/// Around Apriel 1.6's thought. The first is the prompt's.
+const APRIEL_THOUGHT: (&str, &str) = ("Here are my reasoning steps:\n", "[BEGIN FINAL RESPONSE]");
+
+/// Whether a template's prompt opens an Apriel 1.6 thought.
+pub(crate) fn is_apriel_template(source: &str) -> bool {
+    source.contains(APRIEL_THOUGHT.0.trim_end()) && source.contains(APRIEL_THOUGHT.1)
 }
 
 /// What the template's generation prompt did with the reasoning block,
@@ -135,6 +146,7 @@ impl ReasoningFormat {
             ReasoningFormat::Inkling => "inkling",
             ReasoningFormat::Ministral3 => "ministral3",
             ReasoningFormat::KimiK2 => "kimi_k2",
+            ReasoningFormat::Apriel => "apriel",
         }
     }
 
@@ -152,6 +164,7 @@ impl ReasoningFormat {
             "inkling" => Some(ReasoningFormat::Inkling),
             "ministral3" => Some(ReasoningFormat::Ministral3),
             "kimi_k2" => Some(ReasoningFormat::KimiK2),
+            "apriel" => Some(ReasoningFormat::Apriel),
             _ => None,
         }
     }
@@ -297,7 +310,8 @@ impl ReasoningFormat {
             | ReasoningFormat::MiniMaxM3
             | ReasoningFormat::Gemma4
             | ReasoningFormat::Ministral3
-            | ReasoningFormat::KimiK2 => {
+            | ReasoningFormat::KimiK2
+            | ReasoningFormat::Apriel => {
                 let m = self.markers();
                 Some((m.start, m.end))
             }
@@ -366,6 +380,13 @@ impl ReasoningFormat {
                 tool_starts: &[kimi::SECTION_OPEN, kimi::CALL_OPEN],
                 tool_ends: true,
                 exact: true,
+            },
+            ReasoningFormat::Apriel => Markers {
+                start: APRIEL_THOUGHT.0,
+                end: APRIEL_THOUGHT.1,
+                tool_starts: &[],
+                tool_ends: false,
+                exact: false,
             },
             // Read by `gemma::Thoughts`; this is for the prompt and the
             // budget.

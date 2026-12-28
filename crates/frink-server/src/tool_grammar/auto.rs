@@ -125,7 +125,9 @@ impl AutoCalls {
             | ToolCallFormat::Ling3
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
-            | ToolCallFormat::Lfm2 => true,
+            | ToolCallFormat::Lfm2
+            | ToolCallFormat::FunctionaryV31
+            | ToolCallFormat::Solar => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),
             ToolCallFormat::Llama3 => one.is_some_and(|text| is_llama_call(&text)),

@@ -7,8 +7,8 @@
 use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
 
-use super::{auto_trigger, parameters, trigger, Turn};
-use crate::policy::parser::{kimi, ministral3, mistral_small, ToolCallFormat};
+use super::{auto_trigger, block, parameters, trigger, Turn};
+use crate::policy::parser::{functionary, kimi, ministral3, mistral_small, solar, ToolCallFormat};
 use crate::tool_grammar::exclude::text_until;
 use crate::tool_grammar::{escape, schema_refused, ToolSpec};
 use crate::ApiError;
@@ -18,9 +18,12 @@ const CALL_ID: &str = "call-id";
 
 /// What a family writes around a call's name and arguments.
 struct Spelling {
+    /// Around all the calls. It comes with the trigger where it is not
+    /// empty.
+    section: (&'static str, &'static str),
     open: &'static str,
-    /// Before the name.
-    lead: &'static str,
+    /// Before the name: GBNF.
+    lead: String,
     /// From the name to the arguments, and after them: GBNF.
     to_args: String,
     tail: String,
@@ -39,30 +42,51 @@ pub(super) fn headed_root(
     tools: &[ToolSpec<'_>],
     turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
-    let how = if format == ToolCallFormat::MistralSmall32 {
-        let args = ministral3::ARGS;
-        let id = text_until(builder, CALL_ID, &[(args, "")], false)?;
-        let args = escape(args);
-        Spelling {
-            open: ministral3::CALL_OPEN,
-            lead: "",
-            to_args: format!(
-                r#"("{}" {id} | "{args}") space"#,
-                escape(mistral_small::CALL_ID)
-            ),
-            tail: "space".to_string(),
+    let how = match format {
+        ToolCallFormat::MistralSmall32 => {
+            let args = ministral3::ARGS;
+            let id = text_until(builder, CALL_ID, &[(args, "")], false)?;
+            let args = escape(args);
+            Spelling {
+                section: ("", ""),
+                open: ministral3::CALL_OPEN,
+                lead: String::new(),
+                to_args: format!(
+                    r#"("{}" {id} | "{args}") space"#,
+                    escape(mistral_small::CALL_ID)
+                ),
+                tail: "space".to_string(),
+                between: "space",
+                end: String::new(),
+            }
+        }
+        ToolCallFormat::FunctionaryV31 => Spelling {
+            section: ("", ""),
+            open: functionary::CALL_OPEN,
+            lead: String::new(),
+            to_args: format!(r#""{}" space"#, functionary::ARGS),
+            tail: format!(r#""{}""#, functionary::CALL_CLOSE),
             between: "space",
             end: String::new(),
-        }
-    } else {
-        Spelling {
+        },
+        ToolCallFormat::Solar => Spelling {
+            section: (solar::SECTION_OPEN, solar::SECTION_CLOSE),
+            open: solar::CALL_OPEN,
+            lead: format!(r#"[^<]+ "{}" "#, escape(solar::NAME)),
+            to_args: format!(r#""{}" space"#, escape(solar::ARGS)),
+            tail: format!(r#""{}""#, escape(solar::CALL_CLOSE)),
+            between: "space",
+            end: String::new(),
+        },
+        _ => Spelling {
+            section: ("", ""),
             open: kimi::CALL_OPEN,
-            lead: kimi::NAMESPACE,
+            lead: format!(r#""{}" "#, escape(kimi::NAMESPACE)),
             to_args: format!(r#"":" [0-9]+ "{}""#, escape(kimi::ARGS)),
             tail: format!(r#""{}"?"#, escape(kimi::CALL_CLOSE)),
             between: "",
             end: format!(r#" "{}"?"#, escape(kimi::SECTION_CLOSE)),
-        }
+        },
     };
     let mut alternatives = Vec::with_capacity(tools.len());
     for tool in tools {
@@ -70,8 +94,8 @@ pub(super) fn headed_root(
             .add_schema_value(&format!("tool-{}-args", tool.name), parameters(tool))
             .map_err(|e| schema_refused(tool.name, &e))?;
         let body = format!(
-            r#""{}{}" {} {args} {}"#,
-            escape(how.lead),
+            r#"{}"{}" {} {args} {}"#,
+            how.lead,
             escape(tool.name),
             how.to_args,
             how.tail,
@@ -79,10 +103,14 @@ pub(super) fn headed_root(
         alternatives.push(builder.add_rule(&format!("tool-{}-call", tool.name), &body));
     }
     let call = builder.add_rule("tool-call", &alternatives.join(" | "));
+    let first = match how.section.0 {
+        "" => how.open,
+        section => section,
+    };
     let triggers = if turn.forced {
-        trigger(how.open)?
+        trigger(first)?
     } else {
-        auto_trigger(how.open)?
+        auto_trigger(first)?
     };
     // The trigger is the first call's opener, so there is always one.
     let one = format!(r#""{}" {call}"#, escape(how.open));
@@ -91,6 +119,10 @@ pub(super) fn headed_root(
     } else {
         String::new()
     };
-    let root = format!("{one}{more}{}", how.end);
+    let calls = format!("{one}{more}{}", how.end);
+    let root = match how.section {
+        ("", _) => calls,
+        (open, close) => block(open, &format!("space {calls} space"), close),
+    };
     Ok((root, triggers))
 }

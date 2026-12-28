@@ -14,6 +14,7 @@
 mod coder;
 mod continued;
 mod cuts;
+mod functionary;
 mod gemma;
 mod harmony;
 mod json_list;
@@ -21,6 +22,7 @@ mod kimi;
 mod lfm2;
 mod llama;
 mod mistral;
+mod solar;
 mod tagged;
 mod thoughts;
 

@@ -47,6 +47,8 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/unsloth-Apriel-1.5.json"),
     include_str!("../../tests/llama_replies/continued/NVIDIA-Nemotron-Nano-v2.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M1.json"),
+    include_str!("../../tests/llama_replies/continued/meetkai-functionary-medium-v3.1.json"),
+    include_str!("../../tests/llama_replies/continued/upstage-Solar-Open-100B.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M2.json"),
     include_str!("../../tests/llama_replies/continued/MiniMax-M3.json"),
     include_str!("../../tests/llama_replies/continued/Mistral-Small-3.2-24B-Instruct-2506.json"),
@@ -224,6 +226,12 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             if own.is_some() {
                 let (before, text) = read.2.reply_parts();
                 let written = golden.prompt.clone() + &case.text[..*stop];
+                // The pin's whole prompt has this too (`llama_renders`),
+                // but not as the generation prompt.
+                let before = match case.name.as_str() {
+                    "solar" => before.strip_suffix("<|begin|>assistant").unwrap(),
+                    _ => before,
+                };
                 assert_eq!(
                     format!("{before}{}", text.unwrap()),
                     written,
@@ -255,7 +263,17 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
                 whole.clone(),
             );
 
-            let (mut start, rest) = (reply(start), reply(rest));
+            let (mut start, mut rest) = (reply(start), reply(rest));
+            // The pin finds no id in Solar's call, so it names the call the
+            // message ends in again. It has one here.
+            if let ("solar", [had], [call]) =
+                (case.format.as_str(), &start.calls[..], &mut rest.calls[..])
+            {
+                assert_eq!(had.name, std::mem::take(&mut call.name));
+                if call.arguments.is_empty() {
+                    rest.calls.clear();
+                }
+            }
             // As in [`super::super::cuts`]: the pin's tag ends with the
             // newline after it, and here it has ended.
             let ours = ReplyReader::new(&read.0, &read.1).start().clone();
@@ -349,7 +367,9 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         Inkling => KimiK2,
         KimiK2 => MistralSmall32,
         MistralSmall32 => Lfm2,
-        Lfm2 => JsonList(Wrapper::Apriel),
+        Lfm2 => FunctionaryV31,
+        FunctionaryV31 => Solar,
+        Solar => JsonList(Wrapper::Apriel),
         JsonList(Wrapper::Apriel) => JsonList(Wrapper::NemotronNano2),
         JsonList(Wrapper::NemotronNano2) => JsonList(Wrapper::MiniMaxM1),
         JsonList(Wrapper::MiniMaxM1) => return None,
