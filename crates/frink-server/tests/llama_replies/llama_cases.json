@@ -1,0 +1,206 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "get",
+    "description": "Get.",
+    "parameters": {
+     "type": "object",
+     "properties": {}
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "Weather for a city.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "send_mail",
+    "description": "Send a mail.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "to": {
+       "type": "string"
+      },
+      "body": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "to",
+      "body"
+     ]
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "plain text",
+   "output": "Hello, world!\nWhat's up? \n"
+  },
+  {
+   "name": "one call",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "space before a call",
+   "output": "\n\n {\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "text before a call",
+   "output": "Let me look.\n{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "text after a call",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}} Done."
+  },
+  {
+   "name": "typed call",
+   "output": "{\"type\": \"function\", \"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "typed call after text",
+   "output": "Sure: {\"type\": \"function\", \"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "typed, spaced otherwise",
+   "output": "{ \"type\" : \"function\" , \"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "spaced call",
+   "output": "{ \"name\" : \"get_weather\" , \"parameters\" : {\"city\": \"Rome\"} }"
+  },
+  {
+   "name": "newlines",
+   "output": "{\n  \"name\": \"get_weather\",\n  \"parameters\": {\n    \"city\": \"Rome\"\n  }\n}"
+  },
+  {
+   "name": "arguments for parameters",
+   "output": "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "parameters first",
+   "output": "{\"parameters\": {\"city\": \"Rome\"}, \"name\": \"get_weather\"}"
+  },
+  {
+   "name": "python tag",
+   "output": "<|python_tag|>{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "text, python tag",
+   "output": "Hm. <|python_tag|>{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "builtin call",
+   "output": "<|python_tag|>get_weather.call(city=\"Rome\")"
+  },
+  {
+   "name": "two calls, comma",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}, {\"name\": \"send_mail\", \"parameters\": {\"to\": \"a@b\", \"body\": \"hi\"}}"
+  },
+  {
+   "name": "two calls, semicolon",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}; {\"name\": \"send_mail\", \"parameters\": {\"to\": \"a@b\", \"body\": \"hi\"}}"
+  },
+  {
+   "name": "two calls, newline",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n{\"name\": \"send_mail\", \"parameters\": {\"to\": \"a@b\", \"body\": \"hi\"}}"
+  },
+  {
+   "name": "a list",
+   "output": "[{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}]"
+  },
+  {
+   "name": "unknown tool",
+   "output": "{\"name\": \"nope\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "no arguments",
+   "output": "{\"name\": \"get\", \"parameters\": {}}"
+  },
+  {
+   "name": "missing parameters",
+   "output": "{\"name\": \"get\"}"
+  },
+  {
+   "name": "plain JSON",
+   "output": "{\"a\": 1}"
+  },
+  {
+   "name": "text then JSON",
+   "output": "The object {\"a\": 1} is fine."
+  },
+  {
+   "name": "name in JSON",
+   "output": "{\"name\": \"Rome\", \"size\": 3}"
+  },
+  {
+   "name": "text then name in JSON",
+   "output": "See {\"name\": \"Rome\", \"size\": 3}."
+  },
+  {
+   "name": "bad argument type",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": 3}}"
+  },
+  {
+   "name": "extra argument",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\", \"x\": 1}}"
+  },
+  {
+   "name": "cut in arguments",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\""
+  },
+  {
+   "name": "cut in name",
+   "output": "{\"name\": \"get_w"
+  },
+  {
+   "name": "cut after text",
+   "output": "Ok {\"name\": \"get_weather\", \"parameters\": {\"city\""
+  },
+  {
+   "name": "nested braces",
+   "output": "{\"name\": \"send_mail\", \"parameters\": {\"to\": \"{\\\"name\\\": \\\"x\\\"}\", \"body\": \"a } b\"}}"
+  },
+  {
+   "name": "text with a brace first",
+   "output": "Use { to open. {\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "tools off",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}",
+   "tools": false
+  },
+  {
+   "name": "two calls, parallel",
+   "output": "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}, {\"name\": \"send_mail\", \"parameters\": {\"to\": \"a@b\", \"body\": \"hi\"}}",
+   "parallel_tool_calls": true
+  },
+  {
+   "name": "text with quote name",
+   "output": "\"name\": is a key. {\"name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  }
+ ]
+}

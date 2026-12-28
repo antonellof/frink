@@ -158,19 +158,21 @@ fn first_disagreement(ours: &Grammar, theirs: &Grammar) -> Option<String> {
 /// or the call that the trigger opens.
 fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
     let triggers = golden["triggers"].as_array().unwrap();
-    let mut ours = ours.clone();
+
     let mut theirs = Grammar::from_str_with_root(golden["grammar"].as_str().unwrap(), "root")
         .map_err(|e| format!("llama.cpp's grammar does not parse here: {e}"))?;
     if golden["lazy"] == json!(true) {
-        let [trigger] = &triggers[..] else {
-            return Err(format!("llama.cpp has {} triggers", triggers.len()));
-        };
-        let word = trigger["value"].as_str().unwrap();
-        if trigger["type"] != "word" {
-            return Err(format!("llama.cpp triggers on the pattern {word:?}"));
+        for trigger in triggers {
+            for text in fires_on(trigger)? {
+                let (mut ours, mut theirs) = (ours.clone(), theirs.clone());
+                fire(&mut ours, text)?;
+                theirs.accept_str(text).map_err(|e| e.to_string())?;
+                if let Some(at) = first_disagreement(&ours, &theirs) {
+                    return Err(at);
+                }
+            }
         }
-        fire(&mut ours, word)?;
-        theirs.accept_str(word).map_err(|e| e.to_string())?;
+        return Ok(());
     } else if ours.is_lazy() || !triggers.is_empty() {
         return Err("only one of the two waits for a trigger".to_string());
     } else {
@@ -179,9 +181,20 @@ fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
             .accept_str(golden["prompt"].as_str().unwrap())
             .map_err(|e| format!("llama.cpp's grammar does not take its prompt: {e}"))?;
     }
-    match first_disagreement(&ours, &theirs) {
+    match first_disagreement(ours, &theirs) {
         None => Ok(()),
         Some(at) => Err(at),
+    }
+}
+
+/// Texts that llama.cpp's `trigger` fires on with their last character: a
+/// word is itself, and its one pattern is written out here.
+fn fires_on(trigger: &Value) -> Result<Vec<&str>, String> {
+    let value = trigger["value"].as_str().unwrap();
+    match (trigger["type"].as_str(), value) {
+        (Some("word"), word) => Ok(vec![word]),
+        (Some("pattern"), r#"\{\s*"name"\s*:"#) => Ok(vec![r#"{"name":"#, "{\n  \"name\" :"]),
+        _ => Err(format!("llama.cpp triggers on the pattern {value:?}")),
     }
 }
 
@@ -268,6 +281,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/google-gemma-4-31B-it.json"),
             "gemma-4",
         ),
+        (
+            include_str!("../tests/llama_grammars/meta-llama-Llama-3.1-8B-Instruct.jinja"),
+            include_str!("../tests/llama_grammars/meta-llama-Llama-3.1-8B-Instruct.json"),
+            "llama-3.1",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -303,7 +321,7 @@ fn checked_in_grammars_match_libllama() {
 /// `allOf`) or leaves it out of the grammar; and Ministral 3 and gpt-oss
 /// arguments that are no object, which their reply parse cannot hand
 /// back. And the
-/// forced calls of the two lazy families, which wait for the call's
+/// forced calls of the three lazy families, which wait for the call's
 /// marker here and run from the first token there
 /// (`crate::tool_grammar`). In an open thought llama.cpp's forced rule
 /// also takes a `<tool_call>` that starts no call, as the end of one
@@ -369,6 +387,21 @@ const DIFFER: &[&str] = &[
     "gpt-oss/continue: closed thought, required: 501",
     "gpt-oss/continue: inside a call: 501",
     "gemma-4/named: \"<|tool_call>call:\": only theirs takes 'g'",
+    "llama-3.1/schema: integer range: free",
+    "llama-3.1/schema: unanchored pattern: free",
+    "llama-3.1/schema: broken pattern: free",
+    "llama-3.1/schema: email format: free",
+    "llama-3.1/schema: allOf: free",
+    "llama-3.1/schema: not: free",
+    "llama-3.1/required: only one of the two waits for a trigger",
+    "llama-3.1/required, one call: only one of the two waits for a trigger",
+    "llama-3.1/named: only one of the two waits for a trigger",
+    "llama-3.1/continue: thought: 501",
+    "llama-3.1/continue: thought, required: 501",
+    "llama-3.1/continue: answer, required: only one of the two waits for a trigger",
+    "llama-3.1/continue: thought and answer: 501",
+    "llama-3.1/continue: thought and answer, required: 501",
+    "llama-3.1/continue: closed thought, required: 501",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -430,9 +463,6 @@ const FREE: &[&str] = &[
     "llm-jp-llm-jp-4.1-8b-thinking",
     "meetkai-functionary-medium-v3.1",
     "meetkai-functionary-medium-v3.2",
-    "meta-llama-Llama-3.1-8B-Instruct",
-    "meta-llama-Llama-3.2-3B-Instruct",
-    "meta-llama-Llama-3.3-70B-Instruct",
     "mistralai-Mistral-Nemo-Instruct-2407",
     "moonshotai-Kimi-K2",
     "muse-glimmer",
