@@ -42,8 +42,8 @@
 //! a 200 whose forced call this server cannot parse.
 //!
 //! Every format this server parses but one can be forced: the
-//! three whose payload is a JSON object behind a marker (hermes/qwen2.5,
-//! llama3, mistral), the five element grammars (qwen3_coder, glm47,
+//! three whose payload is a JSON object (hermes/qwen2.5, llama3,
+//! mistral), the five element grammars (qwen3_coder, glm47,
 //! minimax, deepseekv32, minimax_m3), gemma4's pair list, gpt-oss's
 //! harmony channel, ministral3's named call, and inkling's call block.
 //! The remaining one -- muse_glimmer -- is refused BY FORMAT NAME with
@@ -516,7 +516,7 @@ mod tests {
         let llama = build_one(Forced::Any, &tools, ToolCallFormat::Llama3).unwrap();
         assert!(feed(
             &llama,
-            &[r#"<|python_tag|>{"name": "get_weather", "arguments": {"city": "Rome"}}"#]
+            &[r#"<|python_tag|>{"name": "get_weather", "parameters": {"city": "Rome"}}"#]
         )
         .unwrap());
 

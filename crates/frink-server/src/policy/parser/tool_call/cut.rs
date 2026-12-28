@@ -40,15 +40,18 @@ fn open_object(arguments: &str) -> String {
     }
 }
 
-/// One call object that has not closed: its name, if that is whole, its
-/// arguments, and whether it has an id that is whole. `Err` is an object
-/// that is no call.
-fn json_call(text: &str) -> Result<Option<(String, String, bool)>, ()> {
+/// One call object that may not have closed: its name, if that is whole,
+/// its arguments, and whether it has an id that is whole. `Err` is an
+/// object that is no call.
+pub(super) fn json_call(text: &str) -> Result<Option<(String, String, bool)>, ()> {
     const KEYS: [&str; 5] = ["name", "arguments", "parameters", "id", "type"];
     let mut rest = text.strip_prefix('{').ok_or(())?;
     let (mut name, mut arguments, mut has_id) = (None, String::new(), false);
     loop {
         rest = rest.trim_start().trim_start_matches(',').trim_start();
+        if rest.starts_with('}') {
+            break;
+        }
         let (key, whole) = json_prefix(rest);
         if !whole {
             let begun = key.strip_prefix('"').unwrap_or("");
@@ -375,10 +378,8 @@ impl ToolCallParser {
     /// named, if it does, and `text` holds no call before it.
     pub(crate) fn cut_opener(&self, text: &str) -> Option<usize> {
         let open = self.markers.open;
-        if self.format == ToolCallFormat::Llama3 && !text.contains(open) {
-            let at = text.len() - text.trim_start().len();
-            let unnamed = text[at..].starts_with('{') && self.unnamed_list(&text[at..]);
-            return unnamed.then_some(0);
+        if self.format == ToolCallFormat::Llama3 {
+            return self.unnamed_llama_call(text);
         }
         // The first one: a later one may be quoted inside a value.
         let first = match self.markers.invoke {
@@ -388,7 +389,7 @@ impl ToolCallParser {
         let body = text[first..].strip_prefix(open).unwrap_or(&text[first..]);
         let body = body.trim_start();
         let unnamed = match self.format {
-            ToolCallFormat::Qwen25 | ToolCallFormat::Llama3 => self.unnamed_list(body),
+            ToolCallFormat::Qwen25 => self.unnamed_list(body),
             ToolCallFormat::Mistral => {
                 body.is_empty()
                     || body
@@ -404,6 +405,7 @@ impl ToolCallParser {
             // to its end themselves.
             ToolCallFormat::GptOss
             | ToolCallFormat::Inkling
+            | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
             | ToolCallFormat::MuseGlimmer => false,
             ToolCallFormat::Qwen3Coder

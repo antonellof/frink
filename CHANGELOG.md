@@ -24,6 +24,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **A library API.** `frink_inference::Model` loads a GGUF and generates,
   streams or chats. At the same settings it gives the text `frink run`
   gives.
+- **Llama 3.1, 3.2 and 3.3 tool calls are held to their schema under
+  `tool_choice: "auto"`** (#898), with llama.cpp's grammar and triggers. A
+  call may also follow text now; it was returned as text there.
 
 ### Changed
 
@@ -50,6 +53,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   the command and the server now share the code.
 - `frink run` gave a grammar the text of each token and not its bytes, so
   half of a split character could never match.
+- A forced `tool_choice` on Llama 3 waited for `<|python_tag|>`, which the
+  model does not write before a custom tool, so the turn could run to
+  `max_tokens`. It now waits for the call itself.
+- Llama 3's reader is chosen by the call its template writes, and no longer
+  by the served name.
 - Loading a model leaked its name and its list of assumed fields. The
   weekly fuzz run found it.
 

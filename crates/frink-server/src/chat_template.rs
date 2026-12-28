@@ -358,7 +358,10 @@ impl PromptTemplate {
             (reasoning, tools)
         };
         let auto_calls = crate::tool_grammar::auto::AutoCalls::of(
-            implied_tools,
+            // Llama 3.x's template names no marker for the probe above to
+            // find: the bare JSON it writes a call as is what tells.
+            implied_tools
+                .or(handles_tools.then_some(crate::policy::parser::ToolCallFormat::Llama3)),
             template.source().unwrap_or(""),
             |messages, tools| {
                 template.render(
@@ -372,6 +375,7 @@ impl PromptTemplate {
                 )
             },
         );
+        let implied_tools = implied_tools.or(auto_calls.map(|calls| calls.format()));
         Self {
             inner: Arc::new(Inner {
                 // A terminator that IS the EOS adds nothing to the stop

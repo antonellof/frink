@@ -67,6 +67,7 @@
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
 mod cut;
+mod llama;
 
 use std::collections::BTreeMap;
 
@@ -667,14 +668,8 @@ pub struct ToolCallParser {
     /// half. What follows is that broken channel's markup residue, not
     /// content, until the first character that cannot be residue.
     truncated_channel: bool,
-    /// Llama 3 only: whether the stream's head is still undecided
-    /// between prose and a bare-JSON call (`{"name": …}` with no
-    /// `<|python_tag|>`). Cleared by the first non-blank character that
-    /// is not `{`; while set, nothing is released as text.
-    bare_head: bool,
-    /// Llama 3 only: the head was held as a possible bare-JSON call, so
-    /// if it parses to no call it is released as the text it was.
-    held_bare: bool,
+    /// Llama 3 only: where its reader is.
+    llama: llama::Place,
     /// Inkling only: the call-block reader.
     inkling: Calls,
     /// Ministral 3 only: the call reader.
@@ -744,8 +739,7 @@ impl ToolCallParser {
             channel: Channel::Text,
             synthetic_open: header_open,
             truncated_channel: false,
-            bare_head: format == ToolCallFormat::Llama3,
-            held_bare: false,
+            llama: llama::Place::default(),
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
             harmony: harmony::Calls::default(),
@@ -795,9 +789,7 @@ impl ToolCallParser {
             ToolCallFormat::GptOss => {
                 text.contains("to=functions.") && text.contains("<|message|>")
             }
-            ToolCallFormat::Llama3 => {
-                text.contains("<|python_tag|>") || text.trim_start().starts_with('{')
-            }
+            ToolCallFormat::Llama3 => self.holds_llama_call(text),
             ToolCallFormat::Qwen3Coder => {
                 text.contains("<function=") || text.contains("<tool_call>")
             }
@@ -816,7 +808,7 @@ impl ToolCallParser {
         // as the answer.
         if matches!(
             self.format,
-            ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss
+            ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss | ToolCallFormat::Llama3
         ) || self.format.reads_whole_reply()
         {
             return self.replay_streaming(text);
@@ -829,11 +821,11 @@ impl ToolCallParser {
             ToolCallFormat::MuseGlimmer
             | ToolCallFormat::GptOss
             | ToolCallFormat::Inkling
+            | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
-            ToolCallFormat::Llama3 => self.parse_bare_json(text, "<|python_tag|>"),
             ToolCallFormat::Mistral => self.parse_mistral(text),
             ToolCallFormat::Gemma4 => self.parse_gemma(text),
             ToolCallFormat::Glm47 => self.parse_glm(text),
@@ -865,6 +857,7 @@ impl ToolCallParser {
             // drive their own scan.
             ToolCallFormat::MiniMaxM3 => self.drain_m3(&mut events),
             ToolCallFormat::MuseGlimmer => self.drain_muse(&mut events),
+            ToolCallFormat::Llama3 => self.drain_llama(false, &mut events),
             ToolCallFormat::Inkling => {
                 let chunk = std::mem::take(&mut self.buffer);
                 let found = self.inkling.push(&chunk);
@@ -910,6 +903,10 @@ impl ToolCallParser {
 
     fn read_end(&mut self) -> Vec<ToolCallEvent> {
         let mut events = Vec::new();
+        if self.format == ToolCallFormat::Llama3 {
+            self.drain_llama(true, &mut events);
+            return events;
+        }
         if self.format == ToolCallFormat::Ministral3 {
             self.ministral3.finish(&mut events);
             return events;
@@ -955,39 +952,30 @@ impl ToolCallParser {
             }
             return events;
         }
-        // Llama 3 and Mistral have no closing marker, so their payload
-        // is only parseable once the stream ends -- this is the only
-        // point at which their calls can be emitted at all. Dropping
-        // the buffer here because it "looks like a call" would lose
-        // every call those two families make.
+        // Mistral has no closing marker, so its payload is only parseable
+        // once the stream ends -- this is the only point at which its
+        // calls can be emitted at all.
         let (text, calls) = self.parse_complete(&rest);
         self.last_has_id = calls.last().is_some_and(|call| call.has_id);
-        // A held bare-JSON head that names no offered tool was an
-        // answer that happened to be JSON: it goes out as written.
-        if calls.is_empty() && self.held_bare {
-            self.emit_text(rest, &mut events);
-            return events;
-        }
         if !text.trim().is_empty() {
             events.push(ToolCallEvent::Text(text));
         }
         for call in calls {
-            let index = self.emitted;
-            self.emitted += 1;
-            events.push(ToolCallEvent::CallStart {
-                index,
-                name: call.name,
-            });
-            events.push(ToolCallEvent::CallArguments {
-                index,
-                fragment: call.arguments.clone(),
-            });
-            events.push(ToolCallEvent::CallEnd {
-                index,
-                arguments: call.arguments,
-            });
+            self.emit_call(call.name, call.arguments, &mut events);
         }
         events
+    }
+
+    /// A call that arrived whole.
+    fn emit_call(&mut self, name: String, arguments: String, events: &mut Vec<ToolCallEvent>) {
+        let index = self.emitted;
+        self.emitted += 1;
+        events.push(ToolCallEvent::CallStart { index, name });
+        events.push(ToolCallEvent::CallArguments {
+            index,
+            fragment: arguments.clone(),
+        });
+        events.push(ToolCallEvent::CallEnd { index, arguments });
     }
 
     /// Looking for the start of a call. Returns whether it made
@@ -1004,9 +992,6 @@ impl ToolCallParser {
             .min();
         match opener {
             Some(index) => {
-                // The marker decides it: this is no bare-JSON call.
-                self.bare_head = false;
-                self.held_bare = false;
                 if index > 0 {
                     let text: String = self.buffer.drain(..index).collect();
                     self.emit_text(text, events);
@@ -1018,21 +1003,6 @@ impl ToolCallParser {
                 }
             }
             None => {
-                // Llama 3 may write its call as bare JSON with no
-                // marker. It has no closing marker either, so a turn
-                // that opens with `{` is held whole and decided at
-                // `finish` -- releasing it piecemeal would deliver the
-                // call to the client as text before it could be read.
-                if self.bare_head {
-                    match self.buffer.trim_start().chars().next() {
-                        None => return false,
-                        Some('{') => {
-                            self.held_bare = true;
-                            return false;
-                        }
-                        Some(_) => self.bare_head = false,
-                    }
-                }
                 // Withhold any trailing run that could still grow into
                 // a marker -- opening OR closing. The closing ones
                 // matter because a streamed invoke grammar leaves its
@@ -1113,8 +1083,8 @@ impl ToolCallParser {
     /// calls it holds.
     fn take_complete_block(&mut self, events: &mut Vec<ToolCallEvent>) -> bool {
         let close = self.markers.close;
-        // Formats with no closing marker (Llama 3, Mistral) only become
-        // parseable at the end of the stream.
+        // Mistral has no closing marker, so its calls are only parseable
+        // at the end of the stream.
         if close.is_empty() {
             return false;
         }
@@ -1131,20 +1101,7 @@ impl ToolCallParser {
         let block: String = self.buffer.drain(..end + close.len()).collect();
         let (_, calls) = self.parse_complete(&block);
         for call in calls {
-            let index = self.emitted;
-            self.emitted += 1;
-            events.push(ToolCallEvent::CallStart {
-                index,
-                name: call.name,
-            });
-            events.push(ToolCallEvent::CallArguments {
-                index,
-                fragment: call.arguments.clone(),
-            });
-            events.push(ToolCallEvent::CallEnd {
-                index,
-                arguments: call.arguments,
-            });
+            self.emit_call(call.name, call.arguments, events);
         }
         true
     }
@@ -1438,31 +1395,6 @@ impl ToolCallParser {
         }
         if calls.is_empty() || !self.begins_marker(&text[cursor..]) {
             normal.push_str(&text[cursor..]);
-        }
-        (normal, calls)
-    }
-
-    /// Llama 3: one or more bare JSON objects after a marker, or a
-    /// response that simply starts with one.
-    fn parse_bare_json(&self, text: &str, marker: &str) -> (String, Vec<ToolCall>) {
-        let (normal, payload) = match text.find(marker) {
-            Some(index) => (text[..index].to_string(), &text[index + marker.len()..]),
-            None => (String::new(), text),
-        };
-        let mut calls = Vec::new();
-        let mut rest = payload.trim_start();
-        while rest.starts_with('{') {
-            let Some(end) = json_object_end(rest) else {
-                self.cut_list(rest, &mut calls);
-                break;
-            };
-            if let Some(call) = self.call_from_json(&rest[..end], calls.len()) {
-                calls.push(call);
-            }
-            rest = rest[end..]
-                .trim_start()
-                .trim_start_matches([';', ','])
-                .trim_start();
         }
         (normal, calls)
     }

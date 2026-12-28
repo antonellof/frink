@@ -119,7 +119,8 @@ for template in Qwen3-Coder Qwen3.5-4B; do
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
 for pair in openai-gpt-oss-120b:harmony google-gemma-4-31B-it:gemma \
-  Qwen-Qwen3-0.6B:think GLM-4.6:think MiniMax-M3:minimax_m3; do
+  Qwen-Qwen3-0.6B:think GLM-4.6:think MiniMax-M3:minimax_m3 \
+  meta-llama-Llama-3.1-8B-Instruct:llama; do
   template="${pair%:*}"
   "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
     < "$REPLIES/${pair#*:}_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
@@ -153,7 +154,7 @@ for path in "$WORK"/src/models/templates/*.jinja; do
     > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it}.{json,jinja} \
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it,meta-llama-Llama-3.1-8B-Instruct}.{json,jinja} \
   "$WORK/chat_grammars/mistralai-NemoChonk.json" \
   "$GRAMMARS/" || status=1
 FRINK_LLAMA_GRAMMARS="$WORK/chat_grammars" \

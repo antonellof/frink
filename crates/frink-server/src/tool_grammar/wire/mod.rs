@@ -22,7 +22,8 @@
 //!
 //! | Shape | Formats | Root |
 //! |---|---|---|
-//! | [`Shape::Json`] | hermes/qwen2.5, llama3, mistral | a marker, a JSON object naming the tool, a closing marker |
+//! | [`Shape::Json`] | hermes/qwen2.5, mistral | a marker, a JSON object naming the tool, a closing marker |
+//! | [`Shape::Bare`] | llama3 | a JSON object naming the tool, after free text |
 //! | [`Shape::Coder`] | qwen3_coder | free text, then an invoke element holding one element per argument, one tag per line |
 //! | [`Shape::Elements`] | glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
 //! | [`Shape::Harmony`] | gpt_oss | free text or whole messages, then a header addressed to `functions.<name>` and JSON |
@@ -84,6 +85,8 @@ enum Shape {
     /// A marker, a JSON object naming the tool, and whatever closes it.
     /// `array` is Mistral's one-element list around the object.
     Json { array: bool },
+    /// Llama 3's JSON object with no marker around it.
+    Bare,
     /// An element grammar: an invoke tag naming the call, one parameter
     /// tag per argument. Entirely described by `Markers`.
     Elements,
@@ -111,7 +114,8 @@ enum Shape {
 /// compiles.
 fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
     match format {
-        ToolCallFormat::Qwen25 | ToolCallFormat::Llama3 => Ok(Shape::Json { array: false }),
+        ToolCallFormat::Qwen25 => Ok(Shape::Json { array: false }),
+        ToolCallFormat::Llama3 => Ok(Shape::Bare),
         ToolCallFormat::Mistral => Ok(Shape::Json { array: true }),
         ToolCallFormat::Qwen3Coder => Ok(Shape::Coder),
         ToolCallFormat::Glm47
@@ -174,10 +178,9 @@ pub(super) fn build_root(
         forced_root(builder, shape, format, tools, turn)
     } else {
         match shape {
-            Shape::Json { array: false } if format == ToolCallFormat::Qwen25 => {
-                json::hermes_auto_root(builder, tools, turn.parallel)
-            }
+            Shape::Json { array: false } => json::hermes_auto_root(builder, tools, turn.parallel),
             Shape::Named => named::named_root(builder, tools, turn),
+            Shape::Bare => json::llama_root(builder, tools, turn),
             _ => Err(internal(format!(
                 "{} has no tool_choice \"auto\" grammar",
                 format.as_str()
@@ -200,6 +203,7 @@ fn forced_root(
             format.as_str()
         ))),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
+        Shape::Bare => json::llama_root(builder, tools, turn),
         Shape::Elements => elements::elements_root(builder, format, tools),
         Shape::Named => named::named_root(builder, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),
