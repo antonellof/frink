@@ -40,12 +40,8 @@ Kimi-K3/continued_answer deviation:continued-thought-refused
 Kimi-K3/continued_thought deviation:continued-thought-refused
 LFM2-8B-A1B/continued_answer deviation:continued-thought-refused
 LFM2-8B-A1B/continued_thought deviation:continued-thought-refused
-LFM2.5-8B-A1B/continued_answer deviation:continued-thought-refused
-LFM2.5-8B-A1B/continued_thought deviation:continued-thought-refused
 LFM2.5-Instruct/continued_answer deviation:continued-thought-refused
 LFM2.5-Instruct/continued_thought deviation:continued-thought-refused
-LFM2.5-VL/continued_answer deviation:continued-thought-refused
-LFM2.5-VL/continued_thought deviation:continued-thought-refused
 MiMo-VL/continued_answer deviation:continued-thought-refused
 MiMo-VL/continued_thought deviation:continued-thought-refused
 MiniMax-M1/continued_answer deviation:continued-thought-refused

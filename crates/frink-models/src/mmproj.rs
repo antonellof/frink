@@ -23,8 +23,8 @@
 //! `qwen2` or `qwen3` text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found
-//! beside a model without `--mmproj` is only reported
-//! ([`warn_mmproj_if_present`]).
+//! beside a model that was not given it is only reported
+//! ([`note_mmproj_beside`]).
 
 pub mod backend;
 pub mod config;
@@ -53,8 +53,6 @@ pub mod tiles;
 
 use std::path::{Path, PathBuf};
 
-use crate::capability::{resolve_profile, ArchScope};
-
 /// Look for `mmproj*.gguf` (case-insensitive) in the same directory as
 /// `main_gguf`. Returns the first match by name, if any.
 pub fn find_mmproj_beside(main_gguf: &Path) -> Option<PathBuf> {
@@ -81,54 +79,23 @@ pub fn find_mmproj_beside(main_gguf: &Path) -> Option<PathBuf> {
     matches.into_iter().next()
 }
 
-/// Log a clear warning when a companion mmproj exists but VL is not implemented.
-/// Known VL architectures get a stronger message (fail-closed hint for operators).
-pub fn warn_mmproj_if_present(main_gguf: &Path, arch: Option<&str>) {
-    let Some(mmproj) = find_mmproj_beside(main_gguf) else {
-        return;
-    };
-    let vl_arch = arch.is_some_and(|a| {
-        resolve_profile(a).is_some_and(|p| p.scope == ArchScope::DeferredMultimodal)
-    });
-    let arch_note = arch.map(|a| format!(" (arch={a})")).unwrap_or_default();
-    if vl_arch {
-        eprintln!(
-            "frink: warning: mmproj {} beside {}{} — VL architecture but image input \
-             is not implemented; text-only load continues (see {})",
-            mmproj.display(),
-            main_gguf.display(),
-            arch_note,
-            config::PLAN_DOC
-        );
-    } else {
-        eprintln!(
-            "frink: warning: mmproj companion {} found beside {}{} — image input is not \
-             implemented; text-only load continues (see {})",
-            mmproj.display(),
-            main_gguf.display(),
-            arch_note,
-            config::PLAN_DOC
-        );
+/// The note for a model with a projector beside it, on stderr. As in
+/// llama.cpp, `-m` alone does not load one, so it says how to; it is true
+/// whether or not this load named one.
+pub fn note_mmproj_beside(main_gguf: &Path) {
+    if let Some(mmproj) = find_mmproj_beside(main_gguf) {
+        eprintln!("{}", beside_note(&mmproj, main_gguf));
     }
 }
 
-/// CLI-facing stderr variant of [`warn_mmproj_if_present`], for a run
-/// given no `--mmproj`: llama-cli does not load a companion by itself
-/// from `-m` either, so the note says how to.
-pub fn eprint_mmproj_if_present(main_gguf: &Path, arch: Option<&str>) {
-    let Some(mmproj) = find_mmproj_beside(main_gguf) else {
-        return;
-    };
-    let arch_note = arch.map(|a| format!(" (arch={a})")).unwrap_or_default();
-    eprintln!(
-        "frink: note: mmproj companion {} found beside {}{}; text-only load continues. \
-         Pass --mmproj {} with --image to give the model an image (see {})",
+fn beside_note(mmproj: &Path, main_gguf: &Path) -> String {
+    format!(
+        "frink: note: {} is beside {}. A projector is used only when it is named: with \
+         --mmproj, or as \"mmproj\" in POST /admin/models/load (see {})",
         mmproj.display(),
         main_gguf.display(),
-        arch_note,
-        mmproj.display(),
         config::PLAN_DOC
-    );
+    )
 }
 
 #[cfg(test)]
@@ -148,6 +115,10 @@ mod tests {
         fs::File::create(&mm).unwrap().write_all(b"y").unwrap();
         let found = find_mmproj_beside(&main).expect("mmproj");
         assert_eq!(found, mm);
+        // Images do work: the note says how, and not that they do not.
+        let note = beside_note(&found, &main);
+        assert!(note.contains("--mmproj") && note.contains("/admin/models/load"));
+        assert!(!note.contains("not implemented"), "{note}");
         let _ = fs::remove_dir_all(&dir);
     }
 

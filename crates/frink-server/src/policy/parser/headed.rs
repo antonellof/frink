@@ -53,6 +53,8 @@ pub(crate) struct Calls {
     /// Whether the section or a call has begun, after which the closers
     /// are no text.
     begun: bool,
+    /// Whether nothing but space came since the last marker.
+    after_marker: bool,
     /// The index of the next call.
     next: usize,
     /// Whether the last call brought an id.
@@ -66,6 +68,7 @@ impl Calls {
             buffer: String::new(),
             mode: Mode::default(),
             begun: false,
+            after_marker: false,
             next: 0,
             identified: false,
         }
@@ -88,14 +91,15 @@ impl Calls {
         let held = std::mem::take(&mut self.buffer);
         match std::mem::take(&mut self.mode) {
             Mode::Between => {
+                let rest = held.trim_start();
+                let markers = self.dialect.markers;
                 let structure = held.starts_with(self.dialect.call_open)
-                    || self.begun
-                        && self
-                            .dialect
-                            .markers
-                            .iter()
-                            .any(|m| m.starts_with(held.trim_start()));
-                if !structure {
+                    || if rest.is_empty() {
+                        self.after_marker
+                    } else {
+                        self.begun && markers.iter().any(|m| m.starts_with(rest))
+                    };
+                if !structure && !held.is_empty() {
                     events.push(ToolCallEvent::Text(held));
                 }
             }
@@ -197,10 +201,11 @@ impl Calls {
         let split = found.map_or_else(|| self.decided(known), |(at, _)| at);
         // Space between two markers is no text, and space that a marker may
         // still follow waits.
-        let blank = self.begun && self.buffer[..split].trim().is_empty();
+        let blank = self.after_marker && self.buffer[..split].trim().is_empty();
         if split > 0 && !blank {
             let text = self.buffer.drain(..split).collect();
             events.push(ToolCallEvent::Text(text));
+            self.after_marker = false;
         } else if found.is_some() {
             self.buffer.drain(..split);
         }
@@ -208,6 +213,7 @@ impl Calls {
             return false;
         };
         self.begun = true;
+        self.after_marker = true;
         if marker != dialect.call_open {
             self.buffer.drain(..marker.len());
             return true;

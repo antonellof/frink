@@ -111,3 +111,8 @@ test("/image takes the rest of the line as the prompt", () => {
   assert.equal(imageCommand("what does /image do"), null);
   assert.equal(asksForImage("/image"), true);
 });
+
+test("space between /image and the prompt is not part of it", () => {
+  assert.equal(imageCommand("/image   a boat "), "a boat ");
+  assert.equal(imageCommand("/images of boats"), null);
+});

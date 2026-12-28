@@ -64,8 +64,8 @@ header too). Both `Authorization: Bearer <key>` and `x-api-key: <key>`
 `FRINK_API_KEY_MAX_PRIORITY` limits the `priority` each key may ask for
 ([CONFIG.md](CONFIG.md#security-and-transport)).
 
-Request bodies are capped at axum's 2 MiB default; a larger body is a
-`413` before any handler sees it.
+Request bodies are capped at 100 MiB, llama-server's own limit for a
+request with files; a larger body is a `413` before any handler sees it.
 
 ## Chat completions fields
 
@@ -422,7 +422,7 @@ are defined in the `frink-api` crate.
 | Endpoint | Answer |
 |---|---|
 | `GET /admin/models` | inventory (below) |
-| `POST /admin/models/load` `{"id":"…"}` | `202 {"task_id":"…"}` |
+| `POST /admin/models/load` `{"id":"…","mmproj":"…"}` | `202 {"task_id":"…"}`; `mmproj` is optional |
 | `POST /admin/models/unload` | `200 {"ok":true,"active":null}` |
 | `POST /admin/download` `{"repo":"…","file":"*.gguf"}` | `202 {"task_id":"…"}` |
 | `GET /admin/tasks` | every task, newest last |
@@ -462,6 +462,12 @@ the shard prefix.
 blocking thread. It accepts only ids from `GET /admin/models` (unknown
 is a 404); there is no load-by-path. A second load while one runs is a
 `409`.
+
+`mmproj` is the id of a projector in the same inventory (`"arch": "clip"`).
+The model then takes images ([Image input](#image-input)). It is checked
+as `--mmproj` is at startup, and one that does not fit fails the load by
+name. Without it the loaded model reads no images, whatever the server
+started with.
 
 In-flight requests finish on the model they started on; the old model
 is freed when the last of them ends.
@@ -1270,6 +1276,22 @@ and its grammar asks for `[ARGS]` before the id as well as after it.
 Without an end token, as in llama.cpp's own test of this template, it
 derives the format above, and that is what frink reads and enforces.
 
+### LFM2 and LFM2.5
+
+Their calls are written like Python, in one list:
+`<|tool_call_start|>[name(key='text', other=3)]<|tool_call_end|>`. They are
+read as llama.cpp's `common/parsers/lfm2.cpp` reads them:
+
+- The arguments come back as JSON: `'a'` is `"a"`, `True` is `true` and
+  `None` is `null`. JSON's own spelling is read too.
+- A call to a tool the request did not offer is returned.
+- A thought is read on the templates that have `<think>` (LFM2.5 8B and
+  VL). A call inside one is part of the thought.
+
+Where llama-server answers a reply that does not fit with an error, frink
+returns the text and the calls in it. Arguments that cannot be read are
+returned as far as they go.
+
 ### Replaying it
 
 `reasoning_content` (alias `reasoning`) is accepted on request
@@ -1323,7 +1345,7 @@ census:
   thought between (`deviation:continued-thought-refused`). llama-server
   drops the thought on a template that shows none (Llama 3, Qwen2.5,
   Qwen3-Coder). On families whose thoughts frink does not write back
-  (Cohere, LFM2, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS) it continues it.
+  (Cohere, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS) it continues it.
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).
@@ -1364,6 +1386,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Mistral | `[TOOL_CALLS] [{…}]` |
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
+| LFM2, LFM2.5 | `<\|tool_call_start\|>[name(key=value)]<\|tool_call_end\|>`, see [above](#lfm2-and-lfm25) |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
 | GLM, Laguna, Spark 2.5, Ling 3 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 | DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
@@ -1385,7 +1408,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
-  muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2 and Kimi K2 stream arguments as deltas: the first delta carries
+  muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2 and LFM2 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1519,8 +1542,9 @@ turns fetching on (`--media-allow-private-urls` does not parse). Send
 the bytes as a `data:` URI, or put the file under `--media-path`.
 
 Refused by name: audio and video parts (501), an image when the model has no projector (501,
-naming `--mmproj`; a projector serves the model the server started
-with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
+naming `--mmproj`; a model that
+[`/admin/models/load`](#model-swap) loads has the one named there),
+`truncate_prompt_tokens`
 or `prompt_logprobs` with an image (501), and an image in a Responses
 `system` or `developer` item (501).
 
@@ -1538,7 +1562,7 @@ when the projector's rows are not the model's width. An image prompt
 skips the response cache and does not draft, which leaves its tokens
 unchanged.
 
-The request body cap (2 MiB, [Authentication](#authentication)) holds
+The request body cap (100 MiB, [Authentication](#authentication)) holds
 for an image too, base64 included.
 
 ## Legacy completions
@@ -1733,7 +1757,7 @@ field frink has no value for is left out rather than defaulted.
 | `model_alias` | The served name (`-a`, or the model's own) |
 | `model_ftype` | `general.file_type` in llama.cpp's words (`Q4_K - Medium`), for the generic GGUF decoder |
 | `model_path` | The checkpoint path |
-| `modalities` | `vision` `true` when the model has a projector (`--mmproj`); `video` and `audio` `false` |
+| `modalities` | `vision` `true` when the model has a projector (`--mmproj`, or `mmproj` in `/admin/models/load`); `video` and `audio` `false` |
 | `media_marker` | What a `/completion` `prompt_string` holds where an [image](#image-input) goes: `LLAMA_MEDIA_MARKER`, else drawn once per process |
 | `endpoint_slots` | `false` under `--no-slots` |
 | `endpoint_props` | `false`: there is no `--props` |
@@ -1899,6 +1923,7 @@ llama.cpp's own rule:
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` | one invoke with an element per argument, nested for objects and arrays; more in the same block with `parallel_tool_calls` |
 | DeepSeek V3.2, V4 | `<｜DSML｜function_calls>`, `<｜DSML｜tool_calls>` | one invoke with its parameters, each marked `string="true"` or `"false"`; more in the same block with `parallel_tool_calls` |
 | Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
+| LFM2, LFM2.5 | `<\|tool_call_start\|>` | the list of calls [above](#lfm2-and-lfm25), several with `parallel_tool_calls`. An argument the schema calls a string is a quoted one; nothing else of the schema is enforced, and a tool that was not offered may be named |
 | Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
 - On GLM, Laguna, Spark and MiniMax-M2 the newlines between the tags are the
@@ -1914,7 +1939,7 @@ llama.cpp's own rule:
   llama-server. With `false` a Hermes turn stops after its first block;
   llama-server's grammar lets it write another and returns both.
 - A `parameters` schema with an unknown `type`, or a `$ref` to another
-  document or to nothing, is a 400, as in llama-server; on Gemma 4 that
+  document or to nothing, is a 400, as in llama-server; on Gemma 4 and LFM2 that
   tool's calls may then hold any arguments, also as there. A keyword only
   frink's converter refuses (a numeric range, `allOf`, `not`, a `pattern`
   without anchors, `format: email`) leaves the calls of that request
@@ -1934,7 +1959,7 @@ llama-server constrains them:
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
 - Templates whose calls frink does not read, such as Hy3,
-  Kimi K3, LFM2, Command R and Apertus.
+  Kimi K3, Command R and Apertus.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.

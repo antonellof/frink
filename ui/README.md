@@ -1,6 +1,8 @@
 # Frink Studio
 
 The web frontend for `frink-server`: Chat, Models, Activity, Connect.
+It knows no model by name: what it offers for one (images, think levels, tool
+calls, the context) is what the server reports for it.
 
 It is a **standalone app**. `frink-server` serves the HTTP API and
 nothing else, `GET /` on it is a 404, and this app reaches that API the
@@ -11,17 +13,19 @@ breaking first and showing you.
 ## Screens
 
 Captured in the dark theme at 2160 by 1350 from a real `frink-server` on Apple Metal,
-serving Llama-3.2-3B-Instruct Q4_K_M. Nothing is mocked; the timings
+serving Gemma 4 E2B Q4_0 and then Qwen2.5-VL-3B Q4_K_M. Nothing is mocked; the timings
 under each answer are the server's own usage numbers.
 
 **Chat.** One model selector, conversations addressed by URL, and the
-server's timings under every answer.
+server's timings under every answer. `+`, a paste or a drop attaches images
+(for a model that reads them) and text files. **Image** asks the image server
+for a picture instead, and so does `/image` before the prompt.
 
 <img src="../docs/assets/studio-chat.webp" alt="Chat" width="100%" />
 
 **Models.** The inventory the server can see, with the loaded checkpoint
-marked. Picking a model happens in the chat header; this screen
-installs, removes and reports.
+marked and those that read images named. It loads, unloads, installs and
+removes.
 
 <img src="../docs/assets/studio-models.webp" alt="Models" width="100%" />
 
@@ -32,7 +36,7 @@ id the response carried, with the counters and sparklines above it.
 
 **Connect.** The base URL and key this app uses, and snippets for curl
 and the OpenAI SDK filled in from the model the server reports right
-now.
+now. The image server's address is set here too.
 
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
 
@@ -53,6 +57,15 @@ somewhere other than `127.0.0.1:8383` with `FRINK_BACKEND`:
 
 ```bash
 FRINK_BACKEND=http://127.0.0.1:9001 npm run dev
+```
+
+`frink-server` generates no pictures. For the **Image** switch, run any
+server that has OpenAI's `/v1/images/generations` and name it on Connect, or
+preset it with `VITE_IMAGE_SERVER`. With stable-diffusion.cpp:
+
+```bash
+sd-server -m image-model.gguf --listen-port 8368 --cors-origins http://127.0.0.1:5173
+VITE_IMAGE_SERVER=http://127.0.0.1:8368 npm run dev
 ```
 
 ```bash
@@ -77,6 +90,11 @@ cannot show you:
   into a buffer that does not exist;
 - the transcript sync's pure half in `lib/conversations.ts`, where
   getting "which nodes are new" wrong duplicates or drops a message;
+- what may be attached and how it is sent (`lib/attachments.ts`,
+  `lib/history-wire.ts`), which projector belongs to a model
+  (`lib/model-files.ts`), the image server's requests and its failures
+  (`lib/image-server.ts`), the exported file (`lib/export-chat.ts`), and that
+  a stopped answer still says so after a reload (`lib/answer-stats.ts`);
 - the entry rule in `lib/entry-state.ts` (below), where being too eager
   throws away the conversation you were in and being too lazy resurrects
   one for ever. Both failures are silent;
@@ -118,7 +136,7 @@ The app and the server are two origins, so the browser's cross-origin
 rules apply. Two answers are supported:
 
 - **Development, and the default.** The dev server proxies `/v1`,
-  `/admin`, `/health`, `/metrics` and `/cache` to the backend. The
+  `/admin`, `/health`, `/metrics`, `/props` and `/cache` to the backend. The
   browser sees one origin, no preflight happens, and no server
   configuration is needed. The app's API base URL stays empty and every
   request goes out as a same-origin path.
@@ -148,11 +166,16 @@ copyleft dependency is not a lockfile detail.
 ```
 src/
   main.tsx              router: /, /ui and /ui/<screen> all resolve here
-  index.css             design tokens + Tailwind theme (one light block,
-                        one prefers-color-scheme block, nothing else)
+  index.css             design tokens + Tailwind theme (one light block, one
+                        dark, picked by data-theme on the root)
   lib/api.ts            the ONLY place that talks HTTP
   lib/api.test.ts       stream recovery, against a stubbed fetch
   lib/entry-state.ts    what Chat opens with, and why
+  lib/attachments.ts    images and text files: limits, storage, wire form
+  lib/model-files.ts    a model's projector, what to call the served model
+  lib/image-server.ts   the separate server that makes pictures
+  lib/answer-stats.ts   how an answer ended, and its timings
+  lib/theme.ts          light, dark or the system's
   lib/math-delimiters   \[ \] and \( \) to dollars, prose dollars escaped
   lib/think-gears.ts    the think level: /v1/models gears to request kwargs
   lib/use-tab-activity  the heartbeat that measures "away"
@@ -162,7 +185,7 @@ src/
   lib/sandbox-runtime   what runs inside the code sandbox, as source text
   lib/frame-runtime     what runs inside a visible code frame, likewise
   components/           app shell, server status, shadcn-style primitives
-  screens/chat/         assistant-ui runtime, markdown, math, thread, the
+  screens/chat/         composer, model menu, assistant-ui runtime, markdown, math, thread, the
                         Run button (run-code-block) and the sandbox
                         iframes (code-sandbox, loaded on first Run)
   screens/{models,activity,connect}.tsx
@@ -231,21 +254,19 @@ Local mode (a server with no `/v1/conversations`) has no ids to put in a
 URL, so it asks the same function with the one slot it has and its own
 saved-at stamp. One rule, two callers.
 
-## One model selector
+## Choosing a model
 
-Choosing which model answers happens in **one** place: the menu in the
-Chat header. **Models** is the library — what is on disk, downloads, and
-`Unload`, which is the one verb the menu cannot express. It used to carry
-a second selector (a `Load` button per row, the same `POST
-/admin/models/load` for the same server-wide effect), a second `Unload`,
-and an `active:` badge restating the row's own `state` column.
+The menu in the Chat header is where the answering model is chosen. A model
+is called by its file name there, on Models and in exports, since the name
+inside a file is sometimes a hash. **Models** can load one too, beside what
+the menu has no room for: size, state, downloads and `Unload`. Both send the
+same request (`loadBody` in `lib/model-files.ts`), so a model gets its
+projector from either: the mmproj whose name is the model's, less the
+quantisation. A projector, or a GGUF that holds no text model, has no Load.
 
 The sidebar's bottom control is **server status**, not a model picker. It
-used to render the loaded model id under a chevron, in the slot an
-account or settings control normally occupies, which made it read as a
-third selector; the model id belongs where the model is chosen. It never
-names a backend, either: `/health` says which backends are *available*,
-never which one is running, so "on Metal" there would be invented.
+never names a backend: `/health` says which backends are *available*, never
+which one is running, so "on Metal" there would be invented.
 
 ## Streams that survive a proxy
 

@@ -235,6 +235,15 @@
    "format": "mistral_small_3_2",
    "in": "content",
    "text": "Ok.[TOOL_CALLS]put[CALL_ID]abcdefghi[ARGS]{\"text\": \"a b\", \"ok\": true}"
+  },
+  {
+   "name": "lfm2.5",
+   "template": "LFM2.5-8B-A1B",
+   "format": "lfm2",
+   "reasoning": "qwen3",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<|tool_call_start|>[put(text='a b', ok=True)]<|tool_call_end|>"
   }
  ]
 }

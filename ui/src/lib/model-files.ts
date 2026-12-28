@@ -62,8 +62,8 @@ export function loadBody(
  * What to call the model that is serving: its file's name.
  *
  * `/v1/models` answers with the name written INSIDE the file, which is
- * what requests must use and is not always a name: one published LFM2.5
- * file says `4cd563d5a96af9e7c738b76cd89a0a200db7608f`. The file name is
+ * what requests must use and is not always a name: some published
+ * files say `4cd563d5a96af9e7c738b76cd89a0a200db7608f`. The file name is
  * also what the model menu lists, so the two agree.
  */
 export function servedLabel(id: string, path: unknown): string {

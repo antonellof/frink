@@ -242,7 +242,7 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
         );
     }
     let arch = file.metadata_str("general.architecture");
-    frink_models::mmproj::warn_mmproj_if_present(Path::new(path), arch);
+    frink_models::mmproj::note_mmproj_beside(Path::new(path));
     // Before every decoder dispatch: an encoder has no output head,
     // so none of them could ever serve it, and it samples nothing.
     if arch.is_some_and(frink_models::is_embedding_arch) {

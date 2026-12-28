@@ -131,6 +131,7 @@ for pair in openai-gpt-oss-120b:harmony google-gemma-4-31B-it:gemma \
   meta-llama-Llama-3.1-8B-Instruct:llama GLM-4.7-Flash:glm47 \
   mistralai-Mistral-Nemo-Instruct-2407:mistral inclusionai-ling-3.0-flash:ling3 Kimi-K2-Thinking:kimi \
   Mistral-Small-3.2-24B-Instruct-2506:mistral_small \
+  LFM2.5-8B-A1B:lfm2 LFM2-8B-A1B:lfm2 \
   poolside-Laguna-XS.2:laguna MiniMax-M2:minimax deepseek-ai-DeepSeek-V4:dsml; do
   template="${pair%:*}"
   "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' "$(eos_of "$template")" \
@@ -165,7 +166,7 @@ for path in "$WORK"/src/models/templates/*.jinja; do
     > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it,meta-llama-Llama-3.1-8B-Instruct,poolside-Laguna-XS.2,mistralai-Mistral-Nemo-Instruct-2407,inclusionai-ling-3.0-flash,Kimi-K2-Thinking,Mistral-Small-3.2-24B-Instruct-2506}.{json,jinja} \
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it,meta-llama-Llama-3.1-8B-Instruct,poolside-Laguna-XS.2,mistralai-Mistral-Nemo-Instruct-2407,inclusionai-ling-3.0-flash,Kimi-K2-Thinking,Mistral-Small-3.2-24B-Instruct-2506,LFM2.5-8B-A1B,LFM2-8B-A1B}.{json,jinja} \
   "$WORK"/chat_grammars/{GLM-4.6,GLM-4.7-Flash,MiniMax-M2,MiniMax-M3,deepseek-ai-DeepSeek-V4}.json \
   "$WORK/chat_grammars/mistralai-NemoChonk.json" \
   "$GRAMMARS/" || status=1

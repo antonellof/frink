@@ -259,6 +259,15 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "[TOOL_CALLS]get_weather[CALL_ID]abcdefghi[ARGS]{\"days\"",
         }),
 
+        // LFM2, as `common/parsers/lfm2.cpp` reads a call.
+        // Sabotage: let a string argument be any value in `wire::lfm2`; red.
+        ToolCallFormat::Lfm2 => Some(Sample {
+            model: "LFM2.5-8B",
+            prose: "Let me look.",
+            call: "<|tool_call_start|>[get_weather(city='Rome', days=3)]<|tool_call_end|>",
+            near_miss: "<|tool_call_start|>[get_weather(city=3",
+        }),
+
         // Kimi K2, as `common/parsers/kimi-k2.cpp` reads a call.
         // Sabotage: leave the index out in `wire::kimi`; red.
         ToolCallFormat::KimiK2 => Some(Sample {
@@ -278,7 +287,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 17] = [
+const EVERY_FORMAT: [ToolCallFormat; 18] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -296,6 +305,7 @@ const EVERY_FORMAT: [ToolCallFormat; 17] = [
     ToolCallFormat::Ministral3,
     ToolCallFormat::KimiK2,
     ToolCallFormat::MistralSmall32,
+    ToolCallFormat::Lfm2,
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -359,7 +369,11 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
             ToolCallFormat::KimiK2 => Some(ReasoningFormat::KimiK2),
             _ => None,
         };
-        let posture = if own.is_some() || format == ToolCallFormat::MistralSmall32 {
+        let posture = if own.is_some()
+            || matches!(
+                format,
+                ToolCallFormat::MistralSmall32 | ToolCallFormat::Lfm2
+            ) {
             OutputPosture::resolve_full(own, format, "")
         } else {
             assert_eq!(

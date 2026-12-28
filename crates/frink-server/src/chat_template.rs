@@ -338,6 +338,18 @@ impl PromptTemplate {
                 None,
                 Some(crate::policy::parser::ToolCallFormat::MistralSmall32),
             )
+        } else if crate::policy::parser::lfm2::is_lfm2_template(source)
+            // LFM3 lists its tools this way and calls them as Qwen3-Coder.
+            && !crate::tool_grammar::auto::is_coder_template(source)
+        {
+            // llama.cpp reads a thought where the template has the tag
+            // (`common/parsers/lfm2.cpp`), and a call in one is part of it.
+            let thinks = source.contains(crate::policy::parser::ReasoningFormat::THINK_TAGS.0);
+            never_thinks = !thinks;
+            (
+                thinks.then_some(crate::policy::parser::ReasoningFormat::Think),
+                Some(crate::policy::parser::ToolCallFormat::Lfm2),
+            )
         } else {
             use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
             let ling3 = template

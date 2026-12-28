@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * The think level, one segment per gear the served model advertises,
- * least thinking first. Not drawn at all for a model with no gears: a
+ * least thinking first. Not drawn for a model with none or only one: a
  * control that does nothing is worse than none. The server's default
  * gear is marked, and picking it sends nothing (`thinkToWire`).
  */
@@ -17,6 +17,7 @@ export function ThinkControl({
   value: string | null;
   onChange: (gear: string) => void;
 }) {
+  if (gears.supported.length < 2) return null;
   return (
     <div
       role="radiogroup"

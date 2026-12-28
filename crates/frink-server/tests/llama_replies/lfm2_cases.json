@@ -1,0 +1,439 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put_all",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "text_2": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "a thought and a call",
+   "output": "<think>Hm.</think><|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "a thought and text",
+   "output": "<think>Hm.</think>Hi."
+  },
+  {
+   "name": "a thought, a newline and text",
+   "output": "<think>\nHm.\n</think>\n\nHi."
+  },
+  {
+   "name": "a call inside the thought",
+   "output": "<think>Hm.<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|></think>Hi."
+  },
+  {
+   "name": "a thought a call would end",
+   "output": "<think>Hm.<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "a thought cut off",
+   "output": "<think>Hm"
+  },
+  {
+   "name": "an empty thought",
+   "output": "<think></think>Hi."
+  },
+  {
+   "name": "a thought, text and a call",
+   "output": "<think>Hm.</think>Ok.\n<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "a thought after text",
+   "output": "Hi.<think>Hm.</think>Yes."
+  },
+  {
+   "name": "space before the thought",
+   "output": "\n<think>Hm.</think>Hi."
+  },
+  {
+   "name": "a closer alone",
+   "output": "Hm.</think>Hi."
+  },
+  {
+   "name": "no thought",
+   "output": "Hi."
+  },
+  {
+   "name": "plain text",
+   "output": "Hello, world!\nWhat's up? \n"
+  },
+  {
+   "name": "one call",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "double quotes",
+   "output": "<|tool_call_start|>[get_weather(city=\"Rome\")]<|tool_call_end|>"
+  },
+  {
+   "name": "typed call",
+   "output": "<|tool_call_start|>[get_weather(city='Oslo', days=3)]<|tool_call_end|>"
+  },
+  {
+   "name": "days first",
+   "output": "<|tool_call_start|>[get_weather(days=3, city='Oslo')]<|tool_call_end|>"
+  },
+  {
+   "name": "no arguments",
+   "output": "<|tool_call_start|>[ping()]<|tool_call_end|>"
+  },
+  {
+   "name": "space in the parentheses",
+   "output": "<|tool_call_start|>[get_weather( city='Rome' )]<|tool_call_end|>"
+  },
+  {
+   "name": "two calls",
+   "output": "<|tool_call_start|>[get_weather(city='Rome'), get_weather(city='Oslo', days=3)]<|tool_call_end|>"
+  },
+  {
+   "name": "two calls, no space",
+   "output": "<|tool_call_start|>[get_weather(city='Rome'),ping()]<|tool_call_end|>"
+  },
+  {
+   "name": "two blocks",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|><|tool_call_start|>[ping()]<|tool_call_end|>"
+  },
+  {
+   "name": "text before a call",
+   "output": "Looking.<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "text after a call",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>Done."
+  },
+  {
+   "name": "space after a call",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>\n"
+  },
+  {
+   "name": "space inside the list",
+   "output": "<|tool_call_start|>[ get_weather(city='Rome') ]<|tool_call_end|>"
+  },
+  {
+   "name": "newline before the list",
+   "output": "<|tool_call_start|>\n[get_weather(city='Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "no list",
+   "output": "<|tool_call_start|>get_weather(city='Rome')<|tool_call_end|>"
+  },
+  {
+   "name": "no closer",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')]"
+  },
+  {
+   "name": "no bracket",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')"
+  },
+  {
+   "name": "bare list",
+   "output": "[get_weather(city='Rome')]"
+  },
+  {
+   "name": "a tool not offered",
+   "output": "<|tool_call_start|>[get_time(zone='CET', n=1)]<|tool_call_end|>"
+  },
+  {
+   "name": "a tool not offered, no arguments",
+   "output": "<|tool_call_start|>[get_time()]<|tool_call_end|>"
+  },
+  {
+   "name": "one offered, one not",
+   "output": "<|tool_call_start|>[get_weather(city='Rome'), get_time(zone='CET')]<|tool_call_end|>"
+  },
+  {
+   "name": "a dotted name",
+   "output": "<|tool_call_start|>[clock.now(zone='CET')]<|tool_call_end|>"
+  },
+  {
+   "name": "an argument not declared",
+   "output": "<|tool_call_start|>[get_weather(city='Rome', unit='C')]<|tool_call_end|>"
+  },
+  {
+   "name": "only an argument not declared",
+   "output": "<|tool_call_start|>[get_weather(unit='C')]<|tool_call_end|>"
+  },
+  {
+   "name": "a name that begins another",
+   "output": "<|tool_call_start|>[put_all(text='a', text_2='b')]<|tool_call_end|>"
+  },
+  {
+   "name": "a repeated argument",
+   "output": "<|tool_call_start|>[get_weather(city='Rome', city='Oslo')]<|tool_call_end|>"
+  },
+  {
+   "name": "a number for a string",
+   "output": "<|tool_call_start|>[get_weather(city=5)]<|tool_call_end|>"
+  },
+  {
+   "name": "a string for a number",
+   "output": "<|tool_call_start|>[get_weather(city='Rome', days='3')]<|tool_call_end|>"
+  },
+  {
+   "name": "an empty string",
+   "output": "<|tool_call_start|>[get_weather(city='')]<|tool_call_end|>"
+  },
+  {
+   "name": "space around the equals",
+   "output": "<|tool_call_start|>[get_weather(city = 'Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "space before the comma",
+   "output": "<|tool_call_start|>[get_weather(city='Oslo' , days=3)]<|tool_call_end|>"
+  },
+  {
+   "name": "newlines between arguments",
+   "output": "<|tool_call_start|>[get_weather(\n  city='Oslo',\n  days=3\n)]<|tool_call_end|>"
+  },
+  {
+   "name": "three newlines between arguments",
+   "output": "<|tool_call_start|>[get_weather(city='Oslo',\n\n\ndays=3)]<|tool_call_end|>"
+  },
+  {
+   "name": "a trailing comma",
+   "output": "<|tool_call_start|>[get_weather(city='Rome',)]<|tool_call_end|>"
+  },
+  {
+   "name": "a positional argument",
+   "output": "<|tool_call_start|>[get_weather('Rome')]<|tool_call_end|>"
+  },
+  {
+   "name": "escapes",
+   "output": "<|tool_call_start|>[put(text='it\\'s \\\"q\\\" \\n \\\\ \\u00e9')]<|tool_call_end|>"
+  },
+  {
+   "name": "a quote in the other quote",
+   "output": "<|tool_call_start|>[put(text='say \"hi\"')]<|tool_call_end|>"
+  },
+  {
+   "name": "an apostrophe",
+   "output": "<|tool_call_start|>[put(text=\"it's\")]<|tool_call_end|>"
+  },
+  {
+   "name": "a raw newline",
+   "output": "<|tool_call_start|>[put(text='a\nb\tc')]<|tool_call_end|>"
+  },
+  {
+   "name": "markup in a string",
+   "output": "<|tool_call_start|>[put(text='<|tool_call_end|>])')]<|tool_call_end|>"
+  },
+  {
+   "name": "an unknown escape",
+   "output": "<|tool_call_start|>[put(text='\\d')]<|tool_call_end|>"
+  },
+  {
+   "name": "unicode",
+   "output": "<|tool_call_start|>[put(text='caffè 日本')]<|tool_call_end|>"
+  },
+  {
+   "name": "a python word in a string",
+   "output": "<|tool_call_start|>[put(text='True, None')]<|tool_call_end|>"
+  },
+  {
+   "name": "a python bool",
+   "output": "<|tool_call_start|>[put(ok=True)]<|tool_call_end|>"
+  },
+  {
+   "name": "a json bool",
+   "output": "<|tool_call_start|>[put(ok=true)]<|tool_call_end|>"
+  },
+  {
+   "name": "false",
+   "output": "<|tool_call_start|>[put(ok=False)]<|tool_call_end|>"
+  },
+  {
+   "name": "none",
+   "output": "<|tool_call_start|>[put(ok=None)]<|tool_call_end|>"
+  },
+  {
+   "name": "null",
+   "output": "<|tool_call_start|>[put(ok=null)]<|tool_call_end|>"
+  },
+  {
+   "name": "a bare word",
+   "output": "<|tool_call_start|>[put(ok=yes)]<|tool_call_end|>"
+  },
+  {
+   "name": "a python dict",
+   "output": "<|tool_call_start|>[put(obj={'a': 'x', 'b': [1, 2.5, -3e2], 'c': None, 'd': {'e': True}})]<|tool_call_end|>"
+  },
+  {
+   "name": "a json object",
+   "output": "<|tool_call_start|>[put(obj={\"a\": \"x\\\"y\", \"b\": [true, null]})]<|tool_call_end|>"
+  },
+  {
+   "name": "an empty dict",
+   "output": "<|tool_call_start|>[put(obj={})]<|tool_call_end|>"
+  },
+  {
+   "name": "a dict with spaces",
+   "output": "<|tool_call_start|>[put(obj={ 'a' : 'x' , 'b' : [ 1 , 2 ] })]<|tool_call_end|>"
+  },
+  {
+   "name": "a dict and space after it",
+   "output": "<|tool_call_start|>[put(obj={'a': 'x'} )]<|tool_call_end|>"
+  },
+  {
+   "name": "a mixed-quote dict",
+   "output": "<|tool_call_start|>[put(obj={'a': \"it's\"})]<|tool_call_end|>"
+  },
+  {
+   "name": "a trailing comma in a dict",
+   "output": "<|tool_call_start|>[put(obj={'a': 1,})]<|tool_call_end|>"
+  },
+  {
+   "name": "a string where any fits",
+   "output": "<|tool_call_start|>[put(any='x', free='y')]<|tool_call_end|>"
+  },
+  {
+   "name": "a list where any fits",
+   "output": "<|tool_call_start|>[put(free=['a', None, 1])]<|tool_call_end|>"
+  },
+  {
+   "name": "a number",
+   "output": "<|tool_call_start|>[put(free=-1.50)]<|tool_call_end|>"
+  },
+  {
+   "name": "a leading zero",
+   "output": "<|tool_call_start|>[get_weather(days=007)]<|tool_call_end|>"
+  },
+  {
+   "name": "a tuple",
+   "output": "<|tool_call_start|>[put(free=(1, 2))]<|tool_call_end|>"
+  },
+  {
+   "name": "cut in the name",
+   "output": "<|tool_call_start|>[get_wea"
+  },
+  {
+   "name": "cut after the parenthesis",
+   "output": "<|tool_call_start|>[get_weather("
+  },
+  {
+   "name": "cut in a key",
+   "output": "<|tool_call_start|>[get_weather(ci"
+  },
+  {
+   "name": "cut after the equals",
+   "output": "<|tool_call_start|>[get_weather(city="
+  },
+  {
+   "name": "cut in a string",
+   "output": "<|tool_call_start|>[get_weather(city='Ro"
+  },
+  {
+   "name": "cut in a word",
+   "output": "<|tool_call_start|>[put(ok=Tr"
+  },
+  {
+   "name": "cut in a dict",
+   "output": "<|tool_call_start|>[put(obj={'a': 'x"
+  },
+  {
+   "name": "cut in the second call",
+   "output": "<|tool_call_start|>[get_weather(city='Rome'), get_weather(ci"
+  },
+  {
+   "name": "one call allowed",
+   "output": "<|tool_call_start|>[get_weather(city='Rome'), ping()]<|tool_call_end|>",
+   "parallel_tool_calls": false
+  },
+  {
+   "name": "no tools",
+   "output": "<think>Hm.</think><|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>",
+   "tools": false
+  },
+  {
+   "name": "tool choice none",
+   "output": "<|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>",
+   "tool_choice": "none"
+  },
+  {
+   "name": "reasoning format none",
+   "output": "<think>Hm.</think><|tool_call_start|>[get_weather(city='Rome')]<|tool_call_end|>",
+   "reasoning_format": "none"
+  }
+ ]
+}

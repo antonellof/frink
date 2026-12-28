@@ -42,6 +42,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/cuts/thinkingmachines-Inkling.json"),
     include_str!("../../tests/llama_replies/cuts/Kimi-K2-Thinking.json"),
     include_str!("../../tests/llama_replies/cuts/Mistral-Small-3.2-24B-Instruct-2506.json"),
+    include_str!("../../tests/llama_replies/cuts/LFM2.5-8B-A1B.json"),
 ];
 
 fn reply(row: &[Value]) -> Reply {
@@ -126,7 +127,9 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
                 // The pin sends a key once its name is written, this
                 // server once its tag is.
                 want = before.clone();
-            } else if case.name.starts_with("gpt-oss") && "<|channel|".starts_with(cut) {
+            } else if case.name.starts_with("gpt-oss") && "<|channel|".starts_with(cut)
+                || case.name == "lfm2" && "<think".starts_with(cut)
+            {
                 // Part of one token, so no real reply ends in it.
                 want.content = cut.to_string();
             }

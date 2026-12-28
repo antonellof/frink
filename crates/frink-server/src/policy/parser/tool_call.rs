@@ -79,6 +79,7 @@ use crate::policy::parser::harmony;
 use crate::policy::parser::headed;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::kimi;
+use crate::policy::parser::lfm2;
 use crate::policy::parser::ministral3;
 use crate::policy::parser::mistral_small;
 use crate::policy::parser::reasoning::{
@@ -214,12 +215,15 @@ pub enum ToolCallFormat {
     /// Mistral Small 3.2's `[TOOL_CALLS]NAME[CALL_ID]ID[ARGS]{…}`, read by
     /// [`super::mistral_small`]. The template selects it.
     MistralSmall32,
+    /// LFM2's and LFM2.5's Python-like list of calls, read by
+    /// [`super::lfm2`]. The template selects it.
+    Lfm2,
 }
 
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 16] = [
+pub const TOOL_MARKERS: [&str; 17] = [
     "<tool_call>",
     "<function=",
     "<|python_tag|>",
@@ -236,6 +240,7 @@ pub const TOOL_MARKERS: [&str; 16] = [
     inkling::TOOL_JSON,
     kimi::SECTION_OPEN,
     kimi::CALL_OPEN,
+    lfm2::CALL_OPEN,
 ];
 
 /// MiniMax-M3's namespace prefix, in front of every structural tag.
@@ -275,6 +280,7 @@ impl ToolCallFormat {
             ToolCallFormat::Inkling => "inkling",
             ToolCallFormat::KimiK2 => "kimi_k2",
             ToolCallFormat::MistralSmall32 => "mistral_small_3_2",
+            ToolCallFormat::Lfm2 => "lfm2",
         }
     }
 
@@ -308,6 +314,7 @@ impl ToolCallFormat {
             "inkling" => Some(ToolCallFormat::Inkling),
             "kimi_k2" => Some(ToolCallFormat::KimiK2),
             "mistral_small_3_2" => Some(ToolCallFormat::MistralSmall32),
+            "lfm2" => Some(ToolCallFormat::Lfm2),
             _ => None,
         }
     }
@@ -388,6 +395,7 @@ impl ToolCallFormat {
             ToolCallFormat::Inkling => None,
             ToolCallFormat::KimiK2 => Some(kimi::CALL_OPEN),
             ToolCallFormat::MistralSmall32 => Some(ministral3::CALL_OPEN),
+            ToolCallFormat::Lfm2 => Some(lfm2::CALL_OPEN),
         }
     }
 
@@ -413,6 +421,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::Ministral3
                 | ToolCallFormat::KimiK2
                 | ToolCallFormat::MistralSmall32
+                | ToolCallFormat::Lfm2
         )
     }
 
@@ -438,7 +447,8 @@ impl ToolCallFormat {
             | ToolCallFormat::GptOss
             | ToolCallFormat::Gemma4
             | ToolCallFormat::MuseGlimmer
-            | ToolCallFormat::Inkling => false,
+            | ToolCallFormat::Inkling
+            | ToolCallFormat::Lfm2 => false,
         }
     }
 
@@ -453,6 +463,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::Ministral3
                 | ToolCallFormat::KimiK2
                 | ToolCallFormat::MistralSmall32
+                | ToolCallFormat::Lfm2
         )
     }
 
@@ -481,6 +492,8 @@ impl ToolCallFormat {
             // The id and the arguments marker after it are `super::kimi`'s.
             ToolCallFormat::KimiK2 => Markers::block(kimi::CALL_OPEN, kimi::CALL_CLOSE),
             ToolCallFormat::MistralSmall32 => Markers::block(ministral3::CALL_OPEN, ""),
+            // The list between them is `super::lfm2`'s.
+            ToolCallFormat::Lfm2 => Markers::block(lfm2::CALL_OPEN, lfm2::CALL_CLOSE),
             ToolCallFormat::Gemma4 => Markers::block(gemma::BLOCK_OPEN, gemma::BLOCK_CLOSE),
             ToolCallFormat::GptOss => Markers::block("<|channel|>", "<|call|>"),
             // The element grammar is scanned by `parse_m3` rather than
@@ -762,6 +775,8 @@ pub struct ToolCallParser {
     ministral3: ministral3::Calls,
     /// Kimi K2 and Mistral Small 3.2 only: the call reader.
     headed: Option<headed::Calls>,
+    /// LFM2 only: the call reader.
+    lfm2: lfm2::Calls,
     /// gpt-oss only: the call reader.
     harmony: harmony::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
@@ -832,6 +847,7 @@ impl ToolCallParser {
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
             headed: format.dialect().map(headed::Calls::new),
+            lfm2: lfm2::Calls::default(),
             harmony: harmony::Calls::default(),
             one_call: false,
             ended: false,
@@ -920,7 +936,8 @@ impl ToolCallParser {
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
             | ToolCallFormat::KimiK2
-            | ToolCallFormat::MistralSmall32 => {
+            | ToolCallFormat::MistralSmall32
+            | ToolCallFormat::Lfm2 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
@@ -975,6 +992,12 @@ impl ToolCallParser {
                     calls.push(&chunk, offered, &mut events);
                 }
             }
+            ToolCallFormat::Lfm2 => {
+                let chunk = std::mem::take(&mut self.buffer);
+                let tools = &self.tools;
+                let offered = |name: &str| offers(tools, name);
+                self.lfm2.push(&chunk, offered, &mut events);
+            }
             ToolCallFormat::GptOss => {
                 let chunk = std::mem::take(&mut self.buffer);
                 let tools = &self.tools;
@@ -1022,6 +1045,10 @@ impl ToolCallParser {
             self.last_has_id = calls.last_has_id();
             self.last_is_cut = calls.in_a_call();
             calls.finish(&mut events);
+            return events;
+        }
+        if self.format == ToolCallFormat::Lfm2 {
+            self.lfm2.finish(&mut events);
             return events;
         }
         if self.format == ToolCallFormat::GptOss {
@@ -1678,11 +1705,14 @@ impl ToolCallParser {
                 ToolCallEvent::CallArguments { .. } => {}
                 ToolCallEvent::CallEnd { index, arguments } => {
                     if let Some((name, id)) = opened.remove(&index) {
-                        // Upstream's Inkling parser returns a call to a
-                        // tool the request did not offer
+                        // Upstream's Inkling and LFM2 parsers return a call
+                        // to a tool the request did not offer
                         // (`tests/test-chat.cpp`, "A tool that is not in
-                        // the list"), and so does the stream.
-                        if self.format == ToolCallFormat::Inkling || self.known(&name) {
+                        // the list"; `allow_undeclared`), and so does the
+                        // stream.
+                        let any =
+                            matches!(self.format, ToolCallFormat::Inkling | ToolCallFormat::Lfm2);
+                        if any || self.known(&name) {
                             calls.push(ToolCall {
                                 index: calls.len(),
                                 name,

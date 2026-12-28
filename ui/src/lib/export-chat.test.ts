@@ -50,3 +50,7 @@ test("a title becomes a file name", () => {
   assert.equal(exportName({ id: "x", title: "È già tardi" }), "È-già-tardi.md");
   assert.equal(exportName({ id: "x", title: "///" }), "chat.md");
 });
+
+test("a long title makes a file name every system takes", () => {
+  assert.equal(exportName({ id: "x", title: "a".repeat(200) }), `${"a".repeat(60)}.md`);
+});

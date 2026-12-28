@@ -415,6 +415,7 @@ impl ToolCallParser {
             | ToolCallFormat::Ministral3
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
+            | ToolCallFormat::Lfm2
             | ToolCallFormat::MuseGlimmer => false,
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax

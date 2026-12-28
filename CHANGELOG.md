@@ -31,8 +31,24 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Mistral Small 3.2's tool calls** (#898), in the same way. llama.cpp at
   the pin fails on them when the checkpoint names its end token; frink reads
   what the template writes.
+- **LFM2's and LFM2.5's tool calls and thoughts** (#898), in the same way.
+  Both came back as text before.
+- **`mmproj` on `POST /admin/models/load`** (#407): a model loaded into a
+  running server can take images. Only the startup model could.
+- **Frink Studio** (#407): images and text files with a message, by button,
+  paste or drop, for every model that has a projector beside it; pictures
+  from a separate image server; rename, export and search of chats; light and
+  dark themes; keyboard shortcuts.
 
 ### Fixed
+
+- **A request over 2 MB was a 413**, so most photos were refused. The limit is
+  100 MiB, as in llama-server.
+- A model with an mmproj file beside it no longer logs that image input is not
+  implemented. The note says how to name the projector.
+- In Studio, an answer stopped by hand kept no sign of it and offered no
+  Continue, and a reply saved after a switch of chats could redirect the next
+  message to the wrong one.
 
 - **A tool conversation with Mistral Nemo failed on its second turn.** A
   call was returned with the id `call_0` and not the one the model wrote,

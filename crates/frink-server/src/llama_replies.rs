@@ -17,6 +17,7 @@ mod cuts;
 mod gemma;
 mod harmony;
 mod kimi;
+mod lfm2;
 mod llama;
 mod mistral;
 mod tagged;

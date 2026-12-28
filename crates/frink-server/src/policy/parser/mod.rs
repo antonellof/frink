@@ -31,6 +31,7 @@ mod hostile;
 pub(crate) mod inkling;
 mod json_args;
 pub(crate) mod kimi;
+pub(crate) mod lfm2;
 pub(crate) mod ministral3;
 pub(crate) mod mistral_small;
 pub mod reasoning;
