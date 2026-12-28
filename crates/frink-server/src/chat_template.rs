@@ -369,14 +369,22 @@ impl PromptTemplate {
                 crate::policy::parser::json_list::Wrapper::of_template(source)
                     .map(ToolCallFormat::JsonList)
             };
-            let tools = ling3.or_else(json_list).or_else(shown).or_else(|| {
-                // LFM3 lists its tools without showing a call, so only
-                // the text says how one is written.
-                template
-                    .source()
-                    .is_some_and(crate::tool_grammar::auto::is_coder_template)
-                    .then_some(ToolCallFormat::Qwen3Coder)
-            });
+            let minicpm5 = || {
+                crate::policy::parser::minicpm5::is_minicpm5_template(source)
+                    .then_some(ToolCallFormat::MiniCpm5)
+            };
+            let tools = ling3
+                .or_else(minicpm5)
+                .or_else(json_list)
+                .or_else(shown)
+                .or_else(|| {
+                    // LFM3 lists its tools without showing a call, so only
+                    // the text says how one is written.
+                    template
+                        .source()
+                        .is_some_and(crate::tool_grammar::auto::is_coder_template)
+                        .then_some(ToolCallFormat::Qwen3Coder)
+                });
             let has_think = source.contains(ReasoningFormat::THINK_TAGS.0);
             let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
             let reasoning = if source.contains("<mm:think>") {

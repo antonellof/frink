@@ -1,0 +1,574 @@
+{
+  "text": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "one": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    }
+  },
+  "text before": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "Ok.\n",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "Ok.\n",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    }
+  },
+  "typed": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\",\"days\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\",\"days\":3}"
+        }
+      ]
+    }
+  },
+  "two calls": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\",\"days\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\",\"days\":3}"
+        }
+      ]
+    }
+  },
+  "two calls, tight": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        },
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        },
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    }
+  },
+  "no arguments": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    }
+  },
+  "spaced": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\",\"days\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\",\"days\":3}"
+        }
+      ]
+    }
+  },
+  "cdata": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"a < b & c\\n</param></function> ]] >\\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"a < b & c\\n</param></function> ]] >\\n\"}"
+        }
+      ]
+    }
+  },
+  "empty cdata": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"\"}"
+        }
+      ]
+    }
+  },
+  "empty text": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"\"}"
+        }
+      ]
+    }
+  },
+  "newlines kept": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"\\n a \\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"\\n a \\n\"}"
+        }
+      ]
+    }
+  },
+  "number as text": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"018\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"018\"}"
+        }
+      ]
+    }
+  },
+  "any is text": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"any\":\"5\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"any\":\"5\"}"
+        }
+      ]
+    }
+  },
+  "free is json": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"free\":{\"a\": 1}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"free\":{\"a\": 1}}"
+        }
+      ]
+    }
+  },
+  "free cdata": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"free\":"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "object and boolean": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"obj\":{\"a\": \"x\"},\"ok\":true}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"obj\":{\"a\": \"x\"},\"ok\":true}"
+        }
+      ]
+    }
+  },
+  "bad boolean": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"ok\":"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "markup in text": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"<b>x</b> <function name=\\\"ping\\\">\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\":\"<b>x</b> <function name=\\\"ping\\\">\"}"
+        }
+      ]
+    }
+  },
+  "text after": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "an undeclared argument": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\""
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "a missing argument": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"days\":1}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"days\":1}"
+        }
+      ]
+    }
+  },
+  "not offered": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "another tag": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "See ",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "call in the thought": {
+    "whole": {
+      "reasoning": "Hm. <function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "content": "Ok.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm. <function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "content": "Ok.",
+      "calls": []
+    }
+  },
+  "two calls, one allowed": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "required": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    }
+  },
+  "no tools": {
+    "whole": {
+      "reasoning": "Hm.\n",
+      "content": "<function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm.\n",
+      "content": "<function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "calls": []
+    }
+  },
+  "thought kept": {
+    "whole": {
+      "reasoning": "",
+      "content": "<think>\nHm.\n</think>\n\n",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<think>\nHm.\n</think>\n\n",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Rome\"}"
+        }
+      ]
+    }
+  }
+}

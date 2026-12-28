@@ -28,8 +28,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Tool calls of Functionary v3.1 and Solar Open** (#898), in the same way.
   llama.cpp at the pin fails a Solar call unless its id is `call00001`; frink
   reads any id.
+- **Tool calls of MiniCPM5** (#898), in the same way. They came back as text
+  in `content`.
 - **Apriel 1.6's thought is `reasoning_content`** (#898). It was in `content`,
   with the `[BEGIN FINAL RESPONSE]` that ends it.
+
+### Fixed
+
+- **A streamed call to a tool the request did not offer is dropped**, as it
+  was in a whole reply and as `docs/API.md` said. Qwen3-Coder, GLM, Ling 3,
+  DeepSeek, MiniMax-M2 and muse-glimmer replies streamed it to the client. In a whole
+  reply its markup is no longer in `content`.
 
 ## [0.83.0] - 2026-12-28
 

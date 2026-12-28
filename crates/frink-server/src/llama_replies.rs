@@ -21,6 +21,7 @@ mod json_list;
 mod kimi;
 mod lfm2;
 mod llama;
+mod minicpm5;
 mod mistral;
 mod solar;
 mod tagged;

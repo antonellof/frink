@@ -1419,6 +1419,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>[name(key=value)]<\|tool_call_end\|>`, see [above](#lfm2-and-lfm25) |
 | Functionary v3.1 | `<function=name>{…}</function>` |
+| MiniCPM5 | `<function name="name"><param name="k">v</param>…</function>`, one after the other; a text value may be `<![CDATA[…]]>`, which may hold `</param>` |
 | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>`, inside `<\|tool_calls\|>` or not; see [above](#functionary-v31-and-solar-open) |
 | Apriel 1.5 and 1.6, MiniMax-M1 | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>`, on MiniMax-M1 without the brackets; see [above](#apriel-nemotron-nano-v2-and-minimax-m1) |
 | Nemotron Nano v2 | `<TOOLCALL>[{"name": …, "arguments": {…}}, …]</TOOLCALL>` |
@@ -1444,7 +1445,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
   muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
-  Functionary v3.1 and Solar stream arguments as deltas: the first delta carries
+  Functionary v3.1, Solar and MiniCPM5 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1475,9 +1476,10 @@ implies, resolved the same way on `/v1/chat/completions`,
   first. The turn ends at the model's own end token; only a Hermes turn of
   one call, and a template that shows no tools, also stop at
   `</tool_call>`.
-- A call naming a tool the request did not offer is dropped; a
-  namespaced name (`skills:read`) is forwarded. Inkling forwards every
-  name, as llama.cpp's Inkling parser does.
+- A call naming a tool the request did not offer is dropped, whole and
+  streamed, and its markup is not in `content`; a namespaced name
+  (`skills:read`) is forwarded. Inkling and LFM2 forward every name, as
+  llama.cpp's parsers for them do.
 - In the XML-like formats a value is typed from the tool's `parameters`
   schema; a declared `string` is passed verbatim (`"018956"` stays a
   string).
@@ -1961,6 +1963,7 @@ llama.cpp's own rule:
 | Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>` | the list of calls [above](#lfm2-and-lfm25), several with `parallel_tool_calls`. An argument the schema calls a string is a quoted one; nothing else of the schema is enforced, and a tool that was not offered may be named |
 | Functionary v3.1 | `<function=` | `NAME>`, the arguments and `</function>`, repeated with `parallel_tool_calls` |
+| MiniCPM5 | `<function` | ` name="NAME">`, the arguments in any order (as in llama.cpp, a required one may be missing) and `</function>`, repeated with `parallel_tool_calls` |
 | Solar Open | `<\|tool_calls\|>` | the calls [above](#functionary-v31-and-solar-open), several with `parallel_tool_calls`, and `<\|calls\|>` |
 | Apriel 1.5 and 1.6 | `<tool_calls>` | a list of `{"name": …, "arguments": …}` and the closer, more than one with `parallel_tool_calls` |
 | Nemotron Nano v2 | `<TOOLCALL>` | the same list in its tags; more blocks may follow |

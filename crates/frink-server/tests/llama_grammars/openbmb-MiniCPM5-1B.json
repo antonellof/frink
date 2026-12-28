@@ -1,0 +1,451 @@
+{
+  "default": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "parallel": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "one call": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: no parameters": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: empty": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: object only": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: closed object": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: open object": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: scalars": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "boolean ::= (\"true\" | \"false\")\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") number \"</param>\" | (\"<param name=\\\"\" \"b\" \"\\\">\") boolean \"</param>\" | (\"<param name=\\\"\" \"c\" \"\\\">\") null \"</param>\") space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: all optional": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "boolean ::= (\"true\" | \"false\")\ninteger ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"b\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"c\" \"\\\">\") boolean \"</param>\") space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: enum": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: const": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: array": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= \"[\" space (string (\",\" space string)*)? space \"]\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: bounded array": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= \"[\" space integer (\",\" space integer){0,2} space \"]\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: nested": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= \"{\" space tool-0-arg-0-schema-b-kv space \"}\"\ntool-0-arg-0-schema-b-kv ::= \"\\\"b\\\"\" space \":\" space integer\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: anyOf": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: type list": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: untyped property": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "array ::= \"[\" space ( value (\",\" space value)* )? space \"]\"\nboolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nobject ::= \"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= value\ntool-call ::= ((tool-0) space)+\nvalue ::= object | array | string | number | boolean | null\n"
+  },
+  "schema: integer range": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "json-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= ([1-9] | ([1] [0-9] | [2] \"0\"))\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: string length": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: described": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: local ref": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= integer\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: pattern": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: unanchored pattern": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: broken pattern": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: email format": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: date format": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: allOf": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "schema: not": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "array ::= \"[\" space ( value (\",\" space value)* )? space \"]\"\nboolean ::= (\"true\" | \"false\")\nchar ::= [^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\ndecimal-part ::= [0-9]{1,16}\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nnull ::= \"null\"\nnumber ::= (\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?\nobject ::= \"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\nstring ::= \"\\\"\" char* \"\\\"\"\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"a\" \"\\\">\") tool-0-arg-0-schema \"</param>\") space)* space \"</function>\"\ntool-0-arg-0-schema ::= value\ntool-call ::= ((tool-0) space)+\nvalue ::= object | array | string | number | boolean | null\n"
+  },
+  "schema: dangling ref": {
+    "error": "JSON schema error at #/properties/a: cannot resolve $ref #/nope, nope not found"
+  },
+  "schema: remote ref": {
+    "error": "JSON schema error at #/properties/a: unsupported $ref https://example.com/x.json, only references into the same document are supported"
+  },
+  "schema: unknown type": {
+    "error": "JSON schema error at #: unrecognized type banana"
+  },
+  "schema: unknown property type": {
+    "error": "JSON schema error at #/properties/a: unrecognized type any"
+  },
+  "schema: not an object": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "root ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0) space)+\n"
+  },
+  "required": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\n"
+  },
+  "required, one call": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\n"
+  },
+  "named": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\n"
+  },
+  "schema: three required": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"p0\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p1\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p2\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"o\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "schema: seven required": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"f\" \"\\\">\") space (((\"<param name=\\\"\" \"p0\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p1\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p2\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p3\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p4\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p5\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"p6\" \"\\\">\") integer \"</param>\" | (\"<param name=\\\"\" \"o\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32)) space)* space \"</function>\"\ntool-call ::= ((tool-0) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "continue: thought": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "continue: thought, required": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\nHm. Let"
+  },
+  "continue: answer": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "continue: answer, required": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\n\n</think>\n\nLet me"
+  },
+  "continue: thought and answer": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  },
+  "continue: thought and answer, required": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\nHm.\n</think>\n\nLet me"
+  },
+  "continue: closed thought, required": {
+    "lazy": false,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= \"<|im_start|>assistant\\n\" \"<think>\" space until-3 space \"</think>\" space until-206 tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-206 ::= | [<] until-206-01 | [^<] until-206\nuntil-206-01 ::= | [<] until-206-01 | [f] until-206-02 | [^<f] until-206\nuntil-206-02 ::= | [<] until-206-01 | [u] until-206-03 | [^<u] until-206\nuntil-206-03 ::= | [<] until-206-01 | [n] until-206-04 | [^<n] until-206\nuntil-206-04 ::= | [<] until-206-01 | [c] until-206-05 | [^<c] until-206\nuntil-206-05 ::= | [<] until-206-01 | [t] until-206-06 | [^<t] until-206\nuntil-206-06 ::= | [<] until-206-01 | [i] until-206-07 | [^<i] until-206\nuntil-206-07 ::= | [<] until-206-01 | [o] until-206-08 | [^<o] until-206\nuntil-206-08 ::= | [<] until-206-01 | [^<n] until-206\nuntil-3 ::= | [<] until-3-01 | [^<] until-3\nuntil-3-01 ::= | [<] until-3-01 | [/] until-3-02 | [^/<] until-3\nuntil-3-02 ::= | [<] until-3-01 | [t] until-3-03 | [^<t] until-3\nuntil-3-03 ::= | [<] until-3-01 | [h] until-3-04 | [^<h] until-3\nuntil-3-04 ::= | [<] until-3-01 | [i] until-3-05 | [^<i] until-3\nuntil-3-05 ::= | [<] until-3-01 | [n] until-3-06 | [^<n] until-3\nuntil-3-06 ::= | [<] until-3-01 | [k] until-3-07 | [^<k] until-3\nuntil-3-07 ::= | [<] until-3-01 | [^<>] until-3\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n",
+    "prompt": "<|im_start|>assistant\n<think>\nHm.\n</think>\n\n"
+  },
+  "continue: inside a call": {
+    "lazy": true,
+    "triggers": [
+      {
+        "type": "word",
+        "value": "<function"
+      }
+    ],
+    "grammar": "integer ::= (\"-\"? integral-part)\nintegral-part ::= [0] | [1-9] [0-9]{0,15}\njson-array ::= \"[\" space (\"]\" | json-value (space \",\" space json-value)* space \"]\")\njson-bool ::= \"true\" | \"false\"\njson-null ::= \"null\"\njson-number ::= \"-\"? (\"0\" | [1-9] [0-9]*) (\".\" [0-9]+)? ((\"e\" | \"E\") [+-]? [0-9]+)?\njson-object ::= \"{\" space (\"}\" | json-string space \":\" space json-value (space \",\" space json-string space \":\" space json-value)* space \"}\")\njson-string ::= \"\\\"\" ( [^\"\\\\] | \"\\\\\" ( [\"\\\\/ bfnrt] | \"u\" [0-9a-fA-F]{4} ) )* \"\\\"\"\njson-value ::= json-object | json-array | json-string | json-number | json-bool | json-null\nroot ::= tool-call\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\ntool-0 ::= (\"<function name=\\\"\" \"get_weather\" \"\\\">\") space (((\"<param name=\\\"\" \"city\" \"\\\">\") (\"<![CDATA[\" until-18 \"</param>\" | until-32) | (\"<param name=\\\"\" \"days\" \"\\\">\") integer \"</param>\") space)* space \"</function>\"\ntool-1 ::= (\"<function name=\\\"\" \"ping\" \"\\\">\") space space \"</function>\"\ntool-call ::= ((tool-0 | tool-1) space)+\nuntil-18 ::= [\\]] until-18-01 | [^\\]] until-18\nuntil-18-01 ::= [\\]] until-18-02 | [^\\]] until-18\nuntil-18-02 ::= [>] | [\\]] until-18-02 | [^>\\]] until-18\nuntil-32 ::= [<] until-32-01 | [^<] until-32\nuntil-32-01 ::= [<] until-32-01 | [/] until-32-02 | [^/<] until-32\nuntil-32-02 ::= [<] until-32-01 | [p] until-32-03 | [^<p] until-32\nuntil-32-03 ::= [<] until-32-01 | [a] until-32-04 | [^<a] until-32\nuntil-32-04 ::= [<] until-32-01 | [r] until-32-05 | [^<r] until-32\nuntil-32-05 ::= [<] until-32-01 | [a] until-32-06 | [^<a] until-32\nuntil-32-06 ::= [<] until-32-01 | [m] until-32-07 | [^<m] until-32\nuntil-32-07 ::= [>] | [<] until-32-01 | [^<>] until-32\n"
+  }
+}

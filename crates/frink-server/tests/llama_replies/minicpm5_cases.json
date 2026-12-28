@@ -1,0 +1,193 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hm.\n</think>\n\nHello."
+    },
+    {
+      "name": "one",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>"
+    },
+    {
+      "name": "text before",
+      "output": "Hm.\n</think>\n\nOk.\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>"
+    },
+    {
+      "name": "typed",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Oslo</param><param name=\"days\">3</param></function>"
+    },
+    {
+      "name": "two calls",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>\n<function name=\"get_weather\"><param name=\"city\">Oslo</param><param name=\"days\">3</param></function>"
+    },
+    {
+      "name": "two calls, tight",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function><function name=\"ping\"></function>"
+    },
+    {
+      "name": "no arguments",
+      "output": "Hm.\n</think>\n\n<function name=\"ping\"></function>"
+    },
+    {
+      "name": "spaced",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\">\n<param name=\"city\">Rome</param>\n<param name=\"days\">3</param>\n</function>\n"
+    },
+    {
+      "name": "cdata",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"text\"><![CDATA[a < b & c\n</param></function> ]] >\n]]></param></function>"
+    },
+    {
+      "name": "empty cdata",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"text\"><![CDATA[]]></param></function>"
+    },
+    {
+      "name": "empty text",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"text\"></param></function>"
+    },
+    {
+      "name": "newlines kept",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"text\">\n a \n</param></function>"
+    },
+    {
+      "name": "number as text",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"text\">018</param></function>"
+    },
+    {
+      "name": "any is text",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"any\">5</param></function>"
+    },
+    {
+      "name": "free is json",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"free\">{\"a\": 1}</param></function>"
+    },
+    {
+      "name": "free cdata",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"free\"><![CDATA[hi]]></param></function>"
+    },
+    {
+      "name": "object and boolean",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"obj\">{\"a\": \"x\"}</param><param name=\"ok\">true</param></function>"
+    },
+    {
+      "name": "bad boolean",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"ok\">yes</param></function>"
+    },
+    {
+      "name": "markup in text",
+      "output": "Hm.\n</think>\n\n<function name=\"put\"><param name=\"text\"><b>x</b> <function name=\"ping\"></param></function>"
+    },
+    {
+      "name": "text after",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>Done."
+    },
+    {
+      "name": "an undeclared argument",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param><param name=\"zone\">1</param></function>"
+    },
+    {
+      "name": "a missing argument",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"days\">1</param></function>"
+    },
+    {
+      "name": "not offered",
+      "output": "Hm.\n</think>\n\n<function name=\"nope\"><param name=\"a\">1</param></function>"
+    },
+    {
+      "name": "another tag",
+      "output": "Hm.\n</think>\n\nSee <function foo> here."
+    },
+    {
+      "name": "call in the thought",
+      "output": "Hm. <function name=\"get_weather\"><param name=\"city\">Rome</param></function></think>Ok."
+    },
+    {
+      "name": "two calls, one allowed",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "required",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "tool_choice": "required"
+    },
+    {
+      "name": "no tools",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "tools": false
+    },
+    {
+      "name": "thought kept",
+      "output": "Hm.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Rome</param></function>",
+      "reasoning_format": "none"
+    }
+  ]
+}
