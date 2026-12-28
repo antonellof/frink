@@ -180,8 +180,6 @@ pub(crate) enum ResponsesInput {
 /// reads. [`convert_input_item`] is the only thing that looks inside.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ResponsesRequest {
-    #[serde(default)]
-    model: String,
     input: ResponsesInput,
     #[serde(default)]
     instructions: Option<String>,
@@ -719,7 +717,6 @@ fn to_chat_request(
 
     let request = ChatCompletionRequest {
         samplers: None,
-        model: req.model.clone(),
         messages,
         max_tokens: Some(max_tokens),
         max_completion_tokens: None,
@@ -1678,7 +1675,7 @@ async fn responses_full(
     state.record_request(stats::Record {
         request_id: &request_id,
         route: ROUTE,
-        // The handle this request decoded against, not `chat.model`.
+        // The handle this request decoded against.
         model: Some(active.name().to_string()),
         status: 200,
         stream: false,
@@ -1692,7 +1689,7 @@ async fn responses_full(
         &usage,
         &new_id("resp_"),
         unix_seconds(),
-        &chat.model,
+        active.name(),
     ))
     .into_response())
 }
@@ -1723,6 +1720,7 @@ async fn responses_stream(
     let kwargs = chat.resolve_template_kwargs(&template);
     let offered = offered_tools(&chat);
     let served_model = active.name().to_string();
+    let reply_model = served_model.clone();
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, &served_model)?;
     let posture = chat.posture_for(&active, &prompt);
     let mut params = chat
@@ -1832,7 +1830,7 @@ async fn responses_stream(
     });
 
     let mut machine =
-        ResponsesStream::new(new_id("resp_"), unix_seconds(), chat.model.clone()).continuing(start);
+        ResponsesStream::new(new_id("resp_"), unix_seconds(), reply_model).continuing(start);
     let queue: VecDeque<Frame> = machine.opening().into();
     // Boxed because `StreamExt::next` needs `Unpin` and an `unfold`
     // over an async block is not.

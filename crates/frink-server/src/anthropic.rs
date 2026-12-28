@@ -314,8 +314,6 @@ impl AnthropicThinking {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct MessagesRequest {
-    #[serde(default)]
-    model: String,
     max_tokens: usize,
     #[serde(flatten)]
     prompt: PromptFields,
@@ -341,8 +339,6 @@ pub(crate) struct MessagesRequest {
 /// request, with no output budget and no sampling knobs.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CountTokensRequest {
-    #[serde(default)]
-    model: String,
     #[serde(flatten)]
     prompt: PromptFields,
 }
@@ -768,11 +764,7 @@ struct Prepared {
 /// The prompt half of the conversion, shared by both endpoints so a
 /// counted prompt is the prompt a generation of the same body renders
 /// (rule 7).
-fn prepare_prompt(
-    prompt: &PromptFields,
-    model: String,
-    max_tokens: usize,
-) -> Result<Prepared, ApiError> {
+fn prepare_prompt(prompt: &PromptFields, max_tokens: usize) -> Result<Prepared, ApiError> {
     let reasoning_budget_tokens = prompt
         .thinking
         .as_ref()
@@ -794,7 +786,6 @@ fn prepare_prompt(
 
     let chat = ChatCompletionRequest {
         samplers: None,
-        model,
         messages: convert_prompt(prompt),
         max_tokens: Some(max_tokens),
         max_completion_tokens: None,
@@ -866,7 +857,7 @@ fn prepare_prompt(
 
 /// The whole request conversion for `/v1/messages`.
 fn to_chat_request(off: &OffWorker, req: &MessagesRequest) -> Result<Prepared, ApiError> {
-    let mut prepared = prepare_prompt(&req.prompt, req.model.clone(), req.max_tokens)?;
+    let mut prepared = prepare_prompt(&req.prompt, req.max_tokens)?;
     prepared.chat.temperature = req.temperature;
     prepared.chat.top_p = req.top_p;
     prepared.chat.top_k = req.top_k;
@@ -1605,7 +1596,7 @@ async fn messages_full(
     state.record_request(stats::Record {
         request_id: &request_id,
         route: frink_api::routes::V1_MESSAGES,
-        // The handle this request decoded against, not `chat.model`: a
+        // The handle this request decoded against: a
         // swap mid-flight does not change which weights answered.
         model: Some(active.name().to_string()),
         status: 200,
@@ -1621,7 +1612,7 @@ async fn messages_full(
         matched_stop.as_deref(),
         &usage,
         &new_id("msg_"),
-        &chat.model,
+        active.name(),
     ))
     .into_response())
 }
@@ -1644,6 +1635,7 @@ async fn messages_stream(
         .chat_template();
     let kwargs = chat.resolve_template_kwargs(&template);
     let served_model = active.name().to_string();
+    let reply_model = served_model.clone();
     let prompt = chat
         .render_prompt(
             &chat.messages,
@@ -1771,7 +1763,7 @@ async fn messages_stream(
         }
     });
 
-    let mut machine = MessagesStream::new(new_id("msg_"), chat.model.clone()).continuing(start);
+    let mut machine = MessagesStream::new(new_id("msg_"), reply_model).continuing(start);
     let queue: VecDeque<Frame> = machine.opening().into();
     // Boxed because `StreamExt::next` needs `Unpin` and an `unfold` over
     // an async block is not.
@@ -1910,7 +1902,7 @@ fn countable_prompt(req: &CountTokensRequest) -> Result<Prepared, ApiError> {
     // `max_tokens: 1` is a placeholder: this endpoint has no output
     // budget, nothing here decodes, and the shared request type requires
     // a positive one.
-    let prepared = prepare_prompt(&req.prompt, req.model.clone(), 1)?;
+    let prepared = prepare_prompt(&req.prompt, 1)?;
     if prepared.chat.messages.is_empty() {
         return Err(anthropic_error(
             StatusCode::BAD_REQUEST,

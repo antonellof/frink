@@ -171,6 +171,7 @@ mod tests {
             },
         );
         state.swap_active(Some(Arc::new(crate::ActiveModel {
+            load: crate::loaded::LoadId::next(),
             id: None,
             loaded: crate::Loaded::Generative(Arc::clone(active.generative().unwrap())),
             batcher: Some(batcher),

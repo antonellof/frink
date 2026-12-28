@@ -82,7 +82,8 @@ carries no keys decodes greedily.
 
 | Field | Status |
 |---|---|
-| `model`, `messages` | Supported |
+| `model` | Not read, as in llama-server: the loaded model answers, and the reply's `model` is its name. `/v1/completions`, `/v1/responses` and `/v1/messages` do the same; `/v1/embeddings` and the rerank route repeat the request's |
+| `messages` | Supported |
 | `max_tokens` · `max_completion_tokens` | One budget, read as aliases as llama-server does. Two that disagree are a 400 naming both. Default 32768. An explicit `0` is a 400 |
 | `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `stop` | Supported. A `repetition_penalty` (`repeat_penalty` on `/completion`) of 0 or below is a **400**: it would undo a ban made with `logit_bias` or `ignore_eos`. llama.cpp throws on it as a flag and takes it in a request |
 | `seed` | Supported on all three generation wires. Absent, the server's `-s`, else a fresh seed per request (`/v1/completions` used seed 0 before). frink's generator is not llama.cpp's, so a seed reproduces frink's draws, not upstream's. A request with a fixed seed (its own or `-s`) is cacheable |

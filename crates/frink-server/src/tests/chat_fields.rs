@@ -88,6 +88,7 @@ fn the_posture_reads_the_tool_format_off_the_template_not_the_name() {
     let template = "{% for t in tools %}<function={{ t.function.name }}>\
                         <parameter=x>{% endfor %}{{ messages[0].content }}";
     let active = loaded::ActiveModel {
+        load: crate::loaded::LoadId::next(),
         id: None,
         loaded: Loaded::Generative(Arc::new(model_with_template("plain-name", template))),
         batcher: None,
@@ -546,6 +547,7 @@ fn no_sampler_knob_is_missing_from_the_cache_key() {
         "messages": [{"role": "user", "content": "hi"}],
         "seed": 1,
     });
+    let load = crate::loaded::LoadId::next();
     let key_for = |body: serde_json::Value| {
         let req = chat_request(body);
         let params = req
@@ -555,7 +557,7 @@ fn no_sampler_knob_is_missing_from_the_cache_key() {
                 crate::api_keys::PriorityCap::NONE,
             )
             .expect("params");
-        req.cache_key("prompt", &params, req.seed)
+        req.cache_key(load, "prompt", &params, req.seed)
     };
     let baseline = key_for(base.clone());
     for (knob, value) in [
@@ -597,6 +599,7 @@ fn no_constraint_is_missing_from_the_cache_key() {
         "model": "m",
         "messages": [{"role": "user", "content": "pick one"}],
     });
+    let load = crate::loaded::LoadId::next();
     let key_for = |body: serde_json::Value| {
         let req = chat_request(body);
         let params = req
@@ -606,7 +609,7 @@ fn no_constraint_is_missing_from_the_cache_key() {
                 crate::api_keys::PriorityCap::NONE,
             )
             .expect("params");
-        req.cache_key("prompt", &params, req.seed)
+        req.cache_key(load, "prompt", &params, req.seed)
     };
     let baseline = key_for(base.clone());
     for (field, value) in [

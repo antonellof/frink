@@ -717,6 +717,7 @@ async fn an_encoder_can_be_the_loaded_model() {
         ResponseCache::new(1000, Duration::from_secs(3600)),
     );
     state.swap_active(Some(Arc::new(ActiveModel {
+        load: crate::loaded::LoadId::next(),
         id: None,
         loaded,
         batcher,

@@ -39,6 +39,7 @@ fn server(batched: bool) -> Arc<AppState> {
             BatcherConfig::default(),
         );
         *state.active.write().unwrap() = Some(Arc::new(ActiveModel {
+            load: crate::loaded::LoadId::next(),
             id: None,
             loaded: Loaded::Generative(model),
             batcher: Some(batcher),

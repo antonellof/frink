@@ -235,7 +235,6 @@ pub(crate) enum StopParam {
 
 #[derive(Deserialize)]
 pub(crate) struct ChatCompletionRequest {
-    pub(crate) model: String,
     pub(crate) messages: Vec<ChatMessage>,
     /// The output budget, `max_tokens` or `max_completion_tokens`
     /// (OpenAI's current name), as llama-server aliases them. Read
