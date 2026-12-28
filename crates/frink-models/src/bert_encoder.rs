@@ -60,6 +60,8 @@
 //! `modern-bert` all share `bert.cpp` upstream and are all refused by
 //! name in the loader instead of being run through this graph.
 
+use frink_core::attention::ggml_fa::bidirectional::{bidirectional_attention, EncoderMask};
+use frink_core::attention::per_width;
 use frink_core::matmul::layer_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -278,74 +280,6 @@ fn layer_norm_rows(rows: &mut [f32], width: usize, weight: &[f32], bias: &[f32],
     }
 }
 
-/// In-place softmax over one score row, max-shifted.
-fn softmax_row(scores: &mut [f32]) {
-    let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0f32;
-    for s in scores.iter_mut() {
-        *s = (*s - max).exp();
-        sum += *s;
-    }
-    let inv = 1.0 / sum;
-    for s in scores.iter_mut() {
-        *s *= inv;
-    }
-}
-
-/// Full bidirectional multi-head attention over `n` positions.
-///
-/// `q` is `[n][n_head * head_dim]`; `k` and `v` are
-/// `[n][n_head_kv * head_dim]`. **Every query row attends to every key
-/// row** — there is no mask argument here on purpose, so a causal mask
-/// cannot be added by accident.
-#[allow(clippy::too_many_arguments)]
-fn bidirectional_attention(
-    q: &[f32],
-    k: &[f32],
-    v: &[f32],
-    n: usize,
-    n_head: usize,
-    n_head_kv: usize,
-    head_dim: usize,
-    // One slope per head, or `None`. The bias is `-slope * |i - j|`:
-    // SYMMETRIC, because `llama-graph.cpp:442` fills a non-causal
-    // model's mask with `-|p0 - p1|` and `ggml_soft_max_ext`
-    // multiplies it by the head's slope.
-    alibi_slopes: Option<&[f32]>,
-) -> Vec<f32> {
-    let q_width = n_head * head_dim;
-    let kv_width = n_head_kv * head_dim;
-    let heads_per_kv = n_head / n_head_kv;
-    let scale = 1.0 / (head_dim as f32).sqrt();
-    let mut out = vec![0.0f32; n * q_width];
-    let mut scores = vec![0.0f32; n];
-    for h in 0..n_head {
-        let kv_h = h / heads_per_kv;
-        let q_off = h * head_dim;
-        let kv_off = kv_h * head_dim;
-        let slope = alibi_slopes.map(|s| s[h]);
-        for i in 0..n {
-            let qi = &q[i * q_width + q_off..i * q_width + q_off + head_dim];
-            for (j, s) in scores.iter_mut().enumerate() {
-                let kj = &k[j * kv_width + kv_off..j * kv_width + kv_off + head_dim];
-                *s = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
-                if let Some(slope) = slope {
-                    *s += slope * -((i as f32 - j as f32).abs());
-                }
-            }
-            softmax_row(&mut scores);
-            let dst = &mut out[i * q_width + q_off..i * q_width + q_off + head_dim];
-            for (j, &p) in scores.iter().enumerate() {
-                let vj = &v[j * kv_width + kv_off..j * kv_width + kv_off + head_dim];
-                for (o, &vv) in dst.iter_mut().zip(vj) {
-                    *o += p * vv;
-                }
-            }
-        }
-    }
-    out
-}
-
 impl BertEncoder {
     pub fn vocab_size(&self) -> usize {
         self.tok_embd.rows()
@@ -449,17 +383,7 @@ impl TextEncoder for BertEncoder {
             }
             let tok = self.tok_embd.dequant_row(t as usize);
             let row = &mut h[i * d..(i + 1) * d];
-            match &self.pos_embd {
-                Some(table) => {
-                    let pos = table.dequant_row(i);
-                    for (j, slot) in row.iter_mut().enumerate() {
-                        *slot = tok[j] + pos[j];
-                    }
-                }
-                // A rotating architecture adds no table here;
-                // `bert.cpp:90` is gated on `arch == LLM_ARCH_BERT`.
-                None => row.copy_from_slice(&tok),
-            }
+            row.copy_from_slice(&tok);
             if let Some(table) = &self.type_embd {
                 let seg = segments.map(|s| s[i]).unwrap_or(0);
                 let ty = table
@@ -471,6 +395,14 @@ impl TextEncoder for BertEncoder {
                     })?;
                 for (slot, tv) in row.iter_mut().zip(ty.iter()) {
                     *slot += tv;
+                }
+            }
+            // After the type row, as the graph adds it. A rotating
+            // architecture has no table here: `bert.cpp:90` is gated on
+            // `arch == LLM_ARCH_BERT`.
+            if let Some(table) = &self.pos_embd {
+                for (slot, pv) in row.iter_mut().zip(table.dequant_row(i)) {
+                    *slot += pv;
                 }
             }
         }
@@ -546,11 +478,14 @@ impl TextEncoder for BertEncoder {
                 &q,
                 &k,
                 &v,
-                n,
-                self.hp.n_head,
-                self.hp.n_head_kv,
+                (self.hp.n_head, self.hp.n_head_kv),
                 head_dim,
-                self.hp.alibi_slopes.as_deref(),
+                (n, n),
+                per_width(head_dim),
+                match &self.hp.alibi_slopes {
+                    Some(slopes) => EncoderMask::Alibi(slopes),
+                    None => EncoderMask::None,
+                },
             );
 
             let mut x = layer.wo.apply_batch(&attn, n);
@@ -723,6 +658,11 @@ mod tests {
                 .map(|r| w.dequant_row(r).iter().map(|&v| v as f64).collect())
                 .collect()
         };
+        // The graph's cast of K and V before its flash attention (#974).
+        let half = |x: Vec<f64>| -> Vec<f64> {
+            let cast = |v: f64| half::f16::from_f32(v as f32).to_f64();
+            x.into_iter().map(cast).collect()
+        };
         let matvec = |w: &Vec<Vec<f64>>, x: &[f64]| -> Vec<f64> {
             w.iter()
                 .map(|row| row.iter().zip(x).map(|(a, b)| a * b).sum())
@@ -792,10 +732,10 @@ mod tests {
                 q.push(a);
                 let mut a = matvec(&wk, row);
                 bias(&mut a, &layer.bk);
-                k.push(a);
+                k.push(half(a));
                 let mut a = matvec(&wv, row);
                 bias(&mut a, &layer.bv);
-                v.push(a);
+                v.push(half(a));
             }
             let mut attn = vec![vec![0.0f64; d]; n];
             for head in 0..m.hp.n_head {

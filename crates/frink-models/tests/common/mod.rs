@@ -23,7 +23,7 @@ pub mod quant_encode;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;
 #[allow(unused_imports)]
-pub use backend::{backend, pin_backend, tolerance, Backend, METAL_GOLDEN_TOL};
+pub use backend::{assert_kl, backend, pin_backend, tolerance, Backend, METAL_GOLDEN_TOL};
 
 use frink_core::attention::FlashAttn;
 use frink_core::cache::KvCache;

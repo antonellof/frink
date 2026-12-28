@@ -172,9 +172,9 @@ pub fn pin_backend(want: Backend) {
 /// where the goldens were made with f32 KV.
 ///
 /// That mode is a MEASUREMENT, not a gate: suites also assert host
-/// properties (bit-identity between two host bodies, KL lines measured
-/// on the CPU, sabotage distances smaller than f16 rounding) that do not
-/// hold on a GPU and are not meant to. The Metal gate is
+/// properties (bit-identity between two host bodies, sabotage distances
+/// smaller than f16 rounding) that do not hold on a GPU and are not meant
+/// to. The KL lines do hold there: [`assert_kl`] has a device limit. The Metal gate is
 /// `decode_step_graphs::metal_decode_matches_cpu_and_llama_cpp`.
 pub const METAL_GOLDEN_TOL: f32 = 0.1;
 
@@ -186,4 +186,67 @@ pub fn tolerance(cpu_tol: f32) -> f32 {
         Backend::Cpu => cpu_tol,
         Backend::Metal | Backend::Vulkan => cpu_tol.max(METAL_GOLDEN_TOL),
     }
+}
+
+/// llama.cpp's own KL from its goldens once its cache is f16, as its
+/// default is and as frink's Metal cache is: same CPU build, flash
+/// attention off, [`super::GRAPH_PROMPT`]. The goldens have an f32 cache,
+/// so this much of a device result's distance is the cache's (#978).
+///
+/// Measured at the pin on arm64, for each fixture where it comes near the
+/// suite's CPU line. frink's Metal result was within 13% of every row.
+const F16_CACHE_KL: [(&str, f64); 39] = [
+    ("afmoe", 2.63e-7),
+    ("apertus", 1.25e-8),
+    ("apertus_scalar", 1.03e-8),
+    ("arcee", 9.50e-9),
+    ("bitnet", 1.26e-8),
+    ("dbrx", 8.02e-7),
+    ("deci", 1.16e-7),
+    ("deci_kv_only", 2.83e-7),
+    ("exaone_moe_array", 1.39e-8),
+    ("exaone_moe_array_flipped", 3.39e-8),
+    ("exaone_moe_mtp", 2.33e-8),
+    ("granite", 1.16e-9),
+    ("granite_swa", 5.28e-8),
+    ("hrm_text", 2.37e-4),
+    ("laguna", 4.92e-8),
+    ("laguna_swa", 1.26e-7),
+    ("base", 2.03e-8),
+    ("lora_a", 2.35e-7),
+    ("lora_a:0.5", 2.00e-7),
+    ("lora_b", 2.01e-6),
+    ("lora_a:1 + lora_b:0.75", 1.13e-6),
+    ("mellum", 8.58e-9),
+    ("mellum_nopattern", 6.27e-9),
+    ("mimo2", 9.94e-9),
+    ("mimo2_split", 9.94e-9),
+    ("muse_glimmer", 2.13e-7),
+    ("nanbeige", 1.99e-6),
+    ("nanbeige_loop1", 4.22e-7),
+    ("nanbeige_skipnorm", 1.93e-7),
+    ("openelm", 5.49e-8),
+    ("smallthinker", 1.49e-8),
+    ("smallthinker_nowindow", 1.14e-8),
+    ("smallthinker_swa2", 1.21e-8),
+    ("spark25", 1.35e-6),
+    ("step35", 3.78e-7),
+    ("step35_mtp", 3.78e-7),
+    ("step35_noclamp", 4.39e-8),
+    ("talkie", 2.93e-8),
+    ("talkie_nogains", 1.19e-8),
+];
+
+/// Fails when `kl`, from the fixture's golden, is over the suite's own
+/// line on the CPU, and on a device over what an f16 cache costs llama.cpp
+/// on that fixture, with half as much again for the kernels.
+pub fn assert_kl(fixture: &str, kl: f64, cpu_line: f64) {
+    let line = match backend() {
+        Backend::Cpu => cpu_line,
+        Backend::Metal | Backend::Vulkan => F16_CACHE_KL
+            .iter()
+            .find(|(name, _)| *name == fixture)
+            .map_or(cpu_line, |&(_, f16_kl)| cpu_line.max(1.5 * f16_kl)),
+    };
+    assert!(kl < line, "{fixture}: KL {kl} is not under {line:e}");
 }

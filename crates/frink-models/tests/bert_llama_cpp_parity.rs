@@ -26,20 +26,22 @@
 //! `tools/build_llama_logits.sh`'s header explains why a Homebrew
 //! bottle is not an acceptable oracle here.
 //!
-//! # Why the threshold is a cosine and not equality
+//! # Exact, with the activations quantized
 //!
-//! Measured on this checkpoint, frink and llama.cpp agree to
-//! `cos ≈ 0.9998`, not to the last bit. That residual is the
-//! **reference's** arithmetic, not a graph difference, and it was
-//! attributed rather than assumed: llama.cpp's `ggml_vec_dot_q8_0_q8_0`
-//! quantizes the *activations* to 8 bits per 32-value block, and
-//! turning frink's own equivalent on (`FRINK_CPU_INT_DOT=1`) moves
-//! frink's answer away from its own f32 answer by the same magnitude
-//! (max |Δ| 3.6e-2, `cos` 0.99969). Frink's default path dequantizes
-//! the weights and dots in f32, so it is the more accurate of the two;
-//! there is no arrangement of these two engines that agrees exactly.
+//! Against a native build of the pin on an M5 Max every element of every
+//! case below has libllama's bits, once the Q8_0 products quantize their
+//! activations as `ggml_vec_dot_q8_0_q8_0` does (`FRINK_CPU_INT_DOT`, on by
+//! default in `frink` and `frink-server`, set here because a test binary
+//! has it off). Without it the first product already differs, by 2.7e-2 at
+//! `Qcur-0`, and the pooled vector by 3.2e-2. This header used to call that
+//! the reference's own noise. The attention's K and V in f16 are the other
+//! half (#974).
 //!
-//! # What 0.9998 is worth: the sabotage table
+//! The line is 1e-2 and not zero because a libllama built for another ISA
+//! orders its sums otherwise, and an int8 step or an f16 one turns a last
+//! bit into a jump.
+//!
+//! # What the line is worth: the sabotage table
 //!
 //! A cosine near one only means something if the mistakes this graph
 //! could plausibly contain score much worse. Each row below was
@@ -47,7 +49,7 @@
 //! re-running the comparison on "Hello world":
 //!
 //! ```text
-//! baseline                            cos = 0.999822
+//! baseline                            cos = 1.000000 (0.999822 before #974)
 //! token-type embedding not added      cos = 0.990527
 //! input LayerNorm bias dropped        cos = 0.991448
 //! Q/K/V biases dropped                cos = 0.952229
@@ -57,15 +59,22 @@
 //! the two per-layer LayerNorms swapped cos = 0.683257
 //! ```
 //!
-//! The *smallest* of those errors — failing to add one 384-float
-//! constant — is fifty times further from llama.cpp than the noise
-//! floor. So the threshold below sits between the two, at 0.9995.
+//! The faults were measured before #974, against that older baseline. The
+//! smallest of them, failing to add one 384-float constant, is ninety
+//! times further from llama.cpp than the cosine line below, 0.9999.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use frink_models::embedding_model::EmbeddingModel;
 use frink_models::pooling::PoolingType;
+
+/// Quantized activations, as both binaries have them. Each test calls it
+/// before it loads anything.
+fn quantize_activations() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("FRINK_CPU_INT_DOT", "1"));
+}
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -100,6 +109,7 @@ const CASES: &[&str] = &[
 #[test]
 #[ignore = "needs models/bge-small-en-v1.5-q8_0.gguf"]
 fn bge_small_loads_and_embeds() {
+    quantize_activations();
     let Some(path) = model_path() else {
         eprintln!("SKIP: models/bge-small-en-v1.5-q8_0.gguf not present");
         return;
@@ -152,6 +162,7 @@ fn bge_small_loads_and_embeds() {
 #[test]
 #[ignore = "needs models/…gguf and target/llama_logits"]
 fn frink_matches_llama_cpp_embeddings() {
+    quantize_activations();
     let Some(path) = model_path() else {
         eprintln!("SKIP: models/bge-small-en-v1.5-q8_0.gguf not present");
         return;
@@ -217,10 +228,10 @@ fn frink_matches_llama_cpp_embeddings() {
         let cos = dot / (na * nb);
         eprintln!("{case:?}: max|Δ| = {max_abs:.3e}, cos = {cos:.9}");
         assert!(
-            cos > 0.999_5,
+            cos > 0.999_9,
             "cosine {cos} against llama.cpp for {case:?} — the graph disagrees. \
-             The noise floor on this checkpoint is 0.9998 and the mildest single-fault \
-             sabotage measured 0.9905; see this file's header"
+             It is 1 on this checkpoint and the mildest single-fault sabotage measured \
+             0.9905; see this file's header"
         );
         if max_abs > worst {
             worst = max_abs;
@@ -229,8 +240,8 @@ fn frink_matches_llama_cpp_embeddings() {
     }
     eprintln!("worst element-wise difference: {worst:.3e} on {worst_case:?}");
     assert!(
-        worst < 6e-2,
+        worst < 1e-2,
         "worst element-wise difference {worst:.3e} on {worst_case:?} is larger than \
-         quantized-kernel rounding explains"
+         another ISA's order of sums explains"
     );
 }

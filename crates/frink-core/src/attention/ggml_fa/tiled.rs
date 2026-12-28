@@ -42,8 +42,6 @@
 
 use std::sync::OnceLock;
 
-use half::f16;
-
 use crate::attention::Score;
 use crate::ggml_f32::{contracted, vec_soft_max};
 
@@ -173,6 +171,16 @@ impl<'a> Visible<'a> {
                 let i = ends.partition_point(|&e| e <= b);
                 (if i == 0 { 0 } else { ends[i - 1] }, ends[i])
             }
+        }
+    }
+
+    /// The ALiBi mask cell of query `b` at `row`, before its f16: key
+    /// minus query under a causal mask, `-|row - b|` for an encoder
+    /// (`llm_graph_input_attn_no_cache::set_input`).
+    pub(crate) fn distance(self, b: usize, row: usize) -> f32 {
+        match self {
+            Self::Causal { .. } | Self::Chosen { .. } => row as f32 - (self.range(b).1 - 1) as f32,
+            Self::All { .. } | Self::Blocks { .. } => -(row.abs_diff(b) as f32),
         }
     }
 
@@ -410,8 +418,7 @@ pub(crate) fn tiled(
                         *x = if masked {
                             f32::NEG_INFINITY
                         } else if alibi.is_some() {
-                            let dist = pos as f32 - (hi - 1) as f32;
-                            *x + slope * f16::from_f32(dist).to_f32()
+                            *x + super::alibi_mask(slope, visible_rows.distance(b0 + r, pos))
                         } else {
                             *x + 0.0
                         };
@@ -442,6 +449,8 @@ pub(crate) fn tiled(
 mod tests {
     use super::*;
     use crate::ggml_f32::v_expf;
+    #[cfg(target_arch = "aarch64")]
+    use half::f16;
 
     /// One head of libllama's layer 0 over an 80-token prompt, cached
     /// from the oracle like `llama32_1b_q2k_layer0_head11.f32` (the pin's
