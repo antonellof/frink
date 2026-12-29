@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/antonellof/frink/main/scripts/insta
 
 This installs `frink` and `frink-server` into `~/.local/bin`, for macOS
 arm64 (Metal) and Linux x86_64 (CPU). `FRINK_INSTALL_DIR` changes the
-folder and `FRINK_VERSION=v0.88.0` pins a version.
+folder and `FRINK_VERSION=v0.89.0` pins a version.
 
 With Cargo, choose the backend as a feature: `metal`, `cuda`, or none
 for the CPU.
@@ -113,7 +113,7 @@ engine to Rust programs. The `frink` crate on crates.io is unrelated.
 
 ```toml
 [dependencies]
-frink-inference = "0.88"
+frink-inference = "0.89"
 ```
 
 ```rust,no_run
