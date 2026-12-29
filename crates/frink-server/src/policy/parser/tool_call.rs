@@ -1431,10 +1431,7 @@ impl ToolCallParser {
     fn between_calls(&self, text: &str) -> bool {
         let shared = matches!(
             self.format,
-            ToolCallFormat::MiniMax
-                | ToolCallFormat::DeepSeekV32
-                | ToolCallFormat::DeepSeekV4
-                | ToolCallFormat::K2Horizon
+            ToolCallFormat::MiniMax | ToolCallFormat::DeepSeekV32 | ToolCallFormat::DeepSeekV4
         );
         let text = text.trim();
         if self.format == ToolCallFormat::MiniCpm5 {

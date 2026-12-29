@@ -170,7 +170,7 @@ fn a_seed_oss_reply_reads_as_llama_cpp_reads_it() {
 
 /// Sabotage, each red: in `chat_template`, read its thought as
 /// `ReasoningFormat::Think`; in `convert_value`, leave `K2Horizon` out; in
-/// `emit_text`, or `between_calls`, too.
+/// `emit_text`, too.
 #[test]
 fn a_k2_horizon_reply_reads_as_llama_cpp_reads_it() {
     check_replies(
