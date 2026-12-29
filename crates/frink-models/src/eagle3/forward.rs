@@ -320,8 +320,10 @@ fn token_map(file: &ShardedGguf) -> Result<Vec<usize>, Eagle3Error> {
         .tensor_bytes("d2t")
         .map_err(crate::loader::LoadError::from)?;
     bytes
-        .chunks_exact(8)
-        .map(|b| i64::from_le_bytes(b.try_into().expect("eight bytes")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| i64::from_le_bytes(*b))
         .map(|token| {
             usize::try_from(token).map_err(|_| {
                 Eagle3Error::Unsupported(format!("one whose d2t names the token {token}"))
