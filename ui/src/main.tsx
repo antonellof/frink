@@ -18,6 +18,12 @@ import "@/index.css";
 watchTheme();
 watchPrefs();
 
+// Where a browser allows it: on this computer, or over HTTPS.
+if (import.meta.env.PROD && "serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js").catch(() => {
+    /* the page works without it, and cannot be installed */
+  });
+
 // `/` and `/ui` both land on Chat; `/ui/<screen>` deep links resolve
 // directly. A static host answers every one of these paths with the same
 // `index.html`, so a reload or a bookmark lands on the right screen

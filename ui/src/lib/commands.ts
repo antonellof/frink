@@ -1,6 +1,7 @@
 // What a `/` at the start of a message offers.
 
 export const COMMANDS = [
+  { name: "compact", what: "Summarise the chat, to free its context" },
   { name: "image", what: "Create an image" },
   { name: "model", what: "Switch the model" },
   { name: "new", what: "Start a new chat" },

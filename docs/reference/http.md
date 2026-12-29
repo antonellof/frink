@@ -49,6 +49,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | Route | What it does |
 |---|---|
 | [`POST /v1/cancel`](managing.md#cancel-a-request) | Stops an answer |
+| [`POST /v1/chat/completions/control`](managing.md#end-a-thought) | Ends the thinking of a running answer |
 | [`GET /v1/stream/{request_id}`](managing.md#resume-a-stream) | Continues a stream after the connection dropped |
 | [`GET /v1/stream/{request_id}/poll`](managing.md#resume-a-stream) | The same, as plain JSON |
 
@@ -72,6 +73,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | [`GET /v1/conversations`](managing.md#conversations), `POST /v1/conversations` | Conversations kept by the server |
 | `GET /v1/conversations/{conversation_id}`, `POST /v1/conversations/{conversation_id}` | One of them |
 | `POST /v1/conversations/{conversation_id}/delete` | Deletes one |
+| `POST /v1/conversations/{conversation_id}/messages/{message_id}/delete` | Deletes a message and what is below it |
 | [`GET /v1/cache/status`](managing.md#before-stopping), `POST /v1/cache/rebuild` | The memory shared by requests |
 | [`POST /v1/admin/prepare-stop`](managing.md#before-stopping) | Lets answers finish before a stop |
 

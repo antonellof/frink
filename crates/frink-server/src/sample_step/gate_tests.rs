@@ -40,6 +40,34 @@ fn with_budget(mut p: GenerationParams, budget: u32, prefill: &[usize]) -> Gener
     p
 }
 
+/// `reasoning_end` while the block is open: the next draw is the closer,
+/// the least likely token, and the model has the word again after it. One
+/// that came before the block opened is spent and does not end it.
+#[test]
+fn a_thought_asked_to_end_closes_at_the_next_draw() {
+    let opener_first = vec![1.0, 5.0, 0.5, 9.0, -9.0];
+    let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
+    let registry = Arc::new(crate::cancel::CancelRegistry::new());
+    let (cancel, _guard) = registry.register("a");
+    cancel.allow_thought_control();
+    let mut p = with_budget(params(0.0), 1000, &[]);
+    p.cancel = Some(cancel);
+    let mut state = SampleState::new(7);
+    let stops = StopTokens::default();
+    let mut out = Vec::new();
+    let mut draw = |logits: &[f32]| {
+        out.push(token(
+            step(&mut state, logits, &p, &out, &stops, &think_vocab).expect("draws"),
+        ));
+        *out.last().expect("one")
+    };
+    registry.end_thought("a");
+    assert_eq!(draw(&opener_first), OPEN);
+    assert_eq!([draw(&words), draw(&words)], [1, 1]);
+    registry.end_thought("a");
+    assert_eq!([draw(&words), draw(&words)], [CLOSE, 1]);
+}
+
 /// The whole hook under a budget, at temperature 0 with the closer
 /// the LEAST likely token every step: the model opens the block,
 /// spends its budget on its own argmax, and the next draw is the

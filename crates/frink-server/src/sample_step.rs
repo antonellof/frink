@@ -234,6 +234,12 @@ pub(crate) fn sample_next(
         }
     }
 
+    if params.cancel.as_ref().is_some_and(|c| c.take_end_thought()) {
+        if let Some(budget) = state.budget.as_mut() {
+            budget.end_now();
+        }
+    }
+
     let gate = Gate::for_step(state, params, history);
     // `Lead` lets through what the constraint alone would refuse; which
     // ids those are is decided once here, before the draw.

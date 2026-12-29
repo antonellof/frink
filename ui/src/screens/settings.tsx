@@ -138,7 +138,7 @@ export function SettingsScreen() {
   };
 
   const toggle = (
-    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts",
+    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles",
     section: Row["section"],
     label: string,
     hint: string,
@@ -239,6 +239,7 @@ export function SettingsScreen() {
   const rows: Row[] = [
     toggle("sendOnEnter", "Chat", "Enter sends", "Off, Enter starts a new line and Ctrl or ⌘ with Enter sends."),
     toggle("followAnswer", "Chat", "Scroll with the answer", "Off, your question stays at the top and the answer grows under it."),
+    toggle("modelTitles", "Chat", "Titles written by the model", "One more short request after the first answer. Off, a chat is named by its first line."),
     {
       id: "pasteAsFileChars",
       section: "Chat",
@@ -286,6 +287,7 @@ export function SettingsScreen() {
     },
     number("maxTokens", "Answers", "max_tokens", "The longest answer, its thinking included. Empty, the context is the limit.", { min: 1, step: 1, placeholder: "no cap" }),
     number("reasoningBudget", "Answers", "reasoning_budget_tokens", "Thinking allowed before the answer has to begin. 0 skips it.", { min: 0, step: 1, placeholder: "unrestricted" }),
+    toggle("pdfAsImages", "Answers", "PDF pages as images", "For models that read images: tables and drawings are seen, and each page fills more of the context. A scanned PDF is always sent this way."),
     toggle("sendThoughts", "Answers", "Send earlier thoughts back", "The model then sees how it reached its answers, and the context fills faster."),
     number("temperature", "Samplers", "temperature", "Higher is more varied. 0 always takes the likeliest token.", { min: 0, max: 2, step: 0.05 }),
     number("topK", "Samplers", "top_k", "Keeps the k likeliest tokens. 0 keeps all.", { min: 0, step: 1 }),

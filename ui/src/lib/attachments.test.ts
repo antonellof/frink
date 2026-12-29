@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { attachedTo, fileKind, fitWithin, isImageData, parseAttached, pastedName } from "./attachments.ts";
+import { attachedTo, fileKind, fitWithin, isImageData, pageText, parseAttached, pastedName } from "./attachments.ts";
 import { initialTitle, pendingAppend, toBranchable, type Conversation } from "./conversations.ts";
 import { historyToWire, sendsImages } from "./history-wire.ts";
 
@@ -116,10 +116,12 @@ test("a file is an image, text, or neither", () => {
   const kind = (name: string, type = "") => fileKind({ name, type });
   assert.equal(kind("photo.HEIC"), "image");
   assert.equal(kind("clip", "image/webp"), "image");
-  assert.equal(kind("logo.svg", "image/svg+xml"), "text");
+  assert.equal(kind("logo.svg", "image/svg+xml"), "svg");
+  assert.equal(kind("paper.PDF"), "pdf");
+  assert.equal(kind("paper", "application/pdf"), "pdf");
   assert.equal(kind("main.rs"), "text");
   assert.equal(kind("Dockerfile"), "text");
-  assert.equal(kind("report.pdf", "application/pdf"), null);
+
   assert.equal(kind("song.mp3", "audio/mpeg"), null);
 });
 
@@ -145,4 +147,9 @@ test("a chat that opens with only a picture is named after it", () => {
 test("a pasted text gets a name no other file has", () => {
   assert.equal(pastedName([]), "pasted.txt");
   assert.equal(pastedName(["a.md", "pasted.txt", "pasted-2.txt"]), "pasted-3.txt");
+});
+
+test("a PDF page keeps its lines, and its marks are not words", () => {
+  const items = [{ str: "One " }, { str: "line", hasEOL: true }, { type: "beginMarkedContent" }, { str: "two", hasEOL: true }];
+  assert.equal(pageText(items), "One line\ntwo");
 });

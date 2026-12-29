@@ -33,6 +33,20 @@ export const MAX_IMAGE_SIDE = 1536;
 /** The largest text file, in bytes. Past this it fills most contexts. */
 export const MAX_TEXT_BYTES = 256 * 1024;
 
+/** The most PDF pages sent as images: a stored chat holds 8 MiB in all. */
+export const MAX_PDF_PAGES = 10;
+
+/** The words of a PDF page, its lines kept. */
+export function pageText(items: readonly object[]): string {
+  return items
+    .map((item) => {
+      const { str, hasEOL } = item as { str?: string; hasEOL?: boolean };
+      return (str ?? "") + (hasEOL ? "\n" : "");
+    })
+    .join("")
+    .trim();
+}
+
 /** The name of a pasted text, when `taken` are already added. */
 export function pastedName(taken: readonly string[]): string {
   for (let i = 1; ; i++) {
@@ -44,12 +58,15 @@ export function pastedName(taken: readonly string[]): string {
 const IMAGE_TYPES = /^image\/(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
 const IMAGE_NAMES = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
 const TEXT_NAMES =
-  /\.(txt|md|markdown|rst|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|env|log|xml|html?|css|scss|js|mjs|cjs|jsx|ts|tsx|py|rs|go|c|h|cc|cpp|hpp|cs|java|kt|swift|rb|php|pl|lua|r|jl|sql|sh|bash|zsh|fish|ps1|bat|tex|diff|patch|jinja|proto|graphql|vue|svelte|cu|metal|glsl|wgsl|svg)$/i;
+  /\.(txt|md|markdown|rst|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|env|log|xml|html?|css|scss|js|mjs|cjs|jsx|ts|tsx|py|rs|go|c|h|cc|cpp|hpp|cs|java|kt|swift|rb|php|pl|lua|r|jl|sql|sh|bash|zsh|fish|ps1|bat|tex|diff|patch|jinja|proto|graphql|vue|svelte|cu|metal|glsl|wgsl)$/i;
 const TEXT_FILES = /^(dockerfile|makefile|readme|license|cargo\.lock|\.gitignore)$/i;
 
-export function fileKind(file: { name: string; type: string }): Attached["kind"] | null {
-  // SVG is a drawing in text: no decoder here reads it as an image.
-  if (/svg/i.test(file.type) || /\.svg$/i.test(file.name)) return "text";
+/** A PDF is sent as text or as images, and so is an SVG. */
+export type FileKind = Attached["kind"] | "pdf" | "svg";
+
+export function fileKind(file: { name: string; type: string }): FileKind | null {
+  if (/svg/i.test(file.type) || /\.svg$/i.test(file.name)) return "svg";
+  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) return "pdf";
   if (IMAGE_TYPES.test(file.type) || IMAGE_NAMES.test(file.name)) return "image";
   if (TEXT_NAMES.test(file.name) || TEXT_FILES.test(file.name)) return "text";
   if (/^text\//i.test(file.type) || /^application\/(json|xml)$/i.test(file.type)) return "text";

@@ -55,6 +55,9 @@ fn mounted() -> Routes {
     let mut server = String::new();
     sources(&root.join("frink-server/src"), &mut server);
 
+    // rustfmt puts a long path on a line of its own.
+    let server = server.replace(": &str =\n    \"", ": &str = \"");
+
     let mut paths: BTreeMap<&str, &str> = BTreeMap::new();
     for line in api.lines().chain(server.lines()) {
         if let Some((name, value)) = line

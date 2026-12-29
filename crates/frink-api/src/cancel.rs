@@ -38,6 +38,26 @@ pub struct CancelGenerationResponse {
     pub detail: String,
 }
 
+/// The body of llama.cpp's `POST /v1/chat/completions/control`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatControlRequest {
+    /// The `id` the stream states.
+    #[serde(default)]
+    pub id: String,
+    /// `reasoning_end` is the one action there is.
+    #[serde(default)]
+    pub action: String,
+}
+
+/// Its answer. A completion that is over, or that was not started with
+/// `reasoning_control`, is a `200` with `success: false`, as there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatControlResponse {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,10 +14,14 @@
 //!
 //! ```text
 //! GET  /v1/conversations                            summaries, newest first
+//! GET  /v1/conversations?q=words                    those that contain the words
 //! POST /v1/conversations                            create
 //! GET  /v1/conversations/{conversation_id}          one conversation, with messages
-//! POST /v1/conversations/{conversation_id}          update: title/model/head_id/append
+//! POST /v1/conversations/{conversation_id}          update: title/model/head_id/append,
+//!                                                   pinned/archived/group
 //! POST /v1/conversations/{conversation_id}/delete   delete
+//! POST /v1/conversations/{conversation_id}/messages/{message_id}/delete
+//!                                                   delete a message and what is below it
 //! ```
 //!
 //! Behind the same `FRINK_API_KEY` gate as `/v1/chat/completions`,
@@ -52,7 +56,8 @@
 //! - Because a parent must *already* exist, a cycle cannot be
 //!   constructed. This is a structural property, not a check that could
 //!   be forgotten: append-only plus parent-must-exist is a forest by
-//!   construction.
+//!   construction. Deleting a message takes everything below it along,
+//!   which leaves a forest.
 //!
 //! Message ids are the client's -- a UI already has ids for the
 //! messages on its screen, and making it re-key them against
@@ -104,14 +109,14 @@
 //! An eviction the user cannot see is the specific bug this module
 //! exists to not have.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::{
-    extract::Path as AxumPath,
+    extract::{Path as AxumPath, Query},
     http::StatusCode,
     routing::{get, post},
     Extension, Json, Router,
@@ -120,6 +125,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ApiError;
+
+mod filing;
+mod messages;
+mod search;
+
+use filing::{Filing, FilingRequest};
+use messages::{append_messages, derive_title, remove_branch, set_head};
 
 // ---------------------------------------------------------------------
 // Routes
@@ -144,6 +156,10 @@ pub(crate) const CONVERSATION: &str = "/v1/conversations/{conversation_id}";
 /// Deletion, as a `POST` suffix -- see the module docs for why it is
 /// not the `DELETE` method.
 pub(crate) const CONVERSATION_DELETE: &str = "/v1/conversations/{conversation_id}/delete";
+
+/// Deletion of one message, and of every message below it.
+pub(crate) const MESSAGE_DELETE: &str =
+    "/v1/conversations/{conversation_id}/messages/{message_id}/delete";
 
 // ---------------------------------------------------------------------
 // Bounds
@@ -258,6 +274,8 @@ pub(crate) struct Conversation {
     /// reload.
     #[serde(default)]
     pub(crate) head_id: Option<String>,
+    #[serde(flatten)]
+    pub(crate) filing: Filing,
     #[serde(default)]
     pub(crate) messages: Vec<MessageNode>,
 }
@@ -273,6 +291,8 @@ impl Conversation {
             updated_at: self.updated_at,
             head_id: self.head_id.clone(),
             message_count: self.messages.len(),
+            filing: self.filing.clone(),
+            snippet: None,
         }
     }
 
@@ -318,6 +338,12 @@ pub(crate) struct Summary {
     updated_at: u64,
     head_id: Option<String>,
     message_count: usize,
+    #[serde(flatten)]
+    filing: Filing,
+    /// In a search: the text around what was found, where that is a
+    /// message and not the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snippet: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -368,6 +394,8 @@ pub(crate) struct CreateRequest {
     model: Option<String>,
     #[serde(default)]
     head_id: Option<String>,
+    #[serde(flatten)]
+    filing: FilingRequest,
     #[serde(default)]
     messages: Vec<NewMessage>,
 }
@@ -386,6 +414,8 @@ pub(crate) struct UpdateRequest {
     model: Option<String>,
     #[serde(default)]
     head_id: Option<String>,
+    #[serde(flatten)]
+    filing: FilingRequest,
     #[serde(default)]
     append: Vec<NewMessage>,
 }
@@ -404,6 +434,7 @@ pub(crate) struct UpdateRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StoreError {
     NotFound,
+    NoMessage,
     Invalid { code: &'static str, message: String },
     TooLarge { code: &'static str, message: String },
     Full(String),
@@ -431,6 +462,11 @@ impl StoreError {
                 StatusCode::NOT_FOUND,
                 "conversation_not_found",
                 "no conversation with that id is stored on this server".to_string(),
+            ),
+            Self::NoMessage => (
+                StatusCode::NOT_FOUND,
+                "message_not_found",
+                "no message with that id is in this conversation".to_string(),
             ),
             Self::Invalid { code, message } => (StatusCode::BAD_REQUEST, code, message),
             Self::TooLarge { code, message } => (StatusCode::PAYLOAD_TOO_LARGE, code, message),
@@ -552,9 +588,12 @@ impl ConversationStore {
     /// Ties break on id, descending, so two conversations touched in
     /// the same second still come back in a stable order rather than
     /// whichever the map happened to yield.
-    pub(crate) fn list(&self) -> Vec<Summary> {
+    ///
+    /// With `words`, only the conversations that contain them.
+    pub(crate) fn list(&self, words: &str) -> Vec<Summary> {
+        let query = search::Query::new(words);
         let map = self.lock();
-        let mut out: Vec<Summary> = map.values().map(Conversation::summary).collect();
+        let mut out: Vec<Summary> = map.values().filter_map(|c| query.find(c)).collect();
         out.sort_by(|a, b| {
             b.updated_at
                 .cmp(&a.updated_at)
@@ -584,8 +623,10 @@ impl ConversationStore {
             created_at: now,
             updated_at: now,
             head_id: None,
+            filing: Filing::default(),
             messages: Vec::new(),
         };
+        request.filing.apply(&mut conversation.filing)?;
         append_messages(&mut conversation, request.messages, now)?;
         set_head(&mut conversation, request.head_id)?;
         derive_title(&mut conversation);
@@ -627,14 +668,19 @@ impl ConversationStore {
             changed = true;
         }
 
+        let filed = request.filing.apply(&mut next.filing)?;
+
         // Nothing to write means nothing to write. A UI that polls with
         // an empty update must not rewrite the file and bump
         // `updated_at`, which would reorder the list on every tick.
-        if !changed {
+        if !changed && !filed {
             return Ok(next);
         }
 
-        next.updated_at = crate::unix_now();
+        // Where a chat is kept says nothing about when it was last used.
+        if changed {
+            next.updated_at = crate::unix_now();
+        }
         check_size(&next)?;
         self.persist(&next)?;
         map.insert(next.id.clone(), next.clone());
@@ -658,6 +704,16 @@ impl ConversationStore {
         }
         map.remove(id);
         Ok(())
+    }
+
+    pub(crate) fn delete_message(&self, id: &str, message: &str) -> StoreResult<Conversation> {
+        let mut map = self.lock();
+        let mut next = map.get(id).ok_or(StoreError::NotFound)?.clone();
+        remove_branch(&mut next, message)?;
+        next.updated_at = crate::unix_now();
+        self.persist(&next)?;
+        map.insert(next.id.clone(), next.clone());
+        Ok(next)
     }
 
     /// The file holding one conversation.
@@ -776,176 +832,6 @@ fn validated_title(title: Option<String>) -> StoreResult<Option<String>> {
     Ok(Some(title))
 }
 
-/// Append a batch, checking every rule before any of it is committed.
-///
-/// Operates on a clone of the conversation, so a batch whose fourth
-/// message is bad leaves the first three unstored as well. Half a batch
-/// is worse than none: the client would have to diff to find out what
-/// landed.
-fn append_messages(
-    conversation: &mut Conversation,
-    messages: Vec<NewMessage>,
-    now: u64,
-) -> StoreResult<()> {
-    if messages.len() > MAX_APPEND {
-        return Err(StoreError::too_large(
-            "too_many_messages",
-            format!("at most {MAX_APPEND} messages may be appended in one request"),
-        ));
-    }
-    if conversation.messages.len() + messages.len() > MAX_MESSAGES {
-        return Err(StoreError::too_large(
-            "conversation_full",
-            format!(
-                "a conversation holds at most {MAX_MESSAGES} messages (branches included); \
-                 start a new conversation rather than losing the old one"
-            ),
-        ));
-    }
-
-    let existing: HashSet<String> = conversation.messages.iter().map(|m| m.id.clone()).collect();
-    let mut staged: Vec<MessageNode> = Vec::with_capacity(messages.len());
-    // Ids of the nodes staged so far, so a batch can carry a parent and
-    // its child in one request -- which is exactly what a turn is.
-    let mut staged_ids: HashSet<String> = HashSet::new();
-
-    for message in messages {
-        if message.id.is_empty() || message.id.len() > MAX_MESSAGE_ID_LEN {
-            return Err(StoreError::invalid(
-                "invalid_message_id",
-                format!("a message id must be 1..={MAX_MESSAGE_ID_LEN} bytes"),
-            ));
-        }
-        if existing.contains(&message.id) || staged_ids.contains(&message.id) {
-            return Err(StoreError::invalid(
-                "duplicate_message_id",
-                format!(
-                    "message {:?} is already in this conversation; appending is not an update",
-                    message.id
-                ),
-            ));
-        }
-        if !ROLES.contains(&message.role.as_str()) {
-            return Err(StoreError::invalid(
-                "unsupported_role",
-                format!(
-                    "role {:?} is not one of {}; a message this server cannot replay to \
-                     /v1/chat/completions is refused rather than stored",
-                    message.role,
-                    ROLES.join(", ")
-                ),
-            ));
-        }
-        if message.content.len() > MAX_CONTENT_BYTES {
-            return Err(StoreError::too_large(
-                "message_too_large",
-                format!("a message holds at most {MAX_CONTENT_BYTES} bytes of content"),
-            ));
-        }
-        // The same ceiling, applied to the thought on its own rather
-        // than to the sum: a long thought must not make a short answer
-        // unstorable, and vice versa. The conversation-wide byte
-        // ceiling still bounds the two together.
-        let reasoning_content = message.reasoning_content.filter(|r| !r.is_empty());
-        // The clock goes with the thought. A duration on a turn with
-        // no reasoning is a number about nothing, and storing it would
-        // make a reload show "Thought for 15 seconds" over no thought.
-        let reasoning_ms = message.reasoning_ms.filter(|_| reasoning_content.is_some());
-        if reasoning_content
-            .as_ref()
-            .is_some_and(|r| r.len() > MAX_CONTENT_BYTES)
-        {
-            return Err(StoreError::too_large(
-                "message_too_large",
-                format!("a message holds at most {MAX_CONTENT_BYTES} bytes of reasoning_content"),
-            ));
-        }
-        if let Some(parent) = message.parent_id.as_deref() {
-            if !existing.contains(parent) && !staged_ids.contains(parent) {
-                return Err(StoreError::invalid(
-                    "unknown_parent",
-                    format!(
-                        "message {:?} names parent {parent:?}, which is not in this \
-                         conversation; a transcript that cannot be walked back to a root \
-                         cannot be replayed",
-                        message.id
-                    ),
-                ));
-            }
-        }
-        staged_ids.insert(message.id.clone());
-        staged.push(MessageNode {
-            id: message.id,
-            parent_id: message.parent_id,
-            role: message.role,
-            content: message.content,
-            reasoning_content,
-            reasoning_ms,
-            created_at: now,
-            metadata: message.metadata,
-        });
-    }
-
-    conversation.messages.extend(staged);
-    Ok(())
-}
-
-fn set_head(conversation: &mut Conversation, head_id: Option<String>) -> StoreResult<()> {
-    let Some(head) = head_id else { return Ok(()) };
-    // An empty string clears the selection, which is what a client with
-    // nothing selected has to be able to say.
-    if head.is_empty() {
-        conversation.head_id = None;
-        return Ok(());
-    }
-    if !conversation.has(&head) {
-        return Err(StoreError::invalid(
-            "unknown_head",
-            format!("head_id {head:?} names no message in this conversation"),
-        ));
-    }
-    conversation.head_id = Some(head);
-    Ok(())
-}
-
-/// Give an untitled conversation the first line of its first user
-/// message.
-///
-/// Server-side rather than client-side so that a transcript stored by
-/// something other than Studio still lists with a readable name.
-/// Returns whether anything changed.
-fn derive_title(conversation: &mut Conversation) -> bool {
-    if conversation.title.is_some() {
-        return false;
-    }
-    let Some(first) = conversation
-        .messages
-        .iter()
-        .find(|m| m.role == "user" && !m.content.trim().is_empty())
-    else {
-        return false;
-    };
-    let line: String = first
-        .content
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    conversation.title = Some(truncate_chars(&line, DERIVED_TITLE_CHARS));
-    true
-}
-
-/// Cut on a character boundary, with an ellipsis when anything was cut.
-/// Byte slicing would panic on the first multi-byte character, and a
-/// title is the field most likely to hold one.
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max).collect();
-    out.push('…');
-    out
-}
-
 /// The ceiling is checked against the bytes that would be written, not
 /// against a running total of the parts, so it means exactly what it
 /// says on disk.
@@ -971,10 +857,16 @@ fn check_size(conversation: &Conversation) -> StoreResult<()> {
 
 type Store = Extension<Arc<ConversationStore>>;
 
-async fn list(Extension(store): Store) -> Json<ListBody> {
+#[derive(Debug, Default, Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn list(Extension(store): Store, Query(query): Query<ListQuery>) -> Json<ListBody> {
     Json(ListBody {
         object: "list",
-        data: store.list(),
+        data: store.list(&query.q),
     })
 }
 
@@ -1017,6 +909,16 @@ async fn delete(
     }))
 }
 
+async fn delete_message(
+    Extension(store): Store,
+    AxumPath((id, message)): AxumPath<(String, String)>,
+) -> Result<Json<ConversationBody>, ApiError> {
+    let conversation = store
+        .delete_message(&id, &message)
+        .map_err(StoreError::into_api_error)?;
+    Ok(Json(conversation.into()))
+}
+
 /// The conversation routes, over the store `FRINK_CONVERSATIONS_DIR`
 /// names.
 ///
@@ -1042,6 +944,7 @@ where
         .route(CONVERSATIONS, get(list).post(create))
         .route(&crate::axum_path(CONVERSATION), get(fetch).post(update))
         .route(&crate::axum_path(CONVERSATION_DELETE), post(delete))
+        .route(&crate::axum_path(MESSAGE_DELETE), post(delete_message))
         .layer(Extension(store))
 }
 

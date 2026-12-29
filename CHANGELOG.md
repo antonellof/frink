@@ -35,6 +35,34 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   answer. An answer can be written again with another model, a chat can have a
   system prompt of its own, `/` lists the commands, and `/ui/chat?q=text` fills
   the message box.
+- **Studio exports and imports chats** (#1068), all or the ones you tick, in the
+  file format of llama-server's web UI. A chat can be forked at any answer, and
+  several can be deleted at once.
+- **Studio edits answers** (#1068), saves an edit without asking the model again,
+  and continues any last answer, not only one that was cut off.
+- **Studio reads PDF and SVG files** (#1068), takes photos with the camera, and
+  goes from one image of a chat to the next.
+- **Studio draws Mermaid diagrams and SVG** (#1068) that an answer contains. No
+  script in one runs.
+- **Chats can be pinned, archived, grouped and searched** (#1068), and a message
+  deleted, in Studio and through `/v1/conversations`: `pinned`, `archived`,
+  `group`, `?q=` and `/messages/{message_id}/delete`.
+- **Models can be starred or hidden** (#1068) in Studio's model menu, which also
+  lists the last ones used. A model's name on the Models screen opens its
+  details, with the chat template of the loaded one.
+- **Write the next message while an answer is running** (#1068): it waits above
+  the box and goes out when the answer is done. Stop holds what waits.
+- **`/compact` summarises a chat** (#1068) to free its context: the model goes on
+  from the summary and the last exchanges, and deleting the summary undoes it.
+- **Titles written by the model** (#1068), off by default, in Settings.
+- **An answer goes on when you open another chat or screen** (#1068). It is
+  saved in its chat, or picked up where it is when you come back.
+- **`reasoning_control` and `POST /v1/chat/completions/control`** (#1068),
+  llama.cpp's way to end the thinking of a running answer. Studio has it as
+  "Answer now".
+- **Studio can be installed as an app** (#1068) from an address on this computer
+  or over HTTPS, and opens while its host is away. On a phone, a swipe opens and
+  closes the sidebar.
 
 ### Changed
 

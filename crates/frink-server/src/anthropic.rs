@@ -840,6 +840,8 @@ fn prepare_prompt(prompt: &PromptFields, max_tokens: usize) -> Result<Prepared, 
         // (`server-chat.cpp:600-605`); only `extra_params` would, and
         // this wire does not read it.
         reasoning_budget_message: None,
+        // The route takes a chat completion's id, which this wire never says.
+        reasoning_control: None,
         reasoning_format: None,
         logprobs: None,
         top_logprobs: None,

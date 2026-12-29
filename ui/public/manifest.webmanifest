@@ -1,0 +1,20 @@
+{
+  "name": "Frink Studio",
+  "short_name": "Frink",
+  "description": "Chat, model manager and live request log for a local frink-server.",
+  "id": "/ui/chat",
+  "start_url": "/ui/chat",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111111",
+  "theme_color": "#111111",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "New chat", "url": "/ui/chat" },
+    { "name": "Models", "url": "/ui/models" }
+  ]
+}
