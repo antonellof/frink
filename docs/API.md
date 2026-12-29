@@ -1153,7 +1153,7 @@ curl localhost:8383/v1/chat/completions -d '{"model":"m",
 
 For a family that reasons inside markers (`<think>`, DeepSeek's DSML
 variant, Gemma's channels, MiniMax-M3's namespaced pair, the gpt-oss
-harmony `analysis` channel, Olala's), the block is split out of `content` into
+harmony `analysis` channel, Olala's, Seed-OSS's `<seed:think>`), the block is split out of `content` into
 `reasoning_content`, on the message and on each streamed delta. The
 split the deltas concatenate to is the buffered message's, however the
 output was cut into tokens.
@@ -1162,7 +1162,8 @@ For the marker families the output is read as llama.cpp reads it
 (`chat-auto-parser-generator.cpp:148`): a block is recognised only at
 the start of the output, after optional whitespace, or from the start
 when the template opened it. A `<think>` later in the answer is answer
-text. The whitespace between a marker and the text beside it, and after
+text. A reply that ends inside the opening marker is empty, except on
+LFM2, where the piece is text. The whitespace between a marker and the text beside it, and after
 the closer, belongs to the marker and is dropped in both modes; the
 answer's own leading (when no block came first) and trailing whitespace
 is kept.
@@ -1515,7 +1516,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
   muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
-  Functionary v3.1 and v3.2, Solar, Olala and MiniCPM5 stream arguments as deltas: the first delta carries
+  Functionary v3.1 and v3.2, Solar, Olala, Seed-OSS and MiniCPM5 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
