@@ -19,6 +19,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- A DFlash2 draft beside a Muse Glimmer target is held to libllama's rounds on
+  the CPU and on Metal, and greedy output is the same with it and without (#600).
+
 ### Changed
 
 - **The continuous batch decodes on the GPU on a Mac** (#1081). With `-np` or
