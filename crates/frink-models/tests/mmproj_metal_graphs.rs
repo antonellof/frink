@@ -104,12 +104,13 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 }
 
 /// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
-/// Gemma 3 ones, its six Pixtral ones, its six LLaVA ones, its six
+/// Gemma 3 ones, its six Pixtral ones, its six Muse Glimmer ones,
+/// its six LLaVA ones, its six
 /// Idefics3 ones, its six InternVL ones and its four LLaVA 1.6 ones
 /// (every tile and the overview): name, mmproj, image,
 /// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 45] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 51] {
     [
         (
             "qwen2vl_small",
@@ -467,6 +468,9 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         } else {
             (METAL_TOL, METAL_MEAN_TOL)
         };
+        // Muse Glimmer in the released types: the bound and its reason are
+        // `mmproj_muse_glimmer_graphs.rs`'s.
+        let cpu_tol = if mmproj.contains("q4_1") { 3e-2 } else { TOL };
         let gpu = encode(&mut ops, mmproj, image);
         let cpu = encode(&mut Host, mmproj, image);
         let (vs_golden, vs_cpu) = (worst(&gpu, golden), worst(&gpu, &cpu));
@@ -475,7 +479,7 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
             "{name}: |metal - libmtmd| max {vs_golden:.3e} mean {mean:.3e}, |metal - cpu| max {vs_cpu:.3e}"
         );
         assert!(
-            worst(&cpu, golden) <= TOL,
+            worst(&cpu, golden) <= cpu_tol,
             "{name}: the CPU encoder left libmtmd"
         );
         assert!(

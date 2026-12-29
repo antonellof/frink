@@ -94,6 +94,17 @@ fn metal_decodes_through_an_image_as_libmtmd_does() {
             let ((worst, _), got) = check_run(name, mmproj, text, images, tol, serve);
             spread.push(worst);
             let g = golden(name);
+            // `muse-glimmer`'s attention gate and post-norm epsilon have no
+            // kernel: its text decodes on the host, and says so.
+            if text.starts_with("muse_glimmer") {
+                let decoder = common::load_graph_fixture(text);
+                let why = decoder.placement_notice();
+                assert!(
+                    why.is_some(),
+                    "{text} runs on Metal now: check its rows too"
+                );
+                continue;
+            }
             // An image line's third number is its rows.
             let image_rows = |line: &str| -> Option<usize> {
                 line.strip_prefix("image ")?.split(' ').nth(2)?.parse().ok()

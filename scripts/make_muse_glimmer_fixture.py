@@ -39,6 +39,10 @@ carries each:
 vocabulary holding the image markers and the template's.
 
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
+`--vision`'s seed was searched for: no step of an image decode golden has
+its top two logits within 0.03 of each other in libmtmd's answer (a Metal
+encoder moves these logits by up to 4.3e-3), and no decode repeats one
+token.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \
@@ -75,9 +79,13 @@ LOGIT_SCALE = 0.5
 FINAL_SOFTCAP = 8.0
 
 
+# Searched for: see the docstring's last paragraph.
+VISION_SEED = 802
+
+
 def main(out_path: str, variant: str = "") -> None:
     n_layer = 4
-    rng = np.random.default_rng(0x9115)
+    rng = np.random.default_rng(VISION_SEED if variant == "--vision" else 0x9115)
 
     def rnd(*shape: int) -> np.ndarray:
         return (rng.standard_normal(shape) * 0.25).astype(np.float32)
