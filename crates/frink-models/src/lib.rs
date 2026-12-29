@@ -113,6 +113,7 @@ pub mod moe_latent;
 pub mod mrope;
 pub mod mtp_blocks;
 pub mod mudd;
+pub mod ngram_draft;
 pub mod norm;
 pub mod norm_sites;
 pub mod normed_residual;
