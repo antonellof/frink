@@ -601,6 +601,21 @@ What it does **not** protect against:
 - **Requests to Pyodide's CDN directory** are allowed, so code can make
   a request there; it has nothing of this app's to put in it.
 
+### Tools the model calls
+
+`screens/chat/tool-runs.ts` runs what a model calls, and `runtime.ts` loops: a
+stream that ends in `tool_calls` runs them one after another, sends the results
+and asks again, `MOST_ROUNDS` times at most. The rounds stay with the answer, in
+`metadata.custom.steps` (`lib/tools.ts`), and go back as `assistant` and `tool`
+messages.
+
+- A call runs only if the request offered that tool, and code only after the
+  reader pressed Run once, or Always run before. That choice is in
+  `lib/tool-choice.ts`, not in the settings file: importing one allows nothing.
+- Code goes through the same sandbox as the Run button, in its worker. Code that
+  names the page is refused, since nobody would see what it draws.
+- Not here yet: MCP servers, and tools that run on the server.
+
 ### Where Pyodide comes from
 
 Python is [Pyodide](https://pyodide.org) `314.0.8` (CPython 3.14 in

@@ -26,6 +26,22 @@ elsewhere, start it with `FRINK_BACKEND=http://host:port npm run dev`.
 Answers show their speed, and a long prompt how far it has been read. `+`, a paste or a drop attaches text files, and pictures
 when the model reads them. Conversations are kept by the server.
 
+### Tools
+
+The **Tools** button in the message box chooses what the model may call. All are
+off at first, and the model has to be one that can call tools.
+
+- **Date and time** answers by itself.
+- **Run JavaScript** and **Run Python** show you the code first. **Run once**
+  runs it, **Always run** stops asking for that tool, and **Do not run** tells
+  the model no. The Tools menu takes "always" back. Code runs in a sandbox in
+  your browser, without the network or your files, for at most ten seconds.
+- **Your own tools** are a JSON list in Settings. When the model calls one, you
+  type or paste its result.
+
+An answer can take up to 20 rounds of calls. The calls and their results are
+saved with the chat.
+
 ## Models
 
 ![The Models screen](../assets/studio-models.webp)

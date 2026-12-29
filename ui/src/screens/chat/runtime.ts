@@ -12,6 +12,8 @@
 // stream's consumer can.
 
 import { LIVE_KEY, type Live } from "@/lib/live-answer";
+import { addCallDeltas, callId, readSteps, STEPS_KEY, stepsToWire, type ToolStep } from "@/lib/tools";
+import { MOST_ROUNDS, offeredTools, runCall } from "@/screens/chat/tool-runs";
 import { useState } from "react";
 import {
   useLocalRuntime,
@@ -126,6 +128,8 @@ export type ContinueFrom = {
   reasoning: string;
   text: string;
   thoughtMs?: number;
+  /** The tool calls made before it. */
+  steps?: ToolStep[];
 };
 
 const CONTINUE_KEY = "continueFrom";
@@ -149,6 +153,7 @@ function readContinuation(runConfig: RunConfig): ContinueFrom | null {
     reasoning: typeof value.reasoning === "string" ? value.reasoning : "",
     text: typeof value.text === "string" ? value.text : "",
     ...(isNum(value.thoughtMs) ? { thoughtMs: value.thoughtMs } : {}),
+    steps: readSteps({ [STEPS_KEY]: value.steps }),
   };
 }
 
@@ -199,6 +204,7 @@ export function toTurns(messages: readonly ThreadMessage[]): HistoryTurn[] {
     role: message.role,
     text: partsText(message.content).text,
     ...(prefs().sendThoughts ? { thought: partsText(message.content).reasoning } : {}),
+    steps: readSteps(message.metadata.custom),
     summaryKeeps: summaryKeeps(message.metadata.custom),
     // Half a summary would lose the other half of the chat.
     failed:
@@ -353,186 +359,227 @@ function answers(deps: RunDeps) {
       // starts out holding what the old one had, so the stream appends
       // to a visible answer rather than replaying it.
       const resume = readContinuation(runConfig);
-      if (resume) {
+      // Each round of tool calls, the finished ones of a continued answer
+      // first. A new list per change: the reader holds on to the old one.
+      let steps: ToolStep[] = resume?.steps ?? [];
+      wire.push(...stepsToWire(steps, true));
+      const tools = cut ? [] : offeredTools();
+      // Stopped between two rounds, there is no turn to write on.
+      let going = resume?.text || resume?.reasoning || !steps.length ? resume : null;
+      if (going) {
         wire.push({
           role: "assistant",
-          content: resume.text,
-          ...(resume.reasoning ? { reasoning_content: resume.reasoning } : {}),
+          content: going.text,
+          ...(going.reasoning ? { reasoning_content: going.reasoning } : {}),
         });
       }
 
       const model = deps.modelLabel();
-      // ONE pump, carrying tagged chunks, rather than one per kind.
-      // Two queues drained in sequence would be two structures that
-      // have to agree about ordering, and they would disagree the first
-      // time a model interleaved thinking with its answer.
-      const tokens = pump<{ kind: "text" | "reasoning"; text: string } | { kind: "live"; live: Live }>();
-      let requestId: string | null = null;
-      let result: StreamResult | null = null;
-      let failure: unknown = null;
+      for (;;) {
+        // ONE pump, carrying tagged chunks, rather than one per kind.
+        // Two queues drained in sequence would be two structures that
+        // have to agree about ordering, and they would disagree the first
+        // time a model interleaved thinking with its answer.
+        const tokens = pump<{ kind: "text" | "reasoning"; text: string } | { kind: "live"; live: Live }>();
+        let calls: { name: string; args: string }[] = [];
+        let requestId: string | null = null;
+        let result: StreamResult | null = null;
+        let failure: unknown = null;
 
-      // Both cancellation tiers, because one is not enough. assistant-ui
-      // aborts the fetch, which closes the socket — and the server now
-      // notices that. But a proxy can hold the backend connection open,
-      // so the explicit `POST /v1/cancel` goes out too. Both end at the
-      // same server-side flag, so doing both is never worse than either.
-      const onAbort = () => cancelGeneration(requestId);
-      abortSignal.addEventListener("abort", onAbort, { once: true });
+        // Both cancellation tiers, because one is not enough. assistant-ui
+        // aborts the fetch, which closes the socket — and the server now
+        // notices that. But a proxy can hold the backend connection open,
+        // so the explicit `POST /v1/cancel` goes out too. Both end at the
+        // same server-side flag, so doing both is never worse than either.
+        const onAbort = () => cancelGeneration(requestId);
+        abortSignal.addEventListener("abort", onAbort, { once: true });
 
-      const task = streamChat(
-        {
-          model: deps.modelId() || "frink",
-          messages: wire,
-          // A limit meant for answers would cut the summary short.
-          ...samplingToWire(cut ? { ...sampling, maxTokens: null } : sampling),
-          ...deps.think(),
-          ...(deps.thinks() ? { reasoning_control: true } : {}),
-          return_progress: true,
-          timings_per_token: true,
-          ...customFields(prefs().customJson).fields,
-          ...(resume ? { continue_final_message: true } : {}),
-        },
-        {
-          signal: abortSignal,
-          onRequestId: (id) => {
-            // Named on the first chunk, which is what makes an explicit
-            // cancel possible at all — there is nothing to cancel by
-            // before the server has said what this generation is called.
-            requestId = id;
-            nameRun(run, id);
-            live.add(id);
+        const task = streamChat(
+          {
+            model: deps.modelId() || "frink",
+            messages: wire,
+            // A limit meant for answers would cut the summary short.
+            ...samplingToWire(cut ? { ...sampling, maxTokens: null } : sampling),
+            ...deps.think(),
+            ...(deps.thinks() ? { reasoning_control: true } : {}),
+            return_progress: true,
+            timings_per_token: true,
+            ...customFields(prefs().customJson).fields,
+            ...(tools.length
+              ? { tools, ...(steps.length >= MOST_ROUNDS ? { tool_choice: "none" as const } : {}) }
+              : {}),
+            ...(going ? { continue_final_message: true } : {}),
           },
-          onProgress: (prompt) => tokens.push({ kind: "live", live: { prompt } }),
-          onRate: (rate) => tokens.push({ kind: "live", live: { rate } }),
-          onToken: (token) => tokens.push({ kind: "text", text: token }),
-          onReasoning: (token) =>
-            tokens.push({ kind: "reasoning", text: token }),
-          // Said over the chat on screen, which may be another one.
-          onStall: (ms) => run.watched && deps.onStall(ms),
-          onTransport: (transport) => run.watched && deps.onTransport(transport),
-        },
-      )
-        .then((r) => {
-          result = r;
-        })
-        .catch((error) => {
-          failure = error;
-        })
-        .finally(() => {
-          if (requestId) live.delete(requestId);
-          tokens.end();
+          {
+            signal: abortSignal,
+            onRequestId: (id) => {
+              // Named on the first chunk, which is what makes an explicit
+              // cancel possible at all — there is nothing to cancel by
+              // before the server has said what this generation is called.
+              requestId = id;
+              nameRun(run, id);
+              live.add(id);
+            },
+            onCalls: (deltas) => (calls = addCallDeltas(calls, deltas)),
+            onProgress: (prompt) => tokens.push({ kind: "live", live: { prompt } }),
+            onRate: (rate) => tokens.push({ kind: "live", live: { rate } }),
+            onToken: (token) => tokens.push({ kind: "text", text: token }),
+            onReasoning: (token) =>
+              tokens.push({ kind: "reasoning", text: token }),
+            // Said over the chat on screen, which may be another one.
+            onStall: (ms) => run.watched && deps.onStall(ms),
+            onTransport: (transport) => run.watched && deps.onTransport(transport),
+          },
+        )
+          .then((r) => {
+            result = r;
+          })
+          .catch((error) => {
+            failure = error;
+          })
+          .finally(() => {
+            if (requestId) live.delete(requestId);
+            tokens.end();
+          });
+
+        let text = going?.text ?? "";
+        let reasoning = going?.reasoning ?? "";
+        let now: Live = {};
+        // Thinking is shown ABOVE the answer, which is also the order it
+        // arrives in. An empty part is never emitted: a model that does
+        // not think must not grow an empty block, and an answer that has
+        // not started must not be an empty bubble under one.
+        const parts = () => [
+          ...(reasoning ? [{ type: "reasoning" as const, text: reasoning }] : []),
+          ...(text ? [{ type: "text" as const, text }] : []),
+        ];
+
+        // The thought clock. It starts on the first reasoning delta and
+        // stops on the first content delta, or on the end of the stream
+        // when no answer ever came (cut off inside the thought, or
+        // stopped). A continuation inherits the earlier attempt's time
+        // and, if it is still thinking, resumes the clock BEHIND `now` by
+        // that much, so one running total covers both halves.
+        let thought: Thought | undefined = isNum(going?.thoughtMs)
+          ? { state: "done", ms: going.thoughtMs }
+          : undefined;
+        const thoughtStarts = () => {
+          if (thought?.state === "thinking") return;
+          const before = thought?.ms ?? 0;
+          thought = { state: "thinking", startedAt: Date.now() - before };
+        };
+        const thoughtEnds = () => {
+          if (thought?.state !== "thinking") return;
+          thought = { state: "done", ms: Math.max(0, Date.now() - thought.startedAt) };
+        };
+        // Every yield carries the whole `custom` block: assistant-ui
+        // replaces it per yield rather than merging key by key, so a
+        // yield that named only `stats` would drop the thought.
+        const custom = (rest: Record<string, unknown> = {}) => ({
+          ...(thought ? { [THOUGHT_KEY]: thought } : {}),
+          ...(model ? { [MODEL_KEY]: model } : {}),
+          ...(ownSystem !== null ? { [SYSTEM_KEY]: ownSystem } : {}),
+          ...(cut ? { [COMPACTED_KEY]: cut.keeps } : {}),
+          ...(steps.length ? { [STEPS_KEY]: steps } : {}),
+          ...rest,
         });
 
-      let text = resume?.text ?? "";
-      let reasoning = resume?.reasoning ?? "";
-      let now: Live = {};
-      // Thinking is shown ABOVE the answer, which is also the order it
-      // arrives in. An empty part is never emitted: a model that does
-      // not think must not grow an empty block, and an answer that has
-      // not started must not be an empty bubble under one.
-      const parts = () => [
-        ...(reasoning ? [{ type: "reasoning" as const, text: reasoning }] : []),
-        ...(text ? [{ type: "text" as const, text }] : []),
-      ];
-
-      // The thought clock. It starts on the first reasoning delta and
-      // stops on the first content delta, or on the end of the stream
-      // when no answer ever came (cut off inside the thought, or
-      // stopped). A continuation inherits the earlier attempt's time
-      // and, if it is still thinking, resumes the clock BEHIND `now` by
-      // that much, so one running total covers both halves.
-      let thought: Thought | undefined = isNum(resume?.thoughtMs)
-        ? { state: "done", ms: resume.thoughtMs }
-        : undefined;
-      const thoughtStarts = () => {
-        if (thought?.state === "thinking") return;
-        const before = thought?.ms ?? 0;
-        thought = { state: "thinking", startedAt: Date.now() - before };
-      };
-      const thoughtEnds = () => {
-        if (thought?.state !== "thinking") return;
-        thought = { state: "done", ms: Math.max(0, Date.now() - thought.startedAt) };
-      };
-      // Every yield carries the whole `custom` block: assistant-ui
-      // replaces it per yield rather than merging key by key, so a
-      // yield that named only `stats` would drop the thought.
-      const custom = (rest: Record<string, unknown> = {}) => ({
-        ...(thought ? { [THOUGHT_KEY]: thought } : {}),
-        ...(model ? { [MODEL_KEY]: model } : {}),
-        ...(ownSystem !== null ? { [SYSTEM_KEY]: ownSystem } : {}),
-        ...(cut ? { [COMPACTED_KEY]: cut.keeps } : {}),
-        ...rest,
-      });
-
-      try {
-        for await (const chunk of tokens.drain()) {
-          if (chunk.kind === "live") {
-            now = chunk.live;
-            // A speed comes with a token, whose update shows it.
-            if (now.rate) continue;
-          } else if (chunk.kind === "reasoning") {
-            reasoning += chunk.text;
-            thoughtStarts();
-          } else {
-            text += chunk.text;
-            thoughtEnds();
+        try {
+          for await (const chunk of tokens.drain()) {
+            if (chunk.kind === "live") {
+              now = chunk.live;
+              // A speed comes with a token, whose update shows it.
+              if (now.rate) continue;
+            } else if (chunk.kind === "reasoning") {
+              reasoning += chunk.text;
+              thoughtStarts();
+            } else {
+              text += chunk.text;
+              thoughtEnds();
+            }
+            yield { content: parts(), metadata: { custom: custom({ [LIVE_KEY]: now }) } };
           }
-          yield { content: parts(), metadata: { custom: custom({ [LIVE_KEY]: now }) } };
+          await task;
+        } finally {
+          thoughtEnds();
+          abortSignal.removeEventListener("abort", onAbort);
         }
-        await task;
-      } finally {
-        thoughtEnds();
-        abortSignal.removeEventListener("abort", onAbort);
+
+        const finished = result as StreamResult | null;
+        const error = failure;
+
+        if (!error && calls.length && finished?.finishReason === "tool_calls") {
+          // The unfinished turn that was continued is this one now.
+          if (going) wire.pop();
+          going = null;
+          const before = steps;
+          const step: ToolStep = {
+            thought: reasoning,
+            text,
+            calls: calls.map((c) => ({ ...c, id: callId(), state: "waiting" })),
+          };
+          text = "";
+          reasoning = "";
+          thought = undefined;
+          for (const [at, call] of step.calls.entries()) {
+            // One after another: the next may build on what this one did.
+            for await (const update of runCall(call, abortSignal)) {
+              step.calls = step.calls.map((c, i) => (i === at ? update : c));
+              steps = [...before, { ...step }];
+              yield { content: [], metadata: { custom: custom() } };
+            }
+            if (abortSignal.aborted) return;
+          }
+          wire.push(...stepsToWire([step], true));
+          continue;
+        }
+
+        if (!error) {
+          const id = finished?.requestId || requestId;
+          // The server won the race: it noticed the cancel and closed the
+          // stream cleanly, so this arrives as a finished response rather
+          // than as an AbortError. Saying so is the difference between a
+          // short answer and a truncated one, which look identical.
+          const cancelled = finished?.finishReason === "cancelled";
+          // `length` is the server saying the budget ran out, not the
+          // model saying it was done. For a reasoning model that most
+          // often happens INSIDE the thought, so the message has thinking
+          // and no answer -- which, marked complete, looked like a model
+          // that chose to say nothing.
+          const cutOff = finished?.finishReason === "length";
+          const stats: AnswerStats = {
+            line: statLine(finished?.usage),
+            requestId: id,
+            outcome: cancelled ? "stopped-by-server" : cutOff ? "length" : "ok",
+            usage: finished?.usage ?? null,
+          };
+          yield {
+            // The reasoning is kept on the finished message too. Dropping
+            // it here would make the thinking vanish at the moment the
+            // answer completes, which reads as a rendering bug.
+            content: parts(),
+            status: cancelled
+              ? { type: "incomplete", reason: "cancelled" }
+              : cutOff
+                ? { type: "incomplete", reason: "length" }
+                : { type: "complete", reason: "stop" },
+            metadata: { custom: custom({ stats }) },
+          } satisfies ChatModelRunResult;
+          return;
+        }
+
+        // Stopped, not failed: the tokens that did arrive are kept, and
+        // `statsOf` reads the rest from the message's status.
+        if (error instanceof Error && error.name === "AbortError") return;
+
+        const message =
+          error instanceof ApiError && error.isAuth
+            ? `${error.message}\n\nThis server requires an API key. Set it on the Connect screen.`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        throw new Error(message);
       }
-
-      const finished = result as StreamResult | null;
-      const error = failure;
-
-      if (!error) {
-        const id = finished?.requestId || requestId;
-        // The server won the race: it noticed the cancel and closed the
-        // stream cleanly, so this arrives as a finished response rather
-        // than as an AbortError. Saying so is the difference between a
-        // short answer and a truncated one, which look identical.
-        const cancelled = finished?.finishReason === "cancelled";
-        // `length` is the server saying the budget ran out, not the
-        // model saying it was done. For a reasoning model that most
-        // often happens INSIDE the thought, so the message has thinking
-        // and no answer -- which, marked complete, looked like a model
-        // that chose to say nothing.
-        const cutOff = finished?.finishReason === "length";
-        const stats: AnswerStats = {
-          line: statLine(finished?.usage),
-          requestId: id,
-          outcome: cancelled ? "stopped-by-server" : cutOff ? "length" : "ok",
-          usage: finished?.usage ?? null,
-        };
-        yield {
-          // The reasoning is kept on the finished message too. Dropping
-          // it here would make the thinking vanish at the moment the
-          // answer completes, which reads as a rendering bug.
-          content: parts(),
-          status: cancelled
-            ? { type: "incomplete", reason: "cancelled" }
-            : cutOff
-              ? { type: "incomplete", reason: "length" }
-              : { type: "complete", reason: "stop" },
-          metadata: { custom: custom({ stats }) },
-        } satisfies ChatModelRunResult;
-        return;
-      }
-
-      // Stopped, not failed: the tokens that did arrive are kept, and
-      // `statsOf` reads the rest from the message's status.
-      if (error instanceof Error && error.name === "AbortError") return;
-
-      const message =
-        error instanceof ApiError && error.isAuth
-          ? `${error.message}\n\nThis server requires an API key. Set it on the Connect screen.`
-          : error instanceof Error
-            ? error.message
-            : String(error);
-      throw new Error(message);
     },
   };
 }

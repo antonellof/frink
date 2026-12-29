@@ -23,6 +23,7 @@
 // in a single object means a rename shows up here as one diff rather
 // than as a scattering of string literals.
 import { rateOf, type PromptProgress } from "./live-answer.ts";
+import type { CallDelta, ToolDefinition } from "./tools.ts";
 
 export const routes = {
   health: "/health",
@@ -360,6 +361,9 @@ export type ChatMessage = {
    * is not to replay it.
    */
   reasoning_content?: string;
+  /** An assistant turn's calls, and the call a `tool` turn answers. */
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
 };
 
 export type ChatRequest = {
@@ -381,6 +385,8 @@ export type ChatRequest = {
   reasoning_control?: boolean;
   /** Report how far the prompt is, and the speed with every token. */
   return_progress?: boolean;
+  tools?: ToolDefinition[];
+  tool_choice?: "auto" | "none";
   timings_per_token?: boolean;
   /**
    * llama.cpp's field: render the trailing assistant message as a turn
@@ -417,6 +423,7 @@ type StreamChunk = {
        * empty, the stream looks dead, and then the answer lands whole.
        */
       reasoning_content?: string | null;
+      tool_calls?: CallDelta[];
     };
   }[];
 };
@@ -449,6 +456,8 @@ export type StreamHandlers = {
    * which is the old behaviour.
    */
   onReasoning?: (text: string) => void;
+  /** Pieces of the calls the model makes. */
+  onCalls?: (deltas: CallDelta[]) => void;
   onRequestId?: (id: string) => void;
   /** How far the prompt is, of a request with `return_progress`. */
   onProgress?: (progress: PromptProgress) => void;
@@ -545,6 +554,8 @@ function applyEvent(
   if (reasoning) handlers.onReasoning?.(reasoning);
   const text = choice?.delta?.content;
   if (text) handlers.onToken?.(text);
+  const calls = choice?.delta?.tool_calls;
+  if (calls?.length) handlers.onCalls?.(calls);
 }
 
 /**

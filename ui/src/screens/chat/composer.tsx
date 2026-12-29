@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
 import type { Command } from "@/lib/commands";
 import { onPrefsChange, prefs } from "@/lib/prefs";
+import { ToolsMenu } from "@/screens/chat/tools-menu";
 import { SlashMenu } from "@/screens/chat/slash-menu";
 import { useSlashMenu } from "@/screens/chat/use-slash-menu";
 import {
@@ -419,6 +420,7 @@ export function Composer({
             onImageMode(next);
           }}
         />
+        {imageMode ? null : <ToolsMenu />}
         <span className="flex-1" />
         {isRunning && !isEmpty ? (
           <Button type="submit" variant="primary" size="round" aria-label="Send after this answer" title="Send after this answer">

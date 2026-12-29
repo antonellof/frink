@@ -48,3 +48,17 @@ test("a thought goes back only with the assistant turn that carries one", () => 
     { role: "assistant", content: "b" },
   ]);
 });
+
+test("the calls of an earlier answer go back above it", () => {
+  const steps = [
+    { thought: "t", text: "", calls: [{ id: "a", name: "clock", args: "{}", state: "done" as const, result: "noon" }] },
+  ];
+  const turns = [
+    { role: "user", text: "time?", failed: false },
+    { role: "assistant", text: "Noon.", failed: false, steps },
+  ];
+  const wire = historyToWire(turns);
+  assert.deepEqual(wire.map((m) => m.role), ["user", "assistant", "tool", "assistant"]);
+  assert.equal(wire[1].reasoning_content, undefined, "an old thought is not sent unasked");
+  assert.equal(wire[2].content, "noon");
+});

@@ -34,6 +34,7 @@ import { MODEL_KEY } from "@/lib/chat-context";
 import { summaryKeeps } from "@/lib/compact";
 import { EDITED_KEY } from "@/lib/edit-turn";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
+import { isAsking, readSteps } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, type ComposerProps } from "@/screens/chat/composer";
@@ -43,6 +44,7 @@ import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
 import { SummaryMessage } from "@/screens/chat/summary-message";
+import { ToolSteps } from "@/screens/chat/tool-steps";
 import { TurnButtons } from "@/screens/chat/turn-actions";
 import {
   canContinue,
@@ -92,8 +94,10 @@ function useContinue() {
   const thought = parseThought(
     useAuiState((s) => s.message.metadata.custom?.[THOUGHT_KEY]),
   );
+  const custom = useAuiState((s) => s.message.metadata.custom);
   const from = {
     ...partsText(content),
+    steps: readSteps(custom),
     ...(thought?.state === "done" ? { thoughtMs: thought.ms } : {}),
   };
   return { from, run: () => aui.message.reload({ runConfig: continuationRun(from) }) };
@@ -229,7 +233,9 @@ function Waiting() {
   );
   const drawing = useDrawing();
   const live = useAuiState((s) => readLive(s.message.metadata.custom));
-  if (!waiting) return null;
+  // A call that waits for a yes says so itself.
+  const asking = useAuiState((s) => isAsking(s.message.metadata.custom));
+  if (!waiting || asking) return null;
   const reading = readingLine(live);
   if (reading)
     return (
@@ -352,6 +358,7 @@ const AssistantMessage: FC = () => {
       </span>
       <div className="min-w-0 flex-1">
         <div className="min-w-0">
+          <ToolSteps />
           <MessagePrimitive.Parts
             components={{
               Text: raw ? RawText : MarkdownText,

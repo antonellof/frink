@@ -60,6 +60,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Studio finds models** (#1068): Explore, on the Models page, searches Hugging
   Face or takes a link, and shows what fits in the machine's memory, the best
   build for it and a speed judged by the answers it has given.
+- **A model can use tools in Studio** (#1068): the date and time, JavaScript and
+  Python in the browser's sandbox, and tools you describe yourself and answer by
+  hand. They are off until you turn them on, and code is shown to you before it
+  runs.
 - **Studio has a new look** (#1068), in the logo's blue, and Connect has the
   settings for Claude Code, Codex, OpenCode and other tools.
 - **`GET /admin/host`** (#1068): the machine's processor, memory and free disk, and
