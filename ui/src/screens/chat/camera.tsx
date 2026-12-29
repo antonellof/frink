@@ -1,31 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useAui } from "@assistant-ui/react";
-import { Camera } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-/** A phone's file picker has its camera in it already. */
-const hasCamera = () =>
-  !!navigator.mediaDevices?.getUserMedia && matchMedia("(pointer: fine)").matches;
-
 /** Take a photo and add it to the message. */
-export function CameraButton({ disabled, onClosed }: { disabled: boolean; onClosed: () => void }) {
-  const [open, setOpen] = useState(false);
-  if (!hasCamera()) return null;
+export function CameraDialog({
+  open,
+  onOpenChange: setOpen,
+  onClosed,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onClosed: () => void;
+}) {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Take a photo"
-          title="Take a photo"
-          disabled={disabled}
-        >
-          <Camera />
-        </Button>
-      </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70" />
         <Dialog.Content

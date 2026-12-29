@@ -23,12 +23,17 @@ elsewhere, start it with `FRINK_BACKEND=http://host:port npm run dev`.
 
 ## Chat
 
-Answers show their speed, and a long prompt how far it has been read. `+`, a paste or a drop attaches text files, and pictures
-when the model reads them. Conversations are kept by the server.
+The model that answers is chosen in the message box, and the ring beside it shows how
+full its context is. `+` adds text files, and pictures when the model reads them; so
+does a paste or a drop. A light bulb appears for a model that can think more or less.
+Answers show their speed, and a long prompt how far it has been read. Conversations are kept by the server. The logo opens and closes the list of them.
+
+**Settings**, at the bottom of the sidebar, has the theme, the system prompt, the
+samplers, and a file to move all of it to another browser.
 
 ### Tools
 
-The **Tools** button in the message box chooses what the model may call. All are
+**Tools** in the `+` menu chooses what the model may call. All are
 off at first, and the model has to be one that can call tools.
 
 - **Date and time** answers by itself.
@@ -71,7 +76,7 @@ filled in with this server's address and model.
 
 ## Images
 
-The **Image** switch asks another server for a picture, since Frink makes none. Any
+The picture button in the message box asks another server for a picture, since Frink makes none. Any
 server with OpenAI's `/v1/images/generations` works, such as stable-diffusion.cpp's.
 Its address goes on the Connect screen. The
 [Studio README](../../ui/README.md) has the commands.

@@ -3,7 +3,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { fileKindOf } from "@/lib/model-files";
+import { canChat } from "@/lib/model-files";
 import { useModelsContext } from "@/screens/chat/use-models";
 
 /** Load another model, then answer again with it. The first answer stays,
@@ -21,7 +21,7 @@ export function RegenerateWith() {
     };
   }, []);
   const others = (inventory?.models ?? []).filter(
-    (m) => fileKindOf(m) === "model" && m.id !== inventory?.active,
+    (m) => canChat(m) && m.id !== inventory?.active,
   );
   if (unsupported) return null;
 

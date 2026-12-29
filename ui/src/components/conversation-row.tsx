@@ -121,10 +121,10 @@ export function ConversationRow({
         onClick={onNavigate}
         title={label}
         className={cn(
-          "block truncate rounded-lg py-1.5 pr-8 pl-2.5 text-sm transition-colors",
+          "block truncate rounded-lg border border-transparent py-1.5 pr-8 pl-2 text-sm",
           isActive
-            ? "bg-inset font-medium text-fg"
-            : "text-muted hover:bg-inset/60 hover:text-fg",
+            ? "border-line bg-inset text-fg"
+            : "text-muted hover:bg-inset hover:text-fg",
         )}
       >
         {isAnswering ? (

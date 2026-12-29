@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router";
 import { ChevronRight, Search } from "lucide-react";
 import { ConversationRow } from "@/components/conversation-row";
 import { LibraryMenu, SelectionBar } from "@/components/library-menu";
+import { MOD } from "@/lib/screens";
 import { foundChats, librarySections, type Section } from "@/lib/library";
 import { useConversationList, useFoundConversations } from "@/lib/use-conversations";
 
@@ -45,11 +46,27 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
   const groups = [...new Set(summaries.flatMap((entry) => entry.group ?? []))].sort();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col px-2">
       {list.mode !== "unsupported" ? (
         <>
-          <div className="flex items-center justify-between pt-1 pr-1.5 pl-2.5">
-            <p className="text-2xs font-medium tracking-wide text-faint uppercase">Chats</p>
+          {/* A row like New chat above it, that is the box itself. */}
+          <label className="group/row flex items-center gap-2.5 rounded-lg px-2 py-2 text-sm focus-within:bg-inset hover:bg-inset">
+            <Search className="size-4 shrink-0" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search"
+              aria-label="Search chats"
+              data-search-chats
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-fg focus:placeholder:text-faint"
+            />
+            <kbd className="font-sans text-xs text-faint opacity-0 group-focus-within/row:hidden group-hover/row:opacity-100 max-md:hidden">
+              {MOD} K
+            </kbd>
+          </label>
+          <div className="mt-4 flex items-center justify-between px-2">
+            <p className="text-sm font-semibold">Recent conversations</p>
             <LibraryMenu
               count={summaries.length}
               onSelect={() => setPicked(new Set())}
@@ -58,27 +75,12 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
               onDelete={() => void removeAll(summaries.map((entry) => entry.id))}
             />
           </div>
-          <div className="relative px-0.5">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-faint" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search chats"
-              aria-label="Search chats"
-              data-search-chats
-              className="h-8 w-full rounded-lg border border-line bg-raised pr-2 pl-8 text-xs text-fg placeholder:text-faint focus:border-fg/30 focus:outline-none"
-            />
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+          <div className="mt-1 min-h-0 flex-1 overflow-y-auto">
             {list.error ? (
               <p className="px-2.5 py-2 text-2xs text-err">{list.error}</p>
             ) : null}
             {list.mode === "checking" ? null : !summaries.length ? (
-              <p className="px-2.5 py-2 text-2xs text-faint">
-                No saved chats yet. One is created the first time you send a
-                message.
-              </p>
+              <p className="py-6 text-center text-sm text-faint">No conversations yet</p>
             ) : !sections.length ? (
               <p className="px-2.5 py-2 text-2xs text-faint">
                 Nothing matches “{query}”.
@@ -87,7 +89,7 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
               sections.map(({ kind, label, entries }) => (
                 // Only the archive starts closed.
                 <details key={`${kind}:${label}`} open={kind !== "archived"} className="group/section mb-2">
-                  <summary className="flex cursor-pointer list-none items-center gap-1 px-2.5 pt-2 pb-1 text-2xs font-medium text-faint hover:text-fg">
+                  <summary className="flex cursor-pointer list-none items-center gap-1 px-2 pt-2 pb-1 text-2xs font-medium text-faint hover:text-fg">
                     <span className="truncate">{label}</span>
                     <ChevronRight className="size-3 shrink-0 opacity-0 transition group-open/section:rotate-90 group-hover/section:opacity-100 group-not-open/section:opacity-100" />
                   </summary>

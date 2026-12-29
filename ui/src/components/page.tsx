@@ -21,7 +21,7 @@ export function PageHeader({
       )}
     >
       <div className="min-w-0 space-y-1.5">
-        <h1 className="font-mono text-2xl font-semibold tracking-tight">{title}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         {description ? (
           <div className="text-sm text-muted">{description}</div>
         ) : null}
@@ -60,7 +60,7 @@ export function SectionTitle({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <h2 className="flex items-center gap-2 font-mono text-lg font-semibold tracking-tight">
+      <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
         {Icon ? <Icon className="size-4 text-ink" /> : null}
         {children}
       </h2>

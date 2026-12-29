@@ -1,10 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ReactNode } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
   CircleAlert,
   ImagePlus,
-  Plus,
   Square,
   ListPlus,
 } from "lucide-react";
@@ -13,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
 import type { Command } from "@/lib/commands";
 import { onPrefsChange, prefs } from "@/lib/prefs";
-import { ToolsMenu } from "@/screens/chat/tools-menu";
+import { AddMenu } from "@/screens/chat/add-menu";
 import { SlashMenu } from "@/screens/chat/slash-menu";
 import { useSlashMenu } from "@/screens/chat/use-slash-menu";
 import {
@@ -33,58 +32,7 @@ import {
 import { QueuedMessages } from "@/screens/chat/queued-messages";
 import { useSendQueue } from "@/screens/chat/use-send-queue";
 import { cn } from "@/lib/utils";
-import { CameraButton } from "@/screens/chat/camera";
 import { ComposerAttachment } from "@/screens/chat/attachments";
-import { ACCEPT } from "@/screens/chat/read-file";
-
-/** Files only: photos for a model that sees, text files for any. */
-function AddFiles({
-  imageRefusal,
-  disabled,
-  onClosed,
-}: {
-  imageRefusal: string | null;
-  disabled: boolean;
-  onClosed: () => void;
-}) {
-  const aui = useAui();
-  const input = useRef<HTMLInputElement>(null);
-
-  const add = async (picked: HTMLInputElement) => {
-    const files = [...(picked.files ?? [])];
-    // Cleared so that picking the same file again is a change.
-    picked.value = "";
-    // One at a time, so they line up in the order they were picked. A
-    // file that cannot be read has already said why, in the composer.
-    for (const file of files) await aui.composer.addAttachment(file).catch(() => {});
-    onClosed();
-  };
-
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label="Add photos and files"
-        title={imageRefusal ? `Add text files. ${imageRefusal}` : "Add photos and files"}
-        disabled={disabled}
-        onClick={() => input.current?.click()}
-      >
-        <Plus />
-      </Button>
-      <input
-        ref={input}
-        type="file"
-        multiple
-        hidden
-        accept={ACCEPT}
-        onChange={(e) => void add(e.currentTarget)}
-      />
-      {imageRefusal ? null : <CameraButton disabled={disabled} onClosed={onClosed} />}
-    </>
-  );
-}
 
 /** One setting beside the image switch. */
 function Choice({
@@ -144,10 +92,10 @@ function ImageSwitch({
   return (
     <span
       className={cn(
-        "inline-flex h-9 items-center rounded-lg border text-xs font-medium transition-colors",
+        "inline-flex h-7 items-center rounded-lg border text-xs font-medium transition-colors",
         value
           ? "border-line-strong bg-inset text-fg"
-          : "border-transparent text-muted hover:bg-inset hover:text-fg",
+          : "border-transparent hover:bg-inset",
       )}
     >
       <button
@@ -156,10 +104,10 @@ function ImageSwitch({
         aria-label="Create an image"
         title={value ? "Back to chat" : "Create an image (or type /image)"}
         onClick={onToggle}
-        className="flex h-full items-center gap-1.5 rounded-lg px-2.5"
+        className="flex h-full items-center gap-1.5 rounded-lg px-1.5"
       >
         <ImagePlus className="size-4" aria-hidden />
-        Image
+        {value ? "Image" : null}
       </button>
       {value ? (
         <>
@@ -219,6 +167,9 @@ function ImageOffer({ ready, onAccept }: { ready: boolean; onAccept: () => void 
   );
 }
 
+/** Taller than the box with one line in it, in pixels. */
+const ONE_LINE = 44;
+
 export type ComposerProps = {
   /** Why a message to the model cannot be sent now, or null. */
   disabledReason: string | null;
@@ -235,6 +186,9 @@ export type ComposerProps = {
   onCommand: (name: Exclude<Command["name"], "image">) => void;
   /** An answer has ended. `true` when that started another run. */
   onAnswer: () => boolean;
+  /** The context, the model and how it thinks. */
+  controls: ReactNode;
+  samplingChanged: boolean;
 };
 
 export function Composer({
@@ -247,6 +201,8 @@ export function Composer({
   onImageMode,
   onCommand,
   onAnswer,
+  controls,
+  samplingChanged,
 }: ComposerProps) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -289,6 +245,13 @@ export function Composer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // One row on a wide screen, while the text fits in it. It goes back to one
+  // when the box is emptied, not when a line is: the words must not jump
+  // while typing.
+  const [wrapped, setWrapped] = useState(false);
+  if (wrapped && !text) setWrapped(false);
+  const tall = wrapped || !!imageMode;
 
   const menu = useSlashMenu(text, (name) => {
     aui.composer.setText("");
@@ -356,7 +319,7 @@ export function Composer({
         });
       }}
       className={cn(
-        "flex w-full flex-col rounded-2xl border border-line bg-raised p-2 transition-colors focus-within:border-line-strong",
+        "flex w-full flex-col rounded-3xl border border-line bg-box px-2.5 py-2 shadow-pop focus-within:border-line-strong",
         blocked && "opacity-70",
       )}
     >
@@ -386,76 +349,90 @@ export function Composer({
         onRemove={waiting.remove}
       />
       <SlashMenu {...menu} />
-      <ComposerPrimitive.Input
-        rows={1}
-        autoFocus
-        disabled={!!blocked}
-        dir="auto"
-        submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
-        onPaste={pasteAsFile}
-        onKeyDown={(event) => {
-          menu.onKeyDown(event);
-          // The box itself sends nothing while an answer is being written.
-          if (!isRunning || event.defaultPrevented || event.nativeEvent.isComposing) return;
-          const sends = event.key === "Enter" && !event.shiftKey && (sendOnEnter || event.ctrlKey || event.metaKey);
-          if (!sends) return;
-          event.preventDefault();
-          enqueue();
-        }}
-        placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
-        className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"
-      />
-      <div className="flex items-center gap-1.5">
-        <AddFiles
+      {/* The same elements in one row or two: another tree would take the
+          focus out of the box while it is typed in. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <ComposerPrimitive.Input
+          rows={1}
+          onHeightChange={(height) => {
+            if (height > ONE_LINE) setWrapped(true);
+          }}
+          autoFocus
+          disabled={!!blocked}
+          dir="auto"
+          submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
+          onPaste={pasteAsFile}
+          onKeyDown={(event) => {
+            menu.onKeyDown(event);
+            // The box itself sends nothing while an answer is being written.
+            if (!isRunning || event.defaultPrevented || event.nativeEvent.isComposing) return;
+            const sends = event.key === "Enter" && !event.shiftKey && (sendOnEnter || event.ctrlKey || event.metaKey);
+            if (!sends) return;
+            event.preventDefault();
+            enqueue();
+          }}
+          placeholder={blocked ?? (imageMode ? "Describe the image" : "Type a message…")}
+          className={cn(
+            "max-h-72 min-h-8 min-w-0 resize-none bg-transparent py-1 text-base leading-6 outline-none placeholder:text-faint disabled:cursor-not-allowed",
+            "max-sm:basis-full max-sm:px-2",
+            tall ? "basis-full px-2" : "sm:order-1 sm:flex-1",
+          )}
+        />
+        <AddMenu
           imageRefusal={imageRefusal}
-          disabled={!!disabledReason || !!imageMode}
+          filesOff={!!disabledReason || !!imageMode}
+          samplingChanged={samplingChanged}
+          onImage={startImage}
+          onSystem={() => onCommand("system")}
           onClosed={focusInput}
         />
-        <ImageSwitch
-          value={imageMode}
-          onToggle={() => {
-            if (!imageMode) return startImage();
-            onImageMode(null);
-            focusInput();
-          }}
-          onChange={(next) => {
-            rememberImageRequest(next);
-            onImageMode(next);
-          }}
-        />
-        {imageMode ? null : <ToolsMenu />}
-        <span className="flex-1" />
-        {isRunning && !isEmpty ? (
-          <Button type="submit" variant="primary" size="round" aria-label="Send after this answer" title="Send after this answer">
-            <ListPlus />
-          </Button>
-        ) : null}
-        {isRunning ? (
-          // Stop is both tiers: assistant-ui aborts the fetch, and the
-          // adapter POSTs /v1/cancel with the request_id the server named
-          // on the first chunk. It cancels on the server, not just here.
-          <ComposerPrimitive.Cancel asChild>
-            <Button variant="default" size="round" aria-label="Stop generating">
-              {/* A square is optically larger than a circle of the same
-                  box, so the stop glyph is drawn smaller than the arrow
-                  rather than at the size class's default. */}
-              <Square className="size-3 fill-current" />
+        <div className={cn("order-2 ml-auto flex min-w-0 items-center gap-1.5", !tall && "sm:max-w-[70%]")}>
+          {controls}
+          <ImageSwitch
+            value={imageMode}
+            onToggle={() => {
+              if (!imageMode) return startImage();
+              onImageMode(null);
+              focusInput();
+            }}
+            onChange={(next) => {
+              rememberImageRequest(next);
+              onImageMode(next);
+            }}
+          />
+          {isRunning && !isEmpty ? (
+            <Button type="submit" variant="primary" size="round" className="size-8" aria-label="Send after this answer" title="Send after this answer">
+              <ListPlus />
             </Button>
-          </ComposerPrimitive.Cancel>
-        ) : (
-          <Button
-            type="submit"
-            variant="primary"
-            size="round"
-            aria-label="Send"
-            disabled={!!blocked || isEmpty}
-          >
-            {/* The head of an up arrow holds more ink than its shaft, so
-                the perceived centre sits high; half a pixel brings it
-                back. */}
-            <ArrowUp className="translate-y-[0.5px]" />
-          </Button>
-        )}
+          ) : null}
+          {isRunning ? (
+            // Stop is both tiers: assistant-ui aborts the fetch, and the
+            // adapter POSTs /v1/cancel with the request_id the server named
+            // on the first chunk. It cancels on the server, not just here.
+            <ComposerPrimitive.Cancel asChild>
+              <Button variant="default" size="round" className="size-8" aria-label="Stop generating">
+                {/* A square is optically larger than a circle of the same
+                    box, so the stop glyph is drawn smaller than the arrow
+                    rather than at the size class's default. */}
+                <Square className="size-3 fill-current" />
+              </Button>
+            </ComposerPrimitive.Cancel>
+          ) : (
+            <Button
+              type="submit"
+              variant="primary"
+              size="round"
+              className="size-8"
+              aria-label="Send"
+              disabled={!!blocked || isEmpty}
+            >
+              {/* The head of an up arrow holds more ink than its shaft, so
+                  the perceived centre sits high; half a pixel brings it
+                  back. */}
+              <ArrowUp className="translate-y-[0.5px]" />
+            </Button>
+          )}
+        </div>
       </div>
     </ComposerPrimitive.Root>
   );

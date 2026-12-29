@@ -16,10 +16,14 @@ Captured in the dark theme at 2160 by 1350 from a real `frink-server` on Apple M
 serving Gemma 4 E2B Q4_0. Nothing is mocked; the timings
 under each answer are the server's own usage numbers.
 
-**Chat.** One model selector, conversations addressed by URL, and the
-server's timings under every answer. `+`, a paste or a drop attaches images
-(for a model that reads them), PDFs and text files. **Image** asks the image server
-for a picture instead, and so does `/image` before the prompt. Beside it are
+**Chat.** The layout is llama.cpp's web UI's: the logo opens and closes the
+sidebar, and everything about a message is in its box. `+` adds images (for a
+model that reads them), PDFs and text files, as a paste or a drop does; it also
+has the tools, a system message for this chat, and the way to the samplers. On
+the right are the context ring, the model, and the think level of a model that
+has more than one. The server's timings are under every answer. The picture
+button asks the image server
+for a picture instead, and so does `/image` before the prompt. Beside it are then
 the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
 `quality` for any other server, and nothing where the server has a fixed
 schedule.
@@ -30,7 +34,7 @@ A pasted text over 3,000 characters is added as a file. What is typed and not
 sent stays with its chat, files included until the page is reloaded.
 
 Under an answer is the model that wrote it, and beside Regenerate a menu that
-loads another model and answers again. The ring in the header is how much of the
+loads another model and answers again. The ring in the message box is how much of the
 context the chat fills. A chat can have a system prompt of its own, which is kept
 with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
 and sends nothing.
@@ -50,7 +54,7 @@ answer leaves the context four fifths full. With too little room left, the
 middle of the longest messages is left out of what the summary is written from. Nothing is deleted, and deleting the summary
 sends the whole chat again.
 
-The menu beside "Chats" exports all of them or the ones you tick, as one file of
+The menu beside "Recent conversations" exports all of them or the ones you tick, as one file of
 JSON lines, imports such a file, and deletes. The lines are the ones llama-server's
 web UI writes, so chats move either way; its ZIP and older JSON files are read
 too. Sound, video and tool calls are left out. A chat can be forked at any answer.
@@ -66,13 +70,13 @@ from the end of the last answer, an edited one too.
 
 A PDF is sent as its text. A scan has none, so its pages go as images, at most
 10; Settings sends every PDF that way. An SVG goes as an image to a model that
-reads them, and as its source to one that does not. The camera button takes a
-photo. An opened image has arrows to the chat's other ones.
+reads them, and as its source to one that does not. **Take a photo** in the `+` menu uses
+the camera. An opened image has arrows to the chat's other ones.
 
 A Mermaid or SVG block in an answer is drawn, with its code one press away. The
 drawing is an `<img>`: no script in it runs, and it fetches nothing.
 
-**Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
+The samplers start from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
 temperature the answer is then noise. The settings go back to the defaults when
 the model changes; the system prompt stays.
@@ -105,7 +109,8 @@ now. The image server's address is set here too.
 
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
 
-**Settings.** Every sampler the server takes, under the name the request uses,
+**Settings.** A window over the page, from the sidebar or ⌘ and comma, at
+`#settings` of any address. Every sampler the server takes, under the name the request uses,
 with the server's own value shown until one is set; the system prompt; whether
 Enter sends; custom request fields; your own CSS. It is kept in the browser. Export
 writes a file without server addresses and API keys.
@@ -287,19 +292,18 @@ They are written at the top of `src/index.css`, because a rule nobody can
 quote is a rule that drifts. Three of them are asserted by
 `lib/theme.test.ts` rather than promised.
 
-- **Colour.** The light theme leans to the logo's blue: a quiet neutral ramp,
-  and the blue itself for `--ink`. The dark theme is plain greys. `ok`, `warn`
-  and `err` name states and nothing else is green, amber or red. The test fails
-  if the dark theme grows a hue, or the light one a second.
-- **Emphasis.** Four levers, loudest first: a solid **ink** fill (`--ink`, the
-  blue in light and near-white in dark) for the one primary action in a view; **weight** for a selected
+- **Colour.** Greys, in both themes. `ok`, `warn` and `err` name states and
+  nothing else in the chrome is green, amber or red; the words of a code block
+  have GitHub's colours. The test fails if a grey grows a hue.
+- **Emphasis.** Four levers, loudest first: a solid **ink** fill (`--ink`,
+  near-black in light and near-white in dark) for the one primary action in a view; **weight** for a selected
   row or a label; **surface** behind a hairline for grouping; and the
   **contrast** ramp `fg` / `muted` / `faint` for rank inside a block.
-- **Type.** One six-step scale — `2xs` 11, `xs` 12, `sm` 14, `base` 15,
-  `lg` 17, `xl` 20, plus `code` 13 — and no arbitrary sizes in
+- **Type.** One seven-step scale — `2xs` 11, `xs` 12, `sm` 14, `base` 15,
+  `lg` 17, `xl` 20, `2xl` 28, plus `code` 13 — and no arbitrary sizes in
   components.
 - **Elevation.** Borders separate; shadows only float. One shadow token,
-  `--shadow-pop`, for popovers and the mobile drawer.
+  `--shadow-pop`, for popovers, the sidebar and the message box.
 
 The mark is a body-centred cubic cell, which is the structure of α-iron.
 Its geometry lives in `lib/logo-geometry.ts` and is drawn twice — by
@@ -345,7 +349,7 @@ saved-at stamp. One rule, two callers.
 
 ## Choosing a model
 
-The menu in the Chat header is where the answering model is chosen. A model
+The menu in the message box is where the answering model is chosen. A model
 is called by its file name there, on Models and in exports, since the name
 inside a file is sometimes a hash. **Models** can load one too, beside what
 the menu has no room for: size, state, downloads and `Unload`. Both send the
@@ -357,7 +361,7 @@ The image server's model is listed under **Creates images**. Picking it is the
 **Image** switch, and picking a chat model turns that off. It is not in
 **Models**: `frink-server` neither loads nor sees it.
 
-The sidebar's bottom control is **server status**, not a model picker. It
+The sidebar's last row is **server status**, not a model picker. It
 never names a backend: `/health` says which backends are *available*, never
 which one is running, so "on Metal" there would be invented.
 
@@ -677,8 +681,8 @@ which is how Pyodide tells the two kinds apart. `input()` raises
 
 ## Think level
 
-For a thinking model the Chat header shows a **think level**, one
-segment per gear. The gears are the server's, never a list in this app:
+For a thinking model the message box has a **think level** behind the light
+bulb, one line per gear. The gears are the server's, never a list in this app:
 `/v1/models` states, per checkpoint, `supported_reasoning_efforts`
 (least thinking first: `["off", "on"]` for Qwen3, `["off", "on", "max"]`
 for DeepSeek-V4, only the effort levels the template renders
@@ -687,7 +691,7 @@ distinctly), `default_reasoning_effort`, and
 selects each gear. A model with none of those fields gets no control.
 `lib/think-gears.ts` reads them, and the CLI's `/think` reads the same.
 When `thinking_off_switch` is `false` the template has no switch that
-turns thinking off, and the `none` segment's tooltip says it is the
+turns thinking off, and the `none` line's tooltip says it is the
 lowest effort and the model may still think at it (Inkling 2).
 
 The request carries the picked gear's advertised object, verbatim, as

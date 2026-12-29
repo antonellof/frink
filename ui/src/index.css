@@ -18,10 +18,9 @@
  * Four rules the rest of the app is built on. They are written down
  * because a rule nobody can quote is a rule that drifts:
  *
- *   COLOUR. One brand hue, the blue of the logo, in the light theme, and
- *     three states. There the neutral ramp leans towards that blue and stays
- *     quiet, and `--ink` is the blue itself. The dark theme is plain greys. `ok`, `warn` and `err` each name a STATE and are never
- *     decoration, so nothing else may be green, amber or red.
+ *   COLOUR. Greys, in both themes, and three states. `ok`, `warn` and
+ *     `err` each name a STATE and are never decoration, so nothing else in
+ *     the chrome has a hue. The words of a code block do.
  *
  *   EMPHASIS. Four levers, in order of volume: INK (a solid fill for the
  *     one primary action in a view, and the text of the row you are on);
@@ -32,8 +31,8 @@
  *
  *   TYPE. One scale, seven steps, no arbitrary sizes in components.
  *     2xs 11 · xs 12 · sm 14 (the UI default) · base 15 (prose) ·
- *     lg 17 (section titles, in monospace) · xl 20 · 2xl 28 (the page's
- *     own title, in monospace). Plus `code` 13 for monospace blocks.
+ *     lg 17 (section titles) · xl 20 · 2xl 28 (the page's own title and the
+ *     greeting). Plus `code` 13 for monospace blocks.
  *     Before this, `text-[0.6875rem]` appeared 23 times in the app — one
  *     magic number restated 23 times, which is this repo's dominant
  *     defect shape wearing a stylesheet.
@@ -46,62 +45,79 @@
  */
 
 :root {
-  /* The neutral ramp: near grey, and grey in the dark, by rule and by test. */
-  --bg: oklch(0.985 0.004 230);
+  /* The neutral ramp: grey in both themes, by rule and by test. */
+  --bg: oklch(0.985 0 0);
   --bg-raised: oklch(1 0 0);
-  --bg-sunken: oklch(0.968 0.007 230);
-  --bg-inset: oklch(0.944 0.011 230);
-  --border: oklch(0.9 0.013 230);
-  --border-strong: oklch(0.82 0.02 230);
-  --fg: oklch(0.22 0.03 238);
-  --fg-muted: oklch(0.46 0.032 238);
-  --fg-faint: oklch(0.56 0.03 238);
+  --bg-sunken: oklch(0.97 0 0);
+  --bg-inset: oklch(0.94 0 0);
+  --border: oklch(0.905 0 0);
+  --border-strong: oklch(0.81 0 0);
+  --fg: oklch(0.145 0 0);
+  --fg-muted: oklch(0.47 0 0);
+  --fg-faint: oklch(0.556 0 0);
 
-  /* Ink: the logo's blue, the loudest thing on a page. */
-  --ink: oklch(0.47 0.088 228);
-  --ink-hover: oklch(0.41 0.08 230);
-  --on-ink: oklch(1 0 0);
+  /* Ink: the fill furthest from the page, the loudest thing on it. */
+  --ink: oklch(0.205 0 0);
+  --ink-hover: oklch(0.32 0 0);
+  --on-ink: oklch(0.985 0 0);
 
-  /* Selection, and the one soft fill a "chosen" row sits on. */
-  --select: oklch(0.885 0.04 215);
+  --select: oklch(0.88 0 0);
+
+  /* The sidebar and the message box: a sheet over the page. */
+  --panel: oklch(0.965 0 0);
+  --box: oklch(1 0 0);
 
   /* Each one names a STATE. */
-  --ok: oklch(0.546 0.124 154);
-  --ok-soft: oklch(0.955 0.03 154);
-  --warn: oklch(0.566 0.124 74);
+  --ok: oklch(0.52 0.15 147);
+  --ok-soft: oklch(0.955 0.03 147);
+  --warn: oklch(0.547 0.116 74);
   --warn-soft: oklch(0.958 0.045 85);
-  --err: oklch(0.535 0.183 26);
+  --err: oklch(0.55 0.22 27);
   --err-soft: oklch(0.955 0.028 20);
 
+  /* Code: the colours of GitHub's highlight.js theme. */
+  --code-key: #d73a49;
+  --code-name: #6f42c1;
+  --code-value: #005cc5;
+  --code-string: #032f62;
+  --code-built: #b04a00;
+
   --shadow-color: 0 0 0;
-  --shadow-strength: 0.07;
+  --shadow-strength: 0.08;
 }
 
 :root[data-theme="dark"] {
-  --bg: oklch(0.178 0 0);
-  --bg-raised: oklch(0.216 0 0);
-  --bg-sunken: oklch(0.152 0 0);
-  --bg-inset: oklch(0.262 0 0);
-  --border: oklch(0.301 0 0);
-  --border-strong: oklch(0.408 0 0);
-  --fg: oklch(0.962 0 0);
-  --fg-muted: oklch(0.719 0 0);
-  --fg-faint: oklch(0.586 0 0);
+  --bg: oklch(0.16 0 0);
+  --bg-raised: oklch(0.205 0 0);
+  --bg-sunken: oklch(0.19 0 0);
+  --bg-inset: oklch(0.269 0 0);
+  --border: oklch(0.285 0 0);
+  --border-strong: oklch(0.41 0 0);
+  --fg: oklch(0.985 0 0);
+  --fg-muted: oklch(0.74 0 0);
+  --fg-faint: oklch(0.62 0 0);
 
-  /* No hue in the dark: the loudest fill is the one furthest from the
-   * background, which is white. */
-  --ink: oklch(0.962 0 0);
-  --ink-hover: oklch(0.865 0 0);
-  --on-ink: oklch(0.178 0 0);
+  --ink: oklch(0.922 0 0);
+  --ink-hover: oklch(0.84 0 0);
+  --on-ink: oklch(0.205 0 0);
 
-  --select: oklch(0.345 0 0);
+  --select: oklch(0.371 0 0);
 
-  --ok: oklch(0.762 0.143 158);
-  --ok-soft: oklch(0.276 0.045 158);
-  --warn: oklch(0.79 0.132 79);
+  --panel: oklch(0.225 0 0);
+  --box: oklch(0.24 0 0);
+
+  --ok: oklch(0.756 0.16 147);
+  --ok-soft: oklch(0.276 0.045 147);
+  --warn: oklch(0.82 0.14 84);
   --warn-soft: oklch(0.293 0.045 79);
-  --err: oklch(0.712 0.163 21);
-  --err-soft: oklch(0.293 0.06 21);
+  --err: oklch(0.7 0.18 25);
+  --err-soft: oklch(0.293 0.06 25);
+
+  --code-key: #ff7b72;
+  --code-name: #d2a8ff;
+  --code-value: #79c0ff;
+  --code-string: #a5d6ff;
+  --code-built: #ffa657;
 
   --shadow-color: 0 0 0;
   --shadow-strength: 0.45;
@@ -124,6 +140,13 @@
   --color-ink-hover: var(--ink-hover);
   --color-on-ink: var(--on-ink);
   --color-select: var(--select);
+  --color-panel: var(--panel);
+  --color-box: var(--box);
+  --color-code-key: var(--code-key);
+  --color-code-name: var(--code-name);
+  --color-code-value: var(--code-value);
+  --color-code-string: var(--code-string);
+  --color-code-built: var(--code-built);
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
@@ -306,25 +329,33 @@
   .aui-md .aui-code-run pre {
     @apply m-0 rounded-none border-0;
   }
-  /* Code by weight and contrast: the green and red are kept for states. */
   .aui-md .hljs-comment,
   .aui-md .hljs-quote {
-    @apply text-faint italic;
+    @apply text-faint;
   }
   .aui-md .hljs-keyword,
   .aui-md .hljs-selector-tag,
-  .aui-md .hljs-section,
+  .aui-md .hljs-type {
+    @apply text-code-key;
+  }
   .aui-md .hljs-title,
+  .aui-md .hljs-section,
   .aui-md .hljs-name {
-    @apply font-semibold;
+    @apply text-code-name;
+  }
+  .aui-md .hljs-attr,
+  .aui-md .hljs-literal,
+  .aui-md .hljs-meta,
+  .aui-md .hljs-number {
+    @apply text-code-value;
   }
   .aui-md .hljs-string,
-  .aui-md .hljs-regexp,
-  .aui-md .hljs-number,
-  .aui-md .hljs-literal,
-  .aui-md .hljs-attr,
-  .aui-md .hljs-meta {
-    @apply text-muted;
+  .aui-md .hljs-regexp {
+    @apply text-code-string;
+  }
+  .aui-md .hljs-built_in,
+  .aui-md .hljs-symbol {
+    @apply text-code-built;
   }
   .aui-md .hljs-addition {
     @apply bg-ok-soft text-ok;

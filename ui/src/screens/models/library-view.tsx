@@ -12,7 +12,7 @@ import { EmptyState, Skeleton } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/field";
 import type { ModelEntry } from "@/lib/api";
 import { fmtBytes, fmtInt, fmtParams, isNum } from "@/lib/format";
-import { fileKindOf, projectorFor } from "@/lib/model-files";
+import { fileKindOf, isEmbedder, projectorFor } from "@/lib/model-files";
 import { sortedModels, type LibrarySort } from "@/lib/model-list";
 import { marks, onMarksChange, setMarks, toggled } from "@/lib/model-marks";
 import type { Library } from "@/lib/use-library";
@@ -87,6 +87,7 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
       isNum(entry.context_length) ? `${fmtInt(entry.context_length)} context` : null,
       projector ? "reads images" : null,
       kind === "projector" ? "image projector, loaded with its model" : null,
+      isEmbedder(entry) ? "for embeddings" : null,
       kind === "other" ? "not a text model" : null,
     ].filter(Boolean);
     return (
@@ -119,7 +120,9 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
         </div>
         {kind === "model" ? (
           <>
-            <Speed name={entry.id} bytes={entry.size_bytes} speeds={speeds} />
+            {isEmbedder(entry) ? null : (
+              <Speed name={entry.id} bytes={entry.size_bytes} speeds={speeds} />
+            )}
             <FitBar bytes={entry.size_bytes} host={host} />
           </>
         ) : null}

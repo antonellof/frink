@@ -41,16 +41,3 @@ export function FrinkMark({
     </svg>
   );
 }
-
-/** Mark plus name. */
-export function FrinkWordmark({ className }: { className?: string }) {
-  return (
-    <div className={cn("flex min-w-0 items-center gap-2", className)}>
-      <FrinkMark className="size-6 text-ink" />
-      <span className="truncate font-mono text-base tracking-tight">
-        <span className="font-semibold">Frink</span>{" "}
-        <span className="text-faint">Studio</span>
-      </span>
-    </div>
-  );
-}

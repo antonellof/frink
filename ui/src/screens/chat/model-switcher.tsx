@@ -2,17 +2,17 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Link } from "react-router";
 import {
+  Box,
   Check,
-  ChevronDown,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
   Search,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ModelLabel } from "@/components/model-label";
 import { fmtBytes } from "@/lib/format";
 import { imageServerInfo, type ImageServer } from "@/lib/image-server";
-import { fileKindOf, projectorFor } from "@/lib/model-files";
+import { canChat, projectorFor } from "@/lib/model-files";
 import { marks, menuSections, onMarksChange } from "@/lib/model-marks";
 import { cn } from "@/lib/utils";
 import { useModelsContext } from "@/screens/chat/use-models";
@@ -21,7 +21,7 @@ import { useModelsContext } from "@/screens/chat/use-models";
  * Switch the served model without leaving the conversation.
  *
  * The menu says that a swap is for everyone the server answers. The
- * header shows a spinner with the target's name until the server has a
+ * button shows a spinner with the target's name until the server has a
  * verdict, also after the menu is closed (`use-models.ts`).
  */
 export function ModelSwitcher({
@@ -42,8 +42,8 @@ export function ModelSwitcher({
   onImage: (on: boolean) => void;
 }) {
   const { inventory, unsupported, loading, error, refresh, swap } = useModelsContext();
-  // Controlled, so that picking an entry closes the menu: the header
-  // trigger carries the spinner from there on, and an error re-opens
+  // Controlled, so that picking an entry closes the menu: the
+  // button carries the spinner from there on, and an error re-opens
   // nothing -- it is shown the next time the menu is opened.
   const [query, setQuery] = useState("");
   useEffect(() => {
@@ -64,7 +64,7 @@ export function ModelSwitcher({
   }, [images, open, imageOn]);
   const kept = useSyncExternalStore(onMarksChange, marks);
   const files = inventory?.models ?? [];
-  const models = files.filter((m) => fileKindOf(m) === "model");
+  const models = files.filter(canChat);
   const sections = menuSections(models, kept, inventory?.active, query);
 
   const pick = (id: string) => {
@@ -79,29 +79,29 @@ export function ModelSwitcher({
       onOpenChange={setOpen}
     >
       <Popover.Trigger asChild>
-        <Button
-          variant="default"
-          size="sm"
-          className="max-w-[16rem]"
+        <button
+          type="button"
+          aria-label={`Model: ${loading ?? active ?? "none"}`}
           aria-busy={!!loading}
+          className="flex h-6 min-w-0 items-center gap-1.5 rounded-md bg-inset px-1.5 text-xs hover:bg-line-strong/60"
         >
           {loading ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin" />
           ) : imageOn ? (
             <ImagePlus className="size-3.5 shrink-0" aria-label="Creating images with" />
-          ) : null}
-          <span className="truncate font-mono text-2xs">
-            {loading ?? ((imageOn && imageModel) || active || "no model loaded")}
-          </span>
-          <ChevronDown className="text-faint" />
-        </Button>
+          ) : (
+            <Box className="size-3.5 shrink-0" aria-hidden />
+          )}
+          <ModelLabel id={loading ?? ((imageOn && imageModel) || active || "No model")} />
+        </button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
           align="end"
-          sideOffset={6}
+          side="top"
+          sideOffset={14}
           collisionPadding={12}
-          className="z-50 w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border border-line bg-raised p-1.5 shadow-pop data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          className="z-50 w-[min(24rem,calc(100vw-1.5rem))] rounded-2xl border border-line bg-raised p-1.5 shadow-pop data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
         >
           {unsupported ? (
             <p className="p-2 text-xs text-faint">
@@ -168,9 +168,7 @@ export function ModelSwitcher({
                         <span className="size-3.5 shrink-0" />
                       )}
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-mono text-xs">
-                          {entry.id}
-                        </span>
+                        <ModelLabel id={entry.id} className="text-sm" />
                         <span className="block truncate text-2xs text-faint">
                           {isLoading
                             ? "loading…"
