@@ -9,6 +9,8 @@
 //! here. Every other template's come from its own tags
 //! ([`crate::thought_tags`]). The render census holds both to libllama's.
 
+use crate::policy::parser::muse;
+
 /// The generation prompt to write in place of the template's `own`, up to
 /// the text, or `None` if llama.cpp has no reader of its own for `source`.
 pub(crate) fn of_reader(source: &str, own: &str) -> Option<String> {
@@ -16,8 +18,8 @@ pub(crate) fn of_reader(source: &str, own: &str) -> Option<String> {
     let lead = if has("chat_format=llm-jp-harmony-v1") {
         "<|start|>assistant<|channel|>analysis<|message|><|end|>\
          <|start|>assistant<|channel|>final<|message|>"
-    } else if has("to=commentary") && has("<|eom|>") {
-        "<|start|>assistant to=self<|message|><|eom|><|start|>assistant to=user<|message|>"
+    } else if muse::is_muse_template(source) {
+        return Some(format!("{}{}", muse::THOUGHT_OPEN, muse::THOUGHT_TO_ANSWER));
     } else if has("<|channel_start|>") && has("<toolcalls>") {
         "<|im_start|>assistant<|channel_start|>analysis<|content|><|channel_end|>\
          <|channel_start|>final<|content|>"

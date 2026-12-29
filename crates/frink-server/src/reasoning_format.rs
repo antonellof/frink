@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for RequestReasoningFormat {
 /// Why `reasoning_format: "none"` cannot be served for `format`, or
 /// `None` when it can.
 ///
-/// A channel grammar (harmony, ATEM) has no marker pair a verbatim
+/// A channel grammar (harmony) has no marker pair a verbatim
 /// answer could carry: llama.cpp's `none` for those keeps the channel
 /// headers in `content` and still lifts the final channel out
 /// (`common/parsers/gpt-oss.cpp:79-83`), a parse frink's channel readers
@@ -145,10 +145,9 @@ mod tests {
     /// that does not reason are served.
     #[test]
     fn none_is_refused_for_a_channel_grammar_only() {
-        for channel in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
-            let why = unsupported_none_for(Some(channel)).expect("refused");
-            assert!(why.contains(channel.as_str()), "{why}");
-        }
+        let channel = ReasoningFormat::GptOss;
+        let why = unsupported_none_for(Some(channel)).expect("refused");
+        assert!(why.contains(channel.as_str()), "{why}");
         assert_eq!(unsupported_none_for(Some(ReasoningFormat::Think)), None);
         assert_eq!(unsupported_none_for(None), None);
     }

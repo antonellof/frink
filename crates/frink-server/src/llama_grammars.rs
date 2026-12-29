@@ -458,6 +458,11 @@ fn checked_in_grammars_match_libllama() {
             "seed_oss",
         ),
         (
+            include_str!("../tests/llama_grammars/muse-glimmer-1.5.jinja"),
+            include_str!("../tests/llama_grammars/muse-glimmer-1.5.json"),
+            "muse_glimmer",
+        ),
+        (
             include_str!("../tests/llama_grammars/IFM-K2-Horizon.jinja"),
             include_str!("../tests/llama_grammars/IFM-K2-Horizon.json"),
             "k2_horizon",
@@ -556,9 +561,6 @@ const FREE: &[&str] = &[
     "deepseek-ai-DeepSeek-V3.1",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
-    "muse-glimmer-1.5",
-    "muse-glimmer",
-    "muse-spark",
     "tencent-Hy3",
     "thinkingmachines-Inkling-2-Small",
     "thinkingmachines-Inkling",

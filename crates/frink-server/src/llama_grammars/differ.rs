@@ -344,6 +344,8 @@ pub(super) const DIFFER: &[&str] = &[
     "seed_oss/continue: answer, required: only one of the two waits for a trigger",
     "seed_oss/continue: thought and answer, required: only one of the two waits for a trigger",
     "seed_oss/continue: closed thought, required: only one of the two waits for a trigger",
+    "muse_glimmer/schema: integer range: free",
+    "muse_glimmer/named: \" to=\": only theirs takes 'g'",
     "k2_horizon/schema: integer range: free",
     "k2_horizon/required: only one of the two waits for a trigger",
     "k2_horizon/required, one call: only one of the two waits for a trigger",

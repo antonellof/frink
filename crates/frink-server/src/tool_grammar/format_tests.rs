@@ -31,6 +31,7 @@ fn prompt_of(format: ToolCallFormat) -> &'static str {
         ToolCallFormat::FunctionaryV32 => crate::policy::parser::recipient::PROMPT,
         ToolCallFormat::Olala => "<|im_start|>assistant<|channel_start|>analysis<|content|>",
         ToolCallFormat::Gemma4 => gemma::PROMPT,
+        ToolCallFormat::MuseGlimmer => crate::policy::parser::muse::PROMPT,
         _ => "",
     }
 }
@@ -190,6 +191,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
                     | ToolCallFormat::FunctionaryV31
                     | ToolCallFormat::Solar
                     | ToolCallFormat::Olala
+                    | ToolCallFormat::MuseGlimmer
                     | ToolCallFormat::SeedOss
                     | ToolCallFormat::K2Horizon
                     | ToolCallFormat::FunctionaryV32
@@ -277,16 +279,18 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
                 | ToolCallFormat::GptOss
                 | ToolCallFormat::Gemma4
                 | ToolCallFormat::Olala
+                | ToolCallFormat::MuseGlimmer
                 | ToolCallFormat::FunctionaryV32
         );
         assert_eq!(any.is_awaiting_trigger(), !eager, "{format:?}");
         assert!(!any.allows_eog(), "{format:?}: nothing has been called yet");
         let mut prose = (*any).clone();
-        // A forced gpt-oss or Gemma 4 turn has no text but its thought.
+        // A forced gpt-oss, Muse or Gemma 4 turn has no text but its thought.
         let text = match format {
-            ToolCallFormat::GptOss | ToolCallFormat::Gemma4 | ToolCallFormat::FunctionaryV32 => {
-                sample.prose
-            }
+            ToolCallFormat::GptOss
+            | ToolCallFormat::Gemma4
+            | ToolCallFormat::MuseGlimmer
+            | ToolCallFormat::FunctionaryV32 => sample.prose,
             _ => "I do not think a tool is needed here.",
         };
         prose

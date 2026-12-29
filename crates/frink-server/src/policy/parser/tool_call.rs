@@ -27,7 +27,7 @@
 //! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
 //! | MiniMax-M1 | `<tool_calls>`, one `{…}` per line, `</tool_calls>` |
 //! | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>` |
-//! | muse-glimmer | `<\|start\|>assistant to=tool<\|message\|><atem:function_calls>…<\|eot\|>` |
+//! | Muse | `<\|start\|>assistant to=name<\|message\|><atem:function_calls>\n<atem:invoke name="name">\n<atem:parameter name="key">value</atem:parameter>\n</atem:invoke>\n</atem:function_calls>` |
 //! | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>` |
 //!
 //! Two of these are *not* variations on the others, and both were
@@ -40,12 +40,9 @@
 //! objects nest tags, arrays repeat `<item>` -- typed from the tool's
 //! schema at every nesting level.
 //!
-//! **muse-glimmer wraps its calls in a channel**. The invoke/parameter
-//! block is ordinary, but it only *counts* inside a channel addressed
-//! to a tool ([`ToolCallFormat::MuseGlimmer`]); the same block written
-//! in an answer to the user -- the system prompt's own example, echoed
-//! back -- is text. Everything else the model says in a tool channel is
-//! dropped, because the template puts nothing else there.
+//! **Muse heads its calls**. The invoke/parameter block is ordinary, but
+//! it is a call only in a message for a tool ([`super::muse`]); the same
+//! block in an answer is text. So the header opens the call.
 //!
 //! # Why the XML-ish families need a schema
 //!
@@ -94,13 +91,9 @@ use crate::policy::parser::lfm2;
 use crate::policy::parser::minicpm5;
 use crate::policy::parser::ministral3;
 use crate::policy::parser::mistral_small;
-use crate::policy::parser::reasoning::{
-    atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
-    AtemBoundary, ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
-};
 use crate::policy::parser::solar;
 use crate::policy::parser::value_types::{Kind, Types};
-use crate::policy::parser::{cohere, headed, olala, recipient};
+use crate::policy::parser::{cohere, headed, muse, olala, recipient};
 
 /// One recognized call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,8 +209,8 @@ pub enum ToolCallFormat {
     GptOss,
     /// Gemma 4's `call:name{…}` form.
     Gemma4,
-    /// muse-glimmer's ATEM channel grammar around an
-    /// `<atem:invoke>`/`<atem:parameter>` block.
+    /// Muse Glimmer's and Muse Spark's message for a tool. The template
+    /// selects it ([`super::muse`]).
     MuseGlimmer,
     /// Inkling's call block, read by [`super::inkling`]. The reasoning
     /// stage ([`super::ReasoningFormat::Inkling`]) decides which blocks
@@ -278,7 +271,7 @@ pub const TOOL_MARKERS: [&str; 29] = [
     "<|channel|>",
     "<|tool_call>",
     "to=functions.",
-    "<atem:function_calls>",
+    muse::CALL_OPEN,
     inkling::TOOL_JSON,
     kimi::SECTION_OPEN,
     kimi::CALL_OPEN,
@@ -467,10 +460,7 @@ impl ToolCallFormat {
             // opens ordinary messages -- there is no marker that means
             // "tool call" on its own.
             ToolCallFormat::GptOss => None,
-            // Nor does muse-glimmer have one: `<atem:function_calls>`
-            // is a tool call only inside a tool channel, and the same
-            // text in an answer is prose. A checkpoint anchor set on it
-            // would fire on the model quoting its own instructions.
+            // A thought and an answer open the same way.
             ToolCallFormat::MuseGlimmer => None,
             // `<|message_model|>` opens every block, and the marker
             // that makes one a call comes after a name.
@@ -572,19 +562,8 @@ impl ToolCallFormat {
                 | ToolCallFormat::Solar
                 | ToolCallFormat::Olala
                 | ToolCallFormat::FunctionaryV32
+                | ToolCallFormat::MuseGlimmer
         )
-    }
-
-    /// Whether this format's parser has to be told where the turn
-    /// started.
-    ///
-    /// Only the channel grammar does: muse-glimmer's templated prompt
-    /// ends *inside* an assistant channel header, so a parser reading
-    /// the raw turn bytes must start header-open. Downstream of the
-    /// reasoning parser it must not -- that parser delivers tool slices
-    /// with their full headers already attached.
-    pub fn accepts_header_open(self) -> bool {
-        matches!(self, ToolCallFormat::MuseGlimmer)
     }
 
     /// This format's framing, the one description both the reader and
@@ -640,29 +619,27 @@ impl ToolCallFormat {
                 trim_newlines: TrimStyle::None,
                 // An element the schema never mentioned reaches
                 // `parse_loose` there.
-                undeclared: Undeclared::Loose,
             },
             // The call's JSON sits between these two; the header and
             // the name before the first are `super::inkling`'s.
             ToolCallFormat::Inkling => Markers::block(inkling::TOOL_JSON, inkling::END),
             ToolCallFormat::MuseGlimmer => Markers {
-                open: "<atem:function_calls>",
-                close: "</atem:function_calls>",
+                open: muse::CALL_OPEN,
+                close: muse::BLOCK.1,
                 invoke: Some(TagGrammar {
-                    open: "<atem:invoke",
+                    open: muse::INVOKE.0,
                     name: NameStyle::Attribute,
-                    close: "</atem:invoke>",
+                    close: muse::INVOKE.1,
                 }),
                 param: Some(TagGrammar {
-                    open: "<atem:parameter",
+                    open: muse::PARAM.0,
                     name: NameStyle::Attribute,
-                    close: "</atem:parameter>",
+                    close: muse::PARAM.1,
                 }),
                 value_close: None,
                 // "spaces for string values are not stripped" is the
                 // chat template's own words.
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::String,
             },
             ToolCallFormat::Qwen3Coder => Markers {
                 open: "<tool_call>",
@@ -679,7 +656,6 @@ impl ToolCallFormat {
                 }),
                 value_close: Some("\n</parameter>\n"),
                 trim_newlines: TrimStyle::One,
-                undeclared: Undeclared::Loose,
             },
             ToolCallFormat::MiniMax => Markers {
                 open: "<minimax:tool_call>",
@@ -696,7 +672,6 @@ impl ToolCallFormat {
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::Loose,
             },
             ToolCallFormat::K2Horizon => Markers {
                 open: k2_horizon::SECTION.0,
@@ -716,7 +691,6 @@ impl ToolCallFormat {
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::Loose,
             },
             ToolCallFormat::SeedOss => Markers {
                 open: SEED_OPEN,
@@ -733,7 +707,6 @@ impl ToolCallFormat {
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::Loose,
             },
             // No block stands around the calls, so the call is the block.
             ToolCallFormat::MiniCpm5 => Markers {
@@ -751,7 +724,6 @@ impl ToolCallFormat {
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::Loose,
             },
             ToolCallFormat::DeepSeekV32 => Markers {
                 open: "<｜DSML｜function_calls>",
@@ -768,7 +740,6 @@ impl ToolCallFormat {
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::Loose,
             },
             ToolCallFormat::DeepSeekV4 => Markers {
                 open: "<｜DSML｜tool_calls>",
@@ -789,7 +760,6 @@ impl ToolCallFormat {
                 }),
                 value_close: None,
                 trim_newlines: TrimStyle::None,
-                undeclared: Undeclared::Loose,
             },
         }
     }
@@ -859,16 +829,6 @@ pub(crate) enum TrimStyle {
     One,
 }
 
-/// What a parameter the request's schema never mentioned is worth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Undeclared {
-    /// Guess from the text: a number if it reads as one, and so on.
-    Loose,
-    /// A string, always. muse-glimmer's template says so, and guessing
-    /// against it turns an undeclared `007` into `7`.
-    String,
-}
-
 /// One format's framing, as data.
 ///
 /// This is the single description of a wire format in this server: the
@@ -888,7 +848,6 @@ pub(crate) struct Markers {
     /// ([`ToolCallParser::value_end`]).
     pub(crate) value_close: Option<&'static str>,
     pub(crate) trim_newlines: TrimStyle,
-    pub(crate) undeclared: Undeclared,
 }
 
 impl Markers {
@@ -900,22 +859,8 @@ impl Markers {
             param: None,
             value_close: None,
             trim_newlines: TrimStyle::None,
-            undeclared: Undeclared::Loose,
         }
     }
-}
-
-/// Which ATEM channel the muse-glimmer parser is inside.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Channel {
-    /// Outside a channel, or inside one addressed to the user: text.
-    Text,
-    /// Inside a `to=self` channel: reasoning the tool parser has no
-    /// business emitting. Only reached when no reasoning parser is
-    /// stacked above, which is exactly when it must be swallowed.
-    Skip,
-    /// Inside a channel addressed to a tool: ATEM markup, executed.
-    Tool,
 }
 
 /// Parses one response's tool calls.
@@ -943,20 +888,6 @@ pub struct ToolCallParser {
     /// The invoke grammars: whether a block has opened and not closed, so
     /// that a further invoke in it is a call.
     in_block: bool,
-    /// muse-glimmer only: whether this parser reads the raw turn, whose
-    /// prompt ended inside a channel header.
-    header_open: bool,
-    /// muse-glimmer only: the channel the stream is in.
-    channel: Channel,
-    /// muse-glimmer only: whether the `<|start|>` at the head of the
-    /// buffer is the seed rather than model output, and so must be
-    /// dropped rather than delivered if it turns out not to be a
-    /// header.
-    synthetic_open: bool,
-    /// muse-glimmer only: whether a channel boundary cut an invoke in
-    /// half. What follows is that broken channel's markup residue, not
-    /// content, until the first character that cannot be residue.
-    truncated_channel: bool,
     /// Llama 3 only: where its reader is.
     llama: llama::Place,
     /// Inkling only: the call-block reader.
@@ -979,9 +910,6 @@ pub struct ToolCallParser {
     dropped: usize,
     /// [`Self::finish`] was called: nothing more arrives.
     ended: bool,
-    /// muse-glimmer: who the open channel is for, until a call in it has
-    /// opened.
-    recipient: Option<String>,
 }
 
 #[derive(Debug)]
@@ -996,27 +924,6 @@ struct OpenCall {
 
 impl ToolCallParser {
     pub fn new(format: ToolCallFormat, tools: Vec<ToolSchema>) -> Self {
-        ToolCallParser::with_header_open(format, tools, false)
-    }
-
-    /// A parser told where the turn started.
-    ///
-    /// Pass `header_open` for a muse-glimmer checkpoint whose raw turn
-    /// bytes reach this parser directly -- the template's prompt ends
-    /// with `<|start|>assistant`, so the model's first token continues
-    /// a header nobody sent us. A synthetic `<|start|>` is seeded so
-    /// those bytes go through the ordinary full-header machinery
-    /// instead of a second guessing path; if the candidate turns out
-    /// not to be a header, the seed is dropped rather than emitted.
-    ///
-    /// Every other format ignores the flag
-    /// ([`ToolCallFormat::accepts_header_open`]).
-    pub fn with_header_open(
-        format: ToolCallFormat,
-        tools: Vec<ToolSchema>,
-        header_open: bool,
-    ) -> Self {
-        let header_open = header_open && format.accepts_header_open();
         ToolCallParser {
             format,
             markers: format.markers(),
@@ -1024,21 +931,13 @@ impl ToolCallParser {
                 .into_iter()
                 .map(|tool| (tool.name.clone(), tool))
                 .collect(),
-            buffer: if header_open {
-                ATEM_START.to_string()
-            } else {
-                String::new()
-            },
+            buffer: String::new(),
             emitted: 0,
             last_has_id: false,
             last_is_cut: false,
             open: None,
             m3_in_block: false,
             in_block: false,
-            header_open,
-            channel: Channel::Text,
-            synthetic_open: header_open,
-            truncated_channel: false,
             llama: llama::Place::default(),
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
@@ -1050,7 +949,6 @@ impl ToolCallParser {
             dropping: false,
             dropped: 0,
             ended: false,
-            recipient: None,
         }
     }
 
@@ -1134,14 +1032,8 @@ impl ToolCallParser {
         if self.tools.is_empty() && !self.format.heads_text() {
             return (text.to_string(), Vec::new());
         }
-        // muse-glimmer takes no such shortcut: its channel layer
-        // classifies text as well as calls, and a `to=self` body with
-        // no ATEM block in it would otherwise be handed to the client
-        // as the answer.
-        if matches!(
-            self.format,
-            ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss | ToolCallFormat::Llama3
-        ) || self.format.reads_whole_reply()
+        if matches!(self.format, ToolCallFormat::GptOss | ToolCallFormat::Llama3)
+            || self.format.reads_whole_reply()
         {
             return self.replay_streaming(text);
         }
@@ -1201,7 +1093,6 @@ impl ToolCallParser {
             // Two grammars whose structure is not a marker pair: they
             // drive their own scan.
             ToolCallFormat::MiniMaxM3 => self.drain_m3(&mut events),
-            ToolCallFormat::MuseGlimmer => self.drain_muse(&mut events),
             ToolCallFormat::Llama3 => self.drain_llama(false, &mut events),
             ToolCallFormat::Inkling => {
                 let chunk = std::mem::take(&mut self.buffer);
@@ -1301,9 +1192,11 @@ impl ToolCallParser {
             self.harmony.finish(&mut events);
             return events;
         }
-        if self.format == ToolCallFormat::MuseGlimmer {
-            self.finish_muse(&mut events);
-            return events;
+        if self.format == ToolCallFormat::MuseGlimmer && self.open.is_none() {
+            if let Some(name) = muse::called(&self.buffer).map(str::to_string) {
+                self.end_cut_message(name, &mut events);
+                return events;
+            }
         }
         if self.format == ToolCallFormat::Inkling {
             let found = self.inkling.finish();
@@ -1446,10 +1339,7 @@ impl ToolCallParser {
     fn invoke_opener(&self) -> Option<usize> {
         let open = self.markers.invoke?.open;
         let at = self.buffer.find(open)?;
-        let bare = matches!(
-            self.format,
-            ToolCallFormat::MuseGlimmer | ToolCallFormat::Qwen3Coder
-        );
+        let bare = self.format == ToolCallFormat::Qwen3Coder;
         let in_block = self.in_block && !self.buffer[..at].contains(self.markers.close);
         (bare || in_block).then_some(at)
     }
@@ -1465,7 +1355,7 @@ impl ToolCallParser {
     fn emit_text(&mut self, text: String, events: &mut Vec<ToolCallEvent>) {
         let calls_end_it = matches!(
             self.format,
-            ToolCallFormat::Gemma4 | ToolCallFormat::K2Horizon
+            ToolCallFormat::Gemma4 | ToolCallFormat::K2Horizon | ToolCallFormat::MuseGlimmer
         );
         if calls_end_it && self.emitted > 0 {
             return;
@@ -1563,7 +1453,6 @@ impl ToolCallParser {
             }
             return true;
         };
-        let name = self.canonical_name(name);
         let index = self.emitted;
         self.open = Some(OpenCall {
             index,
@@ -1793,7 +1682,10 @@ impl ToolCallParser {
         }
         if matches!(
             self.format,
-            ToolCallFormat::Qwen3Coder | ToolCallFormat::Ling3 | ToolCallFormat::K2Horizon
+            ToolCallFormat::Qwen3Coder
+                | ToolCallFormat::Ling3
+                | ToolCallFormat::K2Horizon
+                | ToolCallFormat::MuseGlimmer
         ) {
             let declared = self.tools.get(tool).and_then(|t| {
                 let document = t.parameters.as_ref()?;
@@ -1824,9 +1716,6 @@ impl ToolCallParser {
             }
         }
         let declared = self.tools.get(tool).and_then(|t| t.parameter_type(key));
-        if declared.is_none() && self.markers.undeclared == Undeclared::String {
-            return Value::String(trimmed.to_string());
-        }
         convert_declared(trimmed, declared.as_deref())
     }
 
@@ -2003,11 +1892,7 @@ impl ToolCallParser {
     /// grammar, so a streamed response and a buffered one cannot
     /// disagree about what the model said.
     fn replay_streaming(&self, text: &str) -> (String, Vec<ToolCall>) {
-        let mut parser = ToolCallParser::with_header_open(
-            self.format,
-            self.tools.values().cloned().collect(),
-            self.header_open,
-        );
+        let mut parser = ToolCallParser::new(self.format, self.tools.values().cloned().collect());
         let mut events = parser.push(text);
         events.extend(parser.finish());
 
@@ -2174,26 +2059,6 @@ impl ToolCallParser {
         offers(&self.tools, name)
     }
 
-    /// Normalize an invoke's function name before it is reported.
-    ///
-    /// muse-glimmer's template renders a bare-name tool's recipient
-    /// namespace as `name.*`, so the model writes
-    /// `get_weather.get_weather`. Collapsing the doubled form to the
-    /// registered head is what makes such a call executable -- but
-    /// never when the doubled form is itself a registered tool, and
-    /// never for a genuinely namespaced `weather.get`.
-    fn canonical_name(&self, name: String) -> String {
-        if self.format != ToolCallFormat::MuseGlimmer {
-            return name;
-        }
-        if let Some((head, tail)) = name.split_once('.') {
-            if head == tail && self.tools.contains_key(head) && !self.tools.contains_key(&name) {
-                return head.to_string();
-            }
-        }
-        name
-    }
-
     // ---- MiniMax-M3: a namespaced recursive element grammar ----
 
     /// Scan the buffer for M3 wrappers, emitting one call per complete
@@ -2353,309 +2218,6 @@ impl ToolCallParser {
         let props = params.map(|schema| schema.get("properties").unwrap_or(schema));
         let value = m3_args_from_items(items, props, params);
         serde_json::to_string(&value).unwrap_or_else(|_| "{}".into())
-    }
-
-    // ---- muse-glimmer: an ATEM channel around an invoke block ----
-
-    /// Run the channel layer, which decides what the invoke machinery
-    /// is even allowed to look at.
-    fn drain_muse(&mut self, events: &mut Vec<ToolCallEvent>) {
-        while !self.buffer.is_empty() {
-            let progressed = match self.channel {
-                Channel::Text => self.muse_text(events),
-                Channel::Skip => self.muse_skip(),
-                Channel::Tool => self.muse_tool(events),
-            };
-            if !progressed {
-                break;
-            }
-        }
-    }
-
-    /// Outside a tool channel: stream text and watch for a header.
-    fn muse_text(&mut self, events: &mut Vec<ToolCallEvent>) -> bool {
-        if self.truncated_channel {
-            // A broken channel's trailing markup is dropped BY SHAPE --
-            // closing tags and whitespace -- and the mark clears at the
-            // first character that cannot be residue. Waiting for a
-            // later boundary instead would swallow the turn's real
-            // reply, which on this wire arrives immediately.
-            let (consumed, decided) = atem_residue_end(&self.buffer);
-            if consumed > 0 {
-                self.buffer.drain(..consumed);
-            }
-            if !decided {
-                return false;
-            }
-            self.truncated_channel = false;
-            return true;
-        }
-        let Some(boundary) = atem_boundary(&self.buffer) else {
-            let hold = atem_hold_len(&self.buffer);
-            let split = floor_char_boundary(&self.buffer, self.buffer.len() - hold);
-            if split == 0 {
-                return false;
-            }
-            let text: String = self.buffer.drain(..split).collect();
-            events.push(ToolCallEvent::Text(text));
-            return false;
-        };
-        let at = boundary.at();
-        if at > 0 {
-            let text: String = self.buffer.drain(..at).collect();
-            events.push(ToolCallEvent::Text(text));
-            return true;
-        }
-        match boundary {
-            // A terminator with no channel to close is protocol debris.
-            AtemBoundary::Closer { token, .. } => {
-                self.buffer.drain(..token.len());
-                true
-            }
-            AtemBoundary::Switch(switch) => {
-                self.buffer.drain(..switch.end);
-                self.enter_recipient(&switch.recipient);
-                true
-            }
-            AtemBoundary::Start { .. } => self.muse_header(events),
-        }
-    }
-
-    /// Read the channel header the buffer opens with.
-    fn muse_header(&mut self, events: &mut Vec<ToolCallEvent>) -> bool {
-        let synthetic = self.synthetic_open;
-        let message = self.buffer.find(ATEM_MESSAGE);
-        // A control token inside the candidate settles it at once:
-        // headers never contain one, so this `<|start|>` is text.
-        if atem_marker_inside(
-            &self.buffer,
-            ATEM_START.len(),
-            message.unwrap_or(self.buffer.len()),
-        ) {
-            self.release_start(synthetic, events);
-            return true;
-        }
-        match message {
-            // Too far away to belong to this marker: a stray literal
-            // `<|start|>`, junk, then the next segment's real header.
-            Some(message) if message - ATEM_START.len() > ATEM_HEADER_SPAN => {
-                self.release_start(synthetic, events);
-                true
-            }
-            Some(message) => {
-                let recipient = atem_recipient(&self.buffer[ATEM_START.len()..message])
-                    .unwrap_or_else(|| "user".into());
-                self.synthetic_open = false;
-                self.buffer.drain(..message + ATEM_MESSAGE.len());
-                self.enter_recipient(&recipient);
-                true
-            }
-            None => {
-                // Held while it could still become a header, with slack
-                // for a `<|message|>` mid-arrival; past that bound it
-                // cannot open one any more and is released as text, so
-                // a degenerate wire neither stalls nor eats the turn.
-                if self.buffer.len() > ATEM_START.len() + ATEM_HEADER_SPAN + ATEM_MESSAGE.len() {
-                    self.release_start(synthetic, events);
-                    return true;
-                }
-                false
-            }
-        }
-    }
-
-    /// Give up on a `<|start|>` that opens no header. The synthetic
-    /// seed is dropped rather than delivered: the model never wrote it.
-    fn release_start(&mut self, synthetic: bool, events: &mut Vec<ToolCallEvent>) {
-        if !synthetic {
-            events.push(ToolCallEvent::Text(ATEM_START.to_string()));
-        }
-        self.synthetic_open = false;
-        self.buffer.drain(..ATEM_START.len());
-    }
-
-    /// Inside a `to=self` channel: swallow the body.
-    fn muse_skip(&mut self) -> bool {
-        match atem_boundary(&self.buffer) {
-            None => {
-                let hold = atem_hold_len(&self.buffer);
-                let split = floor_char_boundary(&self.buffer, self.buffer.len() - hold);
-                self.buffer.drain(..split);
-                false
-            }
-            Some(boundary) => {
-                // Drop the body; the boundary itself is handled by text
-                // mode, exactly as if the channel had been one.
-                self.buffer.drain(..boundary.at());
-                self.channel = Channel::Text;
-                true
-            }
-        }
-    }
-
-    /// Inside a tool channel: the body up to the next channel boundary
-    /// belongs to the invoke machinery.
-    fn muse_tool(&mut self, events: &mut Vec<ToolCallEvent>) -> bool {
-        let Some(boundary) = atem_boundary(&self.buffer) else {
-            let hold = atem_hold_len(&self.buffer);
-            let split = floor_char_boundary(&self.buffer, self.buffer.len() - hold);
-            if split == 0 {
-                return false;
-            }
-            return self.run_atem_machinery(split, events);
-        };
-        let at = boundary.at();
-        if self.run_atem_machinery(at, events) {
-            // The machinery stops after each call, so a second block
-            // before the same boundary must get its turn rather than
-            // being written off as debris.
-            return true;
-        }
-        // Inert: nothing before the boundary the machinery can consume.
-        // Close a mid-flight invoke here rather than letting the next
-        // channel's call merge into it, then leave the channel; the
-        // residue ahead of the boundary is markup debris and goes with
-        // it.
-        self.finalize_truncated_invoke(events);
-        match boundary {
-            AtemBoundary::Closer { token, .. } => {
-                self.buffer.drain(..at + token.len());
-                self.channel = Channel::Text;
-            }
-            AtemBoundary::Switch(switch) => {
-                self.buffer.drain(..switch.end);
-                self.enter_recipient(&switch.recipient);
-            }
-            AtemBoundary::Start { .. } => {
-                self.buffer.drain(..at);
-                self.channel = Channel::Text;
-            }
-        }
-        true
-    }
-
-    /// Feed the first `prefix_len` bytes of the buffer through the
-    /// ordinary invoke/parameter machinery, keeping the rest buffered
-    /// behind it. Returns whether it consumed anything.
-    ///
-    /// Text the machinery releases inside a tool channel is dropped:
-    /// only tool-recipient markup is executed, and the template puts
-    /// nothing else in such a channel.
-    fn run_atem_machinery(&mut self, prefix_len: usize, events: &mut Vec<ToolCallEvent>) -> bool {
-        let remainder = self.buffer.split_off(prefix_len);
-        let before = self.buffer.len();
-        let mut scratch = Vec::new();
-        loop {
-            let progressed = if self.open.is_some() {
-                self.step_open_call(&mut scratch)
-            } else {
-                self.step_idle(&mut scratch)
-            };
-            if !progressed {
-                break;
-            }
-        }
-        let consumed = self.buffer.len() != before;
-        self.buffer.push_str(&remainder);
-        if !scratch.is_empty() {
-            self.recipient = None;
-        }
-        events.extend(
-            scratch
-                .into_iter()
-                .filter(|event| !matches!(event, ToolCallEvent::Text(_))),
-        );
-        consumed
-    }
-
-    /// Close a call whose channel ended mid-arguments. One the reply
-    /// itself ends in stays open (`end_cut_call`).
-    ///
-    /// Its `CallStart` has already gone out, so the client is holding a
-    /// half-written arguments object. Closing it here is what keeps the
-    /// fragments it received concatenating to valid JSON; dropping the
-    /// call instead would leave that client parsing an unterminated
-    /// object forever, and reusing its ordinal would merge the next
-    /// channel's call into this one.
-    fn finalize_truncated_invoke(&mut self, events: &mut Vec<ToolCallEvent>) {
-        let Some(open) = self.open.take() else {
-            return;
-        };
-        let arguments = close_ledger(&open);
-        events.push(ToolCallEvent::CallArguments {
-            index: open.index,
-            fragment: if open.started {
-                "}".into()
-            } else {
-                "{}".into()
-            },
-        });
-        events.push(ToolCallEvent::CallEnd {
-            index: open.index,
-            arguments,
-        });
-        self.emitted = open.index + 1;
-        self.truncated_channel = true;
-    }
-
-    /// End of stream for the channel format.
-    fn finish_muse(&mut self, events: &mut Vec<ToolCallEvent>) {
-        if let Some(open) = self.open.take() {
-            self.end_cut_call(open, events);
-            self.truncated_channel = true;
-        } else if self.channel == Channel::Tool {
-            self.end_cut_channel(events);
-        }
-        let mut residual = std::mem::take(&mut self.buffer);
-        let channel = self.channel;
-        let synthetic = self.synthetic_open;
-        let truncated = self.truncated_channel;
-        self.buffer = if self.header_open {
-            ATEM_START.to_string()
-        } else {
-            String::new()
-        };
-        self.channel = Channel::Text;
-        self.synthetic_open = self.header_open;
-        self.truncated_channel = false;
-        if channel != Channel::Text || truncated {
-            // Whatever is left is the inside of a channel that never
-            // closed: markup, or a body meant for somebody who is not
-            // the client.
-            return;
-        }
-        if let Some(at) = residual.rfind(ATEM_START) {
-            if atem_header_begins(&residual[at + ATEM_START.len()..], synthetic) {
-                residual.truncate(at);
-            }
-        }
-        if synthetic {
-            if let Some(rest) = residual.strip_prefix(ATEM_START) {
-                residual = rest.to_string();
-            }
-        }
-        // Any other `<|start|>` without a `<|message|>` is not a header:
-        // deliver the text, drop only the markers.
-        residual = residual.replace(ATEM_START, "");
-        for token in ATEM_CLOSING_TOKENS {
-            residual = residual.replace(token, "");
-        }
-        if self.emitted > 0 && residual.trim().is_empty() {
-            return;
-        }
-        if !residual.is_empty() {
-            events.push(ToolCallEvent::Text(residual));
-        }
-    }
-
-    /// Enter the channel a header just named.
-    fn enter_recipient(&mut self, recipient: &str) {
-        self.recipient = Some(recipient.to_string());
-        self.channel = match recipient {
-            "self" => Channel::Skip,
-            "user" => Channel::Text,
-            _ => Channel::Tool,
-        };
     }
 }
 
@@ -3112,47 +2674,6 @@ fn m3_union_leaf(raw: &str, subs: &[Value]) -> Value {
         }
     }
     Value::String(raw.to_string())
-}
-
-/// The ATEM closing tags a broken-off invoke leaves behind.
-const ATEM_CLOSING_MARKUP: [&str; 3] = [
-    "</atem:parameter>",
-    "</atem:invoke>",
-    "</atem:function_calls>",
-];
-
-/// How much of `text` is the leading run of ATEM closing markup, and
-/// whether the scan *decided*.
-///
-/// `false` means the buffer ends inside the run or on a partial tag, so
-/// more input is needed. The cost of dropping by shape is stated: a
-/// reply that literally begins with a complete closing tag loses that
-/// tag. Partial-tag-shaped prose is held and released intact, so no
-/// ordinary word is ever eaten -- only a verbatim full tag immediately
-/// after a truncated invoke, which is indistinguishable from the
-/// residue this exists to drop.
-fn atem_residue_end(text: &str) -> (usize, bool) {
-    let mut at = 0usize;
-    while at < text.len() {
-        let rest = &text[at..];
-        let ch = rest.chars().next().expect("the slice is non-empty");
-        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
-            at += ch.len_utf8();
-            continue;
-        }
-        if let Some(tag) = ATEM_CLOSING_MARKUP
-            .iter()
-            .find(|tag| rest.starts_with(**tag))
-        {
-            at += tag.len();
-            continue;
-        }
-        if ATEM_CLOSING_MARKUP.iter().any(|tag| tag.starts_with(rest)) {
-            return (at, false);
-        }
-        return (at, true);
-    }
-    (at, false)
 }
 
 fn close_ledger(open: &OpenCall) -> String {
@@ -3675,16 +3196,13 @@ mod tests {
                  ]<]minimax[>[<days>3]<]minimax[>[</days>\
                  ]<]minimax[>[</invoke>]<]minimax[>[</tool_call>"
                 .to_string(),
-            // The ATEM block does not stand alone: muse-glimmer's
-            // channel layer classifies the segment, so the block has to
-            // arrive inside a `to=tool` message or the parser is right
-            // to treat it as text.
-            ToolCallFormat::MuseGlimmer => "assistant to=tool<|message|>\
+            // Without its header the block is text.
+            ToolCallFormat::MuseGlimmer => "<|start|>assistant to=get_weather<|message|>\
                  <atem:function_calls>\
                  <atem:invoke name=\"get_weather\">\
                  <atem:parameter name=\"city\">Rome</atem:parameter>\
                  <atem:parameter name=\"days\">3</atem:parameter>\
-                 </atem:invoke></atem:function_calls><|eot|>"
+                 </atem:invoke></atem:function_calls>"
                 .to_string(),
             ToolCallFormat::MiniMax => "<minimax:tool_call>\
                  <invoke name=\"get_weather\">\
