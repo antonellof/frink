@@ -25,6 +25,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ModelIcon } from "@/components/model-icon";
 import { ModelLabel } from "@/components/model-label";
 import { Progress } from "@/components/ui/progress";
 import { ImageView } from "@/components/ui/image-view";
@@ -252,7 +253,9 @@ function StatLine() {
     >
       {typeof model === "string" ? (
         <span className="flex h-6 min-w-0 items-center gap-1.5 rounded-md bg-inset/60 px-1.5">
-          <Box className="size-3.5 shrink-0" aria-hidden />
+          <ModelIcon model={model} className="size-3.5 rounded-sm">
+            <Box className="size-3.5 shrink-0" aria-hidden />
+          </ModelIcon>
           <ModelLabel id={model} quant />
         </span>
       ) : null}

@@ -31,6 +31,9 @@ Answers show their speed, and your message how fast it was read; a long prompt s
 far it has been read. Conversations are kept by the server. The logo opens the list of them, and the icon at its
 top right closes it.
 
+Models carry their maker's icon. Hugging Face serves it, so it learns which makers'
+models you have; "Icons of model makers" in Settings turns that off.
+
 **Settings**, at the bottom of the sidebar, has the theme, the system prompt, the
 samplers, and a file to move all of it to another browser. The sun or moon beside it
 changes between light and dark.
