@@ -145,10 +145,9 @@ mod tests {
     /// that does not reason are served.
     #[test]
     fn none_is_refused_for_a_channel_grammar_only() {
-        for channel in [ReasoningFormat::GptOss] {
-            let why = unsupported_none_for(Some(channel)).expect("refused");
-            assert!(why.contains(channel.as_str()), "{why}");
-        }
+        let channel = ReasoningFormat::GptOss;
+        let why = unsupported_none_for(Some(channel)).expect("refused");
+        assert!(why.contains(channel.as_str()), "{why}");
         assert_eq!(unsupported_none_for(Some(ReasoningFormat::Think)), None);
         assert_eq!(unsupported_none_for(None), None);
     }
