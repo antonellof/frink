@@ -67,8 +67,9 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 3,
-        "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
+        n, 2,
+        "the unaudited count moved. It was 3 until `qwen4exp` went to its own engine \
+         (`frink_models::models::qwen4exp`, tests/qwen4exp_graphs.rs). It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
          `hunyuan-moe` were admitted with libllama-golden fixtures, 41 until \
@@ -490,8 +491,8 @@ fn the_remaining_work_is_counted() {
     // move, which closed the same day too. Less `minicpm5_moe` and
     // `ricursive` from the 2026-12-02 move, which closed on 2026-12-18,
     // and `clover_moe`, `ergo`, `limite` and `domynedge`, which closed
-    // the same day.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 3);
+    // the same day. Less `qwen4exp`, on its own engine since 2026-12-29.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 2);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1263,9 +1264,11 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 0, 2, 1),
+        (0, 0, 1, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 0, 2, 1) since 2026-12-18, \
+         update this and docs/MODELS.md together. It is (0, 0, 1, 1) since 2026-12-29, \
+         when `qwen4exp` went to its own engine (`frink_models::models::qwen4exp`, \
+         tests/qwen4exp_graphs.rs). It was (0, 0, 2, 1) from 2026-12-18, \
          when `domynedge` closed on its second head width (`frink_models::swa_head_dims`, \
          `frink_models::models::domynedge`, tests/domynedge_graphs.rs). It was \
          (0, 0, 3, 1) for part of that day, after `limite` closed on its dense cross-layer \
@@ -1406,7 +1409,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 3);
+    assert_eq!(fixture + arm + new_code + unknown, 2);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

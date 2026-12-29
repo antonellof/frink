@@ -350,6 +350,7 @@ pub(crate) fn run_generation_emit(
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
         Model::Nemochonk(m) => on_engine!(m, m.bos_id),
+        Model::Qwen4exp(m) => on_engine!(m, m.bos_id),
     };
 
     let mut full = chunks[0].concat();

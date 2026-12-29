@@ -51,6 +51,7 @@ Metal build the line printed at load decides, and gives the reason
 | DeepSeek-V4 (`deepseek4`) | Dedicated engine on the CPU: four hyper-connection residual streams, a sliding window plus compressed blocks of the history (all of the 128-token blocks, or the top-k of the 4-token ones by a lightning indexer), hash-routed first layers. F32, Q8_0 and MXFP4 fixtures match libllama on the first token and the greedy decode, past both kinds of block. Experts stream under `FRINK_EXPERT_CACHE_BYTES`, bit for bit with resident. **No real checkpoint has been run** (V4-Flash is over 150 GB); the commands to check one are in [`plans/deepseek4.md`](plans/deepseek4.md#checking-a-real-checkpoint). Text only, MTP blocks skipped, any `-ngl` above 0 refused, one request at a time |
 | DeepSeek-V4.1 (`deepseek41`) | The DeepSeek-V4 engine, on the CPU: blocks of one or two tokens shared between layers, a candidate selection, and the Engram n-gram memory, whose table stays on disk and is read row by row. F32, Q8_0 and MXFP4 fixtures match libllama on the first token and the greedy decode. Experts stream under `FRINK_EXPERT_CACHE_BYTES`, bit for bit with resident. **No real checkpoint has been run**; what one needs and the commands are in [`plans/deepseek4.md`](plans/deepseek4.md#a-real-file). The limits are DeepSeek-V4's |
 | Mistral 5 Nano and Flash (`nemochonk`) | Dedicated engine on the CPU: three residual streams, gated delta-product recurrent layers beside multi-query attention under a lightning indexer, latent experts with a soft-bounded squared ReLU. F32 and MXFP4 fixtures match libllama on the first token and a 32-step greedy decode, below and far past the indexer's top-k, with the router bias on the score and on the logit. Experts stream under `FRINK_EXPERT_CACHE_BYTES`, bit for bit with resident. The real Nano MXFP4 file matches libllama with the default f16 cache, at KL 0 on a short prompt; past the indexer's top-k it is 1.1e-4 nats off, from tied choices, and with an f32 cache it drifts (both ADR 0009). Flash has not been run ([`plans/nemochonk.md`](plans/nemochonk.md#on-the-real-nano-file)). Text only, the MTP block skipped, any `-ngl` above 0 refused, one request at a time |
+| Qwen4-35B-A3B, Qwen3.8-Flash-Next (`qwen4exp`) | Dedicated engine on the CPU: Qwen3.5's gated delta net and full attention under gated residual streams, block-sparse attention (QSA), an n-gram table that stays on disk and is read row by row, and routed experts. F32 and Q8_0 fixtures match libllama on the first token and a 32-step greedy decode, below and far past the indexer's budget. Experts stream under `FRINK_EXPERT_CACHE_BYTES`, bit for bit with resident. **No real checkpoint has been run**; FP8 weights are refused ([`plans/qwen4exp.md`](plans/qwen4exp.md)). Text only, the MTP block skipped, any `-ngl` above 0 refused, one request at a time |
 | LFM3 (`lfm3`), Bienenelfe-1 (`bienenelfe1`, formerly `kolibri1`) | Bienenelfe-1's router ranks `logits + exp_probs_b` before the sigmoid (`bienenelfe1.cpp:138`); under Metal its biased routing runs on the host. llama.cpp `752103e9` renamed the architecture and still loads a `kolibri1` file (`llama-arch.cpp:194-195`); so does frink |
 | Aion (`aion`) | Qwen3's graph with a per-layer sliding window: the window, one flag per layer and the sliding layers' RoPE base are all required, and the sliding layers rotate with YaRN off, so a file declaring a RoPE scaling is refused by name. Its ten chat markers drop the whitespace after them (`RSTRIP`), as libllama's do |
 | Flint (`flint`) | Which layers rotate is the file's `attention.rope_pattern`, read as llama.cpp's `get_arr` reads it. A file without `attn_sinks`, the QK norms or `attention.rope_pattern`, or with `expert_shared_count = 0` (llama.cpp runs the shared expert anyway), is refused by name |
@@ -74,7 +75,7 @@ comparison against real `libllama`, or a fixture. The list is derived
 from the `crate::models` definitions that state that evidence. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
-Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, the MLA rows and the encoders run on engines of their own and are
+Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
@@ -85,7 +86,7 @@ counted separately. `frink archs` is the authoritative list.
 | Kimi K3 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
-| `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| `grovemoe`, `phi4` | Unaudited; see below |
 | `glm-loop` (GLM-5.4), `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `quark`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi`, `cohere_asr_v2` | Speech models; deferred with the audio scope |
 | `clef2` | A decision head that scores, not a language model; deferred with the encoder and embedding scope |
@@ -438,8 +439,8 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-None of the 3 is a fixture away or a single match arm away; each
-needs code or a reading nobody has done. All 3 have now been read on
+None of the 2 is a fixture away or a single match arm away; each
+needs code or a reading nobody has done. All 2 have now been read on
 both sides. Each
 refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
@@ -448,7 +449,7 @@ line that decides it, so trust `frink -m <file>` over this table.
 |---|---|
 | fixture-away | 0 |
 | one match arm | 0 |
-| new code | 2 |
+| new code | 1 |
 | unknown | 1 |
 
 Upstream keeps adding architectures, so this count rises whenever the
@@ -458,7 +459,6 @@ is the last move's audit).
 
 | Architecture | What is missing |
 |---|---|
-| `qwen4exp` | A gated delta-net over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, `llama-memory-hybrid-idx.h`): a memory class frink does not have, which -- by a block-sparse QSA indexer and a pooled-KV score, the PLE n-gram hash with one constant set per layer -- selects which KV cells each layer reads, so no decoder body can serve it |
 | `grovemoe` | A second expert bank, and llama.cpp's graph and the reference model disagree about it. There is no single graph to match |
 | `phi4` | Not in llama.cpp's `LLM_ARCH_NAMES`, so there is no reference graph to diff against. Frink would admit it as `phi3`'s graph on the assumption that a file spelling it means the same thing, and refuses until a real file settles that |
 

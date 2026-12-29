@@ -11,15 +11,6 @@ use frink_models::capability::unaudited_triage;
 /// the same llama.cpp source file the argument does.
 const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
     (
-        "qwen4exp",
-        "the largest graph upstream has (`src/models/qwen4exp.cpp`, 1297 lines). A \
-         gated delta-net (`:1`, `build_layer_attn_linear`, the fourth caller of the \
-         helper `crate::gdn` serves for the other three) over a hybrid memory INDEX \
-         (`llama-memory-hybrid-idx.h`, a new memory class), with an attention gate, \
-         MoE, and an IMROPE rotation. The delta-net half is the seam frink has; the \
-         memory index is not, and it decides which state a layer reads",
-    ),
-    (
         "grovemoe",
         "a SECOND bank of experts, not just a scale. src/models/grovemoe.cpp:57-59 \
          creates `ffn_gate_chexps` / `ffn_down_chexps` / `ffn_up_chexps` -- `n_expert / \

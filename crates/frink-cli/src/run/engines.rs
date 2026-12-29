@@ -87,6 +87,28 @@ pub(super) fn run_nemochonk_infer(
     })
 }
 
+/// Qwen4 (`qwen4exp`) via [`frink_models::Qwen4expEngine`], on the
+/// host, its experts streamed when the budget says so.
+pub(super) fn run_qwen4exp_infer(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    let budget = super::expert_cache_budget(file)?;
+    run_token_engine(args, path, file, "Qwen4", |path, args| {
+        let served = frink_models::load_qwen4exp_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Qwen4exp(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Qwen4exp");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype = frink_models::engine_kv_dtype("Qwen4", super::host_kv_types_for(args)?)
+            .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
+        Ok(engine)
+    })
+}
+
 /// The run loop of an engine that takes its prompt through
 /// [`Engine::prefill`] and decodes token by token: one body for every
 /// such engine, `load` being the only part that differs.

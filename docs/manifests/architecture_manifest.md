@@ -128,7 +128,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `qwen35moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen3next` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `clover_moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
-| `qwen4exp` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `gemma4` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `gemma4-assistant` | TextGeneration | GemmaFamily | KvIswa | dedicated |
@@ -162,6 +161,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `raon1` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `xing4_0` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `nemochonk` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `qwen4exp` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `zaya1` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `rwkv6` | TextGeneration | Recurrent | Recurrent | dedicated |
 | `rwkv6qwen2` | TextGeneration | Recurrent | Recurrent | dedicated |

@@ -3,7 +3,7 @@
 //! llama.cpp asks for, or the load stops and names it. The dedicated
 //! engines' loaders (`crate::models`) read their files through these.
 
-use frink_gguf::TensorSource;
+use frink_gguf::{GgufValue, TensorSource};
 
 use super::LoadError;
 
@@ -20,6 +20,26 @@ pub(crate) fn req_u64(file: &impl TensorSource, key: &str) -> Result<u64, LoadEr
 pub(crate) fn req_f32(file: &impl TensorSource, key: &str) -> Result<f32, LoadError> {
     file.metadata_f32(key)
         .ok_or_else(|| LoadError::MissingHparam(key.to_string()))
+}
+
+/// `{arch}.{name}` as an array of integers, each through `read`; `None`
+/// when it is absent.
+pub(crate) fn opt_integers<T>(
+    file: &impl TensorSource,
+    arch: &str,
+    name: &str,
+    read: impl Fn(&GgufValue) -> Option<T>,
+) -> Result<Option<Vec<T>>, LoadError> {
+    let k = format!("{arch}.{name}");
+    match file.metadata(&k) {
+        None => Ok(None),
+        Some(GgufValue::Array(items)) => items
+            .iter()
+            .map(|v| read(v).ok_or_else(|| refuse(arch, format!("`{k}` holds {v:?}"))))
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(other) => Err(refuse(arch, format!("`{k}` is not an array: {other:?}"))),
+    }
 }
 
 /// A tensor's shape against the one `create_tensor` asks for, in ggml

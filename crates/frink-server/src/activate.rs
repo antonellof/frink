@@ -186,6 +186,9 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
+        model::LoadedModel::Qwen4exp(m) => {
+            (Loaded::Generative(Arc::new(Model::Qwen4exp(m))), None, None)
+        }
         // No batcher and no ceiling, and neither is an omission: an
         // encoder has no decode step to share between requests and no
         // KV cache to price a context against. Handing it either would
@@ -262,6 +265,7 @@ pub(crate) fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'sta
         model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
         model::LoadedModel::Deepseek4(_) => Some("DeepSeek-V4"),
         model::LoadedModel::Nemochonk(_) => Some("NemoChonk"),
+        model::LoadedModel::Qwen4exp(_) => Some("Qwen4"),
     }
 }
 

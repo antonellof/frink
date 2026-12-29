@@ -306,8 +306,9 @@ pub fn causal_gqa_attention_row<'a>(
 /// (`s*scale + mv` in the one-chunk flash kernel, `soft_max_ext` off
 /// it), so the bias is NOT multiplied by the score scale. A key outside
 /// `window` is skipped whatever its bias says, and so is one whose bias
-/// is `-inf`. Inkling 2's relative attention and NemoChonk's indexer mask
-/// are the callers (`frink_models::models::{inkling2, nemochonk}`).
+/// is `-inf`. Inkling 2's relative attention and the indexer masks of NemoChonk
+/// and Qwen4 are the callers
+/// (`frink_models::models::{inkling2, nemochonk, qwen4exp}`).
 ///
 /// `graph` picks the arithmetic, as `cparams.flash_attn` does upstream.
 #[allow(clippy::too_many_arguments)]

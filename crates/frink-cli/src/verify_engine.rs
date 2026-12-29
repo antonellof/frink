@@ -307,6 +307,7 @@ fn forced_logits(
             Ok(SelectedEngineKind::Inkling2
                 | SelectedEngineKind::Deepseek4
                 | SelectedEngineKind::Nemochonk
+                | SelectedEngineKind::Qwen4exp
                 | SelectedEngineKind::Mla)
         );
     if !rope.is_empty() && dedicated {
@@ -367,6 +368,18 @@ fn forced_logits(
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Nemochonk(engine) = served else {
             anyhow::bail!("expected NemochonkEngine for a nemochonk checkpoint");
+        };
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return Ok(engine_rows(&engine, prompt, forced));
+    }
+    // And Qwen4.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
+        let budget = crate::run::expert_cache_budget(file)?;
+        let served = frink_models::load_qwen4exp_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Qwen4exp(engine) = served else {
+            anyhow::bail!("expected Qwen4expEngine for a qwen4exp checkpoint");
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;

@@ -411,9 +411,11 @@ slot count and an expected tok/s range from this host's own curve.
 `deepseek41`'s Engram table, larger than its experts, goes through no cache:
 each row a token names is one positional read by the store's own reader.
 `nemochonk` ([`nemochonk.md`](nemochonk.md)) runs on a second one, its
-experts through this store too. Mistral 5 Nano has streamed from its real
-file; no real checkpoint of the other two has been run, and
-`FRINK_EXPERT_GATE_AHEAD=1` is refused on both. Build and verify
+experts through this store too, and `qwen4exp`
+([`qwen4exp.md`](qwen4exp.md)) on a third, its n-gram table read as
+`deepseek41`'s is. Mistral 5 Nano has streamed from its real file; no real
+checkpoint of the others has been run, and `FRINK_EXPERT_GATE_AHEAD=1` is
+refused on all of them. Build and verify
 everything on MoEs that load from real files (OLMoE Q4_0, Qwen1.5-MoE)
 and `test_moe_fixture`.
 

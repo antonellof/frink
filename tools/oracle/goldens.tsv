@@ -259,6 +259,14 @@ fixtures/decode_steps/nemochonk_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=51
 fixtures/decode_steps/nemochonk_logit.txt decode REF_DECODE_STEPS=32 $F/nemochonk_logit_tiny.gguf @GRAPH
 fixtures/decode_steps/nemochonk_logit_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/nemochonk_logit_tiny.gguf @LONG
 fixtures/decode_steps/nemochonk_mxfp4.txt decode REF_DECODE_STEPS=32 $F/nemochonk_mxfp4_tiny.gguf 36 39 28 16 12 11
+fixtures/decode_steps/qwen4exp.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/qwen4exp_tiny.gguf @GRAPH
+fixtures/decode_steps/qwen4exp_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/qwen4exp_tiny.gguf @LONG
+fixtures/decode_steps/qwen4exp_merged.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/qwen4exp_merged_tiny.gguf @GRAPH
+fixtures/decode_steps/qwen4exp_merged_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/qwen4exp_merged_tiny.gguf @LONG
+fixtures/decode_steps/qwen4exp_dense.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/qwen4exp_dense_tiny.gguf @GRAPH
+fixtures/decode_steps/qwen4exp_dense_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/qwen4exp_dense_tiny.gguf @LONG
+fixtures/decode_steps/qwen4exp_long_cut.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=227,3 REF_N_CTX=512 $F/qwen4exp_tiny.gguf @LONG
+fixtures/decode_steps/qwen4exp_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/qwen4exp_q8_tiny.gguf 20 14 27 13 7 11
 fixtures/decode_steps/deepseek41.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek41_tiny.gguf @GRAPH
 fixtures/decode_steps/deepseek41_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG
 fixtures/decode_steps/deepseek41_long_by_one.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG

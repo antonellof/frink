@@ -53,7 +53,9 @@ STEPS = "32"
 # tokens in this configuration and exact in the goldens'.
 LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "deepseek41_q8_tiny", "deepseek41_mxfp4_tiny", "deepseek41_tiny",
-        "nemochonk_tiny", "nemochonk_logit_tiny", "nemochonk_mxfp4_tiny")
+        "nemochonk_tiny", "nemochonk_logit_tiny", "nemochonk_mxfp4_tiny",
+        "qwen4exp_tiny", "qwen4exp_merged_tiny", "qwen4exp_dense_tiny",
+        "qwen4exp_q8_tiny")
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
 # What a run sets on both sides: FRINK_CTK is K's type and FRINK_CTV V's,
 # and frink and the dumper read both. LLAMA_LOGITS_FLASH_ATTN=0 is -fa off.

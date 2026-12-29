@@ -155,6 +155,19 @@ async fn a_nemochonk_gguf_is_served_with_the_engines_own_tokens() {
     )
     .await;
 }
+/// A `qwen4exp` GGUF likewise.
+///
+/// Sabotage: drop the `SelectedEngineKind::Qwen4exp` branch in
+/// `model::load_gguf_file`.
+#[tokio::test]
+async fn a_qwen4exp_gguf_is_served_with_the_engines_own_tokens() {
+    streams_and_serves_its_own_tokens(
+        "qwen4exp_q8",
+        model::load_qwen4exp_checkpoint,
+        Model::Qwen4exp,
+    )
+    .await;
+}
 
 async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
     name: &str,
