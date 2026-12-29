@@ -21,6 +21,15 @@ fn tq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
 fn ptq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
     frink_quant::ternary::dequant_trits(b, frink_quant::ternary::PTQ1_0)
 }
+fn q1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    frink_quant::low_bit::dequant_codes(b, frink_quant::low_bit::LowBit::Q1_0)
+}
+fn q2_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    frink_quant::low_bit::dequant_codes(b, frink_quant::low_bit::LowBit::Q2_0)
+}
+fn tq2_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    frink_quant::low_bit::dequant_codes(b, frink_quant::low_bit::LowBit::Tq2_0)
+}
 
 /// ggml-metal's `dequantize_q4_K`, which every batched kernel reads the
 /// weights through: the high nibbles' `d / 16` is rounded to half. The
@@ -74,7 +83,7 @@ pub(crate) fn matvec_dequant(name: &str, b: &[u8]) -> Option<Vec<f32>> {
 }
 
 /// Every kind with a GEMM, and F32.
-pub(crate) const ALL: [(&str, Dequant); 23] = [
+pub(crate) const ALL: [(&str, Dequant); 26] = [
     ("F32", f32_rows),
     ("Q4_0", frink_quant::dequant_q4_0),
     ("Q4_1", q4_1_half_quotient),
@@ -98,7 +107,20 @@ pub(crate) const ALL: [(&str, Dequant); 23] = [
     ("MXFP4", frink_quant::dequant_mxfp4_gguf),
     ("TQ1_0", tq1_0),
     ("PTQ1_0", ptq1_0),
+    ("Q1_0", q1_0),
+    ("Q2_0", q2_0),
+    ("TQ2_0", tq2_0),
 ];
+
+/// [`ALL`] is every kind with a matvec, so a new kind meets the rule and
+/// the kernels below.
+#[test]
+fn every_matvec_kind_is_listed() {
+    for kind in crate::gpu::MATVEC_KINDS {
+        assert!(ALL.iter().any(|(n, _)| n == kind), "{kind}");
+    }
+    assert_eq!(ALL.len(), crate::gpu::MATVEC_KINDS.len());
+}
 
 pub(crate) fn geometry(name: &str) -> (&'static str, usize, usize) {
     match name {
@@ -224,9 +246,12 @@ fn the_rule_is_ggmls_at_both_edges_for_every_kind() {
     for (name, _) in ALL {
         let min = match name {
             "F32" => 6,
-            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" => 3,
+            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" => 3,
+            "TQ2_0" => 5,
             "TQ1_0" | "PTQ1_0" => usize::MAX,
-            _ => 2,
+            "Q4_0" | "Q4_1" | "Q8_0" | "Q3_K" | "Q5_K" | "Q6_K" | "IQ1_S" | "IQ1_M" | "IQ2_XXS"
+            | "IQ2_XS" | "IQ2_S" | "IQ3_XXS" | "IQ3_S" | "IQ4_XS" | "Q1_0" => 2,
+            other => panic!("{other}: read its minimum from ggml's table"),
         };
         for rows in 1..=40 {
             let want = match rows {

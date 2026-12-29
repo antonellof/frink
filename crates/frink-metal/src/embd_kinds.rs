@@ -38,12 +38,15 @@ pub enum EmbdKind {
     Q4_1,
     Q5_1,
     Tq1_0,
+    Q1_0,
+    Q2_0,
+    Tq2_0,
 }
 
 impl EmbdKind {
     /// Every variant. `every_variant_is_listed_once` holds this to the
     /// exhaustive matches below.
-    pub const ALL: [EmbdKind; 22] = [
+    pub const ALL: [EmbdKind; 25] = [
         EmbdKind::Q8_0,
         EmbdKind::Q4_0,
         EmbdKind::Q5_0,
@@ -66,6 +69,9 @@ impl EmbdKind {
         EmbdKind::Q4_1,
         EmbdKind::Q5_1,
         EmbdKind::Tq1_0,
+        EmbdKind::Q1_0,
+        EmbdKind::Q2_0,
+        EmbdKind::Tq2_0,
     ];
 
     /// The GGUF name of the stored type, as `frink_core::QuantKind::name`
@@ -94,6 +100,9 @@ impl EmbdKind {
             EmbdKind::Q4_1 => "Q4_1",
             EmbdKind::Q5_1 => "Q5_1",
             EmbdKind::Tq1_0 => "TQ1_0",
+            EmbdKind::Q1_0 => "Q1_0",
+            EmbdKind::Q2_0 => "Q2_0",
+            EmbdKind::Tq2_0 => "TQ2_0",
         }
     }
 
@@ -123,6 +132,9 @@ impl EmbdKind {
             EmbdKind::Q4_1 => "q4_1_matvec",
             EmbdKind::Q5_1 => "q5_1_matvec",
             EmbdKind::Tq1_0 => "tq1_0_matvec",
+            EmbdKind::Q1_0 => "q1_0_matvec",
+            EmbdKind::Q2_0 => "q2_0_matvec",
+            EmbdKind::Tq2_0 => "tq2_0_matvec",
         }
     }
 
@@ -151,6 +163,9 @@ impl EmbdKind {
             EmbdKind::Q4_1 => "get_rows_q4_1",
             EmbdKind::Q5_1 => "get_rows_q5_1",
             EmbdKind::Tq1_0 => "get_rows_tq1_0",
+            EmbdKind::Q1_0 => "get_rows_q1_0",
+            EmbdKind::Q2_0 => "get_rows_q2_0",
+            EmbdKind::Tq2_0 => "get_rows_tq2_0",
         }
     }
 
@@ -180,6 +195,9 @@ impl EmbdKind {
             EmbdKind::Q4_1 => "Q4_1Dequant",
             EmbdKind::Q5_1 => "Q5_1Dequant",
             EmbdKind::Tq1_0 => "TQ1_0Dequant",
+            EmbdKind::Q1_0 => "Q1_0Dequant",
+            EmbdKind::Q2_0 => "Q2_0Dequant",
+            EmbdKind::Tq2_0 => "TQ2_0Dequant",
         }
     }
 
@@ -230,7 +248,10 @@ mod tests {
                 | EmbdKind::Iq1M
                 | EmbdKind::Q4_1
                 | EmbdKind::Q5_1
-                | EmbdKind::Tq1_0 => {}
+                | EmbdKind::Tq1_0
+                | EmbdKind::Q1_0
+                | EmbdKind::Q2_0
+                | EmbdKind::Tq2_0 => {}
             }
         }
     }

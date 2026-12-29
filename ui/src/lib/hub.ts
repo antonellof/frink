@@ -108,7 +108,7 @@ function draftKind(path: string): string | null {
 }
 
 /** The formats `GgmlType` names and has no kernel for. */
-const UNREAD = /(?:^|[-_.])((?:p?q2|q1|tq[12])_0|nvfp4)(?=[-_.]|$)/i;
+const UNREAD = /(?:^|[-_.])(pq2_0|nvfp4)(?=[-_.]|$)/i;
 
 export function parseFiles(answer: unknown): RepoFiles {
   const paths: string[] = Array.isArray(answer) ? answer.map((f) => String(f?.path ?? "")) : [];

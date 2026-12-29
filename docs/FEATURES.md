@@ -179,12 +179,13 @@ dense decode token-identical to the CPU are written and `#[ignore]`d
 
 | Status | Kinds |
 |---|---|
-| Parsed and executable | `F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_NL`, `IQ4_XS`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `MXFP4`, `TQ1_0`, `PTQ1_0` |
-| Recognized and sized, refused at execution by name | `I32`, `TQ2_0`, `NVFP4`, `Q1_0`, `Q2_0`, `PQ2_0` |
+| Parsed and executable | `F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_NL`, `IQ4_XS`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `MXFP4`, `TQ1_0`, `TQ2_0`, `PTQ1_0`, `Q1_0`, `Q2_0` |
+| Recognized and sized, refused at execution by name | `I32`, `NVFP4`, `PQ2_0` |
 
-Every weight kind has a matvec and a GEMM kernel on CPU, Metal, CUDA
-and Vulkan ([`KERNELS.md`](KERNELS.md)); `Q8_1` is ggml's activation
-format and marked `n/a`. Some CUDA kernels have not run on a GPU (#405).
+Every weight kind has a matvec and a GEMM kernel on CPU and Metal, and
+all but `Q1_0`, `Q2_0` and `TQ2_0` on CUDA and Vulkan, whose products of
+those three run on the host ([`KERNELS.md`](KERNELS.md)); `Q8_1` is ggml's
+activation format and marked `n/a`. Some CUDA kernels have not run on a GPU (#405).
 
 Metal's MoE id kernels: `mul_mv_id` runs decode and, by
 llama.cpp's rule, a prefill of fewer than 32 tokens, weight rows under
@@ -316,7 +317,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 | Agentic context edits without recompute | **Partial.** The radix prefix cache shares pages and reports `cached_tokens` on the private and batched paths. `acquire_paged_caches` calls `evict` when a request cannot find pages, freeing what no live lease has locked, and retries at once. A changed middle still forces a recompute from that point, because the cache is a prefix tree. |
 | Elastic VRAM re-allocation without restart | **Partial.** `POST /v1/cache/rebuild` re-splits KV pool geometry at runtime. Moving bytes between an expert cache and KV is not implemented. |
 | MXFP4 / BF16 | **Yes**, executable. GGUF-block MXFP4 has Metal and CUDA matvec and GEMM kernels; the safetensors two-buffer form is CPU-only. |
-| NVFP4 / FP8 | **Refused by name, not executed.** NVFP4 is recognized and sized by `frink-gguf` (tag 40) and has no execution path. FP8 is only a KV cache wire (`--ctk fp8`), not a weight format. |
+| NVFP4 / FP8 | **Refused by name, not executed.** NVFP4 is recognized and sized by `frink-gguf` (tag 40) and has no execution path: its files scale every projection by a tensor of its own (`.scale`, one value per expert on a routed layer), which no fused path applies (#1093). FP8 is only a KV cache wire (`--ctk fp8`), not a weight format. |
 | DeepSeek-V4-Flash, V4.1-Flash, GLM-5.2, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2, DeepSeek-V4 and V4.1 match libllama on converter-shaped synthetic files; Kimi K3 has loaders and primitives only. |
 | OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in each family's own wire format. |
 | NVIDIA RTX 30/40/50 | **Runs, correct, behind, and the published receipts are stale.** Receipts on an RTX 3060 and an RTX 3090 (0.17.1 and 0.21.0) and an L40S (0.59.0); correct by `frink verify` and `frink parity`. The RTX receipts read 22x to 43x on prefill and predate the resident prefill and the tensor-core GEMM; the ledger marks every CUDA row stale. The last RTX 3090 prefill number measured after those landed is 4.2x (1932 tok/s against ~8,200), not a receipt. No GPU in CI, and no receipt on this build. |

@@ -26,6 +26,9 @@ fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
         QuantKind::Q4_1,
         QuantKind::Q5_0,
         QuantKind::Q5_1,
+        QuantKind::Q1_0,
+        QuantKind::Q2_0,
+        QuantKind::Tq2_0,
     ];
     #[cfg(target_arch = "x86_64")]
     {
@@ -47,6 +50,9 @@ fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
                 QuantKind::Q6K,
                 QuantKind::Q4_1,
                 QuantKind::Q5_1,
+                QuantKind::Q1_0,
+                QuantKind::Q2_0,
+                QuantKind::Tq2_0,
             ];
             if std::arch::is_aarch64_feature_detected!("i8mm") {
                 return Some((ggml_vectors::AARCH64_I8MM, arm));
@@ -87,18 +93,9 @@ fn every_product_is_libggmls_answer_bit_for_bit() {
     };
     let all = cases(file);
     for &kind in kinds {
-        let name = match kind {
-            QuantKind::Q2K => "q2_K",
-            QuantKind::Q3K => "q3_K",
-            QuantKind::Q4K => "q4_K",
-            QuantKind::Q5K => "q5_K",
-            QuantKind::Q6K => "q6_K",
-            QuantKind::Q4_1 => "q4_1",
-            QuantKind::Q5_0 => "q5_0",
-            _ => "q5_1",
-        };
+        let name = kind.name();
         let mut seen = [0usize; 3];
-        for c in all.iter().filter(|c| c.kind == name) {
+        for c in all.iter().filter(|c| c.kind.eq_ignore_ascii_case(name)) {
             let m = matrix(c, kind);
             if c.routed {
                 check(c, "routed batch", &m.apply_batch_routed(&c.x, c.n, None));

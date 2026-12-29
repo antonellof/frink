@@ -1,5 +1,7 @@
 use super::*;
 use crate::weight_matrix::gpu_backend::{with_gpu_backend_caps, BackendCaps};
+use crate::weight_matrix::quant_kind_for;
+use frink_gguf::GgmlType;
 
 /// Host-fallback cells per (backend, op), and the CPU's `f32` cells.
 ///
@@ -10,15 +12,15 @@ const PINNED: &[(Backend, Op, usize)] = &[
     (Backend::Cpu, Op::Matvec, 1),
     (Backend::Cpu, Op::Gemm, 1),
     (Backend::Cpu, Op::GetRows, 0),
-    (Backend::Cuda, Op::Matvec, 0),
-    (Backend::Cuda, Op::Gemm, 0),
-    (Backend::Cuda, Op::GetRows, 0),
+    (Backend::Cuda, Op::Matvec, 3),
+    (Backend::Cuda, Op::Gemm, 3),
+    (Backend::Cuda, Op::GetRows, 3),
     (Backend::Metal, Op::Matvec, 0),
     (Backend::Metal, Op::Gemm, 0),
     (Backend::Metal, Op::GetRows, 0),
-    (Backend::Vulkan, Op::Matvec, 0),
-    (Backend::Vulkan, Op::Gemm, 0),
-    (Backend::Vulkan, Op::GetRows, 0),
+    (Backend::Vulkan, Op::Matvec, 3),
+    (Backend::Vulkan, Op::Gemm, 3),
+    (Backend::Vulkan, Op::GetRows, 3),
 ];
 
 /// `n/a` is exactly the activation formats' accelerator cells: it can
@@ -391,5 +393,48 @@ fn get_rows_is_the_gather_tables_and_host_elsewhere() {
             frink_vulkan::shaders::matvec_shader(k.name()).is_some(),
             "{k:?}"
         );
+    }
+}
+
+/// A file's tensor type reaches its kind. [`quant_kind_for`] ends in a
+/// wildcard, so a kind missing from it would be refused at load; the
+/// match here has none, so a new kind has to name its type.
+#[test]
+fn every_kind_is_reached_from_its_tensor_type() {
+    for &kind in QuantKind::ALL {
+        let dtype = match kind {
+            QuantKind::Q8_0 => GgmlType::Q8_0,
+            QuantKind::Q4_0 => GgmlType::Q4_0,
+            QuantKind::Q4K => GgmlType::Q4K,
+            QuantKind::Q5K => GgmlType::Q5K,
+            QuantKind::Q6K => GgmlType::Q6K,
+            QuantKind::Q2K => GgmlType::Q2K,
+            QuantKind::Q3K => GgmlType::Q3K,
+            QuantKind::Q4_1 => GgmlType::Q4_1,
+            QuantKind::Q5_0 => GgmlType::Q5_0,
+            QuantKind::Q5_1 => GgmlType::Q5_1,
+            QuantKind::Q8_1 => GgmlType::Q8_1,
+            QuantKind::IQ4NL => GgmlType::IQ4NL,
+            QuantKind::IQ4XS => GgmlType::IQ4XS,
+            QuantKind::IQ1S => GgmlType::IQ1S,
+            QuantKind::IQ2XXS => GgmlType::IQ2XXS,
+            QuantKind::IQ3XXS => GgmlType::IQ3XXS,
+            QuantKind::IQ2XS => GgmlType::IQ2XS,
+            QuantKind::IQ2S => GgmlType::IQ2S,
+            QuantKind::IQ3S => GgmlType::IQ3S,
+            QuantKind::IQ1M => GgmlType::IQ1M,
+            QuantKind::Mxfp4Gguf => GgmlType::MXFP4,
+            QuantKind::Tq1_0 => GgmlType::TQ1_0,
+            QuantKind::Ptq1_0 => GgmlType::PTQ1_0,
+            QuantKind::Q1_0 => GgmlType::Q1_0,
+            QuantKind::Q2_0 => GgmlType::Q2_0,
+            QuantKind::Tq2_0 => GgmlType::TQ2_0,
+        };
+        assert_eq!(quant_kind_for(dtype), Some(kind), "{dtype:?}");
+        // The file's block layout is the one the kernels walk.
+        let (bytes, elems) = dtype.block_layout();
+        let w = filled(kind, 1, PROBE_COLS);
+        let row = PROBE_COLS / elems * bytes;
+        assert_eq!(w.block_bytes_per_row(kind, PROBE_COLS), row, "{kind:?}");
     }
 }

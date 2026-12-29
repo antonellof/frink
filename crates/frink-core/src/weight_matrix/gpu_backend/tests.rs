@@ -155,7 +155,7 @@ fn metal_gemm_claims_are_exactly_the_gemm_table() {
 }
 
 /// Every kind a **compiled-in** backend's capability table CLAIMS
-/// must have a launch function behind it, for all 23 kinds and
+/// must have a launch function behind it, for every kind and
 /// without a device.
 ///
 /// `Q5_0` did not, on Metal, from the day it was added. The kernel

@@ -29,6 +29,8 @@
 
 use half::f16;
 
+use crate::low_bit::{dequant_codes, dot_codes_q8, CodeLayout};
+
 /// One trit format's block geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TritLayout {
@@ -114,21 +116,24 @@ pub fn block_scale(block: &[u8], layout: TritLayout) -> f32 {
     f16::from_le_bytes([block[at], block[at + 1]]).to_f32()
 }
 
+impl CodeLayout for TritLayout {
+    fn block_bytes(self) -> usize {
+        self.block_bytes()
+    }
+    fn block_elems(self) -> usize {
+        self.block_elems()
+    }
+    fn unpack(self, block: &[u8], out: &mut [i8]) {
+        unpack_trits(block, self, out);
+    }
+    fn scale_at(self) -> usize {
+        self.qs_len + self.qh_len
+    }
+}
+
 /// Dequantizes a whole row (any number of blocks) to f32.
 pub fn dequant_trits(row_bytes: &[u8], layout: TritLayout) -> Result<Vec<f32>, crate::QuantError> {
-    let bb = layout.block_bytes();
-    if !row_bytes.len().is_multiple_of(bb) {
-        return Err(crate::QuantError::Misaligned(row_bytes.len(), bb));
-    }
-    let n = row_bytes.len() / bb;
-    let mut out = Vec::with_capacity(n * layout.block_elems());
-    let mut trits = [0i8; 256];
-    for block in row_bytes.chunks_exact(bb) {
-        let d = block_scale(block, layout);
-        unpack_trits(block, layout, &mut trits);
-        out.extend(trits[..layout.block_elems()].iter().map(|&t| t as f32 * d));
-    }
-    Ok(out)
+    dequant_codes(row_bytes, layout)
 }
 
 /// `sum_i w_i * x_i` over one row against f32 activations, the scalar
@@ -157,30 +162,10 @@ pub fn dot_trits_f32(row_bytes: &[u8], layout: TritLayout, x: &[f32]) -> f32 {
     acc
 }
 
-/// `sum_i w_i * x_i` against Q8_0 activations (blocks of 32): the block
-/// is `be / 32` activation blocks, each an integer dot of trits and
-/// int8 times that sub-block's scale. Exact against the f32 twin up to
-/// the activation quantization.
+/// `sum_i w_i * x_i` against Q8_0 activations: [`dot_codes_q8`], exact
+/// against the f32 twin up to the activation quantization.
 pub fn dot_trits_q8(row_bytes: &[u8], layout: TritLayout, act: &crate::Q8Activations) -> f32 {
-    let bb = layout.block_bytes();
-    let be = layout.block_elems();
-    let sub = be / crate::Q8_0_BLOCK_ELEMS;
-    debug_assert_eq!(row_bytes.len() / bb * sub, act.n_blocks());
-    let mut trits = [0i8; 256];
-    let mut acc = 0f32;
-    for (bi, block) in row_bytes.chunks_exact(bb).enumerate() {
-        unpack_trits(block, layout, &mut trits);
-        let mut block_sum = 0f32;
-        for s in 0..sub {
-            let ab = bi * sub + s;
-            let q = &act.q[ab * 32..(ab + 1) * 32];
-            let t = &trits[s * 32..(s + 1) * 32];
-            let isum: i32 = t.iter().zip(q).map(|(&t, &q)| t as i32 * q as i32).sum();
-            block_sum += isum as f32 * act.d[ab];
-        }
-        acc += block_scale(block, layout) * block_sum;
-    }
-    acc
+    dot_codes_q8(row_bytes, layout, act)
 }
 
 /// `quantize_row_ptq1_0_ref` / `quantize_row_tq1_0_ref`, transcribed:
