@@ -40,6 +40,7 @@ struct Golden {
 }
 
 const GOLDENS: &[&str] = &[
+    include_str!("../../tests/llama_replies/continued/muse-glimmer-1.5.json"),
     include_str!("../../tests/llama_replies/continued/GLM-4.6.json"),
     include_str!("../../tests/llama_replies/continued/GLM-4.7-Flash.json"),
     include_str!("../../tests/llama_replies/continued/Kimi-K2-Thinking.json"),
@@ -296,6 +297,11 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
                     early += 1;
                     start = next;
                 }
+            }
+            // A Muse call is whole at its own closing tag here, and at the
+            // block's there.
+            if case.format == "muse_glimmer" && case.text[..*stop].contains("</atem:invoke>") {
+                start = whole.clone();
             }
             // Ling 3's rule names a tool where its name is spelled; here
             // the name has to end, since a longer one may be offered.

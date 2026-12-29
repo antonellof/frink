@@ -143,7 +143,7 @@ impl ReasoningBudget {
     /// A checkpoint with no reasoning format has no thought to bound,
     /// which is llama.cpp's own answer (`server-common.cpp:1134`: no
     /// thinking tags, no sampler); the budget is vacuous there, not
-    /// dropped. A channel grammar (harmony, ATEM) has a reasoning block
+    /// dropped. A channel grammar (harmony) has a reasoning block
     /// but no closer a mask can force one token at a time here, so it
     /// is refused BY NAME rather than served unbounded.
     pub(crate) fn unsupported_for(format: Option<ReasoningFormat>) -> Option<String> {
@@ -252,7 +252,8 @@ const UNRESTRICTED_TRACKER: u32 = i32::MAX as u32;
 /// - `Closed` (`<think>\n\n</think>\n\n`, a toggle template with
 ///   thinking off) feeds the opener and the closer, leaving the machine
 ///   `Done`, so nothing waits for a block that already ended.
-/// - `Absent` feeds nothing and the machine waits at `Idle`.
+/// - `Absent` feeds nothing and the machine waits at `Idle`, but for a tail
+///   that is the start of the opener (Muse), which the reply finishes.
 fn prompt_prefill(
     format: ReasoningFormat,
     generation_prompt: &str,
@@ -264,6 +265,9 @@ fn prompt_prefill(
         .flatten();
     match (format.prompt_block(generation_prompt), opener) {
         (PromptBlock::Open | PromptBlock::Closed, Some(at)) => encode(&generation_prompt[at..]),
+        _ if !generation_prompt.is_empty() && start.starts_with(generation_prompt) => {
+            encode(generation_prompt)
+        }
         _ => Vec::new(),
     }
 }
@@ -494,7 +498,7 @@ mod tests {
         assert!(matches!(plain, ReasoningBudget::Unrestricted));
         assert_eq!(ReasoningBudget::unsupported_for(None), None);
 
-        for channel in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
+        for channel in [ReasoningFormat::GptOss, ReasoningFormat::Inkling] {
             let why = ReasoningBudget::unsupported_for(Some(channel)).expect("refused");
             assert!(why.contains(channel.as_str()), "{why}");
             let err = ReasoningBudget::Requested(5, None)

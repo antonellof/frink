@@ -299,6 +299,7 @@ impl PromptTemplate {
         );
         let empty_thought = crate::thought_tags::empty_thought(source, render_probe);
         let olala = crate::policy::parser::olala::is_olala_template(source);
+        let muse = crate::policy::parser::muse::is_muse_template(source);
         let mut never_thinks = false;
         let (implied_reasoning, implied_tools) = if inkling {
             (
@@ -359,6 +360,11 @@ impl PromptTemplate {
             (
                 Some(crate::policy::parser::ReasoningFormat::Olala),
                 Some(crate::policy::parser::ToolCallFormat::Olala),
+            )
+        } else if muse {
+            (
+                Some(crate::policy::parser::ReasoningFormat::MuseGlimmer),
+                Some(crate::policy::parser::ToolCallFormat::MuseGlimmer),
             )
         } else if crate::policy::parser::lfm2::is_lfm2_template(source)
             // LFM3 lists its tools this way and calls them as Qwen3-Coder.
@@ -425,12 +431,6 @@ impl PromptTemplate {
                 Some(ReasoningFormat::Apriel)
             } else if reshape.family == Some(Family::Apertus15) {
                 Some(ReasoningFormat::Apertus)
-            } else if source.contains("<atem:function_calls>")
-                && source.contains("<|eom|>")
-                // Muse Spark's, which upstream looks for first.
-                && !source.contains("to=commentary")
-            {
-                Some(ReasoningFormat::MuseGlimmer)
             } else if think_tags.as_ref().is_some_and(|tags| tags.used) || opened() {
                 Some(match tools {
                     // A `<tool_call>` ends this family's thought.
@@ -480,10 +480,16 @@ impl PromptTemplate {
                 // of a turn (thinking, text, call), so stopping on it
                 // ends the reply after its first block. Upstream's
                 // `common_chat_params_init_inkling` adds no stop string;
-                // the turn ends on the vocabulary's EOG. Olala's channels are
-                // the same, and GigaChat 3's marker also begins a call.
+                // the turn ends on the vocabulary's EOG. Olala's channels and
+                // Muse's messages are the same, and GigaChat 3's marker also begins a call.
                 end_of_turn: probe_end_of_turn(turn_render(&template, bos, eos), bos).filter(
-                    |marker| !inkling && !olala && !ends_in_a_call && Some(marker.as_str()) != eos,
+                    |marker| {
+                        !inkling
+                            && !olala
+                            && !muse
+                            && !ends_in_a_call
+                            && Some(marker.as_str()) != eos
+                    },
                 ),
                 template,
                 bos_token,
@@ -542,6 +548,9 @@ impl PromptTemplate {
         let (open, mut close) = format.continuation_markers()?;
         if format == crate::policy::parser::ReasoningFormat::Olala {
             close = crate::policy::parser::olala::ANALYSIS_TO_FINAL;
+        }
+        if format == crate::policy::parser::ReasoningFormat::MuseGlimmer {
+            close = crate::policy::parser::muse::THOUGHT_TO_ANSWER;
         }
         if format == crate::policy::parser::ReasoningFormat::Cohere2 {
             close = crate::policy::parser::cohere::THOUGHT_TO_TEXT;

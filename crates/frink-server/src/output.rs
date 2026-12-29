@@ -200,10 +200,13 @@ impl OutputPosture {
             // thinking block in `content` and drops every header.
             self.keep_thinking = true;
         } else if self.reasoning.is_some() {
-            self.verbatim = Some(crate::reasoning_format::verbatim_prefix(
-                self.reasoning,
-                generation_prompt,
-            ));
+            let prefix =
+                crate::reasoning_format::verbatim_prefix(self.reasoning, generation_prompt);
+            // Upstream's Muse parser never returns the turn's opener.
+            let prefix = prefix
+                .strip_prefix(crate::policy::parser::muse::PROMPT)
+                .unwrap_or(&prefix);
+            self.verbatim = Some(prefix.to_string());
         }
         self
     }
@@ -265,6 +268,15 @@ impl OutputPosture {
             return Some(ReasoningReader::Split(Box::new(
                 ReasoningParser::with_block(format, self.block, true)
                     .with_thought_kept(prefix.clone()),
+            )));
+        }
+        // Upstream takes a Muse reply apart where it writes a grammar for it.
+        if let (Some(format @ ReasoningFormat::MuseGlimmer), Some(_), true) =
+            (self.reasoning, &self.verbatim, self.calls)
+        {
+            return Some(ReasoningReader::Split(Box::new(
+                ReasoningParser::with_block(format, self.block, true)
+                    .with_thought_kept(String::new()),
             )));
         }
         if let Some(prefix) = &self.verbatim {

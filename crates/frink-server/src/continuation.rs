@@ -47,9 +47,9 @@
 //! explicit "render it closed", because a client that spells the
 //! opt-out meant it.
 //!
-//! **Refused by name, not approximated:** a channel grammar (harmony,
-//! ATEM) has no marker pair to write a thought back between; a turn carrying tool calls is refused the
-//! way llama.cpp refuses it.
+//! **Refused by name, not approximated:** harmony and Inkling's
+//! blocks have no marker pair to write a thought back between; a turn
+//! carrying tool calls is refused the way llama.cpp refuses it.
 
 use serde::Deserialize;
 
@@ -294,7 +294,13 @@ pub(crate) fn prompt_continuing_final_message(
         // generation prompt is searched: an opener in a message is the
         // conversation's, and cutting there drops the rest of the turn.
         // The tags come with the template's whitespace.
-        if let Some(at) = prompt[generation_at..].find(open.as_str()) {
+        // Muse's generation prompt is the start of its opener.
+        let tail = &prompt[generation_at..];
+        let at = match open.starts_with(tail) {
+            true => Some(0),
+            false => tail.find(open.as_str()),
+        };
+        if let Some(at) = at {
             prompt.truncate(generation_at + at);
         }
         prompt.push_str(open);
@@ -696,7 +702,7 @@ mod tests {
     #[test]
     fn channel_grammars_are_refused_by_name() {
         let messages = [msg("user", "hi", None), msg("assistant", "x", Some("t"))];
-        for format in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
+        for format in [ReasoningFormat::GptOss, ReasoningFormat::Inkling] {
             let err =
                 render(CHATML, &messages, Some(format), Continuation::Auto).expect_err("refused");
             assert_eq!(err.0, axum::http::StatusCode::NOT_IMPLEMENTED, "{format:?}");

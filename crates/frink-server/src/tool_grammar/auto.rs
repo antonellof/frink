@@ -136,6 +136,7 @@ impl AutoCalls {
             | ToolCallFormat::FunctionaryV31
             | ToolCallFormat::Solar
             | ToolCallFormat::Olala
+            | ToolCallFormat::MuseGlimmer
             | ToolCallFormat::FunctionaryV32
             | ToolCallFormat::MiniCpm5 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),

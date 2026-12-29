@@ -272,16 +272,21 @@ impl ChatCompletionRequest {
         // holding the JSON), and this server's output grammar applies
         // from the first token, where it would forbid the header every
         // Inkling block opens with and the reply would read back empty.
-        if params.reasoning == Some(policy::parser::ReasoningFormat::Inkling)
-            && params.grammar.is_some()
-            && params.grammar_type == grammar_request::GrammarType::OutputFormat
+        // So does Muse, whose answer has a header too.
+        let headed = params.reasoning.filter(|format| {
+            use policy::parser::ReasoningFormat::{Inkling, MuseGlimmer};
+            matches!(format, Inkling | MuseGlimmer)
+        });
+        if let (Some(format), Some(_), grammar_request::GrammarType::OutputFormat) =
+            (headed, &params.grammar, params.grammar_type)
         {
-            return Err(unsupported_feature(
+            return Err(unsupported_feature(&format!(
                 "response_format (or the server's -j / --json-schema) is not implemented for \
-                 the inkling chat format: llama.cpp writes the schema into the block grammar (a \
-                 text block after the thinking blocks), which this server's output grammar does \
-                 not. Ask for JSON in the prompt instead.",
-            ));
+                 the {} chat format: llama.cpp writes the schema into the grammar of the whole \
+                 turn (an answer with a header, after the thoughts), which this server's output \
+                 grammar does not. Ask for JSON in the prompt instead.",
+                format.as_str()
+            )));
         }
         if let Some(stop) = template.end_of_turn() {
             if !params.stop.iter().any(|s| s == stop) {
@@ -606,6 +611,37 @@ mod tests {
         };
         assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
         assert!(body.to_string().contains("inkling"), "{body}");
+    }
+
+    /// Muse's answer has a header an output grammar does not write.
+    ///
+    /// Sabotage: leave `MuseGlimmer` out of the refusal; red.
+    #[test]
+    fn a_muse_template_refuses_response_format() {
+        let template = chat_template::PromptTemplate::as_served(
+            include_str!("../tests/llama_grammars/muse-glimmer-1.5.jinja"),
+            "",
+            "",
+            serde_json::Map::new(),
+        );
+        let refused = chat_request(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "response_format": {"type": "json_object"},
+        }))
+        .generation_params_for_template(
+            crate::off_worker::OffWorker::TEST,
+            &template,
+            "oracle",
+            "",
+            crate::sampling_knobs::SamplerModel::absent(),
+            crate::api_keys::PriorityCap::NONE,
+        );
+        let Err((status, axum::Json(body))) = refused else {
+            panic!("response_format on Muse must be refused");
+        };
+        assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
+        assert!(body.to_string().contains("muse_glimmer"), "{body}");
     }
 
     /// The request-level half of `continuation`: the field reaches the

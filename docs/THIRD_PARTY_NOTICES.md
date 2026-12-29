@@ -451,21 +451,15 @@ than merely omitted it: `route_top_k_grouped` implemented "k from every
 group" instead of the DeepSeek-V3/GLM `noaux_tc` rule. It is recorded in
 that plan as `noaux-tc-group-limited-routing`.
 
-Two *decision*-side pieces are also absent, and are absent because they
-are single-family grammars for checkpoints frink does not run, not
-because they were hard:
+Two *decision*-side pieces are absent:
 
 - **MiniMax-M3's tool-call grammar.** Its reasoning markers and its
   adaptive leading-closer are ported; its namespaced, recursively
   nested `]<]minimax[>[<k>…` element grammar for *arguments* is not, so
   `ToolCallFormat` has no M3 arm. Its reasoning parser is unaffected.
 - **muse-glimmer's ATEM channel format**, on both the reasoning and the
-  tool-call side. It is one vendor's channel protocol with its own
-  header-span and synthetic-terminator rules, and nothing in
-  `docs/MODELS.md` runs it.
-
-Adding either is mechanical: both slot into the same `ReasoningFormat` /
-`ToolCallFormat` tables as the nine families that are here.
+  tool-call side. frink reads it by llama.cpp's rules instead
+  (`policy::parser::muse`).
 
 Where frink already had a mechanism the port would have duplicated, the
 port plugs into it rather than shadowing it. `frink-core::expert_store`

@@ -13,10 +13,7 @@
 //!
 //! So there is one description. [`shape`] says what KIND of root rule a
 //! format needs, and everything else -- every literal in the grammar --
-//! comes from `format.markers()`. The formats whose framing cannot be
-//! written as a root rule are refused BY NAME with the reason, because a
-//! forced call served with a 200 that does not parse is worse than the
-//! 501: the caller stops checking.
+//! comes from `format.markers()` or the family's own parser module.
 //!
 //! # What each shape is
 //!
@@ -31,6 +28,7 @@
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
 //! | [`Shape::Recipient`] | functionary_v3_2 | text for `all`, then parts of a tool's name and its arguments as JSON |
+//! | [`Shape::Muse`] | muse_glimmer | whole messages, then `<\|start\|>assistant to=NAME<\|message\|>` and tagged arguments |
 //! | [`Shape::Olala`] | olala | free text or whole channels, then the tools channel, its calls' arguments as JSON |
 //! | [`Shape::Python`] | lfm2 | the marker, a list of `name(key=value)`, the closer |
 //!
@@ -47,6 +45,7 @@ mod keyed;
 mod lfm2;
 pub(super) mod m3;
 mod minicpm5;
+mod muse;
 mod named;
 mod olala;
 mod pairs;
@@ -61,7 +60,7 @@ use serde_json::Value;
 use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
 
-use super::{escape, internal, invalid, unsupported, ToolSpec};
+use super::{escape, internal, invalid, ToolSpec};
 use crate::policy::parser::json_list::Wrapper;
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
@@ -124,6 +123,9 @@ enum Shape {
     /// Inkling's call block: the marker, the JSON naming the tool, the
     /// block's closer.
     Inkling,
+    /// Muse's messages for a tool, after the messages the same grammar
+    /// scans.
+    Muse,
     /// Olala's channel of calls, after the free text or the channels the
     /// same grammar scans.
     Olala,
@@ -137,17 +139,16 @@ enum Shape {
     Wrapped(Wrapper),
 }
 
-/// The shape a format's root rule takes, or the refusal naming it.
+/// The shape a format's root rule takes.
 ///
 /// Exhaustive on purpose: a new wire format must decide what a
-/// forced call in it looks like, or say why it cannot, before this
-/// compiles.
-fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
+/// forced call in it looks like before this compiles.
+fn shape(format: ToolCallFormat) -> Shape {
     match format {
-        ToolCallFormat::Qwen25 => Ok(Shape::Json { array: false }),
-        ToolCallFormat::Llama3 => Ok(Shape::Bare),
-        ToolCallFormat::Mistral => Ok(Shape::Json { array: true }),
-        ToolCallFormat::Qwen3Coder => Ok(Shape::Coder),
+        ToolCallFormat::Qwen25 => Shape::Json { array: false },
+        ToolCallFormat::Llama3 => Shape::Bare,
+        ToolCallFormat::Mistral => Shape::Json { array: true },
+        ToolCallFormat::Qwen3Coder => Shape::Coder,
         ToolCallFormat::Glm47
         | ToolCallFormat::Ling3
         | ToolCallFormat::MiniMax
@@ -163,34 +164,21 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         // each declared property exactly once, from the schema. What it
         // cannot do is write two elements of one name, so a forced call
         // never reaches the ambiguity.
-        | ToolCallFormat::MiniMaxM3 => Ok(Shape::Elements),
-        ToolCallFormat::GptOss => Ok(Shape::Harmony),
-        ToolCallFormat::Gemma4 => Ok(Shape::Pairs),
-        ToolCallFormat::Inkling => Ok(Shape::Inkling),
-        ToolCallFormat::Ministral3 => Ok(Shape::Named),
+        | ToolCallFormat::MiniMaxM3 => Shape::Elements,
+        ToolCallFormat::GptOss => Shape::Harmony,
+        ToolCallFormat::Gemma4 => Shape::Pairs,
+        ToolCallFormat::Inkling => Shape::Inkling,
+        ToolCallFormat::Ministral3 => Shape::Named,
         ToolCallFormat::KimiK2
         | ToolCallFormat::MistralSmall32
         | ToolCallFormat::FunctionaryV31
-        | ToolCallFormat::Solar => Ok(Shape::Headed),
-        ToolCallFormat::Olala => Ok(Shape::Olala),
-        ToolCallFormat::FunctionaryV32 => Ok(Shape::Recipient),
-        ToolCallFormat::Lfm2 => Ok(Shape::Python),
-        ToolCallFormat::MiniCpm5 => Ok(Shape::Cdata),
-        ToolCallFormat::JsonList(wrapper) => Ok(Shape::Wrapped(wrapper)),
-        // The one that stays refused, for a reason about the format
-        // rather than about effort.
-        ToolCallFormat::MuseGlimmer => Err(refused(
-            format,
-            "a muse_glimmer call's boundary is not syntactic. The same <atem:function_calls> \
-             block is a call inside a channel addressed to a tool and prose inside one addressed \
-             to the user, so a grammar over the block alone would force text this server reads \
-             back as content -- and forcing the HEADER instead needs two things this seam does \
-             not have: which recipient name this checkpoint's template writes (the parser accepts \
-             any name that is not \"self\" or \"user\", so the format does not fix it), and how \
-             much of that header the rendered prompt already wrote, since a muse_glimmer prompt \
-             ends INSIDE one. Both are facts about a template, and no muse_glimmer checkpoint or \
-             template is on hand to read them off",
-        )),
+        | ToolCallFormat::Solar => Shape::Headed,
+        ToolCallFormat::Olala => Shape::Olala,
+        ToolCallFormat::FunctionaryV32 => Shape::Recipient,
+        ToolCallFormat::Lfm2 => Shape::Python,
+        ToolCallFormat::MiniCpm5 => Shape::Cdata,
+        ToolCallFormat::JsonList(wrapper) => Shape::Wrapped(wrapper),
+        ToolCallFormat::MuseGlimmer => Shape::Muse,
     }
 }
 
@@ -207,7 +195,7 @@ pub(super) fn build_root(
     tools: &[ToolSpec<'_>],
     turn: Turn<'_>,
 ) -> Result<(String, Start), ApiError> {
-    let shape = shape(format)?;
+    let shape = shape(format);
     match shape {
         Shape::Coder => {
             // Its free text takes the prompt too, whatever opens the turn.
@@ -215,6 +203,7 @@ pub(super) fn build_root(
         }
         Shape::Harmony => return harmony::harmony_root(builder, tools, turn),
         Shape::Olala => return olala::olala_root(builder, tools, turn),
+        Shape::Muse => return muse::muse_root(builder, tools, turn),
         Shape::Recipient => return recipient::recipient_root(builder, tools, turn),
         Shape::Pairs => return pairs::pairs_root(builder, tools, turn),
         _ => {}
@@ -259,9 +248,15 @@ fn forced_root(
     turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
-        Shape::Coder | Shape::Harmony | Shape::Pairs | Shape::Olala | Shape::Recipient => Err(
-            internal(format!("{}'s grammar is not lazy", format.as_str())),
-        ),
+        Shape::Coder
+        | Shape::Harmony
+        | Shape::Pairs
+        | Shape::Olala
+        | Shape::Muse
+        | Shape::Recipient => Err(internal(format!(
+            "{}'s grammar is not lazy",
+            format.as_str()
+        ))),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
         Shape::Wrapped(wrapper) => json::json_root(builder, format, tools, wrapper.is_array()),
         Shape::Bare => json::llama_root(builder, tools, turn),
@@ -361,12 +356,4 @@ pub(super) fn untyped(tool: &str, key: &str, why: &str) -> ApiError {
         ),
         "tools",
     )
-}
-
-fn refused(format: ToolCallFormat, why: &str) -> ApiError {
-    unsupported(format!(
-        "tool_choice cannot be enforced for a {} checkpoint: {why}. Use tool_choice \"auto\", \
-         which asks for a call in the prompt instead of forcing one.",
-        format.as_str()
-    ))
 }

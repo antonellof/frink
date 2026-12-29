@@ -97,7 +97,7 @@ carries no keys decodes greedily.
 | `stream` | Supported (SSE). `usage` rides the final chunk, so `stream_options` needs nothing more |
 | `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)). On Hermes/Qwen and Ministral 3 templates an `auto` call is held to its tool's schema, as in llama-server (see [Tool calls under `auto`](#tool-calls-under-auto)) |
 | `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
-| `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
+| `tool_choice: required` / named function | Supported by a grammar (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
 | `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). The model's own distribution, as in llama-server: the softmax of its logits, before the penalties, `logit_bias`, a grammar and the samplers, so none of them changes the numbers. A chosen token the model gave no probability at all (a grammar can force one) is `-3.4028235e38`, llama-server's value. `post_sampling_probs` reports the other distribution. Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache. **501** on a chat stream, whose chunks do not carry it (llama-server's do), and on `/completion` |
 | `post_sampling_probs` | llama.cpp's switch, where `logprobs` is served: `true` reports the distribution the token was drawn from. The penalties, the bias and the samplers are in it, and a candidate the chain removed is omitted. A grammar's mask is in it only when the grammar refused the first choice and the token was drawn again, as in llama.cpp. On chat the fields are then `prob` and `top_probs`, probabilities instead of logarithms, as in llama-server; `/v1/completions` keeps OpenAI's names and logarithms. It also decides what `best_of` ranks by. No effect without `logprobs` or `best_of`; **501** on `/completion` |
 | `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. The sum is 64 bits wide: llama-server's seed is 32, and a choice whose seed lands on 4294967295 draws a random one there (`seed: 4294967294`, choice 1), which here stays reproducible. Streamed on chat, choices are interleaved and each chunk carries its index. Under continuous batching each choice takes a seat, so more than `-np` is a **400**, as upstream. **501** on `/completion`, on a dedicated engine, and on a paged store whose model slides one window over every layer |
@@ -1491,7 +1491,7 @@ census:
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).
-- gpt-oss, Muse Glimmer and Inkling refuse every continued message with a
+- gpt-oss and Inkling refuse every continued message with a
   501 (`deviation:continued-message-refused`).
 - Phi-3.5's template writes the end-of-sequence token whenever it is not
   asked for a reply. llama-server builds the continued prompt from that
@@ -1550,7 +1550,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>`; see [below](#gpt-oss-calls) |
 | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>`; see [below](#gemma-4-calls) |
 | Kimi K2 | `<\|tool_call_begin\|>functions.name:0<\|tool_call_argument_begin\|>{…}<\|tool_call_end\|>`, inside `<\|tool_calls_section_begin\|>` or not. `functions.name:0` is the call's id |
-| muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
+| Muse Glimmer, Muse Spark | `<\|start\|>assistant to=name<\|message\|><atem:function_calls>`, then `<atem:invoke name="name">`, an `<atem:parameter name="k">v</atem:parameter>` each, `</atem:invoke>` and `</atem:function_calls>`, one per line; see [below](#muse-calls) |
 | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
 
 - Every call is returned. Its `id` is the one the model wrote, where the
@@ -1563,7 +1563,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
-  muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
+  Muse, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
   Functionary v3.1 and v3.2, Solar, Olala, Seed-OSS, K2 Horizon and MiniCPM5 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
@@ -2051,10 +2051,10 @@ template), and starts after it when the prompt closed it (thinking
 off). The caller's own GBNF is applied from the first token, as
 llama.cpp applies a user grammar; write the thought into it to allow
 one. When a family's tool-call opener also ends the thought, that
-opener is replayed into the tool-call grammar and fires it. A channel
-family (`gpt_oss`, `muse_glimmer`) has no marker pair to track, so its
+opener is replayed into the tool-call grammar and fires it. `gpt_oss` has no marker pair to track, so its
 constraints apply from the first token, and so does `inkling`'s forced
-call (its `response_format` is a 501). JSON mode validates the answer
+call. `response_format` is a 501 on `inkling` and `muse_glimmer`, whose
+answer has a header that llama.cpp writes into the grammar. JSON mode validates the answer
 after the reasoning split, not the thought.
 
 ### Tool calls under `auto`
@@ -2127,13 +2127,29 @@ llama.cpp's own rule:
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
 
-- Inkling and Muse Glimmer: llama.cpp runs a grammar from the
+- Inkling: llama.cpp runs a grammar from the
   first token, with the free text written into it.
 - Templates whose calls frink does not read, such as Hy3 and
   Kimi K3.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
+
+### Muse calls
+
+Muse Glimmer 1.0 and 1.5 and Muse Spark write a turn as messages, each
+with a header naming who it is for: ` to=self` is a thought,
+` to=commentary` text before a call, ` to=user` or no recipient the answer,
+and any other name a tool. Thoughts are joined into `reasoning_content`,
+the text before a call and the answer into `content`. After the answer or
+the first call only calls are read.
+
+With `tools` the whole turn runs under llama.cpp's grammar from its first
+token, under `auto` and when a call is forced. It does not hold the model
+to the required arguments, as upstream's does not. Two deviations: a named
+`tool_choice` allows only that tool, and a reply the grammar would not have
+allowed comes back as its text and the calls in it, where llama-server
+fails the request.
 
 ### Qwen3-Coder calls
 
@@ -2264,10 +2280,6 @@ streaming parser reads, so forced output always parses back.
 
 Refused by property name, on the element formats: a property with no
 declared `type`.
-
-`muse_glimmer` is a 501 naming the format: its call boundary depends on
-the channel, and forcing the channel header needs facts about the
-checkpoint's template that no available checkpoint supplies.
 
 ## Not yet
 
