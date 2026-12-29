@@ -14,6 +14,7 @@
 //! - [`inkling`] is Inkling's block grammar, whose two halves run
 //!   inside the other two.
 //! - [`gemma`] holds Gemma 4's markers and how a call is spelled.
+//! - [`olala`] splits Olala's channels and says how its calls begin.
 //! - [`harmony`] holds gpt-oss's message headers and reads its calls,
 //!   for the other two.
 //! - [`ministral3`] reads Ministral 3's `[TOOL_CALLS]name[ARGS]{...}`
@@ -37,6 +38,7 @@ pub(crate) mod lfm2;
 pub(crate) mod minicpm5;
 pub(crate) mod ministral3;
 pub(crate) mod mistral_small;
+pub(crate) mod olala;
 pub mod reasoning;
 #[cfg(test)]
 mod reasoning_agreement;

@@ -27,6 +27,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Tool calls of Apertus 8B and 1.5, and the thoughts of 1.5** (#898): both
   read back and held to their schema as above. A thought of 1.5 arrives as
   `reasoning_content`, and a message that has one can be continued.
+- **Olala's thoughts and tool calls** (#898): its three channels are told
+  apart, and a turn is held to llama.cpp's grammar, also under a forced
+  `tool_choice`. A turn stopped after its thought.
 
 ## [0.84.0] - 2026-12-29
 

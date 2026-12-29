@@ -223,6 +223,16 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<|tool_calls|><|tool_call:begin|>abc<|tool_call:name|>get_weather\
                         <|tool_call:args|>{\"days\"",
         }),
+        ToolCallFormat::Olala => Some(Sample {
+            model: "Olala",
+            prose: "Hm.<|channel_end|>",
+            call: "<|channel_start|>tools<|content|><toolcalls><call id=\"a\">\
+                   <name>get_weather</name><arguments>{\"city\":\"Rome\",\"days\":3}</arguments>\
+                   </call></toolcalls><|channel_end|>",
+            near_miss:
+                "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"a\">\
+                        <name>get_weather</name><arguments>{\"days\"",
+        }),
 
         // As `tests/llama_replies/` has them.
         // Sabotage: take `wrapper.is_array()` for false in `wire`; red.

@@ -23,6 +23,7 @@ mod lfm2;
 mod llama;
 mod minicpm5;
 mod mistral;
+mod olala;
 mod solar;
 mod tagged;
 mod thoughts;

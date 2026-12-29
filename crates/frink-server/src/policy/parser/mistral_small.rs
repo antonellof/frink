@@ -27,6 +27,7 @@ pub(crate) static DIALECT: Dialect = Dialect {
     openers: &[CALL_OPEN],
     call_open: CALL_OPEN,
     args: ARGS,
+    last: None,
     read_head: |head| match head.split_once(CALL_ID) {
         Some((name, id)) => (name, Some(id).filter(|id| !id.is_empty())),
         None => (head, None),

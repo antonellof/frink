@@ -320,6 +320,15 @@
    "thought": "Hm",
    "in": "content",
    "text": "Ok.<|tools_prefix|>[{\"put\": {\"text\": \"a b\", \"ok\": true}}]<|tools_suffix|>"
+  },
+  {
+   "name": "olala",
+   "template": "OVHaiLLM-Olala-v1.0-mini",
+   "format": "olala",
+   "reasoning": "olala",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"c1\"><name>put</name><arguments>{\"text\": \"a b\", \"ok\": true}</arguments></call></toolcalls><|channel_end|>"
   }
  ]
 }
