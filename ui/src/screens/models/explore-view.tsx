@@ -167,7 +167,14 @@ function RepoRow({
   ].filter(Boolean);
   return (
     <li className="rounded-xl border border-line bg-raised">
-      <div className="flex items-center gap-4 px-4 py-3">
+      {/* The arrow is the control, for keys and screen readers; the row is a
+          larger place to press it. */}
+      <div
+        className="flex cursor-pointer items-center gap-4 rounded-xl px-4 py-3 hover:bg-inset/50"
+        onClick={(event) => {
+          if (!(event.target as Element).closest("a, button")) setOpen(!open);
+        }}
+      >
         <ModelTile name={repo.name} />
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
           <div className="min-w-48 flex-1">
