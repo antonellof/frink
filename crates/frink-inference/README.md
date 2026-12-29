@@ -9,7 +9,7 @@ re-exported beside it. The `frink` crate on crates.io is unrelated.
 
 ```toml
 [dependencies]
-frink-inference = "0.85"
+frink-inference = "0.86"
 ```
 
 ```rust,no_run
