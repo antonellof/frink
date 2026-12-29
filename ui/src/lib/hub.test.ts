@@ -72,7 +72,22 @@ test("a draft is told from a whole model with the same word in its name", () => 
   assert.deepEqual([whole.quants.length, whole.draft], [1, null]);
   const both = parseFiles([file("M-Q8_0.gguf", 8), file("dflash-M-Q8_0.gguf", 1)]);
   assert.deepEqual([both.quants.length, both.draft], [1, "DFlash"]);
-  assert.deepEqual(parseFiles(null), { quants: [], draft: null });
+  assert.deepEqual(parseFiles(null), { quants: [], draft: null, unread: [] });
+});
+
+test("a repo that is known by its draft is not judged by it", () => {
+  const [repo] = parseRepos([{ id: "a/M-9B-gguf", gguf: { architecture: "dflash", total: 1.4e9 } }]);
+  assert.deepEqual([repo.arch, repo.params], [null, null]);
+  const files = parseFiles([
+    file("M-9B-DFlash2-Q8_0.gguf", 1.5),
+    file("M-9B-PQ2_0-MTP-Q8_0.gguf", 2.7),
+    file("M-9B-PQ2_0.gguf", 2.4),
+    file("M-9B-Q2_0.gguf", 2.6),
+    file("M-9B-PTQ1_0.gguf", 2),
+    file("M-9B-mmproj-Q8_0.gguf", 0.6),
+  ]);
+  assert.deepEqual(files.quants.map((q) => q.name), ["PTQ1_0"]);
+  assert.deepEqual([files.draft, files.unread], ["DFlash 2", ["PQ2_0", "Q2_0"]]);
 });
 
 test("the best build is the finest that fits, up to 8 bits", () => {

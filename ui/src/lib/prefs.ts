@@ -22,6 +22,8 @@ export type Prefs = {
   /** Tools of the reader's own, as a JSON list of definitions. */
   toolsJson: string;
   customCss: string;
+  /** Makers' icons, which Hugging Face serves. */
+  makerIcons: boolean;
 };
 
 export const DEFAULT_PREFS: Prefs = {
@@ -36,6 +38,7 @@ export const DEFAULT_PREFS: Prefs = {
   customJson: "",
   toolsJson: "",
   customCss: "",
+  makerIcons: true,
 };
 
 const KEY = "frink.studio.prefs.v1";
