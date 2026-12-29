@@ -22,7 +22,7 @@ pub(super) type TappedRows = (Vec<Vec<f32>>, Vec<Vec<f32>>);
 /// How many positions written into `caches` can be undone: by truncation,
 /// or for a recurrent target by a checkpoint, which only a sliding window's
 /// reserve bounds.
-pub(super) fn undoable(decoder: &Decoder, caches: &[KvCache]) -> usize {
+pub(crate) fn undoable(decoder: &Decoder, caches: &[KvCache]) -> usize {
     let recurrent = decoder.config.has_recurrent_layers();
     let limits = caches.iter().map(|c| {
         if recurrent {
@@ -43,10 +43,50 @@ pub(super) fn can_roll_back(decoder: &Decoder, caches: &[KvCache], n: usize) -> 
 /// rejection restores the one and replays the committed head of the
 /// other, as llama.cpp's server does
 /// (`tools/server/server-context.cpp:4960-4993` at the pin).
-pub(super) struct BlockCheckpoint {
-    pub(super) caches: Vec<frink_core::cache::KvCheckpoint>,
+pub(crate) struct BlockCheckpoint {
+    caches: Vec<frink_core::cache::KvCheckpoint>,
     pub(super) start: usize,
-    pub(super) tokens: Vec<usize>,
+    tokens: Vec<usize>,
+}
+
+impl BlockCheckpoint {
+    /// Of `caches`, before `tokens` go in at `start`; `None` for a target
+    /// whose blocks are undone by truncation.
+    pub(crate) fn before(
+        decoder: &Decoder,
+        caches: &[KvCache],
+        tokens: Vec<usize>,
+        start: usize,
+    ) -> Option<Self> {
+        decoder.config.has_recurrent_layers().then(|| Self {
+            caches: caches.iter().map(|c| c.checkpoint()).collect(),
+            start,
+            tokens,
+        })
+    }
+
+    /// Back to the checkpoint, then the block's tokens before `pos` again.
+    /// Returns whether that took a forward. `host_kv` as in
+    /// `forward_prompt_batch`: whether the host reads the caches after.
+    pub(crate) fn undo(
+        &self,
+        decoder: &Decoder,
+        caches: &mut [KvCache],
+        pos: usize,
+        host_kv: bool,
+    ) -> bool {
+        decoder.restore_kv(caches, &self.caches);
+        let kept = &self.tokens[..pos - self.start];
+        if kept.is_empty() {
+            return false;
+        }
+        if host_kv {
+            decoder.forward_batch_last_host_kv(kept, self.start, caches);
+        } else {
+            decoder.forward_batch_last(kept, self.start, caches);
+        }
+        true
+    }
 }
 
 impl Kv {
@@ -293,31 +333,28 @@ impl Kv {
     /// the host rows: rolling back only the host left the arena longer
     /// than the cache, and the next batch rebuilt it from the host's
     /// placeholder rows.
-    /// Every cache's [`KvCheckpoint`], for a recurrent target's block.
-    /// `None` for the paged store, which does not speculate.
-    pub(super) fn checkpoint(&self) -> Option<Vec<frink_core::cache::KvCheckpoint>> {
+    /// A recurrent target's checkpoint before `tokens` go in at `start`.
+    pub(super) fn checkpoint(
+        &self,
+        decoder: &Decoder,
+        tokens: &[usize],
+        start: usize,
+    ) -> Option<BlockCheckpoint> {
         match self {
-            Kv::Contiguous(caches) => Some(caches.iter().map(|c| c.checkpoint()).collect()),
+            Kv::Contiguous(caches) => {
+                BlockCheckpoint::before(decoder, caches, tokens.to_vec(), start)
+            }
             Kv::Paged(_) => None,
         }
     }
 
-    /// Back to `block`'s checkpoint, then the block's tokens before
-    /// `pos` again: [`Self::truncate_to`] for a recurrent target.
-    pub(super) fn restore_and_replay(
-        &mut self,
-        decoder: &Decoder,
-        block: &BlockCheckpoint,
-        pos: usize,
-    ) {
+    /// [`Self::truncate_to`] for a recurrent target. Whether it took a
+    /// forward.
+    pub(super) fn undo(&mut self, decoder: &Decoder, block: &BlockCheckpoint, pos: usize) -> bool {
         let Kv::Contiguous(caches) = self else {
             unreachable!("a checkpoint is only taken of a contiguous store");
         };
-        decoder.restore_kv(caches, &block.caches);
-        let kept = &block.tokens[..pos - block.start];
-        if !kept.is_empty() {
-            decoder.forward_batch_last(kept, block.start, caches);
-        }
+        block.undo(decoder, caches, pos, false)
     }
 
     pub(super) fn truncate_to(&mut self, decoder: &Decoder, pos: usize) -> bool {

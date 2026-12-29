@@ -60,7 +60,9 @@ pub enum MtpError {
     Family(String, String),
     #[error("this file has {0} MTP blocks, and frink drafts with a single one")]
     Chained(usize),
-    #[error("this file's MTP head drafts from a trimmed vocabulary (`d2t`), which frink does not read")]
+    #[error(
+        "this file's MTP head drafts from a trimmed vocabulary (`d2t`), which frink does not read"
+    )]
     TrimmedVocabulary,
     #[error("the MTP block is {head} wide with {head_vocab} tokens, and the target {target} with {target_vocab}")]
     Mismatch {
@@ -121,18 +123,25 @@ impl MtpHead {
         // A drafted token is always taken back, so nothing may be evicted.
         layer.kv_window = crate::decoder::KvWindowPolicy::off();
 
-        let (h, t) = (&layer.config, target);
-        if h.hidden_dim != t.hidden_dim || h.vocab_size != t.vocab_size {
-            return Err(MtpError::Mismatch {
-                head: h.hidden_dim,
-                head_vocab: h.vocab_size,
-                target: t.hidden_dim,
-                target_vocab: t.vocab_size,
-            });
-        }
         // The rows are refused here or never.
         layer.token_rows(&[], 0).map_err(MtpError::Rows)?;
-        Ok(MtpHead { layer, input })
+        let head = MtpHead { layer, input };
+        head.check_target(target)?;
+        Ok(head)
+    }
+
+    /// Whether this head can read `target`'s rows and draft its tokens.
+    pub fn check_target(&self, target: &ModelConfig) -> Result<(), MtpError> {
+        let head = &self.layer.config;
+        if (head.hidden_dim, head.vocab_size) == (target.hidden_dim, target.vocab_size) {
+            return Ok(());
+        }
+        Err(MtpError::Mismatch {
+            head: head.hidden_dim,
+            head_vocab: head.vocab_size,
+            target: target.hidden_dim,
+            target_vocab: target.vocab_size,
+        })
     }
 
     fn new_kv(&self) -> Vec<KvCache> {

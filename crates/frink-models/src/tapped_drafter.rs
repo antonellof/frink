@@ -65,6 +65,7 @@ impl<T: Deref<Target = Decoder>> Drafter for TappedDrafter<T> {
     }
 
     fn observe_target(&mut self, start_pos: usize, tokens: &[usize], features: &[Vec<f32>]) {
-        self.as_drafter().observe_target(start_pos, tokens, features);
+        self.as_drafter()
+            .observe_target(start_pos, tokens, features);
     }
 }

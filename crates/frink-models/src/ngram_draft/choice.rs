@@ -306,7 +306,14 @@ mod tests {
         let choice = |t| SpecChoice::parse(Some(t), None, true).unwrap().unwrap();
         let files = [DraftFile::Model, DraftFile::DFlash, DraftFile::Mtp];
         for (types, drafts) in [
-            ("draft-simple", [Some(DraftModelType::Simple), None, Some(DraftModelType::Simple)]),
+            (
+                "draft-simple",
+                [
+                    Some(DraftModelType::Simple),
+                    None,
+                    Some(DraftModelType::Simple),
+                ],
+            ),
             ("draft-dflash", [None, Some(DraftModelType::DFlash), None]),
             ("draft-mtp", [None, None, Some(DraftModelType::Mtp)]),
         ] {
@@ -314,7 +321,11 @@ mod tests {
             assert_eq!(got, drafts, "{types}");
         }
         let by_file = files.map(|file| SpecChoice::default().model_type("x", file).ok());
-        let every = [DraftModelType::Simple, DraftModelType::DFlash, DraftModelType::Mtp];
+        let every = [
+            DraftModelType::Simple,
+            DraftModelType::DFlash,
+            DraftModelType::Mtp,
+        ];
         assert_eq!(by_file, every.map(Some));
     }
 

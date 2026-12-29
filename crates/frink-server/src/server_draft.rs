@@ -1,6 +1,6 @@
-//! What the server drafts with: `--spec-type`'s n-gram drafters, and
-//! `--model-draft`, a second, smaller checkpoint, as llama-server's `-md`.
-//! Given both, the n-gram drafters go first and the model drafts in the
+//! What the server drafts with: `--spec-type`'s n-gram drafters, the
+//! model's own MTP head (`draft-mtp`), and `--model-draft`, a second,
+//! smaller checkpoint, as llama-server's `-md`. Given n-grams and a model, the n-gram drafters go first and the model drafts in the
 //! rounds they have nothing for. Given neither, a request drafts by prompt
 //! lookup.
 //!
@@ -15,9 +15,11 @@
 //!
 //! A DFlash draft (llama.cpp's `dflash` architecture) is picked from
 //! the file as `frink run -md` picks it. It reads the target's layer
-//! inputs, so the private loop feeds it the features of every position
-//! it commits, starting with the prompt's; a prefix-cache hit has none
-//! to give, and the two are refused together.
+//! inputs, and an MTP head the target's last hidden rows, so the loops
+//! show both every position the target decodes, starting with the
+//! prompt's (`frink_models::tapped_drafter`); a prefix-cache hit has none
+//! to give, and the two are refused together. The model's own head is
+//! loaded again with every model swapped in.
 //!
 //! Speculation runs on the private decode loop and in the continuous
 //! batch, where every row's block is verified in one forward
@@ -31,9 +33,13 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context};
-use frink_models::ngram_draft::choice::SpecChoice;
+use frink_models::dflash::{DFlashDraft, DFlashDrafter};
+use frink_models::mtp::{MtpDrafter, MtpHead};
+use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
 use frink_models::ngram_draft::{NgramDrafter, NgramSpec};
-use frink_models::Decoder;
+use frink_models::rope_overrides::RopeOverrides;
+use frink_models::tapped_drafter::TappedDrafter;
+use frink_models::{Decoder, ModelConfig};
 
 use crate::model::LoadedModel;
 
@@ -59,7 +65,9 @@ pub(crate) enum DraftKind {
     /// An autoregressive checkpoint of the target's family.
     Model(frink_models::DraftWeights),
     /// A DFlash / DFlash2 block draft.
-    DFlash(Arc<frink_models::dflash::DFlashDraft>),
+    DFlash(Arc<DFlashDraft>),
+    /// An MTP head: the served model's own, or a `-md` file's.
+    Mtp { head: Arc<MtpHead>, own: bool },
 }
 
 /// The drafters the server was told to use. One with neither is
@@ -115,22 +123,32 @@ impl ModelDraft {
         frink_models::DraftModelSpeculator::from_weights(weights, target, self.max, self.p_min).ok()
     }
 
-    /// One request's DFlash drafter, empty until the prompt's features
-    /// reach it. `None` for an autoregressive draft, or a target this
-    /// draft was not checked against.
-    pub(crate) fn dflash<T: std::ops::Deref<Target = Decoder>>(
+    /// One request's drafter that reads the target's stream, empty until
+    /// it is shown the prompt. `None` for an autoregressive draft, or a
+    /// target this draft was not checked against.
+    pub(crate) fn tapped<T: std::ops::Deref<Target = Decoder>>(
         &self,
         target: T,
-    ) -> Option<frink_models::dflash::DFlashDrafter<T>> {
-        let DraftKind::DFlash(draft) = &self.kind else {
-            return None;
-        };
-        frink_models::dflash::DFlashDrafter::new(Arc::clone(draft), target, self.max, self.p_min)
-            .ok()
+    ) -> Option<TappedDrafter<T>> {
+        match &self.kind {
+            DraftKind::Model(_) => None,
+            DraftKind::DFlash(draft) => {
+                let draft = Arc::clone(draft);
+                DFlashDrafter::new(draft, target, self.max, self.p_min)
+                    .ok()
+                    .map(TappedDrafter::DFlash)
+            }
+            DraftKind::Mtp { head, .. } => {
+                head.check_target(&target.config).ok()?;
+                let drafter = MtpDrafter::new(Arc::clone(head), self.max, self.p_min);
+                Some(TappedDrafter::Mtp(drafter))
+            }
+        }
     }
 
     /// Whether this drafter can serve `target`. A DFlash draft must fit
-    /// the target's widths, token table and layers. A model draft needs
+    /// the target's widths, token table and layers, and an MTP head its
+    /// width and vocabulary. A model draft needs
     /// the same vocabulary size, and its KV in host memory, where a
     /// rejected block can be rolled back: one warm-up proposal finds
     /// out, as `frink run -md` does, since a backend that keeps KV on
@@ -139,9 +157,10 @@ impl ModelDraft {
         use frink_models::speculative::Drafter;
         let weights = match &self.kind {
             DraftKind::DFlash(draft) => {
-                frink_models::dflash::DFlashDrafter::new(Arc::clone(draft), target, 1, 0.0)?;
+                DFlashDrafter::new(Arc::clone(draft), target, 1, 0.0)?;
                 return Ok(());
             }
+            DraftKind::Mtp { head, .. } => return Ok(head.check_target(&target.config)?),
             DraftKind::Model(weights) => weights,
         };
         let target = &target.config;
@@ -178,6 +197,7 @@ pub(crate) fn from_env(
             types: var(SPEC_TYPE_ENV),
             sizes: var(SPEC_NGRAM_ENV),
         },
+        var("FRINK_MODEL_PATH").as_deref(),
         target,
         Deployment {
             paged_kv,
@@ -212,22 +232,37 @@ pub(crate) struct Deployment {
     pub(crate) prefix_cache: bool,
 }
 
-/// A model swapped in through `/admin/models/load` is held to the
-/// drafter the server started with, as the first model was: a model
-/// it cannot serve refuses the swap rather than being served without
-/// the speculation the server was started for.
-pub(crate) fn check_swap(
+/// The drafter for a model swapped in through `/admin/models/load`: the
+/// one the server started with, held to the new model as it was to the
+/// first, or the new model's own MTP head. A model it cannot serve refuses
+/// the swap rather than being served without the speculation the server was
+/// started for.
+pub(crate) fn for_swap(
     draft: Option<&ServerDraft>,
     target: Option<&Decoder>,
     id: &str,
-) -> anyhow::Result<()> {
+    path: &str,
+) -> anyhow::Result<Option<ServerDraft>> {
     let Some(draft) = draft else {
-        return Ok(());
+        return Ok(None);
     };
     match (target, &draft.model) {
+        (Some(target), Some(model)) if matches!(model.kind, DraftKind::Mtp { own: true, .. }) => {
+            let head = own_head(Some(path), &target.config).with_context(|| {
+                format!("'{id}' cannot be served with this server's --spec-type draft-mtp")
+            })?;
+            let model = ModelDraft {
+                kind: head,
+                ..model.clone()
+            };
+            return Ok(Some(ServerDraft {
+                model: Some(model),
+                ..draft.clone()
+            }));
+        }
         (Some(target), Some(model)) => model
             .check(target)
-            .with_context(|| format!("'{id}' cannot be served with this server's --model-draft")),
+            .with_context(|| format!("'{id}' cannot be served with this server's --model-draft"))?,
         (None, Some(_)) => bail!(
             "--model-draft drafts for the generic GGUF decoder, and '{id}' runs on a dedicated \
              engine"
@@ -236,16 +271,31 @@ pub(crate) fn check_swap(
             "--spec-type drafts for the generic GGUF decoder, and '{id}' runs on a dedicated \
              engine"
         ),
-        (_, None) => Ok(()),
+        (_, None) => {}
     }
+    Ok(Some(draft.clone()))
+}
+
+/// The MTP head in the served model's own file.
+fn own_head(path: Option<&str>, target: &ModelConfig) -> anyhow::Result<DraftKind> {
+    let path = path.context(
+        "--spec-type draft-mtp drafts with the MTP head of a model file, and the synthetic demo \
+         has none",
+    )?;
+    Ok(DraftKind::Mtp {
+        head: Arc::new(MtpHead::load(path, target, &RopeOverrides::NONE)?),
+        own: true,
+    })
 }
 
 /// Refuses, naming the conflict, every deployment that would accept
 /// the flag and not draft: a model that runs on a dedicated engine
-/// (`target` is `None`), and for a DFlash draft the paged store and the
-/// prefix cache. Then loads and checks the drafter.
+/// (`target` is `None`), and for a drafter that reads the target's stream
+/// the paged store and the prefix cache. Then loads and checks the drafter.
+/// `target_path` is the file `target` was read from.
 pub(crate) fn configure(
     asked: Asked,
+    target_path: Option<&str>,
     target: Option<&Decoder>,
     deployment: Deployment,
 ) -> anyhow::Result<Option<ServerDraft>> {
@@ -257,32 +307,33 @@ pub(crate) fn configure(
     .map_err(|why| anyhow!(why))?;
     let said_nothing = choice.is_none() && asked.path.is_none();
     let choice = choice.unwrap_or_default();
-    if choice.ngram.is_some() && target.is_none() {
+    if (choice.ngram.is_some() || choice.model.is_some()) && target.is_none() {
         bail!(
             "--spec-type drafts for the generic GGUF decoder, and the loaded model runs on a \
              dedicated engine"
         );
     }
-    let model = model_draft(asked, &choice, target, deployment)?;
+    let model = model_draft(asked, &choice, target_path, target, deployment)?;
     Ok((!said_nothing).then_some(ServerDraft {
         ngram: choice.ngram,
         model,
     }))
 }
 
-/// The `-md` half of [`configure`].
+/// The half of [`configure`] that loads a model or a head.
 fn model_draft(
     asked: Asked,
     choice: &SpecChoice,
+    target_path: Option<&str>,
     target: Option<&Decoder>,
     deployment: Deployment,
 ) -> anyhow::Result<Option<ModelDraft>> {
     let Asked {
         path, max, p_min, ..
     } = asked;
-    let Some(path) = path else {
+    if path.is_none() && choice.model.is_none() {
         return Ok(None);
-    };
+    }
     let Some(target) = target else {
         bail!(
             "--model-draft drafts for the generic GGUF decoder, and the loaded model runs on \
@@ -311,54 +362,74 @@ fn model_draft(
             })?,
         None => DEFAULT_DRAFT_P_MIN,
     };
-    let is_dflash = frink_gguf::GgufFile::open(&path)
-        .map(|f| frink_models::dflash::is_dflash_draft(&f))
-        .unwrap_or(false);
-    choice
-        .check_file(&path, is_dflash)
-        .map_err(|why| anyhow!(why))?;
-    let kind = if is_dflash {
-        // A restored prefix brings K/V and no layer inputs, so the draft
-        // would have nothing to read for the cached positions.
-        // The target's layer inputs are tapped on contiguous KV only.
-        if deployment.paged_kv {
-            bail!(
-                "a DFlash --model-draft reads the target's layer inputs, which the paged KV \
-                 store's forwards do not tap yet. Unset FRINK_PAGED_KV_BLOCKS, or use an \
-                 autoregressive draft"
-            );
+    let kind = match &path {
+        None => {
+            refuse_untapped("--spec-type draft-mtp", deployment)?;
+            own_head(target_path, &target.config)?
         }
-        if deployment.prefix_cache {
-            bail!(
-                "a DFlash --model-draft reads the target's features at every prompt position, \
-                 and a prefix-cache hit restores K/V without them. Unset \
-                 FRINK_PREFIX_CACHE_ENTRIES, or use an autoregressive draft"
-            );
-        }
-        let file =
-            frink_gguf::GgufFile::open(&path).with_context(|| format!("--model-draft {path}"))?;
-        DraftKind::DFlash(Arc::new(
-            frink_models::dflash::DFlashDraft::load(&file)
-                .with_context(|| format!("--model-draft {path}"))?
-                .with_flash_attn(target.config.flash_attn),
-        ))
-    } else {
-        DraftKind::Model(
-            frink_models::draft_model::load(&path, &target.config)
-                .with_context(|| format!("--model-draft {path}"))?,
-        )
+        Some(path) => file_draft(path, choice, target, deployment)
+            .with_context(|| format!("--model-draft {path}"))?,
+    };
+    let what = match &kind {
+        DraftKind::Model(_) => "draft model",
+        DraftKind::DFlash(_) => "DFlash draft",
+        DraftKind::Mtp { .. } => "MTP head",
     };
     let draft = ModelDraft { kind, max, p_min };
     draft.check(target)?;
-    tracing::info!(
-        "{} {path}: up to {max} tokens per verification step",
-        if is_dflash {
-            "DFlash draft"
-        } else {
-            "draft model"
-        }
-    );
+    let from = path.as_deref().or(target_path).unwrap_or_default();
+    tracing::info!("{what} {from}: up to {max} tokens per verification step");
     Ok(Some(draft))
+}
+
+/// What the `-md` file is, loaded.
+fn file_draft(
+    path: &str,
+    choice: &SpecChoice,
+    target: &Decoder,
+    deployment: Deployment,
+) -> anyhow::Result<DraftKind> {
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let model_type = choice
+        .model_type(path, DraftFile::of(&file))
+        .map_err(|why| anyhow!(why))?;
+    Ok(match model_type {
+        DraftModelType::Simple => {
+            DraftKind::Model(frink_models::draft_model::load(path, &target.config)?)
+        }
+        DraftModelType::DFlash => {
+            refuse_untapped("a DFlash --model-draft", deployment)?;
+            let draft = DFlashDraft::load(&frink_gguf::GgufFile::open(path)?)?;
+            DraftKind::DFlash(Arc::new(draft.with_flash_attn(target.config.flash_attn)))
+        }
+        DraftModelType::Mtp => {
+            refuse_untapped("an MTP --model-draft", deployment)?;
+            DraftKind::Mtp {
+                head: Arc::new(MtpHead::load(path, &target.config, &RopeOverrides::NONE)?),
+                own: false,
+            }
+        }
+    })
+}
+
+/// A drafter that reads the target's stream needs every position decoded
+/// here, on contiguous KV, where the stream is tapped: a restored prefix
+/// brings K/V without it.
+fn refuse_untapped(what: &str, deployment: Deployment) -> anyhow::Result<()> {
+    if deployment.paged_kv {
+        bail!(
+            "{what} reads the target's layers, which the paged KV store's forwards do not hand \
+             out yet. Unset FRINK_PAGED_KV_BLOCKS, or use an autoregressive draft"
+        );
+    }
+    if deployment.prefix_cache {
+        bail!(
+            "{what} reads the target's layers at every prompt position, and a prefix-cache hit \
+             restores K/V without them. Unset FRINK_PREFIX_CACHE_ENTRIES, or use an \
+             autoregressive draft"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -384,6 +455,7 @@ mod tests {
                 p_min: p_min.map(str::to_string),
                 ..Asked::default()
             },
+            None,
             target,
             Deployment {
                 paged_kv: paged,
@@ -403,6 +475,7 @@ mod tests {
         let t = target();
         assert!(configure(
             Asked::default(),
+            None,
             Some(&t),
             Deployment {
                 paged_kv: true,
@@ -449,6 +522,7 @@ mod tests {
                     max: Some("4".into()),
                     ..Asked::default()
                 },
+                None,
                 Some(&t),
                 Deployment {
                     prefix_cache,
@@ -461,7 +535,7 @@ mod tests {
             .expect("configured");
         let draft = server.model.clone().expect("a model");
         assert!(matches!(draft.kind, DraftKind::DFlash(_)));
-        assert!(draft.dflash(&t).is_some());
+        assert!(draft.tapped(&t).is_some());
         assert!(draft.speculator(&t.config).is_none());
         let refused = format!("{:#}", configured(true, false).err().expect("refused"));
         assert!(refused.contains("FRINK_PREFIX_CACHE_ENTRIES"), "{refused}");
@@ -473,6 +547,7 @@ mod tests {
                 path: Some(fixture("dflash2_draft")),
                 ..Asked::default()
             },
+            None,
             Some(&t),
             Deployment::default(),
         )
@@ -484,9 +559,69 @@ mod tests {
         assert!(format!("{:#}", draft.check(&other).unwrap_err()).contains("does not fit"));
         assert!(format!(
             "{:#}",
-            check_swap(Some(&server), Some(&other), "m").unwrap_err()
+            for_swap(Some(&server), Some(&other), "m", "m.gguf")
+                .err()
+                .expect("refused")
         )
         .contains("'m'"));
+    }
+
+    /// The model's own head follows the model: a swap loads the new file's,
+    /// and refuses a file without one. Beside a store that hides the
+    /// target's stream it is refused, as is the synthetic demo.
+    #[test]
+    fn the_models_own_head_is_loaded_with_every_model() {
+        let configured = |name: &str, path: Option<&str>, deployment| {
+            let asked = Asked {
+                types: Some("draft-mtp".into()),
+                ..Asked::default()
+            };
+            configure(asked, path, Some(&fixture_decoder(name)), deployment)
+        };
+        let refusal = |name: &str, path: Option<&str>, deployment| {
+            let refused = configured(name, path, deployment).err().expect("refused");
+            format!("{refused:#}")
+        };
+        let none = Deployment::default();
+        let first = fixture("glm4moe_mtp");
+        let server = configured("glm4moe_mtp", Some(&first), none)
+            .unwrap()
+            .unwrap();
+        let head = |draft: &ServerDraft| match &draft.model.as_ref().unwrap().kind {
+            DraftKind::Mtp { head, own: true } => Arc::clone(head),
+            _ => panic!("not the model's own head"),
+        };
+
+        let (next, path) = (fixture_decoder("qwen35_mtp"), fixture("qwen35_mtp"));
+        let swapped = for_swap(Some(&server), Some(&next), "m", &path)
+            .unwrap()
+            .unwrap();
+        assert!(!Arc::ptr_eq(&head(&server), &head(&swapped)));
+        assert!(swapped.model.unwrap().tapped(&next).is_some());
+
+        let (bare, path) = (fixture_decoder("qwen35"), fixture("qwen35"));
+        let refused = for_swap(Some(&server), Some(&bare), "m", &path)
+            .err()
+            .expect("refused");
+        let refused = format!("{refused:#}");
+        assert!(
+            refused.contains("'m'") && refused.contains("no MTP block"),
+            "{refused}"
+        );
+
+        assert!(refusal("qwen35", Some(&path), none).contains("no MTP block"));
+        assert!(refusal("glm4moe_mtp", None, none).contains("synthetic"));
+        let paged = Deployment {
+            paged_kv: true,
+            ..none
+        };
+        assert!(refusal("glm4moe_mtp", Some(&first), paged).contains("FRINK_PAGED_KV_BLOCKS"));
+        let cached = Deployment {
+            prefix_cache: true,
+            ..none
+        };
+        let refused = refusal("glm4moe_mtp", Some(&first), cached);
+        assert!(refused.contains("FRINK_PREFIX_CACHE_ENTRIES"), "{refused}");
     }
 
     /// A drafter whose vocabulary differs from the target's cannot
@@ -510,19 +645,24 @@ mod tests {
         let draft = ServerDraft::from(draft);
         // The same rule on a model swap, and a swap with no drafter
         // configured is never refused.
-        check_swap(Some(&draft), Some(&t), "m").expect("matching swap");
+        for_swap(Some(&draft), Some(&t), "m", "m.gguf").expect("matching swap");
         let swap = format!(
             "{:#}",
-            check_swap(Some(&draft), Some(&other), "m").unwrap_err()
+            for_swap(Some(&draft), Some(&other), "m", "m.gguf")
+                .err()
+                .expect("refused")
         );
         assert!(
             swap.contains("'m'") && swap.contains("vocabulary"),
             "{swap}"
         );
-        assert!(
-            format!("{:#}", check_swap(Some(&draft), None, "m").unwrap_err())
-                .contains("dedicated engine")
-        );
-        check_swap(None, None, "m").expect("no drafter, no refusal");
+        assert!(format!(
+            "{:#}",
+            for_swap(Some(&draft), None, "m", "m.gguf")
+                .err()
+                .expect("refused")
+        )
+        .contains("dedicated engine"));
+        for_swap(None, None, "m", "m.gguf").expect("no drafter, no refusal");
     }
 }

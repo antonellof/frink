@@ -15,7 +15,10 @@ pub(super) fn one_layer(
 ) -> Result<ShardedGguf, LoadError> {
     let trunk = whole.n_layers;
     let block = format!("blk.{trunk}.");
-    let own = |part: &str| file.find_tensor(&format!("{block}nextn.{part}.weight")).is_some();
+    let own = |part: &str| {
+        file.find_tensor(&format!("{block}nextn.{part}.weight"))
+            .is_some()
+    };
     let own_norm = own("shared_head_norm");
     let own_head = own("shared_head_head");
     let own_table = own("embed_tokens");
@@ -52,9 +55,10 @@ pub(super) fn one_layer(
         .metadata_keys()
         .filter(|name| name.starts_with(&key("")) && *name != sections)
         .filter_map(|name| match file.metadata(name)? {
-            GgufValue::Array(items) if items.len() == count => {
-                Some((name.to_string(), GgufValue::Array(vec![items[trunk].clone()])))
-            }
+            GgufValue::Array(items) if items.len() == count => Some((
+                name.to_string(),
+                GgufValue::Array(vec![items[trunk].clone()]),
+            )),
             _ => None,
         })
         .collect();
@@ -62,7 +66,10 @@ pub(super) fn one_layer(
     metadata.push((key("nextn_predict_layers"), GgufValue::U32(0)));
     // The dense lead and the recurrent interval count from layer 0, and an
     // MTP block is past both (`qwen35.cpp:20-22`).
-    for (name, value) in [("leading_dense_block_count", 0), ("full_attention_interval", 1)] {
+    for (name, value) in [
+        ("leading_dense_block_count", 0),
+        ("full_attention_interval", 1),
+    ] {
         if name == "full_attention_interval" && !whole.has_recurrent_layers() {
             continue;
         }

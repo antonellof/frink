@@ -656,10 +656,6 @@ pub struct InferArgs {
     #[arg(long = "verbose-prompt", default_value_t = false)]
     pub verbose_prompt: bool,
 
-    /// Multi-token prediction (MTP) draft heads — not loaded from GGUF yet.
-    #[arg(long = "mtp", default_value_t = false)]
-    pub mtp: bool,
-
     /// KV cache type for K, llama.cpp's `-ctk`: K only, as upstream; V
     /// is `-ctv`. Sets `FRINK_CTK`. Values: llama.cpp's set plus `fp8`
     /// (the Q8_0 wire). `f16` (default) and `f32` everywhere; `q8_0` on

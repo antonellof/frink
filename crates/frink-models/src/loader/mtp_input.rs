@@ -36,7 +36,10 @@ impl MtpInput {
         if (rows, cols) != (config.hidden_dim, 2 * config.hidden_dim) {
             return Err(LoadError::UnsupportedFeature(
                 name("eh_proj.weight"),
-                format!("{rows} rows of {cols} for a model {} wide", config.hidden_dim),
+                format!(
+                    "{rows} rows of {cols} for a model {} wide",
+                    config.hidden_dim
+                ),
             ));
         }
         Ok(MtpInput {

@@ -180,6 +180,7 @@ fn dflash_pair() -> (Arc<Decoder>, ServerDraft) {
             max: Some("4".into()),
             ..Default::default()
         },
+        None,
         Some(&decoder),
         crate::server_draft::Deployment::default(),
     )
@@ -203,11 +204,73 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
 
     // `dflash_graphs.rs`'s ACCEPTING_PROMPT first: the random fixture
     // draft is right on it at least once.
-    let jobs: Vec<(Vec<usize>, GenerationParams)> = vec![
+    let jobs = vec![
         (vec![21, 22, 11, 16, 47, 20], greedy_params(40, 7)),
         (vec![3, 7, 11, 19, 23, 5], sampled_params(24, 11)),
         (vec![9, 8, 9, 8, 9], greedy_params(30, 3)),
     ];
+    assert_each_answers_as_alone("dflash", decoder, draft, jobs);
+}
+
+/// `--spec-type draft-mtp`: the model's own head, on every family
+/// `mtp_graphs.rs` holds to libllama. The recurrent ones (`qwen35*`,
+/// `qwen3next`) undo a rejected block from a checkpoint.
+///
+/// Sabotage: in `settle`, drop the recurrent arm's `undo`; red.
+#[test]
+fn an_mtp_head_in_the_batch_answers_as_each_request_alone() {
+    for name in [
+        "cohere2moe_mtp",
+        "glm4moe_mtp",
+        "mellum_mtp",
+        "qwen35_mtp",
+        "qwen35_mtp_head",
+        "qwen35moe_mtp",
+        "qwen3next_mtp",
+    ] {
+        let (decoder, draft) = mtp_model(name);
+        let jobs = (0..12usize)
+            .map(|i| {
+                let prompt = (0..6).map(|j| 1 + (i * 7 + j * 11) % 40).collect();
+                let params = match i % 3 {
+                    2 => sampled_params(24, i as u64),
+                    _ => greedy_params(24, i as u64),
+                };
+                (prompt, params)
+            })
+            .collect();
+        assert_each_answers_as_alone(name, decoder, draft, jobs);
+    }
+}
+
+fn mtp_model(name: &str) -> (Arc<Decoder>, ServerDraft) {
+    let path = fixture(name);
+    let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
+    let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
+    cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
+    let decoder = Arc::new(Decoder::from_gguf(&path, cfg).expect("fixture loads"));
+    let draft = crate::server_draft::configure(
+        crate::server_draft::Asked {
+            types: Some("draft-mtp".into()),
+            ..Default::default()
+        },
+        Some(&path),
+        Some(&decoder),
+        crate::server_draft::Deployment::default(),
+    )
+    .expect("loads")
+    .expect("configured");
+    (decoder, draft)
+}
+
+/// Runs `jobs` at once: each answer is the request's alone, and some block
+/// was accepted in part, so that a rejection was undone.
+fn assert_each_answers_as_alone(
+    what: &str,
+    decoder: Arc<Decoder>,
+    draft: ServerDraft,
+    jobs: Vec<(Vec<usize>, GenerationParams)>,
+) {
     let reference: Vec<Vec<usize>> = jobs
         .iter()
         .map(|(p, par)| sequential_ids(&decoder, p, par))
@@ -247,7 +310,10 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
     let mut cut = false;
     for (i, t) in threads.into_iter().enumerate() {
         let (_, ids, _, usage) = t.join().unwrap();
-        assert_eq!(ids, reference[i], "request {i} changed by the DFlash draft");
+        assert_eq!(
+            ids, reference[i],
+            "{what}: request {i} changed by the draft"
+        );
         let drafted = usage.draft_tokens.unwrap_or(0);
         let accepted = usage.accepted_draft_tokens.unwrap_or(0);
         cut |= accepted > 0 && drafted > accepted;
@@ -264,7 +330,7 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
     }
     assert!(
         cut,
-        "no request both accepted and rejected a DFlash draft, so this proves nothing"
+        "{what}: no request both accepted and rejected a draft, so this proves nothing"
     );
 }
 

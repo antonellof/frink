@@ -44,7 +44,9 @@ pub(super) fn seat(
     let features = prefill.state.take_features();
     let mut first = prefill.into_slot();
     if let Some(drafter) = first.drafter.as_mut() {
-        drafter.observe_prompt(&features);
+        // A row resumed after a preemption ran its answer too.
+        let run = [first.prompt.ids(), &first.answer.tokens.generated_ids].concat();
+        drafter.observe_prompt(&run, &features);
     }
     let n = first.params.choices();
     let params = first.params.clone();

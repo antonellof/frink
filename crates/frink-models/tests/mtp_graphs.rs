@@ -80,7 +80,9 @@ fn assert_matches_libllama(name: &str, shown: bool) {
     let mut committed = GRAPH_PROMPT.to_vec();
     let decode = |tokens: &[usize]| {
         let mut kv = graph_caches(&target);
-        target.forward_batch_with_taps(tokens, 0, &mut kv, &taps).unwrap()
+        target
+            .forward_batch_with_taps(tokens, 0, &mut kv, &taps)
+            .unwrap()
     };
     let seen = decode(&committed);
     drafter.observe_target(0, &committed, &seen.features);
@@ -212,6 +214,9 @@ fn a_head_that_cannot_draft_is_refused_by_name() {
         assert!(err.contains(why), "{name}: {err}");
     }
     let other = load_graph_fixture("maincoder");
-    let err = head("qwen35_mtp", &other).err().expect("refused").to_string();
+    let err = head("qwen35_mtp", &other)
+        .err()
+        .expect("refused")
+        .to_string();
     assert!(err.contains("wide"), "{err}");
 }

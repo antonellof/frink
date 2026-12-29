@@ -66,7 +66,8 @@ impl MtpDrafter {
     pub fn rollback(&mut self, len: usize) {
         if len < self.len {
             self.head.layer.truncate_kv(&mut self.kv, len);
-            self.rows.truncate(self.rows.len().saturating_sub(self.len - len));
+            self.rows
+                .truncate(self.rows.len().saturating_sub(self.len - len));
             self.len = len;
         }
     }

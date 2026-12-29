@@ -568,7 +568,6 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         no_escape: _,
         ignore_eos: _,
         verbose_prompt: _,
-        mtp: _,
         ctk: _,
         ctv: _,
         rope,

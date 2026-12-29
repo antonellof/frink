@@ -544,34 +544,69 @@ fn a_recurrent_target_speculates_and_answers_as_plain_decoding() {
 /// are the pair `tests/dflash_graphs.rs` holds to libllama.
 #[test]
 fn a_dflash_draft_changes_the_forward_count_and_not_the_answer() {
-    let fixture = |name: &str| {
-        format!(
-            "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
-            env!("CARGO_MANIFEST_DIR")
-        )
+    let asked = crate::server_draft::Asked {
+        path: Some(fixture_path("dflash2_draft")),
+        max: Some("4".into()),
+        ..Default::default()
     };
-    let path = fixture("dflash_target");
+    // `dflash_graphs.rs`'s ACCEPTING_PROMPT, inside the fixture's 48
+    // tokens: one on which the random draft is right at least once.
+    let prompts = ["\u{15}\u{16}\u{b}\u{10}\u{2f}\u{14}".to_string()];
+    assert_drafting_keeps_the_answer("dflash_target", asked, &prompts);
+}
+
+/// `--spec-type draft-mtp` on the private loop, over the families
+/// `tests/mtp_graphs.rs` holds to libllama.
+#[test]
+fn an_mtp_head_changes_the_forward_count_and_not_the_answer() {
+    let prompts: Vec<String> = (0..12u8)
+        .map(|i| {
+            (0..6)
+                .map(|j| char::from(1 + (i * 7 + j * 11) % 40))
+                .collect()
+        })
+        .collect();
+    for name in ["glm4moe_mtp", "mellum_mtp", "qwen35_mtp", "qwen3next_mtp"] {
+        let asked = crate::server_draft::Asked {
+            types: Some("draft-mtp".into()),
+            ..Default::default()
+        };
+        assert_drafting_keeps_the_answer(name, asked, &prompts);
+    }
+}
+
+fn fixture_path(name: &str) -> String {
+    format!(
+        "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// Greedy, sampled and under a grammar, with and without the drafter; each
+/// way some draft of `prompts` must be accepted.
+fn assert_drafting_keeps_the_answer(
+    target: &str,
+    asked: crate::server_draft::Asked,
+    prompts: &[String],
+) {
+    let path = fixture_path(target);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
     let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
     cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
     let decoder = Decoder::from_gguf(&path, cfg).expect("fixture loads");
-    // Byte ids are token ids, so this is `dflash_graphs.rs`'s
-    // ACCEPTING_PROMPT, inside the fixture's 48 tokens: one on which
-    // the random draft is right at least once.
+    // Byte ids are token ids.
     let tokenizer = ServerTokenizer::Byte;
-    let prompt = "\u{15}\u{16}\u{b}\u{10}\u{2f}\u{14}";
     let draft = crate::server_draft::configure(
-        crate::server_draft::Asked {
-            path: Some(fixture("dflash2_draft")),
-            max: Some("4".into()),
-            ..Default::default()
-        },
+        asked,
+        Some(&path),
         Some(&decoder),
         crate::server_draft::Deployment::default(),
     )
     .expect("loads")
     .expect("configured");
-    let run = |params: &GenerationParams, draft: Option<&crate::server_draft::ServerDraft>| {
+    let run = |prompt: &str,
+               params: &GenerationParams,
+               draft: Option<&crate::server_draft::ServerDraft>| {
         let mut text = String::new();
         let (finish, _rows, _ids, usage) = generate(
             &decoder,
@@ -594,14 +629,21 @@ fn a_dflash_draft_changes_the_forward_count_and_not_the_answer() {
     sampled.sampling.temperature = 0.8;
     sampled.seed = 7;
     let constrained = with_test_grammar(greedy_params(40), r"root ::= [^\x05\x10]+");
-    for params in [greedy_params(40), sampled, constrained] {
-        let (plain, plain_finish, plain_usage) = run(&params, None);
-        let (drafted, drafted_finish, usage) = run(&params, Some(&draft));
-        assert_eq!(drafted, plain, "a DFlash draft changed the answer");
-        assert_eq!(drafted_finish, plain_finish);
+    for (way, params) in [greedy_params(40), sampled, constrained].iter().enumerate() {
+        let mut accepted = 0;
+        for prompt in prompts {
+            let (plain, plain_finish, _) = run(prompt, params, None);
+            let (drafted, drafted_finish, usage) = run(prompt, params, Some(&draft));
+            assert_eq!(
+                drafted, plain,
+                "{target} {way}: the draft changed the answer"
+            );
+            assert_eq!(drafted_finish, plain_finish, "{target} {way}");
+            accepted += usage.accepted_draft_tokens.unwrap_or(0);
+        }
         assert!(
-            usage.accepted_draft_tokens.is_some_and(|a| a > 0),
-            "no DFlash draft was accepted, so this proves nothing: {usage:?} vs {plain_usage:?}"
+            accepted > 0,
+            "{target} {way}: no draft was accepted, so this proves nothing"
         );
     }
 }

@@ -69,7 +69,6 @@ impl Decoder {
         mut config: ModelConfig,
         expert_cache_bytes: Option<u64>,
     ) -> Result<Self, LoadError> {
-
         // gpt-oss carries four per-layer tensors the generic GQA layer
         // structs have no home for (its fifth, the attention sinks, is
         // `AttnWeights::sinks` and loads by tensor presence). That is
@@ -785,8 +784,7 @@ impl Decoder {
 
             // Talkie's per-layer skip scalar (`crate::skip_stream`);
             // REQUIRED there, untouched everywhere else.
-            let out_scale =
-                crate::skip_stream::load_out_scale(file, &arch, config.skip_stream, l)?;
+            let out_scale = crate::skip_stream::load_out_scale(file, &arch, config.skip_stream, l)?;
             // The per-channel residual's four vectors (`crate::residual_form`),
             // REQUIRED on such a model and read nowhere else.
             let residual_gates = crate::residual_form::ResidualGates::load(

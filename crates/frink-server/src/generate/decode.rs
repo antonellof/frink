@@ -162,13 +162,13 @@ pub fn generate<'p>(
         .or_else(|| media.map(|m| m.start.rows.0).filter(|rows| *rows > 0))
         .or_else(|| (prefix_cache.is_some() && kv_pool.is_none()).then_some(0));
 
-    // A DFlash draft reads the target's layer inputs at every prompt
+    // A tapped drafter reads the target's stream at every prompt
     // position, which only a fresh prefill computes: a restored prefix
     // brings K/V without them (the prefix cache is refused beside a
-    // DFlash draft at startup, so that is a drift). `None` otherwise,
+    // one at startup, so that is a drift). `None` otherwise,
     // and for every other drafter.
-    let mut dflash_base = (restored.is_none() && media.is_none())
-        .then(|| draft?.model.as_ref()?.dflash(decoder))
+    let mut tapped_base = (restored.is_none() && media.is_none())
+        .then(|| draft?.model.as_ref()?.tapped(decoder))
         .flatten();
 
     // One logit row per prompt position, only when the request asked
@@ -296,12 +296,12 @@ pub fn generate<'p>(
             // When `FRINK_CHUNKED_PREFILL` is set, split long prompts
             // into chunks that reuse the same KV caches.
             pos = tokens.len();
-            let tapped = dflash_base.as_mut().and_then(|d| {
-                use frink_models::speculative::Drafter;
-                let layers = d.config().target_layers.clone();
+            let tapped = tapped_base.as_mut().and_then(|d| {
+                use frink_models::speculative::Drafter as _;
+                let layers = d.target_layers().to_vec();
                 let scored = params.prompt_logprobs.is_some();
                 let (rows, features) = kv.prefill_tapped(decoder, &tokens, &layers, scored)?;
-                d.observe_target(0, &features);
+                d.observe_target(0, &tokens, &features);
                 Some((rows, scored))
             });
             // Scoring the prompt needs a logit row per POSITION, which
@@ -509,9 +509,9 @@ pub fn generate<'p>(
                 ngram: draft.filter(|_| draft_max > 0).and_then(|d| d.ngram()),
                 drafter: (draft_max > 0)
                     .then(|| match draft {
-                        Some(_) if dflash_base.is_some() => dflash_base
+                        Some(_) if tapped_base.is_some() => tapped_base
                             .as_ref()
-                            .map(|base| ServerDrafter::DFlash(Box::new(base.clone()))),
+                            .map(|base| ServerDrafter::Tapped(Box::new(base.clone()))),
                         Some(d) => d
                             .model
                             .as_ref()

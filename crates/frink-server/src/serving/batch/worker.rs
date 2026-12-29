@@ -446,7 +446,7 @@ pub(super) fn worker_loop(
         if let Some(mut prefill) = prefills.pop_front() {
             // Before the first chunk: built per row, and again after a
             // preemption, since a draft's state is this row's own and is
-            // not carried. A DFlash draft taps the prompt from here.
+            // not carried. A tapped drafter reads the prompt from here.
             if prefill.drafter.is_none() {
                 // An image row drafts nothing, as on the private loop.
                 let drafter = (config.speculate && !prefill.state.holds_image())
@@ -553,11 +553,19 @@ pub(super) fn worker_loop(
                     super::speculate::draft_block(slot, &decoder, capacity)
                 })
                 .collect();
-            // A DFlash row reads the target's layer inputs at every
-            // position it writes, so a batch holding one is tapped, and
+            let mut checkpoints: Vec<_> = active
+                .iter()
+                .zip(&drafts)
+                .map(|(&uid, draft)| {
+                    let slot = rows.get(uid).expect("active row exists");
+                    super::speculate::checkpoint(slot, &decoder, draft)
+                })
+                .collect();
+            // A tapped drafter reads the target's stream at every
+            // position its row writes, so a batch holding one is tapped, and
             // goes through the lanes body even on a tick nobody drafts.
-            // Every DFlash row shares the server's one draft, so one
-            // list of layers serves them all.
+            // Every such row shares the server's one draft, so one list
+            // of taps serves them all.
             let taps: Vec<usize> = active
                 .iter()
                 .find_map(|&uid| {
@@ -700,6 +708,7 @@ pub(super) fn worker_loop(
                     super::speculate::observe_verify(
                         slot,
                         positions[j],
+                        &drafts[j],
                         &features_batch[first..first + 1 + drafts[j].len()],
                     );
                 }
@@ -709,7 +718,15 @@ pub(super) fn worker_loop(
                     slot.answer.rounds.forwards += 1;
                 } else {
                     let rows_of = &logits_batch[first..first + 1 + drafts[j].len()];
-                    super::speculate::settle(slot, rows_of, &drafts[j], &decode);
+                    let block = checkpoints[j].take();
+                    super::speculate::settle(
+                        slot,
+                        rows_of,
+                        &drafts[j],
+                        &decode,
+                        &decoder,
+                        block.as_ref(),
+                    );
                 }
                 super::speculate::forget_rejected(slot);
                 // A pending token is fed next tick, and the budget is
