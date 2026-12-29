@@ -52,8 +52,8 @@ Clients that must not learn about each other's prompts send a different
 
 Requests wait in a queue. When the queue is full the answer is `503` with a
 `Retry-After`; a request that could never fit is a `400`.
-[Errors](../API.md#errors-that-retrying-will-not-fix) tells them apart.
+[Errors](../reference/errors.md) tells them apart.
 
 Some models have an engine of their own and are always served one at a time:
 Gemma 4, GLM-5.2, DeepSeek-V4, Mistral 5 and
-[a few others](../AGENTS_COOKBOOK.md#several-clients-continuous-batching).
+[a few others](../AGENTS_COOKBOOK.md#several-agents).

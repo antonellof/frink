@@ -20,7 +20,7 @@ frink -m model.gguf --spec-type ngram-simple -p "Write a haiku" -n 64
 ```
 
 `--spec-type none` turns drafting off. Each type and its sizes are in the
-[command line reference](../CLI.md).
+[command line reference](../reference/run.md#speculative-decoding).
 
 ## With a draft model
 

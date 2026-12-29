@@ -5,7 +5,7 @@ have a repository with `GGUF` in its name.
 
 ## Is it supported?
 
-[Models](../MODELS.md) lists the families that run, with notes for each, and
+[Models](../reference/models.md) lists the families that run, with notes for each, and
 those that do not. On the command line:
 
 ```bash

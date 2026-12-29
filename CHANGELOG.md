@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **A reference to look things up in**: every option, route, common variable and
+  supported model on short pages under `docs/reference/`, which tests hold to
+  the code. The long documents stay as they were, under "In depth" on the site.
+- `frink inspect` prints the model's architecture and trained context.
 - **Drafting without a second model** (#533): `--spec-type` takes llama.cpp's
   `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod` and
   `ngram-cache`, with their `--spec-ngram-*` sizes and `--spec-default`, on
@@ -47,6 +51,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **Claude Code works against `/v1/messages`** (#1060). Its `thinking` type
+  `adaptive` was a 400 that stopped it at the first request, and its
+  `output_config.effort` was dropped. Both are read as llama-server reads them,
+  and the stamp it puts in its system prompt, different on every request, no
+  longer keeps the prefix cache from matching.
 - A speculative draft longer than a sliding window can undo is shortened on the
   server's private loop. It was dropped, so a small window never drafted.
 - **`dict()` takes a list of pairs in a chat template**, as Python's and

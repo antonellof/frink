@@ -76,6 +76,8 @@
 //! authoritative arguments before it closes. [`MessagesStream`] owns
 //! all of that and is driven from tests with no model and no socket.
 
+mod claude_code;
+
 use crate::off_worker::{off_worker, OffWorker};
 use crate::reply_reader::{ReplyReader, Start};
 use crate::stream_events::{events_of, with_keepalive};
@@ -253,7 +255,7 @@ struct PromptFields {
     #[serde(default)]
     tool_choice: Option<ToolChoiceIn>,
     /// Anthropic's extended-thinking toggle, `{"type": "enabled" |
-    /// "disabled", "budget_tokens": N}`. The switch half is the same
+    /// "disabled" | "adaptive", "budget_tokens": N}`. The switch half is the same
     /// wire shape the chat surface already reads, so it is handed
     /// straight to [`crate::ChatCompletionRequest::resolve_template_kwargs`]
     /// and goes through the one thinking-resolution path; the budget
@@ -262,6 +264,8 @@ struct PromptFields {
     /// (`tools/server/server-chat.cpp:585-591`).
     #[serde(default)]
     thinking: Option<AnthropicThinking>,
+    #[serde(default)]
+    output_config: Option<claude_code::OutputConfig>,
 }
 
 /// Anthropic's `thinking` object. Its own struct rather than the shared
@@ -284,10 +288,12 @@ struct AnthropicThinking {
 const DEFAULT_ANTHROPIC_THINKING_BUDGET: i64 = 10_000;
 
 impl AnthropicThinking {
-    fn switch(&self) -> ThinkingSwitch {
-        ThinkingSwitch {
+    /// `adaptive` leaves the choice to the model, which here is the
+    /// template's default: llama.cpp reads nothing out of it either.
+    fn switch(&self) -> Option<ThinkingSwitch> {
+        (self.kind != "adaptive").then(|| ThinkingSwitch {
             kind: self.kind.clone(),
-        }
+        })
     }
 
     /// The budget this object asks for, llama.cpp's way: only an
@@ -465,11 +471,12 @@ fn content_text(content: &ContentIn) -> String {
 /// between them, as upstream does (`system_content += system_text`).
 fn system_text(system: &SystemIn) -> String {
     match system {
-        SystemIn::Text(text) => text.clone(),
+        SystemIn::Text(text) => claude_code::steady_header(text),
         SystemIn::Blocks(blocks) => blocks
             .iter()
             .filter(|b| b.kind == "text")
             .filter_map(|b| b.text.as_deref())
+            .map(claude_code::steady_header)
             .collect(),
     }
 }
@@ -820,8 +827,8 @@ fn prepare_prompt(prompt: &PromptFields, max_tokens: usize) -> Result<Prepared, 
         // the offer rather than forcing the call).
         tool_choice: None,
         chat_template_kwargs: None,
-        reasoning_effort: None,
-        thinking: prompt.thinking.as_ref().map(AnthropicThinking::switch),
+        reasoning_effort: prompt.output_config.as_ref().and_then(|c| c.effort()),
+        thinking: prompt.thinking.as_ref().and_then(AnthropicThinking::switch),
         // Stateless surface: Claude Code resends the whole conversation.
         session_id: None,
         // Anthropic's API prefills a trailing assistant turn, and so does
@@ -1963,12 +1970,12 @@ mod tests {
         serde_json::from_value(value).expect("the fixture is a valid count_tokens request")
     }
 
-    fn converted(value: Value) -> Prepared {
+    pub(super) fn converted(value: Value) -> Prepared {
         to_chat_request(crate::off_worker::OffWorker::TEST, &messages_request(value))
             .expect("the fixture converts")
     }
 
-    fn text_of(message: &ChatMessage) -> String {
+    pub(super) fn text_of(message: &ChatMessage) -> String {
         message
             .content
             .as_ref()

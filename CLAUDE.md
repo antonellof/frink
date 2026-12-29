@@ -179,7 +179,8 @@ The site at https://antonellof.github.io/frink/ is `docs/` built by
 [`website/`](website/README.md): guides in `docs/guide/`, the files below as
 the reference.
 
-Docs: [`docs/FEATURES.md`](docs/FEATURES.md),
+Docs: [`docs/reference/`](docs/reference/index.md) and `docs/guide/` for
+users, in plain short pages; in depth, [`docs/FEATURES.md`](docs/FEATURES.md),
 [`docs/CLI.md`](docs/CLI.md), [`docs/MODELS.md`](docs/MODELS.md),
 [`docs/API.md`](docs/API.md), [`docs/CONFIG.md`](docs/CONFIG.md),
 [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).

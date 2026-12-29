@@ -11,11 +11,10 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 [Documentation](https://antonellof.github.io/frink/) ·
+[Commands](docs/reference/commands.md) ·
+[HTTP API](docs/reference/http.md) ·
+[Models](docs/reference/models.md) ·
 [Features](docs/FEATURES.md) ·
-[Models](docs/MODELS.md) ·
-[CLI](docs/CLI.md) ·
-[API](docs/API.md) ·
-[Configuration](docs/CONFIG.md) ·
 [Benchmarks](benchmarks/README.md) ·
 [Agents](docs/AGENTS_COOKBOOK.md) ·
 [Roadmap](docs/plans/north-star.md) ·
@@ -84,7 +83,8 @@ curl http://127.0.0.1:8383/v1/chat/completions \
 ```
 
 Use `-m model.gguf` for a local file and `-ngl 0` to stay on the CPU.
-[docs/CLI.md](docs/CLI.md) covers every flag.
+Every option is under [frink run](docs/reference/run.md) and
+[frink serve](docs/reference/serve.md).
 
 [Frink Studio](ui/README.md) is a web interface for the server:
 

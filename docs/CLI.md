@@ -1,4 +1,7 @@
-# CLI
+# Commands in depth
+
+The rules, exceptions and measurements behind the commands. To look up an option,
+use the [reference](reference/commands.md).
 
 `frink` takes [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
 command lines (ADR 0005): `frink run` is `llama-cli`, `frink serve` /

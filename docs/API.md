@@ -1,4 +1,7 @@
-# API
+# HTTP API in depth
+
+Every rule and exception of the server's routes. To look up a route or a field,
+use the [reference](reference/http.md).
 
 `frink-server` serves an HTTP API in three dialects: OpenAI's,
 Anthropic's Messages, and llama-server's native routes.
@@ -120,7 +123,7 @@ carries no keys decodes greedily.
 | `reasoning_effort` | Supported, passed to the template as sent (as llama-server); `none`/`off` turn thinking off, and `on`/`adaptive` select those states where the template has them. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
 | `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name; on Inkling the thinking block stays in `content` with its own two markers, as llama.cpp keeps it. Also accepted at the top level of a `/v1/responses` body |
 | `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
-| `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
+| `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000. There `adaptive`, what Claude Code sends, leaves the template's default, and `output_config.effort` is `reasoning_effort` |
 | `ignore_eos` | llama.cpp's field, on all three generation wires: `true` biases every end-of-generation token to `-inf` and runs past them, to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer. Absent, the server's `--ignore-eos` |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
 | `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off. See [Continuing a message](#continuing-a-message) for what comes back |
@@ -2279,6 +2282,7 @@ Fields the sections above do not cover.
 | `/v1/responses` | `max_output_tokens` | The output budget, default 32768. Below 1 is a 400 |
 | `/v1/responses` | `background`, `previous_response_id` | `background: true` and any `previous_response_id` are a 400: no responses are stored, so send the whole context in `input` |
 | `/v1/messages` | `stop_sequences` | A list of [stop strings](#stop-sequences) |
+| `/v1/messages`, `/v1/messages/count_tokens` | `system` | A string, or text blocks. The `cch=` stamp of Claude Code's `x-anthropic-billing-header` block is overwritten with `fffff`, as llama-server does, since it changes on each request and would keep the prefix cache from matching |
 | `/v1/messages`, `/v1/messages/count_tokens` | `tools[].input_schema` | The tool's JSON schema, chat's `parameters` |
 | `/v1/messages`, `/v1/messages/count_tokens` | `tool_choice.disable_parallel_tool_use` | `true` is chat's `parallel_tool_calls: false` |
 | `/v1/embeddings` | `encoding_format` | `float`, the default. Anything else is a 400 |

@@ -44,4 +44,4 @@ the CPU are behind it on some work. The
 - [Quickstart](quickstart.md): a prompt, a chat, a server and a request.
 - [Choosing a model](choosing-a-model.md): what fits in your memory.
 - [Agents and editors](../AGENTS_COOKBOOK.md): point a coding agent at it.
-- [Commands](../CLI.md) and the [HTTP API](../API.md), in full.
+- [Commands](../reference/commands.md) and the [HTTP API](../reference/http.md), in full.

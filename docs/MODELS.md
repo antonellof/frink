@@ -1,6 +1,7 @@
-# Models
+# Model notes
 
-Which checkpoints Frink runs, and which stop with an error instead.
+What is special about each family Frink runs, and why others stop with an error. To
+see whether a model runs, use the [list](reference/models.md).
 
 `frink archs` prints the live list;
 [`manifests/architecture_manifest.md`](manifests/architecture_manifest.md)

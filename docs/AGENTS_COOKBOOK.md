@@ -1,100 +1,103 @@
-# Agents & IDEs
+# Agents and editors
 
-Point coding agents at a running Frink server (`frink serve` or the
-standalone `frink-server`; both take the same flags).
+Any tool that lets you change the address of its API can use a model on your machine.
+
+## Start the server for an agent
 
 ```bash
-cargo build -p frink-cli --release --features metal   # serve is a default feature
-./target/release/frink serve -m /path/to/model.gguf \
-  --host 127.0.0.1 --port 8383
+FRINK_PREFIX_CACHE_ENTRIES=2 frink serve -m model.gguf --alias local
 ```
 
-The OpenAI-compatible base URL is `http://127.0.0.1:8383/v1`.
+An agent sends the whole conversation at every step. The variable keeps the last two in
+memory, so that only the new part is read.
 
-| Client | Setting |
+Agents need a model that can [call tools](guide/tool-calls.md) and a long context: their
+own instructions are often more than 20,000 tokens. The server takes the largest context
+that fits:
+
+```bash
+curl -s http://127.0.0.1:8383/props | grep -o '"n_ctx":[0-9]*'
+```
+
+## Set up a tool
+
+::: code-group
+
+```bash [Claude Code]
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8383
+export ANTHROPIC_AUTH_TOKEN=none
+export ANTHROPIC_MODEL=local
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768   # the server's n_ctx
+claude
+```
+
+```toml [Codex]
+# ~/.codex/config.toml
+model = "local"
+model_provider = "frink"
+
+[model_providers.frink]
+name = "Frink"
+base_url = "http://127.0.0.1:8383/v1"
+wire_api = "responses"
+```
+
+```json [OpenCode]
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "frink": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Frink",
+      "options": { "baseURL": "http://127.0.0.1:8383/v1" },
+      "models": { "local": { "name": "Local model" } }
+    }
+  }
+}
+```
+
+```bash [Others]
+export OPENAI_BASE_URL=http://127.0.0.1:8383/v1
+export OPENAI_API_KEY=none
+```
+
+:::
+
+In a tool with a settings page, such as Cline, choose the provider called *OpenAI
+compatible*, and give it `http://127.0.0.1:8383/v1`, any key and the model `local`.
+
+An editor that sends requests from its maker's servers instead of from your machine cannot
+reach `127.0.0.1`.
+
+If the server has a [key](guide/deploy.md#a-key), put it where these say `none`.
+
+## When it does not work
+
+| What you see | Why |
 |---|---|
-| Cursor / OpenAI SDK | `baseURL` → `http://127.0.0.1:8383/v1` |
-| OpenCode / Cline / similar | OpenAI-compatible provider → same URL |
-| Anthropic SDK | `baseURL` → `http://127.0.0.1:8383`, use `POST /v1/messages` |
-| codex | Responses provider → `POST /v1/responses` |
-| curl | `POST /v1/chat/completions` (see [CLI.md](CLI.md)) |
+| `context_length_exceeded` | The agent's instructions are longer than the context. Use a smaller model or quantization, so that more fits |
+| The call appears as text in the answer | The model's template is not one of those [Frink reads](API.md#tool-call-formats), or the model was not trained for tools |
+| Every step is slow to start | The conversation is read again each time. Check that `cached_tokens` in `usage` is more than 0 |
+| The second agent waits for the first | The server answers one request at a time. See below |
 
-With `FRINK_API_KEY` set, send `Authorization: Bearer …` or
-`x-api-key: …`; both work, so an Anthropic SDK needs no change.
-
-Tool calls parse in eleven wire formats, five of which stream their
-arguments as deltas. Reasoning arrives separately as
-`reasoning_content` (`thinking` blocks on `/v1/messages`).
-`POST /v1/cancel` stops a generation by the `request_id` its first
-streamed chunk carries. Every route is in [API.md](API.md).
-
-Frink Studio, a browser client, is a separate app in [`ui/`](../ui)
-(`npm run dev` there); `GET /` on the server is a 404.
-
-## One agent: the prefix cache
-
-By default requests run one at a time on the private decode loop, the
-fast path for a single agent (on Metal it attends on the device). An
-agent resends the whole conversation every turn; keep its KV so a
-follow-up prefills only the new message:
-
-```bash
-FRINK_PREFIX_CACHE_ENTRIES=2 ./target/release/frink-server -m model.gguf
-```
-
-Each entry is a full copy of one conversation's KV; one or two is
-enough for one client. `GET /cache/stats` reports hits.
-
-## Several clients: continuous batching
-
-Off by default; turn it on for concurrent clients:
-
-```bash
-./target/release/frink-server -m model.gguf -cb      # or FRINK_CONTINUOUS_BATCHING=1
-./target/release/frink-server -m model.gguf -np 4
-```
-
-- Not with `FRINK_KV_POOL_BLOCKS` or `FRINK_PREFIX_CACHE_ENTRIES`, unless
-  paged KV is on. With either set, the server keeps the private loop
-  and logs a warning
-- The generic GGUF decoder only. The dedicated engines (MLA, Gemma 4,
-  GLM-5.2, Kimi, Inkling 2, DeepSeek-V4 and V4.1, Mistral 5) serve on the private loop
-- A draft model (`-md`) and prompt-lookup speculation work inside the
-  batch as on the private loop
-
-## Several clients: sharing a system prompt
-
-Paged KV stores a shared preamble once and lets each conversation
-point at its pages:
+## Several agents
 
 ```bash
 FRINK_PAGED_KV_BLOCKS=4096 FRINK_PAGED_KV_BLOCK_SIZE=16 \
-  ./target/release/frink-server -m model.gguf -dev metal -ngl all
+  frink serve -m model.gguf --alias local -np 4
 ```
 
-`usage.cached_tokens` says how much of the prompt was already
-computed. Paged KV composes with continuous batching and excludes
-`FRINK_PREFIX_CACHE_ENTRIES`. Metal is pinned on hardware by
-`paged_metal_parity`; CUDA has no hardware run behind it.
+Up to four answers are written at the same time, and instructions they have in common are
+kept once. [Many clients](guide/many-clients.md) explains the choice.
 
-Shared pages across tenants are a disclosure. `cache_salt` on the
-request names a namespace that the prefix cache, the response cache and
-the radix tree all key on, so a salted caller matches only its own
-prefixes; absent means the shared namespace. Switches are in
-[CONFIG.md](CONFIG.md).
+Some models have an engine of their own and are always served one at a time: DeepSeek V2 to
+V4.1, Gemma 4, GLM-5.2, Inkling 2 and Mistral 5.
 
-## Putting a model away without losing it
-
-Free a model's memory and bring it back without knowing the
-deployment:
+## Free the memory for a while
 
 ```bash
 curl -X POST http://127.0.0.1:8383/sleep
-curl     http://127.0.0.1:8383/is_sleeping     # {"is_sleeping": true}
 curl -X POST http://127.0.0.1:8383/wake_up
 ```
 
-`/sleep` frees the KV pool, paged store, repack and expert caches and
-device buffers but keeps the checkpoint path, so the server can reload
-itself; `/admin/models/unload` keeps nothing. While asleep, model routes
-answer `503 server_sleeping` rather than `model_not_loaded`.
+The server goes on running, and loads the same model again when it wakes.
