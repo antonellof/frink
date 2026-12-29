@@ -93,7 +93,8 @@ export function McpCard() {
         <p>
           A model can call the tools of these servers in Chat. You are asked before each call,
           unless you let a tool always run, and what the model writes in it goes to that server. Add only servers you trust: the model
-          reads what they answer.
+          reads what they answer. Their prompts are under / in the message box, and what they let you
+          read is under @.
         </p>
         <p>
           This browser talks to the server itself, so it has to speak MCP over HTTP and allow

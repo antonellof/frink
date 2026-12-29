@@ -31,6 +31,12 @@ Answers show their speed, and your message how fast it was read; a long prompt s
 far it has been read. Conversations are kept by the server. The logo opens the list of them, and the icon at its
 top right closes it.
 
+A second chat can be open in a **tab**: "Open in a new tab" in a chat's menu, or the
+middle button or Cmd/Ctrl and a click on it. The tabs show over the chat once there are
+two, and New chat then opens beside them. An answer goes on while another tab is shown,
+and its tab turns and can stop it. The middle button or Cmd/Ctrl+Shift+X closes a tab;
+the chat stays in the sidebar. Tabs are remembered by the browser.
+
 Press an image, a diagram or an attached text file to open it: the wheel zooms and
 dragging moves it. Drop a file of chats on the sidebar to import it; Studio lists
 the chats in it first, to choose from.
@@ -61,6 +67,13 @@ off at first, and the model has to be one that can call tools.
   names the server. What the model writes in a call goes to that server, and the
   model reads its answer, so add only servers you trust. The browser talks to the
   server itself: it has to speak MCP over HTTP and allow Studio's address (CORS).
+
+- A tool server can have **prompts and resources** too. Its prompts are under `/` in
+  the message box and in the `+` menu. One that has to be told something shows a small
+  form, and its text goes into the box, where you can change it before you send it.
+  `@` in the message box finds its resources: the one you pick is read and added like a
+  file, under the server's name. A text over 256 KB is cut, and of a folder ten files
+  are taken. Nothing is read before you pick it.
 
 An answer can take up to 20 rounds of calls. The calls and their results are
 saved with the chat.

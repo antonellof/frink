@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { McpError, mcpClient, readResult, within } from "./mcp.ts";
+import { fillTemplate, McpError, mcpClient, readFilled, readResult, templateNames, within } from "./mcp.ts";
 
 type Sent = { method?: string; id?: unknown; params?: Record<string, unknown>; result?: unknown; error?: { code: number }; headers: Headers; init: RequestInit };
 
@@ -147,4 +147,67 @@ test("a call that takes too long is given up and says so, and a stop is a stop",
   const call = within(5, stopped.signal, slow);
   stopped.abort(new Error("stopped"));
   await assert.rejects(call, /stopped/);
+});
+
+const LISTS = {
+  "tools/list": () => ({ tools: [{ name: "t" }] }),
+  "prompts/list": () => ({ prompts: [{ name: "p", arguments: [{ name: "a", required: true }, { name: "b" }, {}] }, {}] }),
+  "resources/list": () => ({ resources: [{ uri: "r:1", name: "one" }, { name: "no address" }, { uri: "r:2" }] }),
+  "resources/templates/list": () => ({
+    resourceTemplates: [{ uriTemplate: "r:{id}", name: "by id" }, { uriTemplate: "r:{?q*}", name: "odd" }],
+  }),
+};
+const hello = (capabilities: object) => () => ({ protocolVersion: "2025-06-18", capabilities });
+
+test("prompts and resources are asked only of a server that says it has them", async () => {
+  const without = server({ ...LISTS, initialize: hello({ tools: {} }) });
+  assert.deepEqual([await without.client.prompts(), await without.client.resources()], [[], []]);
+  assert.deepEqual(without.all.map((m) => m.method), ["initialize", "notifications/initialized"]);
+
+  const all = server({ ...LISTS, initialize: hello({ prompts: {}, resources: {} }) });
+  assert.deepEqual((await all.client.prompts()).map((p) => [p.name, p.arguments.map((a) => [a.name, a.required])]), [
+    ["p", [["a", true], ["b", false]]],
+  ]);
+  // A template Studio cannot fill in is not offered.
+  assert.deepEqual((await all.client.resources()).map((r) => [r.uri, r.name]), [["r:1", "one"], ["r:2", "r:2"], ["r:{id}", "by id"]]);
+  assert.deepEqual(await all.client.tools(), []);
+});
+
+test("resources are listed for a server without templates", async () => {
+  const { client } = server({
+    ...LISTS,
+    initialize: hello({ resources: {} }),
+    "resources/templates/list": ({ id }) => Response.json({ id, error: { message: "Method not found" } }),
+  });
+  assert.equal((await client.resources()).length, 2);
+});
+
+test("a template is filled in with what an address can hold", () => {
+  assert.deepEqual(templateNames("file:///{+path}/{id}/{id}"), ["path", "id"]);
+  assert.equal(templateNames("x{?a,b}"), null);
+  assert.equal(fillTemplate("file:///{+path}?v={id}", { path: "a b/c", id: "1&2/3" }), "file:///a%20b/c?v=1%262%2F3");
+});
+
+test("a filled prompt is one text, with its files beside it", async () => {
+  const { client, all } = server({
+    "prompts/get": () => ({
+      messages: [
+        { role: "user", content: { type: "text", text: "look" } },
+        { role: "user", content: { type: "image", mimeType: "image/png", data: "aGk=" } },
+        { role: "user", content: [{ type: "resource", resource: { uri: "f:a", text: "A" } }, { type: "audio" }] },
+      ],
+    }),
+    "resources/read": () => ({ contents: [{ uri: "f:b", text: "B", mimeType: "text/plain" }, { uri: "f:c" }, null] }),
+  });
+  assert.deepEqual(await client.prompt("p", { a: "1" }), {
+    text: "look\n\n[audio: not shown]",
+    contents: [
+      { uri: "image", mimeType: "image/png", blob: "aGk=" },
+      { uri: "f:a", mimeType: "", text: "A" },
+    ],
+  });
+  assert.deepEqual(all.find((m) => m.method === "prompts/get")?.params, { name: "p", arguments: { a: "1" } });
+  assert.deepEqual(await client.read("f:b"), [{ uri: "f:b", mimeType: "text/plain", text: "B" }]);
+  const say = (role: string, text: string) => ({ role, content: { type: "text", text } });
+  assert.equal(readFilled({ messages: [say("user", "a"), say("assistant", "b")] }).text, "User: a\n\nAssistant: b");
 });

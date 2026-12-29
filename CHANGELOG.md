@@ -73,6 +73,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   DFlash draft beside it, does not offer the draft as a build, and names the
   builds in formats Frink cannot run instead of offering them (#1068).
 
+- Studio can have several chats open in tabs, as llama.cpp's web UI can: they
+  show once there are two, an answer goes on in a tab that is not shown, and a
+  reload keeps them (#1068).
+- Studio offers the prompts of a tool server (MCP) under `/` and in the `+` menu,
+  and finds its resources with `@`, which adds the one picked as a file. Only
+  servers that say they have them are asked, and one with no tools at all can be
+  connected (#1068).
+
 ### Fixed
 
 - **`-ctk q4_0` on Metal gave wrong answers for some models.** With attention
