@@ -19,10 +19,13 @@ export function ImageView({
   src,
   name,
   className,
+  plain,
 }: {
   src: string;
   name: string;
   className?: string;
+  /** No frame of its own: what it is in has one. */
+  plain?: boolean;
 }) {
   const gallery = useContext(GalleryContext);
   const [shown, setShown] = useState([{ name, data: src }]);
@@ -45,7 +48,10 @@ export function ImageView({
         <button
           type="button"
           aria-label={`Open ${name}`}
-          className="block overflow-hidden rounded-xl border border-line bg-inset transition-colors hover:border-line-strong"
+          className={cn(
+            "block overflow-hidden",
+            !plain && "rounded-xl border border-line bg-inset transition-colors hover:border-line-strong",
+          )}
         >
           <img src={src} alt={name} className={cn("block object-contain", className)} />
         </button>
@@ -93,7 +99,15 @@ export function ImageView({
             </Dialog.Close>
           </div>
           <Dialog.Close className="flex min-h-0 flex-1 items-center justify-center" tabIndex={-1}>
-            <img src={here.data} alt={here.name} className="max-h-full max-w-full rounded-lg object-contain" />
+            {/* A drawing is dark lines on nothing. */}
+            <img
+              src={here.data}
+              alt={here.name}
+              className={cn(
+                "max-h-full max-w-full rounded-lg object-contain",
+                here.data.startsWith("data:image/svg") && "h-full bg-white p-3",
+              )}
+            />
           </Dialog.Close>
         </Dialog.Content>
       </Dialog.Portal>

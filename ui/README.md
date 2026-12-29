@@ -50,6 +50,9 @@ A PDF is sent as its text. A scan has none, so its pages go as images, at most
 reads them, and as its source to one that does not. The camera button takes a
 photo. An opened image has arrows to the chat's other ones.
 
+A Mermaid or SVG block in an answer is drawn, with its code one press away. The
+drawing is an `<img>`: no script in it runs, and it fetches nothing.
+
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
 temperature the answer is then noise. The settings go back to the defaults when

@@ -296,7 +296,8 @@
   .aui-md pre {
     @apply overflow-x-auto rounded-lg border border-line bg-sunken p-3 font-mono text-code;
   }
-  .aui-md .aui-code-header + pre {
+  .aui-md .aui-code-header + pre,
+  .aui-md .aui-code-header + div {
     @apply mt-0 rounded-t-none border-t-0;
   }
   /* A runnable block is one wrapper (run-code-block.tsx), so the card

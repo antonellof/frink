@@ -316,6 +316,7 @@ shipped bundle:
 | `katex`, including the KaTeX fonts and stylesheet bundled from it | MIT |
 | `lowlight`, `hast-util-to-jsx-runtime` | MIT |
 | `fflate` | MIT |
+| `mermaid`, `@mermaid-js/*` | MIT |
 | `highlight.js` (under `lowlight`) | BSD-3-Clause |
 | `@radix-ui/react-*` (dialog, label, popover, separator, slider, slot, tabs, tooltip) | MIT |
 | `@tanstack/react-table` | MIT |
