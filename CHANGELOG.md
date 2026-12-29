@@ -19,8 +19,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
-## [0.86.0] - 2026-12-29
-
 ### Added
 
 - **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
@@ -31,6 +29,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
   the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
   drafter. They drafted on the private loop only.
+
+## [0.86.0] - 2026-12-29
 
 ### Added
 
