@@ -395,6 +395,16 @@ fn split_for(width: usize, n_items: usize) -> (usize, usize) {
     (n_items.div_ceil(n_tasks), n_tasks)
 }
 
+/// `f`, the branch of a join opened under `step` with `carried`, on
+/// whichever worker takes it. That worker's thread has heard of neither:
+/// without the step the branch falls back to the per-operation rule, and
+/// without the settings a step held on the host
+/// ([`crate::weight_matrix::HostScope`]) sends it to the device.
+fn branch<R>(step: Option<Backend>, carried: carry::Carry, f: impl FnOnce() -> R) -> R {
+    let _adopted = carried.adopt();
+    policy::with_forward(step, f)
+}
+
 /// Two independent pieces of work.
 ///
 /// The rayon arm forks; the spin arm runs them one after the other,
@@ -412,13 +422,10 @@ where
     match backend() {
         Backend::Rayon => {
             note_rayon_region();
-            // A stolen branch runs on another worker, whose thread has
-            // not heard of the enclosing step; tell it. Without this the
-            // branch falls back to the per-operation rule.
-            let step = policy::forward();
+            let (step, carried) = (policy::forward(), carry::Carry::capture());
             rayon::join(
-                move || policy::with_forward(step, a),
-                move || policy::with_forward(step, b),
+                move || branch(step, carried, a),
+                move || branch(step, carried, b),
             )
         }
         Backend::Spin => (a(), b()),
@@ -438,14 +445,13 @@ where
     match backend() {
         Backend::Rayon => {
             note_rayon_region();
-            // See `join2`.
-            let step = policy::forward();
+            let (step, carried) = (policy::forward(), carry::Carry::capture());
             let (ra, (rb, rc)) = rayon::join(
-                move || policy::with_forward(step, a),
+                move || branch(step, carried, a),
                 move || {
                     rayon::join(
-                        move || policy::with_forward(step, b),
-                        move || policy::with_forward(step, c),
+                        move || branch(step, carried, b),
+                        move || branch(step, carried, c),
                     )
                 },
             );
@@ -629,6 +635,29 @@ mod tests {
             )
         });
         assert_eq!(seen, (rayon_step, rayon_step));
+    }
+
+    /// A step held on the host keeps every branch there, stolen or not.
+    /// Qwen4's delta net joins two projections, and a GPU build ran the
+    /// stolen one on the device: another answer on every run (#1086).
+    ///
+    /// Sabotage: drop `carried.adopt()` from `branch`.
+    #[test]
+    fn a_forked_joins_branches_stay_on_the_host_with_their_step() {
+        use crate::weight_matrix::{host_backend_pinned, HostScope};
+        let slow = || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            host_backend_pinned()
+        };
+        let held = on_workers(|| {
+            let _host = HostScope::new();
+            let three = join3(slow, host_backend_pinned, host_backend_pinned);
+            (three, join2(slow, host_backend_pinned))
+        });
+        assert_eq!(held, ((true, true, true), (true, true)));
+        // And the workers have their own setting back.
+        let after = join3(slow, host_backend_pinned, host_backend_pinned);
+        assert_eq!(after, (false, false, false));
     }
 
     #[test]

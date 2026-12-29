@@ -945,6 +945,8 @@ pub fn recurrent_layers(
 mod tests {
     use super::*;
     use frink_core::Tensor;
+    #[cfg(feature = "metal")]
+    use frink_core::{ggml_f32::silu_row, matmul::rms_norm};
 
     fn hp() -> GdnHparams {
         GdnHparams {
