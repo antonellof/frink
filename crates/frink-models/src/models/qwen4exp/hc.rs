@@ -72,6 +72,7 @@ impl Reduce {
     fn gate(&self, normed: &[f32], n: usize, n_streams: usize) -> (Vec<f32>, Vec<f32>) {
         let mean = 1.0 / n_streams as f32;
         let mut low = mul_mat(&self.down, normed, n);
+        frink_core::ggml_f32::zz_dump("hc_low", &low);
         low.iter_mut().for_each(|v| *v *= mean);
         let rank = self.up.cols();
         let (mut mid, mut rest) = (Vec::with_capacity(n * rank), Vec::new());
@@ -79,6 +80,7 @@ impl Reduce {
             mid.extend(silu_row(&row[..rank]));
             rest.extend_from_slice(&row[rank..]);
         }
+        frink_core::ggml_f32::zz_dump("hc_mid", &mid);
         (mul_mat(&self.up, &mid, n), rest)
     }
 
@@ -116,7 +118,9 @@ impl Site {
         let n_streams = self.reduce.norm.len() / d;
         let mean = 1.0 / n_streams as f32;
         let x = self.reduce.normed(streams, d, eps);
+        frink_core::ggml_f32::zz_dump("hc_norm", &x);
         let (gate, joined) = self.reduce.gate(&x, n, n_streams);
+        frink_core::ggml_f32::zz_dump("hc_gate", &gate);
         let inject = match &self.inject {
             Inject::Joined => joined,
             Inject::Separate(w) => {
@@ -136,6 +140,8 @@ impl Site {
             }
             cur.extend(sum.iter().map(|s| mean * s));
         }
+        frink_core::ggml_f32::zz_dump("hc_mixed", &cur);
+        frink_core::ggml_f32::zz_dump("hc_inject", &inject);
         Reduced { cur, inject }
     }
 }

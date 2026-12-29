@@ -392,6 +392,14 @@ pub fn running_sum(sum: f32, a: f32, b: f32) -> f32 {
     }
 }
 
+/// TEMPORARY (#1086): one intermediate, as hex.
+pub fn zz_dump(name: &str, v: &[f32]) {
+    if std::env::var_os("ZZ_DUMP").is_some() {
+        let hex: Vec<String> = v.iter().map(|f| format!("{:08x}", f.to_bits())).collect();
+        eprintln!("@{name}|{}", hex.join(" "));
+    }
+}
+
 /// `y[i] += x[i]*v`, each element one step of its own [`running_sum`].
 pub fn add_scaled(y: &mut [f32], x: &[f32], v: f32) {
     assert_eq!(y.len(), x.len(), "add_scaled: rows differ in width");

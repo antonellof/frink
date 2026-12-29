@@ -401,6 +401,14 @@ impl Gdn {
         // The two per-head gate logits: `[rows][n_v]` each.
         let BetaAlpha { beta, alpha } = &self.beta_alpha;
         let (beta_all, alpha_all) = (project(beta), project(alpha));
+        for (n, v) in [
+            ("qkv", &qkv_all),
+            ("z", &z_all),
+            ("beta", &beta_all),
+            ("alpha", &alpha_all),
+        ] {
+            frink_core::ggml_f32::zz_dump(n, v);
+        }
         let mut ys = vec![0.0f32; rows * value_dim];
         let mut conv_out = vec![0.0f32; conv_dim];
         let mut o = vec![0.0f32; value_dim];
@@ -440,6 +448,15 @@ impl Gdn {
         if rows > 1 {
             let (q_all, k_all, v_all, g_all, beta_gate) =
                 self.conv_and_gates_for_rows(rows, &qkv_all, &beta_all, &alpha_all, state, rms_eps);
+            for (n, v) in [
+                ("q", &q_all),
+                ("k", &k_all),
+                ("v", &v_all),
+                ("g", &g_all),
+                ("beta_s", &beta_gate),
+            ] {
+                frink_core::ggml_f32::zz_dump(n, v);
+            }
             let mut o_all = vec![0.0f32; rows * value_dim];
             frink_core::gdn_chunk::delta_chunk_rows(
                 dims,
@@ -458,6 +475,8 @@ impl Gdn {
                 let z = &z_all[r * value_dim..(r + 1) * value_dim];
                 h.out_gate.norm_gated(o, z, &self.norm, rms_eps, y);
             }
+            frink_core::ggml_f32::zz_dump("delta_o", &o_all);
+            frink_core::ggml_f32::zz_dump("gated_y", &ys);
             return self.out_proj.apply_batch(&ys, rows);
         }
         for r in 0..rows {

@@ -84,6 +84,17 @@ fi
 note ""
 
 bash tools/oracle/llama_build.sh "$REF" "$WORK"
+# TEMPORARY (#1086): every intermediate of two prefills against libllama's.
+c++ -std=c++17 -O2 tools/oracle/zz_dump.cpp -I"$WORK/src/include" -I"$WORK/src/ggml/include" \
+  -L"$WORK/build/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$WORK/build/bin" -o "$WORK/zz_dump"
+for f in qwen4exp_dense qwen4exp; do
+  echo "ZZ == $f"
+  "$WORK/zz_dump" crates/frink-models/tests/fixtures/${f}_tiny.gguf 3 7 11 19 23 5 > "$WORK/ref.txt"
+  ZZ_DUMP=$f cargo test -p frink-models --test qwen4exp_graphs zz_dump -- --nocapture 2>&1 | grep '@.*|' > "$WORK/frink.txt"
+  python3 tools/oracle/zz_cmp.py "$WORK/ref.txt" "$WORK/frink.txt" | sed 's/^/ZZ /'
+done
+objdump -d --no-show-raw-insn -C "$WORK"/build/bin/libggml-cpu.so | awk '/^[0-9a-f]+ <.*(dsv4_hc_pre_t<float>|dsv4_hc_post_t<float>|conv_2d_dw_whcn|conv_2d_dw_direct).*>:/{p=1} /^$/{p=0} p' | grep -E "^[0-9a-f]+ <|fmadd|mulss|mulps|addss|addps|expf" | cut -c1-140 | sed 's/^/ZZASM /'
+exit 1
 PYTHONPATH="$WORK/src/gguf-py" python3 tools/oracle/check_quant.py
 cargo build --release -p frink-cli
 

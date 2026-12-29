@@ -192,3 +192,11 @@ fn zz_diagnose_the_hosts_products() {
     }
     panic!("\n{table}");
 }
+
+/// TEMPORARY (#1086).
+#[test]
+fn zz_dump_the_prefill() {
+    let e = load(&std::env::var("ZZ_DUMP").unwrap_or("qwen4exp".into()), None);
+    let out = e.prefill(&GRAPH_PROMPT, 0, &mut e.new_state());
+    frink_core::ggml_f32::zz_dump("logits", &out);
+}
