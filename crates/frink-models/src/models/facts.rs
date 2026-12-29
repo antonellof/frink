@@ -194,6 +194,9 @@ pub struct FfnFacts {
     pub relu_sqr: bool,
     /// `capability::uses_gelu_ungated`.
     pub gelu_ungated: bool,
+    /// Which ungated GELU [`Self::gelu_ungated`] is depends on the file:
+    /// `models::gptneox::ffn_activation` reads it.
+    pub gelu_ungated_by_file: bool,
     /// `capability::uses_reglu`.
     pub reglu: bool,
     /// `act_layers::uses_xielu`.
@@ -634,6 +637,7 @@ impl ArchFacts {
             geglu_erf: false,
             relu_sqr: false,
             gelu_ungated: false,
+            gelu_ungated_by_file: false,
             reglu: false,
             xielu: false,
             reads_swiglu_clamps: false,
@@ -789,6 +793,7 @@ impl ArchFacts {
                 relu_sqr: crate::capability::uses_relu_sqr_from_table(arch),
                 // No table: every ungated GELU graph is in `crate::models`.
                 gelu_ungated: false,
+                gelu_ungated_by_file: false,
                 // No table: `smallthinker` was the only row.
                 reglu: false,
                 // No table: `apertus` was the only row.

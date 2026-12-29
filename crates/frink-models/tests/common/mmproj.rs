@@ -57,7 +57,7 @@ pub fn worst(got: &[f32], want: &[f32]) -> f32 {
     got.iter()
         .zip(want)
         .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max)
+        .fold(0.0, super::nan_max)
 }
 
 /// A tensor as [`rewrite`] hands it to an edit: name, ggml shape, type

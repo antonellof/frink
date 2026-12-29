@@ -25,7 +25,7 @@ use serde_json::json;
 enum Tok {
     Bpe(Box<GgufBpeTokenizer>),
     Spm(GgufSpmTokenizer),
-    Unigram(GgufUnigramTokenizer),
+    Unigram(Box<GgufUnigramTokenizer>),
 }
 
 impl Tok {
@@ -35,7 +35,9 @@ impl Tok {
                 Some(Tok::Bpe(Box::new(GgufBpeTokenizer::from_gguf(file).ok()?)))
             }
             Some("llama") => Some(Tok::Spm(GgufSpmTokenizer::from_gguf(file).ok()?)),
-            Some("t5") => Some(Tok::Unigram(GgufUnigramTokenizer::from_gguf(file).ok()?)),
+            Some("t5") => Some(Tok::Unigram(Box::new(
+                GgufUnigramTokenizer::from_gguf(file).ok()?,
+            ))),
             _ => None,
         }
     }

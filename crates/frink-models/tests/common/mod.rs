@@ -32,6 +32,16 @@ use frink_models::loader::LoadError;
 use frink_models::{Decoder, ModelConfig};
 use std::path::{Path, PathBuf};
 
+/// The larger delta, where a NaN is the largest there is. `f32::max`
+/// drops a NaN, so a model whose every logit was one passed its golden.
+pub fn nan_max(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else {
+        a.max(b)
+    }
+}
+
 /// Fails with the worst absolute difference and the first few values of
 /// each side.
 ///
@@ -53,7 +63,7 @@ pub fn assert_close(got: &[f32], want: &[f32], tol: f32, what: &str) {
         .iter()
         .zip(want.iter())
         .map(|(a, b)| (a - b).abs())
-        .fold(0f32, f32::max);
+        .fold(0f32, nan_max);
     if on == Backend::Metal {
         eprintln!("metal-golden {worst:.3e} {what}");
     }
@@ -400,7 +410,7 @@ pub fn worst_vs(got: &[f32], golden: &[f32]) -> f32 {
     got.iter()
         .zip(golden.iter())
         .map(|(a, b)| (a - b).abs())
-        .fold(0f32, f32::max)
+        .fold(0f32, nan_max)
 }
 
 /// `KL(llama.cpp || frink)` over the softmax of the two logit vectors,

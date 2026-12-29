@@ -36,24 +36,16 @@ bare name): it exists to show that, not as a golden.
 Layers (four): ssm, attention, ssm, attention (`mamba_step 2` on four
 layers: `i % 2 != 1`), attention with `head_count 4, head_count_kv 2`.
 
-ROPE, and the two head-count spellings. The HF model rotates q and k
-over `qk_dim` after the QK norm (`modeling_plamo.py`, `_rotary_pos_emb`),
-and `plamo2.cpp:239,245` call `ggml_rope_ext` for it. But
-`llama-model.cpp:1189-1201` seed `n_rot` from `n_head()` -- layer 0's
-head count -- and set it to 0 when that is 0, and the current
-converter writes `head_count` as an ARRAY with 0 on every SSM layer
-(`conversion/plamo.py:87-88,95`), layer 0 included. So libllama runs
-every current export with `n_rot = 0` and rotates NOTHING (measured:
-`print_info: n_rot = 0`; the logits move by 1.3 against the same
-weights rotated). `rope.dimension_count` does not restore it -- that
-read is inside the same `n_head() > 0` branch. frink rotates, as the
-model does. The default fixture is the converter's spelling (both
-arrays); `--scalar-heads` writes `head_count 4` as a scalar with the
-KV array alone marking the SSM layers, which is an equally valid
-llama.cpp file (`plamo2.cpp:19` reads only `n_head_kv(i)`) whose
-`n_rot` seeds to `head_dim`. That file's libllama golden is the
-rotated graph on the real layer order, and it is what frink must
-match on BOTH files.
+ROPE, and the two head-count spellings. The converter writes
+`head_count` as an ARRAY with 0 on every SSM layer, layer 0 included,
+and libllama seeds `n_rot` from layer 0, so `plamo2.cpp:18` reads
+`rope.dimension_count` itself (default: the head width). The default
+fixture is the converter's spelling; `--scalar-heads` writes
+`head_count 4` as a scalar. Both are one graph and one golden.
+
+`--q8-out` writes `ssm_out` as Q8_0 and scales `ssm_in` until the
+activations pass the range of a half, which `plamo2.cpp:412-425` handles
+by dividing each token by its mean magnitude.
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
@@ -96,7 +88,11 @@ KV_PER_LAYER = [0, N_KV, 0, N_KV]
 HEADS_PER_LAYER = [0 if k == 0 else N_HEAD for k in KV_PER_LAYER]
 
 
-def main(out_path: str, suffixed_norms: bool, scalar_heads: bool) -> None:
+def main(out_path: str, suffixed_norms: bool, scalar_heads: bool, q8_out: bool) -> None:
+    # Whole Q8_0 blocks, and a `y` past 127 * 65504, where the half that
+    # holds an activation block's scale would be infinite.
+    d_inner = 32 if q8_out else D_INNER
+    in_scale = 6e4 if q8_out else 2.0
     kv_per_layer = KV_PER_LAYER
     heads_per_layer = N_HEAD if scalar_heads else [0 if k == 0 else N_HEAD for k in kv_per_layer]
     n_layer = len(kv_per_layer)
@@ -123,7 +119,7 @@ def main(out_path: str, suffixed_norms: bool, scalar_heads: bool) -> None:
     w.add_ssm_state_size(D_STATE)
     w.add_ssm_conv_kernel(D_CONV)
     w.add_ssm_time_step_rank(SSM_HEADS)
-    w.add_ssm_inner_size(D_INNER)
+    w.add_ssm_inner_size(d_inner)
     w.add_ssm_group_count(0)
     w.add_feed_forward_length(N_FF)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
@@ -147,15 +143,20 @@ def main(out_path: str, suffixed_norms: bool, scalar_heads: bool) -> None:
         w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
         if nkv == 0:
             # plamo2.cpp:68-79. Shapes are ggml order reversed.
-            w.add_tensor(p + "ssm_in.weight", rnd(2 * D_INNER, N_EMBD) * 2.0)
-            w.add_tensor(p + "ssm_conv1d.weight", rnd(D_INNER, D_CONV) * 2.0)
-            w.add_tensor(p + "ssm_x.weight", rnd(DT_DIM + 2 * D_STATE, D_INNER) * 2.0)
+            w.add_tensor(p + "ssm_in.weight", rnd(2 * d_inner, N_EMBD) * np.float32(in_scale))
+            w.add_tensor(p + "ssm_conv1d.weight", rnd(d_inner, D_CONV) * 2.0)
+            w.add_tensor(p + "ssm_x.weight", rnd(DT_DIM + 2 * D_STATE, d_inner) * 2.0)
             w.add_tensor(p + "ssm_dt.weight", rnd(SSM_HEADS, DT_DIM))
             w.add_tensor(p + "ssm_dt.bias", rnd(SSM_HEADS) * 2.0)
             # Stored negative, as the converter writes -exp(A_log).
             w.add_tensor(p + "ssm_a", (-(0.5 + 2.0 * rng.random(SSM_HEADS))).astype(np.float32))
             w.add_tensor(p + "ssm_d", (1.0 + rnd(SSM_HEADS)).astype(np.float32))
-            w.add_tensor(p + "ssm_out.weight", rnd(N_EMBD, D_INNER))
+            out = rnd(N_EMBD, d_inner)
+            if q8_out:
+                q8 = gguf.GGMLQuantizationType.Q8_0
+                w.add_tensor(p + "ssm_out.weight", gguf.quants.quantize(out, q8), raw_dtype=q8)
+            else:
+                w.add_tensor(p + "ssm_out.weight", out)
             # Weights drawn AWAY from one, so a skipped norm shows.
             w.add_tensor(p + norm_name("ssm_dt_norm"), (1.0 + 2.0 * rnd(DT_DIM)).astype(np.float32))
             w.add_tensor(p + norm_name("ssm_b_norm"), (1.0 + 2.0 * rnd(D_STATE)).astype(np.float32))
@@ -190,4 +191,5 @@ if __name__ == "__main__":
         args[0] if args else "plamo2-fixture.gguf",
         "--suffixed-norms" in sys.argv[1:],
         "--scalar-heads" in sys.argv[1:],
+        "--q8-out" in sys.argv[1:],
     )

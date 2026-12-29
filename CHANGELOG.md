@@ -21,6 +21,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- K2 Horizon's tokenizer (`k2-horizon`) is served; llama.cpp has its patterns
+  now.
 - **Studio's chat reads better** (#1068): highlighted code, line breaks where the
   model wrote them, right-to-left text, a copy button on your own messages, long
   pastes added as a file, a draft kept per chat, and typing anywhere writes in
@@ -71,6 +73,29 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Studio can be installed as an app** (#1068) from an address on this computer
   or over HTTPS, and opens while its host is away. On a phone, a swipe opens and
   closes the sidebar.
+
+### Changed
+
+- **The llama.cpp reference is `447c7e64`** (2026-12-28). GLM-5.4 (`glm-loop`)
+  and `quark` are refused by name. What moved and why is in
+  `docs/plans/parity-audit-2026-12-29.md`.
+- GPT-NeoX and Pythia use the exact GELU, as llama.cpp does now. The 20B, and a
+  file whose `hidden_activation` says so, keep the tanh one.
+- gpt-oss, LLM-jp, Olala and Muse Glimmer list the reasoning levels they were
+  trained on, and refuse the others with a 400, as llama.cpp does now. `max` and
+  `minimal` used to be printed into the prompt.
+- Text outside ASCII can split into tokens differently under a BPE model:
+  llama.cpp now matches its patterns against the text itself, and so does frink.
+- `frink quantize` keeps PLaMo 2's `ssm_out.weight` at source precision.
+
+### Fixed
+
+- A quantized PLaMo 2 file could overflow in its state-space output. The product
+  is scaled per token, as in llama.cpp.
+- A Unigram vocabulary with byte pieces spells a character it does not know in
+  bytes instead of returning the unknown token.
+- A rank head runs the activation its file names (tanh, GELU, ReLU or SiLU). It
+  was always tanh.
 
 ## [0.87.0] - 2026-12-29
 

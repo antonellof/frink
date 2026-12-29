@@ -19,24 +19,12 @@ use super::unicode_data as data;
 /// The category bits of upstream's `unicode_cpt_flags` for one
 /// codepoint: the low byte, `MASK_CATEGORIES`. The whitespace, case and
 /// NFD bits above it are not carried; whitespace has its own lookup,
-/// [`is_whitespace`], as upstream ORs it on separately, and case has
-/// [`case`].
+/// [`is_whitespace`], as upstream ORs it on separately, and the case bits
+/// are read by [`class_ranges`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CptFlags(u8);
 
 impl CptFlags {
-    /// Upstream's `category_flag()`: every category bit at once, so a
-    /// caller can ask "exactly `\p{N}`" the way `unicode_regex_split`
-    /// does with its `k_ucat_cpt.find(flags.category_flag())`.
-    pub(super) fn category(self) -> u8 {
-        self.0
-    }
-    pub(super) fn is_number(self) -> bool {
-        self.0 & data::NUMBER != 0
-    }
-    pub(super) fn is_letter(self) -> bool {
-        self.0 & data::LETTER != 0
-    }
     pub(super) fn is_separator(self) -> bool {
         self.0 & data::SEPARATOR != 0
     }
@@ -80,15 +68,96 @@ pub(super) fn is_whitespace(c: char) -> bool {
     data::WHITESPACE.binary_search(&(c as u32)).is_ok()
 }
 
-/// Upstream's `is_lowercase` / `is_uppercase` bits for `c`, as
-/// [`case_data::LOWER`], [`case_data::UPPER`] or 0: the general
-/// categories `Ll` and `Lu`, nothing else (a titlecase or modifier
-/// letter is neither). Searched like [`flags`].
-pub(super) fn case(c: char) -> u8 {
-    let cpt = c as u32;
-    let i = case_data::RANGES_CASE.partition_point(|&(start, _)| start <= cpt);
-    debug_assert!(i > 0, "RANGES_CASE must start at codepoint 0");
-    case_data::RANGES_CASE[i - 1].1
+/// A class the pre-tokenizer patterns name, as upstream's `cats_from_cpt`
+/// (`llama-vocab-regex.cpp`) tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Class {
+    Letter,
+    Upper,
+    Lower,
+    Title,
+    /// A letter of none of the three cases: `Lm` and `Lo`.
+    OtherLetter,
+    Mark,
+    Number,
+    Decimal,
+    Punctuation,
+    Symbol,
+    Whitespace,
+    Han,
+}
+
+/// `unicode_cpt_is_han`.
+const HAN: &[(u32, u32)] = &[
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+    (0x20000, 0x2A6DF),
+    (0x2A700, 0x2B73F),
+    (0x2B740, 0x2B81F),
+    (0x2B820, 0x2CEAF),
+    (0x2CEB0, 0x2EBEF),
+    (0x2F800, 0x2FA1F),
+];
+
+/// The codepoints of `class`, as ascending inclusive ranges. A range never
+/// holds a surrogate: upstream's tables give those no class but `\p{C}`.
+pub(super) fn class_ranges(class: Class) -> Vec<(u32, u32)> {
+    let cased = case_data::LOWER | case_data::UPPER | case_data::TITLE;
+    match class {
+        Class::Letter => table_ranges(data::RANGES_FLAGS, |f| f & data::LETTER != 0),
+        Class::Mark => table_ranges(data::RANGES_FLAGS, |f| f & data::ACCENT_MARK != 0),
+        Class::Number => table_ranges(data::RANGES_FLAGS, |f| f & data::NUMBER != 0),
+        Class::Punctuation => table_ranges(data::RANGES_FLAGS, |f| f & data::PUNCTUATION != 0),
+        Class::Symbol => table_ranges(data::RANGES_FLAGS, |f| f & data::SYMBOL != 0),
+        Class::Upper => table_ranges(case_data::RANGES_CASE, |f| f & case_data::UPPER != 0),
+        Class::Lower => table_ranges(case_data::RANGES_CASE, |f| f & case_data::LOWER != 0),
+        Class::Title => table_ranges(case_data::RANGES_CASE, |f| f & case_data::TITLE != 0),
+        Class::Decimal => table_ranges(case_data::RANGES_CASE, |f| f & case_data::DECIMAL != 0),
+        Class::OtherLetter => subtract(
+            &class_ranges(Class::Letter),
+            &table_ranges(case_data::RANGES_CASE, |f| f & cased != 0),
+        ),
+        Class::Whitespace => merged(data::WHITESPACE.iter().map(|&c| (c, c))),
+        Class::Han => HAN.to_vec(),
+    }
+}
+
+/// The ranges of a `(start, bits)` table whose bits pass `keep`.
+fn table_ranges(table: &[(u32, u8)], keep: impl Fn(u8) -> bool) -> Vec<(u32, u32)> {
+    let ends = table[1..].iter().map(|r| r.0 - 1).chain([char::MAX as u32]);
+    let rows = table.iter().zip(ends);
+    merged(rows.filter(|(r, _)| keep(r.1)).map(|(r, end)| (r.0, end)))
+}
+
+/// Ascending ranges with the touching ones joined.
+fn merged(ranges: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (lo, hi) in ranges {
+        match out.last_mut() {
+            Some(last) if last.1 + 1 == lo => last.1 = hi,
+            _ => out.push((lo, hi)),
+        }
+    }
+    out
+}
+
+/// `a` without the codepoints of `b`, both ascending.
+fn subtract(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for &(mut lo, hi) in a {
+        let first = b.partition_point(|r| r.1 < lo);
+        for &(from, to) in b[first..].iter().take_while(|r| r.0 <= hi) {
+            if lo < from {
+                out.push((lo, from - 1));
+            }
+            lo = to + 1;
+        }
+        if lo <= hi {
+            out.push((lo, hi));
+        }
+    }
+    out
 }
 
 /// UnicodeData's *simple* lowercase mapping, or `c` unchanged.
@@ -196,19 +265,38 @@ mod tests {
         assert!(!is_whitespace('a'));
     }
 
-    /// `Lu` and `Ll` only, ASCII or not; a letter of neither case and a
-    /// non-letter are 0.
+    /// The three cases, the letters of none, and `Nd`.
     #[test]
-    fn case_is_the_lu_and_ll_categories() {
-        for c in ['A', 'Z', 'É', 'Д', 'Σ'] {
-            assert_eq!(case(c), case_data::UPPER, "{c:?} is Lu");
+    fn a_class_holds_the_codepoints_upstream_puts_in_it() {
+        let has = |class, c: char| {
+            let cpt = c as u32;
+            class_ranges(class)
+                .iter()
+                .any(|&(lo, hi)| lo <= cpt && cpt <= hi)
+        };
+        for (class, chars) in [
+            (Class::Upper, "AZÉДΣ"),
+            (Class::Lower, "azéдßµ"),
+            (Class::Title, "ǅᾈ"),
+            (Class::OtherLetter, "日ʰªא"),
+        ] {
+            for c in chars.chars() {
+                for other in [Class::Upper, Class::Lower, Class::Title, Class::OtherLetter] {
+                    assert_eq!(has(other, c), other == class, "{c:?} in {other:?}");
+                }
+                assert!(has(Class::Letter, c), "{c:?}");
+            }
         }
-        for c in ['a', 'z', 'é', 'д', 'ß', 'µ'] {
-            assert_eq!(case(c), case_data::LOWER, "{c:?} is Ll");
-        }
-        for c in ['日', 'ǅ', 'ʰ', '1', ' ', '@', '\u{301}'] {
-            assert_eq!(case(c), 0, "{c:?} is neither Lu nor Ll");
-        }
+        assert!(has(Class::Decimal, '٣') && !has(Class::Decimal, '²'));
+        assert!(has(Class::Number, '²') && !has(Class::Letter, '1'));
+    }
+
+    #[test]
+    fn subtracting_ranges_keeps_what_is_left_of_each() {
+        let a = [(1, 9), (20, 25)];
+        assert_eq!(subtract(&a, &[(3, 4), (9, 21)]), [(1, 2), (5, 8), (22, 25)]);
+        assert_eq!(subtract(&a, &[]), a);
+        assert_eq!(subtract(&a, &[(0, 30)]), []);
     }
 
     #[test]

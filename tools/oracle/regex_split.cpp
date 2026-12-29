@@ -1,26 +1,19 @@
-// The oracle's pre-tokenizer split: libllama's own `unicode_regex_split`
-// (src/unicode.cpp at the pin), called with one arm's `regex_exprs`.
+// The oracle's pre-tokenizer split: libllama's own
+// `llama_vocab_regex_split` (src/llama-vocab-regex.cpp at the pin) over
+// the list `llama_vocab_get_bpe_pre` returns for one pre type.
 //
-//   regex_split <patterns.hex> < corpus.hex > splits.hex
+//   regex_split <LLAMA_VOCAB_PRE_TYPE_* value> < corpus.hex > splits.hex
 //
-// <patterns.hex> holds one regex per line, hex-encoded UTF-8, in the
-// order `llm_tokenizer_bpe` lists them. Each stdin line is one text,
-// hex-encoded; each stdout line is that text's pieces, hex-encoded and
-// separated by spaces. Empty pieces are dropped: they tokenize to
-// nothing. `byte_encode` is false so the pieces are the text's own
-// bytes, not the GPT-2 byte map of them.
-//
-// unicode_regex_split is exported from libllama but declared only in
-// the private src/unicode.h, so it is declared here.
+// Each stdin line is one text, hex-encoded UTF-8; each stdout line is that
+// text's pieces, hex-encoded and separated by spaces. `byte_encode` is
+// false so the pieces are the text's own bytes, not the GPT-2 byte map of
+// them.
+#include "llama-vocab.h"
+
 #include <cstdio>
-#include <fstream>
+#include <cstdlib>
 #include <iostream>
 #include <string>
-#include <vector>
-
-std::vector<std::string> unicode_regex_split(const std::string & text,
-                                             const std::vector<std::string> & regex_exprs,
-                                             bool byte_encode);
 
 static std::string unhex(const std::string & h) {
     std::string out;
@@ -42,21 +35,13 @@ static std::string hex(const std::string & s) {
 
 int main(int argc, char ** argv) {
     if (argc != 2) {
-        fprintf(stderr, "usage: %s <patterns.hex> < corpus.hex\n", argv[0]);
+        fprintf(stderr, "usage: %s <pre type> < corpus.hex\n", argv[0]);
         return 2;
     }
-    std::vector<std::string> patterns;
-    std::ifstream pf(argv[1]);
-    for (std::string line; std::getline(pf, line);) {
-        patterns.push_back(unhex(line));
-    }
+    const auto pre = llama_vocab_get_bpe_pre((llama_vocab_pre_type) std::atoi(argv[1]));
     for (std::string line; std::getline(std::cin, line);) {
-        const auto pieces = unicode_regex_split(unhex(line), patterns, false);
         std::string out;
-        for (const auto & p : pieces) {
-            if (p.empty()) {
-                continue;
-            }
+        for (const auto & p : llama_vocab_regex_split(unhex(line), pre.regexes, false)) {
             if (!out.empty()) {
                 out.push_back(' ');
             }

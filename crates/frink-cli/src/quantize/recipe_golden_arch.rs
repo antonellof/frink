@@ -15,8 +15,8 @@
 //!
 //! * the keep-list's architecture blocks: `limite`, `inkling2`,
 //!   `inkling2_loop`, `zaya1`, `hy_v4_flash`, `metis16`, `kimi_k31`,
-//!   `glm5_next`, `xing4_0`, `raon1`, `vllm_decision2`, and the
-//!   arch-independent entries new since b7650 (`keep_list`);
+//!   `glm5_next`, `xing4_0`, `raon1`, `glm_loop`, `quark`, `plamo2`,
+//!   `vllm_decision2`, and the arch-independent entries new since b7650 (`keep_list`);
 //! * the type rules: GLM5_NEXT's Q8_0 floor, RAON1_MINI's source
 //!   precision and floors, MUSE_SPARK's Q8_0 bump, Falcon's arms;
 //! * `n_layer_all`: `graniteswitch`, `nanbeige`, `inkling2_loop`;
@@ -94,6 +94,9 @@ const GOLDENS: &[(&str, &str, Rule)] = &[
     golden!("metis16", Rule::Arch),
     golden!("kimi_k31", Rule::Arch),
     golden!("xing4_0", Rule::Arch),
+    golden!("glm_loop", Rule::Arch),
+    golden!("quark", Rule::Arch),
+    golden!("plamo2", Rule::Arch),
     golden!("vllm_decision2", Rule::Arch),
     golden!("falcon", Rule::Arch),
     golden!("graniteswitch", Rule::NLayerAll),

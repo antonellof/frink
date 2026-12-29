@@ -615,5 +615,7 @@ fn kwargs_for(
     for (k, v) in extra.as_object().unwrap() {
         body[k] = v.clone();
     }
-    chat_request(body).resolve_template_kwargs(template)
+    chat_request(body)
+        .resolve_template_kwargs(template)
+        .unwrap()
 }

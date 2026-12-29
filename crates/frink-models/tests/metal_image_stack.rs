@@ -341,7 +341,7 @@ fn against_the_host(layout: &Layout) {
             .iter()
             .zip(&cpu)
             .map(|(g, c)| common::worst_vs(g, c))
-            .fold(0f32, f32::max);
+            .fold(0f32, common::nan_max);
         eprintln!(
             "metal-image-stack ({}): n_batch {n_batch}, worst |metal - cpu| {worst:.3e}",
             layout.test

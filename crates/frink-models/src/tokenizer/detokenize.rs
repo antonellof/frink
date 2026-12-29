@@ -65,7 +65,6 @@ const BPE_KEEPS_CLEAN_SPACES: &[&str] = &[
     "bloom",
     "gpt3-finnish",
     "exaone",
-    "exaone-moe",
     "minerva-7b",
     "domyn-small",
     "megrez",

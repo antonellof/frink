@@ -1652,7 +1652,7 @@ async fn responses_full(
     // model even if `/admin/models/load` swaps another one in halfway.
     let active = state.require_active()?;
     let template = active.generative()?.chat_template();
-    let kwargs = chat.resolve_template_kwargs(&template);
+    let kwargs = chat.resolve_template_kwargs(&template)?;
     let offered = offered_tools(&chat);
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
     let posture = chat.posture_for(&active, &prompt);
@@ -1722,7 +1722,7 @@ async fn responses_stream(
     // two checkpoints into one answer.
     let active = state.require_active()?;
     let template = active.generative()?.chat_template();
-    let kwargs = chat.resolve_template_kwargs(&template);
+    let kwargs = chat.resolve_template_kwargs(&template)?;
     let offered = offered_tools(&chat);
     let served_model = active.name().to_string();
     let reply_model = served_model.clone();
