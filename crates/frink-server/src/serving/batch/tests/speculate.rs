@@ -229,31 +229,56 @@ fn an_mtp_head_in_the_batch_answers_as_each_request_alone() {
         "qwen3next_mtp",
     ] {
         let (decoder, draft) = mtp_model(name);
-        let jobs = (0..12usize)
-            .map(|i| {
-                let prompt = (0..6).map(|j| 1 + (i * 7 + j * 11) % 40).collect();
-                let params = match i % 3 {
-                    2 => sampled_params(24, i as u64),
-                    _ => greedy_params(24, i as u64),
-                };
-                (prompt, params)
-            })
-            .collect();
-        assert_each_answers_as_alone(name, decoder, draft, jobs);
+        assert_each_answers_as_alone(name, decoder, draft, mixed_jobs());
     }
 }
 
+/// `--spec-type draft-eagle3`, on every draft `eagle3_graphs.rs` holds to
+/// libllama.
+///
+/// Sabotage: in `eagle3::forward`'s `truncate`, keep one row more; red.
+#[test]
+fn an_eagle3_draft_in_the_batch_answers_as_each_request_alone() {
+    for name in ["eagle3_draft", "eagle3_own_draft", "eagle3_residual_draft"] {
+        let asked = crate::server_draft::Asked {
+            types: Some("draft-eagle3".into()),
+            path: Some(fixture(name)),
+            ..Default::default()
+        };
+        let (decoder, draft) = drafted_model("dflash_target", asked);
+        assert_each_answers_as_alone(name, decoder, draft, mixed_jobs());
+    }
+}
+
+fn mixed_jobs() -> Vec<(Vec<usize>, GenerationParams)> {
+    (0..12usize)
+        .map(|i| {
+            let prompt = (0..6).map(|j| 1 + (i * 7 + j * 11) % 40).collect();
+            let params = match i % 3 {
+                2 => sampled_params(24, i as u64),
+                _ => greedy_params(24, i as u64),
+            };
+            (prompt, params)
+        })
+        .collect()
+}
+
 fn mtp_model(name: &str) -> (Arc<Decoder>, ServerDraft) {
+    let asked = crate::server_draft::Asked {
+        types: Some("draft-mtp".into()),
+        ..Default::default()
+    };
+    drafted_model(name, asked)
+}
+
+fn drafted_model(name: &str, asked: crate::server_draft::Asked) -> (Arc<Decoder>, ServerDraft) {
     let path = fixture(name);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
     let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
     cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
     let decoder = Arc::new(Decoder::from_gguf(&path, cfg).expect("fixture loads"));
     let draft = crate::server_draft::configure(
-        crate::server_draft::Asked {
-            types: Some("draft-mtp".into()),
-            ..Default::default()
-        },
+        asked,
         Some(&path),
         Some(&decoder),
         crate::server_draft::Deployment::default(),

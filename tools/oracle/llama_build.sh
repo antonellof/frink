@@ -146,6 +146,10 @@ c++ -std=c++17 -O2 "$ROOT/tools/oracle/ngram_drafts.cpp" \
 c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
   -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/src" \
   -L"$BUILD/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/dflash_ref"
+# EAGLE-3 drafting rounds (kind `eagle3`), the same.
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/eagle3_reference.cpp" \
+  -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/src" \
+  -L"$BUILD/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/eagle3_ref"
 # MTP drafting rounds (kind `mtp`), through the same extension API.
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtp_reference.cpp" \
   -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/src" \

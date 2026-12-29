@@ -572,6 +572,31 @@ mod tests {
         .expect("loads")
         .is_some());
 
+        // An EAGLE-3 draft is held to the same, once its type is named.
+        let eagle3 = |types: Option<&str>, deployment| {
+            let asked = Asked {
+                path: Some(fixture("eagle3_draft")),
+                types: types.map(str::to_string),
+                ..Asked::default()
+            };
+            configure(asked, None, Some(&t), deployment)
+        };
+        let named = Some("draft-eagle3");
+        let loaded = eagle3(named, Deployment::default()).unwrap().unwrap();
+        assert!(loaded.model.unwrap().tapped(&t).is_some());
+        let cached = Deployment {
+            prefix_cache: true,
+            ..Deployment::default()
+        };
+        for (types, deployment, why) in [
+            (None, Deployment::default(), "--spec-type draft-eagle3"),
+            (named, cached, "FRINK_PREFIX_CACHE_ENTRIES"),
+        ] {
+            let refused = eagle3(types, deployment).err().expect("refused");
+            let refused = format!("{refused:#}");
+            assert!(refused.contains(why), "{refused}");
+        }
+
         // A target of another width is refused, at startup and on a swap.
         let other = target();
         assert!(format!("{:#}", draft.check(&other).unwrap_err()).contains("does not fit"));
