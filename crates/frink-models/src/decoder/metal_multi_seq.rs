@@ -17,11 +17,11 @@ use super::metal_kv::ArenaNeed;
 use super::Decoder;
 
 /// One sequence's rows of the batch, `at` its first.
-struct Lane {
+pub(super) struct Lane {
     at: usize,
-    rows: usize,
+    pub(super) rows: usize,
     /// The device KV, out of its caches for the step.
-    arena: Vec<MetalKvBuffers>,
+    pub(super) arena: Vec<MetalKvBuffers>,
 }
 
 /// The rows of each of `n` lanes when every lane has some and they follow
@@ -59,6 +59,23 @@ impl Decoder {
         kv: &mut [Vec<KvCache>],
         taps: &mut LayerTaps,
     ) -> Option<Vec<f32>> {
+        self.on_device_lanes(tokens, positions, lanes, kv, |device| {
+            self.run_metal_lanes(hidden, positions, device, taps)
+        })
+    }
+
+    /// Runs `launch` with every sequence's device KV in hand. What it
+    /// returns is `Some` when the device has the rows, or will have before
+    /// anything later on its queue reads them; the caches count them from
+    /// here on. `None` leaves every cache as it was.
+    pub(super) fn on_device_lanes<T>(
+        &self,
+        tokens: &[usize],
+        positions: &[usize],
+        lanes: &[usize],
+        kv: &mut [Vec<KvCache>],
+        launch: impl FnOnce(&mut [Lane]) -> Option<T>,
+    ) -> Option<T> {
         if !self.metal_serves_batches()
             // A cache that dropped rows behind its window is the host's
             // (`super::kv_window`: no cache drops any while Metal attends).
@@ -81,9 +98,7 @@ impl Decoder {
             at += rows;
         }
         let ready = device.len() == kv.len();
-        let out = ready
-            .then(|| self.run_metal_lanes(hidden, positions, &mut device, taps))
-            .flatten();
+        let out = ready.then(|| launch(&mut device)).flatten();
         for (lane, caches) in device.into_iter().zip(kv.iter_mut()) {
             let Lane {
                 rows, mut arena, ..
@@ -136,6 +151,23 @@ impl Decoder {
         None
     }
 
+    /// Each layer's attention window. `None` where a chunked window gives
+    /// one lane another than the next: the launch takes one per layer.
+    pub(super) fn lane_windows(
+        &self,
+        positions: &[usize],
+        lanes: &[Lane],
+    ) -> Option<Vec<Option<usize>>> {
+        let window = |l: usize| -> Option<Option<usize>> {
+            let mut each = lanes
+                .iter()
+                .map(|lane| self.metal_prefill_window(l, positions[lane.at], lane.rows));
+            let first = each.next()??;
+            each.all(|w| w == Some(first)).then_some(first)
+        };
+        (0..self.layers.len()).map(window).collect()
+    }
+
     /// The stack, in one command buffer or in one per tapped stretch.
     fn run_metal_lanes(
         &self,
@@ -145,16 +177,7 @@ impl Decoder {
         taps: &mut LayerTaps,
     ) -> Option<Vec<f32>> {
         let n_layers = self.layers.len();
-        // `None` where a chunked window gives one lane another window than
-        // the next: the launch takes one per layer.
-        let window = |l: usize| -> Option<Option<usize>> {
-            let mut each = lanes
-                .iter()
-                .map(|lane| self.metal_prefill_window(l, positions[lane.at], lane.rows));
-            let first = each.next()??;
-            each.all(|w| w == Some(first)).then_some(first)
-        };
-        let windows: Vec<Option<usize>> = (0..n_layers).map(window).collect::<Option<_>>()?;
+        let windows = self.lane_windows(positions, lanes)?;
         let mut hidden = hidden.to_vec();
         let mut l = 0;
         while l < n_layers {

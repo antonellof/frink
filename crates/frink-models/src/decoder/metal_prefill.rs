@@ -318,16 +318,38 @@ impl Decoder {
                 _ => None,
             })
             .collect();
+        let prefill_layers = self.stack_layers(start, windows, |li| slabs[li - start].as_ref())?;
+        let batch_size = lanes.iter().map(|l| l.rows).sum();
+        frink_metal::attn::launch_prefill_dense_stack(
+            hidden_batch,
+            &prefill_layers,
+            lanes,
+            self.config.n_heads,
+            batch_size,
+            self.metal_rope(),
+            positions,
+            self.config.rms_norm_eps,
+            gelu,
+            self.config.attn_logit_softcap,
+            None,
+        )
+        .ok()
+    }
+
+    /// What the stack launches for the layers of `windows` from `start`,
+    /// the streamed ones out of `slab`.
+    #[cfg(feature = "metal")]
+    pub(super) fn stack_layers<'a>(
+        &'a self,
+        start: usize,
+        windows: &[Option<usize>],
+        slab: impl Fn(usize) -> Option<&'a StackSlab<'a>>,
+    ) -> Option<Vec<frink_metal::attn::PrefillDenseLayerMetal<'a>>> {
         let mut prefill_layers = Vec::with_capacity(windows.len());
         for (li, &window) in (start..).zip(windows) {
             let layer = &self.layers[li];
-            let ffn = self.metal_prefill_ffn(
-                li,
-                layer,
-                &self.config,
-                self.lora_attached(),
-                slabs[li - start].as_ref(),
-            )?;
+            let ffn =
+                self.metal_prefill_ffn(li, layer, &self.config, self.lora_attached(), slab(li))?;
             if matches!(ffn, frink_metal::attn::PrefillFfnMetal::Dense { .. }) {
                 layer.moe.record_activations(&[0]);
             }
@@ -363,20 +385,6 @@ impl Decoder {
                 out_scale: None,
             });
         }
-        let batch_size = lanes.iter().map(|l| l.rows).sum();
-        frink_metal::attn::launch_prefill_dense_stack(
-            hidden_batch,
-            &prefill_layers,
-            lanes,
-            self.config.n_heads,
-            batch_size,
-            self.metal_rope(),
-            positions,
-            self.config.rms_norm_eps,
-            gelu,
-            self.config.attn_logit_softcap,
-            None,
-        )
-        .ok()
+        Some(prefill_layers)
     }
 }

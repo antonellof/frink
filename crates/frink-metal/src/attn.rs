@@ -53,16 +53,16 @@
 //!
 //! `FRINK_CTK` selects KV dtype ([`MetalKvDtype`]); see [`is_implemented`].
 use crate::act_plane::ActPlane;
+use crate::argmax::encode_argmax;
 pub use crate::decode_dense::{
     launch_decode_dense_stack, AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal,
     EmbdGatherMetal, LayerKv, ShortConvMixer, TokenMixer,
 };
 pub(crate) use crate::dispatch::dispatch_counted;
 use crate::elem::{
-    encode_argmax, encode_silu_mul, encode_vec_add, encode_vec_add_rows,
-    warm_prefill_elem_pipelines,
+    encode_silu_mul, encode_vec_add, encode_vec_add_rows, warm_prefill_elem_pipelines,
 };
-use crate::embd::encode_get_rows;
+use crate::embd::{encode_get_rows, RowIds};
 use crate::fa_vec_decode::{encode_gqa_fa_vec, gqa_fa_vec_supported};
 use crate::gpu::{
     compute_encoder_concurrent, encode_matvec, encode_moe_topk_softmax_batch,
@@ -94,8 +94,8 @@ pub(crate) use crate::rope::{
 pub use crate::rope::{
     launch_rope_heads_batch_host, launch_rope_heads_host, LayerRope, MetalRope, MetalRopeLayout,
 };
-use crate::rope_positions::rope_bands;
 pub use crate::rope_positions::{launch_rope_heads_at_host, RopePositions};
+use crate::rope_positions::{rope_bands, ResidentPositions};
 use std::collections::HashSet;
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
@@ -154,6 +154,7 @@ mod dense_layer;
 mod encode;
 mod extras;
 mod fa_src;
+mod greedy_step;
 mod host;
 mod kv_buffers;
 mod moe_decode;
@@ -165,6 +166,7 @@ pub use dense_layer::*;
 pub use encode::*;
 pub use extras::*;
 use fa_src::*;
+pub use greedy_step::*;
 pub use host::*;
 pub use kv_buffers::*;
 pub use moe_decode::*;

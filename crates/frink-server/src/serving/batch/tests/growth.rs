@@ -250,3 +250,21 @@ fn a_paged_lease_grows_and_a_store_fault_preempts() {
         );
     }
 }
+
+/// A step launched while one runs writes the row after that one's, and the
+/// row must hold the KV for both: nobody is evicted for it.
+///
+/// Sabotage: in `goes_on`, count one row; red.
+#[test]
+fn a_step_is_launched_ahead_only_into_blocks_the_row_holds() {
+    use super::super::ahead::goes_on;
+    let budget = budget(4, Some(4));
+    let (mut slot, _reply) = test_slot(9, 1);
+    slot.blocks = 1;
+    slot.answer.tokens.generated_ids.push(5);
+    for (rows, goes) in [(0, true), (2, true), (3, false), (4, false)] {
+        slot.at = Cursor::default();
+        slot.at.advance_tokens(rows);
+        assert_eq!(goes_on(&slot, &budget), goes, "{rows} rows held");
+    }
+}

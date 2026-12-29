@@ -389,7 +389,7 @@ pub(super) fn write_mm_id_map0(
 }
 
 /// Reused MoE prefill scratch (avoids alloc+wait tax every layer).
-pub(super) struct MoePrefillScratch {
+pub(crate) struct MoePrefillScratch {
     n_slots: usize,
     ffn: usize,
     hidden: usize,
@@ -417,6 +417,26 @@ pub(super) struct MoePrefillScratch {
 
 thread_local! {
     pub(super) static TL_MOE_PREFILL: RefCell<Option<MoePrefillScratch>> = const { RefCell::new(None) };
+}
+
+/// Runs `encode` with `own` as this thread's [`MoePrefillScratch`], for a
+/// command buffer nobody waits for here: the thread's own scratch is written
+/// by the CPU too ([`write_mm_id_map0`]), and only between commands that have
+/// completed.
+pub(crate) fn with_moe_prefill_scratch<T>(
+    own: &mut Option<MoePrefillScratch>,
+    encode: impl FnOnce() -> T,
+) -> T {
+    /// Swaps back however `encode` leaves.
+    struct Back<'a>(&'a mut Option<MoePrefillScratch>);
+    impl Drop for Back<'_> {
+        fn drop(&mut self) {
+            TL_MOE_PREFILL.with(|cell| std::mem::swap(&mut *cell.borrow_mut(), self.0));
+        }
+    }
+    TL_MOE_PREFILL.with(|cell| std::mem::swap(&mut *cell.borrow_mut(), own));
+    let _back = Back(own);
+    encode()
 }
 
 pub(super) fn moe_prefill_scratch(

@@ -635,7 +635,7 @@ pub fn launch_moe_decode_stack(
                 &scratch.h,
                 e.row_bytes as u32,
                 e.n_cols as u32,
-                e.token_id as u32,
+                RowIds::One(e.token_id as u32),
             )?;
             mrs.end_op(&srcs, &dsts);
             Some(w)
@@ -717,7 +717,8 @@ pub fn launch_moe_decode_stack(
                             device,
                             logits,
                             &scratch.argmax_idx,
-                            out_l.rows as u32,
+                            out_l.rows,
+                            1,
                         )?;
                         mrs.end_op(&srcs, &dsts);
                     }

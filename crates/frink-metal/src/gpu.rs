@@ -118,6 +118,9 @@ pub enum MetalError {
     BufferAllocFailed,
     #[error("Metal command buffer/encoder creation failed")]
     CommandFailed,
+    /// The device took a command buffer and did not finish it.
+    #[error("Metal command buffer did not complete: {0}")]
+    NotCompleted(String),
     /// A packed MoE plane whose kind has no `mul_mv_id` kernel, refused
     /// before anything is encoded (#448).
     #[error("no Metal MoE id kernel (mul_mv_id) for {0} expert weights")]

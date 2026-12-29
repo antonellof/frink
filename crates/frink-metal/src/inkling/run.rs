@@ -223,7 +223,7 @@ impl<'d> InklingRun<'d> {
                 &run.dev.scratch.e,
                 head.tok_embd_row_bytes as u32,
                 n as u32,
-                token as u32,
+                crate::embd::RowIds::One(token as u32),
             )?;
             run.rms_norm(
                 At::of(&run.dev.scratch.e),
