@@ -14,7 +14,7 @@ An image reaches the text model in four stages, each a step below.
 1. **Load an mmproj.** A separate GGUF of architecture `clip`
    (`general.type = mmproj`). `clip.projector_type` (or, in files
    that also carry audio, `clip.vision.projector_type`) names one of
-   103 projector types (`PROJECTOR_TYPE_NAMES` in `mtmd-impl.h`);
+   105 projector types (`PROJECTOR_TYPE_NAMES` in `mtmd-impl.h`);
    `clip.vision.*` holds the tower's shape, `v.*` its tensors and
    `mm.*` the projector into the text model's width. The text model
    is a normal GGUF; the mmproj's `clip.vision.projection_dim` must be
@@ -259,7 +259,7 @@ file: see "Step 7 as landed: Muse Glimmer".
 
 ## Step 1 as landed
 
-- `crates/frink-models/src/mmproj/`: `projector.rs` (the 103 names),
+- `crates/frink-models/src/mmproj/`: `projector.rs` (the 105 names),
   `config.rs` (the loader and its refusals; upstream's legacy swap of
   `ffn_up` and `ffn_down` when `ffn_down`'s input is the embedding
   width), `preprocess.rs` (`smart_resize`, Pillow's bicubic in its

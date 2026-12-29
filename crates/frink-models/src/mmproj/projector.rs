@@ -93,6 +93,7 @@ pub const UPSTREAM_PROJECTOR_TYPES: &[&str] = &[
     "hy_v4_flash",
     "minicpmv4_6",
     "minicpmv4_7",
+    "minicpmo5_5",
     "minicpm_ocr_1_0",
     "granite_speech",
     "nemotron_transcribe",
