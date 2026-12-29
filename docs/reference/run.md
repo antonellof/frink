@@ -134,7 +134,7 @@ See the [guide](../guide/speculative-decoding.md).
 
 | Option | What it does | Default |
 |---|---|---|
-| `--spec-type` TYPE | `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod`, `ngram-cache`, `draft-mtp`, `draft-simple`, `draft-dflash` or `none`. Several with commas | |
+| `--spec-type` TYPE | `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod`, `ngram-cache`, `draft-mtp`, `draft-simple`, `draft-dflash`, `draft-eagle3` or `none`. Several with commas | |
 | `--spec-default` | `ngram-mod` with its own sizes | |
 | `--spec-ngram-simple-size-n` N | Tokens `ngram-simple` looks up | 12 |
 | `--spec-ngram-simple-size-m` N | Tokens it proposes | 48 |

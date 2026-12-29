@@ -390,7 +390,7 @@ Every timing is omitted, not nulled or zeroed, when it was not measured
 Every generic GGUF decode drafts, on the private loop and in the
 continuous batch. The default drafter is prompt lookup (an n-gram match
 over the request's own history, no second checkpoint). A server started
-with `-md` drafts with that model (plain or DFlash) instead, with KV of
+with `-md` drafts with that model (plain, DFlash or EAGLE-3) instead, with KV of
 the request's own; [`CLI.md`](CLI.md#server-flags) says where that is
 refused. `--spec-type` names other n-gram drafters, alone or in front of
 the model. A drafted token is kept only when it equals the server's own

@@ -349,7 +349,7 @@ comma-separated list, on `frink run` and on the server:
 
 `size-n` and `n-match` are the tokens looked up, `size-m` and `n-max` the
 most drafted. `--spec-default` is `--spec-type ngram-mod`. Several types may
-be given, `draft-mtp`, or `draft-simple` or `draft-dflash` with `-md`, among them: in each
+be given, `draft-mtp`, or `draft-simple`, `draft-dflash` or `draft-eagle3` with `-md`, among them: in each
 round the first with a draft wins, in the order of this table whatever the
 order given, and the draft model last. `none` drafts nothing. The drafts are
 llama.cpp's, held to it by a recorded test, but for three things that cannot
@@ -369,9 +369,22 @@ Refused by name: another family's head, a file with more than one MTP block,
 and a head with a reduced vocabulary (`d2t`). `--mtp` does not download a head
 that a `-hf` repository keeps in a separate file; give it with `-md`.
 
-Refused by name: the types frink does not have (`draft-eagle3`,
-`draft-dspark`, `draft-dflash2`, `draft-lilicorr`), a size whose type is not
-asked for, `draft-simple` or `draft-dflash` without `-md`, and `-md` beside types that do not
+**Drafting with EAGLE-3.** `--spec-type draft-eagle3 -md FILE` drafts with a
+one-layer model trained for one target. It reads the input of three of the
+target's layers and drafts one token at a time from its own row, in a single
+line as llama.cpp's does and not a tree. The type has to be named: llama.cpp does not tell such a file apart, and
+`-md` alone is refused with the option to add. `--spec-draft-n-max` and
+`--spec-draft-p-min` apply. The file's own token table, output head, reduced
+vocabulary (`d2t`), Llama 3 rope factors and both norm options are read, with
+the drafts held to libllama's (`tests/eagle3_graphs.rs`). Its layer runs on the
+CPU's KV whatever the target's device. Refused by name: a draft of more than one
+layer, other rope scaling, and one that reads the stream after the target's last
+layer. frink does not convert a safetensors EAGLE-3 checkpoint; use llama.cpp's
+converter.
+
+Refused by name: the types frink does not have (`draft-dspark`,
+`draft-dflash2`, `draft-lilicorr`), a size whose type is not
+asked for, `draft-simple`, `draft-dflash` or `draft-eagle3` without `-md`, and `-md` beside types that do not
 use it. `--spec-ngram-simple-min-hits` and `--spec-ngram-map-k-min-hits` are
 read and change nothing, as in llama.cpp.
 
@@ -1372,7 +1385,7 @@ frink's own behaviour:
   startup: a dedicated-engine model, a recurrent
   draft, a drafter of another vocabulary size, an autoregressive
   drafter whose KV lands on the device (`--device cpu`), and a DFlash
-  draft or an MTP head beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. With
+  or EAGLE-3 draft or an MTP head beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. With
   `--spec-type draft-mtp` a model swapped in drafts with its own head, and one
   without a head refuses the swap. `--draft-max`
   (default 3) and `--draft-p-min` (default 0) are llama.cpp's.

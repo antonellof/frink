@@ -21,16 +21,18 @@ draft: `accept_draft`, on the private loop, in the continuous batch and in
 |---|---|
 | The five `ngram-*` types | Done, `frink_models::ngram_draft` |
 | `draft-mtp`, the prediction head in the target's own file (#533) | Done for six families, `frink_models::mtp`. Chained heads (`step35`, `mimo2`, `hy-v3`), `nemotron_h_moe`, `gemma4` and a reduced vocabulary (`d2t`) are refused |
-| `draft-eagle3`, a small model that reads the target's layers | Next |
-| Trees of drafts | Only if llama.cpp's EAGLE driver uses them; otherwise a decision for an ADR, since the oracle has nothing to compare |
-| `draft-dspark`, on the DFlash code | After EAGLE-3 |
+| `draft-eagle3`, a small model that reads the target's layers | Done, `frink_models::eagle3`, on the MTP head's loop (`stream_head`) |
+| Trees of drafts | Not planned: llama.cpp's EAGLE-3 driver drafts one line, so there is no reference for a tree |
+| `draft-dspark`, on the DFlash code | Next |
 
 A drafter that reads the target's stream is a
 `tapped_drafter::TappedDrafter`: the loops show it every position the target
 decodes and take back the rejected ones. An MTP head runs as a decoder of one
 layer, so its KV may live on the Metal device and is rolled back with
 `Decoder::truncate_kv`, which an autoregressive draft model does not do yet: that
-one is still refused on Metal. EAGLE-3 fits the same shape.
+one is still refused on Metal. An EAGLE-3 layer attends over a token and a row
+side by side, which no other layer does, so it has a small forward of its own
+with its KV in host memory.
 
 ## 2. Overlapped scheduling
 

@@ -37,6 +37,12 @@ in one step, 3 by default.
 A DFlash draft is a model made to draft for one other model. It is used the same
 way, and recognised from its file.
 
+An EAGLE-3 draft is made for one model too, and much smaller. Name its type:
+
+```bash
+frink serve -m model.gguf -md eagle3.gguf --spec-type draft-eagle3
+```
+
 ## With the model's own head
 
 Some models come with an extra block trained to predict the tokens after the next
