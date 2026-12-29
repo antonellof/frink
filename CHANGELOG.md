@@ -27,6 +27,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `frink run` and on the server, alone or in front of a draft model. The server
   reads `--spec-type` now, `none` included. It still drafts by prompt lookup
   when it is told nothing.
+- **A documentation site** at <https://antonellof.github.io/frink/>: guides from
+  installing to serving, and the reference, with search. It is built from `docs/`.
 - **Tool calls of Functionary v3.2** (#898): read back from the reply, and held
   to their schema, also under a forced `tool_choice`. llama.cpp at the pin
   returns a call after text as text and fails a reply with two calls; frink

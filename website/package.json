@@ -1,0 +1,24 @@
+{
+  "name": "frink-docs",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The frink documentation site, built from docs/.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "licenses": "node ../ui/scripts/check-licenses.mjs",
+    "check": "node scripts/check-links.mjs"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  },
+  "overrides": {
+    "vite": "^6.4.6"
+  }
+}
