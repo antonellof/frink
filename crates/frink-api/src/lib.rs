@@ -34,9 +34,9 @@ pub mod routes;
 pub mod usage;
 
 pub use admin::{
-    CancelResponse, DownloadRequest, LoadModelRequest, ModelEntry, ModelState, ModelsResponse,
-    ProgressState, RecentRequest, StatsResponse, TaskAccepted, TaskKind, TaskProgress, TaskStatus,
-    TaskView, TasksResponse, UnloadResponse,
+    CancelResponse, DownloadRequest, HostResponse, LoadModelRequest, ModelEntry, ModelState,
+    ModelsResponse, ProgressState, RecentRequest, StatsResponse, TaskAccepted, TaskKind,
+    TaskProgress, TaskStatus, TaskView, TasksResponse, UnloadResponse,
 };
 pub use cancel::{
     CancelGenerationRequest, CancelGenerationResponse, ChatControlRequest, ChatControlResponse,

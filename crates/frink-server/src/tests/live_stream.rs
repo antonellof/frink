@@ -111,3 +111,18 @@ fn the_parameters_of_a_choice_count_for_that_choice() {
     assert!(live.usage().is_none());
     assert_eq!(live.for_choice(1).usage().unwrap().completion_tokens, 1);
 }
+
+/// A client learns what the machine is and what it could run there.
+#[tokio::test]
+async fn the_host_route_describes_the_machine() {
+    let (status, body) = get_json(&test_app(), frink_api::routes::ADMIN_HOST).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["architectures"]
+        .as_array()
+        .is_some_and(|a| a.len() > 100));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(
+        body["memory_bytes"].as_u64().is_some_and(|n| n > 1 << 28),
+        "{body}"
+    );
+}

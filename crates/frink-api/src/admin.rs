@@ -251,6 +251,23 @@ pub struct TasksResponse {
     pub tasks: Vec<TaskView>,
 }
 
+/// The answer to `GET /admin/host`. A number the platform will not say is
+/// absent, never zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostResponse {
+    pub processor: Option<String>,
+    /// The graphics card, when this build can use it.
+    pub gpu: Option<String>,
+    pub memory_bytes: Option<u64>,
+    /// What the GPU is willing to hold. On Apple silicon it is a share of
+    /// `memory_bytes`, not an addition to it.
+    pub gpu_memory_bytes: Option<u64>,
+    /// Free on the disk that downloads go to.
+    pub free_disk_bytes: Option<u64>,
+    /// `general.architecture` of every text model family this build serves.
+    pub architectures: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CancelResponse {
     pub ok: bool,
