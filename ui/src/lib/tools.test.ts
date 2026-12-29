@@ -52,6 +52,8 @@ test("saved rounds are read back, and what is not one is dropped", () => {
   assert.deepEqual(readSteps({ steps: [null, 3, { calls: [] }, { calls: [{ id: "x" }] }] }), []);
   const odd = { calls: [{ id: "x", name: "n", args: "", state: "done", result: { a: 1 } }] };
   assert.deepEqual(readSteps({ steps: [odd] }), []);
+  const from = { calls: [{ id: "x", name: "n", args: "", state: "done", from: {} }] };
+  assert.deepEqual(readSteps({ steps: [from] }), []);
   assert.deepEqual(readSteps(undefined), []);
 });
 

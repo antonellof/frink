@@ -4,7 +4,6 @@ import { ChevronRight, Loader2, Wrench } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/field";
-import { setTool } from "@/lib/tool-choice";
 import { parseArgs, readSteps, type ToolCall, type ToolStep } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { BUILT_IN, decide } from "@/screens/chat/tool-runs";
@@ -79,7 +78,9 @@ function Call({ call, running }: { call: ToolCall; running: boolean }) {
       >
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
         <Wrench className="size-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-medium">{tool?.label ?? call.name}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{tool?.label ?? call.name}
+          {call.from ? <span className="font-normal text-faint"> on {call.from}</span> : null}
+        </span>
         {busy ? <Loader2 className="size-3.5 animate-spin" aria-label="Running" /> : null}
         {asking ? <Badge tone="strong">waits for you</Badge> : null}
         {call.state === "failed" ? <Badge tone="err">failed</Badge> : null}
@@ -89,7 +90,7 @@ function Call({ call, running }: { call: ToolCall; running: boolean }) {
       {open ? (
         <div className="space-y-2 border-t border-line p-2.5">
           {text ? <Text>{text}</Text> : <p className="text-xs text-faint">Called without arguments.</p>}
-          {asking ? tool ? <Ask call={call} /> : <ByHand call={call} /> : null}
+          {asking ? call.byHand ? <ByHand call={call} /> : <Ask call={call} /> : null}
           {call.result && call.state !== "refused" ? (
             <Text bad={call.state === "failed"}>{call.result}</Text>
           ) : null}
@@ -102,20 +103,19 @@ function Call({ call, running }: { call: ToolCall; running: boolean }) {
 function Ask({ call }: { call: ToolCall }) {
   return (
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" variant="primary" onClick={() => decide(call.id, true)}>
+      <Button size="sm" variant="primary" onClick={() => decide(call.id, "once")}>
         Run once
       </Button>
       <Button
         size="sm"
         title="Run this tool from now on without asking. The Tools menu takes it back"
         onClick={() => {
-          setTool("always", call.name, true);
-          decide(call.id, true);
+          decide(call.id, "always");
         }}
       >
         Always run
       </Button>
-      <Button size="sm" variant="ghost" onClick={() => decide(call.id, false)}>
+      <Button size="sm" variant="ghost" onClick={() => decide(call.id, "refuse")}>
         Do not run
       </Button>
     </div>
@@ -130,7 +130,7 @@ function ByHand({ call }: { call: ToolCall }) {
       className="space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
-        decide(call.id, result);
+        decide(call.id, { result });
       }}
     >
       <Textarea
@@ -145,7 +145,7 @@ function ByHand({ call }: { call: ToolCall }) {
         <Button size="sm" variant="primary" type="submit" disabled={!result.trim()}>
           Send the result
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => decide(call.id, false)} type="button">
+        <Button size="sm" variant="ghost" onClick={() => decide(call.id, "refuse")} type="button">
           Refuse
         </Button>
       </div>

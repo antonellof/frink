@@ -412,7 +412,10 @@ function answers(deps: RunDeps) {
             timings_per_token: true,
             ...customFields(prefs().customJson).fields,
             ...(tools.length
-              ? { tools, ...(steps.length >= MOST_ROUNDS ? { tool_choice: "none" as const } : {}) }
+              ? {
+                  tools: tools.map((t) => t.definition),
+                  ...(steps.length >= MOST_ROUNDS ? { tool_choice: "none" as const } : {}),
+                }
               : {}),
             ...(going ? { continue_final_message: true } : {}),
           },
@@ -529,7 +532,7 @@ function answers(deps: RunDeps) {
           thought = undefined;
           for (const [at, call] of step.calls.entries()) {
             // One after another: the next may build on what this one did.
-            for await (const update of runCall(call, abortSignal)) {
+            for await (const update of runCall(call, tools, abortSignal)) {
               step.calls = step.calls.map((c, i) => (i === at ? update : c));
               steps = [...before, { ...step }];
               yield { content: [], metadata: { custom: custom() } };

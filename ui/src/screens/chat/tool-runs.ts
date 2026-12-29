@@ -3,7 +3,9 @@
 
 import { prefs } from "@/lib/prefs";
 import { runTarget, type RunAction, type RunLanguage } from "@/lib/run-code";
-import { toolChoice } from "@/lib/tool-choice";
+import type { McpResult } from "@/lib/mcp";
+import { mcp, toolKey, wireName } from "@/lib/mcp-servers";
+import { setTool, toolChoice } from "@/lib/tool-choice";
 import {
   cutResult,
   parseArgs,
@@ -81,17 +83,59 @@ export const ownTools = () =>
     BUILT_IN.map((t) => t.name),
   ).tools;
 
-/** What a request offers the model. */
-export function offeredTools(): ToolDefinition[] {
+/** A tool of this answer: what the model sees, and how it is run. */
+export type Offered = {
+  definition: ToolDefinition;
+  /** What "always" is remembered under. */
+  key: string;
+  builtIn?: BuiltIn;
+  /** On an MCP server. Neither this nor `builtIn` is answered by hand. */
+  remote?: { server: string; run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<McpResult> };
+};
+
+/** What a request offers the model. A call is run from the list its request
+ * had, so nothing that changes meanwhile can take a tool's name. */
+export function offeredTools(): Offered[] {
   const { on } = toolChoice();
-  return [
-    ...BUILT_IN.map((t): ToolDefinition => ({ type: "function", function: DEFINITIONS[t.name] })),
-    ...ownTools(),
-  ].filter((t) => on.includes(t.function.name));
+  const tools: Offered[] = [
+    ...BUILT_IN.map((builtIn): Offered => ({
+      definition: { type: "function", function: DEFINITIONS[builtIn.name] },
+      key: builtIn.name,
+      builtIn,
+    })),
+    ...ownTools().map((definition): Offered => ({ definition, key: definition.function.name })),
+  ].filter((t) => on.includes(t.key));
+  const taken = new Set(tools.map((t) => t.definition.function.name));
+  const { servers, status } = mcp();
+  for (const server of servers) {
+    const now = status.get(server.id);
+    if (!server.on || now?.state !== "ready") continue;
+    for (const tool of now.tools) {
+      if (server.off.includes(tool.name)) continue;
+      const name = wireName(tool.name, server.name, taken);
+      taken.add(name);
+      tools.push({
+        definition: {
+          type: "function",
+          function: {
+            name,
+            ...(tool.description ? { description: tool.description } : {}),
+            parameters: tool.inputSchema ?? { type: "object", properties: {} },
+          },
+        },
+        key: toolKey(server, tool.name),
+        remote: {
+          server: server.name,
+          run: (args, signal) => now.client.call(tool.name, args, { signal }),
+        },
+      });
+    }
+  }
+  return tools;
 }
 
-/** `true` and `false` are the reader's word; a text is the result itself. */
-export type Decision = boolean | string;
+/** What the reader says to a call. A result is one they typed. */
+export type Decision = "once" | "always" | "refuse" | { result: string };
 
 const waiting = new Map<string, (decision: Decision) => void>();
 
@@ -152,18 +196,23 @@ function currentTime(): Outcome {
   };
 }
 
-/** Whether the call may run before anyone looks at it. */
-function mayRun(name: string): boolean {
-  const tool = BUILT_IN.find((t) => t.name === name);
-  return !!tool && (!!tool.harmless || toolChoice().always.includes(name));
-}
-
 /** Takes one call from the model to its result, telling each change. Ends
  * early, without a result, when the answer is stopped. */
-export async function* runCall(call: ToolCall, signal: AbortSignal): AsyncGenerator<ToolCall, void> {
+export async function* runCall(
+  asked: ToolCall,
+  offered: readonly Offered[],
+  signal: AbortSignal,
+): AsyncGenerator<ToolCall, void> {
+  const tool = offered.find((t) => t.definition.function.name === asked.name);
+  const byHand = !!tool && !tool.builtIn && !tool.remote;
+  const call: ToolCall = {
+    ...asked,
+    ...(tool?.remote ? { from: tool.remote.server } : {}),
+    ...(byHand ? { byHand } : {}),
+  };
   const failed = (result: string): ToolCall => ({ ...call, state: "failed", result });
-  // Only what this chat offered: a model can write any name.
-  if (!offeredTools().some((t) => t.function.name === call.name)) {
+  // Only what this answer offered: a model can write any name.
+  if (!tool) {
     yield failed(`There is no tool called ${call.name}.`);
     return;
   }
@@ -172,32 +221,44 @@ export async function* runCall(call: ToolCall, signal: AbortSignal): AsyncGenera
     yield failed(args.error);
     return;
   }
-  const tool = BUILT_IN.find((t) => t.name === call.name);
-  const source = tool?.code ? args.value.code : null;
-  if (tool?.code && typeof source !== "string") {
+  const language = tool.builtIn?.code;
+  const source = language ? args.value.code : null;
+  if (language && typeof source !== "string") {
     yield failed('The argument "code" must be a string.');
     return;
   }
-  if (!mayRun(call.name)) {
+  if (byHand || !(tool.builtIn?.harmless || toolChoice().always.includes(tool.key))) {
     yield { ...call, state: "waiting" };
     const said = await decision(call.id, signal);
     if (said === null) return;
-    if (said === false) {
+    if (said === "refuse") {
       yield { ...call, state: "refused", result: REFUSED };
       return;
     }
-    if (typeof said === "string") {
-      yield { ...call, state: "done", result: cutResult(said) };
+    if (typeof said === "object") {
+      yield { ...call, state: "done", result: cutResult(said.result) };
       return;
     }
+    if (said === "always") setTool("always", tool.key, true);
   }
   yield { ...call, state: "running" };
-  const outcome =
-    tool?.code && typeof source === "string"
-      ? await runCode(tool.code, source, signal)
-      : tool?.name === "current_time"
-        ? currentTime()
-        : null;
+  let outcome: Outcome;
+  if (language && typeof source === "string") outcome = await runCode(language, source, signal);
+  else if (tool.remote) outcome = await runRemote(tool.remote, args.value, signal);
+  else outcome = currentTime();
   if (signal.aborted) return;
-  yield outcome ? { ...call, ...outcome } : failed("This tool has no way to run here.");
+  yield { ...call, ...outcome };
+}
+
+async function runRemote(
+  remote: NonNullable<Offered["remote"]>,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<Outcome> {
+  try {
+    const { text, failed } = await remote.run(args, signal);
+    return { state: failed ? "failed" : "done", result: cutResult(text) };
+  } catch (cause) {
+    return { state: "failed", result: cause instanceof Error ? cause.message : String(cause) };
+  }
 }

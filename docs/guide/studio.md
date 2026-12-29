@@ -39,6 +39,12 @@ off at first, and the model has to be one that can call tools.
 - **Your own tools** are a JSON list in Settings. When the model calls one, you
   type or paste its result.
 
+- **Tool servers (MCP)** are added on the Connect page, by address and with a key
+  if they need one. Their tools show in the Tools menu, and a call asks first and
+  names the server. What the model writes in a call goes to that server, and the
+  model reads its answer, so add only servers you trust. The browser talks to the
+  server itself: it has to speak MCP over HTTP and allow Studio's address (CORS).
+
 An answer can take up to 20 rounds of calls. The calls and their results are
 saved with the chat.
 
