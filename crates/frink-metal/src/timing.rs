@@ -396,6 +396,18 @@ pub(crate) fn commit_wait_note(
 ) -> Duration {
     let committed = Instant::now();
     cmd_buf.commit();
+    wait_note(cmd_buf, tag, every, clock, committed)
+}
+
+/// The waiting half of [`commit_wait_note`], for a buffer committed at
+/// `committed`.
+pub(crate) fn wait_note(
+    cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
+    tag: &'static str,
+    every: u64,
+    clock: SubmitClock,
+    committed: Instant,
+) -> Duration {
     crate::dispatch::wait_counted(cmd_buf);
     let waited = committed.elapsed();
     if !gpu_timing_enabled() {

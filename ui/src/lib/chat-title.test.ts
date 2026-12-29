@@ -29,3 +29,8 @@ test("a title a person gave is left alone", () => {
 test("a long exchange is not sent whole", () => {
   assert.ok(titleRequest("q".repeat(9000), "a".repeat(9000)).length < 3300);
 });
+
+test("the reader's own words ask for the title, and the exchange is not read as a template", () => {
+  assert.equal(titleRequest("a {{ASSISTANT}} $&", "b", "T: {{USER}} / {{ASSISTANT}}"), "T: a {{ASSISTANT}} $& / b");
+  assert.equal(titleRequest("q", "a", "  "), titleRequest("q", "a"));
+});

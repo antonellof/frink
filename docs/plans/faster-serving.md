@@ -48,10 +48,32 @@ answers are the same both ways.
    the forward that feeds it (`serving/batch/overlap.rs`). A row that a stop
    string ends has one step thrown away. The tokens a speculative block settles
    are still told at once, since the next draft is held to them.
-2. Not done: launching a step before the last one's tokens are read. The device
-   then has to choose the token, so it is for greedy rows with no grammar,
-   penalty or probabilities, after the head and the argmax run in the batch's
-   own command buffer (section 3).
+2. Done on Metal: a step is launched before the last one's tokens are read
+   (`serving/batch/ahead.rs`, `decoder/greedy_steps.rs`). The embedding, the
+   layers, the final norm, the head and a greedy argmax run in the batch's own
+   command buffer, and the next step reads its tokens from the buffer the last
+   one wrote. A row that ends has at most one step thrown away, and its KV
+   rows are taken back.
+
+   It is for a batch whose every row is greedy, with no grammar, penalty,
+   logit bias, probabilities or reasoning budget, over contiguous KV. A row
+   that drafts is left out too, because a draft is made from the token before
+   it, and the server drafts by prompt lookup unless told not to: so today
+   this needs `--spec-type none`. The model has to run whole on the prefill
+   stack, with a quantized embedding table that is neither scaled nor normed,
+   an RMS final norm, experts that are not streamed, and logits nothing
+   changes after the head (no bias, cap, scale or padding). Any other step
+   runs as before.
+
+   The set of rows is fixed while steps are in flight. Nothing more is
+   launched once a row ends, a request or a cancellation arrives, or a row
+   has no room in its device KV or its blocks, so admission, eviction and
+   prefill never meet a running step. If the device reports that a step
+   failed, that step and the one after it are not used, the step runs again
+   the ordinary way, and the worker launches none ahead from then on.
+
+   Speed is not measured. Left: choosing between a drafted block and a step
+   launched ahead, and rows that sample.
 
 ## 3. Kernels
 

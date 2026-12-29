@@ -431,12 +431,8 @@ impl GenerationParams {
 /// at `temperature: 0`. The fold is sound only when the answer to
 /// [`GenerationParams::needs_vocab_logits`] is also no.
 ///
-/// A free function, taking the params, so it can be asserted in the
-/// default (non-Metal) build the gates actually run: the fold itself is
-/// `#[cfg(feature = "metal")]`, and a condition that only type-checks
-/// under a feature flag is a condition nothing tests. Same `cfg` shape,
-/// and for the same reason, as `FoldedLmHead` on the models side.
-#[cfg(any(feature = "metal", test))]
+/// Both loops ask it: the private one (`super::decode`) and the batch
+/// (`crate::serving::batch`'s steps launched ahead).
 pub(crate) fn greedy_gpu_fold_allowed(params: &GenerationParams) -> bool {
     params.sampling.temperature <= 0.0 && !params.needs_vocab_logits()
 }

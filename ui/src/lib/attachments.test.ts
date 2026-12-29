@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { attachedTo, fileKind, fitWithin, isImageData, pageText, parseAttached, pastedName } from "./attachments.ts";
+import { attachedTo, fileKind, fitWithin, isImageData, pagePixels, pageText, parseAttached, pastedName } from "./attachments.ts";
 import { initialTitle, pendingAppend, toBranchable, type Conversation } from "./conversations.ts";
 import { historyToWire, sendsImages } from "./history-wire.ts";
 
@@ -152,4 +152,10 @@ test("a pasted text gets a name no other file has", () => {
 test("a PDF page keeps its lines, and its marks are not words", () => {
   const items = [{ str: "One " }, { str: "line", hasEOL: true }, { type: "beginMarkedContent" }, { str: "two", hasEOL: true }];
   assert.equal(pageText(items), "One line\ntwo");
+});
+
+test("a PDF page is as sharp as asked, and no larger than an image unless asked", () => {
+  assert.deepEqual(pagePixels(200, 400, 72), { width: 200, height: 400 });
+  assert.deepEqual(pagePixels(600, 840, 144), { width: 1097, height: 1536 });
+  assert.deepEqual(pagePixels(600, 720, 216), { width: 1800, height: 2160 });
 });

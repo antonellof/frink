@@ -3,8 +3,16 @@
 const LONGEST = 80;
 const SHOWN = 1500;
 
-export function titleRequest(question: string, answer: string): string {
-  return `Name this chat in at most six words, in the language of the question. Answer with the name only.\n\nQuestion:\n${question.slice(0, SHOWN)}\n\nAnswer:\n${answer.slice(0, SHOWN)}`;
+/** `{{USER}}` and `{{ASSISTANT}}` stand for the exchange, as in llama.cpp's UI. */
+export const TITLE_PROMPT =
+  "Name this chat in at most six words, in the language of the question. Answer with the name only.\n\nQuestion:\n{{USER}}\n\nAnswer:\n{{ASSISTANT}}";
+
+export function titleRequest(question: string, answer: string, prompt = ""): string {
+  const texts: Record<string, string> = { USER: question, ASSISTANT: answer };
+  // In one pass, so that a question with `{{ASSISTANT}}` in it stays as it is.
+  return (prompt.trim() ? prompt : TITLE_PROMPT).replace(/\{\{(USER|ASSISTANT)\}\}/g, (_, who: string) =>
+    texts[who].slice(0, SHOWN),
+  );
 }
 
 /** The name in what the model wrote, or `null` when there is none in it. */

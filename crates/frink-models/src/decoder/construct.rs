@@ -133,12 +133,8 @@ impl Decoder {
         let n_heads = config.n_heads;
         let n_kv_heads = config.n_kv_heads;
 
-        let embedding = WeightMatrix::F32(Tensor::new(
-            rng.vec(vocab_size * hidden),
-            vec![vocab_size, hidden],
-        ));
-
         let wm = |data: Vec<f32>, shape: Vec<usize>| store(Tensor::new(data, shape));
+        let embedding = wm(rng.vec(vocab_size * hidden), vec![vocab_size, hidden]);
 
         let mut layers = Vec::with_capacity(n_layers);
         for layer_idx in 0..n_layers {

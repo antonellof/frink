@@ -167,6 +167,7 @@
 //! so a full queue refuses it before that work.
 
 mod accept;
+mod ahead;
 mod answer;
 mod batcher;
 mod block_budget;

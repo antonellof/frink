@@ -1516,7 +1516,9 @@ it off even with `-np`. Without it requests run one at a time on the
 private decode loop. On Metal the batch decodes on the device too, one
 command buffer for all its requests, when the model's whole stack runs
 there and KV is not paged; otherwise it attends on the host, slower at
-long context ([API.md](API.md#continuous-batching)). `-cb` beside
+long context. With `--spec-type none`, greedy requests also have their next
+step launched before the last one's tokens are read
+([API.md](API.md#continuous-batching)). `-cb` beside
 `FRINK_PREFIX_CACHE_ENTRIES` or the KV pool (without paged KV) is
 refused at startup ([CONFIG.md](CONFIG.md#tuning)).
 

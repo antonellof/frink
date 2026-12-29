@@ -114,9 +114,13 @@ pub struct BatcherConfig {
     /// token per decode step.
     pub speculate: bool,
     /// Whether a token's text is decoded, held to the stop strings and sent
-    /// beside the forward that feeds it (`super::overlap`), or before it.
-    /// The answers are the same.
+    /// beside the forward that feeds it (`super::overlap`), or before it,
+    /// and whether a step the device chose the tokens of is followed by the
+    /// next before they are read (`super::ahead`). The answers are the same.
     pub overlap: bool,
+    /// Which decode step, from 1, is reported as failed on the device.
+    #[cfg(test)]
+    pub fail_step: Option<u64>,
 }
 
 impl Default for BatcherConfig {
@@ -132,6 +136,8 @@ impl Default for BatcherConfig {
             preempt_after_ticks: None,
             speculate: true,
             overlap: true,
+            #[cfg(test)]
+            fail_step: None,
         }
     }
 }
@@ -153,6 +159,8 @@ impl BatcherConfig {
             preempt_after_ticks: env_ticks("FRINK_CB_PREEMPT_AFTER_TICKS"),
             speculate: true,
             overlap: std::env::var("FRINK_CB_OVERLAP").as_deref() != Ok("0"),
+            #[cfg(test)]
+            fail_step: None,
         }
     }
 }

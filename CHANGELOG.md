@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-29
+
 ### Added
 
 - Qwen4 (`qwen4exp`, Qwen4-35B-A3B and Qwen3.8-Flash-Next) runs on the CPU as
@@ -34,6 +36,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   token's text, matching stop strings and sending it used to happen before each
   step, with the device idle. The answers are the same; `FRINK_CB_OVERLAP=0`
   puts it back.
+- **On Metal the batch launches a step before it has read the last one's
+  tokens** (#1083). The final norm, the head and the greedy choice now run in
+  the batch's own command buffer. This holds when every request in the batch is
+  greedy with nothing that reads or changes the logits, and nothing drafts, so
+  it needs `--spec-type none`; other steps run as before. A command buffer that
+  fails is reported by name and its step is run again. The answers are the
+  same, `FRINK_CB_OVERLAP=0` turns it off, and speed is not measured yet.
 - **The continuous batch decodes on the GPU on a Mac** (#1081). With `-np` or
   `-cb`, a step is one Metal command buffer for all the requests in it, each
   over its own KV on the device. It used to bring every request's KV to the
@@ -56,6 +65,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   ticked chats can be pinned, archived and grouped together, an answer being
   written in another chat can be stopped from the sidebar, and keys rename or
   delete the open chat and open the models (#1068).
+- Studio's settings mark what was changed, and add the words that ask for a title
+  and for a summary, the sharpness of PDF pages sent as images, and a time limit
+  for tool servers: a call now ends after 300 seconds, and 0 waits for ever (#1068).
+- Studio's Explore shows the description of a model, without its pictures (#1068).
 - In Studio's Explore, a press anywhere on a model shows its builds (#1068).
 - Studio shows the icon of a model's maker, from Hugging Face, which is told the
   maker and not the model. "Icons of model makers" in Settings turns it off (#1068).

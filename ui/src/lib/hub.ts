@@ -166,4 +166,38 @@ export async function hubRepo(id: string, signal?: AbortSignal): Promise<HubRepo
 export const repoFiles = async (id: string, signal?: AbortSignal) =>
   parseFiles(await ask(`${HUB}/api/models/${id}/tree/main`, signal));
 
+/** A model's own description, without the header the Hub reads. */
+export async function readme(id: string, signal?: AbortSignal): Promise<string> {
+  const answer = await fetch(`${HUB}/${id}/raw/main/README.md`, {
+    signal,
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+  });
+  if (answer.status === 401 || answer.status === 403)
+    throw new Error("Its owner asks you to accept terms on Hugging Face before reading it.");
+  if (answer.status === 404) return "";
+  if (!answer.ok) throw new Error(`Hugging Face answered ${answer.status}.`);
+  return readmeBody(await answer.text());
+}
+
+const README_MOST = 100_000;
+
+/** The text after the header, cut where it would slow the page. */
+export function readmeBody(text: string): string {
+  const body = text.replace(/^\uFEFF?---\r?\n[^]*?\r?\n---[ \t]*(\r?\n|$)/, "").trim();
+  return body.length > README_MOST ? `${body.slice(0, README_MOST)}\n\n…` : body;
+}
+
+/** Where a link in a repo's README leads; `null` for one that is no web page. */
+export function readmeLink(id: string, href: string): string | null {
+  // A heading of the page itself.
+  if (href.startsWith("#")) return `${repoPage(id)}${href}`;
+  try {
+    const url = new URL(href.startsWith("/") ? href : href.replace(/^\.\//, ""), `${HUB}/${href.startsWith("/") ? "" : `${id}/blob/main/`}`);
+    return /^https?:$/.test(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export const repoPage = (id: string) => `${HUB}/${id}`;

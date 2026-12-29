@@ -974,6 +974,16 @@ device does not wait for it (`FRINK_CB_OVERLAP`). A `stop` string is
 therefore met one step late and that step is thrown away; the answer and
 its `usage` are the same.
 
+On Metal the next step can also be launched before the last one's tokens
+are read, because the device chooses them. That takes a batch whose every
+row has `temperature` 0 and no grammar or JSON mode, penalty, `logit_bias`,
+`logprobs` or reasoning budget, contiguous KV, and no drafting: start the
+server with `--spec-type none`, since it drafts by prompt lookup otherwise.
+The model's embedding table has to be quantized, and nothing may follow its
+head (Gemma-2's cap, Granite's scale, an output bias). A row that ends costs
+one step at most. A batch that does not qualify runs its steps one after
+another, with the same answers.
+
 `FRINK_CB_MAX_SEQS` caps in-flight sequences, counting prompts still
 prefilling, each once per choice. `FRINK_CB_MAX_QUEUE` (default 512) caps requests waiting for
 admission; past it a request gets a `503` with `Retry-After`, and the

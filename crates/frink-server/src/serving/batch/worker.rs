@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use frink_core::cache::{KvCache, PagedKvCache};
 use frink_models::MultiSeqKv;
-use frink_models::{Decoder, Scope};
+use frink_models::{Decoder, Scope, StepFailed};
 
 use crate::answer_tokens::Untold;
 use crate::generate::{FinishReason, PagedKvConfig};
 
 use super::accept::{accept, Accepted};
+use super::ahead::{self, Ran};
 use super::block_budget::BlockBudget;
 use super::cache_aware;
 use super::config::{decode_log_interval_from_env, BatcherConfig, DecodeFn};
@@ -370,6 +371,8 @@ pub(super) fn worker_loop(
         decode_log_interval_from_env(),
         started.elapsed().as_secs_f64(),
     );
+    // Until a step fails there: after that the host chooses.
+    let mut device_chooses = config.overlap && decoder.chooses_on_device();
     loop {
         // Only a completely idle worker blocks: with a prompt still
         // chunking, or a job waiting for capacity that an in-flight row
@@ -545,6 +548,53 @@ pub(super) fn worker_loop(
                     continue;
                 }
                 active.push(uid);
+            }
+        }
+
+        // Not while something waits for this worker's tick: a prompt to
+        // prefill, a row that just ended, or a job that may evict a row.
+        // A job there is no room for waits for a row to end either way.
+        if device_chooses
+            && active.len() == rows.len()
+            && prefills.is_empty()
+            && (waiting.is_empty() || config.preempt_after_ticks.is_none())
+            && ahead::serves(&rows, &active)
+        {
+            let stepped = |rows: &Rows, chosen: &mut Result<Vec<usize>, StepFailed>| {
+                let step = 1 + counters.decode_steps.fetch_add(1, Ordering::Relaxed);
+                #[cfg(test)]
+                if config.fail_step == Some(step) {
+                    *chosen = Err(StepFailed("a test said so".to_string()));
+                }
+                #[cfg(not(test))]
+                let _ = (step, chosen);
+                if let Some(line) = reporter.report_decode(
+                    started.elapsed().as_secs_f64(),
+                    active.len(),
+                    &batch_status(rows, &prefills, &waiting, &budget),
+                ) {
+                    tracing::info!("{line}");
+                }
+                let before = waiting.len();
+                drain_channel(&rx, &mut waiting);
+                waiting.len() == before && aborts.is_empty()
+            };
+            let ran = ahead::run(
+                &mut rows,
+                &active,
+                &mut untold,
+                &decoder,
+                &decode,
+                &budget,
+                stepped,
+            );
+            if let Ran::Failed(e) = &ran {
+                tracing::warn!("{e}; the step runs again, and the host chooses from here on");
+                device_chooses = false;
+            }
+            if !matches!(ran, Ran::Refused) {
+                rows.flush_finished(&budget);
+                continue;
             }
         }
 

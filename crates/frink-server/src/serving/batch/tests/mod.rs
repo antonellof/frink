@@ -37,6 +37,8 @@ use super::status::{PoolUsage, PrefillSnapshot};
 use super::worker::{admit, apply_aborts, batch_status};
 
 mod admission;
+#[cfg(feature = "metal")]
+mod ahead;
 mod batching;
 mod cancel;
 mod forks;

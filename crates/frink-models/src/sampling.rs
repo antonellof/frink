@@ -255,7 +255,7 @@ fn run_chain(
 
 /// The first maximum: a later equal value does not replace it, as in
 /// `llama_sampler_greedy_apply` (`src/llama-sampler.cpp:1054`) and the
-/// Metal fold's `argmax_f32`. `Iterator::max_by` keeps the last.
+/// Metal fold's `argmax_rows`. `Iterator::max_by` keeps the last.
 pub fn argmax(logits: &[f32]) -> usize {
     let mut best = 0;
     for (i, &v) in logits.iter().enumerate() {
