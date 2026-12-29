@@ -25,7 +25,7 @@ fn q8_0_experts_match_llama_cpp_resident_and_streamed() {
         assert_engine_matches_golden(
             &load("qwen4exp_q8", budget),
             "qwen4exp_q8",
-            &[20, 14, 27, 13, 7, 11],
+            &[30, 18, 17, 34, 36, 24],
             &[6],
             2e-4,
         );

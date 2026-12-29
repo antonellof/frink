@@ -23,19 +23,27 @@ use common::{tolerance, worst_vs, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_models::Engine;
 
-/// f32 accumulation order only. On a host that takes the oracle build's F32
-/// product (`frink_core::ggml_f32::takes_sgemm`) every logit here is
-/// libllama's to the bit.
-const TOL: f32 = 2e-4;
-/// The merged fixture carries that order further, to 6e-4 on logits of 12
-/// where an i8mm host takes the other product.
-const MERGED_TOL: f32 = 2e-3;
+/// Another cut of the prompt than the golden's: a batch's width decides
+/// which F32 product ggml runs, so the last bits move on every host.
+const BATCH_TOL: f32 = 2e-4;
 
+/// How far golden `name` is allowed to be on this host.
+///
+/// The goldens are the oracle's on x86 with AVX2, and there frink's logits
+/// are libllama's to the bit. An ARM host sums an F32 product in another
+/// order, as libllama built for it does: on the same prompts the pin's own
+/// arm64 build is 1.01e-4 (plain), 3.5e-4 (merged) and 1.86e-4 (dense) from
+/// the goldens, and frink on an i8mm Mac 9.97e-5, 6.7e-4 and 1.84e-4.
 fn tol(name: &str) -> f32 {
-    if name == "qwen4exp_merged" {
-        MERGED_TOL
-    } else {
-        TOL
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        // The comparison is strict.
+        return f32::MIN_POSITIVE;
+    }
+    match name {
+        "qwen4exp_merged" => 2e-3,
+        "qwen4exp_dense" => 5e-4,
+        _ => BATCH_TOL,
     }
 }
 
@@ -66,7 +74,7 @@ fn a_batch_boundary_changes_nothing() {
     let engine = load("qwen4exp", None);
     let prompt = long_prompt();
     let cut = [227, 3];
-    assert_engine_matches_golden(&engine, "qwen4exp_long_cut", &prompt, &cut, TOL);
+    assert_engine_matches_golden(&engine, "qwen4exp_long_cut", &prompt, &cut, tol("qwen4exp"));
     let golden = read_golden("qwen4exp_long");
     for batches in [
         vec![1; 230],
@@ -77,7 +85,7 @@ fn a_batch_boundary_changes_nothing() {
         let rows = greedy(&engine, &prompt, &batches, STEPS);
         let worst = worst_rows(&rows, &golden.logits);
         assert!(
-            worst < tolerance(TOL),
+            worst < tolerance(BATCH_TOL),
             "{} batches starting {:?}: {worst:e}",
             batches.len(),
             &batches[..batches.len().min(3)]
@@ -95,7 +103,7 @@ fn a_prompt_past_one_ubatch_is_the_same_prompt() {
     engine.prefill(&prompt[..301], 0, &mut state);
     let halves = engine.prefill(&prompt[301..], 301, &mut state);
     let worst = worst_vs(&whole, &halves);
-    assert!(worst < tolerance(TOL), "{worst:e}");
+    assert!(worst < tolerance(BATCH_TOL), "{worst:e}");
 }
 
 /// The default f16 cache runs ggml's flash kernels: the tiled one on the
