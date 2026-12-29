@@ -185,6 +185,18 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "use frink_models::glm52_decoder / glm52_gguf_loader (DSA), not the generic GQA \
          Decoder",
     ),
+    ArchProfile::dedicated(
+        "glm-loop",
+        "GLM-5.4: `glm-dsa` running a range of its layers twice (src/models/glm-dsa.cpp:75-90, \
+         351-460), the second visit with its own cache, a sliding window over the first \
+         visit's indexer choice and a learned gate at each end of the loop",
+    ),
+    ArchProfile::dedicated(
+        "quark",
+        "attention whose values mix in the first layer's through a per-head gate \
+         (src/models/quark.cpp:66-67,132-142, `attn_value_res_z` and `attn_value_res_lambda`), and \
+         sliding layers that mix in a short convolution (`:72-78,208-212`)",
+    ),
     // `glm4` -- GLM-4-0414 9B / 32B, GLM-Z1, GLM-OCR -- was HERE,
     // sent to the GLM-5.2 MLA loader for four keys `glm4.cpp:3-9`
     // never read: the `glm4moe` defect a second time. It is plain

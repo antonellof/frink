@@ -18,28 +18,13 @@
 //! and no conv bias; `dt_dim = max(64, n_embd / 16)` is a literal of
 //! the graph. Neither `crate::mamba1` nor `crate::mamba2` spells it.
 //!
-//! # RoPE, and the one place frink and libllama part
+//! # RoPE
 //!
-//! The HF model rotates q and k over `qk_dim` after the QK norm
-//! (`modeling_plamo.py`, `_rotary_pos_emb`), and `plamo2.cpp:239,245`
-//! call `ggml_rope_ext` for it. But `llama-model.cpp:1189-1201` seed
-//! `n_rot` from `n_head()` -- layer 0's head count -- and set it to 0
-//! when that is 0, and the current converter writes `head_count` as an
-//! ARRAY with 0 on every SSM layer (`conversion/plamo.py:87-88,95`),
-//! layer 0 included. So libllama runs every current PLaMo-2 export with
-//! `n_rot = 0` and rotates nothing (`print_info: n_rot = 0`, measured on
-//! `plamo2_tiny`); `rope.dimension_count` cannot restore it, because that
-//! read sits inside the same `n_head() > 0` branch. frink rotates, as
-//! the model does and as the graph's authors wrote.
-//!
-//! So the golden is taken from the file where libllama rotates too:
-//! `plamo2_scalar_heads_tiny`, the same weights with `head_count 4` as
-//! a scalar and the KV array alone marking the SSM layers, which is an
-//! equally valid llama.cpp file (`plamo2.cpp:19` reads only
-//! `n_head_kv(i)`; `print_info: n_rot = 8`). frink must match it on
-//! BOTH spellings. libllama's own logits for the array file are kept as
-//! `LIBLLAMA_UNROTATED` and the test measures the distance, so the
-//! deviation is a number and not a sentence.
+//! The converter writes `head_count` as an ARRAY with 0 on every SSM
+//! layer, layer 0 included. libllama seeds `n_rot` from layer 0's head
+//! count, so `plamo2.cpp:18` reads `rope.dimension_count` itself, the
+//! head width when it is absent. `plamo2_scalar_heads_tiny` is the same
+//! weights with `head_count 4` as a scalar; both must give one answer.
 //!
 //! # Where the numbers come from
 //!
@@ -49,8 +34,8 @@
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
-//! | `plamo2_scalar_heads` (rotated) | see `report_kl_against_llama_cpp` | |
-//! | `plamo2` (converter's arrays; libllama unrotated) | frink equals the rotated golden | |
+//! | `plamo2_scalar_heads` | see `report_kl_against_llama_cpp` | |
+//! | `plamo2` (converter's arrays) | the same golden | |
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_plamo2_fixture.py \
@@ -126,59 +111,6 @@ const P2_GOLDEN: [f32; 48] = [
     -2.186347,
 ];
 
-/// libllama over `plamo2_tiny` (the converter's arrays): `n_rot = 0`,
-/// nothing rotated. Not a golden; the measurement of the deviation.
-const LIBLLAMA_UNROTATED: [f32; 48] = [
-    -0.033088923,
-    -0.85981125,
-    -1.0091588,
-    0.5213228,
-    0.69448304,
-    0.050588787,
-    0.9265797,
-    -0.46792933,
-    -2.3142657,
-    1.6075093,
-    0.25836045,
-    0.053070873,
-    0.03523445,
-    1.5113193,
-    -1.0694735,
-    1.0769756,
-    1.9119565,
-    1.7774587,
-    -0.34719983,
-    0.37585226,
-    0.23796377,
-    0.3248368,
-    -2.665509,
-    1.3744824,
-    -1.0871066,
-    0.45666265,
-    -0.19539738,
-    2.3807333,
-    0.09459239,
-    -0.6893137,
-    1.753377,
-    2.5276866,
-    1.2184323,
-    -1.3524175,
-    -0.34082907,
-    -0.57303816,
-    -1.5252805,
-    -0.90970737,
-    -0.49180174,
-    1.2461139,
-    -1.5758035,
-    -0.54574144,
-    -0.15837656,
-    0.004574001,
-    0.8401049,
-    0.9666215,
-    -3.8702016,
-    -2.6500757,
-];
-
 fn decode(decoder: &Decoder) -> Vec<f32> {
     let mut kv = graph_caches(decoder);
     let mut out = Vec::new();
@@ -195,26 +127,21 @@ fn plamo2_matches_llama_cpp_on_all_three_paths() {
     assert_all_three_paths_match(P2_SCALAR, &P2_GOLDEN);
 }
 
-/// The converter's spelling: frink answers the SAME rotated logits
-/// (the head-count spelling changes nothing here), and libllama's own
-/// answer for this file is the unrotated graph, measurably elsewhere.
+/// The converter's spelling, `head_count` as an array with 0 on the SSM
+/// layers, is the same graph.
 #[test]
-fn the_converter_s_array_spelling_is_rotated_here_and_not_in_libllama() {
+fn plamo2_with_the_converter_s_head_count_array_is_the_same_graph() {
     assert_all_three_paths_match(P2, &P2_GOLDEN);
-    let gap = worst_vs(&LIBLLAMA_UNROTATED, &P2_GOLDEN);
-    assert!(gap > 1e-1, "libllama's n_rot = 0 must be visible: {gap}");
 }
 
 #[test]
 fn report_kl_against_llama_cpp() {
-    for name in [P2_SCALAR, P2] {
+    for (name, golden) in [(P2_SCALAR, &P2_GOLDEN), (P2, &P2_GOLDEN)] {
         let out = decode(&load_graph_fixture(name));
         println!(
-            "{name}: KL(llama.cpp rotated || frink) = {:.3e}, max |delta| = {:.3e}; \
-             vs libllama unrotated max |delta| = {:.3e}",
-            kl_vs_golden(&out, &P2_GOLDEN),
-            worst_vs(&out, &P2_GOLDEN),
-            worst_vs(&out, &LIBLLAMA_UNROTATED)
+            "{name}: KL(llama.cpp || frink) = {:.3e}, max |delta| = {:.3e}",
+            kl_vs_golden(&out, golden),
+            worst_vs(&out, golden),
         );
     }
 }
