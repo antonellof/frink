@@ -163,3 +163,32 @@ fn the_n_gram_table_is_read_by_the_row() {
     assert!((4..=6 * 4).contains(&read), "{read} rows");
     assert_eq!(load("qwen4exp_dense", None).table_rows_read(), None);
 }
+
+/// TEMPORARY (#1086): every combination of fused sums, on CI's x86.
+#[test]
+fn zz_diagnose_the_hosts_products() {
+    let mut table = String::new();
+    for bits in 0..8u8 {
+        frink_models::models::qwen4exp::FUSE.store(bits, std::sync::atomic::Ordering::Relaxed);
+        for (file, name) in [
+            ("qwen4exp", "qwen4exp"),
+            ("qwen4exp", "qwen4exp_long"),
+            ("qwen4exp_merged", "qwen4exp_merged"),
+            ("qwen4exp_merged", "qwen4exp_merged_long"),
+            ("qwen4exp_dense", "qwen4exp_dense"),
+            ("qwen4exp_dense", "qwen4exp_dense_long"),
+        ] {
+            let g = read_golden(name);
+            let rows = greedy(&load(file, None), &g.prompt, &[g.prompt.len()], STEPS);
+            let first = worst_rows(&rows[..1], &g.logits[..1]);
+            let all = worst_rows(&rows, &g.logits);
+            table += &format!(
+                "DIAG pre{} post{} conv{} {name}: prefill {first:e} all {all:e}\n",
+                bits & 1,
+                bits >> 1 & 1,
+                bits >> 2
+            );
+        }
+    }
+    panic!("\n{table}");
+}

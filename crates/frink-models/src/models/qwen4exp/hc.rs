@@ -12,7 +12,7 @@
 //! which upstream runs by default; the output's reduction has no layer
 //! number and is plain ggml ops ([`Reduce::collapse`]).
 
-use frink_core::ggml_f32::{running_sum, silu_row};
+use frink_core::ggml_f32::silu_row;
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -131,7 +131,7 @@ impl Site {
             let mut sum = vec![0f32; d];
             for (x, gate) in x.chunks_exact(d).zip(gate.chunks_exact(d)) {
                 for ((s, &x), &g) in sum.iter_mut().zip(x).zip(gate) {
-                    *s = running_sum(*s, x, sigmoid(g));
+                    *s = super::step(1, *s, x, sigmoid(g));
                 }
             }
             cur.extend(sum.iter().map(|s| mean * s));
@@ -153,7 +153,7 @@ pub fn write(streams: &mut [f32], out: &[f32], inject: &[f32], d: usize) {
             let w = sigmoid(w) * 2.0;
             for (s, x) in stream.iter_mut().zip(out) {
                 // Two statements in `ggml_dsv4_hc_post`, so two roundings.
-                *s += x * w;
+                *s = super::step(2, *s, *x, w);
             }
         }
     }

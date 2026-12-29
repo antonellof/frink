@@ -205,6 +205,16 @@ impl Qwen4expEngine {
     }
 }
 
+/// TEMPORARY (#1086): which products the diagnostic test fuses.
+pub static FUSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub(crate) fn step(bit: u8, sum: f32, a: f32, b: f32) -> f32 {
+    if FUSE.load(std::sync::atomic::Ordering::Relaxed) & bit != 0 {
+        a.mul_add(b, sum)
+    } else {
+        sum + a * b
+    }
+}
+
 impl Mixer {
     fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
         match self {
