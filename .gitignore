@@ -41,6 +41,11 @@ data/
 /ui/node_modules/.vite/
 /ui/*.tsbuildinfo
 
+# The documentation site (source in website/ and docs/).
+/website/node_modules/
+/website/dist/
+/website/.vitepress/cache/
+
 # Scratch commit-message files. One was committed by accident in
 # 175d20d; agents write these and they are never part of the tree.
 .git-msg
