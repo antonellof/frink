@@ -111,6 +111,7 @@ pub mod models;
 pub mod moe_interleave;
 pub mod moe_latent;
 pub mod mrope;
+pub mod mtp;
 pub mod mtp_blocks;
 pub mod mudd;
 pub mod ngram_draft;

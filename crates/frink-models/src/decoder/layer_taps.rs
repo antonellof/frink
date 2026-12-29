@@ -17,6 +17,11 @@
 
 use super::Decoder;
 
+/// The tap that is no layer's input: the stream after the final norm, what
+/// the output head reads and what an MTP head is fed (llama.cpp's
+/// `t_h_nextn`, `crate::mtp`).
+pub const FINAL_NORM_TAP: usize = usize::MAX;
+
 /// Why a target cannot hand a drafter its layer inputs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LayerTapError {
@@ -60,10 +65,18 @@ impl LayerTaps {
         }
     }
 
-    /// Whether layer `l` (or `n_layers`, the stream after the stack) is
-    /// one of the taps.
-    pub(super) fn takes(&self, l: usize) -> bool {
-        self.layers.contains(&l)
+    /// Whether a tap reads the stream after the last of `n_layers`, normed
+    /// or not, so every row has to reach it.
+    pub(super) fn past_the_stack(&self, n_layers: usize) -> bool {
+        self.layers.last().is_some_and(|&l| l >= n_layers)
+    }
+
+    /// [`Self::capture`] of the stream after the final norm, whose rows
+    /// are put together only when they are asked for.
+    pub(super) fn capture_normed(&mut self, rows: impl FnOnce() -> Vec<f32>) {
+        if self.layers.last() == Some(&FINAL_NORM_TAP) {
+            self.capture(FINAL_NORM_TAP, &rows());
+        }
     }
 
     /// How many layers from `l` a fused multi-layer run may cover
@@ -130,7 +143,7 @@ impl Decoder {
         }
         let n_layers = self.config.n_layers;
         for (i, &l) in layers.iter().enumerate() {
-            if l > n_layers {
+            if l > n_layers && l != FINAL_NORM_TAP {
                 return Err(LayerTapError::OutOfRange { layer: l, n_layers });
             }
             if i > 0 && layers[i - 1] >= l {

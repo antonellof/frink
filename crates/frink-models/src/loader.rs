@@ -29,12 +29,14 @@ mod expert_store_build;
 mod layer_parts;
 mod model_config;
 mod moe_planes;
+mod mtp_input;
 pub(crate) mod required;
 pub(crate) mod rope_scaling;
 pub(crate) mod routed_experts;
 mod tensor_audit;
 mod tensors;
 
+pub(crate) use mtp_input::MtpInput;
 pub(crate) use expert_source::{is_streamable_expert, note_streamed};
 pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
 #[cfg(feature = "metal")]

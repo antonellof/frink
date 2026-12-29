@@ -67,7 +67,7 @@ fn replay(target: &Decoder, drafter: &mut DFlashDrafter<&Decoder>, rounds: usize
     let t = target
         .forward_batch_with_taps(&prompt, 0, &mut caches, &layers)
         .unwrap();
-    drafter.observe_target(0, &t.features);
+    drafter.observe_target(0, &prompt, &t.features);
     let mut anchor = argmax(t.logits.last().unwrap());
     let mut committed = prompt.len();
     let mut out = Vec::new();
@@ -93,7 +93,7 @@ fn replay(target: &Decoder, drafter: &mut DFlashDrafter<&Decoder>, rounds: usize
         for c in caches.iter_mut() {
             c.truncate(committed + 1 + accepted);
         }
-        drafter.observe_target(committed, &t.features[..=accepted]);
+        drafter.observe_target(committed, &verify[..=accepted], &t.features[..=accepted]);
         committed += 1 + accepted;
         anchor = next;
     }

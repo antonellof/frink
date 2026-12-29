@@ -285,9 +285,9 @@ impl Drafter for NgramFirst<'_> {
     fn target_layers(&self) -> &[usize] {
         self.model.as_ref().map_or(&[], |m| m.target_layers())
     }
-    fn observe_target(&mut self, start_pos: usize, features: &[Vec<f32>]) {
+    fn observe_target(&mut self, start_pos: usize, tokens: &[usize], features: &[Vec<f32>]) {
         if let Some(model) = &mut self.model {
-            model.observe_target(start_pos, features);
+            model.observe_target(start_pos, tokens, features);
         }
     }
     fn accepted(&mut self, agreed: usize) {

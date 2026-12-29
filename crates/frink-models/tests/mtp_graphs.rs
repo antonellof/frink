@@ -1,0 +1,137 @@
+//! MTP drafting against libllama (ADR 0011): the rounds
+//! `tools/oracle/mtp_reference.cpp` runs over each family's file, replayed
+//! through frink's final-norm tap and `MtpDrafter`, and the speculative
+//! loop with an MTP head held to plain greedy decoding.
+//!
+//! The goldens are `tests/fixtures/mtp/*.txt`, written by libllama
+//! (`tools/oracle/goldens.tsv`, kind `mtp`). Round `r` commits the first
+//! `r % 4` drafts whatever the target thinks of them, so every length a
+//! round can keep is seen.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{argmax, graph_caches, graph_fixture_path, load_graph_fixture, GRAPH_PROMPT};
+use frink_models::mtp::{MtpDrafter, MtpError, MtpHead};
+use frink_models::rope_overrides::RopeOverrides;
+use frink_models::sampling::SamplingParams;
+use frink_models::speculative::{speculative_decode_with, Drafter, SpeculativeOptions};
+use frink_models::Decoder;
+
+const N_MAX: usize = 3;
+const FAMILIES: &[&str] = &[
+    "cohere2moe_mtp",
+    "glm4moe_mtp",
+    "mellum_mtp",
+    "qwen35_mtp",
+    "qwen35_mtp_head",
+    "qwen35moe_mtp",
+    "qwen3next_mtp",
+];
+
+/// A drafted token's logit. The MoE rows add their experts in another
+/// order than `ggml_mul_mat_id`, and three drafts feed on each other.
+const SCORE_TOL: f32 = 2e-4;
+
+fn head(name: &str, target: &Decoder) -> Result<MtpHead, MtpError> {
+    let path = graph_fixture_path(name);
+    MtpHead::load(path, &target.config, &RopeOverrides::NONE)
+}
+
+fn drafter(name: &str, target: &Decoder) -> MtpDrafter {
+    MtpDrafter::new(Arc::new(head(name, target).expect(name)), N_MAX, 0.0)
+}
+
+struct Round {
+    anchor: usize,
+    draft: Vec<usize>,
+    scores: Vec<f32>,
+}
+
+fn golden(name: &str) -> Vec<Round> {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let text = std::fs::read_to_string(format!("{dir}/tests/fixtures/mtp/{name}.txt")).unwrap();
+    fn list<T: std::str::FromStr>(text: &str) -> Vec<T> {
+        let read = |v: &str| v.parse().ok().expect("a number");
+        text.split_whitespace().map(read).collect()
+    }
+    let rounds = text.lines().filter(|line| line.starts_with("round"));
+    rounds
+        .map(|line| {
+            let (line, scores) = line.split_once(" scores").unwrap();
+            let (line, draft) = line.split_once(" draft").unwrap();
+            Round {
+                anchor: line.rsplit(' ').next().unwrap().parse().unwrap(),
+                draft: list(draft),
+                scores: list(scores),
+            }
+        })
+        .collect()
+}
+
+/// `mtp_reference.cpp`'s loop. With `shown` the drafter sees the anchor and
+/// the whole block before the rejected end is taken back, as the server's
+/// loop does; without, only what is committed, as `frink run`'s does.
+fn assert_matches_libllama(name: &str, shown: bool) {
+    let target = load_graph_fixture(name);
+    let mut drafter = drafter(name, &target);
+    let taps = drafter.target_layers().to_vec();
+    let mut committed = GRAPH_PROMPT.to_vec();
+    let decode = |tokens: &[usize]| {
+        let mut kv = graph_caches(&target);
+        target.forward_batch_with_taps(tokens, 0, &mut kv, &taps).unwrap()
+    };
+    let seen = decode(&committed);
+    drafter.observe_target(0, &committed, &seen.features);
+    let mut anchor = argmax(seen.logits.last().unwrap());
+
+    let want = golden(name);
+    assert_eq!(want.len(), 6, "{name}");
+    for (r, want) in want.iter().enumerate() {
+        assert_eq!(anchor, want.anchor, "{name} round {r}: anchor");
+        let pos = committed.len();
+        if shown {
+            let seen = decode(&[&committed[..], &[anchor]].concat());
+            drafter.observe_target(pos, &[anchor], &seen.features[pos..]);
+        }
+        let got = drafter.draft_after(anchor, pos, usize::MAX);
+        let tokens: Vec<usize> = got.iter().map(|&(t, _)| t).collect();
+        assert_eq!(tokens, want.draft, "{name} round {r}: drafted tokens");
+        for (i, (&(_, a), b)) in got.iter().zip(&want.scores).enumerate() {
+            assert!(
+                (a - b).abs() <= SCORE_TOL,
+                "{name} round {r} draft {i}: logit {a}, libllama's {b}"
+            );
+        }
+
+        committed.push(anchor);
+        committed.extend(&want.draft);
+        let kept = pos + 1 + r % (N_MAX + 1);
+        if shown {
+            let seen = decode(&committed);
+            drafter.observe_target(pos + 1, &committed[pos + 1..], &seen.features[pos + 1..]);
+            drafter.rollback(kept);
+        }
+        committed.truncate(kept);
+        let seen = decode(&committed);
+        if !shown {
+            drafter.observe_target(pos, &committed[pos..], &seen.features[pos..]);
+        }
+        anchor = argmax(seen.logits.last().unwrap());
+    }
+}
+
+#[test]
+fn the_rounds_are_libllamas() {
+    for name in FAMILIES {
+        assert_matches_libllama(name, false);
+    }
+}
+
+#[test]
+fn a_block_shown_before_it_is_verified_drafts_the_same() {
+    for name in FAMILIES {
+        assert_matches_libllama(name, true);
+    }
+}

@@ -352,6 +352,23 @@ impl ShardedGguf {
         Ok(set)
     }
 
+    /// The same mapped bytes under other names: each tensor appears once
+    /// for every name `names` gives it, none leaving it out, and a key of
+    /// `metadata` answers in place of the file's. What a loader needs to
+    /// read a part of a file as a model of its own.
+    pub fn view(
+        &self,
+        names: impl Fn(&str) -> Vec<String>,
+        metadata: &[(String, GgufValue)],
+    ) -> Result<Self, ShardError> {
+        let shards = self
+            .shards
+            .iter()
+            .map(|shard| shard.renamed(&names, metadata))
+            .collect();
+        Self::from_parts(shards, self.paths.clone())
+    }
+
     pub fn shard_count(&self) -> usize {
         self.shards.len()
     }

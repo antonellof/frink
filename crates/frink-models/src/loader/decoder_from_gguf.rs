@@ -56,11 +56,19 @@ impl Decoder {
     /// the roundtrip suite's equivalence test.
     pub fn from_gguf_with_expert_cache(
         path: impl AsRef<std::path::Path>,
+        config: ModelConfig,
+        expert_cache_bytes: Option<u64>,
+    ) -> Result<Self, LoadError> {
+        Self::from_open_gguf(&ShardedGguf::open(path)?, config, expert_cache_bytes)
+    }
+
+    /// [`Self::from_gguf_with_expert_cache`] over a file that is open, or
+    /// a view of one ([`ShardedGguf::view`]).
+    pub(crate) fn from_open_gguf(
+        file: &ShardedGguf,
         mut config: ModelConfig,
         expert_cache_bytes: Option<u64>,
     ) -> Result<Self, LoadError> {
-        let path = path.as_ref();
-        let file = ShardedGguf::open(path)?;
 
         // gpt-oss carries four per-layer tensors the generic GQA layer
         // structs have no home for (its fifth, the attention sinks, is
@@ -127,20 +135,20 @@ impl Decoder {
         // `codeshell.cpp:15-20` create the embedding FROM `output.weight`
         // when the file has none (`crate::required_tensors::OutputHead`);
         // everywhere else `token_embd.weight` is required.
-        let embedding = crate::required_tensors::load_embedding(&file, facts.tensors.output_head)?;
+        let embedding = crate::required_tensors::load_embedding(file, facts.tensors.output_head)?;
         // The learned position table (`crate::position_embd`), one row
         // per trained position, for the graphs that add one.
         let position_embd = crate::position_embd::load_position_embd(
-            &file,
+            file,
             &arch,
             facts.tensors.position_embd,
             config.hidden_dim,
-            metadata_u64_any(&file, &[format!("{arch}.context_length")]).map(|v| v as usize),
+            metadata_u64_any(file, &[format!("{arch}.context_length")]).map(|v| v as usize),
         )?;
         // The value-embedding table (`crate::value_embd`), for the graph
         // that adds its rows to V.
         let value_embd = crate::value_embd::load_table(
-            &file,
+            file,
             &arch,
             facts.tensors.value_embd,
             config.n_kv_heads * config.v_head_dim(),
@@ -165,7 +173,7 @@ impl Decoder {
             // than the post-attention residual, and under which norm
             // (`crate::parallel_residual`).
             let parallel = crate::parallel_residual::parallel_layer_for(
-                &file,
+                file,
                 &arch,
                 facts.topology.parallel_residual,
                 l,
@@ -174,11 +182,11 @@ impl Decoder {
             // Falcon-40B's `attn_norm_2` crossing the two pre-norm names
             // on the layers that carry it (`crate::norm_sites`).
             let layer_sites =
-                norm_sites.for_layer(facts.tensors.attn_norm_2_feeds_attention, &file, l);
+                norm_sites.for_layer(facts.tensors.attn_norm_2_feeds_attention, file, l);
             // BitNet's two inner norms, REQUIRED when the architecture
             // has them and untouched otherwise (`crate::sub_norms`).
             let sub_norms = crate::sub_norms::load_sub_norms(
-                &file,
+                file,
                 &arch,
                 config.block_sub_norms,
                 l,
@@ -209,16 +217,16 @@ impl Decoder {
                         k_bias,
                         v_bias,
                     } = crate::qkv_fused::load_fused_or_split_qkv(
-                        &file,
+                        file,
                         l,
                         &config,
                         facts.tensors.qkv_tensors,
                         value_bank.is_some(),
                     )?;
                     let q_norm =
-                        load_f32_vec_optional(&file, &format!("blk.{l}.attn_q_norm.weight"))?;
+                        load_f32_vec_optional(file, &format!("blk.{l}.attn_q_norm.weight"))?;
                     let k_norm =
-                        load_f32_vec_optional(&file, &format!("blk.{l}.attn_k_norm.weight"))?;
+                        load_f32_vec_optional(file, &format!("blk.{l}.attn_k_norm.weight"))?;
                     // The per-head LAYERNORM (`crate::qk_layer_norm`), whose
                     // weight is `n_heads * head_dim` long and would pass
                     // the length rule below as `WholeVector`.
@@ -309,10 +317,10 @@ impl Decoder {
                         q_proj,
                         k_proj,
                         v_proj,
-                        o_proj: load_weight_matrix(&file, &format!("blk.{l}.attn_output.weight"))?,
+                        o_proj: load_weight_matrix(file, &format!("blk.{l}.attn_output.weight"))?,
                         // Which tensor, which function, and whether there is a
                         // norm here at all: all three answered by the table.
-                        norm_weight: layer_sites.load_pre_norm(layer_sites.attn, &file, Some(l))?,
+                        norm_weight: layer_sites.load_pre_norm(layer_sites.attn, file, Some(l))?,
                         q_norm: q_norm.map(Into::into),
                         k_norm: k_norm.map(Into::into),
                         // Qwen2/Qwen2-MoE-family real QKV bias (`attn_{q,k,v}.bias`,
@@ -325,19 +333,19 @@ impl Decoder {
                         v_bias: v_bias.map(Into::into),
                         post_attn_norm: crate::norm_sites::NormSites::load_post_norm(
                             norm_sites.post_attn,
-                            &file,
+                            file,
                             l,
                         )?,
                         post_ffn_norm: crate::norm_sites::NormSites::load_post_norm(
                             norm_sites.post_ffn,
-                            &file,
+                            file,
                             l,
                         )?,
                         // The architecture table decides whether there is
                         // a gate and how it is applied; the tensor decides
                         // its width. See `crate::attn_gate`.
                         output_gate: crate::attn_gate::AttnGate::load(
-                            &file,
+                            file,
                             &arch,
                             l,
                             n_heads,
@@ -350,16 +358,16 @@ impl Decoder {
                         // a file that does not gets none, whatever the
                         // architecture string. gpt-oss's requirement is
                         // checked where its side table loads.
-                        sinks: load_attn_sinks(&file, l, n_heads)?,
+                        sinks: load_attn_sinks(file, l, n_heads)?,
                         attn_sub_norm: sub_norms.as_ref().map(|n| n.attn.clone()),
                         o_scale: crate::weight_scales::load_projection_gain(
-                            &file,
+                            file,
                             &arch,
                             l,
                             "attn_output",
                         )?,
                         o_bias: crate::proj_bias::load_attn_out_bias(
-                            &file,
+                            file,
                             &arch,
                             facts.tensors.attn_out_bias,
                             l,
@@ -371,34 +379,34 @@ impl Decoder {
                         // parallel_with_attention`).
                         ssm: if config.parallel_ssm {
                             Some(crate::ssm_block::SsmBlock::Mamba2(
-                                crate::mamba2::Mamba2::load(&file, &arch, l, config.hidden_dim)?,
+                                crate::mamba2::Mamba2::load(file, &arch, l, config.hidden_dim)?,
                             ))
                         } else {
                             None
                         },
                         q_gate_interleaved: facts.tensors.q_gate_interleaved,
                         value_experts: crate::value_experts::ValueExperts::load_for(
-                            &file,
+                            file,
                             l,
                             value_bank,
                             config.hidden_dim,
                             shape.attention.n_kv_heads() * v_head_dim,
                         )?,
                         value_residual: crate::value_residual::load_lambda(
-                            &file,
+                            file,
                             facts.tensors.value_residual,
                             l,
                         )?,
                         value_embd_gate: crate::value_embd::load_gate(
-                            &file,
+                            file,
                             &arch,
                             facts.tensors.value_embd,
                             l,
                             shape.attention.n_kv_heads(),
                             config.hidden_dim,
                         )?,
-                        xsa: crate::xsa::Xsa::load(&file, &arch, facts.tensors.xsa, l, n_heads)?,
-                        mudd: crate::mudd::MuddLayer::load(&file, &arch, &config, l)?,
+                        xsa: crate::xsa::Xsa::load(file, &arch, facts.tensors.xsa, l, n_heads)?,
+                        mudd: crate::mudd::MuddLayer::load(file, &arch, &config, l)?,
                     };
                     crate::layer_shapes::check_gqa_projection_widths(
                         l,
@@ -412,7 +420,7 @@ impl Decoder {
                 }
                 other => crate::layer_shapes::load_non_gqa_attention(
                     other,
-                    &file,
+                    file,
                     &arch,
                     l,
                     &norm_sites,
@@ -445,7 +453,7 @@ impl Decoder {
             let is_dense_layer = config.layer_is_dense(l)
                 || config.moe.n_experts <= 1
                 || shape.ffn_dim == 0
-                || crate::moe_interleave::dense_by_router_absence(&arch, &file, l);
+                || crate::moe_interleave::dense_by_router_absence(&arch, file, l);
             // The ungated experts (`nemotron-h.cpp:82-86,209-215`: a null
             // gate into `build_moe_ffn`, `LLM_FFN_RELU_SQR`) are spelled
             // the way the dense ungated FFN is (`load_dense_expert`): the
@@ -486,7 +494,7 @@ impl Decoder {
                 ));
             }
             if let (Some(widths), false) = (config.expert_ffn_per_layer.as_ref(), is_dense_layer) {
-                crate::expert_widths::check_layer(&file, &arch, l, widths[l])?;
+                crate::expert_widths::check_layer(file, &arch, l, widths[l])?;
             }
             let n_experts = if is_dense_layer {
                 1
@@ -494,10 +502,10 @@ impl Decoder {
                 config.moe.n_experts
             };
             let experts: ExpertBacking = if is_dense_layer {
-                ExpertBacking::Resident(vec![load_dense_expert(&file, l, &config, shape.ffn_dim)?])
+                ExpertBacking::Resident(vec![load_dense_expert(file, l, &config, shape.ffn_dim)?])
             } else {
                 routed.load_layer(
-                    &file,
+                    file,
                     l,
                     [
                         &routed_gate_name,
@@ -531,9 +539,9 @@ impl Decoder {
                         format!("blk.{l}.ffn_gate_shexp.weight")
                     };
                     vec![ExpertWeights {
-                        gate: load_weight_matrix(&file, &shexp_gate)?,
-                        up: load_weight_matrix(&file, &format!("blk.{l}.ffn_up_shexp.weight"))?,
-                        down: load_weight_matrix(&file, &format!("blk.{l}.ffn_down_shexp.weight"))?,
+                        gate: load_weight_matrix(file, &shexp_gate)?,
+                        up: load_weight_matrix(file, &format!("blk.{l}.ffn_up_shexp.weight"))?,
+                        down: load_weight_matrix(file, &format!("blk.{l}.ffn_down_shexp.weight"))?,
                     }]
                 } else {
                     Vec::new()
@@ -548,12 +556,12 @@ impl Decoder {
             let parallel_sum_scale = if is_dense_layer {
                 None
             } else {
-                match crate::parallel_dense_ffn::parallel_dense_for_layer(&arch, &file, l)? {
+                match crate::parallel_dense_ffn::parallel_dense_for_layer(&arch, file, l)? {
                     Some(row) => {
                         shared_experts.push(ExpertWeights {
-                            gate: load_weight_matrix(&file, &format!("blk.{l}.ffn_gate.weight"))?,
-                            up: load_weight_matrix(&file, &format!("blk.{l}.ffn_up.weight"))?,
-                            down: load_weight_matrix(&file, &format!("blk.{l}.ffn_down.weight"))?,
+                            gate: load_weight_matrix(file, &format!("blk.{l}.ffn_gate.weight"))?,
+                            up: load_weight_matrix(file, &format!("blk.{l}.ffn_up.weight"))?,
+                            down: load_weight_matrix(file, &format!("blk.{l}.ffn_down.weight"))?,
                         });
                         row.sum_scale
                     }
@@ -568,7 +576,7 @@ impl Decoder {
             // REQUIRED on its routed layers, unread everywhere else.
             let exps_norm = if config.router_input.needs_exps_norm() && !is_dense_layer {
                 Some(load_f32_vec(
-                    &file,
+                    file,
                     &format!("blk.{l}.ffn_norm_exps.weight"),
                 )?)
             } else {
@@ -579,7 +587,7 @@ impl Decoder {
             // routed layer of a model whose row reads `moe_latent_size`.
             let latent = match config.moe_latent {
                 Some(width) if !is_dense_layer => Some(crate::moe_latent::LatentProj::load(
-                    &file,
+                    file,
                     &arch,
                     l,
                     config.hidden_dim,
@@ -598,7 +606,7 @@ impl Decoder {
             };
 
             let router = if !is_dense_layer {
-                load_weight_matrix(&file, &format!("blk.{l}.ffn_gate_inp.weight"))?
+                load_weight_matrix(file, &format!("blk.{l}.ffn_gate_inp.weight"))?
             } else {
                 // dense layer: no real router; a zero [1, hidden] matrix
                 // always selects the single expert deterministically.
@@ -625,7 +633,7 @@ impl Decoder {
             let shared_expert_gate = if is_dense_layer {
                 None
             } else {
-                load_f32_vec_optional(&file, &format!("blk.{l}.ffn_gate_inp_shexp.weight"))?
+                load_f32_vec_optional(file, &format!("blk.{l}.ffn_gate_inp_shexp.weight"))?
             };
             // ROUTED experts only. A dense layer's FFN is one expert,
             // which no packed kernel reads (each refuses a dense layer),
@@ -649,7 +657,7 @@ impl Decoder {
             let exp_probs_bias = if is_dense_layer {
                 None
             } else {
-                load_f32_vec_optional(&file, &format!("blk.{l}.exp_probs_b.bias"))?
+                load_f32_vec_optional(file, &format!("blk.{l}.exp_probs_b.bias"))?
             };
             if let Some(bias) = &exp_probs_bias {
                 if bias.len() != config.moe.n_experts {
@@ -697,7 +705,7 @@ impl Decoder {
                 // `crate::expert_norms`, on a routed layer of a row that states them.
                 expert_norms: match facts.moe.expert_norms {
                     Some(_) if !is_dense_layer => Some(crate::expert_norms::ExpertNorms::load(
-                        &file,
+                        file,
                         &arch,
                         l,
                         config.hidden_dim,
@@ -712,7 +720,7 @@ impl Decoder {
                 // generic path (gpt-oss's are its side table's).
                 dense_bias: if is_dense_layer && shape.ffn_dim > 0 {
                     let bias = crate::proj_bias::load_dense_ffn_bias(
-                        &file,
+                        file,
                         &arch,
                         facts.tensors.ffn_bias,
                         l,
@@ -736,7 +744,7 @@ impl Decoder {
                 ffn_sub_norm: sub_norms.map(|n| n.ffn),
                 down_scale: {
                     let gain =
-                        crate::weight_scales::load_projection_gain(&file, &arch, l, "ffn_down")?;
+                        crate::weight_scales::load_projection_gain(file, &arch, l, "ffn_down")?;
                     if gain.is_some() && !is_dense_layer {
                         return Err(LoadError::UnsupportedFeature(
                             arch.clone(),
@@ -763,7 +771,7 @@ impl Decoder {
                     }) {
                     NormOp::None
                 } else {
-                    layer_sites.load_pre_norm(layer_sites.ffn, &file, Some(l))?
+                    layer_sites.load_pre_norm(layer_sites.ffn, file, Some(l))?
                 },
                 parallel,
                 activation_counts,
@@ -772,18 +780,18 @@ impl Decoder {
             };
 
             if is_gpt_oss {
-                gpt_oss_layers.push(load_gpt_oss_layer(&file, l, &config, attn.sinks.is_some())?);
+                gpt_oss_layers.push(load_gpt_oss_layer(file, l, &config, attn.sinks.is_some())?);
             }
 
             // Talkie's per-layer skip scalar (`crate::skip_stream`);
             // REQUIRED there, untouched everywhere else.
             let out_scale =
-                crate::skip_stream::load_out_scale(&file, &arch, config.skip_stream, l)?;
+                crate::skip_stream::load_out_scale(file, &arch, config.skip_stream, l)?;
             // The per-channel residual's four vectors (`crate::residual_form`),
             // REQUIRED on such a model and read nowhere else.
             let residual_gates = crate::residual_form::ResidualGates::load(
                 config.residual_form,
-                &file,
+                file,
                 &arch,
                 l,
                 config.hidden_dim,
@@ -800,7 +808,7 @@ impl Decoder {
             // and at the width of the projection it decorates.
             if let Some(switch) = config.adapter_switch.as_ref() {
                 layer.switch = Some(crate::adapter_switch::SwitchedLora::load(
-                    &file, l, switch, &layer,
+                    file, l, switch, &layer,
                 )?);
             }
             layers.push(layer);
@@ -810,13 +818,13 @@ impl Decoder {
         // `:128-130` norms the final hidden state with a null weight, so
         // asking for the tensor would refuse every real OLMo-1 file;
         // the table's function decides whether the read happens.
-        let final_norm = norm_sites.load_pre_norm(norm_sites.output, &file, None)?;
+        let final_norm = norm_sites.load_pre_norm(norm_sites.output, file, None)?;
         // `hrm-text.cpp:46` creates `hrm_z_l_init` REQUIRED, and only
         // that graph does (`crate::hrm`): the learned LOW stream, one
         // `[n_embd]` row broadcast over the tokens at `:182`.
         let hrm_z_l_init = match config.layer_loops {
             Some(crate::layer_loops::LayerLoops::Hrm { .. }) => {
-                Some(load_f32_vec(&file, "hrm.z_l_init")?)
+                Some(load_f32_vec(file, "hrm.z_l_init")?)
             }
             _ => None,
         };
@@ -829,24 +837,24 @@ impl Decoder {
         let embedding_norm = if facts.tensors.weightless_embedding_norm {
             crate::norm::NormOp::RmsNoParams
         } else {
-            norm_sites.load_pre_norm(norm_sites.embedding, &file, None)?
+            norm_sites.load_pre_norm(norm_sites.embedding, file, None)?
         };
         // The head as the graph creates it (`crate::required_tensors::
         // OutputHead`): tied to the embedding when the file has none
         // only where llama.cpp ties it, REQUIRED where it is flag `0`,
         // and never read where the graph never creates it (#670).
         let output_head =
-            crate::required_tensors::load_output_head(&file, &arch, facts.tensors.output_head)?;
+            crate::required_tensors::load_output_head(file, &arch, facts.tensors.output_head)?;
         // `output.bias` for the graphs that create it (`crate::proj_bias`).
         let output_bias = crate::proj_bias::load_output_bias(
-            &file,
+            file,
             &arch,
             facts.tensors.output_bias,
             output_head.rows(),
         )?;
         // `{arch}.vocab_size_out`, read where the graph reads it.
         let output_pad = crate::required_tensors::vocab_pad(
-            &file,
+            file,
             &arch,
             facts.tensors.vocab_size_out,
             config.vocab_size,
@@ -857,7 +865,7 @@ impl Decoder {
         let mut moes: Vec<Option<&mut MoeWeights>> =
             layers.iter_mut().map(|l| Some(&mut l.moe)).collect();
         routed.attach(
-            &file,
+            file,
             &mut moes,
             super::routed_experts::GateAhead::GenericBodies,
         )?;
@@ -932,7 +940,7 @@ impl Decoder {
         // loop above and this mark cannot disagree about where the
         // trunk ends.
         let skipped = crate::mtp_blocks::note_mtp_blocks_skipped(
-            &file,
+            file,
             &crate::mtp_blocks::TrunkLayers {
                 block_count: n_physical + decoder.config.n_mtp_blocks,
                 n_layers: n_physical,
@@ -950,12 +958,12 @@ impl Decoder {
         // Slots llama.cpp creates and never reads (`crate::unread_tensors`):
         // ignored as upstream ignores them, and said so.
         let mut ignored = crate::unread_tensors::note_unread_layer_tensors_for(
-            &file,
+            file,
             facts.tensors.unread_layer_tensors,
             n_physical,
         );
         ignored.extend(crate::unread_tensors::note_unread_rope_factors(
-            &file,
+            file,
             raw_facts.scaling.rope_factors,
         ));
         if !ignored.is_empty() {
@@ -967,7 +975,7 @@ impl Decoder {
                 ignored[0]
             );
         }
-        assert_every_tensor_consumed(&file)?;
+        assert_every_tensor_consumed(file)?;
         Ok(decoder)
     }
 }

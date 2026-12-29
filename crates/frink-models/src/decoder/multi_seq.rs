@@ -409,6 +409,7 @@ impl Decoder {
             .map(|h| self.final_norm.apply(h, self.config.rms_norm_eps))
             .flatten()
             .collect();
+        taps.capture_normed(|| final_normed_batch.clone());
         self.logits_from_flat_hidden(final_normed_batch, batch_size)
     }
 }

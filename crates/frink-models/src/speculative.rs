@@ -63,15 +63,15 @@ pub trait Drafter {
         &[]
     }
 
-    /// The target's features at `features.len()` positions starting at
+    /// `tokens` and the target's features after each, at the positions from
     /// `start_pos`, one row per position with [`Self::target_layers`]'
     /// inputs concatenated. Called after every target forward with the
     /// positions that forward COMMITTED, so a position the drafter saw
     /// before and the target has since rolled back arrives again with
     /// its new value; positions at and after `start_pos` replace
     /// whatever the drafter held there.
-    fn observe_target(&mut self, start_pos: usize, features: &[Vec<f32>]) {
-        let _ = (start_pos, features);
+    fn observe_target(&mut self, start_pos: usize, tokens: &[usize], features: &[Vec<f32>]) {
+        let _ = (start_pos, tokens, features);
     }
 
     /// How many tokens of the last proposal the target agreed with, after
@@ -101,8 +101,8 @@ impl<D: Drafter + ?Sized> Drafter for MinDraft<'_, D> {
     fn target_layers(&self) -> &[usize] {
         self.inner.target_layers()
     }
-    fn observe_target(&mut self, start_pos: usize, features: &[Vec<f32>]) {
-        self.inner.observe_target(start_pos, features);
+    fn observe_target(&mut self, start_pos: usize, tokens: &[usize], features: &[Vec<f32>]) {
+        self.inner.observe_target(start_pos, tokens, features);
     }
     fn accepted(&mut self, agreed: usize) {
         self.inner.accepted(agreed);
@@ -501,7 +501,7 @@ where
     let (prefill_logits, prefill_hidden, prefill_features) =
         forward(prompt_tokens, start_pos, kv_caches);
     if !taps.is_empty() {
-        drafter.observe_target(start_pos, &prefill_features);
+        drafter.observe_target(start_pos, prompt_tokens, &prefill_features);
     }
     result.forward_calls += 1;
     let last = prefill_logits
@@ -609,7 +609,7 @@ where
         if !taps.is_empty() {
             // The anchor and the accepted drafts are committed; the
             // rejected rows' features are of tokens that never were.
-            drafter.observe_target(pos, &batch_features[..=kept]);
+            drafter.observe_target(pos, &batch[..=kept], &batch_features[..=kept]);
         }
         pending = next;
         pos = committed_len;

@@ -41,11 +41,16 @@ which frink does not implement and REFUSES by name. libllama runs the
 file with text positions (measured), so the variant pins a refusal, not
 a golden.
 
+`--mtp` appends one MTP block inside `block_count`, a MoE layer with
+`nextn.eh_proj`, `nextn.enorm`, `nextn.hnorm` and a norm, head and token
+table of its own (`glm4-moe.cpp:90-105`), what `tests/mtp_graphs.rs`
+drafts with.
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_glm4moe_fixture.py OUT.gguf [--no-qk-norm] [--mrope]
+        python3 scripts/make_glm4moe_fixture.py OUT.gguf [--no-qk-norm] [--mrope] [--mtp]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -80,7 +85,7 @@ RMS_EPS = 1e-5
 EXPERT_WEIGHTS_SCALE = 2.5
 
 
-def main(out_path: str, qk_norm: bool, mrope: bool) -> None:
+def main(out_path: str, qk_norm: bool, mrope: bool, mtp: bool = False) -> None:
     rng = np.random.default_rng(0x64114)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -88,7 +93,9 @@ def main(out_path: str, qk_norm: bool, mrope: bool) -> None:
 
     w = gguf.GGUFWriter(out_path, ARCH)
     w.add_name("frink-glm4moe-fixture")
-    w.add_block_count(N_LAYER)
+    w.add_block_count(N_LAYER + int(mtp))
+    if mtp:
+        w.add_nextn_predict_layers(1)
     w.add_context_length(CTX)
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF)
@@ -133,7 +140,7 @@ def main(out_path: str, qk_norm: bool, mrope: bool) -> None:
     n_embd_q = N_HEAD * HEAD_DIM
     n_embd_kv = N_HEAD_KV * HEAD_DIM
 
-    for il in range(N_LAYER):
+    def block(il: int) -> None:
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", rnd(N_EMBD))
 
@@ -157,7 +164,7 @@ def main(out_path: str, qk_norm: bool, mrope: bool) -> None:
             w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
             w.add_tensor(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
             w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
-            continue
+            return
 
         w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD))
         w.add_tensor(
@@ -174,8 +181,21 @@ def main(out_path: str, qk_norm: bool, mrope: bool) -> None:
         w.add_tensor(p + "ffn_up_shexp.weight", rnd(n_ff_sh, N_EMBD))
         w.add_tensor(p + "ffn_down_shexp.weight", rnd(N_EMBD, n_ff_sh))
 
+    for il in range(N_LAYER):
+        block(il)
+
     w.add_tensor("output_norm.weight", rnd(N_EMBD))
     w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+
+    if mtp:
+        block(N_LAYER)
+        p = f"blk.{N_LAYER}.nextn."
+        w.add_tensor(p + "eh_proj.weight", rnd(N_EMBD, 2 * N_EMBD) * 2.0)
+        w.add_tensor(p + "enorm.weight", rnd(N_EMBD) + 1.0)
+        w.add_tensor(p + "hnorm.weight", rnd(N_EMBD) + 1.0)
+        w.add_tensor(p + "shared_head_norm.weight", rnd(N_EMBD) + 1.0)
+        w.add_tensor(p + "shared_head_head.weight", rnd(N_VOCAB, N_EMBD))
+        w.add_tensor(p + "embed_tokens.weight", rnd(N_VOCAB, N_EMBD))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -189,5 +209,6 @@ if __name__ == "__main__":
     ap.add_argument("out", nargs="?", default="glm4moe-fixture.gguf")
     ap.add_argument("--no-qk-norm", action="store_true")
     ap.add_argument("--mrope", action="store_true")
+    ap.add_argument("--mtp", action="store_true")
     args = ap.parse_args()
-    main(args.out, not args.no_qk_norm, args.mrope)
+    main(args.out, not args.no_qk_norm, args.mrope, args.mtp)

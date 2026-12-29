@@ -142,7 +142,7 @@ impl<T: Deref<Target = Decoder>> Drafter for DFlashDrafter<T> {
         &self.draft.config().target_layers
     }
 
-    fn observe_target(&mut self, start_pos: usize, features: &[Vec<f32>]) {
+    fn observe_target(&mut self, start_pos: usize, _tokens: &[usize], features: &[Vec<f32>]) {
         if start_pos > self.ctx_len {
             self.gapped = true;
             return;

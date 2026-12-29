@@ -503,6 +503,27 @@ impl Decoder {
         Ok(())
     }
 
+    /// A batch of rows that stand for tokens ([`Decoder::token_rows`]),
+    /// `hidden_dim` wide each: their final-normed hidden states, for a
+    /// caller that projects the ones it needs ([`Self::project`]).
+    pub(crate) fn forward_token_rows(
+        &self,
+        rows: &[f32],
+        start_pos: usize,
+        kv_caches: &mut [KvCache],
+    ) -> Result<Vec<Vec<f32>>, String> {
+        let rows = BatchRows::Embd(self.token_rows(rows, start_pos)?);
+        Ok(par::on_workers(move || {
+            let mut no_taps = super::layer_taps::LayerTaps::new(&[]);
+            self.forward_hidden_batch_tapped(rows, kv_caches, false, &mut no_taps, None)
+        }))
+    }
+
+    /// The logits after one final-normed hidden state.
+    pub(crate) fn project(&self, normed: &[f32]) -> Vec<f32> {
+        par::on_workers(move || self.logits_from_normed(normed))
+    }
+
     /// Like [`Self::forward_batch`], but returns final RMS-normed hidden
     /// states (pre-`output_head`) — one `hidden_dim` vector per input
     /// token. Used by `/v1/embeddings` pooling (mean / last).
