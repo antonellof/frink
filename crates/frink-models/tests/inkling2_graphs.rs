@@ -135,7 +135,7 @@ fn assert_matches_llama(name: &str, tol: f32) {
         .iter()
         .zip(&golden.logits)
         .map(|(r, w)| worst_vs(r, w))
-        .fold(0f32, f32::max);
+        .fold(0f32, common::nan_max);
     eprintln!("{name}: worst |delta logit| over {STEPS} steps {measured:e}");
     for (step, (row, want)) in rows.iter().zip(&golden.logits).enumerate() {
         assert_eq!(row.len(), want.len(), "{name} step {step}: vocabulary");

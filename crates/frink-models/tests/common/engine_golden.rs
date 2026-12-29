@@ -71,7 +71,7 @@ pub fn worst_rows(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
     a.iter()
         .zip(b)
         .map(|(a, b)| worst_vs(a, b))
-        .fold(0f32, f32::max)
+        .fold(0f32, super::nan_max)
 }
 
 /// `engine`'s greedy decode of golden `name`'s prompt is within `tol` of

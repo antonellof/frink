@@ -401,7 +401,7 @@ mod metal {
                 let got = common::argmax(&logits);
                 let gap = want[0].1 - want[1].1;
                 let deltas: Vec<f32> = want.iter().map(|&(i, v)| (logits[i] - v).abs()).collect();
-                let delta = deltas.iter().copied().fold(0f32, f32::max);
+                let delta = deltas.iter().copied().fold(0f32, common::nan_max);
                 worst = worst.max(delta);
                 let tie = gap < NEAR_TIE && got == want[1].0;
                 if tie {

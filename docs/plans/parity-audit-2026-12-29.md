@@ -90,4 +90,27 @@ so such a prompt differs from llama.cpp's (#898).
 
 ## 4. The oracle at the new pin
 
-@@ORACLE@@
+`scripts/oracle.sh --report-only --golden-tol 1e-3` on an arm64 Mac,
+against a portable libllama:
+
+- **Goldens.** 413 rows: 384 hold at 1e-3, 3 are NumPy references, and 26
+  read as moved by up to 3.6e-3. Those are 23 image goldens and 3 Gemma 4
+  or image decodes recorded on CI's x86. Four of the image encoders and
+  both Gemma 4 fixtures were run against the old pin's build on the same
+  Mac, and its answers are the new pin's, bit for bit.
+- **`frink parity`.** 457 runs. 455 end as `tools/oracle/fixtures.tsv`
+  says. `deepseek4_mxfp4_tiny` drifts at 100 tokens, by 1.41e-3 under the
+  old pin's build and the new one's alike. It matches on CI.
+- **Pre-tokenizer splits.** 95 served pre-tokenizers, 3080 texts, no
+  difference. 10 are refused by name.
+- **Chat renders.** 89 templates by 27 requests. Of the 2139 prompts
+  libllama renders, 169 differ, each under a deviation that
+  `tests/llama_renders/known_differences.txt` names. New at this pin:
+  llama.cpp states the reasoning levels of gpt-oss, LLM-jp, Olala and
+  Muse Glimmer 1.0 instead of probing them, and refuses the others. frink
+  does the same (`policy::effort`).
+
+A hole in frink's own checks turned up on the way: the model tests took the
+worst difference with `f32::max`, which drops a NaN, so a graph whose every
+logit was NaN passed its golden. They count a NaN as the worst difference
+now, and every golden still holds.

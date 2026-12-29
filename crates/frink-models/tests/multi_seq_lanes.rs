@@ -17,7 +17,7 @@ fn assert_close(what: &str, a: &[f32], b: &[f32]) {
         .iter()
         .zip(b)
         .map(|(x, y)| (x - y).abs())
-        .fold(0f32, f32::max);
+        .fold(0f32, common::nan_max);
     // The suite's own line on the CPU; on Metal the two bodies run
     // different kernels, held to the suite's Metal bound.
     let tol = tolerance(GRAPH_TOL);
