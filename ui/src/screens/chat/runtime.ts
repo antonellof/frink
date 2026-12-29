@@ -32,6 +32,7 @@ import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
 import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
 import { MODEL_KEY, SYSTEM_KEY } from "@/lib/chat-context";
+import { COMPACTED_KEY, cutForSummary, SUMMARY_REQUEST, summaryKeeps } from "@/lib/compact";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
 import { customFields, prefs } from "@/lib/prefs";
@@ -148,6 +149,9 @@ function readContinuation(runConfig: RunConfig): ContinueFrom | null {
   };
 }
 
+/** The run config that asks for a summary instead of an answer. */
+export const summaryRun: RunConfig = { custom: { summarise: true } };
+
 /** The reasoning and text parts of a message, concatenated by kind. */
 export function partsText(
   content: readonly { type: string; text?: string }[],
@@ -192,8 +196,11 @@ export function toTurns(messages: readonly ThreadMessage[]): HistoryTurn[] {
     role: message.role,
     text: partsText(message.content).text,
     ...(prefs().sendThoughts ? { thought: partsText(message.content).reasoning } : {}),
+    summaryKeeps: summaryKeeps(message.metadata.custom),
+    // Half a summary would lose the other half of the chat.
     failed:
-      message.status?.type === "incomplete" && message.status.reason === "error",
+      message.status?.type === "incomplete" &&
+      (message.status.reason === "error" || summaryKeeps(message.metadata.custom) !== undefined),
     files: message.role === "user" ? attachedTo(message) : [],
     imageRequest: !!imageRequestIn(message.metadata.custom),
   }));
@@ -299,7 +306,8 @@ function makeAdapter(
     async *run({ messages, abortSignal, runConfig }) {
       const asked = messages.filter((message) => message.role === "user").at(-1);
       const request = imageRequestIn(asked?.metadata.custom);
-      if (asked && request) {
+      const cut = runConfig.custom?.summarise ? cutForSummary(toTurns(messages)) : null;
+      if (asked && request && !cut) {
         yield* drawImage(partsText(asked.content).text, request, abortSignal);
         return;
       }
@@ -309,7 +317,12 @@ function makeAdapter(
       const ownSystem = deps.system();
       const system = (ownSystem || sampling.system).trim();
       if (system) wire.push({ role: "system", content: system });
-      wire.push(...historyToWire(toTurns(messages)));
+      wire.push(...historyToWire(cut ? cut.older : toTurns(messages)));
+      if (cut) {
+        wire.push({ role: "user", content: SUMMARY_REQUEST });
+        // Marked before the first token, so it never looks like an answer.
+        yield { content: [], metadata: { custom: { [COMPACTED_KEY]: cut.keeps } } };
+      }
 
       // A continuation: the cut-off turn goes back as the trailing
       // assistant message, thought and all, and the server is asked to
@@ -347,7 +360,8 @@ function makeAdapter(
         {
           model: deps.modelId() || "frink",
           messages: wire,
-          ...samplingToWire(sampling),
+          // A limit meant for answers would cut the summary short.
+          ...samplingToWire(cut ? { ...sampling, maxTokens: null } : sampling),
           ...deps.think(),
           ...customFields(prefs().customJson).fields,
           ...(resume ? { continue_final_message: true } : {}),
@@ -415,6 +429,7 @@ function makeAdapter(
         ...(thought ? { [THOUGHT_KEY]: thought } : {}),
         ...(model ? { [MODEL_KEY]: model } : {}),
         ...(ownSystem !== null ? { [SYSTEM_KEY]: ownSystem } : {}),
+        ...(cut ? { [COMPACTED_KEY]: cut.keeps } : {}),
         ...rest,
       });
 

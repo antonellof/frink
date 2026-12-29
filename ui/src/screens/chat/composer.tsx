@@ -6,6 +6,7 @@ import {
   ImagePlus,
   Plus,
   Square,
+  ListPlus,
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,8 @@ import {
   type ImageRequest,
   type ImageSize,
 } from "@/lib/image-server";
+import { QueuedMessages } from "@/screens/chat/queued-messages";
+import { useSendQueue } from "@/screens/chat/use-send-queue";
 import { cn } from "@/lib/utils";
 import { CameraButton } from "@/screens/chat/camera";
 import { ComposerAttachment } from "@/screens/chat/attachments";
@@ -223,6 +226,8 @@ export type ComposerProps = {
   imageServerSet: boolean;
   /** Why the last file was not added. */
   error: string | null;
+  /** The chat that messages wait in. `null` is a new one. */
+  conversationId: string | null;
   imageMode: ImageRequest | null;
   onImageMode: (next: ImageRequest | null) => void;
   /** A `/` command other than `/image`, which is the composer's own. */
@@ -234,6 +239,7 @@ export function Composer({
   imageRefusal,
   imageServerSet,
   error,
+  conversationId,
   imageMode,
   onImageMode,
   onCommand,
@@ -296,12 +302,38 @@ export function Composer({
 
   // The image server answers whether or not a model is loaded here.
   const blocked = imageMode ? null : disabledReason;
+  const waiting = useSendQueue(conversationId, !!blocked);
+
+  /** Enter while an answer is being written. */
+  const enqueue = () => {
+    const { text: typed, attachments } = aui.composer.getState();
+    const text = typed.trim();
+    const files = imageMode ? [] : attachments;
+    if (!text && !files.length) return;
+    waiting.add(text, {
+      role: "user",
+      content: text ? [{ type: "text", text }] : [],
+      attachments: files.map(({ file: _file, ...one }) => ({
+        ...one,
+        content: one.content ?? [],
+        status: { type: "complete" as const },
+      })),
+      ...(imageMode ? { metadata: { custom: { [IMAGE_REQUEST_KEY]: imageMode } } } : {}),
+    });
+    aui.composer.setText("");
+    if (files.length) aui.composer.clearAttachments();
+  };
 
   return (
     <ComposerPrimitive.Root
       ref={form}
       onSubmit={(event) => {
         // Read again here: Enter can arrive before the switch above has.
+        if (aui.thread.getState().isRunning) {
+          event.preventDefault();
+          enqueue();
+          return;
+        }
         const typed = aui.composer.getState().text;
         const prompt = imageServerSet ? imageCommand(typed) : null;
         const request = imageMode ?? (prompt === null ? null : lastImageRequest());
@@ -310,7 +342,7 @@ export function Composer({
         // retry and a reloaded chat all know where it was sent.
         event.preventDefault();
         const text = (prompt ?? typed).trim();
-        if (!text || isRunning) return;
+        if (!text) return;
         onImageMode(request);
         aui.composer.setText("");
         aui.thread.append({
@@ -338,6 +370,17 @@ export function Composer({
       {wantsImage && !imageMode ? (
         <ImageOffer ready={imageServerSet} onAccept={startImage} />
       ) : null}
+      <QueuedMessages
+        {...waiting}
+        blocked={!!blocked || isRunning}
+        onSend={waiting.release}
+        onEdit={(item) => {
+          waiting.remove(item.id);
+          aui.composer.setText([item.text, text].filter(Boolean).join("\n"));
+          focusInput();
+        }}
+        onRemove={waiting.remove}
+      />
       <SlashMenu {...menu} />
       <ComposerPrimitive.Input
         rows={1}
@@ -346,7 +389,15 @@ export function Composer({
         dir="auto"
         submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
         onPaste={pasteAsFile}
-        onKeyDown={menu.onKeyDown}
+        onKeyDown={(event) => {
+          menu.onKeyDown(event);
+          // The box itself sends nothing while an answer is being written.
+          if (!isRunning || event.defaultPrevented || event.nativeEvent.isComposing) return;
+          const sends = event.key === "Enter" && !event.shiftKey && (sendOnEnter || event.ctrlKey || event.metaKey);
+          if (!sends) return;
+          event.preventDefault();
+          enqueue();
+        }}
         placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
         className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"
       />
@@ -369,6 +420,11 @@ export function Composer({
           }}
         />
         <span className="flex-1" />
+        {isRunning && !isEmpty ? (
+          <Button type="submit" variant="primary" size="round" aria-label="Send after this answer" title="Send after this answer">
+            <ListPlus />
+          </Button>
+        ) : null}
         {isRunning ? (
           // Stop is both tiers: assistant-ui aborts the fetch, and the
           // adapter POSTs /v1/cancel with the request_id the server named

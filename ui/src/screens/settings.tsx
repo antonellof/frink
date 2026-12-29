@@ -138,7 +138,7 @@ export function SettingsScreen() {
   };
 
   const toggle = (
-    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages",
+    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles",
     section: Row["section"],
     label: string,
     hint: string,
@@ -239,6 +239,7 @@ export function SettingsScreen() {
   const rows: Row[] = [
     toggle("sendOnEnter", "Chat", "Enter sends", "Off, Enter starts a new line and Ctrl or ⌘ with Enter sends."),
     toggle("followAnswer", "Chat", "Scroll with the answer", "Off, your question stays at the top and the answer grows under it."),
+    toggle("modelTitles", "Chat", "Titles written by the model", "One more short request after the first answer. Off, a chat is named by its first line."),
     {
       id: "pasteAsFileChars",
       section: "Chat",

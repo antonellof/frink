@@ -48,6 +48,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Models can be starred or hidden** (#1068) in Studio's model menu, which also
   lists the last ones used. A model's name on the Models screen opens its
   details, with the chat template of the loaded one.
+- **Write the next message while an answer is running** (#1068): it waits above
+  the box and goes out when the answer is done. Stop holds what waits.
+- **`/compact` summarises a chat** (#1068) to free its context: the model goes on
+  from the summary and the last exchanges, and deleting the summary undoes it.
+- **Titles written by the model** (#1068), off by default, in Settings.
 
 ## [0.87.0] - 2026-12-29
 

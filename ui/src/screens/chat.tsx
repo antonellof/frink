@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import { AssistantRuntimeProvider, useAuiState } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, useAui, useAuiState } from "@assistant-ui/react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 import { History, SquarePen } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { routes } from "@/lib/api";
 import type { HealthState } from "@/lib/use-health";
 import { useLatest } from "@/lib/use-latest";
+import { cutForSummary } from "@/lib/compact";
 import { sendsImages } from "@/lib/history-wire";
 import {
   imageServer,
@@ -33,10 +34,12 @@ import { ThinkControl } from "@/screens/chat/think-control";
 import { useServingModel, type Serving } from "@/screens/chat/serving";
 import { loadSampling, loadThink, saveSampling, saveThink } from "@/screens/chat/settings";
 import { Thread } from "@/screens/chat/thread";
+import { useModelTitle } from "@/screens/chat/use-model-title";
 import { useDraft, useLinkedText } from "@/screens/chat/use-draft";
 import { ModelsContext, useModels } from "@/screens/chat/use-models";
 import {
   DEFAULT_SAMPLING,
+  summaryRun,
   toTurns,
   useFrinkRuntime,
   type Sampling,
@@ -116,6 +119,23 @@ function ChatInner({
   const navigate = useNavigate();
   const images = useSyncExternalStore(onImageServerChange, imageServer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
+  useModelTitle(transcript.current, serving.modelId, serving.gears);
+  const aui = useAui();
+  const count = useAuiState((s) => s.thread.messages.length);
+  // Said until the chat goes on.
+  const [refused, setRefused] = useState<{ why: string; at: number } | null>(null);
+  const compact = () => {
+    const { messages, isRunning } = aui.thread.getState();
+    const why = composerDisabled
+      ? composerDisabled
+      : isRunning
+        ? "The chat can be summarised when the answer is done."
+        : cutForSummary(toTurns(messages))
+          ? null
+          : "There is nothing to summarise yet.";
+    setRefused(why ? { why, at: messages.length } : null);
+    if (!why) aui.thread.startRun({ parentId: messages.at(-1)!.id, runConfig: summaryRun });
+  };
 
   return (
     <ModelsContext value={models}>
@@ -141,7 +161,7 @@ function ChatInner({
           <span className="text-2xs text-faint">saving…</span>
         ) : null}
         <span className="flex-1" />
-        <ContextGauge size={serving.context} />
+        <ContextGauge size={serving.context} onCompact={compact} />
         <ModelSwitcher
           active={serving.label}
           open={modelMenu}
@@ -243,11 +263,13 @@ function ChatInner({
             disabledReason: composerDisabled,
             imageRefusal,
             imageServerSet: !!images.base,
-            error: fileError,
+            error: fileError ?? (refused?.at === count ? refused.why : null),
+            conversationId,
             imageMode: images.base ? imageMode : null,
             onImageMode: setImageMode,
             onCommand: (name) =>
               ({
+                compact,
                 model: () => setModelMenu(true),
                 new: transcript.newChat,
                 settings: () => navigate("/ui/settings"),

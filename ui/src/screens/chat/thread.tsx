@@ -29,6 +29,7 @@ import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { MODEL_KEY } from "@/lib/chat-context";
+import { summaryKeeps } from "@/lib/compact";
 import { EDITED_KEY } from "@/lib/edit-turn";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
@@ -39,6 +40,7 @@ import { GalleryContext } from "@/screens/chat/gallery-context";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
+import { SummaryMessage } from "@/screens/chat/summary-message";
 import { TurnButtons } from "@/screens/chat/turn-actions";
 import {
   canContinue,
@@ -310,6 +312,16 @@ const RawText: FC<{ text: string }> = ({ text }) => (
 
 const AssistantMessage: FC = () => {
   const [raw, setRaw] = useState(false);
+  const isSummary = useAuiState((s) => summaryKeeps(s.message.metadata.custom) !== undefined);
+  if (isSummary)
+    return (
+      <MessagePrimitive.Root>
+        <SummaryMessage />
+        <MessagePrimitive.Error>
+          <ErrorPrimitive.Message className="mt-1 text-sm whitespace-pre-wrap text-err" />
+        </MessagePrimitive.Error>
+      </MessagePrimitive.Root>
+    );
   return (
   <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
     <div className="flex gap-3">
