@@ -70,7 +70,9 @@ fn long_flags(source: &str) -> Vec<String> {
 
 #[test]
 fn every_run_flag_is_documented() {
-    let flags = long_flags(&read("crates/frink-cli/src/run/args.rs"));
+    // The groups `run` shares with the server are in `frink-core`.
+    let mut flags = long_flags(&read("crates/frink-cli/src/run/args.rs"));
+    flags.extend(long_flags(&read("crates/frink-core/src/argv/spec.rs")));
     assert!(flags.len() > 30, "only {} flags parsed", flags.len());
     let docs = read("docs/CLI.md");
     let missing: Vec<&String> = flags.iter().filter(|f| !documents(&docs, f)).collect();
@@ -167,7 +169,11 @@ fn every_documented_flag_is_one_the_cli_accepts() {
     // looking for.
     let mut accepted: Vec<String> = Vec::new();
     let mut sources = 0usize;
-    for dir in ["crates/frink-cli/src", "crates/frink-server/src"] {
+    for dir in [
+        "crates/frink-cli/src",
+        "crates/frink-server/src",
+        "crates/frink-core/src/argv",
+    ] {
         for entry in walk(&repo_root().join(dir)) {
             let text = std::fs::read_to_string(&entry).expect("read a source file");
             sources += 1;

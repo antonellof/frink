@@ -105,9 +105,12 @@ fn a_draft_is_cut_to_what_the_window_can_undo() {
         .window_for(Some(16))
         .unwrap()
         .max_rollback();
-    let draft = drafters(&decoder, "ngram-simple", "simple-size-n=2,simple-size-m=24");
+    // 24 tokens or none, so that no draft is short by itself.
+    let sizes = "mod-n-match=2,mod-n-min=24,mod-n-max=24";
+    let draft = drafters(&decoder, "ngram-mod", sizes);
     assert!(draft.max() > undoable);
     let (text, usage) = run(&decoder, prompt, &params, &draft);
     assert_eq!(text, plain);
-    assert!(usage.accepted_draft_tokens > Some(0), "{usage:?}");
+    // The answer's end cuts the last draft in any case: that is not enough.
+    assert!(usage.accepted_draft_tokens > Some(undoable), "{usage:?}");
 }

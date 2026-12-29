@@ -337,12 +337,12 @@ live on the device (a Metal or CUDA drafter; `--device cpu` runs it).
 **Drafting without a second model.** `--spec-type` takes llama.cpp's
 comma-separated list, on `frink run` and on the server:
 
-| Type | Drafts | Sizes (`--spec-ngram-…`) |
+| Type | Drafts | Sizes (default) |
 |---|---|---|
-| `ngram-simple` | what followed the newest tokens the last time they came up | `simple-size-n` 12, `simple-size-m` 48 |
-| `ngram-map-k` | the same, through an index, and never more than was kept of the key's last draft | `map-k-size-n` 12, `map-k-size-m` 48 |
-| `ngram-map-k4v` | the most frequent of up to four continuations, if it is at least twice as frequent as the others together | `map-k4v-size-n` 12, `map-k4v-size-m` 48, `map-k4v-min-hits` 1 |
-| `ngram-mod` | from one hash table that all requests of a server share | `mod-n-match` 24, `mod-n-min` 48, `mod-n-max` 64 |
+| `ngram-simple` | what followed the newest tokens the last time they came up | `--spec-ngram-simple-size-n` (12), `--spec-ngram-simple-size-m` (48) |
+| `ngram-map-k` | the same, through an index, and never more than was kept of the key's last draft | `--spec-ngram-map-k-size-n` (12), `--spec-ngram-map-k-size-m` (48) |
+| `ngram-map-k4v` | the most frequent of up to four continuations, if it is at least twice as frequent as the others together | `--spec-ngram-map-k4v-size-n` (12), `--spec-ngram-map-k4v-size-m` (48), `--spec-ngram-map-k4v-min-hits` (1) |
+| `ngram-mod` | from one hash table that all requests of a server share | `--spec-ngram-mod-n-match` (24), `--spec-ngram-mod-n-min` (48), `--spec-ngram-mod-n-max` (64) |
 | `ngram-cache` | up to 8 tokens, from counts of what followed each run of 1 to 4 tokens | none |
 
 `size-n` and `n-match` are the tokens looked up, `size-m` and `n-max` the
@@ -1284,8 +1284,8 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 `-ub` / `--ubatch-size`, `--slot-save-path DIR`, `--lora`,
 `--lora-scaled`, `--lora-init-without-apply`, `-md` / `--model-draft` /
 `--spec-draft-model`, `--draft-max` / `--draft` / `--draft-n`,
-`--draft-p-min` / `--spec-draft-p-min`, `--spec-type`, `--spec-default`,
-`--spec-ngram-*`, `--reasoning-budget N`,
+`--draft-p-min` / `--spec-draft-p-min`, `--spec-type`, `--spec-default`
+and its sizes, `--reasoning-budget N`,
 `--prefill-assistant` / `--no-prefill-assistant`, `--jinja`,
 `--chat-template`, `--chat-template-file`, `--chat-template-kwargs`,
 `-rea` / `--reasoning`, `--reasoning-effort`,
