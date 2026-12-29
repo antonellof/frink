@@ -248,3 +248,24 @@ fn a_position_shown_again_replaces_the_one_before() {
         );
     }
 }
+
+/// A `-md` file that holds the head alone is the head of the whole file:
+/// the converter writes one for a separate download.
+#[test]
+fn a_head_in_a_file_of_its_own_drafts_the_same() {
+    let target = load_graph_fixture("qwen35_mtp");
+    let mut kv = graph_caches(&target);
+    let [mut own, mut alone] =
+        ["qwen35_mtp", "qwen35_mtp_alone"].map(|name| drafter(name, &target));
+    let taps = own.target_layers().to_vec();
+    let seen = target
+        .forward_batch_with_taps(&GRAPH_PROMPT, 0, &mut kv, &taps)
+        .unwrap();
+    for drafter in [&mut own, &mut alone] {
+        drafter.observe_target(0, &GRAPH_PROMPT, &seen.features);
+    }
+    let anchor = argmax(seen.logits.last().unwrap());
+    let want = own.draft_after(anchor, GRAPH_PROMPT.len(), N_MAX);
+    assert_eq!(want.len(), N_MAX);
+    assert_eq!(alone.draft_after(anchor, GRAPH_PROMPT.len(), N_MAX), want);
+}

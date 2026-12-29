@@ -4,7 +4,7 @@
     tools/oracle/goldens.py <work-dir> [--tol T] [--summary FILE]
 
 <work-dir> is what `tools/oracle/llama_build.sh` built (its
-`ref_logits`, `llama_logits`, `dflash_ref`, `mtmd_embd`, `mtmd_decode` and
+`ref_logits`, `llama_logits`, `dflash_ref`, `mtp_ref`, `mtmd_embd`, `mtmd_decode` and
 `image_rgb`).
 `tools/oracle/goldens.tsv` says which dumper invocation answers each
 golden. A golden whose fresh answer differs
@@ -88,6 +88,8 @@ def run(work, words):
         cmd = [os.path.join(work, "ref_logits")] + args
     elif kind == "dflash":
         cmd = [os.path.join(work, "dflash_ref")] + args
+    elif kind == "mtp":
+        cmd = [os.path.join(work, "mtp_ref")] + args
     elif kind == "embed":
         cmd = [os.path.join(work, "llama_logits"), "--embed"] + args
     elif kind == "mtmd":
@@ -158,7 +160,7 @@ def parse_decode(text):
     return tokens, logits
 
 
-def parse_dflash(text):
+def parse_rounds(text):
     """`round <r> anchor <a> draft <ids...> scores <f32...>` lines:
     the token ids of every round, and every score."""
     ids, scores = [], []
@@ -197,13 +199,13 @@ def check(work, words, tol):
                 f.write(out)
             return target, "REWRITTEN", None, "decoded bytes differ"
         return target, "SAME", 0.0, ""
-    if kind == "dflash":
+    if kind in ("dflash", "mtp"):
         path = os.path.join(TESTS, target)
         with open(path) as f:
             old = f.read()
         header = "".join(line + "\n" for line in old.splitlines() if line.startswith("#"))
-        t0, s0 = parse_dflash(old)
-        t1, s1 = parse_dflash(out)
+        t0, s0 = parse_rounds(old)
+        t1, s1 = parse_rounds(out)
         delta = max(diff(a, b) for a, b in zip(s0, s1)) if len(s0) == len(s1) else float("inf")
         if t0 != t1 or delta > tol:
             with open(path, "w") as f:

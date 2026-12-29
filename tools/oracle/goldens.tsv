@@ -268,6 +268,13 @@ fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflas
 fixtures/dflash/dflash1_biased_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_biased_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_gated_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_gated_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_softcap_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_softcap_draft_tiny.gguf 4 4 @GRAPH
+fixtures/mtp/cohere2moe_mtp.txt mtp $F/cohere2moe_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/glm4moe_mtp.txt mtp $F/glm4moe_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/mellum_mtp.txt mtp $F/mellum_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/qwen35_mtp.txt mtp $F/qwen35_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/qwen35_mtp_head.txt mtp $F/qwen35_mtp_head_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/qwen35moe_mtp.txt mtp $F/qwen35moe_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/qwen3next_mtp.txt mtp $F/qwen3next_mtp_tiny.gguf 3 6 @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_GOLDEN logits $F/qwen3_yarn_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_BETAS_GOLDEN logits $F/qwen3_yarn_betas_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_EXT_GOLDEN logits $F/qwen3_yarn_ext_tiny.gguf @GRAPH

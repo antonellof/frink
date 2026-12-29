@@ -75,10 +75,12 @@ Variants:
                      `nextn.shared_head_head` stand in for them. With
                      `--moe` it also has a token table of its own, beside
                      a head still tied to the model's
+  * `--mtp-alone`    the `--mtp` file without its four layers, as
+    llama.cpp's converter writes a head for `-md`.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8] [--wide] [--mtp]
+        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8] [--wide] [--mtp | --mtp-alone]
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 The golden logits that go with them are produced by llama.cpp itself
@@ -125,7 +127,7 @@ N_FF_EXP = 16
 N_FF_SHEXP = 12
 
 
-def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: bool, fused: bool, q8: bool, mtp: bool = False) -> None:
+def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: bool, fused: bool, q8: bool, mtp: bool = False, alone: bool = False) -> None:
     rng = np.random.default_rng(0x9335)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -170,6 +172,8 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
 
     def put(name: str, data: np.ndarray) -> None:
+        if alone and not name.startswith(f"blk.{N_LAYER}."):
+            return
         # `--q8`: a layer's matmul weights whose rows are whole blocks.
         if q8 and data.ndim == 2 and data.shape[1] % 32 == 0 and "norm" not in name:
             q = gguf.GGMLQuantizationType.Q8_0
@@ -301,5 +305,6 @@ if __name__ == "__main__":
         "--next" in sys.argv[1:],
         "--fused" in sys.argv[1:],
         "--q8" in sys.argv[1:],
-        "--mtp" in sys.argv[1:],
+        "--mtp" in sys.argv[1:] or "--mtp-alone" in sys.argv[1:],
+        "--mtp-alone" in sys.argv[1:],
     )

@@ -147,6 +147,7 @@ glm4_mrope_tiny                          refused                      make_glm4_
 glm4_tiny                                match                        make_glm4_fixture.py OUT
 glm4moe_air_tiny                         match                        make_glm4moe_fixture.py OUT --no-qk-norm
 glm4moe_mrope_tiny                       match                        make_glm4moe_fixture.py OUT --mrope
+glm4moe_mtp_tiny                         match                        make_glm4moe_fixture.py OUT --mtp
 glm4moe_tiny                             match                        make_glm4moe_fixture.py OUT
 glm_dsa_defaults_tiny                    match                        make_glm_dsa_fixture.py OUT --defaults
 glm_dsa_hf_names_tiny                    both-fail                    make_glm_dsa_fixture.py OUT --hf-names  # refusal evidence: glm-dsa.cpp:89-91 throws "requires MLA" on the HF names alone; frink's loader required them (#660)
@@ -379,10 +380,14 @@ qwen2vl_text_tiny                        match                        make_qwen2
 qwen35_array_tiny                        match                        make_qwen35_fixture.py OUT --array
 qwen35_fused_q8_tiny                     match                        make_qwen35_fixture.py OUT --fused --q8
 qwen35_fused_tiny                        match                        make_qwen35_fixture.py OUT --fused
+qwen35_mtp_tiny                          match                        make_qwen35_fixture.py OUT --mtp
+qwen35_mtp_alone_tiny                    both-fail                    make_qwen35_fixture.py OUT --mtp-alone  # a head for `-md`, not a decoder
+qwen35_mtp_head_tiny                     match                        make_qwen35_fixture.py OUT --mtp --output --array
 qwen35_output_tiny                       match                        make_qwen35_fixture.py OUT --output
 qwen35_q8_tiny                           match                        make_qwen35_fixture.py OUT --q8
 qwen35_tiny                              match                        make_qwen35_fixture.py OUT
 qwen35moe_fused_tiny                     match                        make_qwen35_fixture.py OUT --moe --fused
+qwen35moe_mtp_tiny                       match                        make_qwen35_fixture.py OUT --mtp --moe
 qwen35moe_tiny                           match                        make_qwen35_fixture.py OUT --moe
 qwen3_kv_q8_tiny                         skip                         make_kv_q8_fixture.py OUT  # a q8_0-cache fixture (#535): this sweep runs an f32 cache, where llama.cpp casts K and V to f16 for flash attention and frink keeps f32 (ADR 0009), which its 128-wide heads show as DRIFT; held at q8_0 bit for bit by tests/q8_0_host_kv_exact.rs
 qwen3_yarn_betas_tiny                    match                        make_qwen3_yarn_fixture.py OUT --yarn-betas
@@ -392,6 +397,7 @@ qwen3_yarn_noorig_tiny                   match                        make_qwen3
 qwen3_yarn_tiny                          match                        make_qwen3_yarn_fixture.py OUT --yarn
 qwen2moe_tiny                            match                        make_qwen3moe_fixture.py OUT --qwen2moe
 qwen3moe_tiny                            match                        make_qwen3moe_fixture.py OUT
+qwen3next_mtp_tiny                       match                        make_qwen35_fixture.py OUT --mtp --next
 qwen3next_tiny                           match                        make_qwen35_fixture.py OUT --next
 qwen3vl_mmproj_tiny                      both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen3vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen3vl_sections_tiny                    match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vl --sections 3,1,1,0 --freq-base 100

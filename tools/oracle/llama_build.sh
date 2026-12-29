@@ -146,6 +146,10 @@ c++ -std=c++17 -O2 "$ROOT/tools/oracle/ngram_drafts.cpp" \
 c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
   -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/src" \
   -L"$BUILD/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/dflash_ref"
+# MTP drafting rounds (kind `mtp`), through the same extension API.
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtp_reference.cpp" \
+  -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/src" \
+  -L"$BUILD/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtp_ref"
 # Image embeddings (`tools/oracle/goldens.tsv`, kind `mtmd`): libmtmd's
 # public encode path for one image, the multimodal oracle.
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_embd.cpp" \
