@@ -11,13 +11,13 @@ fn a_paged_store_speculates_and_answers_as_a_contiguous_one() {
     let decoder = small_decoder();
     // One layer of the target's two, with the same seed: right
     // often enough to be accepted, wrong often enough to be cut.
-    let draft = crate::server_draft::ServerDraft {
+    let draft = crate::server_draft::ServerDraft::from(crate::server_draft::ModelDraft {
         kind: crate::server_draft::DraftKind::Model(frink_models::DraftWeights::new(
             Decoder::new_random_small(test_dense_fixture(), 1, 256),
         )),
         max: 4,
         p_min: 0.0,
-    };
+    });
     let config = paged_config(&decoder, /* block_size = */ 4, /* blocks = */ 64);
     let free_before = config.store.free_groups();
     let prompt = "abcabcabcabc";

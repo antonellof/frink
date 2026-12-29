@@ -22,6 +22,7 @@
 //!   C++ library. frink takes the one seen first.
 //! * `ngram-cache` reads no lookup files (`-lcs`, `-lcd`).
 
+pub mod choice;
 mod counts;
 mod hashed;
 mod map;
@@ -30,6 +31,7 @@ mod simple;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::speculative::Drafter;
 use counts::Counts;
 use hashed::{HashedDrafter, HashedTable};
 use map::NgramMap;
@@ -160,8 +162,17 @@ impl NgramSpec {
         longest.max().unwrap_or(0)
     }
 
-    /// The drafter of one request, which has read its prompt.
-    pub fn begin(&self, prompt: &[usize]) -> NgramDrafter {
+    /// The drafter of one request. It reads the prompt when it is first
+    /// asked for a draft.
+    pub fn drafter(&self) -> NgramDrafter {
+        NgramDrafter {
+            spec: self.clone(),
+            kinds: None,
+            last: None,
+        }
+    }
+
+    fn begin(&self, prompt: &[usize]) -> Vec<Kind> {
         let p = &self.params;
         let begun = p.kinds.iter().map(|kind| match kind {
             NgramKind::Simple => Kind::Simple(p.simple),
@@ -174,10 +185,7 @@ impl NgramSpec {
             }
             NgramKind::Cache => Kind::Cache(Counts::default()),
         });
-        NgramDrafter {
-            kinds: begun.collect(),
-            last: None,
-        }
+        begun.collect()
     }
 }
 
@@ -197,7 +205,9 @@ enum Kind {
 /// The n-gram drafters of one request.
 #[derive(Debug, Clone)]
 pub struct NgramDrafter {
-    kinds: Vec<Kind>,
+    spec: NgramSpec,
+    /// `None` until the first draft.
+    kinds: Option<Vec<Kind>>,
     /// Whose draft the last round's was.
     last: Option<usize>,
 }
@@ -213,7 +223,11 @@ impl NgramDrafter {
         if max == 0 {
             return Vec::new();
         }
-        for (at, kind) in self.kinds.iter_mut().enumerate() {
+        // The first draft is asked for after the first token of the answer,
+        // so what is before that is the prompt.
+        let spec = &self.spec;
+        let kinds = self.kinds.get_or_insert_with(|| spec.begin(before));
+        for (at, kind) in kinds.iter_mut().enumerate() {
             let mut draft = match kind {
                 Kind::Simple(sizes) => simple::draft(*sizes, history),
                 Kind::Map(map) => map.draft(history),
@@ -229,23 +243,57 @@ impl NgramDrafter {
         Vec::new()
     }
 
+    /// [`NgramSpec::n_max`].
+    pub fn n_max(&self) -> usize {
+        self.spec.n_max()
+    }
+
     /// How many tokens of the last draft the target agreed with. Only the
     /// kind whose draft it was learns from it.
     pub fn accepted(&mut self, agreed: usize) {
-        match self.last.take().map(|at| &mut self.kinds[at]) {
-            Some(Kind::Map(map)) => map.accepted(agreed),
-            Some(Kind::Mod(drafter, table)) => drafter.accepted(&mut locked(table), agreed),
-            Some(Kind::Simple(_) | Kind::Cache(_)) | None => {}
+        let Some((at, kinds)) = self.last.take().zip(self.kinds.as_mut()) else {
+            return;
+        };
+        match &mut kinds[at] {
+            Kind::Map(map) => map.accepted(agreed),
+            Kind::Mod(drafter, table) => drafter.accepted(&mut locked(table), agreed),
+            Kind::Simple(_) | Kind::Cache(_) => {}
         }
     }
 }
 
-impl crate::speculative::Drafter for NgramDrafter {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
-        self.propose_tokens(history, max_len)
+/// The n-gram drafter first, and the draft model in the rounds it has
+/// nothing for, as `common_speculative_draft` chains them.
+pub struct NgramFirst<'d> {
+    pub ngram: Option<NgramDrafter>,
+    pub model: Option<&'d mut dyn Drafter>,
+}
+
+impl Drafter for NgramFirst<'_> {
+    fn propose(&mut self, history: &[usize], target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+        if let Some(ngram) = &mut self.ngram {
+            let draft = ngram.propose_tokens(history, max_len);
+            if !draft.is_empty() {
+                return draft;
+            }
+        }
+        match &mut self.model {
+            Some(model) => model.propose(history, target_hidden, max_len),
+            None => Vec::new(),
+        }
+    }
+    fn target_layers(&self) -> &[usize] {
+        self.model.as_ref().map_or(&[], |m| m.target_layers())
+    }
+    fn observe_target(&mut self, start_pos: usize, features: &[Vec<f32>]) {
+        if let Some(model) = &mut self.model {
+            model.observe_target(start_pos, features);
+        }
     }
     fn accepted(&mut self, agreed: usize) {
-        NgramDrafter::accepted(self, agreed);
+        if let Some(ngram) = &mut self.ngram {
+            ngram.accepted(agreed);
+        }
     }
 }
 

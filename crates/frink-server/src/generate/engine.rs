@@ -71,6 +71,8 @@ pub(super) struct ServerEngine<'a> {
     pub(super) first_token_at: &'a std::cell::Cell<Option<std::time::Instant>>,
     #[cfg(feature = "metal")]
     pub(super) kv_offload: bool,
+    /// `--spec-type`'s n-gram drafters, asked before [`Self::drafter`].
+    pub(super) ngram: Option<frink_models::ngram_draft::NgramDrafter>,
     pub(super) drafter: Option<ServerDrafter<'a>>,
     /// The last verify batch's checkpoint, on a recurrent target, until
     /// the next step: a rejection, and a stop inside the block after
@@ -151,6 +153,14 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
     }
 
     fn draft(&mut self, prompt: &[usize], history: &[usize], max: usize) -> Vec<usize> {
+        // A longer block could not be undone, and `batch` would refuse it.
+        let max = max.min(self.kv.undoable(self.decoder));
+        if let Some(ngram) = self.ngram.as_mut() {
+            let proposal = ngram.propose_tokens(&[prompt, history].concat(), max);
+            if !proposal.is_empty() {
+                return proposal;
+            }
+        }
         let mut proposal = match self.drafter.as_mut() {
             None => return Vec::new(),
             Some(ServerDrafter::Lookup(d)) => d.propose_tokens(history),
@@ -228,6 +238,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
     fn observe(&mut self, accepted: usize, drafted: usize) {
         self.rounds.accepted += accepted;
         self.rounds.drafted += drafted;
+        if let Some(ngram) = self.ngram.as_mut() {
+            ngram.accepted(accepted);
+        }
         self.rounds.positions.record(drafted, accepted);
     }
 }

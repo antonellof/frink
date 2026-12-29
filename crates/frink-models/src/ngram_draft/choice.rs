@@ -1,0 +1,270 @@
+//! What `--spec-type`, `--spec-ngram-*` and `-md` ask for together, read
+//! once for both front ends.
+
+use super::{MapSizes, ModSizes, NgramKind, NgramParams, NgramSpec};
+
+/// How `--spec-type` says the `-md` model drafts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftModelType {
+    /// `draft-simple`, an autoregressive model.
+    Simple,
+    /// `draft-dflash`, a DFlash or DFlash2 block draft.
+    DFlash,
+}
+
+/// The drafters a command line names.
+#[derive(Debug, Clone, Default)]
+pub struct SpecChoice {
+    pub ngram: Option<NgramSpec>,
+    /// `None` leaves it to the `-md` file.
+    pub model: Option<DraftModelType>,
+}
+
+impl SpecChoice {
+    /// `types` is `--spec-type`'s list and `sizes` the `--spec-ngram-*`
+    /// flags as `mod-n-max=32,...`. `None` when no type was named, which
+    /// leaves the front end to its default.
+    ///
+    /// Refused: what would be accepted and do nothing. That is a type frink
+    /// does not have, a size whose type is not asked for, a model type
+    /// without a model, and a model no type drafts with.
+    pub fn parse(
+        types: Option<&str>,
+        sizes: Option<&str>,
+        has_model: bool,
+    ) -> Result<Option<Self>, String> {
+        let Some(types) = types else {
+            return match sizes {
+                Some(sizes) => Err(format!(
+                    "--spec-ngram-{} sizes a drafter that --spec-type does not name",
+                    sizes.split('=').next().unwrap_or_default()
+                )),
+                None => Ok(None),
+            };
+        };
+        let names: Vec<&str> = types.split(',').collect();
+        let mut params = NgramParams::default();
+        let mut model = None;
+        for &name in &names {
+            if let Ok(kind) = name.parse::<NgramKind>() {
+                params.kinds.push(kind);
+                continue;
+            }
+            let named = match name {
+                "none" if names.len() == 1 => continue,
+                "none" => return Err(format!("--spec-type {types} names none and a drafter")),
+                "draft-simple" => DraftModelType::Simple,
+                "draft-dflash" => DraftModelType::DFlash,
+                other => {
+                    return Err(format!(
+                        "--spec-type {other} is not implemented: frink drafts with ngram-simple, \
+                         ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache, draft-simple and \
+                         draft-dflash"
+                    ))
+                }
+            };
+            if model.replace(named).is_some_and(|before| before != named) {
+                return Err(format!(
+                    "--spec-type {types} names two kinds of draft model"
+                ));
+            }
+        }
+        if has_model != model.is_some() {
+            return Err(if has_model {
+                format!(
+                    "--spec-type {types} does not draft with a model, and -md names one it would \
+                     ignore; drop -md, or add draft-simple or draft-dflash"
+                )
+            } else {
+                format!("--spec-type {types} drafts with a model, and none was given: add -md FILE")
+            });
+        }
+        for size in sizes.into_iter().flat_map(|sizes| sizes.split(',')) {
+            set_size(&mut params, size)?;
+        }
+        Ok(Some(SpecChoice {
+            ngram: NgramSpec::new(params),
+            model,
+        }))
+    }
+
+    /// Holds the type to the file `-md` names.
+    pub fn check_file(&self, path: &str, is_dflash: bool) -> Result<(), String> {
+        match (self.model, is_dflash) {
+            (Some(DraftModelType::Simple), true) => Err(format!(
+                "--spec-type draft-simple names an autoregressive draft model, and {path} is a \
+                 DFlash draft; use --spec-type draft-dflash or leave the type to the file"
+            )),
+            (Some(DraftModelType::DFlash), false) => Err(format!(
+                "--spec-type draft-dflash needs a DFlash draft (general.architecture \"dflash\"), \
+                 and {path} is not one"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// One `name=value`, held to `common/arg.cpp`'s range for it.
+fn set_size(params: &mut NgramParams, size: &str) -> Result<(), String> {
+    let unknown = || format!("{size:?} is not a size of an n-gram drafter, as mod-n-max=32 is");
+    let (name, value) = size.split_once('=').ok_or_else(unknown)?;
+    let value: usize = value.parse().map_err(|_| unknown())?;
+
+    let map = |sizes: &mut MapSizes, field: &str| -> Option<std::ops::RangeInclusive<usize>> {
+        match field {
+            "size-n" => sizes.n = value,
+            "size-m" => sizes.m = value,
+            // Counted in 16 bits there.
+            "min-hits" => {
+                sizes.min_hits = u16::try_from(value).unwrap_or(u16::MAX);
+                return Some(1..=u16::MAX.into());
+            }
+            _ => return None,
+        }
+        Some(1..=1024)
+    };
+    let modulo = |sizes: &mut ModSizes, field: &str| {
+        match field {
+            "n-match" => {
+                sizes.n_match = value;
+                return Some(1..=1024);
+            }
+            "n-min" => sizes.n_min = value,
+            "n-max" => sizes.n_max = value,
+            _ => return None,
+        }
+        Some(0..=1024)
+    };
+    let (kind, range) = if let Some(field) = name.strip_prefix("simple-") {
+        (NgramKind::Simple, map(&mut params.simple, field))
+    } else if let Some(field) = name.strip_prefix("map-k-") {
+        (NgramKind::MapK, map(&mut params.map_k, field))
+    } else if let Some(field) = name.strip_prefix("map-k4v-") {
+        (NgramKind::MapK4v, map(&mut params.map_k4v, field))
+    } else if let Some(field) = name.strip_prefix("mod-") {
+        (NgramKind::Mod, modulo(&mut params.modulo, field))
+    } else {
+        return Err(unknown());
+    };
+    let range = range.ok_or_else(unknown)?;
+    if !range.contains(&value) {
+        return Err(format!(
+            "--spec-ngram-{name} must be between {} and {}, got {value}",
+            range.start(),
+            range.end()
+        ));
+    }
+    if !params.kinds.contains(&kind) {
+        return Err(format!(
+            "--spec-ngram-{name} sizes a drafter that --spec-type does not name: add {}",
+            kind.as_str()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(types: Option<&str>, sizes: Option<&str>, has_model: bool) -> String {
+        SpecChoice::parse(types, sizes, has_model).unwrap_err()
+    }
+
+    /// Sabotage: in `set_size`, swap `sizes.n` and `sizes.m`; red.
+    #[test]
+    fn the_types_and_sizes_named_are_the_ones_that_draft() {
+        assert!(SpecChoice::parse(None, None, true).unwrap().is_none());
+        let off = SpecChoice::parse(Some("none"), None, false)
+            .unwrap()
+            .unwrap();
+        assert!(off.ngram.is_none() && off.model.is_none());
+
+        let all = "simple-size-n=4,simple-size-m=5,simple-min-hits=9,map-k-size-n=6,\
+                   map-k-size-m=7,map-k4v-size-n=8,map-k4v-size-m=9,map-k4v-min-hits=2,\
+                   mod-n-match=10,mod-n-min=0,mod-n-max=12";
+        let types = "ngram-mod,draft-dflash,ngram-map-k4v,ngram-map-k,ngram-simple,ngram-mod";
+        let choice = SpecChoice::parse(Some(types), Some(all), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(choice.model, Some(DraftModelType::DFlash));
+        let ngram = choice.ngram.unwrap();
+        let map = |n, m, min_hits| MapSizes { n, m, min_hits };
+        assert_eq!(
+            ngram.params,
+            NgramParams {
+                kinds: NgramKind::ALL[..4].to_vec(),
+                simple: map(4, 5, 9),
+                map_k: map(6, 7, 1),
+                map_k4v: map(8, 9, 2),
+                modulo: ModSizes {
+                    n_match: 10,
+                    n_min: 0,
+                    n_max: 12
+                },
+            }
+        );
+        assert_eq!(ngram.n_max(), 12);
+    }
+
+    #[test]
+    fn what_would_do_nothing_is_refused_by_name() {
+        for (types, sizes, has_model, named) in [
+            (
+                Some("draft-eagle3"),
+                None,
+                true,
+                "draft-eagle3 is not implemented",
+            ),
+            (
+                Some("ngram-mod,none"),
+                None,
+                false,
+                "names none and a drafter",
+            ),
+            (Some("draft-simple,draft-dflash"), None, true, "two kinds"),
+            (
+                Some("ngram-mod"),
+                None,
+                true,
+                "-md names one it would ignore",
+            ),
+            (Some("none"), None, true, "-md names one it would ignore"),
+            (Some("ngram-mod,draft-simple"), None, false, "add -md FILE"),
+            (None, Some("mod-n-max=3"), false, "--spec-ngram-mod-n-max"),
+            (
+                Some("ngram-simple"),
+                Some("mod-n-max=3"),
+                false,
+                "add ngram-mod",
+            ),
+            (
+                Some("ngram-mod"),
+                Some("mod-n-max=1025"),
+                false,
+                "between 0 and 1024",
+            ),
+            (
+                Some("ngram-mod"),
+                Some("mod-n-match=0"),
+                false,
+                "between 1 and 1024",
+            ),
+            (
+                Some("ngram-map-k"),
+                Some("map-k-min-hits=0"),
+                false,
+                "between 1 and",
+            ),
+            (Some("ngram-map-k"), Some("map-k-n=4"), false, "not a size"),
+            (Some("ngram-cache"), Some("cache"), false, "not a size"),
+        ] {
+            let why = refusal(types, sizes, has_model);
+            assert!(why.contains(named), "{types:?} {sizes:?}: {why}");
+        }
+        let choice = |t| SpecChoice::parse(Some(t), None, true).unwrap().unwrap();
+        assert!(choice("draft-simple").check_file("x", true).is_err());
+        assert!(choice("draft-dflash").check_file("x", false).is_err());
+        assert!(choice("draft-dflash").check_file("x", true).is_ok());
+    }
+}

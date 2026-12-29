@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::server_draft::{DraftKind, ServerDraft};
+use crate::server_draft::{DraftKind, ModelDraft, ServerDraft};
 
 /// One layer of `tiny_decoder`'s two, same seed: right often enough to
 /// be accepted and wrong often enough to be cut.
@@ -11,13 +11,13 @@ fn partial_draft() -> ServerDraft {
 /// One layer of the decoder `cfg` makes.
 pub(super) fn partial_draft_of(cfg: frink_models::ModelConfig) -> ServerDraft {
     let vocab = cfg.vocab_size;
-    ServerDraft {
+    ServerDraft::from(ModelDraft {
         kind: DraftKind::Model(frink_models::DraftWeights::new(Decoder::new_random_small(
             cfg, 1, vocab,
         ))),
         max: 4,
         p_min: 0.0,
-    }
+    })
 }
 
 pub(super) fn paged_store(decoder: &Decoder) -> PagedKvConfig {
@@ -175,15 +175,20 @@ fn dflash_pair() -> (Arc<Decoder>, ServerDraft) {
     cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
     let decoder = Arc::new(Decoder::from_gguf(&path, cfg).expect("fixture loads"));
     let draft = crate::server_draft::configure(
-        Some(fixture("dflash2_draft")),
-        Some("4".into()),
-        None,
+        crate::server_draft::Asked {
+            path: Some(fixture("dflash2_draft")),
+            max: Some("4".into()),
+            ..Default::default()
+        },
         Some(&decoder),
         crate::server_draft::Deployment::default(),
     )
     .expect("loads")
     .expect("configured");
-    assert!(matches!(draft.kind, DraftKind::DFlash(_)));
+    assert!(matches!(
+        draft.model.as_ref().unwrap().kind,
+        DraftKind::DFlash(_)
+    ));
     (decoder, draft)
 }
 

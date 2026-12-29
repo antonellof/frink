@@ -22,6 +22,7 @@ use frink_models::mmproj::cursor::CacheRows;
 use std::sync::Arc;
 
 use frink_models::dflash::DFlashDrafter;
+use frink_models::ngram_draft::NgramDrafter;
 use frink_models::speculative::{accept_draft, Accepted, Drafter, PromptLookupSpeculator};
 use frink_models::{Decoder, DraftModelSpeculator};
 
@@ -32,8 +33,14 @@ use super::config::DecodeFn;
 use super::row::{RowKv, Slot};
 use super::worker::draw;
 
-/// What drafts for one row.
-pub(super) enum RowDrafter {
+/// What drafts for one row: `--spec-type`'s n-gram drafters, then the
+/// other in the rounds they have nothing for.
+pub(super) struct RowDrafter {
+    ngram: Option<NgramDrafter>,
+    other: Option<Other>,
+}
+
+enum Other {
     /// An n-gram match over the row's own output, as on the private
     /// loop when no `--model-draft` is set.
     Lookup(PromptLookupSpeculator),
@@ -54,18 +61,24 @@ impl RowDrafter {
         if decoder.config.has_recurrent_layers() {
             return None;
         }
-        if let Some(d) = draft.and_then(|d| d.dflash(Arc::clone(decoder))) {
-            return Some(RowDrafter::DFlash(Box::new(d)));
-        }
-        match draft {
-            Some(d) => d
-                .speculator(&decoder.config)
-                .map(|s| RowDrafter::Model(Box::new(s), d.max)),
-            None => Some(RowDrafter::Lookup(PromptLookupSpeculator::new(
-                DRAFT_NGRAM,
-                DEFAULT_DRAFT_MAX,
-            ))),
-        }
+        let Some(draft) = draft else {
+            return Some(RowDrafter {
+                ngram: None,
+                other: Some(Other::Lookup(PromptLookupSpeculator::new(
+                    DRAFT_NGRAM,
+                    DEFAULT_DRAFT_MAX,
+                ))),
+            });
+        };
+        let other = draft.model.as_ref().and_then(|model| {
+            if let Some(d) = model.dflash(Arc::clone(decoder)) {
+                return Some(Other::DFlash(Box::new(d)));
+            }
+            let speculator = model.speculator(&decoder.config)?;
+            Some(Other::Model(Box::new(speculator), model.max))
+        });
+        let ngram = draft.ngram();
+        (ngram.is_some() || other.is_some()).then_some(RowDrafter { ngram, other })
     }
 
     /// One more like this for another answer to the same prompt. A DFlash
@@ -76,32 +89,30 @@ impl RowDrafter {
         draft: Option<&ServerDraft>,
         decoder: &Arc<Decoder>,
     ) -> Option<Self> {
-        match self {
-            RowDrafter::DFlash(d) => Some(RowDrafter::DFlash(d.clone())),
-            RowDrafter::Lookup(_) | RowDrafter::Model(..) => Self::for_row(draft, decoder),
+        let mut another = Self::for_row(draft, decoder)?;
+        if let Some(Other::DFlash(d)) = &self.other {
+            another.other = Some(Other::DFlash(d.clone()));
         }
+        Some(another)
     }
 
     pub(super) fn max_len(&self) -> usize {
-        match self {
-            RowDrafter::Lookup(_) => DEFAULT_DRAFT_MAX,
-            RowDrafter::Model(_, max) => *max,
-            RowDrafter::DFlash(d) => d.n_max(),
-        }
+        let ngram = self.ngram.as_ref().map_or(0, NgramDrafter::n_max);
+        ngram.max(self.other.as_ref().map_or(0, Other::max_len))
     }
 
     /// The target layers whose inputs this drafter reads, for a DFlash
     /// draft; `None` for every drafter that reads only tokens.
     pub(super) fn target_layers(&self) -> Option<&[usize]> {
-        match self {
-            RowDrafter::DFlash(d) => Some(d.target_layers()),
-            RowDrafter::Lookup(_) | RowDrafter::Model(..) => None,
+        match &self.other {
+            Some(Other::DFlash(d)) => Some(d.target_layers()),
+            Some(Other::Lookup(_) | Other::Model(..)) | None => None,
         }
     }
 
     /// The prompt's layer inputs, from the tapped prefill.
     pub(super) fn observe_prompt(&mut self, features: &[Vec<f32>]) {
-        if let RowDrafter::DFlash(d) = self {
+        if let Some(Other::DFlash(d)) = &mut self.other {
             d.observe_target(0, features);
         }
     }
@@ -116,8 +127,19 @@ impl RowDrafter {
         anchor_pos: usize,
         max: usize,
     ) -> Vec<usize> {
-        let mut block = match self {
-            RowDrafter::DFlash(d) => match generated.last() {
+        let sequence = || [prompt, generated].concat();
+        if let Some(ngram) = &mut self.ngram {
+            let block = ngram.propose_tokens(&sequence(), max);
+            if !block.is_empty() {
+                return block;
+            }
+        }
+        let Some(other) = &mut self.other else {
+            return Vec::new();
+        };
+        let max = max.min(other.max_len());
+        let mut block = match other {
+            Other::DFlash(d) => match generated.last() {
                 Some(&anchor) => d
                     .draft_after(anchor, anchor_pos, max)
                     .into_iter()
@@ -125,18 +147,23 @@ impl RowDrafter {
                     .collect(),
                 None => Vec::new(),
             },
-            RowDrafter::Lookup(d) => d.propose_tokens(generated),
+            Other::Lookup(d) => d.propose_tokens(generated),
             // The draft model continues the whole sequence and rolls its
             // own KV back to it each round.
-            RowDrafter::Model(d, _) => {
-                let mut sequence = Vec::with_capacity(prompt.len() + generated.len());
-                sequence.extend_from_slice(prompt);
-                sequence.extend_from_slice(generated);
-                d.propose(&sequence, &[], max)
-            }
+            Other::Model(d, _) => d.propose(&sequence(), &[], max),
         };
         block.truncate(max);
         block
+    }
+}
+
+impl Other {
+    fn max_len(&self) -> usize {
+        match self {
+            Other::Lookup(_) => DEFAULT_DRAFT_MAX,
+            Other::Model(_, max) => *max,
+            Other::DFlash(d) => d.n_max(),
+        }
     }
 }
 
@@ -182,7 +209,7 @@ pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -
 /// Hands a DFlash row's drafter the layer inputs of the rows this
 /// forward wrote at `pos`. A no-op for every other drafter.
 pub(super) fn observe_verify(slot: &mut Slot, pos: usize, features: &[Vec<f32>]) {
-    if let Some(RowDrafter::DFlash(d)) = slot.drafter.as_mut() {
+    if let Some(Other::DFlash(d)) = slot.drafter.as_mut().and_then(|d| d.other.as_mut()) {
         d.observe_target(pos, features);
     }
 }
@@ -190,7 +217,7 @@ pub(super) fn observe_verify(slot: &mut Slot, pos: usize, features: &[Vec<f32>])
 /// Once the row has settled, forgets the layer inputs of rows a
 /// rejection undid. A no-op for every other drafter.
 pub(super) fn forget_rejected(slot: &mut Slot) {
-    if let Some(RowDrafter::DFlash(d)) = slot.drafter.as_mut() {
+    if let Some(Other::DFlash(d)) = slot.drafter.as_mut().and_then(|d| d.other.as_mut()) {
         d.rollback(slot.at.rows.0);
     }
 }
@@ -212,6 +239,9 @@ pub(super) fn settle(slot: &mut Slot, rows: &[Vec<f32>], draft: &[usize], decode
     });
     slot.answer.rounds.accepted += agreed;
     slot.answer.rounds.positions.record(draft.len(), agreed);
+    if let Some(ngram) = slot.drafter.as_mut().and_then(|d| d.ngram.as_mut()) {
+        ngram.accepted(agreed);
+    }
     // Their rows are in the KV, written by this forward from the same
     // tokens.
     slot.at.advance_tokens(kept);

@@ -44,7 +44,7 @@ fn spec(case: &Value) -> NgramSpec {
 /// The drafts of a turn, one a round, as `tools/oracle/ngram_drafts.cpp`
 /// asks for them.
 fn rounds(spec: &NgramSpec, prompt: &[usize], answer: &[usize]) -> Vec<Vec<usize>> {
-    let mut drafter = spec.begin(prompt);
+    let mut drafter = spec.drafter();
     let sequence = [prompt, answer].concat();
     let mut out = Vec::new();
     let mut at = 0;
@@ -127,7 +127,7 @@ fn equal_counts_take_the_first_seen() {
     })
     .unwrap();
     let history = [1, 2, 3, 4, 50, 1, 2, 3, 4, 60, 1, 2, 3, 4];
-    assert_eq!(spec.begin(&[]).propose_tokens(&history, 1), [50]);
+    assert_eq!(spec.drafter().propose_tokens(&history, 1), [50]);
 }
 
 /// Short histories, and a budget of nothing, draft nothing.
@@ -141,12 +141,9 @@ fn nothing_to_go_by_is_no_draft() {
         .unwrap();
         for len in 0..4 {
             let history = Vec::from_iter(0..len);
-            assert!(spec.begin(&history).propose_tokens(&history, 9).is_empty());
+            assert!(spec.drafter().propose_tokens(&history, 9).is_empty());
         }
-        assert!(spec
-            .begin(&[1; 200])
-            .propose_tokens(&[1; 200], 0)
-            .is_empty());
+        assert!(spec.drafter().propose_tokens(&[1; 200], 0).is_empty());
     }
     assert!(NgramSpec::new(NgramParams::default()).is_none());
 }

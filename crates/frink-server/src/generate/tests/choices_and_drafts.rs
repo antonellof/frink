@@ -403,13 +403,13 @@ fn step_batch_matches_stepping_one_token_at_a_time() {
 #[test]
 fn a_draft_model_changes_the_forward_count_and_not_the_answer() {
     let decoder = small_decoder();
-    let draft = crate::server_draft::ServerDraft {
+    let draft = crate::server_draft::ServerDraft::from(crate::server_draft::ModelDraft {
         kind: crate::server_draft::DraftKind::Model(frink_models::DraftWeights::new(
             small_decoder(),
         )),
         max: 4,
         p_min: 0.0,
-    };
+    });
     let prompt = "The quick brown fox jumps over";
     let run = |params: &GenerationParams, draft: Option<&crate::server_draft::ServerDraft>| {
         let mut text = String::new();
@@ -561,9 +561,11 @@ fn a_dflash_draft_changes_the_forward_count_and_not_the_answer() {
     let tokenizer = ServerTokenizer::Byte;
     let prompt = "\u{15}\u{16}\u{b}\u{10}\u{2f}\u{14}";
     let draft = crate::server_draft::configure(
-        Some(fixture("dflash2_draft")),
-        Some("4".into()),
-        None,
+        crate::server_draft::Asked {
+            path: Some(fixture("dflash2_draft")),
+            max: Some("4".into()),
+            ..Default::default()
+        },
         Some(&decoder),
         crate::server_draft::Deployment::default(),
     )

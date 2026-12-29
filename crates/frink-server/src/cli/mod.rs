@@ -453,6 +453,11 @@ pub struct ServerArgs {
     )]
     draft_p_min: Option<f32>,
 
+    /// `--spec-type` and `--spec-ngram-*`. Set `FRINK_SPEC_TYPE` and
+    /// `FRINK_SPEC_NGRAM`.
+    #[command(flatten)]
+    spec: frink_core::argv::spec::SpecArgs,
+
     /// Directory slot files are saved into and restored from,
     /// llama.cpp's `--slot-save-path`. Sets `FRINK_SLOT_SAVE_PATH`.
     ///
@@ -1039,6 +1044,16 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
     if let Some(p) = args.draft_p_min {
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var(crate::server_draft::DRAFT_P_MIN_ENV, p.to_string()) };
+    }
+
+    for (name, value) in [
+        (crate::server_draft::SPEC_TYPE_ENV, args.spec.types()),
+        (crate::server_draft::SPEC_NGRAM_ENV, args.spec.sizes()),
+    ] {
+        if let Some(value) = value {
+            // SAFETY: called before the runtime starts worker threads.
+            unsafe { std::env::set_var(name, value) };
+        }
     }
 
     let template_flags = template_flags(args)?;

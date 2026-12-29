@@ -389,7 +389,8 @@ continuous batch. The default drafter is prompt lookup (an n-gram match
 over the request's own history, no second checkpoint). A server started
 with `-md` drafts with that model (plain or DFlash) instead, with KV of
 the request's own; [`CLI.md`](CLI.md#server-flags) says where that is
-refused. A drafted token is kept only when it equals the server's own
+refused. `--spec-type` names other n-gram drafters, alone or in front of
+the model. A drafted token is kept only when it equals the server's own
 sampler draw from the verify block's logits, so a draft is never taken on
 trust. The text can still differ from an undrafted run's at
 temperature 0. Where the backend uses another kernel for a batch than for

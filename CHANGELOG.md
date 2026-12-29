@@ -21,6 +21,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **Drafting without a second model** (#533): `--spec-type` takes llama.cpp's
+  `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod` and
+  `ngram-cache`, with their `--spec-ngram-*` sizes and `--spec-default`, on
+  `frink run` and on the server, alone or in front of a draft model. The server
+  reads `--spec-type` now, `none` included. It still drafts by prompt lookup
+  when it is told nothing.
 - **Tool calls of Functionary v3.2** (#898): read back from the reply, and held
   to their schema, also under a forced `tool_choice`. llama.cpp at the pin
   returns a call after text as text and fails a reply with two calls; frink
@@ -35,6 +41,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- A speculative draft longer than a sliding window can undo is shortened on the
+  server's private loop. It was dropped, so a small window never drafted.
 - **A closing tag inside a string argument no longer ends the call** on the
   families whose calls are JSON between tags (Hermes, Apriel, Nemotron, Apertus
   and others): `{"text": "</tool_call>"}` is one call, as in llama.cpp. Hermes with one

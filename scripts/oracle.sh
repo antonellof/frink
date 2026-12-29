@@ -202,6 +202,11 @@ SUPPRESS=crates/frink-models/tests/llama_suppress
   < "$SUPPRESS/cases.json" > "$WORK/suppress.json" 2> "$WORK/suppress_decode.log" &&
   cp "$WORK/suppress.json" "$SUPPRESS/golden.json" ||
   { tail -3 "$WORK/suppress_decode.log" >&2; status=1; }
+# What the n-gram drafters propose (tools/oracle/ngram_drafts.cpp).
+NGRAM=crates/frink-models/tests/llama_ngram_drafts
+"$WORK/ngram_drafts" < "$NGRAM/cases.json" > "$WORK/ngram.json" 2> "$WORK/ngram_drafts.log" &&
+  cp "$WORK/ngram.json" "$NGRAM/golden.json" ||
+  { tail -3 "$WORK/ngram_drafts.log" >&2; status=1; }
 bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.
