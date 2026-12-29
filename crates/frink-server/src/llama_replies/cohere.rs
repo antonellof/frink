@@ -49,8 +49,7 @@ fn differ(more: Vec<(&'static str, Reply)>) -> Vec<(&'static str, Reply)> {
 }
 
 /// Sabotage, each red: in `cohere::Blocks::new`, let only its closer end a
-/// thought; in `Blocks::step`, take an opened answer's call for text; in
-/// `json_list::closer_at`, look in strings too; in `Wrapper::brings_an_id`,
+/// thought; in `json_list::closer_at`, look in strings too; in `Wrapper::brings_an_id`,
 /// say `false`; in `Wrapper::keys`, give the usual ones.
 #[test]
 fn a_cohere_reply_reads_as_llama_cpp_reads_it() {

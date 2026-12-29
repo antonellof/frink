@@ -146,18 +146,15 @@ impl Blocks {
                 }
             }
             At::Answer => {
-                // A call begun in an answer that was not closed is one:
-                // its grammar held it to be.
-                let (text, marker) = self.until(&[self.answer.1, ACTION.0]);
+                // A call begun in here, where nothing closed the answer, is
+                // for the reader of calls to find.
+                let (text, marker) = self.until(&[self.answer.1]);
                 out.content += &text;
-                match marker {
-                    None => return false,
-                    Some(ACTION_OPEN) => self.at = At::Calls,
-                    Some(marker) => {
-                        self.buffer.drain(..marker.len());
-                        self.at = At::Between;
-                    }
-                }
+                let Some(marker) = marker else {
+                    return false;
+                };
+                self.buffer.drain(..marker.len());
+                self.at = At::Between;
             }
             At::Between => {
                 let (open, close) = self.answer;
@@ -205,6 +202,3 @@ impl Blocks {
         )
     }
 }
-
-/// [`ACTION`]'s opener as a pattern.
-const ACTION_OPEN: &str = ACTION.0;
