@@ -163,7 +163,7 @@ function fromSession(conv: Json, messages: readonly Json[]): ChatFromFile {
     for (const message of path.reverse()) {
       const own = String(message.id);
       const content = typeof message.content === "string" ? message.content : "";
-      if (ROLES.includes(message.role) && own.length <= MAX_ID && message.type !== "root") {
+      if (ROLES.includes(message.role) && own.length <= MAX_ID) {
         kept.set(own, toStored(message, own, content, above));
         above = { id: own, system: above.system };
       } else if (message.role === "system" && content.trim()) {
@@ -221,7 +221,6 @@ export function forkOf(chat: Conversation, messageId: string): ChatFromFile | nu
   const byId = new Map(chat.messages.map((message) => [message.id, message]));
   const messages: NewMessage[] = [];
   for (let at = byId.get(messageId); at; at = byId.get(at.parent_id ?? "")) {
-    byId.delete(at.id);
     const { created_at: _at, reasoning_content, reasoning_ms, metadata, ...rest } = at;
     messages.unshift({
       ...rest,

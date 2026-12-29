@@ -91,6 +91,7 @@ test("its older files are read, and another file is refused", () => {
     ]);
   for (const bad of ["", "[]", "{}", "hello", "null", '{"type":"message","message":{}}'])
     assert.throws(() => chatsFromText(bad), Error, bad);
+  assert.throws(() => chatsFromText('{"type":"session"}\n{'), /Line 2 /);
 });
 
 test("a file whose messages go round in circles still ends", () => {
