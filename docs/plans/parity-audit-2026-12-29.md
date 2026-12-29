@@ -94,8 +94,8 @@ so such a prompt differs from llama.cpp's (#898).
 against a portable libllama:
 
 - **Goldens.** 413 rows: 384 hold at 1e-3, 3 are NumPy references, and 26
-  read as moved by up to 3.6e-3. Those are 23 image goldens and 3 Gemma 4
-  or image decodes recorded on CI's x86. Four of the image encoders and
+  read as moved by up to 3.6e-3. Those are 21 image goldens and 5 greedy
+  decodes (two of Gemma 4, three after an image), recorded on CI's x86. Four of the image encoders and
   both Gemma 4 fixtures were run against the old pin's build on the same
   Mac, and its answers are the new pin's, bit for bit.
 - **`frink parity`.** 457 runs. 455 end as `tools/oracle/fixtures.tsv`

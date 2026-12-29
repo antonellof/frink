@@ -556,6 +556,7 @@ const FREE: &[&str] = &[
     "deepseek-ai-DeepSeek-V3.1",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
+    "muse-glimmer-1.5",
     "muse-glimmer",
     "muse-spark",
     "tencent-Hy3",
