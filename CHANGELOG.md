@@ -55,6 +55,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Titles written by the model** (#1068), off by default, in Settings.
 - **An answer goes on when you open another chat or screen** (#1068). It is
   saved in its chat, or picked up where it is when you come back.
+- **`reasoning_control` and `POST /v1/chat/completions/control`** (#1068),
+  llama.cpp's way to end the thinking of a running answer. Studio has it as
+  "Answer now".
 - **Studio can be installed as an app** (#1068) from an address on this computer
   or over HTTPS, and opens while its host is away. On a phone, a swipe opens and
   closes the sidebar.

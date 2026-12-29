@@ -42,7 +42,7 @@ import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
 import type { ThinkWire } from "@/lib/think-gears";
 import { useLatest } from "@/lib/use-latest";
-import { show, type Run } from "@/screens/chat/runs";
+import { nameRun, show, type Run } from "@/screens/chat/runs";
 import { attachmentAdapter, readImage } from "@/screens/chat/read-file";
 
 /** Not re-exported by the react package under its own name. */
@@ -286,6 +286,8 @@ export type ChatDeps = {
    * default (`lib/think-gears.ts`).
    */
   think: () => ThinkWire;
+  /** Whether the model may think before it answers. */
+  thinks: () => boolean;
   /** Why the served model cannot be shown an image, or null. */
   imageRefusal: () => string | null;
   /** A file could not be added, and why; `null` once that is past. */
@@ -383,6 +385,7 @@ function answers(deps: RunDeps) {
           // A limit meant for answers would cut the summary short.
           ...samplingToWire(cut ? { ...sampling, maxTokens: null } : sampling),
           ...deps.think(),
+          ...(deps.thinks() ? { reasoning_control: true } : {}),
           ...customFields(prefs().customJson).fields,
           ...(resume ? { continue_final_message: true } : {}),
         },
@@ -393,6 +396,7 @@ function answers(deps: RunDeps) {
             // cancel possible at all — there is nothing to cancel by
             // before the server has said what this generation is called.
             requestId = id;
+            nameRun(run, id);
             live.add(id);
           },
           onToken: (token) => tokens.push({ kind: "text", text: token }),
@@ -554,6 +558,7 @@ export function useFrinkRuntime(deps: ChatDeps) {
       system: () => ref.current.system(),
       sampling: () => ref.current.sampling(),
       think: () => ref.current.think(),
+      thinks: () => ref.current.thinks(),
       onStall: (ms) => ref.current.onStall(ms),
       onTransport: (transport) => ref.current.onTransport(transport),
     }),

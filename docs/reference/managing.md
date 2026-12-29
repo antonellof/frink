@@ -52,6 +52,18 @@ curl http://127.0.0.1:8383/v1/cancel \
 For `/v1/messages` the id is in the `request-id` header. The answer so far is kept, with
 `finish_reason` `cancelled`.
 
+## End a thought
+
+Start a chat stream with `"reasoning_control": true`, and send its `id` when you have
+waited long enough. The model stops thinking and writes its answer:
+
+```bash
+curl http://127.0.0.1:8383/v1/chat/completions/control \
+  -H 'content-type: application/json' -d '{"id": "chatcmpl-…", "action": "reasoning_end"}'
+```
+
+It answers `{"success": true}`, or `false` with a `message` that says why.
+
 ## Resume a stream
 
 A chat request with `"stream": true` and `"stream_resumable": true` numbers its events.

@@ -117,6 +117,10 @@ pub const V1_MESSAGES_COUNT_TOKENS: &str = "/v1/messages/count_tokens";
 /// makes this one survive that.
 pub const V1_CANCEL: &str = "/v1/cancel";
 
+/// llama.cpp's control of a chat stream while it runs: ends the thought of
+/// one started with `reasoning_control: true`.
+pub const V1_CHAT_COMPLETIONS_CONTROL: &str = "/v1/chat/completions/control";
+
 /// Reconnect into a stream started with `stream_resumable: true`,
 /// resuming after the `Last-Event-ID` the client last saw.
 ///
@@ -304,6 +308,7 @@ pub const ALL: &[&str] = &[
     V1_MESSAGES,
     V1_MESSAGES_COUNT_TOKENS,
     V1_CANCEL,
+    V1_CHAT_COMPLETIONS_CONTROL,
     ADMIN_MODELS,
     ADMIN_MODELS_LOAD,
     ADMIN_MODELS_UNLOAD,

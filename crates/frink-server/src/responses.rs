@@ -768,6 +768,8 @@ fn to_chat_request(
         // sampler there too.
         reasoning_budget_tokens: req.reasoning_budget_tokens,
         reasoning_budget_message: req.reasoning_budget_message.clone(),
+        // The route takes a chat completion's id, which this wire never says.
+        reasoning_control: None,
         reasoning_format: req.reasoning_format,
         logprobs: None,
         top_logprobs: None,

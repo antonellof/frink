@@ -69,6 +69,10 @@ pub(crate) fn protected_routes() -> Router<Arc<AppState>> {
         // an unauthenticated caller must not be able to stop someone
         // else's generation by guessing at request ids.
         .route(routes::V1_CANCEL, post(cancel_generation))
+        .route(
+            routes::V1_CHAT_COMPLETIONS_CONTROL,
+            post(control_generation),
+        )
         // Reconnect and the polling fallback, both behind the same key
         // as the request that filled the buffer: the replay window holds
         // the model's output, so reading it must cost what producing it
@@ -154,6 +158,31 @@ pub(crate) fn axum_path(template: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// llama.cpp's `POST /v1/chat/completions/control`: a chat stream that is
+/// still thinking goes on to its answer.
+pub(crate) async fn control_generation(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<frink_api::ChatControlRequest>,
+) -> Response {
+    if req.id.is_empty() {
+        return invalid_request("missing completion id", "id").into_response();
+    }
+    if req.action != "reasoning_end" {
+        let why = "unknown control action: the only one is `reasoning_end`";
+        return invalid_request(why, "action").into_response();
+    }
+    let message = match state.cancels.end_thought(&req.id) {
+        cancel::EndThought::Asked => "",
+        cancel::EndThought::NotRunning => "no active completion for this id",
+        cancel::EndThought::NotControlled => "reasoning control not enabled for this completion",
+    };
+    Json(frink_api::ChatControlResponse {
+        success: message.is_empty(),
+        message: message.to_string(),
+    })
+    .into_response()
 }
 
 /// `POST /v1/cancel` -- the explicit half of two-tier cancellation.

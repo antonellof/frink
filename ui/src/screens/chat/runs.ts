@@ -34,6 +34,11 @@ if (typeof window !== "undefined") {
 
 let onScreen: Run | null = null;
 
+/** The server's name for each answer, once it has said it. */
+const requests = new WeakMap<Run, string>();
+export const nameRun = (run: Run, requestId: string) => requests.set(run, requestId);
+export const requestOnScreen = () => onScreen && (requests.get(onScreen) ?? null);
+
 /** Hands `run` to a thread. The thread's Stop stops it; leaving does not. */
 export async function* show(run: Run, signal: AbortSignal): AsyncGenerator<ChatModelRunResult, void> {
   onScreen = run;

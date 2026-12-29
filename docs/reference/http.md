@@ -49,6 +49,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | Route | What it does |
 |---|---|
 | [`POST /v1/cancel`](managing.md#cancel-a-request) | Stops an answer |
+| [`POST /v1/chat/completions/control`](managing.md#end-a-thought) | Ends the thinking of a running answer |
 | [`GET /v1/stream/{request_id}`](managing.md#resume-a-stream) | Continues a stream after the connection dropped |
 | [`GET /v1/stream/{request_id}/poll`](managing.md#resume-a-stream) | The same, as plain JSON |
 

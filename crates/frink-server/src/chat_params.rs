@@ -191,6 +191,11 @@ impl ChatCompletionRequest {
         })
     }
 
+    /// Whether the thought of this request can be ended while it runs.
+    pub(crate) fn controls_thought(&self) -> bool {
+        self.reasoning_control == Some(true) && self.stream == Some(true)
+    }
+
     /// Whether its grammar is the request's to choose
     /// ([`crate::off_worker::off_worker`]).
     pub(crate) fn is_constrained(&self) -> bool {
@@ -250,6 +255,10 @@ impl ChatCompletionRequest {
         // answer back with, so the count and the split cannot disagree
         // about which family this checkpoint is.
         params.reasoning = template.reasoning_format(served_model);
+        // Only a stream says the id a control request has to name.
+        if self.controls_thought() {
+            params.reasoning_budget = params.reasoning_budget.controllable(params.reasoning);
+        }
         // A budget the served family cannot honour is a 501 here, before
         // any prompt is rendered, and by name: the same rule the
         // tokenizer seam applies, so the two cannot disagree about

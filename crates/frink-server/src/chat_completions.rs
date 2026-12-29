@@ -355,6 +355,9 @@ pub(crate) async fn chat_completions_stream(
     // deregisters however that task ends, panic included -- see the
     // `cancel` module.
     let (cancel_token, cancel_guard) = state.cancels.register(&request_id);
+    if req.controls_thought() && params.reasoning_budget.needs_vocab_logits() {
+        cancel_token.allow_thought_control();
+    }
     params.cancel = Some(cancel_token.clone());
 
     // Opt-in replay. Registering a buffer is also what decides whether a

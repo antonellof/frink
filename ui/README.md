@@ -35,6 +35,8 @@ context the chat fills. A chat can have a system prompt of its own, which is kep
 with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
 and sends nothing.
 
+While a model thinks, **Answer now** ends the thought and has it answer.
+
 A message written while an answer is running waits above the box and goes out when
 the answer is done; Stop holds it until you press Send. An answer goes on while you
 are in another chat or on another screen, and stops when the page is closed.

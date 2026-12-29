@@ -29,6 +29,7 @@ implement it), with a message that names the field or the problem.
 | `POST /v1/responses` | OpenAI Responses surface (what `codex` speaks), streaming and buffered |
 | `GET /v1/responses/{id}` · `POST /v1/responses/{id}/cancel` | Always 404: no responses are stored. Cancel a live generation with `POST /v1/cancel` |
 | `GET /v1/stats` · `GET /v1/requests` | Live telemetry and a page of the request ring (see [Serving telemetry](#serving-telemetry)) |
+| `POST /v1/chat/completions/control` | llama.cpp's: end the thought of a running chat stream (see [Ending a thought](#ending-a-thought)) |
 | `POST /v1/cancel` | Stop a streamed generation by `request_id` (see [Cancellation](#cancellation)) |
 | `GET /v1/stream/{request_id}` · `GET /v1/stream/{request_id}/poll` | Reconnect into a resumable stream, over SSE or JSON (see [Resumable streams](#resumable-streams)) |
 | `GET /v1/cache/status` · `POST /v1/cache/rebuild` | KV pool geometry and re-split (see [Cache pools and a clean stop](#cache-pools-and-a-clean-stop)) |
@@ -123,6 +124,7 @@ carries no keys decodes greedily.
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
 | `reasoning_effort` | Supported, passed to the template as sent (as llama-server); `none`/`off` turn thinking off, and `on`/`adaptive` select those states where the template has them. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
 | `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name; on Inkling the thinking block stays in `content` with its own two markers, as llama.cpp keeps it. Also accepted at the top level of a `/v1/responses` body |
+| `reasoning_control` | llama.cpp's: lets `POST /v1/chat/completions/control` end this stream's thought. No effect without `stream: true` |
 | `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000. There `adaptive`, what Claude Code sends, leaves the template's default, and `output_config.effort` is `reasoning_effort` |
 | `ignore_eos` | llama.cpp's field, on all three generation wires: `true` biases every end-of-generation token to `-inf` and runs past them, to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer. Absent, the server's `--ignore-eos` |
@@ -825,6 +827,26 @@ read before each image, or tile of one, is encoded.
 | `/v1/messages`, streamed | the `request-id` response header; the `message_start` id is a per-message `msg_…` the cancel registry does not know |
 | `/v1/responses`, `/completion`, streamed | registered, but neither wire states the id; drop the connection |
 | `/v1/completions` | none; it is buffered: drop the connection |
+
+## Ending a thought
+
+A chat stream started with `reasoning_control: true` can be told to stop
+thinking and answer, with the `id` its chunks state:
+
+```bash
+curl -s http://127.0.0.1:8383/v1/chat/completions/control \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"chatcmpl-…","action":"reasoning_end"}'
+```
+
+The sampler then forces the closer at its next token, as it does when
+`reasoning_budget_tokens` runs out. The answer is `200 {"success": true}`, or
+`"success": false` with a `message` when no such completion is running or it was
+not started with `reasoning_control`. A missing `id` or another `action` is a 400.
+A stream that is not inside a thought goes on unchanged.
+
+The formats that refuse `reasoning_budget_tokens` have no closer to force: there
+the answer is `"success": false`, where llama.cpp says `true` and does nothing.
 
 ## Keepalives
 

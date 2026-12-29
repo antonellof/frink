@@ -349,6 +349,7 @@ export function ChatScreen() {
     imageRefusal: () => imageRefusalOf(servingRef.current),
     onFileError: setFileError,
     think: () => thinkToWire(servingRef.current.gears, gearRef.current),
+    thinks: () => !!servingRef.current.gears,
     // A stream that has gone quiet is not the same as a slow model — the
     // server sends a keep-alive comment every 15 s, so silence on the
     // wire means the connection, not the decode. Said out loud rather

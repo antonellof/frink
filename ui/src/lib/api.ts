@@ -31,6 +31,7 @@ export const routes = {
   models: "/v1/models",
   chatCompletions: "/v1/chat/completions",
   cancel: "/v1/cancel",
+  chatControl: "/v1/chat/completions/control",
   stream: (requestId: string) => `/v1/stream/${encodeURIComponent(requestId)}`,
   streamPoll: (requestId: string) =>
     `/v1/stream/${encodeURIComponent(requestId)}/poll`,
@@ -289,6 +290,15 @@ export function cancelGeneration(requestId: string | null | undefined): void {
   }
 }
 
+/** Has a model that is still thinking go on to its answer. */
+export async function endThought(id: string): Promise<void> {
+  const { success, message } = await postJson<{ success: boolean; message?: string }>(
+    routes.chatControl,
+    { id, action: "reasoning_end" },
+  );
+  if (!success) throw new Error(message || "The thought could not be ended.");
+}
+
 // --------------------------------------------------------------------
 // Streaming chat
 // --------------------------------------------------------------------
@@ -365,6 +375,8 @@ export type ChatRequest = {
    * default applies; `0` ends the thought as soon as it opens.
    */
   reasoning_budget_tokens?: number;
+  /** llama.cpp's: allows `endThought` on this stream. */
+  reasoning_control?: boolean;
   /**
    * llama.cpp's field: render the trailing assistant message as a turn
    * still being written, so the model carries on from where it stopped
