@@ -508,9 +508,9 @@ impl ToolCallFormat {
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
             | ToolCallFormat::Solar
-            | ToolCallFormat::Olala
-            | ToolCallFormat::FunctionaryV32 => true,
+            | ToolCallFormat::Olala => true,
             ToolCallFormat::Qwen25
+            | ToolCallFormat::FunctionaryV32
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
             | ToolCallFormat::Qwen3Coder
