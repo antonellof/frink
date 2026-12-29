@@ -1,6 +1,6 @@
 //! `frink inspect`: what a checkpoint is, from its header alone.
 
-use frink_gguf::{ShardedGguf, TensorSource};
+use frink_gguf::ShardedGguf;
 
 /// Tensors printed before the rest are only counted.
 const SHOWN: usize = 20;
