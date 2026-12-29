@@ -329,6 +329,13 @@
    "thought": "Hm",
    "in": "content",
    "text": "Ok.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"c1\"><name>put</name><arguments>{\"text\": \"a b\", \"ok\": true}</arguments></call></toolcalls><|channel_end|>"
-  }
- ]
+  },
+    {
+      "name": "functionary v3.2",
+      "template": "meetkai-functionary-medium-v3.2",
+      "format": "functionary_v3_2",
+      "in": "content",
+      "text": "Ok > 1, >> 2."
+    }
+  ]
 }

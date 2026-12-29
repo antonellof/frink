@@ -297,6 +297,22 @@
       "reasoning": "olala",
       "prompt": "<|channel_start|>analysis<|content|>",
       "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Ok.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"c1\"><name>put</name><arguments>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}</arguments></call><call id=\"c2\"><name>put</name><arguments>{\"text\": \"b\"}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "functionary v3.2",
+      "template": "meetkai-functionary-medium-v3.2",
+      "format": "functionary_v3_2",
+      "reasoning": null,
+      "prompt": ">>>",
+      "output": "put\n{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}"
+    },
+    {
+      "name": "functionary v3.2, text",
+      "template": "meetkai-functionary-medium-v3.2",
+      "format": "functionary_v3_2",
+      "reasoning": null,
+      "prompt": ">>>",
+      "output": "all\nOk > 1, >> 2."
     }
   ]
 }

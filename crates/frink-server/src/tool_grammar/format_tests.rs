@@ -28,6 +28,7 @@ use crate::{ApiError, ToolDef, ToolFunctionDef};
 fn prompt_of(format: ToolCallFormat) -> &'static str {
     match format {
         ToolCallFormat::GptOss => harmony::PROMPT,
+        ToolCallFormat::FunctionaryV32 => crate::policy::parser::recipient::PROMPT,
         ToolCallFormat::Olala => "<|im_start|>assistant<|channel_start|>analysis<|content|>",
         ToolCallFormat::Gemma4 => gemma::PROMPT,
         _ => "",
@@ -83,7 +84,7 @@ const EXPECTED_ARGUMENTS: &str = r#"{"city":"Rome","days":3}"#;
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 29] = [
+const EVERY_FORMAT: [ToolCallFormat; 30] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -105,6 +106,7 @@ const EVERY_FORMAT: [ToolCallFormat; 29] = [
     ToolCallFormat::FunctionaryV31,
     ToolCallFormat::Solar,
     ToolCallFormat::Olala,
+    ToolCallFormat::FunctionaryV32,
     ToolCallFormat::MiniCpm5,
     ToolCallFormat::JsonList(Wrapper::Apriel),
     ToolCallFormat::JsonList(Wrapper::NemotronNano2),
@@ -185,6 +187,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
                     | ToolCallFormat::FunctionaryV31
                     | ToolCallFormat::Solar
                     | ToolCallFormat::Olala
+                    | ToolCallFormat::FunctionaryV32
                     | ToolCallFormat::MiniCpm5
             ) {
             OutputPosture::resolve_full(own, format, "")
@@ -269,13 +272,16 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
                 | ToolCallFormat::GptOss
                 | ToolCallFormat::Gemma4
                 | ToolCallFormat::Olala
+                | ToolCallFormat::FunctionaryV32
         );
         assert_eq!(any.is_awaiting_trigger(), !eager, "{format:?}");
         assert!(!any.allows_eog(), "{format:?}: nothing has been called yet");
         let mut prose = (*any).clone();
         // A forced gpt-oss or Gemma 4 turn has no text but its thought.
         let text = match format {
-            ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => sample.prose,
+            ToolCallFormat::GptOss | ToolCallFormat::Gemma4 | ToolCallFormat::FunctionaryV32 => {
+                sample.prose
+            }
             _ => "I do not think a tool is needed here.",
         };
         prose
