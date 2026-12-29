@@ -4,6 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ApiError, getJson, postJson, routes, type Inventory } from "@/lib/api";
 import { loadBody } from "@/lib/model-files";
+import { marks, setMarks, used } from "@/lib/model-marks";
 
 /** How often the inventory is read again while a load is in flight. */
 const LOAD_POLL_MS = 1000;
@@ -54,8 +55,10 @@ export function useModels(onSwitched: () => Promise<void>) {
         return;
       }
       const loaded = entry?.state === "loaded" || inv.active === loading;
-      if (loaded) await onSwitched();
-      else
+      if (loaded) {
+        setMarks(used(marks(), loading));
+        await onSwitched();
+      } else
         setError(
           entry?.state === "error"
             ? (entry.error ?? `Loading ${loading} failed.`)

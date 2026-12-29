@@ -45,6 +45,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Chats can be pinned, archived, grouped and searched** (#1068), and a message
   deleted, in Studio and through `/v1/conversations`: `pinned`, `archived`,
   `group`, `?q=` and `/messages/{message_id}/delete`.
+- **Models can be starred or hidden** (#1068) in Studio's model menu, which also
+  lists the last ones used. A model's name on the Models screen opens its
+  details, with the chat template of the loaded one.
 
 ## [0.87.0] - 2026-12-29
 

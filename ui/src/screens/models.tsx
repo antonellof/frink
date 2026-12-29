@@ -29,16 +29,19 @@
 // only present in builds that have it; a 404 renders as a plain
 // explanation rather than as a broken table.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Boxes,
   CloudDownload,
+  Eye,
+  EyeOff,
   Loader2,
   RefreshCw,
   Search,
+  Star,
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
@@ -54,6 +57,7 @@ import { Field, Input } from "@/components/ui/field";
 import { EmptyState, Notice, Skeleton } from "@/components/ui/feedback";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableScroll, Td, Th, Tr } from "@/components/ui/table";
+import { ModelDetails } from "@/components/model-details";
 import { Page, PageHeader } from "@/components/page";
 import {
   ApiError,
@@ -73,6 +77,7 @@ import {
   isNum,
 } from "@/lib/format";
 import { fileKindOf, loadBody, projectorFor } from "@/lib/model-files";
+import { marks, onMarksChange, setMarks, toggled } from "@/lib/model-marks";
 import { parseHfSource } from "@/lib/hf-source";
 import { cn } from "@/lib/utils";
 
@@ -242,6 +247,9 @@ export function ModelsScreen() {
   const [queueing, setQueueing] = useState(false);
   const [loadingId, setLoadingId] = useState<string | null>(null);
 
+  const kept = useSyncExternalStore(onMarksChange, marks);
+  const [detailsId, setDetailsId] = useState<string | null>(null);
+
   const refresh = useCallback(async () => {
     try {
       const [models, taskList] = await Promise.all([
@@ -381,6 +389,7 @@ export function ModelsScreen() {
     (t) => t.status === "queued" || t.status === "running",
   );
   const lastFailed = tasks.find((t) => t.status === "error") ?? null;
+  const details = inventory?.models.find((m) => m.id === detailsId);
   const needle = filter.trim().toLowerCase();
   const visible = (inventory?.models ?? [])
     .filter(
@@ -594,8 +603,27 @@ export function ModelsScreen() {
                   return (
                     <Tr key={entry.id}>
                       <Td mono className="max-w-[22rem]">
-                        <span className="block truncate" title={entry.path}>
-                          {entry.id}
+                        <span className="flex items-center gap-1">
+                          {kind === "model" ? (
+                            <button
+                              type="button"
+                              aria-pressed={kept.starred.includes(entry.id)}
+                              aria-label={`Star ${entry.id}`}
+                              title="Starred models come first in the chat's menu"
+                              className="shrink-0 rounded p-0.5 text-faint hover:text-fg aria-pressed:text-fg"
+                              onClick={() => setMarks(toggled(marks(), "starred", entry.id))}
+                            >
+                              <Star className={cn("size-3.5", kept.starred.includes(entry.id) && "fill-current")} />
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            title={entry.path}
+                            className="truncate text-left hover:underline"
+                            onClick={() => setDetailsId(entry.id)}
+                          >
+                            {entry.id}
+                          </button>
                         </span>
                         {kind !== "model" || projector ? (
                           <span
@@ -631,7 +659,23 @@ export function ModelsScreen() {
                       <Td>
                         <StateBadge entry={entry} activeId={active} />
                       </Td>
-                      <Td className="text-right">
+                      <Td className="text-right whitespace-nowrap">
+                        {kind === "model" && entry.id !== active ? (
+                          <Button
+                            variant="ghost"
+                            size="iconSm"
+                            aria-pressed={kept.hidden.includes(entry.id)}
+                            aria-label={`Hide ${entry.id} from the chat's menu`}
+                            title={
+                              kept.hidden.includes(entry.id)
+                                ? "Hidden from the chat's menu. Press to show it"
+                                : "Hide from the chat's menu"
+                            }
+                            onClick={() => setMarks(toggled(marks(), "hidden", entry.id))}
+                          >
+                            {kept.hidden.includes(entry.id) ? <EyeOff /> : <Eye className="opacity-40" />}
+                          </Button>
+                        ) : null}
                         {entry.id === active ? (
                           <Button
                             variant="default"
@@ -674,7 +718,14 @@ export function ModelsScreen() {
           .
         </CardFooter>
       </Card>
-
+      {details ? (
+        <ModelDetails
+          entry={details}
+          models={inventory?.models ?? []}
+          isActive={details.id === active}
+          onClose={() => setDetailsId(null)}
+        />
+      ) : null}
     </Page>
   );
 }

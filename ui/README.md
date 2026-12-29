@@ -66,7 +66,8 @@ the model changes; the system prompt stays.
 
 **Models.** The inventory the server can see, with the loaded checkpoint
 marked and those that read images named. It loads, unloads, installs and
-removes.
+removes. Press a name for its details. A star puts a model first in the chat's
+menu and the eye takes it out; both are kept in this browser.
 
 <img src="../docs/assets/studio-models.webp" alt="Models" width="100%" />
 
