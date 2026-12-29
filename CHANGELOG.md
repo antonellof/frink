@@ -53,6 +53,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **`/compact` summarises a chat** (#1068) to free its context: the model goes on
   from the summary and the last exchanges, and deleting the summary undoes it.
 - **Titles written by the model** (#1068), off by default, in Settings.
+- **An answer goes on when you open another chat or screen** (#1068). It is
+  saved in its chat, or picked up where it is when you come back.
 
 ## [0.87.0] - 2026-12-29
 

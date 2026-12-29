@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { NavLink } from "react-router";
 import {
@@ -7,6 +7,7 @@ import {
   Download,
   Ellipsis,
   Folder,
+  Loader2,
   Pencil,
   Pin,
   PinOff,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { conversationLabel, type ConversationSummary, type Filing } from "@/lib/conversations";
 import { cn } from "@/lib/utils";
+import { background } from "@/screens/chat/runs";
 
 /** The store refuses a longer one. */
 const MAX_TITLE = 200;
@@ -49,6 +51,7 @@ export function ConversationRow({
   onTick: () => void;
 }) {
   const label = conversationLabel(entry);
+  const isAnswering = useSyncExternalStore(background.subscribe, background.running).has(entry.id);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<"name" | "group" | null>(null);
   // Deleting cannot be undone, so it takes a second press.
@@ -124,6 +127,12 @@ export function ConversationRow({
             : "text-muted hover:bg-inset/60 hover:text-fg",
         )}
       >
+        {isAnswering ? (
+          <Loader2
+            className="mr-1.5 inline size-3 animate-spin text-faint"
+            aria-label="An answer is being written"
+          />
+        ) : null}
         {label}
         {entry.snippet ? (
           <span className="block truncate text-2xs font-normal text-faint">{entry.snippet}</span>

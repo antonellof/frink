@@ -33,6 +33,7 @@ import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
 import { MODEL_KEY, SYSTEM_KEY } from "@/lib/chat-context";
 import { COMPACTED_KEY, cutForSummary, SUMMARY_REQUEST, summaryKeeps } from "@/lib/compact";
+import { SharedRun } from "@/lib/background";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
 import { customFields, prefs } from "@/lib/prefs";
@@ -41,6 +42,7 @@ import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
 import type { ThinkWire } from "@/lib/think-gears";
 import { useLatest } from "@/lib/use-latest";
+import { show, type Run } from "@/screens/chat/runs";
 import { attachmentAdapter, readImage } from "@/screens/chat/read-file";
 
 /** Not re-exported by the react package under its own name. */
@@ -299,11 +301,29 @@ export type ChatDeps = {
   onTransport: (transport: Transport) => void;
 };
 
-function makeAdapter(
-  deps: Omit<ChatDeps, "imageRefusal" | "onFileError">,
-): ChatModelAdapter {
+type RunDeps = Omit<ChatDeps, "imageRefusal" | "onFileError">;
+type Asked = Pick<ChatModelRunOptions, "messages" | "abortSignal" | "runConfig">;
+
+/** The answer is made apart from the thread that shows it, so that it can
+ * outlive it (`lib/background.ts`). */
+function makeAdapter(deps: RunDeps): ChatModelAdapter {
+  const { answer } = answers(deps);
   return {
     async *run({ messages, abortSignal, runConfig }) {
+      yield* show(
+        new SharedRun((signal, run) => answer({ messages, abortSignal: signal, runConfig }, run)),
+        abortSignal,
+      );
+    },
+  };
+}
+
+function answers(deps: RunDeps) {
+  return {
+    async *answer(
+      { messages, abortSignal, runConfig }: Asked,
+      run: Run,
+    ): AsyncGenerator<ChatModelRunResult, void> {
       const asked = messages.filter((message) => message.role === "user").at(-1);
       const request = imageRequestIn(asked?.metadata.custom);
       const cut = runConfig.custom?.summarise ? cutForSummary(toTurns(messages)) : null;
@@ -378,8 +398,9 @@ function makeAdapter(
           onToken: (token) => tokens.push({ kind: "text", text: token }),
           onReasoning: (token) =>
             tokens.push({ kind: "reasoning", text: token }),
-          onStall: deps.onStall,
-          onTransport: deps.onTransport,
+          // Said over the chat on screen, which may be another one.
+          onStall: (ms) => run.watched && deps.onStall(ms),
+          onTransport: (transport) => run.watched && deps.onTransport(transport),
         },
       )
         .then((r) => {
