@@ -79,6 +79,12 @@ pub trait Drafter {
     fn accepted(&mut self, agreed: usize) {
         let _ = agreed;
     }
+
+    /// How many tokens of the last proposal the target agreed with, after
+    /// every round that had one.
+    fn accepted(&mut self, agreed: usize) {
+        let _ = agreed;
+    }
 }
 
 /// A drafter whose blocks shorter than `n_min` are dropped, llama.cpp's
@@ -103,6 +109,9 @@ impl<D: Drafter + ?Sized> Drafter for MinDraft<'_, D> {
     }
     fn observe_target(&mut self, start_pos: usize, tokens: &[usize], features: &[Vec<f32>]) {
         self.inner.observe_target(start_pos, tokens, features);
+    }
+    fn accepted(&mut self, agreed: usize) {
+        self.inner.accepted(agreed);
     }
     fn accepted(&mut self, agreed: usize) {
         self.inner.accepted(agreed);
