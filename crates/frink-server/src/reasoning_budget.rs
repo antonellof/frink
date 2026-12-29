@@ -331,6 +331,33 @@ mod tests {
         }
     }
 
+    /// K2 Horizon's thought ends at the closer of its effort, which is the one
+    /// forced, at `high`'s, and at a section of calls.
+    ///
+    /// Sabotage, each red: in `armed`, leave out `in_prompt`; leave out
+    /// `other_closer`.
+    #[test]
+    fn a_k2_horizon_thought_is_closed_with_the_tag_of_its_effort() {
+        use crate::policy::parser::k2_horizon::Effort;
+        let armed = ReasoningBudget::Requested(40, None)
+            .armed(
+                Some(ReasoningFormat::K2Horizon(Effort::High)),
+                "<|ifm|im_start|>assistant\n<ifm|think_fast>\n",
+                encode,
+                false,
+            )
+            .unwrap();
+        let ReasoningBudget::Armed(plan, _) = armed else {
+            panic!("{armed:?}");
+        };
+        assert_eq!(plan.forced, encode("</ifm|think_fast>"));
+        assert_eq!(
+            plan.end_seqs,
+            ["</ifm|think_fast>", "</ifm|think>", "<ifm|tool_calls>"].map(encode)
+        );
+        assert_eq!(plan.prefill, encode("<ifm|think_fast>\n"));
+    }
+
     /// The plan for a marker family: the opener arms, the closer both
     /// ends and is forced, and a prompt that opened the block feeds its
     /// tail as prefill.
