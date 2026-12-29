@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-29
+
 ### Added
 
 - A DFlash2 draft beside a Muse Glimmer target is held to libllama's rounds on
