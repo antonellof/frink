@@ -19,6 +19,18 @@ pub(crate) fn prompt_from_messages(
     tools: &[ToolDef],
     extra: serde_json::Map<String, serde_json::Value>,
 ) -> Result<prompt_input::RenderedPrompt, ApiError> {
+    hinted_prompt(messages, template, tools, extra, None)
+}
+
+/// [`prompt_from_messages`], with `hint` ([`crate::prompt_hint`]) at the end
+/// of the last user message.
+pub(crate) fn hinted_prompt(
+    messages: &[ChatMessage],
+    template: &chat_template::PromptTemplate,
+    tools: &[ToolDef],
+    extra: serde_json::Map<String, serde_json::Value>,
+    hint: Option<&str>,
+) -> Result<prompt_input::RenderedPrompt, ApiError> {
     use crate::policy::parser::k2_horizon;
     let (key, unread) = k2_horizon::CALL_FORMAT;
     if !tools.is_empty()
@@ -31,7 +43,7 @@ pub(crate) fn prompt_from_messages(
         )));
     }
     let rendered = if tools.is_empty() || template.handles_tools() {
-        template.render_split(messages, tools, extra)
+        template.render_split(messages, tools, extra, hint)
     } else {
         let mut with_preamble = Vec::with_capacity(messages.len() + 1);
         with_preamble.push(ChatMessage {
@@ -42,7 +54,7 @@ pub(crate) fn prompt_from_messages(
             reasoning_content: None,
         });
         with_preamble.extend_from_slice(messages);
-        template.render_split(&with_preamble, &[], extra)
+        template.render_split(&with_preamble, &[], extra, hint)
     };
     rendered
         .map(|(text, at)| prompt_input::RenderedPrompt::new(text, at))

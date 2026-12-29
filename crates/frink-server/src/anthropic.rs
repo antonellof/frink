@@ -835,6 +835,7 @@ fn prepare_prompt(prompt: &PromptFields, max_tokens: usize) -> Result<Prepared, 
         // the shared renderer by default now (`continuation`): this
         // lowering says nothing and gets the one rule every route gets.
         continue_final_message: Default::default(),
+        prompt_hints: None,
         reasoning_budget_tokens,
         // llama.cpp's Anthropic lowering passes neither through
         // (`server-chat.cpp:600-605`); only `extra_params` would, and

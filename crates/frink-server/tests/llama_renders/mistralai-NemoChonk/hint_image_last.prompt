@@ -1,0 +1,3 @@
+<s>[AVAILABLE_TOOLS][{"type": "function", "function": {"name": "get_weather", "description": "Weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]Look<__media__>
+
+Tool calling is disabled for this response. Answer the user directly. If you need a tool to answer, say that you cannot access it.[/INST]

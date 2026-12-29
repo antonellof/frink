@@ -126,6 +126,16 @@ impl Reshape {
         messages: &mut Vec<Value>,
         kwargs: &Map<String, Value>,
     ) -> Result<(), String> {
+        self.apply_hinted(messages, kwargs, None)
+    }
+
+    /// [`Reshape::apply`], with `hint` at the end of the last user message.
+    pub fn apply_hinted(
+        &self,
+        messages: &mut Vec<Value>,
+        kwargs: &Map<String, Value>,
+        hint: Option<&str>,
+    ) -> Result<(), String> {
         if self.trim {
             trim_all_content(messages);
         }
@@ -135,6 +145,9 @@ impl Reshape {
         }
         if self.object_arguments {
             parse_arguments(messages)?;
+        }
+        if let Some(hint) = hint {
+            add_hint(messages, hint);
         }
         match self.family {
             Some(Family::Apertus15) => apertus_1_5(messages),
@@ -146,6 +159,26 @@ impl Reshape {
             None => {}
         }
         Ok(())
+    }
+}
+
+/// `common_chat_tool_choice::apply_prompt_hint`.
+fn add_hint(messages: &mut [Value], hint: &str) {
+    let user = messages.iter_mut().rfind(|m| m["role"] == "user");
+    let text = match user.and_then(|m| m.get_mut("content")) {
+        Some(Value::Array(parts)) => {
+            if parts.last().is_none_or(|part| part["type"] != "text") {
+                parts.push(json!({"type": "text", "text": ""}));
+            }
+            parts.last_mut().map(|part| &mut part["text"])
+        }
+        content => content,
+    };
+    if let Some(Value::String(text)) = text {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(hint);
     }
 }
 

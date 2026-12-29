@@ -23,8 +23,7 @@ use crate::reasoning_budget;
 use crate::response_cache::{self, CacheKey};
 use crate::tool_grammar;
 use crate::{
-    grammar_request, prompt_from_messages, unsupported_feature, ApiError, ChatCompletionRequest,
-    ChatMessage, ToolDef,
+    grammar_request, unsupported_feature, ApiError, ChatCompletionRequest, ChatMessage, ToolDef,
 };
 
 impl ChatCompletionRequest {
@@ -71,7 +70,14 @@ impl ChatCompletionRequest {
         served_model: &str,
     ) -> Result<crate::prompt_input::RenderedPrompt, ApiError> {
         match self.continue_final_message.resolve(history) {
-            None => prompt_from_messages(history, template, tools, kwargs),
+            None => {
+                let hints =
+                    !self.tools.is_empty() && crate::prompt_hint::enabled(self.prompt_hints);
+                let hint = hints
+                    .then(|| crate::prompt_hint::hint(self.tool_choice.as_ref()))
+                    .flatten();
+                crate::chat_prompt::hinted_prompt(history, template, tools, kwargs, hint.as_deref())
+            }
             Some((mode, implied)) => continuation::prompt_continuing_final_message(
                 history,
                 template,
