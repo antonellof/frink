@@ -152,8 +152,8 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   head: [
-    ["link", { rel: "icon", type: "image/webp", href: "/frink/frink-logo.webp" }],
-    ["meta", { name: "theme-color", content: "#c2410c" }],
+    ["link", { rel: "icon", type: "image/svg+xml", href: "/frink/favicon.svg" }],
+    ["meta", { name: "theme-color", content: "#026786" }],
   ],
   markdown: {
     // GitHub's names for headings, so that a link works in both places.
@@ -194,7 +194,6 @@ export default defineConfig({
     server: { fs: { allow: [root] } },
   },
   themeConfig: {
-    logo: "/frink-logo.webp",
     nav: [
       { text: "Docs", link: "/guide/introduction", activeMatch: "^/guide/" },
       { text: "Reference", link: "/reference/cli", activeMatch: "^/reference/" },
