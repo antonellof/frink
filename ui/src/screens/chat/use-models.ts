@@ -76,9 +76,10 @@ export function useModels(onSwitched: () => Promise<void>) {
     };
   }, [loading, refresh, onSwitched]);
 
-  /** Load `id`. Tells whether the model is in and is the one answering. */
+  /** Load `id`. `accepted` runs when the server has taken the request; the
+   * promise tells whether the model is in and is the one answering. */
   const swap = useCallback(
-    async (id: string): Promise<boolean> => {
+    async (id: string, accepted?: () => void): Promise<boolean> => {
       setError(null);
       try {
         await postJson(routes.adminModelsLoad, loadBody(id, inventory?.models ?? []));
@@ -87,6 +88,7 @@ export function useModels(onSwitched: () => Promise<void>) {
         return false;
       }
       setLoading(id);
+      accepted?.();
       return new Promise((resolve) => {
         waiting.current?.(false);
         waiting.current = resolve;

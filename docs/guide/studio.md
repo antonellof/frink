@@ -23,8 +23,7 @@ elsewhere, start it with `FRINK_BACKEND=http://host:port npm run dev`.
 
 ## Chat
 
-The model that answers is chosen in the message box: the list stays open while
-another one loads, until you close it. The ring beside it shows how
+The model that answers is chosen in the message box, and the ring beside it shows how
 full its context is. Press the ring for the token counts and average speeds. `+` adds text files, and pictures when the model reads them; so
 does a paste or a drop. The light bulb sets how long a model may
 think first, and is grey for one that does not.
