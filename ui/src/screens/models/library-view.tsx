@@ -17,7 +17,7 @@ import { sortedModels, type LibrarySort } from "@/lib/model-list";
 import { marks, onMarksChange, setMarks, toggled } from "@/lib/model-marks";
 import type { Library } from "@/lib/use-library";
 import { cn } from "@/lib/utils";
-import { FitBar, Monogram, Picker, Speed } from "@/screens/models/parts";
+import { FitBar, ModelTile, Picker, Speed } from "@/screens/models/parts";
 
 const SORTS: Record<LibrarySort, string> = {
   name: "By name",
@@ -98,7 +98,7 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
           isActive ? "border-ink/60" : "border-line",
         )}
       >
-        <Monogram name={entry.id} />
+        <ModelTile name={entry.id} />
         <div className="min-w-48 flex-1">
           <div className="flex items-center gap-2">
             <button

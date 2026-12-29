@@ -26,6 +26,8 @@ export type RepoFiles = {
   quants: Quant[];
   /** The kind of draft model beside it, which makes its answers faster. */
   draft: string | null;
+  /** Its builds in a format Frink cannot run, by that format. */
+  unread: string[];
 };
 
 /** One build of a model: a file, or the parts it is cut into. */
@@ -64,7 +66,9 @@ export function parseRepos(answer: unknown): HubRepo[] {
     const id = typeof m?.id === "string" ? m.id : "";
     const [owner, name] = id.split("/");
     if (!owner || !name) return [];
-    const gguf = m.gguf ?? {};
+    // What is said of a repo is read from one of its files, and that can be
+    // the draft: then nothing is known of the model.
+    const gguf = DRAFTS[m.gguf?.architecture] ? {} : (m.gguf ?? {});
     return [
       {
         id,
@@ -82,7 +86,7 @@ export function parseRepos(answer: unknown): HubRepo[] {
   });
 }
 
-const QUANT = /(?:^|[-_.])((?:ud-|i1-)?(?:i?q\d[a-z0-9_]*|tq\d[a-z0-9_]*|mxfp\d|bf16|f16|f32|fp16))(?=[-_.]|$)/gi;
+const QUANT = /(?:^|[-_.])((?:ud-|i1-)?(?:(?:i|p|t|pt)?q\d[a-z0-9_]*|mxfp\d|nvfp\d|bf16|f16|f32|fp16))(?=[-_.]|$)/gi;
 const PART = /-\d{5}-of-(\d{5})\.gguf$/i;
 
 const DRAFTS: Record<string, string> = {
@@ -95,14 +99,22 @@ const DRAFTS: Record<string, string> = {
 };
 
 /** Drafts are named by their first word: `mtp-Model-Q8_0.gguf`. A model
- * with `MTP` further on in its name is a whole model. */
-const draftKind = (path: string): string | null =>
-  DRAFTS[/^([a-z0-9]+)[-_.]/i.exec(path)?.[1].toLowerCase() ?? ""] ?? null;
+ * with `MTP` further on in its name is a whole model; the others are kinds
+ * of draft wherever they stand. */
+function draftKind(path: string): string | null {
+  const [first, ...rest] = path.toLowerCase().split(/[-_.]/);
+  const kind = [first, ...rest.filter((word) => word !== "mtp" && word !== "draft")].find((word) => DRAFTS[word]);
+  return kind ? DRAFTS[kind] : null;
+}
+
+/** The formats `GgmlType` names and has no kernel for. */
+const UNREAD = /(?:^|[-_.])((?:p?q2|q1|tq[12])_0|nvfp4)(?=[-_.]|$)/i;
 
 export function parseFiles(answer: unknown): RepoFiles {
   const paths: string[] = Array.isArray(answer) ? answer.map((f) => String(f?.path ?? "")) : [];
   const draft = paths.filter((p) => /^[^/]+\.gguf$/i.test(p)).map(draftKind).find(Boolean) ?? null;
-  return { quants: parseQuants(answer), draft };
+  const unread = paths.flatMap((p) => (p.includes("/") ? [] : (UNREAD.exec(p)?.[1].toUpperCase() ?? [])));
+  return { quants: parseQuants(answer), draft, unread: [...new Set(unread)] };
 }
 
 /** The builds in a repo's file list, smallest first. A folder's files are
@@ -114,7 +126,7 @@ export function parseQuants(answer: unknown): Quant[] {
     const path = typeof f?.path === "string" ? f.path : "";
     if (!/\.gguf$/i.test(path) || path.includes("/") || !isNum(f.size)) continue;
     // Its helpers: a projector, an adapter, the data a quantiser reads, a draft.
-    if (/mmproj|imatrix|[-_.]lora[-_.]/i.test(path) || draftKind(path)) continue;
+    if (/mmproj|imatrix|[-_.]lora[-_.]/i.test(path) || draftKind(path) || UNREAD.test(path)) continue;
     const stem = path.replace(PART, "").replace(/\.gguf$/i, "");
     const name = [...stem.matchAll(QUANT)].at(-1)?.[1].toUpperCase() ?? stem;
     const parts = Number(PART.exec(path)?.[1] ?? 1);

@@ -1,12 +1,23 @@
 // What a model's card and a model's row are both made of.
 
 import type { ReactNode } from "react";
+import { ModelIcon } from "@/components/model-icon";
+import { Select } from "@/components/ui/select";
 import { fitOf, type Host } from "@/lib/machine";
 import { fmtNum } from "@/lib/format";
 import { estimate, type Sample } from "@/lib/speed";
 import { cn } from "@/lib/utils";
 
-/** A tile with a model's first letters, told apart without anyone's logo. */
+/** A model's tile: its maker's icon, or its first letters. */
+export function ModelTile({ name }: { name: string }) {
+  return (
+    <ModelIcon model={name} className="size-9 rounded-lg border border-line">
+      <Monogram name={name} />
+    </ModelIcon>
+  );
+}
+
+/** A tile with the first letters of a name. */
 export function Monogram({ name }: { name: string }) {
   const letters = name.replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2);
   return (
@@ -80,13 +91,12 @@ export function Picker<T extends string>({
   children: ReactNode;
 }) {
   return (
-    <select
+    <Select
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value as T)}
-      className="h-9 rounded-lg border border-line bg-raised px-2.5 text-sm text-fg hover:border-line-strong"
     >
       {children}
-    </select>
+    </Select>
   );
 }

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
 import type { Command } from "@/lib/commands";
 import { onPrefsChange, prefs } from "@/lib/prefs";
@@ -47,19 +48,20 @@ function Choice({
   onChange: (next: string) => void;
 }) {
   return (
-    <select
+    <Select
+      small
       aria-label={label}
       title={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="mr-1.5 border-l border-line bg-transparent pl-2 text-2xs text-muted outline-none"
+      className="mr-1.5 border-l border-line pl-2"
     >
       {options.map(([id, text]) => (
         <option key={id} value={id}>
           {text}
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 

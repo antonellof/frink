@@ -10,6 +10,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { ModelIcon } from "@/components/model-icon";
 import { ModelLabel } from "@/components/model-label";
 import { Button } from "@/components/ui/button";
 import { fmtBytes } from "@/lib/format";
@@ -109,7 +110,9 @@ export function ModelSwitcher({
           ) : imageOn ? (
             <ImagePlus className="size-3.5 shrink-0" aria-label="Creating images with" />
           ) : (
-            <Box className="size-3.5 shrink-0" aria-hidden />
+            <ModelIcon model={active ?? ""} className="size-3.5 rounded-sm">
+              <Box className="size-3.5 shrink-0" aria-hidden />
+            </ModelIcon>
           )}
           <ModelLabel id={loading ?? ((imageOn ? imageModel || "Image server" : active) || "No model")} />
         </button>
@@ -195,6 +198,9 @@ export function ModelSwitcher({
                             ) : (
                               <Check className={cn("size-4 shrink-0", !isActive && "invisible")} />
                             )}
+                            <ModelIcon model={entry.id} className="size-6 rounded-md border border-line">
+                              <Box className="size-6 shrink-0 p-1 text-faint" aria-hidden />
+                            </ModelIcon>
                             <span className="min-w-0 flex-1">
                               <ModelLabel id={entry.id} className="text-sm" />
                               <span className="mt-0.5 block truncate text-xs text-faint">

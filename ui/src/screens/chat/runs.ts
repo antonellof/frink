@@ -16,7 +16,9 @@ export const background = new Background<ChatModelRunResult>(
     // A failed answer is not saved from a thread either.
     if (run.error || !run.latest) return;
     const id = `bg-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const item = { parentId, message: { ...run.latest, id, role: "assistant" } };
+    // A thread gives an answer stopped in it this status; nothing did here.
+    const status = run.stopped ? { status: { type: "incomplete", reason: "cancelled" } } : {};
+    const item = { parentId, message: { ...run.latest, ...status, id, role: "assistant" } };
     const answer = { headId: id, messages: [item] } as unknown as ExportedRepository;
     await updateConversation(chat, {
       append: pendingAppend(answer, new Set([parentId])).messages,

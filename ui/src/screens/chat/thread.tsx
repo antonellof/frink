@@ -25,6 +25,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ModelIcon } from "@/components/model-icon";
 import { ModelLabel } from "@/components/model-label";
 import { Progress } from "@/components/ui/progress";
 import { ImageView } from "@/components/ui/image-view";
@@ -43,6 +44,7 @@ import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, type ComposerProps } from "@/screens/chat/composer";
 import { EditComposer } from "@/screens/chat/edit-composer";
 import { GalleryContext } from "@/screens/chat/gallery-context";
+import { MessageMenu } from "@/screens/chat/message-menu";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
@@ -251,7 +253,9 @@ function StatLine() {
     >
       {typeof model === "string" ? (
         <span className="flex h-6 min-w-0 items-center gap-1.5 rounded-md bg-inset/60 px-1.5">
-          <Box className="size-3.5 shrink-0" aria-hidden />
+          <ModelIcon model={model} className="size-3.5 rounded-sm">
+            <Box className="size-3.5 shrink-0" aria-hidden />
+          </ModelIcon>
           <ModelLabel id={model} quant />
         </span>
       ) : null}
@@ -352,13 +356,14 @@ function Bubble() {
 }
 
 const UserMessage: FC = () => (
+  <MessageMenu>
   <MessagePrimitive.Root className="group flex w-full flex-col items-end gap-1 pt-4">
     <div className="flex max-w-full flex-wrap justify-end gap-2 empty:hidden">
       <MessagePrimitive.Attachments components={{ Attachment: MessageAttachment }} />
     </div>
     <Bubble />
     <PromptLine />
-    <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+    <div data-commands className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
       <BranchPicker />
       <ActionBarPrimitive.Root>
         <ActionBarPrimitive.Copy asChild>
@@ -375,6 +380,7 @@ const UserMessage: FC = () => (
       <TurnButtons />
     </div>
   </MessagePrimitive.Root>
+  </MessageMenu>
 );
 
 /** An answer as the model wrote it, its Markdown not drawn. */
@@ -395,6 +401,7 @@ const AssistantMessage: FC = () => {
       </MessagePrimitive.Root>
     );
   return (
+    <MessageMenu>
     <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
       <div className="min-w-0">
         <ToolSteps />
@@ -419,7 +426,7 @@ const AssistantMessage: FC = () => {
       <LiveRate />
       <StatLine />
 
-      <div className="mt-1 -ml-1.5 flex items-center gap-0.5">
+      <div data-commands className="mt-1 -ml-1.5 flex items-center gap-0.5">
         <ActionBarPrimitive.Root
           hideWhenRunning
           autohide="not-last"
@@ -452,6 +459,7 @@ const AssistantMessage: FC = () => {
         <BranchPicker />
       </div>
     </MessagePrimitive.Root>
+    </MessageMenu>
   );
 };
 

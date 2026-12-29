@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { NavLink } from "react-router";
 import {
@@ -11,15 +11,17 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Square,
   Trash2,
 } from "lucide-react";
+import { GroupInput } from "@/components/group-input";
+import { onChatCommand } from "@/lib/chat-commands";
 import { conversationLabel, type ConversationSummary, type Filing } from "@/lib/conversations";
 import { cn } from "@/lib/utils";
 import { background } from "@/screens/chat/runs";
 
 /** The store refuses a longer one. */
 const MAX_TITLE = 200;
-const MAX_GROUP = 60;
 
 const ITEM =
   "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-inset [&_svg]:size-3.5 [&_svg]:shrink-0";
@@ -56,26 +58,48 @@ export function ConversationRow({
   const [editing, setEditing] = useState<"name" | "group" | null>(null);
   // Deleting cannot be undone, so it takes a second press.
   const [sure, setSure] = useState(false);
+  const row = useRef<HTMLLIElement>(null);
 
-  if (editing) {
-    const isName = editing === "name";
-    const finish = (value: string) => {
-      setEditing(null);
-      const text = value.trim();
-      if (!isName && text !== (entry.group ?? "")) onFile({ group: text });
-      if (isName && text && text !== label) onRename(text);
-    };
+  // The keys for the open chat do what its menu does.
+  useEffect(() => {
+    if (!isActive) return;
+    return onChatCommand((command) => {
+      // The sidebar can be in the page twice, once out of sight.
+      if (command === "models" || !row.current?.offsetParent) return;
+      if (command === "rename") return setEditing("name");
+      setOpen(true);
+      setSure(true);
+    });
+  }, [isActive]);
+
+  if (editing === "group")
+    return (
+      <li>
+        <GroupInput
+          group={entry.group ?? undefined}
+          groups={groups}
+          onDone={(group) => {
+            setEditing(null);
+            if (group !== null && group !== (entry.group ?? "")) onFile({ group });
+          }}
+        />
+      </li>
+    );
+
+  if (editing === "name")
     return (
       <li>
         <input
           autoFocus
-          defaultValue={isName ? label : (entry.group ?? "")}
-          maxLength={isName ? MAX_TITLE : MAX_GROUP}
-          aria-label={isName ? "Chat name" : "Group"}
-          placeholder={isName ? undefined : "Group, or nothing for none"}
-          list={isName ? undefined : "chat-groups"}
+          defaultValue={label}
+          maxLength={MAX_TITLE}
+          aria-label="Chat name"
           onFocus={(e) => e.currentTarget.select()}
-          onBlur={(e) => finish(e.currentTarget.value)}
+          onBlur={(e) => {
+            setEditing(null);
+            const text = e.currentTarget.value.trim();
+            if (text && text !== label) onRename(text);
+          }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter") e.currentTarget.blur();
@@ -83,16 +107,8 @@ export function ConversationRow({
           }}
           className="h-8 w-full rounded-lg border border-line-strong bg-raised px-2 text-sm outline-none"
         />
-        {isName ? null : (
-          <datalist id="chat-groups">
-            {groups.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
-        )}
       </li>
     );
-  }
 
   if (ticked !== undefined)
     return (
@@ -115,7 +131,15 @@ export function ConversationRow({
   };
 
   return (
-    <li className="group relative">
+    <li
+      ref={row}
+      className="group relative"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setSure(false);
+        setOpen(true);
+      }}
+    >
       <NavLink
         to={`/ui/chat/${encodeURIComponent(entry.id)}`}
         onClick={onNavigate}
@@ -164,8 +188,14 @@ export function ConversationRow({
             // Focus would otherwise go back to the trigger and out of the
             // name being edited.
             onCloseAutoFocus={(e) => e.preventDefault()}
-            className="z-50 w-44 rounded-xl border border-line bg-raised p-1 shadow-pop data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+            className="z-50 w-48 rounded-xl border border-line bg-raised p-1 shadow-pop data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
           >
+            {isAnswering ? (
+              <button type="button" className={ITEM} onClick={act(() => background.stop(entry.id))}>
+                <Square />
+                Stop the answer
+              </button>
+            ) : null}
             <button type="button" className={ITEM} onClick={act(() => setEditing("name"))}>
               <Pencil />
               Rename
