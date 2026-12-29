@@ -353,6 +353,7 @@
       "reasoning": "command_r7b",
       "prompt": "",
       "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Ok.<|END_RESPONSE|>"
-    }
+    },
+    {"name": "hermes, its closer in a string", "template": "Qwen-Qwen3-0.6B", "format": "qwen25", "reasoning": "qwen3", "prompt": "", "output": "<tool_call>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"</tool_call>\\\" b\", \"ok\": true}}\n</tool_call>"}
   ]
 }

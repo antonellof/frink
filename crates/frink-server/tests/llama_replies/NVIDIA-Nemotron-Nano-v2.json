@@ -408,5 +408,27 @@
       "content": "<TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>",
       "calls": []
     }
+  },
+  "a closer in a string": {
+    "whole": {
+      "reasoning": "Hm.",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"R</TOOLCALL>x\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"R</TOOLCALL>x\"}"
+        }
+      ]
+    }
   }
 }

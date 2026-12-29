@@ -178,7 +178,7 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
             want = last;
         }
     }
-    assert_eq!(early, 19, "cuts read a newline early");
+    assert_eq!(early, 20, "cuts read a newline early");
     assert!(
         wrong.is_empty(),
         "{} differ\n{}",

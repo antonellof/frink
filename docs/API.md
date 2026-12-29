@@ -2102,8 +2102,8 @@ llama-server constrains them:
 
 - Inkling and Muse Glimmer: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- Templates whose calls frink does not read, such as Hy3,
-  Kimi K3 and Command R.
+- Templates whose calls frink does not read, such as Hy3 and
+  Kimi K3.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
