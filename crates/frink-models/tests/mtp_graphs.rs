@@ -100,7 +100,7 @@ fn assert_matches_libllama(name: &str, shown: bool) {
         assert_eq!(tokens, want.draft, "{name} round {r}: drafted tokens");
         for (i, (&(_, a), b)) in got.iter().zip(&want.scores).enumerate() {
             assert!(
-                (a - b).abs() <= SCORE_TOL,
+                (a - b).abs() <= common::tolerance(SCORE_TOL),
                 "{name} round {r} draft {i}: logit {a}, libllama's {b}"
             );
         }
@@ -134,4 +134,84 @@ fn a_block_shown_before_it_is_verified_drafts_the_same() {
     for name in FAMILIES {
         assert_matches_libllama(name, true);
     }
+}
+
+/// Plain greedy decoding of `n` tokens and the loop of `frink run` with the
+/// file's own head: both answers, and how many drafts the target kept.
+fn plain_and_drafted(name: &str, prompt: &[usize], n: usize) -> (Vec<usize>, Vec<usize>, usize) {
+    let target = load_graph_fixture(name);
+    let mut plain = Vec::new();
+    let mut kv = graph_caches(&target);
+    let mut logits = target.forward_batch(prompt, 0, &mut kv).pop().unwrap();
+    for pos in (prompt.len()..).take(n) {
+        let token = argmax(&logits);
+        plain.push(token);
+        logits = target.forward_token(token, pos, &mut kv);
+    }
+    let options = SpeculativeOptions {
+        max_new_tokens: n,
+        start_pos: 0,
+        sampling: SamplingParams::default(),
+        seed: 0,
+    };
+    let mut kv = graph_caches(&target);
+    let mut drafter = drafter(name, &target);
+    let result = speculative_decode_with(&target, prompt, &mut kv, &mut drafter, &options);
+    (plain, result.generated_tokens, result.accepted_tokens)
+}
+
+/// Prompts tried until the random head is right about one, so that an
+/// accepted block and a rejected one are both rolled past.
+fn prompts() -> impl Iterator<Item = Vec<usize>> {
+    (0..24).map(|i| (0..6).map(|j| 1 + (i * 7 + j * 11) % 40).collect())
+}
+
+fn assert_drafting_is_greedy_decoding() {
+    for name in FAMILIES {
+        let mut accepted = 0;
+        for prompt in prompts() {
+            let (plain, drafted, kept) = plain_and_drafted(name, &prompt, 24);
+            assert_eq!(drafted, plain, "{name} {prompt:?}");
+            accepted += kept;
+        }
+        assert!(accepted > 0, "{name}: no draft was ever right");
+    }
+}
+
+#[test]
+fn drafting_with_the_head_is_greedy_decoding() {
+    assert_drafting_is_greedy_decoding();
+}
+
+/// `cargo test -p frink-models --features metal --test mtp_graphs -- --ignored --exact metal_drafts_as_the_cpu_does`
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn metal_drafts_as_the_cpu_does() {
+    #[cfg(not(feature = "metal"))]
+    eprintln!("skip: built without --features metal");
+    #[cfg(feature = "metal")]
+    {
+        common::pin_backend(common::Backend::Metal);
+        for name in FAMILIES {
+            assert_matches_libllama(name, false);
+            assert_matches_libllama(name, true);
+        }
+        assert_drafting_is_greedy_decoding();
+    }
+}
+
+#[test]
+fn a_head_that_cannot_draft_is_refused_by_name() {
+    for (name, why) in [
+        ("qwen35", "no MTP block"),
+        ("exaone_moe_mtp", "not implemented"),
+        ("step35_mtp", "not implemented"),
+    ] {
+        let target = load_graph_fixture(name);
+        let err = head(name, &target).err().expect(name).to_string();
+        assert!(err.contains(why), "{name}: {err}");
+    }
+    let other = load_graph_fixture("maincoder");
+    let err = head("qwen35_mtp", &other).err().expect("refused").to_string();
+    assert!(err.contains("wide"), "{err}");
 }

@@ -82,9 +82,9 @@ pub struct MtpHead {
 }
 
 impl MtpHead {
-    /// Loads the block of the checkpoint at `path`, which `target` was
-    /// read from. Its bytes are the target's mapping, and its KV takes the
-    /// target's types.
+    /// Loads the block of the checkpoint at `path`: the file `target` was
+    /// read from, whose mapping it then shares, or one that holds the head
+    /// alone. Its KV takes the target's types.
     pub fn load(
         path: impl AsRef<std::path::Path>,
         target: &ModelConfig,
@@ -95,28 +95,28 @@ impl MtpHead {
             .metadata_str("general.architecture")
             .unwrap_or_default()
             .to_string();
-        if target.n_mtp_blocks == 0 {
-            return Err(MtpError::NoBlock(arch));
-        }
         if !MTP_GRAPHS.iter().any(|(name, _)| *name == arch) {
             let known: Vec<&str> = MTP_GRAPHS.iter().map(|(name, _)| *name).collect();
             return Err(MtpError::Family(arch, known.join(", ")));
         }
-        if target.n_mtp_blocks > 1 {
-            return Err(MtpError::Chained(target.n_mtp_blocks));
+        let whole = ModelConfig::from_gguf_with_rope(&file, rope)?;
+        match whole.n_mtp_blocks {
+            0 => return Err(MtpError::NoBlock(arch)),
+            1 => {}
+            chained => return Err(MtpError::Chained(chained)),
         }
         if file.find_tensor("d2t").is_some() || file.find_tensor("d2t.weight").is_some() {
             return Err(MtpError::TrimmedVocabulary);
         }
 
-        let view = view::one_layer(&file, &arch, target)?;
+        let view = view::one_layer(&file, &arch, &whole)?;
         let mut config = ModelConfig::from_gguf_with_rope(&view, rope)?;
         config.kv_types = target.kv_types;
         config.flash_attn = target.flash_attn;
         // `cohere2moe.cpp:36-39` ropes its MTP block though it does not
         // slide, and no other family leaves a layer unrotated.
         config.rope_layers = crate::rope_layers::RopeLayers::All;
-        let input = MtpInput::load(&file, target.n_layers, &config)?;
+        let input = MtpInput::load(&file, whole.n_layers, &config)?;
         let mut layer = Decoder::from_open_gguf(&view, config, None)?;
         // A drafted token is always taken back, so nothing may be evicted.
         layer.kv_window = crate::decoder::KvWindowPolicy::off();

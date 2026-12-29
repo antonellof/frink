@@ -11,9 +11,9 @@ use crate::loader::LoadError;
 pub(super) fn one_layer(
     file: &ShardedGguf,
     arch: &str,
-    target: &ModelConfig,
+    whole: &ModelConfig,
 ) -> Result<ShardedGguf, LoadError> {
-    let trunk = target.n_layers;
+    let trunk = whole.n_layers;
     let block = format!("blk.{trunk}.");
     let own = |part: &str| file.find_tensor(&format!("{block}nextn.{part}.weight")).is_some();
     let own_norm = own("shared_head_norm");
@@ -45,7 +45,7 @@ pub(super) fn one_layer(
     };
 
     let key = |name: &str| format!("{arch}.{name}");
-    let count = trunk + target.n_mtp_blocks;
+    let count = trunk + whole.n_mtp_blocks;
     // RoPE's sections are four whatever the block count is.
     let sections = key("rope.dimension_sections");
     let mut metadata: Vec<(String, GgufValue)> = file
@@ -63,7 +63,7 @@ pub(super) fn one_layer(
     // The dense lead and the recurrent interval count from layer 0, and an
     // MTP block is past both (`qwen35.cpp:20-22`).
     for (name, value) in [("leading_dense_block_count", 0), ("full_attention_interval", 1)] {
-        if name == "full_attention_interval" && !target.has_recurrent_layers() {
+        if name == "full_attention_interval" && !whole.has_recurrent_layers() {
             continue;
         }
         if name == "leading_dense_block_count" && file.metadata(&key(name)).is_none() {
@@ -73,8 +73,8 @@ pub(super) fn one_layer(
     }
     // Whether the block slides, where a period or a default says so.
     let pattern = key("attention.sliding_window_pattern");
-    if target.sliding_window.is_some() && !metadata.iter().any(|(name, _)| *name == pattern) {
-        let slides = target.swa_layers.slides(trunk);
+    if whole.sliding_window.is_some() && !metadata.iter().any(|(name, _)| *name == pattern) {
+        let slides = whole.swa_layers.slides(trunk);
         metadata.push((pattern, GgufValue::Array(vec![GgufValue::Bool(slides)])));
     }
     Ok(file.view(names, &metadata)?)
