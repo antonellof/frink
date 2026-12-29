@@ -1,19 +1,21 @@
 //! The drafters that read the target's stream and not only its tokens, as
-//! one: a DFlash block draft ([`crate::dflash`]) and an MTP head
-//! ([`crate::mtp`]). Both are shown every position the target decodes and
-//! take back the ones it rejects, so a decode loop drives either the same
-//! way.
+//! one: a DFlash block draft ([`crate::dflash`]), an EAGLE-3 draft
+//! ([`crate::eagle3`]) and an MTP head ([`crate::mtp`]). Each is shown every
+//! position the target decodes and takes back the ones it rejects, so a
+//! decode loop drives any of them the same way.
 
 use std::ops::Deref;
 
 use crate::decoder::Decoder;
 use crate::dflash::DFlashDrafter;
+use crate::eagle3::Eagle3Drafter;
 use crate::mtp::MtpDrafter;
 use crate::speculative::Drafter;
 
 #[derive(Clone)]
 pub enum TappedDrafter<T: Deref<Target = Decoder>> {
     DFlash(DFlashDrafter<T>),
+    Eagle3(Eagle3Drafter<T>),
     Mtp(MtpDrafter),
 }
 
@@ -23,6 +25,7 @@ impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
     pub fn draft_after(&mut self, anchor: usize, anchor_pos: usize, max: usize) -> Vec<usize> {
         let block = match self {
             Self::DFlash(d) => d.draft_after(anchor, anchor_pos, max),
+            Self::Eagle3(d) => d.draft_after(anchor, anchor_pos, max),
             Self::Mtp(d) => d.draft_after(anchor, anchor_pos, max),
         };
         block.into_iter().map(|(token, _)| token).collect()
@@ -32,6 +35,7 @@ impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
     pub fn rollback(&mut self, len: usize) {
         match self {
             Self::DFlash(d) => d.rollback(len),
+            Self::Eagle3(d) => d.rollback(len),
             Self::Mtp(d) => d.rollback(len),
         }
     }
@@ -40,6 +44,7 @@ impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
     pub fn n_max(&self) -> usize {
         match self {
             Self::DFlash(d) => d.n_max(),
+            Self::Eagle3(d) => d.n_max(),
             Self::Mtp(d) => d.n_max(),
         }
     }
@@ -47,6 +52,7 @@ impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
     fn as_drafter(&mut self) -> &mut dyn Drafter {
         match self {
             Self::DFlash(d) => d,
+            Self::Eagle3(d) => d,
             Self::Mtp(d) => d,
         }
     }
@@ -60,6 +66,7 @@ impl<T: Deref<Target = Decoder>> Drafter for TappedDrafter<T> {
     fn target_layers(&self) -> &[usize] {
         match self {
             Self::DFlash(d) => d.target_layers(),
+            Self::Eagle3(d) => d.target_layers(),
             Self::Mtp(d) => d.target_layers(),
         }
     }

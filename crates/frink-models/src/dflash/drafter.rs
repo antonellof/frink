@@ -4,10 +4,11 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::decoder::Decoder;
+use crate::draft_shape::HeadKv;
 use crate::speculative::Drafter;
 
 use super::config::DFlashError;
-use super::forward::{ContextKv, DFlashDraft};
+use super::forward::DFlashDraft;
 use super::selector::read_out;
 
 /// Drafts for one sequence of `target`.
@@ -30,7 +31,7 @@ use super::selector::read_out;
 pub struct DFlashDrafter<T: Deref<Target = Decoder>> {
     draft: Arc<DFlashDraft>,
     target: T,
-    ctx: Vec<ContextKv>,
+    ctx: Vec<HeadKv>,
     /// Positions the context holds: `0..ctx_len`.
     ctx_len: usize,
     /// Set when the target reported positions past a gap in the
@@ -59,7 +60,7 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
         Ok(Self {
             draft,
             target,
-            ctx: vec![ContextKv::default(); layers],
+            ctx: vec![HeadKv::default(); layers],
             ctx_len: 0,
             gapped: false,
             n_max,
@@ -87,8 +88,7 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
     fn truncate(&mut self, len: usize) {
         let kvw = self.draft.config().n_head_kv * self.draft.config().head_dim;
         for kv in &mut self.ctx {
-            kv.k.truncate(len * kvw);
-            kv.v.truncate(len * kvw);
+            kv.truncate(len, kvw);
         }
         self.ctx_len = len;
     }

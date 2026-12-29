@@ -64,8 +64,8 @@ pub(super) enum ServerDrafter<'t> {
     Tapped(Box<TappedDrafter<&'t Decoder>>),
 }
 
-pub(super) struct ServerEngine<'a> {
-    pub(super) decoder: &'a Decoder,
+pub(super) struct ServerEngine<'a, 't> {
+    pub(super) decoder: &'t Decoder,
     pub(super) kv: &'a mut Kv,
     /// Shared by every choice's engine, so a `Cell` rather than a
     /// `&mut`: `n` completions decode in one request and the time to
@@ -75,7 +75,7 @@ pub(super) struct ServerEngine<'a> {
     pub(super) kv_offload: bool,
     /// `--spec-type`'s n-gram drafters, asked before [`Self::drafter`].
     pub(super) ngram: Option<frink_models::ngram_draft::NgramDrafter>,
-    pub(super) drafter: Option<ServerDrafter<'a>>,
+    pub(super) drafter: Option<ServerDrafter<'t>>,
     /// The last verify batch's checkpoint, on a recurrent target, until
     /// the next step: a rejection, and a stop inside the block after
     /// it, both roll back through it.
@@ -92,7 +92,7 @@ pub(super) struct ServerEngine<'a> {
     pub(super) rounds: crate::draft_tally::Rounds,
 }
 
-impl ServerEngine<'_> {
+impl ServerEngine<'_, '_> {
     /// The verify forward, tapped for a drafter that reads the stream.
     pub(super) fn batch_forward(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
         if let Some(ServerDrafter::Tapped(d)) = self.drafter.as_mut() {
@@ -123,7 +123,7 @@ impl ServerEngine<'_> {
     }
 }
 
-impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
+impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
     fn step(&mut self, next: usize, pos: usize) -> Vec<f32> {
         // The block the checkpoint was taken for is settled.
         self.checkpoint = None;

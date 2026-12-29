@@ -181,6 +181,9 @@ pub enum GgmlType {
     /// by e.g. DeepSeek-V4's token-hash routing tables. Recognized and
     /// sized, no execution path.
     I32,
+    /// Plain 64-bit integers: the token map of an EAGLE-3 draft (`d2t`).
+    /// Sized and handed out as bytes; no kernel reads one.
+    I64,
     /// ggml's ternary quants (tags 34/35), used by the BitNet-style
     /// checkpoints. **Recognized and sized, no execution path**, the
     /// same deal `I32` gets.
@@ -255,6 +258,7 @@ const GGML_TYPE_TAGS: &[(u32, GgmlType)] = &[
     (22, GgmlType::IQ2S),
     (23, GgmlType::IQ4XS),
     (26, GgmlType::I32),
+    (27, GgmlType::I64),
     (29, GgmlType::IQ1M),
     (30, GgmlType::BF16),
     (34, GgmlType::TQ1_0),
@@ -342,6 +346,7 @@ impl GgmlType {
             GgmlType::IQ1M => (56, 256), // 32 grid bytes + 16 qh + 8 scale bytes
             GgmlType::MXFP4 => (17, 32), // 1x E8M0 scale byte + 16 nibble bytes
             GgmlType::I32 => (4, 1),
+            GgmlType::I64 => (8, 1),
             // Recognized-and-sized, no execution path. Layouts read off
             // `ggml-common.h`'s block structs, not the docs:
             //   block_tq1_0 { qs[(256-4*256/64)/5=48]; qh[4]; half d }
@@ -821,7 +826,8 @@ mod tests {
             GgmlType::IQ3XXS => GgmlType::IQ3S,
             GgmlType::IQ3S => GgmlType::MXFP4,
             GgmlType::MXFP4 => GgmlType::I32,
-            GgmlType::I32 => GgmlType::TQ1_0,
+            GgmlType::I32 => GgmlType::I64,
+            GgmlType::I64 => GgmlType::TQ1_0,
             GgmlType::TQ1_0 => GgmlType::TQ2_0,
             GgmlType::TQ2_0 => GgmlType::NVFP4,
             GgmlType::NVFP4 => GgmlType::Q1_0,
@@ -1066,6 +1072,8 @@ mod tests {
         }
         assert_eq!(GgmlType::from_tag(26), GgmlType::I32);
         assert_eq!(GgmlType::I32.block_layout(), (4, 1));
+        assert_eq!(GgmlType::from_tag(27), GgmlType::I64);
+        assert_eq!(GgmlType::I64.block_layout(), (8, 1));
         // An unknown tag still degrades to Other, never a wrong name.
         assert_eq!(GgmlType::from_tag(999), GgmlType::Other(999));
     }

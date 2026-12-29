@@ -6,6 +6,7 @@ use frink_gguf::{GgufValue, TensorSource};
 use frink_moe::GluAct;
 
 use super::DFLASH_ARCH;
+use crate::draft_shape::{u64_array, DraftShape, ShapeError};
 
 /// Why a DFlash draft cannot be loaded or paired with a target.
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +28,15 @@ pub enum DFlashError {
     Load(#[from] crate::loader::LoadError),
     #[error(transparent)]
     Taps(#[from] crate::decoder::LayerTapError),
+}
+
+impl From<ShapeError> for DFlashError {
+    fn from(e: ShapeError) -> Self {
+        match e {
+            ShapeError::Missing(key) => Self::MissingKey(key),
+            ShapeError::Unsupported(what) => Self::Unsupported(what),
+        }
+    }
 }
 
 /// A DFlash draft's shape, as `dflash.cpp` reads it.
@@ -88,28 +98,12 @@ fn key(name: &str) -> String {
     format!("{DFLASH_ARCH}.{name}")
 }
 
-fn req_u64(file: &impl TensorSource, k: &str) -> Result<usize, DFlashError> {
-    file.metadata_u64(k)
-        .map(|v| v as usize)
-        .ok_or_else(|| DFlashError::MissingKey(k.to_string()))
-}
-
 fn opt_u64(file: &impl TensorSource, name: &str) -> Option<usize> {
     file.metadata_u64(&key(name)).map(|v| v as usize)
 }
 
 fn opt_f32(file: &impl TensorSource, name: &str) -> Option<f32> {
     file.metadata_f32(&key(name))
-}
-
-fn u64_array(file: &impl TensorSource, k: &str) -> Option<Vec<usize>> {
-    match file.metadata(k)? {
-        GgufValue::Array(items) => items
-            .iter()
-            .map(|v| v.as_u64().map(|x| x as usize))
-            .collect(),
-        _ => None,
-    }
 }
 
 impl DFlashConfig {
@@ -155,37 +149,18 @@ impl DFlashConfig {
                 "a draft for an M-RoPE target (rope sections)".into(),
             ));
         }
-        if let Some(kind) = file.metadata_str(&key("rope.scaling.type")) {
-            if kind != "none" {
-                return Err(DFlashError::Unsupported(format!(
-                    "a draft with {kind} rope scaling"
-                )));
-            }
-        }
-
-        let n_embd = req_u64(file, &key("embedding_length"))?;
-        let n_layer = req_u64(file, &key("block_count"))?;
-        let n_head = req_u64(file, &key("attention.head_count"))?;
-        let n_head_kv = opt_u64(file, "attention.head_count_kv").unwrap_or(n_head);
-        let head_dim = opt_u64(file, "attention.key_length").unwrap_or(n_embd / n_head.max(1));
-        let v_dim = opt_u64(file, "attention.value_length").unwrap_or(head_dim);
-        if v_dim != head_dim || n_head == 0 || n_head_kv == 0 || n_head % n_head_kv != 0 {
-            return Err(DFlashError::Unsupported(format!(
-                "a draft with {n_head} query heads, {n_head_kv} KV heads, key width {head_dim} and \
-                 value width {v_dim}"
-            )));
-        }
-        let n_ff = req_u64(file, &key("feed_forward_length"))?;
-        let rms_eps = file
-            .metadata_f32(&key("attention.layer_norm_rms_epsilon"))
-            .ok_or_else(|| DFlashError::MissingKey(key("attention.layer_norm_rms_epsilon")))?;
-        let rope_theta = opt_f32(file, "rope.freq_base").unwrap_or(10_000.0);
-        let n_rot = opt_u64(file, "rope.dimension_count").unwrap_or(head_dim);
-        if n_rot > head_dim || !n_rot.is_multiple_of(2) {
-            return Err(DFlashError::Unsupported(format!(
-                "a draft rotating {n_rot} of {head_dim} head dimensions"
-            )));
-        }
+        let DraftShape {
+            n_embd,
+            n_layer,
+            n_head,
+            n_head_kv,
+            head_dim,
+            n_ff,
+            rms_eps,
+            rope_theta,
+            n_rot,
+            target_layers,
+        } = DraftShape::read(file, DFLASH_ARCH)?;
 
         // `common_speculative_impl_draft_dflash`: 16 when the key is absent.
         let block_size = opt_u64(file, "block_size").unwrap_or(16);
@@ -204,12 +179,6 @@ impl DFlashConfig {
             return Err(DFlashError::Unsupported(format!(
                 "a draft whose hidden size {n_embd} is not a multiple of its conv group {conv_group}"
             )));
-        }
-
-        let target_layers = u64_array(file, &key("target_layers"))
-            .ok_or_else(|| DFlashError::MissingKey(key("target_layers")))?;
-        if target_layers.is_empty() {
-            return Err(DFlashError::MissingKey(key("target_layers")));
         }
 
         // dflash.cpp:117-121: a window needs its per-layer pattern.

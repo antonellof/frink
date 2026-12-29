@@ -29,10 +29,10 @@
 //!
 //! Evidence: `tests/mtp_graphs.rs`, against libllama.
 
-mod drafter;
 mod view;
 
-pub use drafter::MtpDrafter;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use frink_core::cache::KvCache;
 use frink_gguf::ShardedGguf;
@@ -40,6 +40,7 @@ use frink_gguf::ShardedGguf;
 use crate::config::ModelConfig;
 use crate::decoder::{Decoder, FINAL_NORM_TAP};
 use crate::loader::{LoadError, MtpInput};
+use crate::stream_head::{HeadDrafter, StreamHead};
 
 /// The families whose MTP graph is held to libllama, and the graph.
 pub const MTP_GRAPHS: &[(&str, &str)] = &[
@@ -76,6 +77,9 @@ pub enum MtpError {
     #[error(transparent)]
     Load(#[from] LoadError),
 }
+
+/// One sequence's drafts from an [`MtpHead`].
+pub type MtpDrafter = HeadDrafter<Arc<MtpHead>>;
 
 /// A file's MTP block, loaded once and shared by every [`MtpDrafter`].
 pub struct MtpHead {
@@ -143,9 +147,32 @@ impl MtpHead {
             target_vocab: target.vocab_size,
         })
     }
+}
+
+/// The target layers an MTP head reads: none, but the final norm.
+const MTP_TAPS: &[usize] = &[FINAL_NORM_TAP];
+
+impl StreamHead for Arc<MtpHead> {
+    type Kv = Vec<KvCache>;
+
+    fn target_layers(&self) -> &[usize] {
+        MTP_TAPS
+    }
+
+    fn width(&self) -> usize {
+        self.layer.config.hidden_dim
+    }
 
     fn new_kv(&self) -> Vec<KvCache> {
         self.layer.config.new_kv_caches()
+    }
+
+    fn truncate(&self, kv: &mut Vec<KvCache>, len: usize) {
+        self.layer.truncate_kv(kv, len);
+    }
+
+    fn target_rows<'a>(&self, features: &'a [Vec<f32>]) -> Cow<'a, [Vec<f32>]> {
+        Cow::Borrowed(features)
     }
 
     /// `h_p` of the tokens from `start_pos` on, each beside the row of the
@@ -155,7 +182,7 @@ impl MtpHead {
         tokens: &[usize],
         before: impl Iterator<Item = &'a [f32]>,
         start_pos: usize,
-        kv: &mut [KvCache],
+        kv: &mut Vec<KvCache>,
     ) -> Vec<Vec<f32>> {
         let eps = self.layer.config.rms_norm_eps;
         let mut pairs = Vec::with_capacity(tokens.len() * self.input.proj.cols());
@@ -174,6 +201,3 @@ impl MtpHead {
         self.layer.project(h)
     }
 }
-
-/// The target layers an MTP head reads: none, but the final norm.
-pub(crate) const MTP_TAPS: &[usize] = &[FINAL_NORM_TAP];
