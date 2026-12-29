@@ -181,7 +181,9 @@ pub fn mul_mat_col(a: &[u8], k: usize, b_col: &[f32], n: usize) -> Vec<f32> {
     );
     let act = crate::quantize_activations_q8(b_col);
     let dot = q4_1_q8_1_batch_dot(a.len() / row_bytes, n);
-    a.chunks_exact(row_bytes).map(|row| dot(row, &act)).collect()
+    a.chunks_exact(row_bytes)
+        .map(|row| dot(row, &act))
+        .collect()
 }
 
 fn pair_form_runs(rows: usize, batch: usize) -> bool {

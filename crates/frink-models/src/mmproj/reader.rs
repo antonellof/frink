@@ -225,10 +225,9 @@ impl<'a> Reader<'a> {
         let m = self.required_matrix(name, rows, cols)?;
         match m {
             Matrix::F32 { .. } | Matrix::F16 { .. } => Ok(m),
-            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } | Matrix::Q4_1 { .. } => Err(refused(format!(
-                "mmproj patch kernel {name} stored as {}",
-                m.type_name()
-            ))),
+            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } | Matrix::Q4_1 { .. } => Err(refused(
+                format!("mmproj patch kernel {name} stored as {}", m.type_name()),
+            )),
         }
     }
 

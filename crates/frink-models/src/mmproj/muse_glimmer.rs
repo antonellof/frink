@@ -35,7 +35,9 @@
 //! has their sum as its one kernel, for a still image the same product.
 
 use super::backend::{Host, Tap, VisionOps};
-use super::config::{invalid, refused, Arm, MmprojError, PositionTable, VisionHparams, VisionLayer};
+use super::config::{
+    invalid, refused, Arm, MmprojError, PositionTable, VisionHparams, VisionLayer,
+};
 use super::graph::{conv_patches, BlockInputs};
 use super::ops::{interpolate_bilinear, GridAlign, Linear, Matrix, Norm, NormKind, VisionRope};
 use super::pixtral::unfold;
@@ -96,10 +98,7 @@ impl MuseGlimmerVision {
     pub fn grid(&self, (width, height): (usize, usize)) -> Result<(usize, usize), MmprojError> {
         let hp = &self.hparams;
         let cell = hp.patch_size * hp.n_merge;
-        if width == 0
-            || height == 0
-            || !width.is_multiple_of(cell)
-            || !height.is_multiple_of(cell)
+        if width == 0 || height == 0 || !width.is_multiple_of(cell) || !height.is_multiple_of(cell)
         {
             return Err(invalid(format!(
                 "{} image {width}x{height} is not a multiple of {cell} on both sides",
@@ -319,10 +318,7 @@ mod tests {
     #[test]
     fn windows_walk_the_grid_and_end_where_it_does() {
         let (order, ends) = windows((5, 3), 2);
-        assert_eq!(
-            order,
-            [0, 1, 5, 6, 2, 3, 7, 8, 4, 9, 10, 11, 12, 13, 14]
-        );
+        assert_eq!(order, [0, 1, 5, 6, 2, 3, 7, 8, 4, 9, 10, 11, 12, 13, 14]);
         assert_eq!(ends, [4, 8, 10, 12, 14, 15]);
         // An image no larger than a window is one window, in raster order.
         let (order, ends) = windows((3, 2), 32);

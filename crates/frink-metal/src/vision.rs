@@ -517,7 +517,10 @@ impl VisionSession {
         let (fn_name, elem) = w.gemm();
         let (resident, row_bytes, block_bytes) = match w {
             VisionWeight::Q8_0(b) | VisionWeight::Q4_1(b) => {
-                assert_eq!(padded, cols, "vision matmul: quantized rows are whole blocks");
+                assert_eq!(
+                    padded, cols,
+                    "vision matmul: quantized rows are whole blocks"
+                );
                 let block = match w {
                     VisionWeight::Q4_1(_) => frink_quant::Q4_1_BLOCK_BYTES,
                     _ => frink_quant::Q8_0_BLOCK_BYTES,

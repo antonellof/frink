@@ -378,7 +378,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 43] = [
+const GOLDENS: [GoldenRow; 47] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -485,6 +485,30 @@ const GOLDENS: [GoldenRow; 43] = [
         "pixtral12b_mmproj",
         "pixtral12b_text",
         &["small"],
+    ),
+    (
+        "muse15_small",
+        "muse_glimmer15_mmproj",
+        "muse_glimmer_vision_text",
+        &["small"],
+    ),
+    (
+        "muse15_large_b5",
+        "muse_glimmer15_mmproj",
+        "muse_glimmer_vision_text",
+        &["large"],
+    ),
+    (
+        "muse15_two_b5",
+        "muse_glimmer15_mmproj",
+        "muse_glimmer_vision_text",
+        &["tall", "small"],
+    ),
+    (
+        "muse10_tall",
+        "muse_glimmer_mmproj",
+        "muse_glimmer_vision_text",
+        &["tall"],
     ),
     ("llava_small", "llava_mmproj", "pixtral12b_text", &["small"]),
     (
@@ -800,6 +824,28 @@ fn pixtral_decodes_through_two_images_in_batches_of_five() {
 #[test]
 fn pixtral12b_decodes_through_an_image_on_the_llama_tower() {
     check_named("pixtral12b_small");
+}
+
+/// Muse Glimmer 1.5 (docs/plans/multimodal.md, step 7) through its
+/// `muse-glimmer` text tower, whose sliding layers look three positions
+/// back: `<|image_start|>`, the image's six rows at text positions, each
+/// causal, `<|image_end|>`.
+#[test]
+fn muse_glimmer_decodes_through_an_image() {
+    check_named("muse15_small");
+}
+
+/// 77 rows in batches of five, then two images in one prompt.
+#[test]
+fn muse_glimmer_decodes_images_in_batches_of_five() {
+    check_named("muse15_large_b5");
+    check_named("muse15_two_b5");
+}
+
+/// 1.0's tower in front of the same text model.
+#[test]
+fn muse_glimmer_1_0_decodes_through_a_tall_image() {
+    check_named("muse10_tall");
 }
 
 /// The rules Pixtral's decode keeps matter on these fixtures: the image

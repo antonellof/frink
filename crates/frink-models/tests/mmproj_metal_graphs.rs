@@ -24,6 +24,7 @@ include!("common/mmproj_qwen3vl_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
 include!("common/mmproj_llava_goldens.rs");
+include!("common/mmproj_muse_glimmer_goldens.rs");
 include!("common/mmproj_llava16_goldens.rs");
 include!("common/mmproj_idefics3_goldens.rs");
 include!("common/mmproj_internvl_goldens.rs");
@@ -223,6 +224,42 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 45]
             "pixtral12b_mmproj_tiny.gguf",
             "tall.ppm",
             &PIXTRAL12B_TALL_GOLDEN,
+        ),
+        (
+            "muse15_small",
+            "muse_glimmer15_mmproj_tiny.gguf",
+            "small.ppm",
+            &MUSE15_SMALL_GOLDEN,
+        ),
+        (
+            "muse15_large",
+            "muse_glimmer15_mmproj_tiny.gguf",
+            "large.ppm",
+            &MUSE15_LARGE_GOLDEN,
+        ),
+        (
+            "muse15_tall",
+            "muse_glimmer15_mmproj_tiny.gguf",
+            "tall.ppm",
+            &MUSE15_TALL_GOLDEN,
+        ),
+        (
+            "muse15_q4_1",
+            "muse_glimmer15_mmproj_q4_1_tiny.gguf",
+            "large.ppm",
+            &MUSE15_Q4_1_GOLDEN,
+        ),
+        (
+            "muse10_small",
+            "muse_glimmer_mmproj_tiny.gguf",
+            "small.ppm",
+            &MUSE10_SMALL_GOLDEN,
+        ),
+        (
+            "muse10_tall",
+            "muse_glimmer_mmproj_tiny.gguf",
+            "tall.ppm",
+            &MUSE10_TALL_GOLDEN,
         ),
         (
             "llava_small",

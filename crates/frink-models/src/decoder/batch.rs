@@ -188,7 +188,7 @@ impl Decoder {
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = match &rows {
             BatchRows::Tokens { ids, start_pos } => self.embed_tokens(ids, |b| start_pos + b),
-            BatchRows::Embd(e) => e.leading(hidden_dim),
+            BatchRows::Embd(e) => self.normed_rows(e.leading(hidden_dim)),
         };
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
         let vin = self.value_inputs(&hidden_batch, tokens);

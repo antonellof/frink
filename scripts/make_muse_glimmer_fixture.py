@@ -34,6 +34,10 @@ carries each:
   * Gemma-style post-attention and post-FFN norms with their own
     weights (`:31,49`).
 
+`--vision` is the text model the Muse Glimmer mmprojs are decoded with
+(`make_muse_glimmer_mmproj_fixture.py`): room for an image's rows, and a
+vocabulary holding the image markers and the template's.
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
@@ -81,7 +85,7 @@ def main(out_path: str, variant: str = "") -> None:
     w = gguf.GGUFWriter(out_path, ARCH)
     w.add_name("frink-muse-glimmer-fixture")
     w.add_block_count(n_layer)
-    w.add_context_length(CTX)
+    w.add_context_length(256 if variant == "--vision" else CTX)
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF)
     w.add_head_count(N_HEAD)
@@ -108,11 +112,16 @@ def main(out_path: str, variant: str = "") -> None:
     w.add_final_logit_softcapping(FINAL_SOFTCAP)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
 
-    tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
+    special = ["<unk>", "<s>", "</s>"]
+    if variant == "--vision":
+        special += ["<|image_start|>", "<|image_end|>", "<|start|>", "<|message|>", "<|eom|>"]
+    n_special = len(special)
+    tokens = special + [f"tok{i}" for i in range(n_special, N_VOCAB)]
     w.add_tokenizer_model("llama")
     w.add_token_list(tokens)
     w.add_token_scores([0.0] * N_VOCAB)
-    types = [gguf.TokenType.CONTROL if i < 3 else gguf.TokenType.NORMAL for i in range(N_VOCAB)]
+    types = [gguf.TokenType.CONTROL if i < n_special else gguf.TokenType.NORMAL
+             for i in range(N_VOCAB)]
     w.add_token_types([int(t) for t in types])
     w.add_bos_token_id(1)
     w.add_eos_token_id(2)
