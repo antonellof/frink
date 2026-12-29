@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { useSearchParams } from "react-router";
 import { loadDrafts, NEW_CHAT, saveDraft } from "@/lib/drafts";
 
 /** The files added in each chat and not sent. A reload forgets them: they
@@ -42,4 +43,17 @@ export function useDraft(conversationId: string | null) {
     }
     aui.composer.setText(loadDrafts()[chat] ?? "");
   }, [aui, chat, text]);
+}
+
+/** `/ui/chat?q=text` writes the text in the box. It is not sent: a link
+ * from elsewhere must not start a generation. */
+export function useLinkedText() {
+  const aui = useAui();
+  const [params, setParams] = useSearchParams();
+  const linked = params.get("q");
+  useEffect(() => {
+    if (linked === null) return;
+    aui.composer.setText(linked);
+    setParams({}, { replace: true });
+  }, [aui, linked, setParams]);
 }

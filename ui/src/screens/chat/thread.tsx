@@ -27,11 +27,13 @@ import { ImageView } from "@/components/ui/image-view";
 import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
 import { onPrefsChange, prefs } from "@/lib/prefs";
+import { MODEL_KEY } from "@/lib/chat-context";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, EditComposer, type ComposerProps } from "@/screens/chat/composer";
 import { MarkdownText } from "@/screens/chat/markdown";
+import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
 import {
   canContinue,
@@ -141,8 +143,12 @@ function StatLine() {
   const stats = useStats();
   const drawing = useDrawing();
   const { showStats } = usePrefs();
+  const model = useAuiState((s) => s.message.metadata.custom?.[MODEL_KEY]);
   if (!stats || drawing) return null;
-  const pieces = [OUTCOME_LABEL[stats.outcome], showStats && stats.line].filter(Boolean);
+  const pieces = [
+    typeof model === "string" ? model : null,
+    OUTCOME_LABEL[stats.outcome], showStats && stats.line,
+  ].filter(Boolean);
   if (!pieces.length) return null;
   return (
     <p
@@ -302,6 +308,7 @@ const AssistantMessage: FC = () => {
                 <RefreshCw />
               </Button>
             </ActionBarPrimitive.Reload>
+            <RegenerateWith />
             <Button
               variant="ghost"
               size="iconSm"
@@ -366,9 +373,12 @@ function Empty({ composer }: { composer: ComposerProps }) {
 
 export function Thread({
   composer,
+  note,
   footer,
 }: {
   composer: ComposerProps;
+  /** Said above the messages. */
+  note?: React.ReactNode;
   footer?: React.ReactNode;
 }) {
   const { followAnswer } = usePrefs();
@@ -386,6 +396,7 @@ export function Thread({
           className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
         >
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pb-6">
+            {note}
             <Empty composer={composer} />
             <ThreadPrimitive.Messages
               components={{

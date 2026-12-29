@@ -31,6 +31,7 @@ import {
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
 import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
+import { MODEL_KEY, SYSTEM_KEY } from "@/lib/chat-context";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
 import { customFields, prefs } from "@/lib/prefs";
@@ -265,6 +266,10 @@ function pump<T>() {
 export type ChatDeps = {
   /** The model id `/v1/models` reports right now. */
   modelId: () => string | null;
+  /** What the person is shown for it. */
+  modelLabel: () => string | null;
+  /** The chat's own system prompt; `null` is none. */
+  system: () => string | null;
   sampling: () => Sampling;
   /**
    * The think level's request fields for the model serving right now:
@@ -301,8 +306,9 @@ function makeAdapter(
 
       const sampling = deps.sampling();
       const wire: ChatMessage[] = [];
-      if (sampling.system.trim())
-        wire.push({ role: "system", content: sampling.system.trim() });
+      const ownSystem = deps.system();
+      const system = (ownSystem || sampling.system).trim();
+      if (system) wire.push({ role: "system", content: system });
       wire.push(...historyToWire(toTurns(messages)));
 
       // A continuation: the cut-off turn goes back as the trailing
@@ -319,6 +325,7 @@ function makeAdapter(
         });
       }
 
+      const model = deps.modelLabel();
       // ONE pump, carrying tagged chunks, rather than one per kind.
       // Two queues drained in sequence would be two structures that
       // have to agree about ordering, and they would disagree the first
@@ -406,6 +413,8 @@ function makeAdapter(
       // yield that named only `stats` would drop the thought.
       const custom = (rest: Record<string, unknown> = {}) => ({
         ...(thought ? { [THOUGHT_KEY]: thought } : {}),
+        ...(model ? { [MODEL_KEY]: model } : {}),
+        ...(ownSystem !== null ? { [SYSTEM_KEY]: ownSystem } : {}),
         ...rest,
       });
 
@@ -505,6 +514,8 @@ export function useFrinkRuntime(deps: ChatDeps) {
   const [adapter] = useState(() =>
     makeAdapter({
       modelId: () => ref.current.modelId(),
+      modelLabel: () => ref.current.modelLabel(),
+      system: () => ref.current.system(),
       sampling: () => ref.current.sampling(),
       think: () => ref.current.think(),
       onStall: (ms) => ref.current.onStall(ms),

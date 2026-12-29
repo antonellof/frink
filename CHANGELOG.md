@@ -45,6 +45,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   custom request fields, sending with Ctrl or ⌘ and Enter, your own CSS, and
   export and import. An answer can be shown as the model wrote it, and earlier
   thoughts can be sent back.
+- **Studio shows how full the context is** (#1068), and which model wrote each
+  answer. An answer can be written again with another model, a chat can have a
+  system prompt of its own, `/` lists the commands, and `/ui/chat?q=text` fills
+  the message box.
 
 ### Fixed
 

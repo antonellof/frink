@@ -29,6 +29,12 @@ needs it. A single newline is a line break, and right-to-left text runs that way
 A pasted text over 3,000 characters is added as a file. What is typed and not
 sent stays with its chat, files included until the page is reloaded.
 
+Under an answer is the model that wrote it, and beside Regenerate a menu that
+loads another model and answers again. The ring in the header is how much of the
+context the chat fills. A chat can have a system prompt of its own, which is kept
+with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
+and sends nothing.
+
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
 temperature the answer is then noise. The settings go back to the defaults when

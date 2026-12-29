@@ -9,9 +9,11 @@ import { DEFAULT_SAMPLING, type Sampling } from "@/screens/chat/runtime";
 export function SamplingPanel({
   value,
   onChange,
+  onChatSystem,
 }: {
   value: Sampling;
   onChange: (next: Sampling) => void;
+  onChatSystem: () => void;
 }) {
   const set = <K extends keyof Sampling>(key: K, next: Sampling[K]) =>
     onChange({ ...value, [key]: next });
@@ -157,6 +159,11 @@ export function SamplingPanel({
               onChange={(e) => set("system", e.target.value)}
             />
           </Field>
+          <Popover.Close asChild>
+            <button type="button" className="link mr-4 text-xs" onClick={onChatSystem}>
+              A system prompt for this chat only
+            </button>
+          </Popover.Close>
           <Link to="/ui/settings" className="link text-xs">
             All samplers and settings
           </Link>
