@@ -19,6 +19,21 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **Studio's chat reads better** (#1068): highlighted code, line breaks where the
+  model wrote them, right-to-left text, a copy button on your own messages, long
+  pastes added as a file, a draft kept per chat, and typing anywhere writes in
+  the message box.
+- **A settings screen in Studio** (#1068): every sampler, the order they run in,
+  custom request fields, sending with Ctrl or ⌘ and Enter, your own CSS, and
+  export and import. An answer can be shown as the model wrote it, and earlier
+  thoughts can be sent back.
+- **Studio shows how full the context is** (#1068), and which model wrote each
+  answer. An answer can be written again with another model, a chat can have a
+  system prompt of its own, `/` lists the commands, and `/ui/chat?q=text` fills
+  the message box.
+
 ## [0.87.0] - 2026-12-29
 
 ### Added

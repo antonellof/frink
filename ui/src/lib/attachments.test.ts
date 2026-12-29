@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { attachedTo, fileKind, fitWithin, isImageData, parseAttached } from "./attachments.ts";
+import { attachedTo, fileKind, fitWithin, isImageData, parseAttached, pastedName } from "./attachments.ts";
 import { initialTitle, pendingAppend, toBranchable, type Conversation } from "./conversations.ts";
 import { historyToWire, sendsImages } from "./history-wire.ts";
 
@@ -140,4 +140,9 @@ test("a chat that opens with only a picture is named after it", () => {
   assert.equal(initialTitle([turn("")]), "cat.png");
   assert.equal(initialTitle([turn("What is it?")]), undefined);
   assert.equal(initialTitle([]), undefined);
+});
+
+test("a pasted text gets a name no other file has", () => {
+  assert.equal(pastedName([]), "pasted.txt");
+  assert.equal(pastedName(["a.md", "pasted.txt", "pasted-2.txt"]), "pasted-3.txt");
 });
