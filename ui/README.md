@@ -1,6 +1,6 @@
 # Frink Studio
 
-The web frontend for `frink-server`: Chat, Models, Activity, Connect.
+The web frontend for `frink-server`: Chat, Models, Activity, Connect, Settings.
 It knows no model by name: what it offers for one (images, think levels, tool
 calls, the context) is what the server reports for it.
 
@@ -52,6 +52,11 @@ and the OpenAI SDK filled in from the model the server reports right
 now. The image server's address is set here too.
 
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
+
+**Settings.** Every sampler the server takes, under the name the request uses,
+with the server's own value shown until one is set; the system prompt; whether
+Enter sends; custom request fields; your own CSS. It is kept in the browser. Export
+writes a file without server addresses and API keys.
 
 ## Working on it
 

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -9,7 +9,8 @@ import {
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
-import { IMAGE_REQUEST_KEY, PASTE_AS_FILE_CHARS, pastedName } from "@/lib/attachments";
+import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
+import { onPrefsChange, prefs } from "@/lib/prefs";
 import {
   asksForImage,
   imageCommand,
@@ -235,6 +236,7 @@ export function Composer({
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const hasFiles = useAuiState((s) => s.composer.attachments.length > 0);
   const text = useAuiState((s) => s.composer.text);
+  const { sendOnEnter } = useSyncExternalStore(onPrefsChange, prefs);
   // Pressed with no image server set: the line above the box says so.
   const [asked, setAsked] = useState(false);
   const wantsImage = asked || asksForImage(text);
@@ -249,8 +251,9 @@ export function Composer({
   /** A long text goes beside the message, where it can be read and removed. */
   const pasteAsFile = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = event.clipboardData.getData("text/plain");
+    const limit = prefs().pasteAsFileChars;
     const isText = !event.clipboardData.files.length;
-    if (imageMode || !isText || pasted.length <= PASTE_AS_FILE_CHARS) return;
+    if (imageMode || !isText || !limit || pasted.length <= limit) return;
     event.preventDefault();
     const taken = aui.composer.getState().attachments.map((file) => file.name);
     const file = new File([pasted], pastedName(taken), { type: "text/plain" });
@@ -327,6 +330,7 @@ export function Composer({
         autoFocus
         disabled={!!blocked}
         dir="auto"
+        submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
         onPaste={pasteAsFile}
         placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
         className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"

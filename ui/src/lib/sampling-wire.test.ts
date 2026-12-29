@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { parseReasoningBudget, samplingToWire, settingsFor } from "./sampling-wire.ts";
 
 test("an unset budget sends no field, and a set one sends the number", () => {
-  const base = { temperature: 0.7, topP: 0.95, topK: 40, minP: 0.05, maxTokens: null };
+  const base = { temperature: 0.7, topP: 0.95, topK: 40, minP: 0.05, maxTokens: null, extra: {}, samplers: "" };
   assert.deepEqual(samplingToWire({ ...base, reasoningBudget: null }), {
     temperature: 0.7,
     top_p: 0.95,
@@ -69,4 +69,15 @@ test("another model starts from the defaults and keeps the system prompt", () =>
   // Saved before settings had a model.
   const old = { system: "", temperature: 2 } as typeof hot;
   assert.equal(settingsFor(old, "a", defaults).temperature, 0.7);
+});
+
+test("the other samplers go under their own names, and only when set", () => {
+  const base = { temperature: 0, topP: 1, topK: 0, minP: 0, maxTokens: null, reasoningBudget: null };
+  const plain = samplingToWire({ ...base, extra: {}, samplers: " " });
+  assert.deepEqual(plain, { temperature: 0, top_p: 1, top_k: 0, min_p: 0 });
+  assert.deepEqual(samplingToWire({ ...base, extra: { typical_p: 0.9 }, samplers: "top_k;top_p " }), {
+    ...plain,
+    typical_p: 0.9,
+    samplers: "top_k;top_p",
+  });
 });

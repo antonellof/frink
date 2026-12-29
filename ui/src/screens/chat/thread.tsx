@@ -1,4 +1,4 @@
-import type { FC } from "react";
+import { useState, useSyncExternalStore, type FC } from "react";
 import {
   ActionBarPrimitive,
   BranchPickerPrimitive,
@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  CodeXml,
   Copy,
   ImageUp,
   Pencil,
@@ -25,6 +26,7 @@ import { FrinkMark } from "@/components/logo";
 import { ImageView } from "@/components/ui/image-view";
 import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
+import { onPrefsChange, prefs } from "@/lib/prefs";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
@@ -50,6 +52,8 @@ import {
 // a client clock, by construction. The one client clock there is
 // measures something `usage` cannot: how long the model THOUGHT, which
 // is the gap between two deltas of the stream (`lib/thought.ts`).
+
+const usePrefs = () => useSyncExternalStore(onPrefsChange, prefs);
 
 function useStats(): AnswerStats | undefined {
   return useAuiState((s) => statsOf(s.message));
@@ -136,8 +140,9 @@ function CutOff() {
 function StatLine() {
   const stats = useStats();
   const drawing = useDrawing();
+  const { showStats } = usePrefs();
   if (!stats || drawing) return null;
-  const pieces = [OUTCOME_LABEL[stats.outcome], stats.line].filter(Boolean);
+  const pieces = [OUTCOME_LABEL[stats.outcome], showStats && stats.line].filter(Boolean);
   if (!pieces.length) return null;
   return (
     <p
@@ -246,7 +251,14 @@ const UserMessage: FC = () => (
   </MessagePrimitive.Root>
 );
 
-const AssistantMessage: FC = () => (
+/** An answer as the model wrote it, its Markdown not drawn. */
+const RawText: FC<{ text: string }> = ({ text }) => (
+  <pre className="font-mono text-code whitespace-pre-wrap break-words">{text}</pre>
+);
+
+const AssistantMessage: FC = () => {
+  const [raw, setRaw] = useState(false);
+  return (
   <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
     <div className="flex gap-3">
       <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md border border-line bg-inset text-muted">
@@ -256,7 +268,7 @@ const AssistantMessage: FC = () => (
         <div className="min-w-0">
           <MessagePrimitive.Parts
             components={{
-              Text: MarkdownText,
+              Text: raw ? RawText : MarkdownText,
               Reasoning: ReasoningPart,
               Image: AnswerImage,
             }}
@@ -290,13 +302,24 @@ const AssistantMessage: FC = () => (
                 <RefreshCw />
               </Button>
             </ActionBarPrimitive.Reload>
+            <Button
+              variant="ghost"
+              size="iconSm"
+              aria-pressed={raw}
+              aria-label="Show the text as written"
+              title="Show the text as written"
+              onClick={() => setRaw(!raw)}
+            >
+              <CodeXml />
+            </Button>
           </ActionBarPrimitive.Root>
           <BranchPicker />
         </div>
       </div>
     </div>
   </MessagePrimitive.Root>
-);
+  );
+};
 
 const STARTERS = [
   "Explain KV caching in three sentences",
@@ -348,6 +371,7 @@ export function Thread({
   composer: ComposerProps;
   footer?: React.ReactNode;
 }) {
+  const { followAnswer } = usePrefs();
   return (
     <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col bg-bg">
       {/* A file can be dropped anywhere on the chat, not only on the box. */}
@@ -358,7 +382,7 @@ export function Thread({
         {/* A question goes to the top and its answer grows below it, so a
             long answer never pushes the question out of sight. */}
         <ThreadPrimitive.Viewport
-          turnAnchor="top"
+          turnAnchor={followAnswer ? "bottom" : "top"}
           className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
         >
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pb-6">

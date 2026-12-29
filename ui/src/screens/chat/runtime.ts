@@ -33,6 +33,8 @@ import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
+import { customFields, prefs } from "@/lib/prefs";
+import type { Extra } from "@/lib/samplers";
 import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
 import type { ThinkWire } from "@/lib/think-gears";
@@ -74,6 +76,10 @@ export type Sampling = {
    * answer: it moves the model out of its thought and into one.
    */
   reasoningBudget: number | null;
+  /** The samplers beyond these, under their wire names. */
+  extra: Extra;
+  /** The order the samplers run in; empty is the server's. */
+  samplers: string;
 };
 
 export const DEFAULT_SAMPLING: Sampling = {
@@ -85,6 +91,8 @@ export const DEFAULT_SAMPLING: Sampling = {
   minP: 0.05,
   maxTokens: null,
   reasoningBudget: null,
+  extra: {},
+  samplers: "",
 };
 
 /** The `max_tokens` the previous default sent. A saved settings blob
@@ -182,6 +190,7 @@ export function toTurns(messages: readonly ThreadMessage[]): HistoryTurn[] {
   return messages.map((message) => ({
     role: message.role,
     text: partsText(message.content).text,
+    ...(prefs().sendThoughts ? { thought: partsText(message.content).reasoning } : {}),
     failed:
       message.status?.type === "incomplete" && message.status.reason === "error",
     files: message.role === "user" ? attachedTo(message) : [],
@@ -333,6 +342,7 @@ function makeAdapter(
           messages: wire,
           ...samplingToWire(sampling),
           ...deps.think(),
+          ...customFields(prefs().customJson).fields,
           ...(resume ? { continue_final_message: true } : {}),
         },
         {

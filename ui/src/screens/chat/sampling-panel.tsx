@@ -1,4 +1,5 @@
 import * as Popover from "@radix-ui/react-popover";
+import { Link } from "react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Textarea } from "@/components/ui/field";
@@ -21,7 +22,7 @@ export function SamplingPanel({
     model: value.model,
   };
   const changed = (Object.keys(defaults) as (keyof Sampling)[]).some(
-    (key) => value[key] !== defaults[key],
+    (key) => JSON.stringify(value[key]) !== JSON.stringify(defaults[key]),
   );
 
   return (
@@ -156,6 +157,9 @@ export function SamplingPanel({
               onChange={(e) => set("system", e.target.value)}
             />
           </Field>
+          <Link to="/ui/settings" className="link text-xs">
+            All samplers and settings
+          </Link>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
