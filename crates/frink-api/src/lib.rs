@@ -46,4 +46,4 @@ pub use lifecycle::{ServerReady, READY_EVENT};
 pub use lora::{LoraAdapterInfo, LoraApplyResponse, LoraScaleRequest};
 pub use progress::{RateEstimator, RateReport};
 pub use request_id::next_request_id;
-pub use usage::{CompletionTokensDetails, Usage};
+pub use usage::{CompletionTokensDetails, PromptProgress, Usage};

@@ -361,6 +361,14 @@ pub(super) struct Prefill {
 }
 
 impl Prefill {
+    /// Tells a stream that asked how much of the prompt is done.
+    pub(super) fn report_progress(&self) {
+        if let Some(live) = &self.params.live {
+            let done = self.state.tokens_processed();
+            live.prompt(self.answer.prompt_tokens, self.answer.cached_tokens, done);
+        }
+    }
+
     pub(super) fn into_slot(self) -> Slot {
         let Prefill {
             state,

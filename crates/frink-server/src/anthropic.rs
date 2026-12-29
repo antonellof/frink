@@ -842,6 +842,9 @@ fn prepare_prompt(prompt: &PromptFields, max_tokens: usize) -> Result<Prepared, 
         reasoning_budget_message: None,
         // The route takes a chat completion's id, which this wire never says.
         reasoning_control: None,
+        // This wire has no chunk to carry them.
+        return_progress: None,
+        timings_per_token: None,
         reasoning_format: None,
         logprobs: None,
         top_logprobs: None,

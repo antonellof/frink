@@ -177,6 +177,14 @@ pub fn generate<'p>(
     // Kept because the tail consumes `tokens`.
     let mut tokens_for_scoring: Vec<usize> = Vec::new();
     let prefill_start = std::time::Instant::now();
+    // Told to a stream that asked (`crate::live`): `from` rows were there
+    // already, `done` are now.
+    let progress = |from: usize, done: usize| {
+        if let Some(live) = &params.live {
+            let cached = cached_tokens.or((from > 0).then_some(from));
+            live.prompt(prompt_tokens, cached, done);
+        }
+    };
     let mut pos;
     let mut logits: Vec<f32>;
     let mut kv: Kv;
@@ -233,7 +241,10 @@ pub fn generate<'p>(
             // last reply's closing and the new message, often hundreds
             // of tokens. Host rows kept, since this request stores its
             // KV again when it finishes.
-            logits = forward_prompt_batch(decoder, suffix, m.matched_len, caches, true);
+            let from = m.matched_len;
+            progress(from, from);
+            let done = |pos| progress(from, pos);
+            logits = forward_prompt_batch(decoder, suffix, from, caches, true, &done);
             pos = m.matched_len + suffix.len();
             prefilled = suffix.len();
         }
@@ -284,6 +295,8 @@ pub fn generate<'p>(
                 .saturating_sub(lease.adopted_positions(lease.block_size())),
             Kv::Contiguous(_) => tokens.len(),
         };
+        let from = tokens.len().saturating_sub(prefilled);
+        progress(from, from);
         logits = if tokens.is_empty() {
             let l = kv.step(decoder, 0, pos);
             pos += 1;
@@ -332,7 +345,8 @@ pub fn generate<'p>(
                 // The prefix cache is the only thing here that reads
                 // these caches back; without one, the download is pure
                 // cost.
-                kv.prefill(decoder, &tokens, prefix_cache.is_some())
+                let done = |pos| progress(from, pos);
+                kv.prefill(decoder, &tokens, prefix_cache.is_some(), &done)
             }
         };
     }
@@ -341,6 +355,7 @@ pub fn generate<'p>(
     if let Some(feed) = &params.serving {
         feed.prefilled(prefill_start, prefilled);
     }
+    progress(prompt_tokens.saturating_sub(prefilled), prompt_tokens);
     let decode_start = std::time::Instant::now();
     #[cfg(feature = "metal")]
     let kv_offload = cpu_kv_offload_enabled();
@@ -646,6 +661,12 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     let mut state = engine.new_state();
     let mut pos = 0;
     let prefill_start = std::time::Instant::now();
+    let progress = |done| {
+        if let Some(live) = &params.live {
+            live.prompt(prompt_tokens, None, done);
+        }
+    };
+    progress(0);
     let logits = if tokens.is_empty() {
         let l = engine.forward_token(0, pos, &mut state);
         pos += 1;
@@ -663,6 +684,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
         // one bootstrap token an empty prompt needs.
         feed.prefilled(prefill_start, pos);
     }
+    progress(prompt_tokens);
     let decode_start = std::time::Instant::now();
 
     // Timed for the same reason the `Decoder` path is: a UI that has to

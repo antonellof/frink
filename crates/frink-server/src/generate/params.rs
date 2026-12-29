@@ -279,6 +279,9 @@ pub struct GenerationParams {
     /// `frink run`) counts nothing. Rides here for the reason `cancel`
     /// does: the batch worker gets it with the job.
     pub(crate) serving: Option<crate::stats::ServingFeed>,
+    /// What a stream reports of this generation while it runs
+    /// (`crate::live`). `None` when its request asked for nothing.
+    pub(crate) live: Option<crate::live::LiveHandle>,
     /// Run past the model's own end-of-generation tokens: do not stop
     /// on one. llama.cpp's `ignore_eos` also bans them, and that half
     /// rides `logit_bias` (`crate::request_defaults`), where upstream
@@ -326,6 +329,7 @@ impl GenerationParams {
         GenerationParams {
             n: 1,
             seed: self.seed.wrapping_add(choice as u64),
+            live: self.live.as_ref().map(|live| live.for_choice(choice)),
             ..self.clone()
         }
     }

@@ -470,6 +470,7 @@ mod tests {
             grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
+            live: None,
             ignore_eos: false,
             reasoning_budget: crate::reasoning_budget::ReasoningBudget::Unrestricted,
             lora: None,

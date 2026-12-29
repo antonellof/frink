@@ -1,5 +1,7 @@
 //! The handlers of `POST /v1/chat/completions`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 
 pub(crate) async fn chat_completions(
@@ -8,9 +10,7 @@ pub(crate) async fn chat_completions(
     Json(req): Json<ChatCompletionRequest>,
 ) -> Response {
     let attribution = attribution::Attribution::of(&state, &headers);
-    state
-        .requests_total
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    state.requests_total.fetch_add(1, Ordering::Relaxed);
     let started = std::time::Instant::now();
 
     // One id per request, assigned before any work starts -- including
@@ -34,9 +34,7 @@ pub(crate) async fn chat_completions(
         }
     };
     if let Some(err) = refusal {
-        state
-            .request_errors_total
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        state.request_errors_total.fetch_add(1, Ordering::Relaxed);
         let response = err.into_response();
         state.record_request(stats::Record {
             request_id: &request_id,
@@ -74,9 +72,7 @@ pub(crate) async fn chat_completions(
     };
 
     if response.status().is_client_error() || response.status().is_server_error() {
-        state
-            .request_errors_total
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        state.request_errors_total.fetch_add(1, Ordering::Relaxed);
         // Only failures are recorded here. A success has already
         // recorded itself from the path that knows the token counts --
         // and, for a stream, that has not even happened yet.
@@ -367,9 +363,57 @@ pub(crate) async fn chat_completions_stream(
         .stream_resumable
         .unwrap_or(false)
         .then(|| state.streams.register(&request_id));
-    let emitter = resume::Emitter::new(slot);
+    let emitter = Arc::new(resume::Emitter::new(slot));
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    // Whether the request id has gone out yet. It names the REQUEST, so it
+    // rides the first chunk of the whole stream rather than the first chunk
+    // of each choice.
+    let announced = Arc::new(AtomicBool::new(false));
+    let timed = req.timings_per_token == Some(true);
+    if timed || req.return_progress == Some(true) {
+        let report = (req.return_progress == Some(true)).then(|| {
+            // Weak, both: the batch worker may hold this request a little
+            // longer than the stream lasts, and neither the socket nor the
+            // replay buffer may stay open for that.
+            let (tx, emitter) = (tx.downgrade(), Arc::downgrade(&emitter));
+            let announced = Arc::clone(&announced);
+            let (id, model) = (request_id.clone(), model_name.clone());
+            Box::new(move |progress| {
+                let (Some(tx), Some(emitter)) = (tx.upgrade(), emitter.upgrade()) else {
+                    return;
+                };
+                // A client that reads too slowly misses an update. The
+                // thread that computes the prompt never waits for it.
+                let Ok(room) = tx.try_reserve() else {
+                    return;
+                };
+                let first = !announced.swap(true, Ordering::Relaxed);
+                room.send(Ok(emitter.event(&ChatCompletionChunk {
+                    id: id.clone(),
+                    request_id: first.then(|| id.clone()),
+                    object: "chat.completion.chunk",
+                    model: model.clone(),
+                    choices: vec![ChatCompletionChunkChoice {
+                        index: 0,
+                        delta: ChatCompletionChunkDelta {
+                            role: Some("assistant"),
+                            content: None,
+                            reasoning_content: None,
+                            tool_calls: None,
+                        },
+                        finish_reason: None,
+                    }],
+                    usage: None,
+                    live: ChunkLive {
+                        prompt_progress: Some(progress),
+                        timings: None,
+                    },
+                })));
+            }) as Box<dyn Fn(frink_api::PromptProgress) + Send + Sync>
+        });
+        params.live = Some(crate::live::LiveHandle::new(report));
+    }
     // Built here, where the id and model name are still owned by this
     // frame: the generation task takes both. Serialized once, because
     // it is byte-identical every time it goes out.
@@ -389,6 +433,7 @@ pub(crate) async fn chat_completions_stream(
             finish_reason: None,
         }],
         usage: None,
+        live: ChunkLive::default(),
     });
 
     // A resumable stream's client may come back, so its going away stops
@@ -406,10 +451,11 @@ pub(crate) async fn chat_completions_stream(
         // for the life of the process.
         let orphan_timeout = sse::orphan_timeout_from_env();
         let head_request_id = request_id.clone();
-        // Whether the request id has gone out yet. It names the
-        // REQUEST, so it rides the first chunk of the whole stream
-        // rather than the first chunk of each choice.
-        let announced = std::cell::Cell::new(false);
+        let timings_of = |choice: usize| {
+            let live = params.live.as_ref().filter(|_| timed)?;
+            let usage = live.for_choice(choice).usage()?;
+            Some(completion::wire::timings(&usage))
+        };
         // One parser set per choice. A streamed `n` interleaves the
         // choices a token at a time (`crate::round_robin`), so the
         // reasoning split, the tool parser and the opened-call count
@@ -449,10 +495,8 @@ pub(crate) async fn chat_completions_stream(
                 }
                 // The request id rides the first chunk of the whole
                 // STREAM, not of each choice: it names the request.
-                let request_id = (!announced.get()).then(|| {
-                    announced.set(true);
-                    head_request_id.clone()
-                });
+                let request_id =
+                    (!announced.swap(true, Ordering::Relaxed)).then(|| head_request_id.clone());
                 let wire = delta.into_choice(choice, emitter_state.start());
                 drop(held);
                 let payload = ChatCompletionChunk {
@@ -462,6 +506,10 @@ pub(crate) async fn chat_completions_stream(
                     model: model_name.clone(),
                     choices: vec![wire],
                     usage: None,
+                    live: ChunkLive {
+                        prompt_progress: None,
+                        timings: timings_of(choice),
+                    },
                 };
                 // Tier one of cancellation. A failed send means the SSE
                 // receiver is gone -- the browser tab closed, the
@@ -503,7 +551,8 @@ pub(crate) async fn chat_completions_stream(
         // the id may not have gone out yet. `take()` on the way into
         // each payload below guarantees it is announced exactly once,
         // on whichever chunk really is first.
-        let mut pending_request_id = (!announced.get()).then(|| request_id.clone());
+        let mut pending_request_id =
+            (!announced.load(Ordering::Relaxed)).then(|| request_id.clone());
 
         match result {
             Ok(generated) => {
@@ -554,6 +603,7 @@ pub(crate) async fn chat_completions_stream(
                             model: model_name.clone(),
                             choices: vec![tail.into_choice(index, first)],
                             usage: None,
+                            live: ChunkLive::default(),
                         };
                         let _ =
                             sse::send_or_orphan(&tx, Ok(emitter.event(&payload)), orphan_timeout);
@@ -588,6 +638,10 @@ pub(crate) async fn chat_completions_stream(
                             finish_reason: Some(final_finish_reason),
                         }],
                         usage: last.then(|| usage.clone()),
+                        live: ChunkLive {
+                            prompt_progress: None,
+                            timings: (timed && last).then(|| completion::wire::timings(&usage)),
+                        },
                     };
                     let _ =
                         sse::send_or_orphan(&tx, Ok(emitter.event(&final_payload)), orphan_timeout);
@@ -641,6 +695,7 @@ pub(crate) async fn chat_completions_stream(
                         finish_reason: Some("stop"),
                     }],
                     usage: None,
+                    live: ChunkLive::default(),
                 };
                 let _ = sse::send_or_orphan(&tx, Ok(emitter.event(&payload)), orphan_timeout);
                 let _ = sse::send_or_orphan(&tx, Ok(emitter.done()), orphan_timeout);

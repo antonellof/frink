@@ -7,7 +7,7 @@ use frink_models::tapped_drafter::TappedDrafter;
 /// Batched prompt prefill, optionally split into `FRINK_CHUNKED_PREFILL`-sized
 /// chunks that append into the same KV caches.
 /// `host_kv`: whether these caches will be READ afterwards rather than
-/// only decoded from. A Metal prefill otherwise leaves the real K/V on
+/// only decoded from. `done` hears the position after each chunk but the last. A Metal prefill otherwise leaves the real K/V on
 /// the device and placeholders on the host until
 /// `Decoder::sync_metal_attn_kv_to_host` replaces them. The prefix
 /// cache reads them, and a snapshot stored before that was all zeros:
@@ -20,6 +20,7 @@ pub(crate) fn forward_prompt_batch(
     start_pos: usize,
     caches: &mut [KvCache],
     host_kv: bool,
+    done: &dyn Fn(usize),
 ) -> Vec<f32> {
     let run = |part: &[usize], pos: usize, caches: &mut [KvCache]| {
         if host_kv {
@@ -34,6 +35,9 @@ pub(crate) fn forward_prompt_batch(
         for part in tokens.chunks(chunk) {
             last = run(part, pos, caches);
             pos += part.len();
+            if pos < start_pos + tokens.len() {
+                done(pos);
+            }
         }
         last
     } else {

@@ -476,6 +476,7 @@ pub(super) fn worker_loop(
             if let Some(feed) = &prefill.params.serving {
                 feed.prefilled(chunk_started, chunk_tokens);
             }
+            prefill.report_progress();
             let done = match stepped {
                 Ok(done) => done,
                 // This request's failure and nobody else's: its
