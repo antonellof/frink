@@ -52,6 +52,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Studio exports and imports chats** (#1068), all or the ones you tick, in the
   file format of llama-server's web UI. A chat can be forked at any answer, and
   several can be deleted at once.
+- **Studio edits answers** (#1068), saves an edit without asking the model again,
+  and continues any last answer, not only one that was cut off.
 
 ### Fixed
 

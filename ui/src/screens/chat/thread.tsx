@@ -28,10 +28,12 @@ import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { MODEL_KEY } from "@/lib/chat-context";
+import { EDITED_KEY } from "@/lib/edit-turn";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
-import { Composer, EditComposer, type ComposerProps } from "@/screens/chat/composer";
+import { Composer, type ComposerProps } from "@/screens/chat/composer";
+import { EditComposer } from "@/screens/chat/edit-composer";
 import { ForkButton } from "@/screens/chat/fork";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
@@ -75,6 +77,22 @@ const OUTCOME_LABEL: Record<AnswerStats["outcome"], string | null> = {
   error: "failed",
 };
 
+/** What an answer holds, and a run that writes on from it. */
+function useContinue() {
+  const aui = useAui();
+  const content = useAuiState((s) => s.message.content);
+  // The clock goes with the thought: a continuation that resumes
+  // inside it keeps counting from here rather than from zero.
+  const thought = parseThought(
+    useAuiState((s) => s.message.metadata.custom?.[THOUGHT_KEY]),
+  );
+  const from = {
+    ...partsText(content),
+    ...(thought?.state === "done" ? { thoughtMs: thought.ms } : {}),
+  };
+  return { from, run: () => aui.message.reload({ runConfig: continuationRun(from) }) };
+}
+
 /**
  * The state that used to be silence, and the way out of it.
  *
@@ -91,25 +109,15 @@ const OUTCOME_LABEL: Record<AnswerStats["outcome"], string | null> = {
  * is overwritten.
  */
 function CutOff() {
-  const aui = useAui();
+  const { from, run } = useContinue();
   const stats = useStats();
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  const content = useAuiState((s) => s.message.content);
-  // The clock goes with the thought: a continuation that resumes
-  // inside it keeps counting from here rather than from zero.
-  const thought = parseThought(
-    useAuiState((s) => s.message.metadata.custom?.[THOUGHT_KEY]),
-  );
   const drawing = useDrawing();
   if (!stats || !canContinue(stats.outcome)) return null;
   // Half an image is nothing to carry on from; Regenerate starts again.
   if (drawing)
     return <p className="mt-1 text-sm text-muted">Stopped before the image was ready.</p>;
 
-  const from = {
-    ...partsText(content),
-    ...(thought?.state === "done" ? { thoughtMs: thought.ms } : {}),
-  };
   const generated = stats.usage?.completion_tokens;
   const detail =
     stats.outcome === "length"
@@ -131,7 +139,7 @@ function CutOff() {
         variant="default"
         size="sm"
         disabled={isRunning}
-        onClick={() => aui.message.reload({ runConfig: continuationRun(from) })}
+        onClick={run}
       >
         <Play />
         Continue
@@ -140,22 +148,56 @@ function CutOff() {
   );
 }
 
+/** Edit and Continue, for an answer in words. */
+function TextActions() {
+  const { from, run } = useContinue();
+  const stats = useStats();
+  const isLast = useAuiState((s) => s.message.isLast);
+  const hasImage = useAuiState((s) => s.message.content.some((part) => part.type === "image"));
+  const drawing = useDrawing();
+  if (drawing || hasImage || stats?.outcome === "error") return null;
+  return (
+    <>
+      <ActionBarPrimitive.Edit asChild>
+        <Button variant="ghost" size="iconSm" aria-label="Edit answer" title="Edit answer">
+          <Pencil />
+        </Button>
+      </ActionBarPrimitive.Edit>
+      {/* A cut-off answer has the same button, and the reason, above. */}
+      {isLast && from.text && !(stats && canContinue(stats.outcome)) ? (
+        <Button
+          variant="ghost"
+          size="iconSm"
+          aria-label="Continue the answer"
+          title="Continue: the model writes on from the end of this answer"
+          onClick={run}
+        >
+          <Play />
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function StatLine() {
   const stats = useStats();
   const drawing = useDrawing();
   const { showStats } = usePrefs();
   const model = useAuiState((s) => s.message.metadata.custom?.[MODEL_KEY]);
-  if (!stats || drawing) return null;
+  const edited = useAuiState((s) => !!s.message.metadata.custom?.[EDITED_KEY]);
+  if ((!stats && !edited) || drawing) return null;
   const pieces = [
     typeof model === "string" ? model : null,
-    OUTCOME_LABEL[stats.outcome], showStats && stats.line,
+    edited && "edited by you",
+    stats && OUTCOME_LABEL[stats.outcome],
+    showStats && stats?.line,
   ].filter(Boolean);
   if (!pieces.length) return null;
   return (
     <p
       className="mt-2 font-mono text-2xs leading-relaxed text-faint"
       title={`Measured by the server, not by this page.${
-        stats.requestId ? ` Request ${stats.requestId}` : ""
+        stats?.requestId ? ` Request ${stats.requestId}` : ""
       }`}
     >
       {pieces.join("  ·  ")}
@@ -249,7 +291,7 @@ const UserMessage: FC = () => (
           </Button>
         </ActionBarPrimitive.Copy>
         <ActionBarPrimitive.Edit asChild>
-          <Button variant="ghost" size="iconSm" aria-label="Edit and resend">
+          <Button variant="ghost" size="iconSm" aria-label="Edit message">
             <Pencil />
           </Button>
         </ActionBarPrimitive.Edit>
@@ -310,6 +352,7 @@ const AssistantMessage: FC = () => {
               </Button>
             </ActionBarPrimitive.Reload>
             <RegenerateWith />
+            <TextActions />
             <ForkButton />
             <Button
               variant="ghost"

@@ -23,7 +23,6 @@ import {
   IMAGE_SIZES,
   IMAGE_STEPS,
   lastImageRequest,
-  parseImageRequest,
   rememberImageRequest,
   type ImageControl,
   type ImageRequest,
@@ -394,51 +393,6 @@ export function Composer({
             <ArrowUp className="translate-y-[0.5px]" />
           </Button>
         )}
-      </div>
-    </ComposerPrimitive.Root>
-  );
-}
-
-/** Editing a sent turn. An image request stays one. */
-export function EditComposer() {
-  const aui = useAui();
-  const request = useAuiState((s) => s.message.metadata.custom?.[IMAGE_REQUEST_KEY]);
-  return (
-    <ComposerPrimitive.Root
-      onSubmit={(event) => {
-        const imageRequest = parseImageRequest(request);
-        if (!imageRequest) return;
-        event.preventDefault();
-        const text = aui.composer.getState().text.trim();
-        const { id, parentId } = aui.message.getState();
-        if (!text) return;
-        aui.composer.cancel();
-        aui.thread.append({
-          parentId,
-          sourceId: id,
-          role: "user",
-          content: [{ type: "text", text }],
-          metadata: { custom: { [IMAGE_REQUEST_KEY]: imageRequest } },
-        });
-      }}
-      className="ml-auto w-full max-w-[min(44rem,88%)] rounded-2xl border border-line bg-raised p-2"
-    >
-      <div className="flex flex-wrap gap-2.5 px-1.5 pt-1.5 pb-1 empty:hidden">
-        <ComposerPrimitive.Attachments components={{ Attachment: ComposerAttachment }} />
-      </div>
-      <ComposerPrimitive.Input
-        autoFocus
-        className="w-full resize-none bg-transparent px-1.5 py-1 text-base outline-none"
-      />
-      <div className="mt-1.5 flex justify-end gap-2">
-        <ComposerPrimitive.Cancel asChild>
-          <Button variant="ghost" size="sm">
-            Cancel
-          </Button>
-        </ComposerPrimitive.Cancel>
-        <Button type="submit" variant="primary" size="sm">
-          Send
-        </Button>
       </div>
     </ComposerPrimitive.Root>
   );

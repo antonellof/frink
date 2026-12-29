@@ -40,6 +40,11 @@ JSON lines, imports such a file, and deletes. The lines are the ones llama-serve
 web UI writes, so chats move either way; its ZIP and older JSON files are read
 too. Sound, video and tool calls are left out. A chat can be forked at any answer.
 
+Both sides of a chat can be edited. **Save** keeps what was said after the edited
+turn and does not ask the model; **Send**, on a question, asks again. Either way
+the old wording stays as the version before. **Continue** makes the model write on
+from the end of the last answer, an edited one too.
+
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
 temperature the answer is then noise. The settings go back to the defaults when
