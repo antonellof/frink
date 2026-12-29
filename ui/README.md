@@ -198,6 +198,12 @@ yourself before opening a PR that touches `lib/`.
 crate, so there is no artefact to keep in sync. Serve `dist/` with any
 static file server, or bundle it into a desktop shell.
 
+Opened from this computer or over HTTPS, a built Studio registers a service
+worker (`public/sw.js`), so the browser can install it as an app. The worker keeps
+the page and the files under `/assets/`, always takes a newer page when the host has
+one, and never touches a request to the API. The host has to serve `/sw.js`,
+`/manifest.webmanifest` and the icons as they are.
+
 ## CORS, and how to not need it
 
 The app and the server are two origins, so the browser's cross-origin
