@@ -25,6 +25,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   a text model, on an engine of its own held to libllama on synthetic files. No
   real checkpoint has been run ([docs/plans/qwen4exp.md](docs/plans/qwen4exp.md),
   #1086).
+- Studio can have several chats open in tabs, as llama.cpp's web UI can: they
+  show once there are two, an answer goes on in a tab that is not shown, and a
+  reload keeps them (#1068).
+- Studio offers the prompts of a tool server (MCP) under `/` and in the `+` menu,
+  and finds its resources with `@`, which adds the one picked as a file. Only
+  servers that say they have them are asked, and one with no tools at all can be
+  connected (#1068).
 
 ## [0.89.0] - 2026-12-29
 

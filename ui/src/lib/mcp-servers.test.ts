@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inTheClear, mcpUrl, parseServers, toolKey, wireName } from "./mcp-servers.ts";
+import { addServer, changeServer, connect, inTheClear, mcp, mcpUrl, offers, parseServers, toolKey, wireName } from "./mcp-servers.ts";
 
 test("an address is http or https, with no password in it", () => {
   assert.equal(mcpUrl(" https://a.test/mcp#x "), "https://a.test/mcp");
@@ -33,4 +33,34 @@ test("two servers with one tool name get two names, and separate permission", ()
   for (const name of [wireName("x".repeat(99), "s", taken), wireName("x".repeat(64), "s".repeat(99), new Set(["x".repeat(64)]))])
     assert.match(name, /^[a-zA-Z0-9_-]{1,64}$/);
   assert.notEqual(toolKey({ url: "https://a.test/" }, "t"), toolKey({ url: "https://b.test/" }, "t"));
+});
+
+test("what a server offers comes after its tools, and goes when it is turned off", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const { id, method } = JSON.parse(String(init.body)) as { id?: number; method: string };
+    const isBad = url.includes("bad");
+    const result = {
+      initialize: { protocolVersion: "2025-06-18", capabilities: { tools: {}, prompts: {} } },
+      "tools/list": { tools: [{ name: "t" }] },
+      "prompts/list": { prompts: [{ name: "p" }] },
+    }[method];
+    if (method === "prompts/list" && isBad) return Response.json({ id, error: { message: "broken" } });
+    return Response.json({ id, result });
+  }) as typeof fetch;
+  try {
+    addServer({ name: "Good", url: "https://good.test/", key: "" });
+    addServer({ name: "Bad", url: "https://bad.test/", key: "" });
+    const ids = mcp().servers.map((s) => s.id);
+    await Promise.all(ids.map(connect));
+    // Its tools work all the same.
+    assert.deepEqual(ids.map((id) => mcp().status.get(id)?.state), ["ready", "ready"]);
+    const told = () => offers(mcp(), "prompts").map((o) => [o.server.name, o.listed.items.length, o.listed.error]);
+    assert.deepEqual(told(), [["Good", 1, undefined], ["Bad", 0, "broken"]]);
+    assert.deepEqual(offers(mcp(), "resources"), []);
+    changeServer(ids[0], { on: false });
+    assert.deepEqual(told(), [["Bad", 0, "broken"]]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

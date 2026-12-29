@@ -5,22 +5,26 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Database,
   File as FileIcon,
   ImagePlus,
   MessageSquare,
   Plus,
+  ScrollText,
   SlidersHorizontal,
   Wrench,
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
-import { onMcpChange, mcp } from "@/lib/mcp-servers";
+import { mcp, offers, onMcpChange } from "@/lib/mcp-servers";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { onToolChoice, toolChoice } from "@/lib/tool-choice";
 import { CameraDialog } from "@/screens/chat/camera";
+import { McpList } from "@/screens/chat/mcp-list";
 import { ACCEPT } from "@/screens/chat/read-file";
 import { offeredTools } from "@/screens/chat/tool-runs";
 import { ToolsList } from "@/screens/chat/tools-menu";
+import type { useMcpPick } from "@/screens/chat/use-mcp-pick";
 
 const ITEM =
   "flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-inset disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
@@ -37,6 +41,8 @@ function useToolCount(): number {
   return offeredTools().length;
 }
 
+const PAGES = { tools: "Tools", prompts: "Prompts", resources: "Resources" };
+
 /** Everything that goes with a message: files, tools, a system message. */
 export function AddMenu({
   imageRefusal,
@@ -44,6 +50,7 @@ export function AddMenu({
   samplingChanged,
   onImage,
   onSystem,
+  mcpPick,
   onClosed,
 }: {
   /** Why the served model cannot be shown an image, or null. */
@@ -54,19 +61,33 @@ export function AddMenu({
   samplingChanged: boolean;
   onImage: () => void;
   onSystem: () => void;
+  /** Gets what is picked from a tool server. */
+  mcpPick: Pick<ReturnType<typeof useMcpPick>, "prompt" | "resource">;
   /** Gives the focus back to the box. */
   onClosed: () => void;
 }) {
   const aui = useAui();
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
-  const [tools, setTools] = useState(false);
+  const [page, setPage] = useState<keyof typeof PAGES | null>(null);
+  const servers = useSyncExternalStore(onMcpChange, mcp);
+  const prompts = offers(servers, "prompts");
+  const resources = offers(servers, "resources");
   const [camera, setCamera] = useState(false);
   const toolCount = useToolCount();
+  /** Something was picked, and has the focus now or gives it to the box. */
+  const acted = useRef(false);
   const act = (run: () => void) => () => {
+    acted.current = true;
     setOpen(false);
     run();
   };
+
+  const pickMcp = (pick: () => void) =>
+    act(() => {
+      onClosed();
+      pick();
+    })();
 
   const add = async (picked: HTMLInputElement) => {
     const files = [...(picked.files ?? [])];
@@ -84,7 +105,7 @@ export function AddMenu({
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          setTools(false);
+          setPage(null);
         }}
       >
         <Popover.Trigger asChild>
@@ -104,15 +125,25 @@ export function AddMenu({
             side="top"
             sideOffset={14}
             collisionPadding={12}
-            className={`z-50 max-h-[min(32rem,var(--radix-popover-content-available-height))] overflow-y-auto rounded-2xl border border-line bg-raised p-1.5 shadow-pop ${tools ? "w-80" : "w-60"}`}
+            onCloseAutoFocus={(e) => {
+              if (acted.current) e.preventDefault();
+              acted.current = false;
+            }}
+            className={`z-50 max-h-[min(32rem,var(--radix-popover-content-available-height))] overflow-y-auto rounded-2xl border border-line bg-raised p-1.5 shadow-pop ${page ? "w-80" : "w-60"}`}
           >
-            {tools ? (
+            {page ? (
               <>
-                <button type="button" className={ITEM} onClick={() => setTools(false)}>
+                <button type="button" className={ITEM} onClick={() => setPage(null)}>
                   <ChevronLeft />
-                  Tools
+                  {PAGES[page]}
                 </button>
-                <ToolsList />
+                {page === "tools" ? (
+                  <ToolsList />
+                ) : page === "prompts" ? (
+                  <McpList offers={prompts} onPick={(from, item) => pickMcp(() => mcpPick.prompt(from, item))} />
+                ) : (
+                  <McpList offers={resources} onPick={(from, item) => pickMcp(() => mcpPick.resource(from, item))} />
+                )}
               </>
             ) : (
               <>
@@ -139,12 +170,26 @@ export function AddMenu({
                   <ImagePlus />
                   Create an image
                 </button>
-                <button type="button" className={ITEM} onClick={() => setTools(true)}>
+                <button type="button" className={ITEM} onClick={() => setPage("tools")}>
                   <Wrench />
                   Tools
                   <span className="ml-auto text-xs text-faint">{toolCount ? `${toolCount} on` : null}</span>
                   <ChevronRight className="text-faint" />
                 </button>
+                {prompts.length ? (
+                  <button type="button" className={ITEM} onClick={() => setPage("prompts")}>
+                    <ScrollText />
+                    Prompts
+                    <ChevronRight className="ml-auto text-faint" />
+                  </button>
+                ) : null}
+                {resources.length ? (
+                  <button type="button" className={ITEM} disabled={filesOff} onClick={() => setPage("resources")}>
+                    <Database />
+                    Resources
+                    <ChevronRight className="ml-auto text-faint" />
+                  </button>
+                ) : null}
                 <button type="button" className={ITEM} onClick={act(onSystem)}>
                   <MessageSquare />
                   System message

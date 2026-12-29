@@ -3,7 +3,8 @@
 // They are kept apart from the settings a file can carry, because a key may
 // be among them, and because importing a file must not add a server.
 
-import { mcpClient, type McpClient, type McpTool } from "./mcp.ts";
+import { mcpClient, within, type McpClient, type McpPrompt, type McpResource, type McpTool } from "./mcp.ts";
+import { prefs } from "./prefs.ts";
 
 export type McpServer = {
   id: string;
@@ -16,9 +17,12 @@ export type McpServer = {
   off: string[];
 };
 
+/** What a server has of one kind, or why that is not known. */
+export type Listed<T> = { items: readonly T[]; error?: string };
+
 export type McpStatus =
   | { state: "connecting" }
-  | { state: "ready"; tools: McpTool[]; client: McpClient }
+  | { state: "ready"; tools: McpTool[]; prompts: Listed<McpPrompt>; resources: Listed<McpResource>; client: McpClient }
   | { state: "failed"; error: string };
 
 const KEY = "frink.studio.mcp.v1";
@@ -82,7 +86,7 @@ export function wireName(tool: string, server: string, taken: ReadonlySet<string
   return name;
 }
 
-type Snapshot = { servers: readonly McpServer[]; status: ReadonlyMap<string, McpStatus> };
+export type Snapshot = { servers: readonly McpServer[]; status: ReadonlyMap<string, McpStatus> };
 
 let current: Snapshot | null = null;
 const listeners = new Set<() => void>();
@@ -127,6 +131,36 @@ function save(servers: readonly McpServer[]) {
 
 const CONNECT_MS = 20_000;
 
+/** Asks a connected server for one kind of thing more. Its tools are in use
+ * by then: a slow list holds up nothing. */
+async function fill(id: string, client: McpClient, kind: "prompts" | "resources") {
+  type Item = McpPrompt | McpResource;
+  let listed: Listed<Item>;
+  try {
+    const items = await within<Item[]>(prefs().mcpSeconds, new AbortController().signal, (signal) => client[kind]({ signal }));
+    listed = { items };
+  } catch (cause) {
+    listed = { items: [], error: cause instanceof Error ? cause.message : String(cause) };
+  }
+  const now = mcp().status.get(id);
+  if (now?.state === "ready" && now.client === client) setStatus(id, { ...now, [kind]: listed });
+}
+
+export type Offer<T> = { server: McpServer; client: McpClient; listed: Listed<T> };
+
+/** The servers that are on and have some of `kind`, or failed to say. */
+export function offers<K extends "prompts" | "resources">(
+  { servers, status }: Snapshot,
+  kind: K,
+): Offer<K extends "prompts" ? McpPrompt : McpResource>[] {
+  return servers.flatMap((server) => {
+    const now = status.get(server.id);
+    if (now?.state !== "ready") return [];
+    const listed = now[kind] as Listed<K extends "prompts" ? McpPrompt : McpResource>;
+    return listed.items.length || listed.error ? [{ server, client: now.client, listed }] : [];
+  });
+}
+
 /** Asks a server for its tools. The answer of an older try is dropped. */
 export async function connect(id: string): Promise<void> {
   const server = mcp().servers.find((s) => s.id === id);
@@ -137,7 +171,8 @@ export async function connect(id: string): Promise<void> {
   let status: McpStatus;
   const signal = AbortSignal.timeout(CONNECT_MS);
   try {
-    status = { state: "ready", tools: await client.tools({ signal }), client };
+    const tools = await client.tools({ signal });
+    status = { state: "ready", tools, prompts: { items: [] }, resources: { items: [] }, client };
   } catch (cause) {
     const error = signal.aborted
       ? "The server did not answer in time."
@@ -146,7 +181,9 @@ export async function connect(id: string): Promise<void> {
         : String(cause);
     status = { state: "failed", error };
   }
-  if (mcp().status.get(id) === trying) setStatus(id, status);
+  if (mcp().status.get(id) !== trying) return;
+  setStatus(id, status);
+  if (status.state === "ready") await Promise.all([fill(id, client, "prompts"), fill(id, client, "resources")]);
 }
 
 /** Connects the servers that are on and were not tried yet. */

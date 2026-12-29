@@ -50,6 +50,8 @@ import {
   type Transcript,
 } from "@/screens/chat/persistence";
 import { conversationLabel } from "@/lib/conversations";
+import { chatPath, hasTabs, openTab } from "@/lib/chat-tabs";
+import { NEW_CHAT } from "@/lib/drafts";
 import { onChatCommand } from "@/lib/chat-commands";
 import { currentLevel, rememberLevel, thinkLevels, type ThinkLevel } from "@/lib/think-gears";
 import { describeAway, RESUME_WINDOW_MS } from "@/lib/entry-state";
@@ -382,9 +384,9 @@ export function ChatScreen() {
   // back to, are the second.
   const onRoute = useCallback(
     (id: string | null, opts?: { replace?: boolean }) => {
-      navigate(id ? `/ui/chat/${encodeURIComponent(id)}` : "/ui/chat", {
-        replace: opts?.replace ?? false,
-      });
+      // A chat not gone back into after a while keeps its tab.
+      if (!id && opts?.replace && hasTabs()) openTab(NEW_CHAT);
+      navigate(chatPath(id), { replace: opts?.replace ?? false });
     },
     [navigate],
   );
