@@ -1,25 +1,37 @@
 import * as Popover from "@radix-ui/react-popover";
-import { Check, Lightbulb } from "lucide-react";
+import { Check, Lightbulb, LightbulbOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { gearTitle, type ThinkGears } from "@/lib/think-gears";
+import type { ThinkLevel } from "@/lib/think-gears";
 import { cn } from "@/lib/utils";
 
 /**
- * The think level: a menu of the gears the served model advertises, least
- * thinking first. Not drawn for a model with none or only one: a control
- * that does nothing is worse than none. Picking the server's default gear
- * sends nothing (`thinkToWire`).
+ * How much the model thinks before it answers. `levels` is `null` for a
+ * model that does not, and the button is then off. `aria-disabled` rather
+ * than `disabled`, which would also silence the label that says why.
  */
 export function ThinkControl({
-  gears,
-  value,
+  levels,
+  current,
   onChange,
 }: {
-  gears: ThinkGears;
-  value: string | null;
-  onChange: (gear: string) => void;
+  levels: ThinkLevel[] | null;
+  current: ThinkLevel | null;
+  onChange: (id: string) => void;
 }) {
-  if (gears.supported.length < 2) return null;
+  if (!levels)
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="iconSm"
+        aria-disabled
+        aria-label="This model has no thinking"
+        className="cursor-default opacity-40 hover:bg-transparent"
+      >
+        <Lightbulb />
+      </Button>
+    );
+  const label = `Thinking: ${current?.label.toLowerCase()}`;
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
@@ -27,11 +39,11 @@ export function ThinkControl({
           type="button"
           variant="ghost"
           size="iconSm"
-          aria-label={`Think level: ${value ?? "default"}`}
-          title={`Think level: ${value ?? "default"}`}
+          aria-label={label}
+          title={label}
           className="text-fg"
         >
-          <Lightbulb />
+          {current?.id !== "off" ? <Lightbulb /> : <LightbulbOff />}
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -41,21 +53,21 @@ export function ThinkControl({
           sideOffset={14}
           collisionPadding={12}
           role="radiogroup"
-          aria-label="Think level"
-          className="z-50 w-56 rounded-2xl border border-line bg-raised p-1.5 shadow-pop"
+          aria-label="Thinking"
+          className="z-50 w-64 rounded-2xl border border-line bg-raised p-1.5 shadow-pop data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
         >
-          {gears.supported.map((gear) => (
-            <Popover.Close key={gear} asChild>
+          {levels.map(({ id, label, note }) => (
+            <Popover.Close key={id} asChild>
               <button
                 type="button"
                 role="radio"
-                aria-checked={gear === value}
-                title={gearTitle(gears, gear)}
-                onClick={() => onChange(gear)}
-                className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm capitalize hover:bg-inset"
+                aria-checked={id === current?.id}
+                onClick={() => onChange(id)}
+                className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-inset"
               >
-                <Check className={cn("size-4", gear !== value && "invisible")} />
-                {gear}
+                <Check className={cn("size-4 shrink-0", id !== current?.id && "invisible")} />
+                <span className="flex-1">{label}</span>
+                {note ? <span className="text-xs text-faint">{note}</span> : null}
               </button>
             </Popover.Close>
           ))}
