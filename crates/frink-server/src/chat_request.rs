@@ -224,6 +224,16 @@ pub(crate) enum ToolChoice {
     Specific(serde_json::Value),
 }
 
+impl ToolChoice {
+    /// The function an object names. OpenAI's shape is
+    /// `{"type":"function","function":{"name":…}}`; several clients send
+    /// `{"name":…}` flat, and both name the same thing.
+    pub(crate) fn named(value: &serde_json::Value) -> Option<&str> {
+        let nested = value.get("function").and_then(|f| f.get("name"));
+        nested.or_else(|| value.get("name"))?.as_str()
+    }
+}
+
 /// OpenAI's `stop` field accepts either a single string or an array of
 /// strings.
 #[derive(Deserialize)]
@@ -339,6 +349,10 @@ pub(crate) struct ChatCompletionRequest {
     /// history, not the whole conversation.
     #[serde(default)]
     pub(crate) session_id: Option<String>,
+    /// llama.cpp's `prompt_hints`: whether the prompt says what
+    /// `tool_choice` asks for ([`crate::prompt_hint`]).
+    #[serde(default)]
+    pub(crate) prompt_hints: Option<bool>,
     /// llama.cpp's `continue_final_message`: render the LAST message,
     /// which must be an assistant turn, as a turn still being written
     /// rather than a closed one, so the model carries on from where
@@ -639,24 +653,14 @@ impl ChatCompletionRequest {
     pub(crate) fn forced_tool_choice(&self) -> Result<Option<tool_grammar::Forced<'_>>, ApiError> {
         match &self.tool_choice {
             Some(ToolChoice::Mode(m)) if m == "required" => Ok(Some(tool_grammar::Forced::Any)),
-            Some(ToolChoice::Specific(value)) => {
-                // OpenAI's shape is `{"type":"function","function":{"name":…}}`;
-                // several clients send `{"name":…}` flat, and both name
-                // the same thing.
-                let name = value
-                    .get("function")
-                    .and_then(|f| f.get("name"))
-                    .or_else(|| value.get("name"))
-                    .and_then(|n| n.as_str());
-                match name {
-                    Some(name) => Ok(Some(tool_grammar::Forced::Named(name))),
-                    None => Err(invalid_request(
-                        "tool_choice must be \"auto\", \"none\", \"required\", or an object with \
+            Some(ToolChoice::Specific(value)) => match ToolChoice::named(value) {
+                Some(name) => Ok(Some(tool_grammar::Forced::Named(name))),
+                None => Err(invalid_request(
+                    "tool_choice must be \"auto\", \"none\", \"required\", or an object with \
                          function.name",
-                        "tool_choice",
-                    )),
-                }
-            }
+                    "tool_choice",
+                )),
+            },
             _ => Ok(None),
         }
     }

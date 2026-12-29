@@ -106,6 +106,7 @@ Used when a request does not say. A value in the request always wins.
 | `--chat-template` TEXT | Another chat template: Jinja source, or `chatml` | the file's |
 | `--chat-template-file` FILE | Reads the template from a file | |
 | `--chat-template-kwargs` JSON | Variables for the template. Repeatable | |
+| `--prompt-hints on\|off` | Tell the model about a `tool_choice` of `none` or a named function | on |
 
 ## Speculative decoding
 

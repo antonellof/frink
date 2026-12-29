@@ -762,6 +762,7 @@ fn to_chat_request(
         // trailing assistant item is continued by default, exactly as
         // it is on `/v1/chat/completions` -- see `continuation`.
         continue_final_message: Default::default(),
+        prompt_hints: None,
         // llama.cpp copies every field of a Responses body onto the
         // chat body it lowers to (`server-chat.cpp:15`), so the budget
         // spelled at the top level of a Responses request reaches the
@@ -1653,8 +1654,13 @@ async fn responses_full(
     let active = state.require_active()?;
     let template = active.generative()?.chat_template();
     let kwargs = chat.resolve_template_kwargs(&template)?;
-    let offered = offered_tools(&chat);
-    let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
+    let prompt = chat.render_prompt(
+        &chat.messages,
+        &template,
+        &chat.tools,
+        kwargs,
+        active.name(),
+    )?;
     let posture = chat.posture_for(&active, &prompt);
     let params = chat
         .served_params(&active, &prompt, attribution.priority_cap)
@@ -1676,7 +1682,7 @@ async fn responses_full(
         .next()
         .expect("a generation produces at least one choice");
     let (finish, generated) = (one.finish, one.text);
-    let parsed = output::parse_output(&generated, &offered, posture);
+    let parsed = output::parse_output(&generated, &chat.tools, posture);
     state.record_request(stats::Record {
         request_id: &request_id,
         route: ROUTE,
@@ -1699,17 +1705,6 @@ async fn responses_full(
     .into_response())
 }
 
-/// The tools this request really offers: empty when `tool_choice:
-/// "none"` disabled them, so the model is never told about tools the
-/// caller asked it not to use.
-fn offered_tools(chat: &ChatCompletionRequest) -> Vec<ToolDef> {
-    if chat.tools_active() {
-        chat.tools.clone()
-    } else {
-        Vec::new()
-    }
-}
-
 async fn responses_stream(
     state: Arc<AppState>,
     chat: Arc<ChatCompletionRequest>,
@@ -1723,10 +1718,15 @@ async fn responses_stream(
     let active = state.require_active()?;
     let template = active.generative()?.chat_template();
     let kwargs = chat.resolve_template_kwargs(&template)?;
-    let offered = offered_tools(&chat);
     let served_model = active.name().to_string();
     let reply_model = served_model.clone();
-    let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, &served_model)?;
+    let prompt = chat.render_prompt(
+        &chat.messages,
+        &template,
+        &chat.tools,
+        kwargs,
+        &served_model,
+    )?;
     let posture = chat.posture_for(&active, &prompt);
     let mut params = chat
         .served_params(&active, &prompt, attribution.priority_cap)
@@ -1748,7 +1748,7 @@ async fn responses_stream(
     let stats_state = Arc::clone(&state);
     let stats_request_id = request_id.clone();
 
-    let mut reader = ReplyReader::new(&posture, &offered);
+    let mut reader = ReplyReader::new(&posture, &chat.tools);
     let start = reader.start().clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<GenEvent>(64);
     let gone = crate::cancel::cancel_when_gone(&tx, &cancel_token);
@@ -2341,7 +2341,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_choice_none_disables_the_offered_tools() {
+    fn tool_choice_none_keeps_the_tools_and_calls_none() {
         let chat = converted(json!({
             "model": "m",
             "input": "hi",
@@ -2349,7 +2349,9 @@ mod tests {
             "tools": [{"type": "function", "name": "t"}],
         }));
         assert!(!chat.tools_active());
-        assert!(offered_tools(&chat).is_empty());
+        // The prompt still shows them, and says not to call one
+        // (`crate::prompt_hint`), as on the chat route.
+        assert_eq!(chat.tools.len(), 1);
     }
 
     /// `reasoning.effort` reaches the same knob every other surface
