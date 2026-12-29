@@ -153,7 +153,7 @@ pub fn erff(x: f32) -> f32 {
 
 /// musl's `erfcf`, for the positive arguments [`gelu_erf`] has.
 fn erfcf_positive(x: f32) -> f32 {
-    debug_assert!(!(x < 0.84375));
+    debug_assert!(x >= 0.84375 || x.is_nan());
     let ix = x.to_bits();
     if ix >= 0x7f80_0000 {
         // erfc(nan) = nan, erfc(inf) = 0.

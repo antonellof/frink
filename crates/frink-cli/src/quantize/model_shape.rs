@@ -1,5 +1,5 @@
 //! The bits of a checkpoint's header the mix reads, as llama.cpp's loader
-//! derives them (pin `ee467158`), and the `blk.%d.` scan both the mix and
+//! derives them, and the `blk.%d.` scan both the mix and
 //! the tensor order use.
 
 use anyhow::{bail, Result};
@@ -39,10 +39,11 @@ impl ModelShape {
     /// for an absent or non-scalar key).
     ///
     /// * `n_layer_all` is `block_count` (`llama-model.cpp:1622`), widened
-    ///   by three architectures before the quantizer reads it:
+    ///   by four architectures before the quantizer reads it:
     ///   `graniteswitch` adds its router layer (`granite-switch.cpp:62`),
-    ///   `nanbeige` multiplies by `num_loops` (`nanbeige.cpp:31`) and
-    ///   `inkling2_loop` counts its cache slots (`inkling2-loop.cpp:24`).
+    ///   `nanbeige` multiplies by `num_loops` (`nanbeige.cpp:31`), and
+    ///   `inkling2_loop` and `glm-loop` count their cache slots
+    ///   (`inkling2-loop.cpp:24`, `glm-dsa.cpp:88`).
     /// * `LLM_TYPE_70B` is assigned from `hparams.n_layer()`, which is
     ///   `block_count - nextn_predict_layers`: 80 layers on `llama`
     ///   (`llama-embed` inherits it) when not 8 experts and `n_head !=
@@ -65,18 +66,21 @@ impl ModelShape {
                 1 => block_count,
                 loops => n_layer * loops,
             },
-            "inkling2_loop" => {
+            "inkling2_loop" | "glm-loop" => {
                 let (Some(start), Some(end), Some(passes)) =
                     (k("loop.start"), k("loop.end"), k("loop.count"))
                 else {
                     bail!(
-                        "inkling2_loop needs loop.start, loop.end and loop.count to size its \
+                        "{arch} needs loop.start, loop.end and loop.count to size its \
                          layers; llama.cpp does not load this file"
                     );
                 };
-                if passes == 0 || start >= end || end > n_layer || nextn != 0 {
+                // GLM-5.4 runs its loop twice and has a layer after it
+                // (`glm-dsa.cpp:79-84`).
+                let glm = arch == "glm-loop" && (passes != 2 || end == n_layer);
+                if passes == 0 || start >= end || end > n_layer || nextn != 0 || glm {
                     bail!(
-                        "inkling2_loop: loop core [{start}, {end}) with {passes} passes over \
+                        "{arch}: loop core [{start}, {end}) with {passes} passes over \
                          {n_layer} layers is one llama.cpp refuses"
                     );
                 }
@@ -145,7 +149,7 @@ mod tests {
         .unwrap()
     }
 
-    /// The three architectures that widen `n_layer_all`, each with the
+    /// The architectures that widen `n_layer_all`, each with the
     /// count its `load_arch_hparams` arrives at.
     #[test]
     fn n_layer_all_is_block_count_except_where_the_loader_widens_it() {
@@ -164,6 +168,17 @@ mod tests {
         ];
         assert_eq!(shape("inkling2_loop", &loop_keys).n_layer, 16);
         assert!(ModelShape::from_metadata("inkling2_loop", |_| None).is_err());
+        let glm = |count: u64, end: u64| {
+            ModelShape::from_metadata("glm-loop", |k| match k {
+                "glm-loop.block_count" => Some(8),
+                "glm-loop.loop.start" => Some(2),
+                "glm-loop.loop.end" => Some(end),
+                "glm-loop.loop.count" => Some(count),
+                _ => None,
+            })
+        };
+        assert_eq!(glm(2, 6).unwrap().n_layer, 12);
+        assert!(glm(3, 6).is_err() && glm(2, 8).is_err());
     }
 
     /// `LLM_TYPE_70B` per architecture, and the two llama exceptions.
