@@ -4,7 +4,7 @@ Look for the model's name here. If you have the file, ask it for its architectur
 name in the last column:
 
 ```bash
-frink inspect model.gguf | grep general.architecture
+frink inspect model.gguf
 ```
 
 A fine-tuned model has the architecture of the model it was made from. A model that is not
@@ -15,7 +15,6 @@ supported stops at load with the reason.
 | Maker | Models | Architecture |
 |---|---|---|
 | Meta | Llama 2, 3 and 4 | `llama`, `llama4` |
-| | Muse Glimmer, Muse Spark | `muse-glimmer`, `muse-spark` |
 | Alibaba | Qwen, Qwen2.5, Qwen3 | `qwen`, `qwen2`, `qwen3` |
 | | Qwen2-MoE, Qwen3-MoE | `qwen2moe`, `qwen3moe` |
 | | Qwen3-Next, Qwen3.5, Qwen3.8 | `qwen3next`, `qwen35`, `qwen35moe` |
@@ -42,8 +41,6 @@ supported stops at load with the reason.
 | Tencent | Hunyuan | `hunyuan-dense`, `hunyuan-moe` |
 | ByteDance | Seed-OSS | `seed_oss` |
 | Ant Group | Ling | `bailingmoe`, `bailingmoe2` |
-| Thinking Machines | Inkling 2 | `inkling2`, `inkling2_loop` |
-| MBZUAI | K2 Horizon, Jais, Jais 2 | `k2-horizon`, `jais`, `jais2` |
 | TII | Falcon, Falcon-H1, FalconMamba | `falcon`, `falcon-h1`, `mamba` |
 | xAI | Grok 1, Grok 2 | `grok` |
 | AI21 | Jamba | `jamba` |
@@ -72,7 +69,10 @@ supported stops at load with the reason.
 | Ergo | `ergo` |
 | Flint | `flint` |
 | GPT-NeoX, Pythia | `gptneox` |
+| Inkling 2 | `inkling2`, `inkling2_loop` |
 | InternLM 2 | `internlm2` |
+| Jais, Jais 2 | `jais`, `jais2` |
+| K2 Horizon | `k2-horizon` |
 | Laguna | `laguna` |
 | Limite | `limite` |
 | Maincoder | `maincoder` |
@@ -82,6 +82,7 @@ supported stops at load with the reason.
 | Mellum | `mellum` |
 | MiMo V2 | `mimo2` |
 | MPT | `mpt` |
+| Muse Glimmer, Muse Spark | `muse-glimmer`, `muse-spark` |
 | Nanbeige | `nanbeige` |
 | OpenELM | `openelm` |
 | openPangu-Embedded | `pangu-embedded` |

@@ -39,7 +39,8 @@ frink download Qwen/Qwen3-1.7B-GGUF:Q8_0 --local-dir models
 frink inspect model.gguf
 ```
 
-Prints the metadata and the list of tensors. Nothing is loaded.
+Prints the name, the architecture, the context the model was trained with and the first
+tensors. Nothing is loaded.
 
 ## inspect-plan
 

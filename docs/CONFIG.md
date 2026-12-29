@@ -1,4 +1,7 @@
-# Configuration
+# Environment in depth
+
+Every variable, those for tuning and tests included. The ones most people need are
+in the [reference](reference/environment.md).
 
 Prefer CLI flags ([CLI.md](CLI.md)); a flag overrides its variable.
 Environment variables are for server deployments and advanced tuning.

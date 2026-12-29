@@ -1,4 +1,7 @@
-# Features
+# Feature status
+
+What is built, how far it goes and what it was checked on. The
+[guides](guide/introduction.md) show how to use it.
 
 Frink is a pure-Rust GGUF inference engine for dense and MoE models.
 Weights stay quantized in the mmapped file and are dequantized inside

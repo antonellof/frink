@@ -13,7 +13,11 @@ memory, so that only the new part is read.
 
 Agents need a model that can [call tools](guide/tool-calls.md) and a long context: their
 own instructions are often more than 20,000 tokens. The server takes the largest context
-that fits, and says so when it starts.
+that fits:
+
+```bash
+curl -s http://127.0.0.1:8383/props | grep -o '"n_ctx":[0-9]*'
+```
 
 ## Set up a tool
 
@@ -23,6 +27,7 @@ that fits, and says so when it starts.
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8383
 export ANTHROPIC_AUTH_TOKEN=none
 export ANTHROPIC_MODEL=local
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768   # the server's n_ctx
 claude
 ```
 

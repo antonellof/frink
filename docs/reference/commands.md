@@ -16,7 +16,7 @@ without a command is `frink run`.
 
 | Command | What it does |
 |---|---|
-| [`frink inspect`](tools.md#inspect) | Prints a file's metadata and tensors |
+| [`frink inspect`](tools.md#inspect) | Prints a file's name, architecture and tensors |
 | [`frink inspect-plan`](tools.md#inspect-plan) | Says how much memory a model needs and the largest context that fits |
 | `frink archs` | Lists every architecture and whether it runs |
 | `frink caps` | Prints what this machine has: cores, memory, SIMD, GPU |
