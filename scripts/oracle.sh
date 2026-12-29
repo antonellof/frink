@@ -87,13 +87,30 @@ bash tools/oracle/llama_build.sh "$REF" "$WORK"
 # TEMPORARY (#1086): every intermediate of two prefills against libllama's.
 c++ -std=c++17 -O2 tools/oracle/zz_dump.cpp -I"$WORK/src/include" -I"$WORK/src/ggml/include" \
   -L"$WORK/build/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$WORK/build/bin" -o "$WORK/zz_dump"
+cat > "$WORK/zz_t.py" <<'PY'
+import sys
+a,b=[[l.rstrip().split("|") for l in open(f)] for f in sys.argv[1:3]]
+n=0
+for i,(x,y) in enumerate(zip(a,b)):
+    if x[3]!=y[3]:
+        d=[j for j,(p,q) in enumerate(zip(x[3].split(),y[3].split())) if p!=q]; n+=1
+        if n<8: print("ZZT node",i,x[0],x[1],x[2],"differs in",len(d),"first",d[:12])
+print("ZZT nodes",len(a),len(b),"differ",n)
+PY
+grep -m1 "model name" /proc/cpuinfo | sed 's/^/ZZT /'; grep -c avx512f /proc/cpuinfo | sed 's/^/ZZT avx512f /' || true
 for f in qwen4exp_dense qwen4exp; do
-  echo "ZZ == $f"
-  "$WORK/zz_dump" crates/frink-models/tests/fixtures/${f}_tiny.gguf 3 7 11 19 23 5 > "$WORK/ref.txt"
-  ZZ_DUMP=$f cargo test -p frink-models --test qwen4exp_graphs zz_dump -- --nocapture 2>&1 | grep '@.*|' > "$WORK/frink.txt"
-  python3 tools/oracle/zz_cmp.py "$WORK/ref.txt" "$WORK/frink.txt" | sed 's/^/ZZ /'
+  G=crates/frink-models/tests/fixtures/${f}_tiny.gguf
+  for t in 1 2 4; do T=$t "$WORK/zz_dump" $G 3 7 11 19 23 5 > "$WORK/ref$t.txt"; done
+  echo "ZZT == $f 1 vs 2"; python3 "$WORK/zz_t.py" "$WORK/ref1.txt" "$WORK/ref2.txt"
+  echo "ZZT == $f 1 vs 4"; python3 "$WORK/zz_t.py" "$WORK/ref1.txt" "$WORK/ref4.txt"
+  for c in "" 1; do
+    echo "ZZ == $f conv$c"
+    env ${c:+ZZ_CONV=1} ZZ_DUMP=$f cargo test -p frink-models --test qwen4exp_graphs zz_dump -- --nocapture 2>&1 | grep '@.*|' > "$WORK/frink.txt"
+    python3 tools/oracle/zz_cmp.py "$WORK/ref1.txt" "$WORK/frink.txt" | sed 's/^/ZZ /'
+  done
 done
-objdump -d --no-show-raw-insn -C "$WORK"/build/bin/libggml-cpu.so | awk '/^[0-9a-f]+ <.*(dsv4_hc_pre_t<float>|dsv4_hc_post_t<float>|conv_2d_dw_whcn|conv_2d_dw_direct).*>:/{p=1} /^$/{p=0} p' | grep -E "^[0-9a-f]+ <|fmadd|mulss|mulps|addss|addps|expf" | cut -c1-140 | sed 's/^/ZZASM /'
+cargo test -p frink-models --test qwen4exp_graphs zz_diag 2>&1 | grep DIAG || true
+nm -C "$WORK"/build/bin/libggml-cpu.so | grep -iE "hc_post|dw_whcn" | sed 's/^/ZZN /' || true
 exit 1
 PYTHONPATH="$WORK/src/gguf-py" python3 tools/oracle/check_quant.py
 cargo build --release -p frink-cli

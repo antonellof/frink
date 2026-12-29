@@ -168,6 +168,22 @@ fn the_n_gram_table_is_read_by_the_row() {
 #[test]
 fn zz_diagnose_the_hosts_products() {
     let mut table = String::new();
+    for l in std::fs::read_to_string("/proc/cpuinfo")
+        .unwrap_or_default()
+        .lines()
+    {
+        if l.starts_with("model name") {
+            table += &format!("DIAG {l}\n");
+            break;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        table += &format!(
+            "DIAG avx512f {}\n",
+            std::is_x86_feature_detected!("avx512f")
+        );
+    }
     for bits in 0..8u8 {
         frink_models::models::qwen4exp::FUSE.store(bits, std::sync::atomic::Ordering::Relaxed);
         for (file, name) in [
@@ -196,6 +212,9 @@ fn zz_diagnose_the_hosts_products() {
 /// TEMPORARY (#1086).
 #[test]
 fn zz_dump_the_prefill() {
+    if std::env::var_os("ZZ_CONV").is_some() {
+        frink_models::models::qwen4exp::FUSE.store(4, std::sync::atomic::Ordering::Relaxed);
+    }
     let e = load(&std::env::var("ZZ_DUMP").unwrap_or("qwen4exp".into()), None);
     let out = e.prefill(&GRAPH_PROMPT, 0, &mut e.new_state());
     frink_core::ggml_f32::zz_dump("logits", &out);
