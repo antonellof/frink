@@ -10,6 +10,7 @@
 [![docs.rs][docs-badge]][docs-url]
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+[Documentation](https://antonellof.github.io/frink/) ·
 [Features](docs/FEATURES.md) ·
 [Models](docs/MODELS.md) ·
 [CLI](docs/CLI.md) ·
