@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
-import { Settings, SquarePen } from "lucide-react";
+import { PanelLeftClose, Settings, SquarePen } from "lucide-react";
 import { ThemeButton } from "@/components/theme-controls";
 import { MOD, SCREENS } from "@/lib/screens";
 import { HealthPill } from "@/components/health-pill";
@@ -129,8 +129,18 @@ export function AppShell() {
   const sidebar = (
     <>
       <div className="flex items-center justify-between px-1">
-        {logo("Close the sidebar", isDesktop() ? toggleSidebar : closeDrawer)}
-        <ThemeButton />
+        <span className="grid size-9 place-items-center">
+          <FrinkMark className="size-5" />
+        </span>
+        <button
+          type="button"
+          onClick={isDesktop() ? toggleSidebar : closeDrawer}
+          aria-label="Close the sidebar"
+          title={`Close the sidebar (${MOD} ⇧ S)`}
+          className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-inset"
+        >
+          <PanelLeftClose className="size-4" />
+        </button>
       </div>
       <div className="mt-4 px-2">
         <NewChatLink onNavigate={closeDrawer} />
@@ -148,18 +158,21 @@ export function AppShell() {
             {label}
           </NavLink>
         ))}
-        <button
-          type="button"
-          className={ROW}
-          onClick={() => {
-            closeDrawer();
-            showSettings("settings");
-          }}
-        >
-          <Settings />
-          Settings
-          <Keys>{`${MOD} ,`}</Keys>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            className={ROW}
+            onClick={() => {
+              closeDrawer();
+              showSettings("settings");
+            }}
+          >
+            <Settings />
+            Settings
+            <Keys>{`${MOD} ,`}</Keys>
+          </button>
+          <ThemeButton />
+        </div>
         <HealthPill state={health} />
       </nav>
     </>

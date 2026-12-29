@@ -16,7 +16,7 @@ Captured in the dark theme at 2160 by 1350 from a real `frink-server` on Apple M
 serving Gemma 4 E2B Q4_0. Nothing is mocked; the timings
 under each answer are the server's own usage numbers.
 
-**Chat.** The layout is llama.cpp's web UI's: the logo opens and closes the
+**Chat.** The layout is llama.cpp's web UI's: the logo opens the
 sidebar, and everything about a message is in its box. `+` adds images (for a
 model that reads them), PDFs and text files, as a paste or a drop does; it also
 has the tools, a system message for this chat, and the way to the samplers. On
@@ -110,7 +110,7 @@ now. The image server's address is set here too.
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
 
 **Settings.** A window over the page, from the sidebar or ⌘ and comma, at
-`#settings` of any address. The sun or moon beside the logo changes the theme;
+`#settings` of any address. The sun or moon beside it changes the theme;
 following the system again is in Settings. Every sampler the server takes, under the name the request uses,
 with the server's own value shown until one is set; the system prompt; whether
 Enter sends; custom request fields; your own CSS. It is kept in the browser. Export
