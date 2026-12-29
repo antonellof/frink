@@ -634,7 +634,7 @@ pub(crate) fn run_load_task(
             .and_then(|()| crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id))
             .and_then(|()| {
                 let conflicts = crate::media::Conflicts {
-                    draft: state.draft.is_some(),
+                    draft: state.draft.as_ref().is_some_and(|d| d.model.is_some()),
                 };
                 crate::media::projector_for_load(&loaded, &path, mmproj.as_deref(), conflicts)
             });

@@ -25,6 +25,8 @@
 use crate::attention::FlashAttn;
 use clap::{Arg, Command};
 
+pub mod spec;
+
 /// A llama.cpp tri-state value (`-fa`, `-co`, a switch's environment
 /// variable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

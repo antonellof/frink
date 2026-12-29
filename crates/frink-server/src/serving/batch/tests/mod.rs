@@ -42,6 +42,7 @@ mod cancel;
 mod forks;
 mod growth;
 mod images;
+mod ngram;
 mod preempt;
 mod priority;
 mod queue;

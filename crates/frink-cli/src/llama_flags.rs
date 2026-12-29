@@ -49,8 +49,9 @@ const TABLE: &str = include_str!("../tests/llama_cpp_flags.txt");
 /// and `--media-path` on the server: 194 to 192. Step 6b accepted
 /// `--mmproj-offload`/`--no-mmproj-offload` on both: 127 to 126 and
 /// 192 to 191. `--load-mode` listed as different on all three: 125, 190
-/// and 19.
-const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 125), ("server", 190), ("bench", 19)];
+/// and 19. `--spec-type` on the server, and `--spec-default` and the twelve
+/// `--spec-ngram-*` sizes on both, took 13 and 14 off.
+const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 112), ("server", 176), ("bench", 19)];
 
 /// `LLAMA_ARG_*` variables on llama-server flags that frink-server does
 /// not read. Same ratchet.
@@ -58,8 +59,8 @@ const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 125), ("server", 190), (
 /// 116 until the `ee467158` pin brought five new server variables;
 /// 113 until `752103e9` brought the six above. 118 since step 5b read
 /// `LLAMA_ARG_MMPROJ`, 117 since step 6b read `LLAMA_ARG_MMPROJ_OFFLOAD`,
-/// 116 since `LLAMA_ARG_LOAD_MODE`.
-const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 116;
+/// 116 since `LLAMA_ARG_LOAD_MODE`, 115 since `LLAMA_ARG_SPEC_TYPE`.
+const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 115;
 
 #[derive(Debug)]
 struct Row {

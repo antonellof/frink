@@ -18,6 +18,8 @@ become ADRs and the plan is deleted; git history is the archive
 - **[`repo-review.md`](repo-review.md)**, the review of 2026-12-26: what
   it found in the code, the rules and the docs, what was checked, and
   the order to fix it in.
+- **[`faster-serving.md`](faster-serving.md)**, drafters, overlapped
+  scheduling, kernels and several GPUs (#533, #537, #928, #27).
 - **[`out-of-core-moe.md`](out-of-core-moe.md)**, running a MoE whose
   weights exceed RAM (#406).
 - **[`deepseek4.md`](deepseek4.md)**, DeepSeek-V4 and V4.1 on their

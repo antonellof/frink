@@ -1,0 +1,62 @@
+# Faster serving: drafters, overlap, kernels, several GPUs
+
+The design of roadmap items 17 and 22 to 25. Metal and the CPU come first:
+they can be checked on our own hardware. llama.cpp at the pin stays the
+reference for tokens and for the names of the options.
+
+One rule covers every step: none of them changes an answer. A drafted,
+overlapped or split run gives the greedy tokens of the plain one, up to the
+near ties that
+[ADR 0009](../adr/0009-numerics-follow-ggml.md) describes. Speed is
+measured by a person on a quiet host
+([ADR 0006](../adr/0006-measurement.md)).
+
+## 1. Drafters
+
+All of them propose through `speculative::Drafter`, and one rule keeps a
+draft: `accept_draft`, on the private loop, in the continuous batch and in
+`frink run`.
+
+| Step | State |
+|---|---|
+| The five `ngram-*` types | Done, `frink_models::ngram_draft` |
+| `draft-mtp`, the prediction heads in the target's own file (#533) | Next. The blocks are skipped by name today (`mtp_blocks.rs`) |
+| `draft-eagle3`, a small model that reads the target's layers | After MTP |
+| Trees of drafts | Only if llama.cpp's EAGLE driver uses them; otherwise a decision for an ADR, since the oracle has nothing to compare |
+| `draft-dspark`, on the DFlash code | After EAGLE-3 |
+
+Known obstacle: an autoregressive draft model is refused on Metal, because
+its KV lives on the device and the drafter cannot roll it back. The target
+can (`Decoder::truncate_kv`), so MTP and EAGLE-3 need the drafter's KV to use
+the same rollback.
+
+## 2. Overlapped scheduling
+
+The batch worker prepares the next step (admission, the token budget, block
+growth, masks) while the device runs the current one, and reads the sampled
+tokens one step late. A row that stopped in the meantime has one step thrown
+away. The switch must be testable both ways, with the same tokens.
+
+## 3. Kernels
+
+Check [`KERNELS.md`](../KERNELS.md) first
+([ADR 0010](../adr/0010-coverage-before-speed.md)). Candidates, on Metal and
+the CPU: attention over paged KV without a copy, latent (MLA) attention,
+grouped expert matrix products, top-k and sampling on the device, batched
+dense layers (#928), one CPU worker pool (#27), and command buffers recorded
+once and replayed, which is what CUDA graphs (#537) are on NVIDIA.
+
+## 4. Models
+
+In this order: Qwen3.8-27B (`qwen35`, which runs), with images and its
+prediction head; GLM-5.3-Flash (`glm5-next`, refused); Qwen3.8-Flash-Next
+(`qwen4exp`, a new engine); GLM-5.3 (`glm-dsa`); DeepSeek V4.1 Flash
+([`deepseek4.md`](deepseek4.md)) on Metal and with images. Each is held to
+libllama on a synthetic file. Only the first fits our Mac whole.
+
+## 5. Several GPUs
+
+Splitting tensors, experts and attention over 1 to 8 ranks. The split and the
+exchange are written against a transport trait and tested with several ranks
+in one process on the CPU. The NVIDIA transport and its tests wait for
+hardware, as do CUDA graphs and the CUDA side of section 3.

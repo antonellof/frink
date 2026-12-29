@@ -10,6 +10,18 @@ It is already on. The server looks for the latest words earlier in the
 conversation and proposes what followed them. This helps when an answer repeats its
 prompt: editing code, summaries, extracting data.
 
+`--spec-type` picks another way to guess from earlier text, on the server and on
+the command line. The names are llama.cpp's: `ngram-simple`, `ngram-map-k`,
+`ngram-map-k4v`, `ngram-mod` and `ngram-cache`.
+
+```bash
+frink serve -m model.gguf --spec-type ngram-mod
+frink -m model.gguf --spec-type ngram-simple -p "Write a haiku" -n 64
+```
+
+`--spec-type none` turns drafting off. Each type and its sizes are in the
+[command line reference](../CLI.md).
+
 ## With a draft model
 
 A small model of the same family proposes the tokens:

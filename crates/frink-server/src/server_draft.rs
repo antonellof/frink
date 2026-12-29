@@ -1,7 +1,11 @@
-//! `--model-draft` on the server: a second, smaller checkpoint that
-//! drafts tokens for speculative decoding, as llama-server's `-md`.
+//! What the server drafts with: `--spec-type`'s n-gram drafters, and
+//! `--model-draft`, a second, smaller checkpoint, as llama-server's `-md`.
+//! Given both, the n-gram drafters go first and the model drafts in the
+//! rounds they have nothing for. Given neither, a request drafts by prompt
+//! lookup.
 //!
-//! The weights are loaded once and shared ([`frink_models::DraftWeights`]),
+//! The model's
+//! weights are loaded once and shared ([`frink_models::DraftWeights`]),
 //! and every request gets a [`frink_models::DraftModelSpeculator`] with
 //! KV of its own. The server verifies a draft by agreement: a drafted
 //! token is kept only when it is the token the target's own sampler
@@ -26,7 +30,9 @@
 
 use std::sync::Arc;
 
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
+use frink_models::ngram_draft::choice::SpecChoice;
+use frink_models::ngram_draft::{NgramDrafter, NgramSpec};
 use frink_models::Decoder;
 
 use crate::model::LoadedModel;
@@ -38,6 +44,10 @@ pub(crate) const DRAFT_MAX_ENV: &str = "FRINK_DRAFT_MAX";
 /// The drafter's own probability below which it stops a block
 /// (`--draft-p-min`).
 pub(crate) const DRAFT_P_MIN_ENV: &str = "FRINK_DRAFT_P_MIN";
+/// The drafters to use (`--spec-type`), comma-separated.
+pub(crate) const SPEC_TYPE_ENV: &str = "FRINK_SPEC_TYPE";
+/// Their sizes, the `--spec-ngram-*` flags as `mod-n-max=32,...`.
+pub(crate) const SPEC_NGRAM_ENV: &str = "FRINK_SPEC_NGRAM";
 /// llama.cpp's defaults at the pin (`common_params_speculative_draft`),
 /// which `frink run` uses too, so the two front ends draft alike.
 pub(crate) const DEFAULT_DRAFT_MAX: usize = 3;
@@ -52,15 +62,45 @@ pub(crate) enum DraftKind {
     DFlash(Arc<frink_models::dflash::DFlashDraft>),
 }
 
-/// A loaded drafter and how it drafts.
-#[derive(Clone)]
+/// The drafters the server was told to use. One with neither is
+/// `--spec-type none`.
+#[derive(Clone, Default)]
 pub(crate) struct ServerDraft {
+    pub(crate) ngram: Option<NgramSpec>,
+    pub(crate) model: Option<ModelDraft>,
+}
+
+impl ServerDraft {
+    /// The longest block any of them drafts.
+    pub(crate) fn max(&self) -> usize {
+        let ngram = self.ngram.as_ref().map_or(0, NgramSpec::n_max);
+        ngram.max(self.model.as_ref().map_or(0, |m| m.max))
+    }
+
+    /// One request's n-gram drafter.
+    pub(crate) fn ngram(&self) -> Option<NgramDrafter> {
+        self.ngram.as_ref().map(NgramSpec::drafter)
+    }
+}
+
+/// A loaded draft model and how it drafts.
+#[derive(Clone)]
+pub(crate) struct ModelDraft {
     pub(crate) kind: DraftKind,
     pub(crate) max: usize,
     pub(crate) p_min: f32,
 }
 
-impl ServerDraft {
+impl From<ModelDraft> for ServerDraft {
+    fn from(model: ModelDraft) -> Self {
+        ServerDraft {
+            ngram: None,
+            model: Some(model),
+        }
+    }
+}
+
+impl ModelDraft {
     /// One request's drafter, with KV of its own. `None` only for a
     /// target this drafter was not checked against ([`Self::check`]
     /// runs at startup and on every model swap, so a served model has
@@ -121,18 +161,23 @@ impl ServerDraft {
     }
 }
 
-/// The drafter `FRINK_MODEL_DRAFT` names, loaded for `target`, or
-/// `None` when no draft is configured. See [`configure`].
+/// The drafters the environment names, loaded for `target`, or `None` when
+/// it says nothing about drafting. See [`configure`].
 pub(crate) fn from_env(
     target: &LoadedModel,
     paged_kv: bool,
     prefix_cache: bool,
 ) -> anyhow::Result<Option<ServerDraft>> {
     let target = generic_decoder(target);
+    let var = |name| std::env::var(name).ok();
     configure(
-        std::env::var(DRAFT_ENV).ok(),
-        std::env::var(DRAFT_MAX_ENV).ok(),
-        std::env::var(DRAFT_P_MIN_ENV).ok(),
+        Asked {
+            path: var(DRAFT_ENV),
+            max: var(DRAFT_MAX_ENV),
+            p_min: var(DRAFT_P_MIN_ENV),
+            types: var(SPEC_TYPE_ENV),
+            sizes: var(SPEC_NGRAM_ENV),
+        },
         target,
         Deployment {
             paged_kv,
@@ -148,6 +193,16 @@ pub(crate) fn generic_decoder(loaded: &LoadedModel) -> Option<&Decoder> {
         LoadedModel::Gguf(g) => Some(&g.decoder),
         _ => None,
     }
+}
+
+/// What the flags, or their variables, say about drafting.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Asked {
+    pub(crate) path: Option<String>,
+    pub(crate) max: Option<String>,
+    pub(crate) p_min: Option<String>,
+    pub(crate) types: Option<String>,
+    pub(crate) sizes: Option<String>,
 }
 
 /// The parts of the deployment a drafter can be refused for.
@@ -169,14 +224,19 @@ pub(crate) fn check_swap(
     let Some(draft) = draft else {
         return Ok(());
     };
-    match target {
-        Some(target) => draft
+    match (target, &draft.model) {
+        (Some(target), Some(model)) => model
             .check(target)
             .with_context(|| format!("'{id}' cannot be served with this server's --model-draft")),
-        None => bail!(
+        (None, Some(_)) => bail!(
             "--model-draft drafts for the generic GGUF decoder, and '{id}' runs on a dedicated \
              engine"
         ),
+        (None, None) if draft.ngram.is_some() => bail!(
+            "--spec-type drafts for the generic GGUF decoder, and '{id}' runs on a dedicated \
+             engine"
+        ),
+        (_, None) => Ok(()),
     }
 }
 
@@ -185,12 +245,41 @@ pub(crate) fn check_swap(
 /// (`target` is `None`), and for a DFlash draft the paged store and the
 /// prefix cache. Then loads and checks the drafter.
 pub(crate) fn configure(
-    path: Option<String>,
-    max: Option<String>,
-    p_min: Option<String>,
+    asked: Asked,
     target: Option<&Decoder>,
     deployment: Deployment,
 ) -> anyhow::Result<Option<ServerDraft>> {
+    let choice = SpecChoice::parse(
+        asked.types.as_deref(),
+        asked.sizes.as_deref(),
+        asked.path.is_some(),
+    )
+    .map_err(|why| anyhow!(why))?;
+    let said_nothing = choice.is_none() && asked.path.is_none();
+    let choice = choice.unwrap_or_default();
+    if choice.ngram.is_some() && target.is_none() {
+        bail!(
+            "--spec-type drafts for the generic GGUF decoder, and the loaded model runs on a \
+             dedicated engine"
+        );
+    }
+    let model = model_draft(asked, &choice, target, deployment)?;
+    Ok((!said_nothing).then_some(ServerDraft {
+        ngram: choice.ngram,
+        model,
+    }))
+}
+
+/// The `-md` half of [`configure`].
+fn model_draft(
+    asked: Asked,
+    choice: &SpecChoice,
+    target: Option<&Decoder>,
+    deployment: Deployment,
+) -> anyhow::Result<Option<ModelDraft>> {
+    let Asked {
+        path, max, p_min, ..
+    } = asked;
     let Some(path) = path else {
         return Ok(None);
     };
@@ -225,6 +314,9 @@ pub(crate) fn configure(
     let is_dflash = frink_gguf::GgufFile::open(&path)
         .map(|f| frink_models::dflash::is_dflash_draft(&f))
         .unwrap_or(false);
+    choice
+        .check_file(&path, is_dflash)
+        .map_err(|why| anyhow!(why))?;
     let kind = if is_dflash {
         // A restored prefix brings K/V and no layer inputs, so the draft
         // would have nothing to read for the cached positions.
@@ -256,7 +348,7 @@ pub(crate) fn configure(
                 .with_context(|| format!("--model-draft {path}"))?,
         )
     };
-    let draft = ServerDraft { kind, max, p_min };
+    let draft = ModelDraft { kind, max, p_min };
     draft.check(target)?;
     tracing::info!(
         "{} {path}: up to {max} tokens per verification step",
@@ -286,9 +378,12 @@ mod tests {
         paged: bool,
     ) -> String {
         configure(
-            Some("/no/such/draft.gguf".into()),
-            max.map(str::to_string),
-            p_min.map(str::to_string),
+            Asked {
+                path: Some("/no/such/draft.gguf".into()),
+                max: max.map(str::to_string),
+                p_min: p_min.map(str::to_string),
+                ..Asked::default()
+            },
             target,
             Deployment {
                 paged_kv: paged,
@@ -307,9 +402,7 @@ mod tests {
     fn a_draft_the_server_cannot_honour_is_refused_at_startup() {
         let t = target();
         assert!(configure(
-            None,
-            None,
-            None,
+            Asked::default(),
             Some(&t),
             Deployment {
                 paged_kv: true,
@@ -351,9 +444,11 @@ mod tests {
         let t = fixture_decoder("dflash_target");
         let configured = |prefix_cache, paged_kv| {
             configure(
-                Some(fixture("dflash2_draft")),
-                Some("4".into()),
-                None,
+                Asked {
+                    path: Some(fixture("dflash2_draft")),
+                    max: Some("4".into()),
+                    ..Asked::default()
+                },
                 Some(&t),
                 Deployment {
                     prefix_cache,
@@ -361,9 +456,10 @@ mod tests {
                 },
             )
         };
-        let draft = configured(false, false)
+        let server = configured(false, false)
             .expect("loads")
             .expect("configured");
+        let draft = server.model.clone().expect("a model");
         assert!(matches!(draft.kind, DraftKind::DFlash(_)));
         assert!(draft.dflash(&t).is_some());
         assert!(draft.speculator(&t.config).is_none());
@@ -373,9 +469,10 @@ mod tests {
         assert!(refused.contains("FRINK_PAGED_KV_BLOCKS"), "{refused}");
         // The continuous batch taps the target for it.
         assert!(configure(
-            Some(fixture("dflash2_draft")),
-            None,
-            None,
+            Asked {
+                path: Some(fixture("dflash2_draft")),
+                ..Asked::default()
+            },
             Some(&t),
             Deployment::default(),
         )
@@ -387,7 +484,7 @@ mod tests {
         assert!(format!("{:#}", draft.check(&other).unwrap_err()).contains("does not fit"));
         assert!(format!(
             "{:#}",
-            check_swap(Some(&draft), Some(&other), "m").unwrap_err()
+            check_swap(Some(&server), Some(&other), "m").unwrap_err()
         )
         .contains("'m'"));
     }
@@ -397,7 +494,7 @@ mod tests {
     #[test]
     fn check_holds_the_drafter_to_the_target() {
         let t = target();
-        let draft = ServerDraft {
+        let draft = ModelDraft {
             kind: DraftKind::Model(frink_models::DraftWeights::new(
                 frink_models::Decoder::new_random_small(t.config.clone(), 2, 256),
             )),
@@ -410,6 +507,7 @@ mod tests {
         let other = Decoder::new_random_small(other_cfg, 2, 512);
         assert!(format!("{:#}", draft.check(&other).unwrap_err()).contains("vocabulary"));
 
+        let draft = ServerDraft::from(draft);
         // The same rule on a model swap, and a swap with no drafter
         // configured is never refused.
         check_swap(Some(&draft), Some(&t), "m").expect("matching swap");

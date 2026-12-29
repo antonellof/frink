@@ -19,19 +19,24 @@ pub(crate) enum Kv {
 /// reads, in the order of its `target_layers`.
 pub(super) type TappedRows = (Vec<Vec<f32>>, Vec<Vec<f32>>);
 
-/// Whether a block of `n` positions written into `caches` can be undone:
-/// by truncation, or for a recurrent target by a checkpoint, which only
-/// a sliding window's reserve bounds.
-pub(super) fn can_roll_back(decoder: &Decoder, caches: &[KvCache], n: usize) -> bool {
+/// How many positions written into `caches` can be undone: by truncation,
+/// or for a recurrent target by a checkpoint, which only a sliding window's
+/// reserve bounds.
+pub(super) fn undoable(decoder: &Decoder, caches: &[KvCache]) -> usize {
     let recurrent = decoder.config.has_recurrent_layers();
-    caches.iter().all(|c| {
-        let limit = if recurrent {
+    let limits = caches.iter().map(|c| {
+        if recurrent {
             c.rollback_limit_with_checkpoint()
         } else {
             c.rollback_limit()
-        };
-        limit >= n
-    })
+        }
+    });
+    limits.min().unwrap_or(usize::MAX)
+}
+
+/// Whether a block of `n` positions written into `caches` can be undone.
+pub(super) fn can_roll_back(decoder: &Decoder, caches: &[KvCache], n: usize) -> bool {
+    undoable(decoder, caches) >= n
 }
 
 /// A recurrent target's caches before a verify batch, and the batch: a
@@ -45,6 +50,15 @@ pub(super) struct BlockCheckpoint {
 }
 
 impl Kv {
+    /// The longest block [`Self::step_batch`] takes.
+    pub(super) fn undoable(&self, decoder: &Decoder) -> usize {
+        match self {
+            Kv::Contiguous(caches) => undoable(decoder, caches),
+            Kv::Paged(lease) if lease.can_roll_back(decoder) => usize::MAX,
+            Kv::Paged(_) => 0,
+        }
+    }
+
     /// Prefill, returning the last position's logits.
     ///
     /// `host_kv` only reaches the contiguous arm: the paged arm always

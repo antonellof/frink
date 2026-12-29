@@ -109,6 +109,8 @@ default.
 | `FRINK_CB_PREEMPT_AFTER_TICKS` | Admission passes the next job may wait before eligible decoding rows are preempted for it (unset: never; `0`: as soon as it does not fit). Eviction prefers the lowest-priority eligible row (ties newest-first, matching the pre-priority newest-first order when no request sets `priority`) and never evicts a row whose priority is strictly higher than the waiting request's. Set, it also makes KV grow lazily: a request reserves the blocks (and paged-store pages) its prompt fills, takes one more as each decode step needs it, and a step that cannot get one preempts in the same priority-then-newest order, itself included. An evicted row keeps its output and sampler state and is re-prefilled from prompt plus generated tokens, so its stream is unbroken. Each row is preempted at most 4 times, after which it reserves its whole answer. Rows on a sliding-window paged lease, and rows whose prompt holds an image, are never evicted and always reserve their whole answer. A request with several answers is admitted with all of them whole, and each is then evicted alone. Counted as `frink_scheduler_preempted_total` on `/metrics` |
 | `FRINK_CB_MAX_CONTEXT` | Token positions (prompt + `max_tokens`) one request may ask for, on both decode paths; `-c` sets it. Over it, `400` with `code: context_length_exceeded`, `estimated_bytes` and `limit_bytes`. Unset: derived at load from weights + per-token KV against the device budget, capped at the trained context; no ceiling when the model cannot be priced |
 | `FRINK_MODEL_DRAFT` | Draft GGUF for speculative decoding, what `-md` / `--model-draft` sets; see [Server flags](CLI.md#server-flags) |
+| `FRINK_SPEC_TYPE` | Drafters for speculative decoding, comma-separated, what `--spec-type` sets; see [the types](CLI.md#completion-flags). Unset: prompt lookup, or the `FRINK_MODEL_DRAFT` model |
+| `FRINK_SPEC_NGRAM` | Sizes of the n-gram drafters, as `mod-n-max=32,simple-size-n=8`: the `--spec-ngram-*` flags without that prefix |
 | `FRINK_DRAFT_MAX` | Tokens drafted per verification step (`--draft-max`). Default `3` |
 | `FRINK_DRAFT_P_MIN` | Stop a draft block at a token below this probability (`--draft-p-min`). Default `0` |
 | `FRINK_SLOT_SAVE_PATH` | Directory for slot files (`POST /slots/{id}?action=save\|restore`), what `--slot-save-path DIR` sets. Unset, the route answers 501. Requires `FRINK_PREFIX_CACHE_ENTRIES` |
@@ -356,10 +358,9 @@ is token-identical with it on or off.
 
 How state that moves backwards is handled:
 
-- **Speculative decoding.** Every speculative caller (the prompt-lookup
-  drafter, `--model-draft`) bounds its draft by
-  `KvCache::rollback_limit`. A window too small for the server's
-  5-token draft decodes without speculating.
+- **Speculative decoding.** Every drafter (prompt lookup, `--spec-type`,
+  `--model-draft`) has its draft cut to `KvCache::rollback_limit`, so a
+  small window shortens the drafts.
 - **The prefix cache** stores windowed caches and reuses one only for a
   match it can still truncate to; a request diverging further back than
   the reserve is a miss, counted as `refused_windowed`.
