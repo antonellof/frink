@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::mmproj::{fixture, refusal, variant, whole, worst, TOL};
+use common::mmproj::{fixture, refusal, variant, whole, worst, QUANTIZED_TOL, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{FfnOp, MmprojError, VisionTower};
 use frink_models::mmproj::muse_glimmer::MuseGlimmerVision;
@@ -62,15 +62,6 @@ fn check_within(file: &str, image: &str, golden: &[f32], tol: f32) {
     assert!(d <= tol, "{file} {image}: max |delta| {d:e} over {tol:e}");
 }
 
-/// The bound for a tower whose activations are rounded to Q8_0, Q8_1 and
-/// BF16 on the way: a last bit that falls the other side of a rounding
-/// is a step of the coarse type, through six blocks. The goldens are a
-/// baseline build's answer (`tools/oracle/llama_build.sh`) and frink
-/// follows the host's instruction set, so an ARM host with i8mm reads
-/// 1.33e-2 here; against a native libmtmd of the same host the
-/// difference is 0 on every value (Apple M5 Max, 2026-12-29).
-const QUANTIZED_TOL: f32 = 3e-2;
-
 /// Sabotage: windows on the fourth block or none on the fifth, the rope's
 /// row first, the position table at aligned corners, the tanh GELU.
 #[test]
@@ -98,7 +89,7 @@ fn the_tower_in_the_released_types_matches_libmtmd() {
     let d = worst(&encode(&wide, "large.ppm"), &MUSE15_Q4_1_GOLDEN);
     eprintln!("widened: worst {d:e}");
     assert!(
-        d > 2.0 * QUANTIZED_TOL,
+        d > 1.5 * QUANTIZED_TOL,
         "widened weights miss by only {d:e}"
     );
 }

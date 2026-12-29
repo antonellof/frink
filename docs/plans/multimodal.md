@@ -2372,14 +2372,14 @@ them.
 | `muse-glimmer.cpp:69`: the weightless RMS norm runs on an image's rows as on tokens | `Decoder::normed_rows` |
 
 **Evidence.** `tests/mmproj_muse_glimmer_graphs.rs` holds six encoder
-goldens: the F32 towers of both versions are within 4e-4 of libmtmd. The
-file in the released types is within 1.33e-2 of CI's baseline build, and
-equal on every value to a libmtmd built for the same host: Q8 activations
-turn a last bit into a step, and i8mm rounds differently from the
-baseline. `tests/mtmd_decode_graphs.rs` decodes 32 tokens through one
+goldens: the F32 towers of both versions are within 6e-4 of libmtmd. The
+file in the released types is equal on every value to a libmtmd built for
+the same host (Apple M5 Max), and 3.5e-2 from CI's baseline x86 build, as
+that libmtmd is: Q8 activations turn a last bit into a step, and each
+instruction set rounds its own way. `tests/mtmd_decode_graphs.rs` decodes 32 tokens through one
 image, two images and batches of five, with every token libmtmd's.
 
-**On Metal** the encoder runs on the device (worst 6.5e-3 in F32, 8.8e-2
+**On Metal** the encoder runs on the device (worst 6.5e-3 in F32, 8.4e-2
 in the released types). The text model's attention does not: its output
 gate and its post-norm epsilon have no kernel yet, so it decodes on the
 CPU, and the load says so.

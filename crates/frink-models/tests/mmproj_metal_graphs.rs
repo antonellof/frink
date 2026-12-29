@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, TOL};
+use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, QUANTIZED_TOL, TOL};
 use frink_models::mmproj::backend::{Host, Tap, VisionOps};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::TileMarkers;
@@ -468,9 +468,11 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         } else {
             (METAL_TOL, METAL_MEAN_TOL)
         };
-        // Muse Glimmer in the released types: the bound and its reason are
-        // `mmproj_muse_glimmer_graphs.rs`'s.
-        let cpu_tol = if mmproj.contains("q4_1") { 3e-2 } else { TOL };
+        let cpu_tol = if mmproj.contains("q4_1") {
+            QUANTIZED_TOL
+        } else {
+            TOL
+        };
         let gpu = encode(&mut ops, mmproj, image);
         let cpu = encode(&mut Host, mmproj, image);
         let (vs_golden, vs_cpu) = (worst(&gpu, golden), worst(&gpu, &cpu));
