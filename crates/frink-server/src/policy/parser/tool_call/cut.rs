@@ -12,6 +12,7 @@
 
 use super::*;
 use crate::policy::parser::json_args::json_prefix;
+use crate::policy::parser::json_list::Keys;
 
 /// The end of a list of calls written as JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,8 +44,11 @@ fn open_object(arguments: &str) -> String {
 /// One call object that may not have closed: its name, if that is whole,
 /// its arguments, and its id if that is whole. `Err` is an
 /// object that is no call.
-pub(super) fn json_call(text: &str) -> Result<Option<(String, String, Option<String>)>, ()> {
-    const KEYS: [&str; 5] = ["name", "arguments", "parameters", "id", "type"];
+pub(super) fn json_call(
+    text: &str,
+    of: Keys,
+) -> Result<Option<(String, String, Option<String>)>, ()> {
+    let keys = [of.name, "arguments", "parameters", of.id, "type"];
     let mut rest = text.strip_prefix('{').ok_or(())?;
     let (mut name, mut arguments, mut id) = (None, String::new(), None);
     loop {
@@ -56,7 +60,7 @@ pub(super) fn json_call(text: &str) -> Result<Option<(String, String, Option<Str
         if !whole {
             let begun = key.strip_prefix('"').unwrap_or("");
             if rest.is_empty()
-                || (rest.len() == key.len() && KEYS.iter().any(|k| k.starts_with(begun)))
+                || (rest.len() == key.len() && keys.iter().any(|k| k.starts_with(begun)))
             {
                 break;
             }
@@ -64,7 +68,7 @@ pub(super) fn json_call(text: &str) -> Result<Option<(String, String, Option<Str
         }
         rest = rest[key.len()..].trim_start();
         let key = key.trim_matches('"');
-        if !KEYS.contains(&key) {
+        if !keys.contains(&key) {
             return Err(());
         }
         rest = match rest.strip_prefix(':') {
@@ -74,12 +78,12 @@ pub(super) fn json_call(text: &str) -> Result<Option<(String, String, Option<Str
         };
         let (value, whole) = json_prefix(rest);
         match key {
-            "name" if whole => {
+            _ if key == of.name && whole => {
                 let value = serde_json::from_str::<String>(value).map_err(|_| ())?;
                 name = Some(value);
             }
             "arguments" | "parameters" => arguments = value.to_string(),
-            "id" if whole => {
+            _ if key == of.id && whole => {
                 id = serde_json::from_str(value)
                     .ok()
                     .as_ref()
@@ -317,7 +321,7 @@ impl ToolCallParser {
             }
             let read = match self.keyed_by_name() {
                 true => self.keyed_call(rest),
-                false => json_call(rest),
+                false => json_call(rest, self.keys()),
             };
             return match read {
                 // After a call, what the list ends with.

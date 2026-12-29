@@ -53,6 +53,10 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/swiss-ai-Apertus-v1.5.json"),
     include_str!("../../tests/llama_replies/continued/OVHaiLLM-Olala-v1.0-mini.json"),
     include_str!("../../tests/llama_replies/continued/ByteDance-Seed-OSS.json"),
+    include_str!("../../tests/llama_replies/continued/Cohere2MoE.json"),
+    include_str!(
+        "../../tests/llama_replies/continued/CohereForAI-c4ai-command-r7b-12-2024-tool_use.json"
+    ),
     include_str!("../../tests/llama_replies/continued/meetkai-functionary-medium-v3.2.json"),
     include_str!("../../tests/llama_replies/continued/openbmb-MiniCPM5-1B.json"),
     include_str!("../../tests/llama_replies/continued/meetkai-functionary-medium-v3.1.json"),
@@ -385,7 +389,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         JsonList(Wrapper::GigaChat3) => JsonList(Wrapper::GigaChat31),
         JsonList(Wrapper::GigaChat31) => JsonList(Wrapper::Apertus),
         JsonList(Wrapper::Apertus) => JsonList(Wrapper::Apertus15),
-        JsonList(Wrapper::Apertus15) => Olala,
+        JsonList(Wrapper::Apertus15) => JsonList(Wrapper::Cohere),
+        JsonList(Wrapper::Cohere) => Olala,
         Olala => FunctionaryV32,
         FunctionaryV32 => SeedOss,
         SeedOss => return None,

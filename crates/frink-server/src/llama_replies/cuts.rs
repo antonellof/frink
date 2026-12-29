@@ -55,6 +55,10 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/cuts/swiss-ai-Apertus-v1.5.json"),
     include_str!("../../tests/llama_replies/cuts/OVHaiLLM-Olala-v1.0-mini.json"),
     include_str!("../../tests/llama_replies/cuts/ByteDance-Seed-OSS.json"),
+    include_str!("../../tests/llama_replies/cuts/Cohere2MoE.json"),
+    include_str!(
+        "../../tests/llama_replies/cuts/CohereForAI-c4ai-command-r7b-12-2024-tool_use.json"
+    ),
     include_str!("../../tests/llama_replies/cuts/meetkai-functionary-medium-v3.2.json"),
 ];
 
@@ -174,7 +178,7 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
             want = last;
         }
     }
-    assert_eq!(early, 19, "cuts read a newline early");
+    assert_eq!(early, 20, "cuts read a newline early");
     assert!(
         wrong.is_empty(),
         "{} differ\n{}",

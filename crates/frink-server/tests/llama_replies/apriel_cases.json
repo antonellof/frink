@@ -154,6 +154,7 @@
       "name": "no tools",
       "output": "<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</tool_calls>",
       "tools": false
-    }
+    },
+    {"name": "a closer in a string", "output": "<tool_calls>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"R</tool_calls>x\"}}]</tool_calls>"}
   ]
 }

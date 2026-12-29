@@ -1153,7 +1153,7 @@ curl localhost:8383/v1/chat/completions -d '{"model":"m",
 
 For a family that reasons inside markers (`<think>`, DeepSeek's DSML
 variant, Gemma's channels, MiniMax-M3's namespaced pair, the gpt-oss
-harmony `analysis` channel, Olala's, Seed-OSS's `<seed:think>`), the block is split out of `content` into
+harmony `analysis` channel, Olala's, Seed-OSS's `<seed:think>`, Cohere's `<|START_THINKING|>`), the block is split out of `content` into
 `reasoning_content`, on the message and on each streamed delta. The
 split the deltas concatenate to is the buffered message's, however the
 output was cut into tokens.
@@ -1358,6 +1358,27 @@ Olala writes a reply in channels, `<|channel_start|>NAME<|content|>` to
   returns the text and the calls in it. A `tools` channel in a reply to a
   request without tools stays in `content` as written.
 
+### Cohere
+
+North Mini Code (`cohere2moe`) and Command R7B write a thought between
+`<|START_THINKING|>` and `<|END_THINKING|>`, then an answer between
+`<|START_TEXT|>` and `<|END_TEXT|>` (`<|START_RESPONSE|>` on Command R7B), or
+calls, a JSON list between `<|START_ACTION|>` and `<|END_ACTION|>`. The markers
+are taken off, also when the request has no tools.
+
+- The `tool_call_id` the model writes comes back as the call's id.
+- On North Mini Code the next block ends a thought that was not closed. On
+  Command R7B only the closer does, and a call before it is part of the
+  thought. Both as in llama.cpp.
+- A call begun in an answer that was not closed is a call. llama.cpp holds it
+  to the call's grammar and then returns it as text.
+- With `reasoning_format: "none"` the thought stays in `content` with its
+  markers. llama-server fails such a reply of Command R7B, and every reply that
+  continues an answer of it; frink returns both.
+- Where llama.cpp fails any other reply, frink returns the text and the calls
+  in it. Calls in a reply to a request without tools stay in `content` as
+  written.
+
 ### Functionary v3.2
 
 A reply is parts that each begin with whom they are for: `>>>all` and a
@@ -1441,7 +1462,7 @@ census:
   thought between (`deviation:continued-thought-refused`). llama-server
   drops the thought on a template that shows none (Llama 3, Qwen2.5,
   Qwen3-Coder). On families whose thoughts frink does not write back
-  (Cohere, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus 8B, Apriel) it continues it.
+  (Command R+, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus 8B, Apriel) it continues it.
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).
@@ -1496,6 +1517,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
 | GLM, Laguna, Spark 2.5, Ling 3 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 | DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
+| Cohere (North Mini Code, Command R7B) | `<\|START_ACTION\|>[{"tool_call_id": "0", "tool_name": …, "parameters": {…}}, …]<\|END_ACTION\|>`; see [above](#cohere) |
 | Seed-OSS | `<seed:tool_call>`, then `<function=name>`, a `<parameter=key>value</parameter>` each, and `</function>`, one per line, and `</seed:tool_call>` |
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
@@ -2027,6 +2049,7 @@ llama.cpp's own rule:
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
 | GLM 4.6 and 4.7, Laguna, Spark 2.5 | `<tool_call>` | the name and one `<arg_key>`, `<arg_value>` pair per argument; more blocks with `parallel_tool_calls` |
+| Cohere | `<\|START_ACTION\|>` | a list of `{"tool_call_id": …, "tool_name": …, "parameters": …}` and the closer, more than one with `parallel_tool_calls` |
 | Seed-OSS | `<seed:tool_call>` and a newline | `<function=…>` with its `<parameter=…>`s and `</function>`, one to a block; more blocks with `parallel_tool_calls` |
 | MiniMax-M2 | `<minimax:tool_call>` and a newline | one `<invoke>` with its `<parameter>`s; more in the same block, after `, `, with `parallel_tool_calls` |
 | Ling 3 | `<tool_call>` | GLM's call with the required arguments in any order; text may follow the calls, up to `<\|role_end\|>` |
@@ -2079,8 +2102,8 @@ llama-server constrains them:
 
 - Inkling and Muse Glimmer: llama.cpp runs a grammar from the
   first token, with the free text written into it.
-- Templates whose calls frink does not read, such as Hy3,
-  Kimi K3 and Command R.
+- Templates whose calls frink does not read, such as Hy3 and
+  Kimi K3.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.

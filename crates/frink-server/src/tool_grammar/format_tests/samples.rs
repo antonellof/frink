@@ -293,6 +293,14 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
                        <|tools_suffix|>",
                 near_miss: "<|tools_prefix|>[{\"get_weather\": {\"days\"",
             },
+            Wrapper::Cohere => Sample {
+                model: "North-Mini-Code",
+                prose: "Let me look.",
+                call: "<|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \
+                       \"parameters\": {\"city\":\"Rome\",\"days\":3}}\n]<|END_ACTION|>",
+                near_miss: "<|START_ACTION|>[{\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \
+                            \"parameters\": {\"days\"",
+            },
         }),
 
         // Kimi K2, as `common/parsers/kimi-k2.cpp` reads a call.

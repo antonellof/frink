@@ -345,6 +345,31 @@
       "thought": "Hm",
       "in": "content",
       "text": "Ok.\n<seed:tool_call>\n<function=put>\n<parameter=text>a \"q\"\n b</parameter>\n<parameter=ok>true</parameter>\n<parameter=obj>{\"a\": \"x\"}</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "cohere2",
+      "template": "Cohere2MoE",
+      "format": "cohere",
+      "reasoning": "cohere2",
+      "thought": "Hm",
+      "in": "content",
+      "text": "Ok.<|END_TEXT|>"
+    },
+    {
+      "name": "cohere2, thought",
+      "template": "Cohere2MoE",
+      "format": "cohere",
+      "reasoning": "cohere2",
+      "in": "reasoning_content",
+      "text": "Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"put\", \"parameters\": {\"text\": \"a b\", \"ok\": true}}\n]<|END_ACTION|>"
+    },
+    {
+      "name": "command_r7b, thought",
+      "template": "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
+      "format": "cohere",
+      "reasoning": "command_r7b",
+      "in": "reasoning_content",
+      "text": "Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"put\", \"parameters\": {\"text\": \"a b\", \"ok\": true}}\n]<|END_ACTION|>"
     }
   ]
 }

@@ -158,6 +158,7 @@
       "name": "no tools",
       "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]</TOOLCALL>",
       "tools": false
-    }
+    },
+    {"name": "a closer in a string", "output": "Hm.</think><TOOLCALL>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"R</TOOLCALL>x\"}}]</TOOLCALL>"}
   ]
 }

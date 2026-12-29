@@ -1,6 +1,6 @@
 //! Calls as JSON objects between a pair of tags of the family's own:
 //! Apriel, Nemotron Nano v2, MiniMax-M1 and Apertus, or after one tag:
-//! GigaChat 3. The reader is the Hermes one ([`super::tool_call`]); what
+//! GigaChat 3; and Cohere's. The reader is the Hermes one ([`super::tool_call`]); what
 //! differs is told by a [`Wrapper`].
 
 /// Whose tags stand around the calls. The template selects it.
@@ -23,6 +23,39 @@ pub enum Wrapper {
     /// Apertus 1.5's, the same but for a closer that may be left out
     /// (`common/parsers/apertus.cpp`).
     Apertus15,
+    /// Cohere's `<|START_ACTION|>[{…}]<|END_ACTION|>`, each call with an id
+    /// and keys of its own ([`super::cohere`]).
+    Cohere,
+}
+
+/// The keys of a call's name and id. Its arguments are under `arguments` or
+/// `parameters`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Keys {
+    pub(crate) name: &'static str,
+    pub(crate) id: &'static str,
+}
+
+pub(crate) const USUAL_KEYS: Keys = Keys {
+    name: "name",
+    id: "id",
+};
+
+/// Where `close` ends the JSON `text` begins with: the first one that is in
+/// no string, whose text may be anything.
+pub(crate) fn closer_at(text: &str, close: &str) -> Option<usize> {
+    let (mut in_string, mut escaped) = (false, false);
+    for (at, c) in text.char_indices() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if c == '"' {
+            in_string = true;
+        } else if text[at..].starts_with(close) {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// The token GigaChat ends a message with.
@@ -38,7 +71,7 @@ pub(crate) const GIGACHAT31_OPEN: &str = "<|function_call|>";
 
 impl Wrapper {
     #[cfg(test)]
-    pub(crate) const ALL: [Wrapper; 7] = [
+    pub(crate) const ALL: [Wrapper; 8] = [
         Wrapper::Apriel,
         Wrapper::NemotronNano2,
         Wrapper::MiniMaxM1,
@@ -46,6 +79,7 @@ impl Wrapper {
         Wrapper::GigaChat31,
         Wrapper::Apertus,
         Wrapper::Apertus15,
+        Wrapper::Cohere,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -57,6 +91,7 @@ impl Wrapper {
             Wrapper::GigaChat31 => "gigachat3_1",
             Wrapper::Apertus => "apertus",
             Wrapper::Apertus15 => "apertus1_5",
+            Wrapper::Cohere => "cohere",
         }
     }
 
@@ -68,6 +103,7 @@ impl Wrapper {
             Wrapper::GigaChat3 => (GIGACHAT3_END, ""),
             Wrapper::GigaChat31 => (GIGACHAT31_OPEN, ""),
             Wrapper::Apertus | Wrapper::Apertus15 => ("<|tools_prefix|>", "<|tools_suffix|>"),
+            Wrapper::Cohere => super::cohere::ACTION,
         }
     }
 
@@ -82,6 +118,21 @@ impl Wrapper {
     /// Whether a call is `{"name": {…}}`, with no key for either.
     pub(crate) fn is_keyed_by_name(self) -> bool {
         matches!(self, Wrapper::Apertus | Wrapper::Apertus15)
+    }
+
+    pub(crate) fn keys(self) -> Keys {
+        match self {
+            Wrapper::Cohere => Keys {
+                name: "tool_name",
+                id: "tool_call_id",
+            },
+            _ => USUAL_KEYS,
+        }
+    }
+
+    /// See [`super::ToolCallFormat::calls_bring_an_id`].
+    pub(crate) fn brings_an_id(self) -> bool {
+        self == Wrapper::Cohere
     }
 
     /// Whether upstream's rule lets the turn end without the closer.
@@ -120,7 +171,9 @@ impl Wrapper {
     /// after MiniMax-M1's opener as itself or escaped.
     pub(crate) fn of_template(source: &str) -> Option<Wrapper> {
         let has = |text: &str| source.contains(text);
-        if has("<TOOLCALL>[") {
+        if super::cohere::of_template(source).is_some() {
+            Some(Wrapper::Cohere)
+        } else if has("<TOOLCALL>[") {
             Some(Wrapper::NemotronNano2)
         } else if has("<tool_calls>[") {
             Some(Wrapper::Apriel)

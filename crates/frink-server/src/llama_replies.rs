@@ -12,6 +12,7 @@
 //! chat stream's [`ChoiceEmitter`] in pieces.
 
 mod coder;
+mod cohere;
 mod continued;
 mod cuts;
 mod functionary;
