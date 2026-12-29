@@ -112,7 +112,7 @@ pub(crate) async fn chat_completions_full(
     let active = state.require_active()?;
     let history = resolve_history(&state, &req);
     let template = active.generative()?.chat_template();
-    let kwargs = req.resolve_template_kwargs(&template);
+    let kwargs = req.resolve_template_kwargs(&template)?;
     let prompt = req.render_prompt(&history, &template, &req.tools, kwargs, active.name())?;
     // Resolved BEFORE the lookup, because the constraint is part of the
     // key: a grammar, JSON mode and `ignore_eos` all change the answer
@@ -308,7 +308,7 @@ pub(crate) async fn chat_completions_stream(
     let active = state.require_active()?;
     let history = resolve_history(&state, &req);
     let template = active.generative()?.chat_template();
-    let kwargs = req.resolve_template_kwargs(&template);
+    let kwargs = req.resolve_template_kwargs(&template)?;
     let prompt = req.render_prompt(&history, &template, &req.tools, kwargs, active.name())?;
     let session_id = req.session_id.clone();
     let sessions = state.sessions.clone();
@@ -355,6 +355,9 @@ pub(crate) async fn chat_completions_stream(
     // deregisters however that task ends, panic included -- see the
     // `cancel` module.
     let (cancel_token, cancel_guard) = state.cancels.register(&request_id);
+    if req.controls_thought() && params.reasoning_budget.needs_vocab_logits() {
+        cancel_token.allow_thought_control();
+    }
     params.cancel = Some(cancel_token.clone());
 
     // Opt-in replay. Registering a buffer is also what decides whether a

@@ -31,12 +31,18 @@ import {
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
 import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
+import { MODEL_KEY, SYSTEM_KEY } from "@/lib/chat-context";
+import { COMPACTED_KEY, cutForSummary, SUMMARY_REQUEST, summaryKeeps } from "@/lib/compact";
+import { SharedRun } from "@/lib/background";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
+import { customFields, prefs } from "@/lib/prefs";
+import type { Extra } from "@/lib/samplers";
 import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
 import type { ThinkWire } from "@/lib/think-gears";
 import { useLatest } from "@/lib/use-latest";
+import { nameRun, show, type Run } from "@/screens/chat/runs";
 import { attachmentAdapter, readImage } from "@/screens/chat/read-file";
 
 /** Not re-exported by the react package under its own name. */
@@ -74,6 +80,10 @@ export type Sampling = {
    * answer: it moves the model out of its thought and into one.
    */
   reasoningBudget: number | null;
+  /** The samplers beyond these, under their wire names. */
+  extra: Extra;
+  /** The order the samplers run in; empty is the server's. */
+  samplers: string;
 };
 
 export const DEFAULT_SAMPLING: Sampling = {
@@ -85,6 +95,8 @@ export const DEFAULT_SAMPLING: Sampling = {
   minP: 0.05,
   maxTokens: null,
   reasoningBudget: null,
+  extra: {},
+  samplers: "",
 };
 
 /** The `max_tokens` the previous default sent. A saved settings blob
@@ -139,6 +151,9 @@ function readContinuation(runConfig: RunConfig): ContinueFrom | null {
   };
 }
 
+/** The run config that asks for a summary instead of an answer. */
+export const summaryRun: RunConfig = { custom: { summarise: true } };
+
 /** The reasoning and text parts of a message, concatenated by kind. */
 export function partsText(
   content: readonly { type: string; text?: string }[],
@@ -182,8 +197,12 @@ export function toTurns(messages: readonly ThreadMessage[]): HistoryTurn[] {
   return messages.map((message) => ({
     role: message.role,
     text: partsText(message.content).text,
+    ...(prefs().sendThoughts ? { thought: partsText(message.content).reasoning } : {}),
+    summaryKeeps: summaryKeeps(message.metadata.custom),
+    // Half a summary would lose the other half of the chat.
     failed:
-      message.status?.type === "incomplete" && message.status.reason === "error",
+      message.status?.type === "incomplete" &&
+      (message.status.reason === "error" || summaryKeeps(message.metadata.custom) !== undefined),
     files: message.role === "user" ? attachedTo(message) : [],
     imageRequest: !!imageRequestIn(message.metadata.custom),
   }));
@@ -256,6 +275,10 @@ function pump<T>() {
 export type ChatDeps = {
   /** The model id `/v1/models` reports right now. */
   modelId: () => string | null;
+  /** What the person is shown for it. */
+  modelLabel: () => string | null;
+  /** The chat's own system prompt; `null` is none. */
+  system: () => string | null;
   sampling: () => Sampling;
   /**
    * The think level's request fields for the model serving right now:
@@ -263,6 +286,8 @@ export type ChatDeps = {
    * default (`lib/think-gears.ts`).
    */
   think: () => ThinkWire;
+  /** Whether the model may think before it answers. */
+  thinks: () => boolean;
   /** Why the served model cannot be shown an image, or null. */
   imageRefusal: () => string | null;
   /** A file could not be added, and why; `null` once that is past. */
@@ -278,23 +303,48 @@ export type ChatDeps = {
   onTransport: (transport: Transport) => void;
 };
 
-function makeAdapter(
-  deps: Omit<ChatDeps, "imageRefusal" | "onFileError">,
-): ChatModelAdapter {
+type RunDeps = Omit<ChatDeps, "imageRefusal" | "onFileError">;
+type Asked = Pick<ChatModelRunOptions, "messages" | "abortSignal" | "runConfig">;
+
+/** The answer is made apart from the thread that shows it, so that it can
+ * outlive it (`lib/background.ts`). */
+function makeAdapter(deps: RunDeps): ChatModelAdapter {
+  const { answer } = answers(deps);
   return {
     async *run({ messages, abortSignal, runConfig }) {
+      yield* show(
+        new SharedRun((signal, run) => answer({ messages, abortSignal: signal, runConfig }, run)),
+        abortSignal,
+      );
+    },
+  };
+}
+
+function answers(deps: RunDeps) {
+  return {
+    async *answer(
+      { messages, abortSignal, runConfig }: Asked,
+      run: Run,
+    ): AsyncGenerator<ChatModelRunResult, void> {
       const asked = messages.filter((message) => message.role === "user").at(-1);
       const request = imageRequestIn(asked?.metadata.custom);
-      if (asked && request) {
+      const cut = runConfig.custom?.summarise ? cutForSummary(toTurns(messages)) : null;
+      if (asked && request && !cut) {
         yield* drawImage(partsText(asked.content).text, request, abortSignal);
         return;
       }
 
       const sampling = deps.sampling();
       const wire: ChatMessage[] = [];
-      if (sampling.system.trim())
-        wire.push({ role: "system", content: sampling.system.trim() });
-      wire.push(...historyToWire(toTurns(messages)));
+      const ownSystem = deps.system();
+      const system = (ownSystem || sampling.system).trim();
+      if (system) wire.push({ role: "system", content: system });
+      wire.push(...historyToWire(cut ? cut.older : toTurns(messages)));
+      if (cut) {
+        wire.push({ role: "user", content: SUMMARY_REQUEST });
+        // Marked before the first token, so it never looks like an answer.
+        yield { content: [], metadata: { custom: { [COMPACTED_KEY]: cut.keeps } } };
+      }
 
       // A continuation: the cut-off turn goes back as the trailing
       // assistant message, thought and all, and the server is asked to
@@ -310,6 +360,7 @@ function makeAdapter(
         });
       }
 
+      const model = deps.modelLabel();
       // ONE pump, carrying tagged chunks, rather than one per kind.
       // Two queues drained in sequence would be two structures that
       // have to agree about ordering, and they would disagree the first
@@ -331,8 +382,11 @@ function makeAdapter(
         {
           model: deps.modelId() || "frink",
           messages: wire,
-          ...samplingToWire(sampling),
+          // A limit meant for answers would cut the summary short.
+          ...samplingToWire(cut ? { ...sampling, maxTokens: null } : sampling),
           ...deps.think(),
+          ...(deps.thinks() ? { reasoning_control: true } : {}),
+          ...customFields(prefs().customJson).fields,
           ...(resume ? { continue_final_message: true } : {}),
         },
         {
@@ -342,13 +396,15 @@ function makeAdapter(
             // cancel possible at all — there is nothing to cancel by
             // before the server has said what this generation is called.
             requestId = id;
+            nameRun(run, id);
             live.add(id);
           },
           onToken: (token) => tokens.push({ kind: "text", text: token }),
           onReasoning: (token) =>
             tokens.push({ kind: "reasoning", text: token }),
-          onStall: deps.onStall,
-          onTransport: deps.onTransport,
+          // Said over the chat on screen, which may be another one.
+          onStall: (ms) => run.watched && deps.onStall(ms),
+          onTransport: (transport) => run.watched && deps.onTransport(transport),
         },
       )
         .then((r) => {
@@ -396,6 +452,9 @@ function makeAdapter(
       // yield that named only `stats` would drop the thought.
       const custom = (rest: Record<string, unknown> = {}) => ({
         ...(thought ? { [THOUGHT_KEY]: thought } : {}),
+        ...(model ? { [MODEL_KEY]: model } : {}),
+        ...(ownSystem !== null ? { [SYSTEM_KEY]: ownSystem } : {}),
+        ...(cut ? { [COMPACTED_KEY]: cut.keeps } : {}),
         ...rest,
       });
 
@@ -495,8 +554,11 @@ export function useFrinkRuntime(deps: ChatDeps) {
   const [adapter] = useState(() =>
     makeAdapter({
       modelId: () => ref.current.modelId(),
+      modelLabel: () => ref.current.modelLabel(),
+      system: () => ref.current.system(),
       sampling: () => ref.current.sampling(),
       think: () => ref.current.think(),
+      thinks: () => ref.current.thinks(),
       onStall: (ms) => ref.current.onStall(ms),
       onTransport: (transport) => ref.current.onTransport(transport),
     }),

@@ -11,6 +11,11 @@ fn takes_vec_dot(c: &Case) -> bool {
 }
 
 fn check(file: &str, kind: &str, takes: fn(&Case) -> bool, dot: Dot) {
+    check_cells(file, kind, takes, dot, 71);
+}
+
+/// [`check`] over at least `least` cells.
+fn check_cells(file: &str, kind: &str, takes: fn(&Case) -> bool, dot: Dot, least: usize) {
     let mut seen = 0;
     for c in cases(file).iter().filter(|c| c.kind == kind && takes(c)) {
         for a in 0..c.n {
@@ -22,7 +27,7 @@ fn check(file: &str, kind: &str, takes: fn(&Case) -> bool, dot: Dot) {
             }
         }
     }
-    assert!(seen > 70, "{kind}: {seen} cells");
+    assert!(seen >= least, "{kind}: {seen} cells");
 }
 
 /// The twin of the AVX2 bodies is libggml's own answer, on every host.
@@ -48,12 +53,19 @@ fn the_generic_order_is_libggmls_answer_bit_for_bit() {
 }
 
 /// The NEON close is libggml's answer in both ARM builds, for the rows
-/// neither repacks: one row at a time, and with i8mm two by two.
+/// neither repacks: one row at a time, and with i8mm two by two, which
+/// closes Q4_K in the other order.
+///
+/// Sabotage: close the pair form with `close_q4_k`.
 #[test]
 fn the_neon_order_is_libggmls_answer_bit_for_bit() {
     let unpacked = |c: &Case| !c.rows.is_multiple_of(8);
+    let pairs = |c: &Case| c.rows == 10 && c.n.is_multiple_of(2) && !c.routed;
+    let singles = |c: &Case| !c.rows.is_multiple_of(8) && !c.rows.is_multiple_of(2);
+    check(AARCH64, "q4_K", unpacked, neon_order::<Q4K>);
+    check(AARCH64_I8MM, "q4_K", singles, neon_order::<Q4K>);
+    check_cells(AARCH64_I8MM, "q4_K", pairs, dot_q4_k_q8_pair_form, 60);
     for file in [AARCH64, AARCH64_I8MM] {
-        check(file, "q4_K", unpacked, neon_order::<Q4K>);
         check(file, "q5_K", unpacked, neon_order::<Q5K>);
         check(file, "q6_K", unpacked, neon_order::<Q6K>);
         assert!(

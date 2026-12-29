@@ -13,13 +13,11 @@ use crate::TextTokenizer;
 /// Whichever real tokenizer a loaded GGUF file's own metadata named, or
 /// the byte-level fallback when no real vocabulary is available.
 pub enum GgufTokenizer {
-    // Boxed: GgufBpeTokenizer's merge-rank table makes it far larger
-    // than the other variants (~1.2KB vs Spm's ~96 bytes vs Byte's 0),
-    // so leaving it unboxed would size every GgufTokenizer value --
-    // even Byte -- to the size of the largest variant.
+    // The large ones are boxed: every value, `Byte` too, is as large as
+    // the largest variant.
     Bpe(Box<GgufBpeTokenizer>),
     Spm(GgufSpmTokenizer),
-    Unigram(GgufUnigramTokenizer),
+    Unigram(Box<GgufUnigramTokenizer>),
     Plamo2(Box<GgufPlamo2Tokenizer>),
     Byte,
 }
@@ -36,7 +34,7 @@ impl GgufTokenizer {
             Some("llama") => GgufTokenizer::Spm(GgufSpmTokenizer::from_gguf(file)?),
             // SentencePiece Unigram, as llama.cpp's vocabulary loader
             // reads the tag.
-            Some("t5") => GgufTokenizer::Unigram(GgufUnigramTokenizer::from_gguf(file)?),
+            Some("t5") => GgufTokenizer::Unigram(Box::new(GgufUnigramTokenizer::from_gguf(file)?)),
             Some("plamo2") => {
                 GgufTokenizer::Plamo2(Box::new(GgufPlamo2Tokenizer::from_gguf(file)?))
             }

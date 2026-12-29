@@ -14,29 +14,20 @@
 //!   of regexes ([`super::pre_patterns`]). The mapping is many-to-one in
 //!   both directions, so an arm here is keyed by the *set* of `pre`
 //!   strings upstream sends to it.
-//! * `src/unicode.cpp` — `unicode_regex_split`, which decides what
-//!   happens to the text a pattern does NOT match, how a sequence of
-//!   patterns composes, and which engine runs each pattern. That half is
-//!   [`super::regex_split`].
+//! * `src/llama-vocab-regex.cpp` — the engine: what happens to the text a
+//!   pattern does NOT match, how a sequence of patterns composes, and what
+//!   the classes hold. That half is [`super::regex_split`].
 //!
 //! Every `pre` string the chain knows is either an arm here or refused
 //! by name in [`UNSERVED_PRE`]; a string it does not know is refused
 //! too, because upstream throws `unknown pre-tokenizer type` for it
-//! (`llama-vocab.cpp:2824`). There is no fallback arm: serving an
+//! (`llama-vocab.cpp:3118`). There is no fallback arm: serving an
 //! unknown `pre` with the GPT-2 pattern would tokenize fluently and
 //! wrongly. A file with no `pre` at all gets upstream's `DEFAULT` list,
 //! which is not the GPT-2 pattern either.
-//!
-//! Patterns are transcribed from the strings llama.cpp actually
-//! executes, not from the `// original regex from tokenizer.json`
-//! comments beside them. The two are meant to be equivalent, but they
-//! are not: upstream writes contractions as `'[sS]` where the original
-//! writes `(?i:'s)`, and Rust's `(?i)` folds Unicode, so `(?i:'s)` here
-//! would also match `'ſ` (U+017F) and `(?i:'k)` would match `'K`
-//! (U+212A). Matching the executed form keeps the two engines equal.
 
 use super::pre_patterns::*;
-use super::regex_split::{PreTokenizer, Step};
+use super::regex_split::PreTokenizer;
 
 /// One `LLAMA_VOCAB_PRE_TYPE_*` as upstream's load selects it: the
 /// `pre` strings that reach it with the same flags, its regex list, and
@@ -68,9 +59,9 @@ const ARMS: &[Arm] = &[
     arm(&["", "default"], DEFAULT, false),
     arm(&["flint"], FLINT, false),
     arm(&["minicpm5"], MINICPM5, true),
-    arm(&["llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0", "jina-v5-nano", "lfm2"], &[LLAMA3], true),
-    arm(&["dbrx", "smaug-bpe", "chatglm-bpe"], &[LLAMA3], false),
-    arm(&["glm4", "glm5"], &[LLAMA3], true),
+    arm(&["llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0", "jina-v5-nano", "lfm2"], LLAMA3, true),
+    arm(&["dbrx", "smaug-bpe", "chatglm-bpe"], LLAMA3, false),
+    arm(&["glm4", "glm5"], LLAMA3, true),
     arm(&["jais-2"], JAIS2, false),
     arm(&["deepseek-llm"], DEEPSEEK_LLM, false),
     arm(&["deepseek-coder"], DEEPSEEK_CODER, false),
@@ -83,13 +74,13 @@ const ARMS: &[Arm] = &[
         "gpt-2", "phi-2", "jina-es", "jina-de", "gigachat", "jina-v2-es", "jina-v2-de", "a.x-4.0",
         "mellum", "modern-bert", "jina-v1-en", "jina-v2-code", "roberta-bpe", "mpt", "olmo", "jais",
         "exaone4", "trillion", "granite-docling",
-    ], &[GPT2], false),
-    arm(&["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", "hunyuan", "solar-open", "grok-2"], &[QWEN2], false),
-    arm(&["qwen35"], &[QWEN35], false),
+    ], GPT2, false),
+    arm(&["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", "hunyuan", "solar-open", "grok-2"], QWEN2, false),
+    arm(&["qwen35"], QWEN35, false),
     // `qwen4` is QWEN35 with `ignore_merges` (llama-vocab.cpp:2622-2626
     // at `752103e9`).
-    arm(&["qwen4"], &[QWEN35], true),
-    arm(&["bilge"], &[BILGE], false),
+    arm(&["qwen4"], QWEN35, true),
+    arm(&["bilge"], BILGE, false),
     arm(&["poro-chat", "bloom", "gpt3-finnish"], PORO, false),
     arm(&["viking"], VIKING, false),
     arm(&["tekken", "pixtral"], TEKKEN, true),
@@ -113,25 +104,8 @@ const ARMS: &[Arm] = &[
     arm(&["afmoe"], AFMOE, false),
     arm(&["laguna"], LAGUNA, false),
     arm(&["exaone-moe"], EXAONE_MOE, false),
+    arm(&["k2-horizon"], K2_HORIZON, false),
 ];
-
-/// `unicode_regex_split_custom`'s dispatch: a pattern upstream has a
-/// hand-written splitter for is run by frink's stand-in for that
-/// splitter, not as a regex. Any other pattern goes to the generic
-/// engines in [`super::regex_split`].
-fn custom_splitter(pattern: &str) -> Option<Step> {
-    match pattern {
-        GPT2 | LLAMA3 | BILGE | QWEN2 | QWEN35 | NEWLINES => Some(Step::native(pattern)),
-        TINY_AYA_DIGITS => Some(Step::digit_groups()),
-        p if p == AFMOE[0] => Some(Step::digit_groups()),
-        p if p == KIMI_K2[0] => Some(Step::kimi_k2()),
-        _ => None,
-    }
-}
-
-fn sequence(patterns: &[&str]) -> PreTokenizer {
-    PreTokenizer::sequence(patterns, custom_splitter)
-}
 
 /// What a served `pre` selects.
 pub(super) struct PreSplit {
@@ -152,14 +126,14 @@ pub(super) fn pre_split(pre: &str) -> Result<PreSplit, &'static str> {
         .find(|a| a.pres.contains(&pre))
         .ok_or(UNKNOWN_PRE)?;
     Ok(PreSplit {
-        pretokenizer: sequence(arm.regexes),
+        pretokenizer: PreTokenizer::sequence(arm.regexes),
         ignore_merges: arm.ignore_merges,
     })
 }
 
 /// The refusal for a `pre` upstream's chain does not know.
 const UNKNOWN_PRE: &str = "llama.cpp does not know this value either and refuses the file \
-     (`unknown pre-tokenizer type`, llama-vocab.cpp:2824)";
+     (`unknown pre-tokenizer type`, llama-vocab.cpp:3118)";
 
 /// `tokenizer.ggml.pre` values upstream serves that frink refuses, with
 /// the line that says why. None is a regex list alone.
@@ -183,11 +157,6 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
          `tokenizer.ggml.model = gemma4`",
     ),
     (
-        "k2-horizon",
-        "`LLAMA_VOCAB_PRE_TYPE_K2_HORIZON` (llama-vocab.cpp:571-574): run by \
-         `unicode_regex_split_custom_k2_horizon`, a hand-written splitter frink has no port of",
-    ),
-    (
         "mmbert",
         "`LLAMA_VOCAB_PRE_TYPE_MMBERT` (llama-vocab.cpp:556-562,679): raw UTF-8 and words \
          split in `tokenize()`, not by a regex",
@@ -207,9 +176,8 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
     // the GPT4O one; both are served.
     (
         "raon",
-        "`LLAMA_VOCAB_PRE_TYPE_RAON` (llama-vocab.cpp:404-409,2578-2580 at `ee467158`): run by \
-         `unicode_regex_split_custom_raon` (unicode.cpp:1206-1300), a hand-written splitter \
-         frink has no port of",
+        "`LLAMA_VOCAB_PRE_TYPE_RAON` (llama-vocab.cpp:580,1003): the text is normalised to NFC \
+         before the split, which frink's BPE does not do",
     ),
     (
         "zonos3",
@@ -244,7 +212,7 @@ pub(super) fn unserved_pre(pre: &str) -> Option<&'static str> {
 /// "gemma4"`, whose `pre` upstream forces to `gemma4`
 /// (`llama-vocab.cpp:2446`).
 pub(super) fn newline_regex() -> PreTokenizer {
-    sequence(&[NEWLINES])
+    PreTokenizer::sequence(NEWLINES)
 }
 
 #[cfg(test)]
@@ -560,6 +528,7 @@ mod tests {
             ("bailingmoe", "gpt-2"),
             ("seed-coder", "gpt-2"),
             ("ufakzeka", "gpt-2"),
+            ("k2-horizon", "llama3"),
         ] {
             assert!(
                 GOLDEN
@@ -569,21 +538,6 @@ mod tests {
                 "no golden text separates {pre:?} from {old}"
             );
         }
-    }
-
-    /// The GPT4O lookahead is `(?=[\p{L}\p{M}])` at the pin; frink had
-    /// `(?=[\p{L}])`. The difference shows where a combining mark follows
-    /// a lowercase run (`ae\u{301}B`): with marks admitted the mark stays
-    /// on `ae`, without them it starts the next piece. The expected cut
-    /// is libllama's (`pretokenize_golden.rs`, the `gpt-4o` rows).
-    #[test]
-    fn the_gpt4o_lookahead_admits_marks() {
-        let old = r"[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))*((?=[\p{L}])([^A-Z]))+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))+((?=[\p{L}])([^A-Z]))*(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-        assert!(GPT4O[0].contains(r"(?=[\p{L}\p{M}])"));
-        let text = "CamelCase ae\u{301}B";
-        let want = [" Camel", "Case", " ae\u{301}", "B"];
-        assert_eq!(split("gpt-4o", &format!(" {text}"))[..], want);
-        assert_ne!(sequence(&[old]).split(&format!(" {text}"))[..], want);
     }
 
     /// Every `pre` string upstream sends to a list arm splits as the
@@ -626,59 +580,6 @@ mod tests {
                 for (_, text, want) in GOLDEN.iter().filter(|(p, _, _)| *p == arm) {
                     assert_eq!(split(member, text), *want, "{member} is the {arm:?} arm");
                 }
-            }
-        }
-    }
-
-    /// The patterns upstream does NOT run as a regex go to frink's
-    /// stand-in for the splitter upstream does run, and nothing else
-    /// does. Asserted on the dispatch itself because a splitter and the
-    /// collapsed regex of the same string agree on almost every text, so
-    /// no golden can be relied on to tell them apart. GPT4O, tekken and
-    /// jais-2 look like splitter strings and are not.
-    #[test]
-    fn a_pattern_upstream_has_a_splitter_for_is_not_run_as_a_regex() {
-        for p in [GPT2, LLAMA3, QWEN2, QWEN35, NEWLINES] {
-            assert!(matches!(custom_splitter(p), Some(Step::Native(_))), "{p}");
-        }
-        assert!(matches!(
-            custom_splitter(TINY_AYA_DIGITS),
-            Some(Step::DigitGroups)
-        ));
-        assert!(matches!(custom_splitter(AFMOE[0]), Some(Step::DigitGroups)));
-        assert!(matches!(custom_splitter(KIMI_K2[0]), Some(Step::KimiK2)));
-        for patterns in [
-            DEEPSEEK_LLM,
-            DEEPSEEK_CODER,
-            DEEPSEEK3_LLM,
-            PORO,
-            VIKING,
-            SUPERBPE,
-            FLINT,
-            JAIS2,
-            SPARK2_5,
-            YOUTU,
-            TEKKEN,
-            TEKKEN_NUM3,
-            GPT4O,
-            BAILINGMOE,
-            SEED_CODER,
-            UFAKZEKA,
-            EXAONE_MOE,
-            &CHAMELEON[..5],
-            &MINICPM5[..1],
-            &DEFAULT[2..],
-            &[
-                STARCODER[0],
-                TINY_AYA[1],
-                FALCON[0],
-                FALCON[2],
-                DEFAULT[0],
-                AFMOE[1],
-            ],
-        ] {
-            for p in patterns {
-                assert!(custom_splitter(p).is_none(), "{p} has no splitter upstream");
             }
         }
     }

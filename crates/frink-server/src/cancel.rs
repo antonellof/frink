@@ -58,6 +58,11 @@ pub(crate) struct CancelToken(Arc<TokenInner>);
 #[derive(Default)]
 struct TokenInner {
     cancelled: AtomicBool,
+    /// The request sent `reasoning_control: true`, and its model has a
+    /// thought that can be ended.
+    controls_thought: AtomicBool,
+    /// Somebody asked for the thought to end, and no draw has seen it yet.
+    end_thought: AtomicBool,
     /// Callbacks to run on cancellation, taken (not merely read) so
     /// each runs at most once however many times `cancel` is called.
     hooks: Mutex<Vec<CancelHook>>,
@@ -82,6 +87,19 @@ impl CancelToken {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Lets [`CancelRegistry::end_thought`] end this generation's thought.
+    pub(crate) fn allow_thought_control(&self) {
+        self.0.controls_thought.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the thought was asked to end since the last call. Read once a
+    /// draw, so a request that finds no thought running is spent on nothing,
+    /// as llama.cpp's is, and does not cut the next one short.
+    pub(crate) fn take_end_thought(&self) -> bool {
+        self.0.end_thought.load(Ordering::Relaxed)
+            && self.0.end_thought.swap(false, Ordering::Relaxed)
     }
 
     /// Runs `hook` when this token is cancelled -- or immediately, if
@@ -176,6 +194,15 @@ impl Drop for GoneWatch {
     }
 }
 
+/// What [`CancelRegistry::end_thought`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndThought {
+    Asked,
+    /// The generation runs, but was not started with `reasoning_control`.
+    NotControlled,
+    NotRunning,
+}
+
 /// The live generations that can currently be cancelled by id.
 ///
 /// Registration is scoped by [`CancelGuard`] rather than by the
@@ -231,6 +258,20 @@ impl CancelRegistry {
         }
     }
 
+    /// Asks the generation behind `request_id` to end its thought and go on
+    /// to the answer.
+    pub(crate) fn end_thought(&self, request_id: &str) -> EndThought {
+        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        match live.get(request_id).map(|token| &token.0) {
+            None => EndThought::NotRunning,
+            Some(t) if !t.controls_thought.load(Ordering::Relaxed) => EndThought::NotControlled,
+            Some(t) => {
+                t.end_thought.store(true, Ordering::Relaxed);
+                EndThought::Asked
+            }
+        }
+    }
+
     /// How many generations could be cancelled right now. Surfaced as
     /// `generating_now` on `/admin/stats`.
     pub(crate) fn live_count(&self) -> usize {
@@ -269,6 +310,23 @@ mod tests {
         assert!(!token.is_cancelled());
         assert!(registry.cancel("chatcmpl-1"));
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn a_thought_is_ended_once_and_only_where_the_request_allowed_it() {
+        let registry = Arc::new(CancelRegistry::new());
+        assert_eq!(registry.end_thought("chatcmpl-1"), EndThought::NotRunning);
+        let (token, _guard) = registry.register("chatcmpl-1");
+        assert_eq!(
+            registry.end_thought("chatcmpl-1"),
+            EndThought::NotControlled
+        );
+        assert!(!token.take_end_thought());
+        token.allow_thought_control();
+        assert_eq!(registry.end_thought("chatcmpl-1"), EndThought::Asked);
+        assert!(!token.is_cancelled(), "the answer still has to come");
+        assert!(token.take_end_thought());
+        assert!(!token.take_end_thought());
     }
 
     #[test]

@@ -17,8 +17,8 @@
 //!   eight category bits (`MASK_CATEGORIES`, `0xFF`): the undefined bit,
 //!   `\p{N}`, `\p{L}`, `\p{Z}`, `\p{M}`, `\p{P}`, `\p{S}`, `\p{C}`.
 //!   The normalizer reads five of them; the `\p{N}` and `\p{L}` bits
-//!   and the undefined bit are what `unicode_regex_split` collapses a
-//!   codepoint by (see [`super::regex_split`]).
+//!   and the undefined bit are what the `\p{..}` classes of a
+//!   pre-tokenizer pattern are written out from (see [`super::regex_split`]).
 //! * [`WHITESPACE`], from `unicode_set_whitespace`, the Unicode
 //!   `White_Space` property. Upstream ORs this on top of the category
 //!   flags rather than deriving it from them, and so does this.

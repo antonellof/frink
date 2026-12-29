@@ -376,12 +376,9 @@ impl ToolCallParser {
         !text.is_empty() && markers.iter().any(|marker| marker.starts_with(text))
     }
 
-    /// End a muse-glimmer tool channel that the reply stopped in before
-    /// its invoke: the header has named the tool.
-    pub(super) fn end_cut_channel(&mut self, events: &mut Vec<ToolCallEvent>) {
-        let Some(name) = self.recipient.take().map(|name| self.canonical_name(name)) else {
-            return;
-        };
+    /// End a Muse call that the reply stopped in before its invoke: the
+    /// header has named the tool.
+    pub(super) fn end_cut_message(&mut self, name: String, events: &mut Vec<ToolCallEvent>) {
         if !self.known(&name) {
             return;
         }

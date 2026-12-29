@@ -108,13 +108,59 @@ impl Dense {
     }
 }
 
+/// What follows `cls`: `{arch}.classifier.activation`, `tanh` when the
+/// file names none (`LLM_CLS_ACT_TYPES_FROM_STRING`,
+/// `llama-model.cpp:1350`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClsActivation {
+    Tanh,
+    /// The exact (erf) GELU, whatever ggml calls the other one.
+    Gelu,
+    Relu,
+    Silu,
+}
+
+impl ClsActivation {
+    fn read(file: &impl TensorSource, arch: &str) -> Result<Self, LoadError> {
+        let key = format!("{arch}.classifier.activation");
+        match file.metadata_str(&key) {
+            None | Some("tanh") => Ok(Self::Tanh),
+            Some("gelu") => Ok(Self::Gelu),
+            Some("relu") => Ok(Self::Relu),
+            Some("silu") => Ok(Self::Silu),
+            Some(name) => Err(refuse(format!(
+                "{key} is `{name}`; llama.cpp knows gelu, relu, silu and tanh"
+            ))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tanh => "tanh",
+            Self::Gelu => "gelu",
+            Self::Relu => "relu",
+            Self::Silu => "silu",
+        }
+    }
+
+    fn apply(self, x: &[f32]) -> Vec<f32> {
+        match self {
+            Self::Tanh => x.iter().map(|v| v.tanh()).collect(),
+            Self::Gelu => x.iter().map(|&v| frink_core::erf::gelu_erf(v)).collect(),
+            Self::Relu => x.iter().map(|v| v.max(0.0)).collect(),
+            Self::Silu => frink_core::ggml_f32::silu_row(x),
+        }
+    }
+}
+
 /// The classification head a reranker checkpoint carries on top of the
 /// encoder.
 pub struct RankHead {
-    /// `cls` + `cls.bias`, followed by `tanh`. Optional upstream: some
-    /// checkpoints project straight to the output.
+    /// `cls` + `cls.bias`, followed by [`Self::activation`]. Optional
+    /// upstream: some checkpoints project straight to the output.
     dense: Option<Dense>,
-    /// `cls.norm`, applied after the `tanh`. Upstream calls
+    activation: ClsActivation,
+    /// `cls.norm`, applied after the activation. Upstream calls
     /// `build_norm(cur, cls_norm, NULL, LLM_NORM, -1)` — LayerNorm with
     /// a weight and **no bias**, so a `cls.norm.bias` in a checkpoint
     /// would be a tensor this graph does not apply and is refused.
@@ -145,10 +191,7 @@ impl RankHead {
     pub fn apply(&self, pooled: &[f32]) -> Vec<f32> {
         let mut cur = pooled.to_vec();
         if let Some(dense) = &self.dense {
-            cur = dense.apply(&cur);
-            for v in cur.iter_mut() {
-                *v = v.tanh();
-            }
+            cur = self.activation.apply(&dense.apply(&cur));
             if let Some(w) = &self.norm {
                 // No bias: `build_norm(..., NULL, ...)` upstream.
                 let zeros = vec![0.0f32; w.len()];
@@ -192,7 +235,7 @@ impl RankHead {
     pub fn graph(&self) -> String {
         let mut g = "cls".to_string();
         if self.dense.is_some() {
-            g = format!("tanh(pooler({g}))");
+            g = format!("{}(pooler({g}))", self.activation.name());
         }
         if self.norm.is_some() {
             g = format!("norm({g})");
@@ -396,6 +439,7 @@ pub fn load_rank_head(
 
     Ok(Some(RankHead {
         dense,
+        activation: ClsActivation::read(file, arch)?,
         norm,
         out,
         labels,
@@ -428,6 +472,7 @@ mod tests {
                 w: WeightMatrix::F32(Tensor::new(vec![1.0, 2.0], vec![1, 2])),
                 b: Some(vec![0.5]),
             }),
+            activation: ClsActivation::Tanh,
             norm: None,
             // 1x1, weight [3], bias -1 -> 3*y - 1
             out: Some(Dense {
@@ -454,6 +499,7 @@ mod tests {
     fn a_head_with_no_dense_does_not_apply_a_tanh() {
         let head = RankHead {
             dense: None,
+            activation: ClsActivation::Tanh,
             norm: None,
             out: Some(Dense {
                 w: WeightMatrix::F32(Tensor::new(vec![2.0, 0.0], vec![1, 2])),
@@ -498,6 +544,7 @@ mod tests {
             (
                 RankHead {
                     dense: pooler(),
+                    activation: ClsActivation::Tanh,
                     norm: None,
                     out: out(),
                     labels: vec![],
@@ -509,6 +556,7 @@ mod tests {
             (
                 RankHead {
                     dense: None,
+                    activation: ClsActivation::Tanh,
                     norm: None,
                     out: out(),
                     labels: vec![],
@@ -576,6 +624,7 @@ mod tests {
     fn score_is_the_first_output_and_labels_size_the_head() {
         let head = RankHead {
             dense: None,
+            activation: ClsActivation::Tanh,
             norm: None,
             out: Some(dense(3, 2, 1.0, None)),
             labels: vec!["a".into(), "b".into(), "c".into()],
@@ -587,5 +636,28 @@ mod tests {
         assert_eq!(all.len(), 3);
         assert_eq!(head.score(&[1.0, 1.0]), all[0]);
         assert_ne!(all[0], all[1], "the fixture must distinguish the outputs");
+    }
+
+    /// Each named activation is what the head applies and what the graph
+    /// label says. Sabotage: apply `tanh` whatever the name.
+    #[test]
+    fn the_pooler_s_activation_is_the_one_the_file_names() {
+        for (activation, want) in [
+            (ClsActivation::Tanh, -0.761_594_2),
+            (ClsActivation::Gelu, -0.158_655_25),
+            (ClsActivation::Relu, 0.0),
+            (ClsActivation::Silu, -0.268_941_43),
+        ] {
+            let head = RankHead {
+                dense: Some(dense(1, 1, 1.0, None)),
+                activation,
+                norm: None,
+                out: None,
+                labels: vec![],
+                eps: 1e-12,
+            };
+            assert!((head.score(&[-1.0]) - want).abs() < 1e-5, "{activation:?}");
+            assert_eq!(head.graph(), format!("{}(pooler(cls))", activation.name()));
+        }
     }
 }

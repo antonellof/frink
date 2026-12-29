@@ -258,6 +258,18 @@ impl ReasoningBudget {
         self.end.reset();
     }
 
+    /// Close the block now, whatever is left of the budget:
+    /// `common_reasoning_budget_force` (`:296-315`). Only a machine that is
+    /// counting can be forced; any other state is left as it is, and the
+    /// answer says which it was.
+    pub fn end_now(&mut self) -> bool {
+        if self.state != BudgetState::Counting {
+            return false;
+        }
+        self.force();
+        true
+    }
+
     /// `common_reasoning_budget_accept` (`:74-164`): the token that was
     /// just sampled, and whether its piece left a UTF-8 sequence open.
     pub fn accept(&mut self, token: usize, piece_complete: bool) {
@@ -346,6 +358,29 @@ mod tests {
             budget,
             prefill: prefill.to_vec(),
         }
+    }
+
+    /// Asked to end from outside, a block closes at the next token. Before
+    /// it opens, and once it is over, there is nothing to end.
+    #[test]
+    fn a_thought_can_be_ended_only_while_it_runs() {
+        let mut m = ReasoningBudget::new(&plan(1000, &[]));
+        assert!(!m.end_now());
+        assert_eq!(m.state(), BudgetState::Idle);
+        assert_eq!(
+            trace(&mut m, &[OPEN, 1, TOOL_A]),
+            [BudgetState::Counting; 3]
+        );
+        assert!(m.end_now());
+        assert_eq!(m.forced_token(), Some(CLOSE));
+        assert!(!m.end_now(), "already closing");
+        assert_eq!(trace(&mut m, &[CLOSE]), [BudgetState::Done]);
+        assert!(!m.end_now());
+        // A second block is a fresh one.
+        assert_eq!(
+            trace(&mut m, &[OPEN, 1]),
+            [BudgetState::Counting, BudgetState::Counting]
+        );
     }
 
     fn logits(n: usize) -> Vec<f32> {

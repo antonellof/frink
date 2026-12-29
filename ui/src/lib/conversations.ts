@@ -14,7 +14,7 @@
 // rides in `metadata`, which the server stores opaquely and hands back
 // byte-identical.
 
-import { getJson, postJson, routes } from "./api.ts";
+import { ApiError, getJson, postJson, routes } from "./api.ts";
 import { statsOf } from "./answer-stats.ts";
 import {
   attachedTo,
@@ -78,7 +78,15 @@ export type ConversationSummary = {
   updated_at: number;
   head_id: string | null;
   message_count: number;
+  pinned?: boolean;
+  archived?: boolean;
+  group?: string;
+  /** In a search: the text around what was found in a message. */
+  snippet?: string;
 };
+
+/** Where a chat is kept. An empty `group` takes it out of one. */
+export type Filing = { pinned?: boolean; archived?: boolean; group?: string };
 
 /** A message on the way to the server. It states no timestamp: the
  * server stamps that, and a client-supplied one would be a claim. */
@@ -110,9 +118,10 @@ export type UpdateBody = {
 // HTTP
 // ---------------------------------------------------------------------
 
-export async function listConversations(): Promise<ConversationSummary[]> {
+/** All of them, or those that contain `words`. */
+export async function listConversations(words = ""): Promise<ConversationSummary[]> {
   const body = await getJson<{ data?: ConversationSummary[] }>(
-    routes.conversations,
+    words ? `${routes.conversations}?q=${encodeURIComponent(words)}` : routes.conversations,
   );
   return body?.data ?? [];
 }
@@ -149,6 +158,28 @@ export function updateConversation(
   return postJson<Conversation>(routes.conversation(id), body).then(
     notifyChanged,
   );
+}
+
+/** A server from before chats could be filed ignores the fields, so its
+ * answer is read back. */
+export async function fileConversation(id: string, filing: Filing): Promise<void> {
+  const chat = await postJson<Filing>(routes.conversation(id), filing).then(notifyChanged);
+  // What is off is left out of the answer.
+  const asked = Object.keys(filing) as (keyof Filing)[];
+  if (asked.some((key) => (filing[key] || undefined) !== chat[key])) throw new Error("This frink-server is too old to pin, archive or group chats.");
+}
+
+/** Delete a message and every one below it. */
+export async function deleteMessage(id: string, messageId: string): Promise<Conversation> {
+  try {
+    return await postJson<Conversation>(routes.messageDelete(id, messageId), {}).then(notifyChanged);
+  } catch (cause) {
+    // A server that has the route names what it did not find.
+    const code = cause instanceof ApiError && (cause.body as { error?: { code?: string } })?.error?.code;
+    if (cause instanceof ApiError && cause.isMissingEndpoint && !code)
+      throw new Error("This frink-server is too old to delete a message.", { cause });
+    throw cause;
+  }
 }
 
 export function deleteConversation(id: string): Promise<unknown> {

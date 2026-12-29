@@ -35,3 +35,16 @@ test("a failed turn and a non-chat role are not replayed", () => {
     { role: "assistant", content: "a" },
   ]);
 });
+
+test("a thought goes back only with the assistant turn that carries one", () => {
+  const wire = historyToWire([
+    { role: "user", text: "q", failed: false, thought: "no" },
+    { role: "assistant", text: "a", failed: false, thought: "because" },
+    { role: "assistant", text: "b", failed: false },
+  ]);
+  assert.deepEqual(wire, [
+    { role: "user", content: "q" },
+    { role: "assistant", content: "a", reasoning_content: "because" },
+    { role: "assistant", content: "b" },
+  ]);
+});

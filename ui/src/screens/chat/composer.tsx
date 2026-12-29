@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -6,10 +6,15 @@ import {
   ImagePlus,
   Plus,
   Square,
+  ListPlus,
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
-import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
+import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
+import type { Command } from "@/lib/commands";
+import { onPrefsChange, prefs } from "@/lib/prefs";
+import { SlashMenu } from "@/screens/chat/slash-menu";
+import { useSlashMenu } from "@/screens/chat/use-slash-menu";
 import {
   asksForImage,
   imageCommand,
@@ -19,13 +24,15 @@ import {
   IMAGE_SIZES,
   IMAGE_STEPS,
   lastImageRequest,
-  parseImageRequest,
   rememberImageRequest,
   type ImageControl,
   type ImageRequest,
   type ImageSize,
 } from "@/lib/image-server";
+import { QueuedMessages } from "@/screens/chat/queued-messages";
+import { useSendQueue } from "@/screens/chat/use-send-queue";
 import { cn } from "@/lib/utils";
+import { CameraButton } from "@/screens/chat/camera";
 import { ComposerAttachment } from "@/screens/chat/attachments";
 import { ACCEPT } from "@/screens/chat/read-file";
 
@@ -73,6 +80,7 @@ function AddFiles({
         accept={ACCEPT}
         onChange={(e) => void add(e.currentTarget)}
       />
+      {imageRefusal ? null : <CameraButton disabled={disabled} onClosed={onClosed} />}
     </>
   );
 }
@@ -218,8 +226,12 @@ export type ComposerProps = {
   imageServerSet: boolean;
   /** Why the last file was not added. */
   error: string | null;
+  /** The chat that messages wait in. `null` is a new one. */
+  conversationId: string | null;
   imageMode: ImageRequest | null;
   onImageMode: (next: ImageRequest | null) => void;
+  /** A `/` command other than `/image`, which is the composer's own. */
+  onCommand: (name: Exclude<Command["name"], "image">) => void;
 };
 
 export function Composer({
@@ -227,14 +239,17 @@ export function Composer({
   imageRefusal,
   imageServerSet,
   error,
+  conversationId,
   imageMode,
   onImageMode,
+  onCommand,
 }: ComposerProps) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const hasFiles = useAuiState((s) => s.composer.attachments.length > 0);
   const text = useAuiState((s) => s.composer.text);
+  const { sendOnEnter } = useSyncExternalStore(onPrefsChange, prefs);
   // Pressed with no image server set: the line above the box says so.
   const [asked, setAsked] = useState(false);
   const wantsImage = asked || asksForImage(text);
@@ -246,6 +261,37 @@ export function Composer({
     focusInput();
   };
 
+  /** A long text goes beside the message, where it can be read and removed. */
+  const pasteAsFile = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData("text/plain");
+    const limit = prefs().pasteAsFileChars;
+    const isText = !event.clipboardData.files.length;
+    if (imageMode || !isText || !limit || pasted.length <= limit) return;
+    event.preventDefault();
+    const taken = aui.composer.getState().attachments.map((file) => file.name);
+    const file = new File([pasted], pastedName(taken), { type: "text/plain" });
+    // Too long for a file as well: the composer has said so.
+    aui.composer.addAttachment(file).catch(() => {});
+  };
+
+  // Typing anywhere on the page writes here.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.length !== 1 || event.key === " " || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      if (document.activeElement !== document.body) return;
+      form.current?.querySelector("textarea")?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const menu = useSlashMenu(text, (name) => {
+    aui.composer.setText("");
+    if (name === "image") startImage();
+    else onCommand(name);
+  });
+
   // `/image a tree` is the switch and the prompt in one line.
   const command = imageServerSet ? imageCommand(text) : null;
   useLayoutEffect(() => {
@@ -256,12 +302,38 @@ export function Composer({
 
   // The image server answers whether or not a model is loaded here.
   const blocked = imageMode ? null : disabledReason;
+  const waiting = useSendQueue(conversationId, !!blocked);
+
+  /** Enter while an answer is being written. */
+  const enqueue = () => {
+    const { text: typed, attachments } = aui.composer.getState();
+    const text = typed.trim();
+    const files = imageMode ? [] : attachments;
+    if (!text && !files.length) return;
+    waiting.add(text, {
+      role: "user",
+      content: text ? [{ type: "text", text }] : [],
+      attachments: files.map(({ file: _file, ...one }) => ({
+        ...one,
+        content: one.content ?? [],
+        status: { type: "complete" as const },
+      })),
+      ...(imageMode ? { metadata: { custom: { [IMAGE_REQUEST_KEY]: imageMode } } } : {}),
+    });
+    aui.composer.setText("");
+    if (files.length) aui.composer.clearAttachments();
+  };
 
   return (
     <ComposerPrimitive.Root
       ref={form}
       onSubmit={(event) => {
         // Read again here: Enter can arrive before the switch above has.
+        if (aui.thread.getState().isRunning) {
+          event.preventDefault();
+          enqueue();
+          return;
+        }
         const typed = aui.composer.getState().text;
         const prompt = imageServerSet ? imageCommand(typed) : null;
         const request = imageMode ?? (prompt === null ? null : lastImageRequest());
@@ -270,7 +342,7 @@ export function Composer({
         // retry and a reloaded chat all know where it was sent.
         event.preventDefault();
         const text = (prompt ?? typed).trim();
-        if (!text || isRunning) return;
+        if (!text) return;
         onImageMode(request);
         aui.composer.setText("");
         aui.thread.append({
@@ -298,10 +370,34 @@ export function Composer({
       {wantsImage && !imageMode ? (
         <ImageOffer ready={imageServerSet} onAccept={startImage} />
       ) : null}
+      <QueuedMessages
+        {...waiting}
+        blocked={!!blocked || isRunning}
+        onSend={waiting.release}
+        onEdit={(item) => {
+          waiting.remove(item.id);
+          aui.composer.setText([item.text, text].filter(Boolean).join("\n"));
+          focusInput();
+        }}
+        onRemove={waiting.remove}
+      />
+      <SlashMenu {...menu} />
       <ComposerPrimitive.Input
         rows={1}
         autoFocus
         disabled={!!blocked}
+        dir="auto"
+        submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
+        onPaste={pasteAsFile}
+        onKeyDown={(event) => {
+          menu.onKeyDown(event);
+          // The box itself sends nothing while an answer is being written.
+          if (!isRunning || event.defaultPrevented || event.nativeEvent.isComposing) return;
+          const sends = event.key === "Enter" && !event.shiftKey && (sendOnEnter || event.ctrlKey || event.metaKey);
+          if (!sends) return;
+          event.preventDefault();
+          enqueue();
+        }}
         placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
         className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"
       />
@@ -324,6 +420,11 @@ export function Composer({
           }}
         />
         <span className="flex-1" />
+        {isRunning && !isEmpty ? (
+          <Button type="submit" variant="primary" size="round" aria-label="Send after this answer" title="Send after this answer">
+            <ListPlus />
+          </Button>
+        ) : null}
         {isRunning ? (
           // Stop is both tiers: assistant-ui aborts the fetch, and the
           // adapter POSTs /v1/cancel with the request_id the server named
@@ -350,51 +451,6 @@ export function Composer({
             <ArrowUp className="translate-y-[0.5px]" />
           </Button>
         )}
-      </div>
-    </ComposerPrimitive.Root>
-  );
-}
-
-/** Editing a sent turn. An image request stays one. */
-export function EditComposer() {
-  const aui = useAui();
-  const request = useAuiState((s) => s.message.metadata.custom?.[IMAGE_REQUEST_KEY]);
-  return (
-    <ComposerPrimitive.Root
-      onSubmit={(event) => {
-        const imageRequest = parseImageRequest(request);
-        if (!imageRequest) return;
-        event.preventDefault();
-        const text = aui.composer.getState().text.trim();
-        const { id, parentId } = aui.message.getState();
-        if (!text) return;
-        aui.composer.cancel();
-        aui.thread.append({
-          parentId,
-          sourceId: id,
-          role: "user",
-          content: [{ type: "text", text }],
-          metadata: { custom: { [IMAGE_REQUEST_KEY]: imageRequest } },
-        });
-      }}
-      className="ml-auto w-full max-w-[min(44rem,88%)] rounded-2xl border border-line bg-raised p-2"
-    >
-      <div className="flex flex-wrap gap-2.5 px-1.5 pt-1.5 pb-1 empty:hidden">
-        <ComposerPrimitive.Attachments components={{ Attachment: ComposerAttachment }} />
-      </div>
-      <ComposerPrimitive.Input
-        autoFocus
-        className="w-full resize-none bg-transparent px-1.5 py-1 text-base outline-none"
-      />
-      <div className="mt-1.5 flex justify-end gap-2">
-        <ComposerPrimitive.Cancel asChild>
-          <Button variant="ghost" size="sm">
-            Cancel
-          </Button>
-        </ComposerPrimitive.Cancel>
-        <Button type="submit" variant="primary" size="sm">
-          Send
-        </Button>
       </div>
     </ComposerPrimitive.Root>
   );

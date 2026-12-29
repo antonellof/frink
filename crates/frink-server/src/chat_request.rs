@@ -357,6 +357,10 @@ pub(crate) struct ChatCompletionRequest {
     /// value is a 400 naming the field. See [`crate::reasoning_budget`].
     #[serde(default, alias = "thinking_budget_tokens")]
     pub(crate) reasoning_budget_tokens: Option<reasoning_budget::BudgetTokens>,
+    /// llama.cpp's `reasoning_control`: lets
+    /// `POST /v1/chat/completions/control` end the thought of this stream.
+    #[serde(default)]
+    pub(crate) reasoning_control: Option<bool>,
     /// llama.cpp's `reasoning_budget_message`: text forced before the
     /// closer when the budget runs out (`server-schema.cpp:386-398`).
     /// Vacuous without a budget, as there.
@@ -720,7 +724,7 @@ impl ChatCompletionRequest {
     pub(crate) fn resolve_template_kwargs(
         &self,
         template: &chat_template::PromptTemplate,
-    ) -> serde_json::Map<String, serde_json::Value> {
+    ) -> Result<serde_json::Map<String, serde_json::Value>, ApiError> {
         let request = self.chat_template_kwargs.clone().unwrap_or_default();
         // Whether the caller steered the template themselves. Read
         // BEFORE anything is added, or every request looks explicit
@@ -751,7 +755,7 @@ impl ChatCompletionRequest {
                     // block this request just closed. A server default
                     // would too, so it goes.
                     kwargs.remove("reasoning_effort");
-                    return kwargs;
+                    return Ok(kwargs);
                 }
                 Some(true) => {
                     for (k, v) in crate::policy::effort::thinking_on_kwargs() {
@@ -791,7 +795,7 @@ impl ChatCompletionRequest {
                     Some(level) => kwargs.insert("reasoning_effort".to_string(), level.clone()),
                     None => kwargs.remove("reasoning_effort"),
                 };
-                return kwargs;
+                return Ok(kwargs);
             }
             match template.thinking_state_kwargs(effort) {
                 Some(state) => {
@@ -800,12 +804,15 @@ impl ChatCompletionRequest {
                     }
                 }
                 None if !effort.is_empty() => {
+                    if let Some(why) = template.effort_refusal(effort) {
+                        return Err(invalid_request(&why, "reasoning_effort"));
+                    }
                     kwargs.insert("reasoning_effort".to_string(), serde_json::json!(effort));
                 }
                 None => {}
             }
         }
-        kwargs
+        Ok(kwargs)
     }
 
     /// Reject OpenAI fields we do not implement, and `tool_choice`

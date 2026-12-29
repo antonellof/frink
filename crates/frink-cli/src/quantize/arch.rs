@@ -36,6 +36,11 @@ pub enum QuantArch {
     Metis16,
     KimiK31,
     Xing40,
+    GlmLoop,
+    Quark,
+    /// `plamo2`: `ssm_out` stays at source precision, since its input is
+    /// past what a quantized product can hold.
+    Plamo2,
     VllmDecision2,
     /// Every architecture `llama-quant.cpp` does not name.
     Other,
@@ -56,6 +61,9 @@ impl QuantArch {
             "metis16" => QuantArch::Metis16,
             "kimi-k31" => QuantArch::KimiK31,
             "xing4_0" => QuantArch::Xing40,
+            "glm-loop" => QuantArch::GlmLoop,
+            "quark" => QuantArch::Quark,
+            "plamo2" => QuantArch::Plamo2,
             "vllm-decision2" => QuantArch::VllmDecision2,
             _ => QuantArch::Other,
         }

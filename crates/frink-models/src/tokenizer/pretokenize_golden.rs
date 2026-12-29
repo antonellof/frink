@@ -8,28 +8,24 @@
 //! youtu, tiny_aya) a text of ASCII, Latin-1 and Cyrillic case boundaries
 //! and a titlecase letter (#703).
 //!
-//! Dumped from `unicode_regex_split` in `libllama.dylib` built at the
-//! `604cc430` pin, called with each arm's `regex_exprs` as
-//! `tools/oracle/regex_split.py` reads them out of `llama-vocab.cpp`.
-//! ADR 0011: these are the oracle's answers, never frink's. The script's
-//! full corpus (the hand cases, every `models/ggml-vocab-*.gguf.inp` and
-//! 3000 random strings over the categories) is the wider check. The
-//! flint, youtu and tiny_aya rows were re-dumped at the `ee467158` pin,
-//! where those arms first tell `\p{Lu}` from `\p{Ll}` (#703); every other
-//! row is unchanged between the two pins. The tekken-num3 rows are from
-//! `752103e9`.
+//! Dumped with `tools/oracle/regex_split.cpp`, which asks libllama for the
+//! list of a pre type and cuts with it. ADR 0011: these are the oracle's
+//! answers, never frink's. `tools/oracle/regex_split.py`'s full corpus (the
+//! hand cases, every `models/ggml-vocab-*.gguf.inp` and 3000 random strings
+//! over the categories) is the wider check.
 
 /// `(pre, text, pieces)`; `""` is a file with no `tokenizer.ggml.pre`.
 #[rustfmt::skip]
 pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
-    ("deepseek-llm", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-", "V", "3", " has", " ", "671000000", " params", ";", " ", "日本語のテキスト和中文", "!"]),
+    ("deepseek-llm", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-", "V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("deepseek-llm", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'", "m", " sure", " DON", "'", "T", " (", "x", ")", "…", "y", "。", " a", ".", "b", ",", "c"]),
-    ("deepseek-llm", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1234", "cd", " ", "١٢٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}", "t", "é"]),
-    ("deepseek-llm", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  ", "\n", "\n", " x", "\r", "\n", "\t", "1234", " "]),
+    ("deepseek-llm", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}", "t", "é"]),
+    ("deepseek-llm", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}", "c", "  ", "\n", "\n", " x", "\r", "\n", "\t", "1", "2", "3", "4", " "]),
+    ("deepseek-llm", "a\u{3000}。b 1234", &["a", "\u{3000}。", "b", " ", "1", "2", "3", "4"]),
     ("deepseek-coder", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-", "V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("deepseek-coder", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'", "m", " sure", " DON", "'", "T", " (", "x", ")", "…", "y", "。", " a", ".", "b", ",", "c"]),
     ("deepseek-coder", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}", "té"]),
-    ("deepseek-coder", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  ", "\n", "\n", " x", "\r", "\n", "\t", "1", "2", "3", "4", " "]),
+    ("deepseek-coder", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}", "c", "  ", "\n", "\n", " x", "\r", "\n", "\t", "1", "2", "3", "4", " "]),
     ("deepseek-v3", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("deepseek-v3", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure", " DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("deepseek-v3", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
@@ -48,13 +44,15 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("viking", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}", "b", "\u{3000}", "c", "  \n\n", " x", "\r\n\t", "1", "2", "3", "4", " "]),
     ("tiny_aya", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("tiny_aya", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
-    ("tiny_aya", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd", " ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
+    ("tiny_aya", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("tiny_aya", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "234", " "]),
     ("tiny_aya", "HelloWorld ÉtéÉcole iPhone HTTPServer ДомКот ǅemal", &["Hello", "World", " Été", "École", " i", "Phone", " HTTPServer", " Дом", "Кот", " ǅemal"]),
+    ("tiny_aya", "x  1234567 1234ab ١٢٣٤ x²³⁴⁵", &["x", "  ", "1", "234", "567", " ", "123", "4", "ab", " ", "١", "٢٣٤", " x", "²³⁴", "⁵"]),
     ("superbpe", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek-V", "3", " has ", "671", "000", "000", " params; 日本語のテキスト和中文!"]),
     ("superbpe", "I'm sure DON'T (x)…y。 a.b,c", &["I'm sure DON'T (x)…y。 a.b,c"]),
-    ("superbpe", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd ", "١٢٣٤٥", " x", "²³", " Ελληνικά ＡＢ！？ e\u{301}té"]),
+    ("superbpe", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά ＡＢ！？ e\u{301}té"]),
     ("superbpe", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a\u{a0}b\u{3000}c  \n\n x\r\n\t", "1", "234", " "]),
+    ("superbpe", "x ١٢٣٤٥ 1234567", &["x ", "١٢", "٣٤٥", " ", "1", "234", "567"]),
     ("falcon", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-", "V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("falcon", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'", "m", " sure", " DON", "'", "T", " ", "(", "x", ")…", "y", "。", " a", ".", "b", ",", "c"]),
     ("falcon", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ١٢٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}", "té"]),
@@ -71,11 +69,12 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("chameleon", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！", "？", " e", "\u{301}", "té"]),
     ("chameleon", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}", "b", "\u{3000}", "c", "  ", "\n", "\n", " x", "\r", "\n", "\t", "1", "2", "3", "4", " "]),
     ("chameleon", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<", "sentinel", ":", "7", ">", "IMGIMGABZ", " 한국ㄱㄅ", "…", "“", "x", "”", " Hello世界", " CamelCase", " ae", "\u{301}", "B", " ", "$", "5", "+", "3", "|", "x", "    ", "    ", " y"]),
-    ("kimi-k2", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " ", "日本語", "のテキスト", "和中文", "!"]),
+    ("kimi-k2", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " ", "日本語", "のテキスト", "和中文", "!"]),
     ("kimi-k2", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
-    ("kimi-k2", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}té"]),
+    ("kimi-k2", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("kimi-k2", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "123", "4", " "]),
-    ("kimi-k2", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello", "世界", " CamelCase", " ae", "\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("kimi-k2", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello", "世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("kimi-k2", "CamelCase e\u{301}te ab中文cd don'T 'ſo ПриветМир 1234567", &["Camel", "Case", " e\u{301}te", " ab", "中文", "cd", " don'T", " '", "ſo", " Привет", "Мир", " ", "123", "456", "7"]),
     ("spark2_5", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("spark2_5", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure", " DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("spark2_5", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
@@ -87,6 +86,7 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("youtu", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "2", "3", "4", " "]),
     ("youtu", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " ", "한국ㄱ", "ㄅ", "…“", "x", "”", " Hello", "世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
     ("youtu", "HelloWorld ÉtéÉcole iPhone HTTPServer ДомКот ǅemal", &["Hello", "World", " Été", "École", " i", "Phone", " HTTPServer", " Дом", "Кот", " ǅemal"]),
+    ("youtu", "ᄀᄂ한글ﾡ\u{302e}ㅏ㈀", &["ᄀᄂ한글ﾡ\u{302e}ㅏ", "㈀"]),
     ("flint", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("flint", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("flint", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
@@ -98,6 +98,7 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("tekken", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("tekken", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "2", "3", "4", " "]),
     ("tekken", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("tekken", "caféÀ мирПРИВЕТ ÉCOLE", &["café", "À", " мир", "ПРИВЕТ", " ÉCOLE"]),
     ("tekken-num3", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("tekken-num3", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure", " DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("tekken-num3", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd", " ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
@@ -109,6 +110,7 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("gpt-4o", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("gpt-4o", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "123", "4", " "]),
     ("gpt-4o", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("gpt-4o", "caféÀ мирПРИВЕТ ÉCOLE ǅa \u{93f}S", &["café", "À", " мир", "ПРИВЕТ", " ÉCOLE", " ǅa", " \u{93f}", "S"]),
     ("", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-", "V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'", "m", " sure", " DON", "'", "T", " ", "(", "x", ")…", "y", "。", " a", ".", "b", ",", "c"]),
     ("", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}", "té"]),
@@ -119,11 +121,13 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("afmoe", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd", " ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("afmoe", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "234", " "]),
     ("afmoe", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " ", "한국", "ㄱㄅ", "…“", "x", "”", " Hello", "世界", " CamelCase", " ae\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("afmoe", "x  1234567 1234ab x²³⁴⁵ ไทยລາວ豈", &["x", "  ", "1", "234", "567", " ", "1", "234", "ab", " x", "²³⁴⁵", " ", "ไทย", "ລາວ", "豈"]),
     ("laguna", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("laguna", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure", " DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("laguna", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}té"]),
-    ("laguna", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  ", "\n\n", " x", "\r", "\n", "\t", "1", "2", "3", "4", " "]),
+    ("laguna", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  ", "\n\n", " x", "\r\n", "\t", "1", "2", "3", "4", " "]),
     ("laguna", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello世界", " CamelCase", " ae", "\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("laguna", "a\r\nb\rc\n\r\nd", &["a", "\r\n", "b", "\r", "c", "\n\r\n", "d"]),
     ("exaone-moe", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("exaone-moe", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("exaone-moe", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά ＡＢ", "！？", " e\u{301}té"]),
@@ -149,4 +153,5 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("ufakzeka", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e", "\u{301}té"]),
     ("ufakzeka", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "2", "3", "4", " "]),
     ("ufakzeka", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello世界", " CamelCase", " ae", "\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("k2-horizon", "नमस\u{94d}त\u{947} क\u{200d}ष don'T 'ſo 1234567 (x)\n", &["नमस\u{94d}त\u{947}", " क\u{200d}ष", " don", "'T", " '", "ſo", " ", "123", "456", "7", " (", "x", ")\n"]),
 ];

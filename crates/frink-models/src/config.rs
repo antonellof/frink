@@ -748,6 +748,9 @@ pub enum FfnActivation {
     /// with an f16 table on the CPU, so its goldens hold at the GeGLU
     /// tolerance.
     GeluUngated,
+    /// [`Self::GeluUngated`] with the exact GELU, `LLM_FFN_GELU_ERF`
+    /// (`gptneox.cpp:48-54`): `frink_moe::GluAct::GeluErfUngated`.
+    GeluErfUngated,
     /// GATED ReLU, `down(relu(gate(x)) * up(x))` with a REAL gate
     /// matrix -- llama.cpp's `LLM_FFN_RELU` under `build_moe_ffn` with
     /// `gate_exps` present, which takes `ggml_reglu_split(gate, up)`

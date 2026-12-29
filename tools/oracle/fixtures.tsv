@@ -95,7 +95,7 @@ dspark_bonus_draft_tiny                  both-fail                    make_dflas
 dspark_confidence_draft_tiny             both-fail                    make_dflash_fixture.py OUT --dspark confidence  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dspark_masks_draft_tiny                  both-fail                    make_dflash_fixture.py OUT --dspark masks --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 eagle3_draft_tiny                        both-fail                    make_eagle3_fixture.py OUT  # a draft head, not a decoder, which libllama will not load alone either: tests/eagle3_graphs.rs holds it to libllama through tools/oracle/eagle3_reference.cpp
-eagle3_own_draft_tiny                    both-fail                    make_eagle3_fixture.py OUT --own  # a draft head, not a decoder, which libllama will not load alone either: tests/eagle3_graphs.rs holds it to libllama through tools/oracle/eagle3_reference.cpp
+eagle3_own_draft_tiny                    refused                      make_eagle3_fixture.py OUT --own  # a draft head with its own token embeddings, which libllama loads alone and frink runs only beside its target: tests/eagle3_graphs.rs holds it to libllama through tools/oracle/eagle3_reference.cpp
 eagle3_residual_draft_tiny               both-fail                    make_eagle3_fixture.py OUT --residual  # a draft head, not a decoder, which libllama will not load alone either: tests/eagle3_graphs.rs holds it to libllama through tools/oracle/eagle3_reference.cpp
 domynedge_norotswa_tiny                  both-fail                    make_domynedge_fixture.py OUT --no-rot-swa  # refusal evidence: domyn-edge.cpp:7 reads rope.dimension_count_swa with get_key (required) and throws
 domynedge_tiny                           match                        make_domynedge_fixture.py OUT
@@ -373,8 +373,9 @@ pixtral12b_text_tiny                     match                        make_pixtr
 pixtral_mmproj_f16_tiny                  both-fail                    make_pixtral_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 pixtral_mmproj_tiny                      both-fail                    make_pixtral_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 pixtral_text_tiny                        match                        make_pixtral_mmproj_fixture.py OUT --text
+plamo2_q8_out_tiny                       match                        make_plamo2_fixture.py OUT --q8-out
 plamo2_scalar_heads_tiny                 match                        make_plamo2_fixture.py OUT --scalar-heads
-plamo2_tiny                              ref-fails                    make_plamo2_fixture.py OUT  # libllama ee467158 aborts at ggml-backend.cpp:535 (tensor buffer not set) on the converter's head_count array (n_rot 0), where 604cc430 spun in ggml_compute_forward_rope_flt; the golden is plamo2_scalar_heads
+plamo2_tiny                              match                        make_plamo2_fixture.py OUT
 plamo3_tiny                              match                        make_plamo3_fixture.py OUT
 plamo_tiny                               match                        make_plamo_fixture.py OUT
 plm_decoy_output_tiny                    both-fail                    make_plm_fixture.py OUT --decoy-output  # refusal evidence
@@ -440,6 +441,7 @@ step35_noclamp_tiny                      match                        make_step3
 step35_tiny                              match                        make_step35_fixture.py OUT
 talkie_nogains_tiny                      match                        make_talkie_fixture.py OUT --no-gains
 talkie_tiny                              match                        make_talkie_fixture.py OUT
+unigram-bytes-test-vocab                 both-fail                    make_unigram_bytes_fixture.py crates/frink-models/tests/fixtures/unigram-test-vocab.gguf OUT  # a vocab-only tokenizer fixture with the 256 BYTE entries, held by the Unigram tokenizer unit tests
 unigram-flags-test-vocab                 both-fail                    -  # a vocab-only tokenizer fixture with add_space_prefix, remove_extra_whitespaces, a precompiled charsmap and every entry type, held by the Unigram tokenizer unit tests (#748)
 unigram-prefix-test-vocab                both-fail                    -  # a vocab-only tokenizer fixture with add_space_prefix, held by the Unigram tokenizer unit tests (#748)
 unigram-test-vocab                       both-fail                    -  # a vocab-only tokenizer fixture, held by the tokenizer unit tests

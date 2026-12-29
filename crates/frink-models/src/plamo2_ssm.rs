@@ -333,11 +333,35 @@ impl Plamo2Ssm {
             }
             ys[r * d_inner..(r + 1) * d_inner].copy_from_slice(&y);
         }
-        if rows == 1 {
+        self.project_out(ys, rows)
+    }
+
+    /// `ssm_out(y)` (`plamo2.cpp:412-425`). `y` can pass the range of the
+    /// half a quantized product keeps its activation scale in, so each
+    /// token is divided by its mean magnitude, at least 1, and the result
+    /// multiplied back. An F32 or BF16 weight reads `y` as it is. So does
+    /// an F16 one here: it is widened at load and its activations are
+    /// never halves.
+    fn project_out(&self, mut ys: Vec<f32>, rows: usize) -> Vec<f32> {
+        let mut scales = Vec::new();
+        if matches!(self.out_proj, WeightMatrix::Quantized { .. }) {
+            for y in ys.chunks_exact_mut(self.h.d_inner) {
+                let sum: f64 = y.iter().map(|v| f64::from(v.abs())).sum();
+                let scale = (sum as f32 / y.len() as f32).max(1.0);
+                y.iter_mut().for_each(|v| *v /= scale);
+                scales.push(scale);
+            }
+        }
+        let mut out = if rows == 1 {
             self.out_proj.apply(&ys)
         } else {
             self.out_proj.apply_batch(&ys, rows)
+        };
+        let n_embd = self.out_proj.rows();
+        for (row, scale) in out.chunks_exact_mut(n_embd).zip(scales) {
+            row.iter_mut().for_each(|v| *v *= scale);
         }
+        out
     }
 }
 

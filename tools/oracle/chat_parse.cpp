@@ -40,7 +40,8 @@
 //
 // The reply to a request whose last message is the assistant's. A case
 // names its "template" and that message's "text", "in" its "content"
-// (after the "thought" it names) or its "reasoning_content". The message
+// (after the "thought" it names) or its "reasoning_content", and may have
+// "tools": false. The message
 // is stopped after each character of the text in turn, and the model
 // writes the rest. `rows` has one row a stop, [bytes, start, rest]:
 // `start` is the message a stream goes on from, and `rest` what its
@@ -305,7 +306,9 @@ static std::string continued(const common_chat_templates * tmpls, const common_j
         common_json messages = common_json::array();
         messages.push_back(partial);
         inputs.messages.push_back(common_chat_msgs_parse_oaicompat(messages).back());
-        inputs.tools                  = common_chat_tools_parse_oaicompat(spec.at("tools"));
+        if (test.value("tools", true)) {
+            inputs.tools              = common_chat_tools_parse_oaicompat(spec.at("tools"));
+        }
         inputs.tool_choice            = COMMON_CHAT_TOOL_CHOICE_AUTO;
         inputs.parallel_tool_calls    = test.value("parallel_tool_calls", true);
         inputs.reasoning_format       =

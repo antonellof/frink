@@ -840,6 +840,8 @@ fn prepare_prompt(prompt: &PromptFields, max_tokens: usize) -> Result<Prepared, 
         // (`server-chat.cpp:600-605`); only `extra_params` would, and
         // this wire does not read it.
         reasoning_budget_message: None,
+        // The route takes a chat completion's id, which this wire never says.
+        reasoning_control: None,
         reasoning_format: None,
         logprobs: None,
         top_logprobs: None,
@@ -1564,7 +1566,7 @@ async fn messages_full(
         .generative()
         .map_err(anthropic_shape)?
         .chat_template();
-    let kwargs = chat.resolve_template_kwargs(&template);
+    let kwargs = chat.resolve_template_kwargs(&template)?;
     let prompt = chat
         .render_prompt(
             &chat.messages,
@@ -1640,7 +1642,7 @@ async fn messages_stream(
         .generative()
         .map_err(anthropic_shape)?
         .chat_template();
-    let kwargs = chat.resolve_template_kwargs(&template);
+    let kwargs = chat.resolve_template_kwargs(&template)?;
     let served_model = active.name().to_string();
     let reply_model = served_model.clone();
     let prompt = chat
@@ -1841,7 +1843,7 @@ pub(crate) async fn count_tokens(
         // branch is deliberately not fabricated.
         let model = state.require_model().map_err(anthropic_shape)?;
         let template = model.chat_template();
-        let kwargs = prepared.chat.resolve_template_kwargs(&template);
+        let kwargs = prepared.chat.resolve_template_kwargs(&template)?;
         // A template that refuses *this conversation* -- a tool result
         // with no call before it, a role order it forbids -- is a client
         // error, the same 400 `/v1/messages` answers for the same body.

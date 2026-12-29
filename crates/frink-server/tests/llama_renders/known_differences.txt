@@ -104,11 +104,6 @@ mistralai-Mistral-Nemo-Instruct-2407/continued_answer deviation:continued-though
 mistralai-Mistral-Nemo-Instruct-2407/continued_thought deviation:continued-thought-refused
 moonshotai-Kimi-K2/continued_answer deviation:continued-thought-refused
 moonshotai-Kimi-K2/continued_thought deviation:continued-thought-refused
-muse-glimmer/continued_answer deviation:continued-thought-refused
-muse-glimmer/continued_text deviation:continued-message-refused
-muse-glimmer/continued_thought deviation:continued-thought-refused
-muse-spark/continued_answer deviation:continued-thought-refused
-muse-spark/continued_thought deviation:continued-thought-refused
 openai-gpt-oss-120b/continued_answer deviation:continued-thought-refused
 openai-gpt-oss-120b/continued_text deviation:continued-message-refused
 openai-gpt-oss-120b/continued_thought deviation:continued-thought-refused
@@ -174,3 +169,9 @@ HuggingFaceTB-SmolLM3-3B/whitespace deviation:tool-preamble
 llama-cpp-rwkv-world/whitespace deviation:tool-preamble
 microsoft-Phi-3.5-mini-instruct/whitespace deviation:tool-preamble
 Qwen3-ASR/whitespace deviation:tool-preamble
+gradium-Phonon-tts/text_parts_tool deviation:tool-preamble
+gradium-Phonon-tts/thought_text_tool deviation:tool-preamble
+gradium-Phonon-tts/tool_round_trip deviation:tool-preamble
+gradium-Phonon-tts/whitespace deviation:tool-preamble
+gradium-Phonon-tts/continued_answer deviation:continued-thought-refused
+gradium-Phonon-tts/continued_thought deviation:continued-thought-refused

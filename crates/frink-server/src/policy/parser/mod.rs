@@ -15,6 +15,7 @@
 //!   inside the other two.
 //! - [`gemma`] holds Gemma 4's markers and how a call is spelled.
 //! - [`cohere`] splits Cohere's blocks.
+//! - [`muse`] splits Muse's messages and says how its calls begin.
 //! - [`olala`] splits Olala's channels and says how its calls begin.
 //! - [`recipient`] reads Functionary v3.2's parts, text and calls.
 //! - [`harmony`] holds gpt-oss's message headers and reads its calls,
@@ -42,6 +43,7 @@ pub(crate) mod lfm2;
 pub(crate) mod minicpm5;
 pub(crate) mod ministral3;
 pub(crate) mod mistral_small;
+pub(crate) mod muse;
 pub(crate) mod olala;
 pub mod reasoning;
 #[cfg(test)]

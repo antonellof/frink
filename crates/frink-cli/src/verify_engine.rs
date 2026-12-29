@@ -24,7 +24,7 @@ use std::path::Path;
 enum Tok {
     Bpe(Box<GgufBpeTokenizer>),
     Spm(GgufSpmTokenizer),
-    Unigram(GgufUnigramTokenizer),
+    Unigram(Box<GgufUnigramTokenizer>),
     Plamo2(Box<GgufPlamo2Tokenizer>),
 }
 
@@ -452,7 +452,7 @@ fn tokenize_checkpoint(
     let tokenizer = match file.metadata_str("tokenizer.ggml.model") {
         Some("gpt2" | "gemma4") => Tok::Bpe(Box::new(GgufBpeTokenizer::from_gguf(&file)?)),
         Some("llama") => Tok::Spm(GgufSpmTokenizer::from_gguf(&file)?),
-        Some("t5") => Tok::Unigram(GgufUnigramTokenizer::from_gguf(&file)?),
+        Some("t5") => Tok::Unigram(Box::new(GgufUnigramTokenizer::from_gguf(&file)?)),
         Some("plamo2") => Tok::Plamo2(Box::new(GgufPlamo2Tokenizer::from_gguf(&file)?)),
         other => anyhow::bail!("verify does not cover tokenizer {other:?}"),
     };

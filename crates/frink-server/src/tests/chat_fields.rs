@@ -322,32 +322,6 @@ fn a_forced_tool_choice_refuses_rather_than_quietly_not_forcing() {
         .expect_err("a grammar and a forced call are two constraints");
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // A checkpoint whose wire format has no grammar is refused by
-    // name at params time, when the served model is known. GLM and
-    // gemma4 both used to stand here and are forced now;
-    // muse_glimmer is the one `tool_grammar::wire::shape` still
-    // refuses, and the refusal says which format and why.
-    let req = tool_request(serde_json::json!("required"));
-    let (status, Json(body)) = match req.generation_params_for_template(
-        crate::off_worker::OffWorker::TEST,
-        &graded_template(),
-        "muse-glimmer-8b",
-        "",
-        crate::sampling_knobs::SamplerModel::absent(),
-        crate::api_keys::PriorityCap::NONE,
-    ) {
-        Err(e) => e,
-        Ok(_) => panic!("a muse_glimmer call's boundary is a channel, not a marker"),
-    };
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("muse_glimmer"),
-        "{body}"
-    );
-
     // And the format this once refused is served: a served model
     // whose name resolves to gemma4 reaches a grammar rather than a
     // 501. `generation_params_for_template` is the only place a

@@ -235,7 +235,7 @@ fn routing_bias_golden_is_not_vacuous() {
             .iter()
             .zip(GOLDEN_LOGITS.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
+            .fold(0f32, common::nan_max);
         assert!(
             worst > 1e-3,
             "dropping exp_probs_b must move the logits, got {worst}"
@@ -281,7 +281,7 @@ fn routing_bias_golden_is_not_vacuous() {
             .iter()
             .zip(GOLDEN_LOGITS.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
+            .fold(0f32, common::nan_max);
         assert!(
             worst > 1e-3,
             "dropping expert_weights_scale must move the logits, got {worst}"
@@ -297,7 +297,7 @@ fn routing_bias_golden_is_not_vacuous() {
             .iter()
             .zip(GOLDEN_LOGITS.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
+            .fold(0f32, common::nan_max);
         assert!(
             worst > 1e-3,
             "dropping expert_weights_norm must move the logits, got {worst}"

@@ -48,7 +48,9 @@ pub use legacy_q8::{
     dot_mxfp4_q8_repacked, dot_mxfp4_q8_scalar, dot_q5_0_q8, dot_q5_0_q8_scalar, q8_lut_repacked,
 };
 pub mod kquant_vec_dot;
-pub use kquant_vec_dot::{dot_q4_k_q8_scalar, dot_q5_k_q8_scalar, dot_q6_k_q8_scalar, Q6KClose};
+pub use kquant_vec_dot::{
+    dot_q4_k_q8_scalar, dot_q5_k_q8_scalar, dot_q6_k_q8_scalar, q4_k_q8_batch_dot, Q6KClose,
+};
 pub mod q4_1_q8_1;
 pub mod q5_1_q8_1;
 pub use q5_1_q8_1::dot_q5_1_q8;

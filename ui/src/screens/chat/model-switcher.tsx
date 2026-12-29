@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Link } from "react-router";
 import {
@@ -10,63 +10,45 @@ import {
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ApiError, getJson, postJson, routes, type Inventory } from "@/lib/api";
 import { fmtBytes } from "@/lib/format";
 import { imageServerInfo, type ImageServer } from "@/lib/image-server";
-import { fileKindOf, loadBody, projectorFor } from "@/lib/model-files";
+import { fileKindOf, projectorFor } from "@/lib/model-files";
+import { marks, menuSections, onMarksChange } from "@/lib/model-marks";
 import { cn } from "@/lib/utils";
-
-/** How often the switcher re-reads the inventory while a load is in flight. */
-const LOAD_POLL_MS = 1000;
+import { useModelsContext } from "@/screens/chat/use-models";
 
 /**
  * Switch the served model without leaving the conversation.
  *
- * A swap is a real server-side action (`POST /admin/models/load`), not a
- * per-request parameter — this server serves one checkpoint at a time.
- * The menu says so rather than implying the next message could pick a
- * different model on its own.
- *
- * The POST answers `202 Accepted` the moment the load task is QUEUED,
- * not when the weights are in: a checkpoint takes seconds to minutes to
- * mmap and probe. So the request's return is not the swap's end. The
- * switcher polls `GET /admin/models`, whose entry for the target reads
- * `loading` while the worker runs and then `loaded` or `error`, and the
- * header shows a spinner with the target's name for the whole of that
- * window — including after the menu is closed, which is where the old
- * version went silent and the header kept naming the previous model.
+ * The menu says that a swap is for everyone the server answers. The
+ * header shows a spinner with the target's name until the server has a
+ * verdict, also after the menu is closed (`use-models.ts`).
  */
 export function ModelSwitcher({
   active,
-  onSwitched,
-  onLoadingChange,
+  open,
+  onOpenChange: setOpen,
   images,
   imageOn,
   onImage,
 }: {
   active: string | null;
-  onSwitched: () => void;
-  /** The id a load is in flight for, or `null` once it has a verdict. */
-  onLoadingChange: (id: string | null) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   /** The image server, whose model is listed apart: it answers beside the
    * loaded one and is not loaded by this menu. */
   images: ImageServer;
   imageOn: boolean;
   onImage: (on: boolean) => void;
 }) {
-  const [inventory, setInventory] = useState<Inventory | null>(null);
-  const [unsupported, setUnsupported] = useState(false);
-  /** The id a load was accepted for, until the server reports a verdict. */
-  const [loading, setLoading] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { inventory, unsupported, loading, error, refresh, swap } = useModelsContext();
   // Controlled, so that picking an entry closes the menu: the header
   // trigger carries the spinner from there on, and an error re-opens
   // nothing -- it is shown the next time the menu is opened.
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  // The parent disables the composer for the same window; one state,
-  // reported outward, so the two cannot disagree about when it ends.
-  useEffect(() => onLoadingChange(loading), [loading, onLoadingChange]);
+  useEffect(() => {
+    if (open) void refresh();
+  }, [open, refresh]);
   // `null` while it is asked, `false` when nothing answered.
   const [imageModel, setImageModel] = useState<string | false | null>(null);
   useEffect(() => {
@@ -80,82 +62,21 @@ export function ModelSwitcher({
       live = false;
     };
   }, [images, open, imageOn]);
-  const needle = query.trim().toLowerCase();
+  const kept = useSyncExternalStore(onMarksChange, marks);
   const files = inventory?.models ?? [];
   const models = files.filter((m) => fileKindOf(m) === "model");
-  const visible = models.filter(
-    (m) =>
-      !needle ||
-      m.id.toLowerCase().includes(needle) ||
-      (m.quant ?? "").toLowerCase().includes(needle) ||
-      (m.arch ?? "").toLowerCase().includes(needle),
-  );
-
-  const refresh = useCallback(() => {
-    return getJson<Inventory>(routes.adminModels)
-      .then((inv) => {
-        setInventory(inv);
-        return inv;
-      })
-      .catch((e) => {
-        if (e instanceof ApiError && e.isMissingEndpoint) setUnsupported(true);
-        return null;
-      });
-  }, []);
-
-  // While a load is in flight, the inventory is the source of truth for
-  // its outcome: `loading` -> keep waiting, `loaded` -> done, `error` ->
-  // the message the server kept for it. Anything else (the entry gone,
-  // another client unloaded it) ends the wait without a claim.
-  useEffect(() => {
-    if (!loading) return;
-    let cancelled = false;
-    const tick = async () => {
-      const inv = await refresh();
-      if (cancelled || !inv) return;
-      const entry = inv.models.find((m) => m.id === loading);
-      if (entry?.state === "loading") return;
-      if (entry?.state === "loaded" || inv.active === loading) {
-        onSwitched();
-      } else if (entry?.state === "error") {
-        setError(entry.error ?? `Loading ${loading} failed.`);
-      } else {
-        setError(`Loading ${loading} ended without a verdict from the server.`);
-      }
-      setLoading(null);
-    };
-    void tick();
-    const id = setInterval(tick, LOAD_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [loading, refresh, onSwitched]);
+  const sections = menuSections(models, kept, inventory?.active, query);
 
   const pick = (id: string) => {
     onImage(false);
     if (id === inventory?.active) setOpen(false);
-    else void swap(id);
-  };
-
-  const swap = async (id: string) => {
-    setError(null);
-    try {
-      await postJson(routes.adminModelsLoad, loadBody(id, files));
-      setLoading(id);
-      setOpen(false);
-    } catch (e) {
-      setError((e as Error).message);
-    }
+    else void swap(id, () => setOpen(false));
   };
 
   return (
     <Popover.Root
       open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) void refresh();
-      }}
+      onOpenChange={setOpen}
     >
       <Popover.Trigger asChild>
         <Button
@@ -210,11 +131,17 @@ export function ModelSwitcher({
                   className="h-8 w-full rounded-lg border border-line bg-inset pr-2 pl-8 text-xs text-fg placeholder:text-faint focus:border-fg/30 focus:outline-none"
                 />
               </div>
-              {!visible.length ? (
-                <p className="p-2 text-xs text-faint">Nothing matches “{query}”.</p>
+              {!sections.length ? (
+                <p className="p-2 text-xs text-faint">
+                  {query.trim() ? `Nothing matches “${query}”.` : "Every model is hidden."}
+                </p>
               ) : null}
-              <ul className="max-h-72 space-y-0.5 overflow-y-auto">
-              {visible.map((entry) => {
+              <div className="max-h-72 overflow-y-auto">
+              {sections.map(({ label, models: listed }) => (
+              <div key={label}>
+              {label ? <p className="px-2 pt-1.5 pb-0.5 text-2xs text-faint">{label}</p> : null}
+              <ul className="space-y-0.5">
+              {listed.map((entry) => {
                 const isActive = entry.id === inventory.active && !imageOn;
                 // The server's own view, so a load started by another
                 // client shows here too, not only one this menu began.
@@ -262,7 +189,10 @@ export function ModelSwitcher({
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+              </div>
+              ))}
+              </div>
             </>
           )}
           <div className="mt-1 border-t border-line pt-1">

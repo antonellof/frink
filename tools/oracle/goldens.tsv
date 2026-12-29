@@ -159,6 +159,7 @@ phi2_graphs.rs:PHI2_GOLDEN logits $F/phi2_tiny.gguf @GRAPH
 phimoe_graphs.rs:PHIMOE_GOLDEN logits $F/phimoe_tiny.gguf @GRAPH
 phimoe_graphs.rs:PHIMOE_PLAIN_GOLDEN logits $F/phimoe_plain_tiny.gguf @GRAPH
 plamo2_graphs.rs:P2_GOLDEN logits $F/plamo2_scalar_heads_tiny.gguf @GRAPH
+plamo2_int_dot.rs:P2_Q8_OUT_GOLDEN logits $F/plamo2_q8_out_tiny.gguf @GRAPH
 plm_graphs.rs:PLM_GOLDEN logits $F/plm_tiny.gguf @GRAPH
 position_embd_graphs.rs:GPT2_GOLDEN logits $F/gpt2_tiny.gguf @GRAPH
 position_embd_graphs.rs:STARCODER_GOLDEN logits $F/starcoder_tiny.gguf @GRAPH

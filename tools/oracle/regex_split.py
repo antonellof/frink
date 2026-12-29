@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Split-level oracle for the BPE pre-tokenizers (#624, #629).
 
-For every `tokenizer.ggml.pre` that `llama-vocab.cpp` at the pin maps
-onto a regex list, cut a corpus with libllama's own
-`unicode_regex_split` (tools/oracle/regex_split.cpp) and with frink's
-port (the ignored test `pretokenize::oracle::dump_splits`), and report
-every text the two cut differently.
+For every `tokenizer.ggml.pre` that `llama-vocab.cpp` at the pin knows,
+cut a corpus with libllama's own list and engine
+(tools/oracle/regex_split.cpp) and with frink's port (the ignored test
+`pretokenize::oracle::dump_splits`), and report every text the two cut
+differently.
 
-The regex lists and the `pre` -> arm mapping are read out of
-llama-vocab.cpp mechanically, not copied, so a transcription slip in
-frink's table cannot be echoed into the oracle's input.
+The `pre` -> list mapping is read out of llama-vocab.cpp mechanically, not
+copied, so a slip in frink's table cannot be echoed into the oracle's
+input.
 
     python3 tools/oracle/regex_split.py \
         --llama-src ~/.cache/frink/llama-src \
@@ -17,8 +17,7 @@ frink's table cannot be echoed into the oracle's input.
         --work target/regex_split
 
 Exit status is 1 when any arm differs. Arms frink refuses are listed
-and skipped. Run it on Linux as well: upstream runs two of its three
-engines through std::regex, so libstdc++ is a separate oracle.
+and skipped.
 """
 
 import argparse
@@ -29,71 +28,9 @@ import subprocess
 import sys
 
 
-def c_strings(line):
-    """The C string literals on one source line, decoded, ignoring a
-    trailing `//` comment that is outside every literal."""
-    out, i, n = [], 0, len(line)
-    while i < n:
-        c = line[i]
-        if c == "/" and line.startswith("//", i):
-            break
-        if c != '"':
-            i += 1
-            continue
-        i += 1
-        buf = []
-        while line[i] != '"':
-            if line[i] == "\\" and line[i + 1] == "u":
-                # a universal character name: the codepoint, as UTF-8 in
-                # the narrow literal (the raon list spells its CJK so)
-                buf.append(chr(int(line[i + 2:i + 6], 16)))
-                i += 6
-            elif line[i] == "\\":
-                e = line[i + 1]
-                buf.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}[e])
-                i += 2
-            else:
-                buf.append(line[i])
-                i += 1
-        i += 1
-        out.append("".join(buf))
-    return out
-
-
-def regex_lists(src):
-    """`LLAMA_VOCAB_PRE_TYPE_*` (or "DEFAULT") -> regex_exprs, from the
-    switch in `llm_tokenizer_bpe::get_pre` (the constructor's own switch
-    before `752103e9`)."""
-    if "static llama_vocab_bpe_pre get_pre(" in src:
-        start = src.index("static llama_vocab_bpe_pre get_pre(")
-        end = src.index("return res;", start)
-    else:
-        start = src.index("llm_tokenizer_bpe(const llama_vocab & vocab) {")
-        end = src.index("std::vector<std::string> regex_exprs;", start)
-    lists, labels, collecting, current = {}, [], False, []
-    for line in src[start:end].splitlines():
-        s = line.strip()
-        m = re.match(r"case LLAMA_VOCAB_PRE_TYPE_(\w+):", s)
-        if m:
-            labels.append(m.group(1))
-            continue
-        if s.startswith("default:"):
-            labels.append("DEFAULT")
-            continue
-        if s.startswith("//"):
-            continue
-        if "regex_exprs = {" in s:
-            collecting, current = True, []
-            s = s.split("regex_exprs = {", 1)[1]
-        if collecting:
-            current += c_strings(s)
-            if "};" in s:
-                collecting = False
-                for label in labels:
-                    lists[label] = current
-        if s.startswith("break;"):
-            labels = []
-    return lists
+def pre_types(header):
+    """`LLAMA_VOCAB_PRE_TYPE_*` -> its value, from llama-vocab.h."""
+    return {m[0]: m[1] for m in re.findall(r"LLAMA_VOCAB_PRE_TYPE_(\w+)\s*=\s*(\d+)", header)}
 
 
 def pre_map(src):
@@ -129,6 +66,8 @@ def corpus(llama_src, seed=629, n_random=3000):
         "CamelCaseWord HTTPServer iPhone", "a" + " " * 600 + "b", " " * 70 + "\n", "12,345.678 $5+3<4>2^1~0|9`",
         "<|im_start|>user<|im_end|>", "path/to/file.rs:10:5", "def f(x):\n    return x**2\n",
         "ＡＢＣ！？ １２３", "😀👍🏽 emoji", "İstanbul ǅemal", "a.\n/b", "'S 'Ll 'Re 'VE",
+        "caféÀ мирПРИВЕТ ÉCOLE ᾈβγ 'ſ don'ſ", "x  1234567 1234ab 1234² ١٢٣٤٥٦٧b", "a\r\nb\rc\n\r\n\rd\r",
+        "ไทยลาวກຂខ្មែរမြန်မာ한글ᄀᄂ豈更\ufadaﾡﾢ〮ㅏ㈀㉠", "क\u200dष ن\u200cم", "中Aa文b'S漢字'll",
     ]
     for name in sorted(os.listdir(os.path.join(llama_src, "models"))):
         if name.startswith("ggml-vocab-") and name.endswith(".gguf.inp"):
@@ -142,7 +81,8 @@ def corpus(llama_src, seed=629, n_random=3000):
         "一二三中文字漢語龥㐀豈", "あいうえおアイウエオー", "가나다라한국ㄱㄴㅏㅓ", "ㄅㄆㄇㄈ",
         "αβγΩΣКириллaעבר", "عربيةابت", "हिन्दीक", "́̃̈ि्",
         "😀👍🎉", "١٢٣٤٥٦²³¹⁴", "ＡＢｃｄ！？１２", "​‌‍﻿",
-        "…“”‘’—：；，、。〈〉︰﹏", "'sStTmMdDlLvVrReE",
+        "…“”‘’—：；，、。〈〉︰﹏", "'sStTmMdDlLvVrReEſ",
+        "ǅǈᾈᾳʰªÀÉéàŠšЖж", "กขคลາຂកខကခᄀᄂꥠힰﾡㅿ", "_‿٪",
     ]
     rng = random.Random(seed)
     for _ in range(n_random):
@@ -172,7 +112,9 @@ def main():
 
     with open(os.path.join(args.llama_src, "src", "llama-vocab.cpp"), encoding="utf-8") as f:
         src = f.read()
-    lists, pres = regex_lists(src), pre_map(src)
+    pres = pre_map(src)
+    with open(os.path.join(args.llama_src, "src", "llama-vocab.h"), encoding="utf-8") as f:
+        types = pre_types(f.read())
 
     texts = corpus(args.llama_src)
     corpus_path = os.path.join(args.work, "corpus.hex")
@@ -182,6 +124,7 @@ def main():
     dumper = os.path.join(args.work, "regex_split")
     subprocess.run(
         ["c++", "-std=c++17", "-O2", os.path.join(root, "tools", "oracle", "regex_split.cpp"),
+         *("-I" + os.path.join(args.llama_src, d) for d in ("src", "include", "ggml/include")),
          "-L" + args.llama_bin, "-lllama", "-Wl,-rpath," + args.llama_bin, "-o", dumper],
         check=True)
 
@@ -205,11 +148,8 @@ def main():
             with open(refused) as f:
                 print(f"{label:28} {ptype:20} refused: {f.read().strip()[:90]}")
             continue
-        pat_path = os.path.join(args.work, f"{pre or '_missing'}.patterns")
-        with open(pat_path, "w") as f:
-            f.writelines(hexs(p) + "\n" for p in lists[ptype])
         with open(corpus_path) as inp:
-            oracle = subprocess.run([dumper, pat_path], stdin=inp, capture_output=True,
+            oracle = subprocess.run([dumper, types[ptype]], stdin=inp, capture_output=True,
                                     text=True, check=True).stdout.splitlines()
         with open(os.path.join(args.work, f"{pre or '_missing'}.frink")) as f:
             frink = f.read().splitlines()

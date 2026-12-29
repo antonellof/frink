@@ -11,7 +11,9 @@ import {
   thoughtMs,
   type Thought,
 } from "@/lib/thought";
+import { ApiError, endThought } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { requestOnScreen } from "@/screens/chat/runs";
 
 /**
  * A reasoning model's thinking, shown above the answer it led to.
@@ -72,11 +74,12 @@ export const ReasoningPart: ReasoningMessagePartComponent = ({ text }) => {
   if (!trimmed) return null;
   return (
     <div className="mb-2 rounded-lg border border-line bg-inset">
+      <div className="flex items-center">
       <button
         type="button"
         onClick={() => setChosen(!open)}
         aria-expanded={open}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-xs text-muted transition-colors hover:text-fg"
+        className="flex min-w-0 flex-1 items-center gap-1.5 px-2.5 py-1.5 text-left text-xs text-muted transition-colors hover:text-fg"
       >
         <ChevronRight
           aria-hidden
@@ -87,10 +90,47 @@ export const ReasoningPart: ReasoningMessagePartComponent = ({ text }) => {
         />
         <Summary thought={thought} thinking={thinking} chars={trimmed.length} />
       </button>
+      {thinking ? <AnswerNow /> : null}
+      </div>
       {open && <Body text={trimmed} thinking={thinking} />}
     </div>
   );
 };
+
+/** Ends the thought. The model writes its answer from what it has. */
+function AnswerNow() {
+  const [state, setState] = useState<"asked" | { error: string } | null>(null);
+  const id = requestOnScreen();
+  if (!id) return null;
+  const ask = () => {
+    setState("asked");
+    endThought(id).catch((cause: unknown) => {
+      const old = cause instanceof ApiError && cause.isMissingEndpoint;
+      setState({
+        error: old
+          ? "This server is older than Studio and cannot end a thought."
+          : cause instanceof Error
+            ? cause.message
+            : String(cause),
+      });
+    });
+  };
+  return state && state !== "asked" ? (
+    <span role="alert" className="px-2.5 text-xs text-err">
+      {state.error}
+    </span>
+  ) : (
+    <button
+      type="button"
+      onClick={ask}
+      disabled={state === "asked"}
+      title="Stop thinking and write the answer"
+      className="mr-1.5 shrink-0 rounded-md px-2 py-0.5 text-xs text-muted hover:bg-raised hover:text-fg disabled:opacity-50"
+    >
+      Answer now
+    </button>
+  );
+}
 
 /**
  * The header line. A live clock while thinking, a total once done.

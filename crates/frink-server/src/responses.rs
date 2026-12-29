@@ -768,6 +768,8 @@ fn to_chat_request(
         // sampler there too.
         reasoning_budget_tokens: req.reasoning_budget_tokens,
         reasoning_budget_message: req.reasoning_budget_message.clone(),
+        // The route takes a chat completion's id, which this wire never says.
+        reasoning_control: None,
         reasoning_format: req.reasoning_format,
         logprobs: None,
         top_logprobs: None,
@@ -1647,7 +1649,7 @@ async fn responses_full(
     // model even if `/admin/models/load` swaps another one in halfway.
     let active = state.require_active()?;
     let template = active.generative()?.chat_template();
-    let kwargs = chat.resolve_template_kwargs(&template);
+    let kwargs = chat.resolve_template_kwargs(&template)?;
     let offered = offered_tools(&chat);
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
     let posture = chat.posture_for(&active, &prompt);
@@ -1717,7 +1719,7 @@ async fn responses_stream(
     // two checkpoints into one answer.
     let active = state.require_active()?;
     let template = active.generative()?.chat_template();
-    let kwargs = chat.resolve_template_kwargs(&template);
+    let kwargs = chat.resolve_template_kwargs(&template)?;
     let offered = offered_tools(&chat);
     let served_model = active.name().to_string();
     let reply_model = served_model.clone();

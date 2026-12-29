@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { AssistantRuntimeProvider, useAuiState } from "@assistant-ui/react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
+import { AssistantRuntimeProvider, useAui, useAuiState } from "@assistant-ui/react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 import { History, SquarePen } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -8,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { routes } from "@/lib/api";
 import type { HealthState } from "@/lib/use-health";
 import { useLatest } from "@/lib/use-latest";
+import { cutForSummary } from "@/lib/compact";
 import { sendsImages } from "@/lib/history-wire";
 import {
   imageServer,
@@ -15,14 +24,22 @@ import {
   onImageServerChange,
   type ImageRequest,
 } from "@/lib/image-server";
+import { ChatSystemDialog, ChatSystemNote } from "@/screens/chat/chat-system";
+import { useChatSystem } from "@/screens/chat/use-chat-system";
+import { ContextGauge } from "@/screens/chat/context-gauge";
+import { TurnContext } from "@/screens/chat/turn-context";
 import { ModelSwitcher } from "@/screens/chat/model-switcher";
 import { SamplingPanel } from "@/screens/chat/sampling-panel";
 import { ThinkControl } from "@/screens/chat/think-control";
 import { useServingModel, type Serving } from "@/screens/chat/serving";
 import { loadSampling, loadThink, saveSampling, saveThink } from "@/screens/chat/settings";
 import { Thread } from "@/screens/chat/thread";
+import { useModelTitle } from "@/screens/chat/use-model-title";
+import { useDraft, useLinkedText } from "@/screens/chat/use-draft";
+import { ModelsContext, useModels } from "@/screens/chat/use-models";
 import {
   DEFAULT_SAMPLING,
+  summaryRun,
   toTurns,
   useFrinkRuntime,
   type Sampling,
@@ -52,21 +69,26 @@ function ChatInner({
   setGear,
   serving,
   refreshServing,
+  systemRef,
   stall,
   transport,
   transcript,
   fileError,
+  conversationId,
 }: {
   sampling: Sampling;
   setSampling: (next: Sampling) => void;
   gear: string | null;
   setGear: (gear: string) => void;
   serving: Serving;
-  refreshServing: () => void;
+  refreshServing: () => Promise<void>;
+  /** Where the runtime reads the chat's own system prompt. */
+  systemRef: RefObject<string | null>;
   stall: string | null;
   transport: string | null;
   transcript: Transcript;
   fileError: string | null;
+  conversationId: string | null;
 }) {
   const disabledReason = serving.modelId
     ? null
@@ -75,7 +97,8 @@ function ChatInner({
       : "No model is loaded — pick one from the model menu above before sending.";
   // A load in flight pauses the composer: a message sent now would be
   // answered by whichever checkpoint happened to be in when it landed.
-  const [loadingModel, setLoadingModel] = useState<string | null>(null);
+  const models = useModels(refreshServing);
+  const loadingModel = models.loading;
   const imageRefusal = imageRefusalOf(serving);
   // The whole transcript goes with every message, so an image further up
   // would be sent to a model that refuses it.
@@ -85,11 +108,46 @@ function ChatInner({
     ? `Loading ${loadingModel}… sending resumes when it is in.`
     : (disabledReason ??
       (blindTo ? "This chat has images the loaded model cannot read" : null));
+  useDraft(conversationId);
+  useLinkedText();
+  const [system, setSystem] = useChatSystem(conversationId);
+  useLayoutEffect(() => {
+    systemRef.current = system;
+  }, [system, systemRef]);
+  const [editSystem, setEditSystem] = useState(false);
+  const [modelMenu, setModelMenu] = useState(false);
+  const navigate = useNavigate();
   const images = useSyncExternalStore(onImageServerChange, imageServer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
+  useModelTitle(transcript.current, serving.modelId, serving.gears);
+  const aui = useAui();
+  const count = useAuiState((s) => s.thread.messages.length);
+  // Said until the chat goes on.
+  const [refused, setRefused] = useState<{ why: string; at: number } | null>(null);
+  const compact = () => {
+    const { messages, isRunning } = aui.thread.getState();
+    const why = composerDisabled
+      ? composerDisabled
+      : isRunning
+        ? "The chat can be summarised when the answer is done."
+        : cutForSummary(toTurns(messages))
+          ? null
+          : "There is nothing to summarise yet.";
+    setRefused(why ? { why, at: messages.length } : null);
+    if (!why) aui.thread.startRun({ parentId: messages.at(-1)!.id, runConfig: summaryRun });
+  };
 
   return (
+    <ModelsContext value={models}>
+    <TurnContext value={transcript.turns}>
     <div className="flex h-full min-h-0 flex-col">
+      <ChatSystemDialog
+        open={editSystem}
+        onOpenChange={setEditSystem}
+        value={system ?? ""}
+        fallback={sampling.system}
+        onSave={setSystem}
+      />
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-raised/70 px-4 py-2.5 backdrop-blur">
         {/* The conversation's own title, as the sidebar names it; the
             library itself is the sidebar, not a menu up here. */}
@@ -103,10 +161,11 @@ function ChatInner({
           <span className="text-2xs text-faint">saving…</span>
         ) : null}
         <span className="flex-1" />
+        <ContextGauge size={serving.context} onCompact={compact} />
         <ModelSwitcher
           active={serving.label}
-          onSwitched={refreshServing}
-          onLoadingChange={setLoadingModel}
+          open={modelMenu}
+          onOpenChange={setModelMenu}
           images={images}
           imageOn={!!imageMode}
           onImage={(on) => setImageMode(on ? (imageMode ?? lastImageRequest()) : null)}
@@ -115,7 +174,13 @@ function ChatInner({
         {serving.gears && !imageMode ? (
           <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
         ) : null}
-        {imageMode ? null : <SamplingPanel value={sampling} onChange={setSampling} />}
+        {imageMode ? null : (
+          <SamplingPanel
+            value={sampling}
+            onChange={setSampling}
+            onChatSystem={() => setEditSystem(true)}
+          />
+        )}
         <Button
           variant="ghost"
           size="sm"
@@ -198,10 +263,22 @@ function ChatInner({
             disabledReason: composerDisabled,
             imageRefusal,
             imageServerSet: !!images.base,
-            error: fileError,
+            error: fileError ?? (refused?.at === count ? refused.why : null),
+            conversationId,
             imageMode: images.base ? imageMode : null,
             onImageMode: setImageMode,
+            onCommand: (name) =>
+              ({
+                compact,
+                model: () => setModelMenu(true),
+                new: transcript.newChat,
+                settings: () => navigate("/ui/settings"),
+                system: () => setEditSystem(true),
+              })[name](),
           }}
+          note={
+            system ? <ChatSystemNote text={system} onEdit={() => setEditSystem(true)} /> : null
+          }
           footer={
             <p className="text-center text-2xs text-faint">
               {transcript.mode === "server"
@@ -215,6 +292,8 @@ function ChatInner({
         />
       </div>
     </div>
+    </TurnContext>
+    </ModelsContext>
   );
 }
 
@@ -245,6 +324,7 @@ export function ChatScreen() {
   );
 
   const samplingRef = useLatest(sampling);
+  const systemRef = useRef<string | null>(null);
   const servingRef = useLatest(serving);
   const gearRef = useLatest(gear);
 
@@ -263,10 +343,13 @@ export function ChatScreen() {
 
   const runtime = useFrinkRuntime({
     modelId: () => servingRef.current.modelId,
+    modelLabel: () => servingRef.current.label,
+    system: () => systemRef.current,
     sampling: () => samplingRef.current,
     imageRefusal: () => imageRefusalOf(servingRef.current),
     onFileError: setFileError,
     think: () => thinkToWire(servingRef.current.gears, gearRef.current),
+    thinks: () => !!servingRef.current.gears,
     // A stream that has gone quiet is not the same as a slow model — the
     // server sends a keep-alive comment every 15 s, so silence on the
     // wire means the connection, not the decode. Said out loud rather
@@ -343,10 +426,12 @@ export function ChatScreen() {
         setGear={setGear}
         serving={serving}
         refreshServing={refreshServing}
+        systemRef={systemRef}
         stall={stall}
         transport={transport}
         transcript={transcript}
         fileError={fileError}
+        conversationId={conversationId ?? null}
       />
     </AssistantRuntimeProvider>
   );

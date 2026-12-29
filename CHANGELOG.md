@@ -21,6 +21,81 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **Muse Glimmer 1.5's chat format** (#898), which Muse Glimmer 1.0 and Muse
+  Spark share: thoughts, text before a call, calls and answers are read as
+  llama.cpp reads them, calls run under its grammar, `tool_choice` can force
+  one, and an assistant turn can be continued. Muse Spark's calls came back as
+  text, and forcing a call was a 501.
+- K2 Horizon's tokenizer (`k2-horizon`) is served; llama.cpp has its patterns
+  now.
+- **Studio's chat reads better** (#1068): highlighted code, line breaks where the
+  model wrote them, right-to-left text, a copy button on your own messages, long
+  pastes added as a file, a draft kept per chat, and typing anywhere writes in
+  the message box.
+- **A settings screen in Studio** (#1068): every sampler, the order they run in,
+  custom request fields, sending with Ctrl or ⌘ and Enter, your own CSS, and
+  export and import. An answer can be shown as the model wrote it, and earlier
+  thoughts can be sent back.
+- **Studio shows how full the context is** (#1068), and which model wrote each
+  answer. An answer can be written again with another model, a chat can have a
+  system prompt of its own, `/` lists the commands, and `/ui/chat?q=text` fills
+  the message box.
+- **Studio exports and imports chats** (#1068), all or the ones you tick, in the
+  file format of llama-server's web UI. A chat can be forked at any answer, and
+  several can be deleted at once.
+- **Studio edits answers** (#1068), saves an edit without asking the model again,
+  and continues any last answer, not only one that was cut off.
+- **Studio reads PDF and SVG files** (#1068), takes photos with the camera, and
+  goes from one image of a chat to the next.
+- **Studio draws Mermaid diagrams and SVG** (#1068) that an answer contains. No
+  script in one runs.
+- **Chats can be pinned, archived, grouped and searched** (#1068), and a message
+  deleted, in Studio and through `/v1/conversations`: `pinned`, `archived`,
+  `group`, `?q=` and `/messages/{message_id}/delete`.
+- **Models can be starred or hidden** (#1068) in Studio's model menu, which also
+  lists the last ones used. A model's name on the Models screen opens its
+  details, with the chat template of the loaded one.
+- **Write the next message while an answer is running** (#1068): it waits above
+  the box and goes out when the answer is done. Stop holds what waits.
+- **`/compact` summarises a chat** (#1068) to free its context: the model goes on
+  from the summary and the last exchanges, and deleting the summary undoes it.
+- **Titles written by the model** (#1068), off by default, in Settings.
+- **An answer goes on when you open another chat or screen** (#1068). It is
+  saved in its chat, or picked up where it is when you come back.
+- **`reasoning_control` and `POST /v1/chat/completions/control`** (#1068),
+  llama.cpp's way to end the thinking of a running answer. Studio has it as
+  "Answer now".
+- **Studio can be installed as an app** (#1068) from an address on this computer
+  or over HTTPS, and opens while its host is away. On a phone, a swipe opens and
+  closes the sidebar.
+
+### Changed
+
+- **The llama.cpp reference is `447c7e64`** (2026-12-28). GLM-5.4 (`glm-loop`)
+  and `quark` are refused by name. What moved and why is in
+  `docs/plans/parity-audit-2026-12-29.md`.
+- GPT-NeoX and Pythia use the exact GELU, as llama.cpp does now. The 20B, and a
+  file whose `hidden_activation` says so, keep the tanh one.
+- gpt-oss, LLM-jp, Olala and Muse Glimmer list the reasoning levels they were
+  trained on, and refuse the others with a 400, as llama.cpp does now. `max` and
+  `minimal` used to be printed into the prompt.
+- Text outside ASCII can split into tokens differently under a BPE model:
+  llama.cpp now matches its patterns against the text itself, and so does frink.
+- `frink quantize` keeps PLaMo 2's `ssm_out.weight` at source precision.
+
+### Fixed
+
+- A quantized PLaMo 2 file could overflow in its state-space output. The product
+  is scaled per token, as in llama.cpp.
+- A Unigram vocabulary with byte pieces spells a character it does not know in
+  bytes instead of returning the unknown token.
+- A rank head runs the activation its file names (tanh, GELU, ReLU or SiLU). It
+  was always tanh.
+
+## [0.87.0] - 2026-12-29
+
+### Added
+
 - **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
   `--mtp`, uses the MTP block of `cohere2moe`, `glm4moe`, `mellum`, `qwen35`,
   `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts

@@ -226,7 +226,7 @@ fn qwen3moe_golden_is_not_vacuous() {
         got.iter()
             .zip(GOLDEN_LOGITS.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max)
+            .fold(0f32, common::nan_max)
     };
 
     assert_close(&prefill(&load()), &GOLDEN_LOGITS, TOL, "baseline");

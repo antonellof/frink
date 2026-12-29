@@ -1,6 +1,6 @@
 # Frink Studio
 
-The web frontend for `frink-server`: Chat, Models, Activity, Connect.
+The web frontend for `frink-server`: Chat, Models, Activity, Connect, Settings.
 It knows no model by name: what it offers for one (images, think levels, tool
 calls, the context) is what the server reports for it.
 
@@ -18,11 +18,53 @@ under each answer are the server's own usage numbers.
 
 **Chat.** One model selector, conversations addressed by URL, and the
 server's timings under every answer. `+`, a paste or a drop attaches images
-(for a model that reads them) and text files. **Image** asks the image server
+(for a model that reads them), PDFs and text files. **Image** asks the image server
 for a picture instead, and so does `/image` before the prompt. Beside it are
 the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
 `quality` for any other server, and nothing where the server has a fixed
 schedule.
+
+Code is highlighted, by a highlighter that is loaded with the first block that
+needs it. A single newline is a line break, and right-to-left text runs that way.
+A pasted text over 3,000 characters is added as a file. What is typed and not
+sent stays with its chat, files included until the page is reloaded.
+
+Under an answer is the model that wrote it, and beside Regenerate a menu that
+loads another model and answers again. The ring in the header is how much of the
+context the chat fills. A chat can have a system prompt of its own, which is kept
+with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
+and sends nothing.
+
+While a model thinks, **Answer now** ends the thought and has it answer.
+
+A message written while an answer is running waits above the box and goes out when
+the answer is done; Stop holds it until you press Send. An answer goes on while you
+are in another chat or on another screen, and stops when the page is closed.
+`/compact` has the model summarise the chat: from then on it is sent the summary, the
+last two exchanges and what follows. Nothing is deleted, and deleting the summary
+sends the whole chat again.
+
+The menu beside "Chats" exports all of them or the ones you tick, as one file of
+JSON lines, imports such a file, and deletes. The lines are the ones llama-server's
+web UI writes, so chats move either way; its ZIP and older JSON files are read
+too. Sound, video and tool calls are left out. A chat can be forked at any answer.
+
+A chat can be pinned, archived or put in a group from its menu. The search box
+looks in names and in messages. A message can be deleted, with everything after
+it. These need a `frink-server` of the same version or later.
+
+Both sides of a chat can be edited. **Save** keeps what was said after the edited
+turn and does not ask the model; **Send**, on a question, asks again. Either way
+the old wording stays as the version before. **Continue** makes the model write on
+from the end of the last answer, an edited one too.
+
+A PDF is sent as its text. A scan has none, so its pages go as images, at most
+10; Settings sends every PDF that way. An SVG goes as an image to a model that
+reads them, and as its source to one that does not. The camera button takes a
+photo. An opened image has arrows to the chat's other ones.
+
+A Mermaid or SVG block in an answer is drawn, with its code one press away. The
+drawing is an `<img>`: no script in it runs, and it fetches nothing.
 
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
@@ -33,7 +75,8 @@ the model changes; the system prompt stays.
 
 **Models.** The inventory the server can see, with the loaded checkpoint
 marked and those that read images named. It loads, unloads, installs and
-removes.
+removes. Press a name for its details. A star puts a model first in the chat's
+menu and the eye takes it out; both are kept in this browser.
 
 <img src="../docs/assets/studio-models.webp" alt="Models" width="100%" />
 
@@ -47,6 +90,11 @@ and the OpenAI SDK filled in from the model the server reports right
 now. The image server's address is set here too.
 
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
+
+**Settings.** Every sampler the server takes, under the name the request uses,
+with the server's own value shown until one is set; the system prompt; whether
+Enter sends; custom request fields; your own CSS. It is kept in the browser. Export
+writes a file without server addresses and API keys.
 
 ## Working on it
 
@@ -151,6 +199,12 @@ yourself before opening a PR that touches `lib/`.
 `dist/` is **not committed**. Nothing built here ships inside a Rust
 crate, so there is no artefact to keep in sync. Serve `dist/` with any
 static file server, or bundle it into a desktop shell.
+
+Opened from this computer or over HTTPS, a built Studio registers a service
+worker (`public/sw.js`), so the browser can install it as an app. The worker keeps
+the page and the files under `/assets/`, always takes a newer page when the host has
+one, and never touches a request to the API. The host has to serve `/sw.js`,
+`/manifest.webmanifest` and the icons as they are.
 
 ## CORS, and how to not need it
 

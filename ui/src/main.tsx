@@ -10,10 +10,19 @@ import { ChatScreen } from "@/screens/chat";
 import { ModelsScreen } from "@/screens/models";
 import { ActivityScreen } from "@/screens/activity";
 import { ConnectScreen } from "@/screens/connect";
+import { SettingsScreen } from "@/screens/settings";
+import { watchPrefs } from "@/lib/prefs";
 import { watchTheme } from "@/lib/theme";
 import "@/index.css";
 
 watchTheme();
+watchPrefs();
+
+// Where a browser allows it: on this computer, or over HTTPS.
+if (import.meta.env.PROD && "serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js").catch(() => {
+    /* the page works without it, and cannot be installed */
+  });
 
 // `/` and `/ui` both land on Chat; `/ui/<screen>` deep links resolve
 // directly. A static host answers every one of these paths with the same
@@ -38,6 +47,7 @@ const router = createBrowserRouter([
       { path: "ui/models", element: <ModelsScreen /> },
       { path: "ui/activity", element: <ActivityScreen /> },
       { path: "ui/connect", element: <ConnectScreen /> },
+      { path: "ui/settings", element: <SettingsScreen /> },
       // Anything else the SPA fallback handed us is not a screen.
       { path: "*", element: <Navigate to="/ui/chat" replace /> },
     ],

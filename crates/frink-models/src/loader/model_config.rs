@@ -937,6 +937,15 @@ impl ModelConfig {
             _ if facts.ffn.geglu => crate::config::FfnActivation::Gelu,
             _ if facts.ffn.geglu_erf => crate::config::FfnActivation::GeluErf,
             _ if facts.ffn.relu_sqr => crate::config::FfnActivation::ReluSqr,
+            _ if facts.ffn.gelu_ungated_by_file => {
+                let act_key = key("hidden_activation");
+                crate::models::gptneox::ffn_activation(
+                    file.metadata_str(&act_key),
+                    trunk.n_layers,
+                    feed_forward_length.map(|ff| ff as usize),
+                )
+                .map_err(|why| LoadError::UnsupportedFeature(act_key, why))?
+            }
             _ if facts.ffn.gelu_ungated => crate::config::FfnActivation::GeluUngated,
             // The GATED ReLU (`ggml_reglu_split`), a real gate tensor:
             // NOT the row above, which aliases gate to up.

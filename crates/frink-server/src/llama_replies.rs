@@ -25,6 +25,7 @@ mod lfm2;
 mod llama;
 mod minicpm5;
 mod mistral;
+mod muse;
 mod olala;
 mod solar;
 mod tagged;

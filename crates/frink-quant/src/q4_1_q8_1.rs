@@ -186,7 +186,7 @@ pub fn mul_mat_col(a: &[u8], k: usize, b_col: &[f32], n: usize) -> Vec<f32> {
         .collect()
 }
 
-fn pair_form_runs(rows: usize, batch: usize) -> bool {
+pub(crate) fn pair_form_runs(rows: usize, batch: usize) -> bool {
     #[cfg(target_arch = "aarch64")]
     {
         rows.is_multiple_of(2)

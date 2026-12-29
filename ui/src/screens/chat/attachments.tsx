@@ -8,7 +8,10 @@ function useFile() {
     const part = s.attachment.content?.find((p) => p.type === "image");
     return part?.type === "image" ? part.image : null;
   });
-  return { name, image };
+  const pages = useAuiState(
+    (s) => s.attachment.content?.filter((p) => p.type === "image").length ?? 0,
+  );
+  return { name: pages > 1 ? `${name}, ${pages} pages` : name, image };
 }
 
 function FileChip({ name }: { name: string }) {

@@ -1,7 +1,7 @@
 # llama.cpp command-line flags, pinned.
 #
-# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at 752103e9522e2b61f4b71d76f96d0487a1cadb87
-# (the pin docs/plans/parity-audit-2026-12-18.md records).
+# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at 447c7e644afc0734bfb2a57a252d463c03dcf43a
+# (the pin docs/plans/parity-audit-2026-12-29.md records).
 # Regenerate with scripts/llama_cpp_flags.py; the command is in its docstring.
 #
 # Committed rather than derived at test time because CI has no llama.cpp
@@ -11,7 +11,7 @@
 # Columns: tools (cli = llama-cli, server = llama-server, bench = llama-bench),
 # spellings, negated spellings, env var. `-` is empty.
 #
-# Count: cli 210, server 274, bench 46
+# Count: cli 213, server 279, bench 47
 cli,server	-h,--help,--usage	-	-
 cli,server	--version	-	-
 cli,server	-cl,--cache-list	-	-
@@ -48,7 +48,9 @@ server	-cdisk,--cache-disk	-	LLAMA_ARG_CACHE_DISK
 server	--cache-disk-max-size	-	LLAMA_ARG_CACHE_DISK_MAX_SIZE
 server	--cache-disk-min-tokens	-	LLAMA_ARG_CACHE_DISK_MIN_TOKENS
 server	-kvu,--kv-unified	-no-kvu,--no-kv-unified	LLAMA_ARG_KV_UNIFIED
+cli,server	--kv-offload-dir	-	LLAMA_ARG_KV_OFFLOAD_DIR
 server	--cache-idle-slots	--no-cache-idle-slots	LLAMA_ARG_CACHE_IDLE_SLOTS
+server	--kv-unified-preempt	--no-kv-unified-preempt	LLAMA_ARG_KV_UNIFIED_PREEMPT
 cli,server	--context-shift	--no-context-shift	LLAMA_ARG_CONTEXT_SHIFT
 cli,server	-fa,--flash-attn	-	LLAMA_ARG_FLASH_ATTN
 cli	-p,--prompt	-	-
@@ -114,6 +116,7 @@ cli,server	--repack	-nr,--no-repack	LLAMA_ARG_REPACK
 cli,server	--no-host	-	LLAMA_ARG_NO_HOST
 cli,server	-ctk,--cache-type-k	-	LLAMA_ARG_CACHE_TYPE_K
 cli,server	-ctv,--cache-type-v	-	LLAMA_ARG_CACHE_TYPE_V
+cli,server	--act-type	-	LLAMA_ARG_ACT_TYPE
 cli,server	-np,--parallel	-	LLAMA_ARG_N_PARALLEL
 server	-cb,--cont-batching	-nocb,--no-cont-batching	LLAMA_ARG_CONT_BATCHING
 cli,server	-mm,--mmproj	-	LLAMA_ARG_MMPROJ
@@ -138,6 +141,7 @@ cli,server	-ot,--override-tensor	-	LLAMA_ARG_OVERRIDE_TENSOR
 cli,server	-cmoe,--cpu-moe	-	LLAMA_ARG_CPU_MOE
 cli,server	-ncmoe,--n-cpu-moe	-	LLAMA_ARG_N_CPU_MOE
 cli,server	--moe-cache-mib	-	LLAMA_ARG_MOE_CACHE_MIB
+cli,server	--moe-cache-host-mib	-	LLAMA_ARG_MOE_CACHE_HOST_MIB
 cli,server	--moe-cache-cpu-share	-	LLAMA_ARG_MOE_CACHE_CPU_SHARE
 cli,server	--moe-cache-fit	-	LLAMA_ARG_MOE_CACHE_FIT
 cli,server	-ncffn,--n-cpu-ffn	-	LLAMA_ARG_N_CPU_FFN
@@ -215,6 +219,7 @@ server	--models-memory-margin	-	LLAMA_ARG_MODELS_MEMORY_MARGIN
 server	--service-sock	-	LLAMA_ARG_SERVICE_SOCK
 server	--models-autoload	--no-models-autoload	LLAMA_ARG_MODELS_AUTOLOAD
 cli,server	--jinja	--no-jinja	LLAMA_ARG_JINJA
+server	--prompt-hints	-	LLAMA_ARG_PROMPT_HINTS
 cli,server	--reasoning-format	-	LLAMA_ARG_THINK
 cli,server	-rea,--reasoning	-	LLAMA_ARG_REASONING
 cli,server	--reasoning-effort	-	LLAMA_ARG_REASONING_EFFORT
@@ -314,6 +319,7 @@ bench	-d,--n-depth	-	-
 bench	-b,--batch-size	-	-
 bench	-ub,--ubatch-size	-	-
 bench	-ctk,--cache-type-k	-	-
+bench	-at,--act-type	-	-
 bench	-ctv,--cache-type-v	-	-
 bench	-dev,--device	-	-
 bench	--list-devices	-	-

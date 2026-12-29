@@ -41,14 +41,12 @@
 //! one to write it, is this repo's dominant bug shape, and it decays into
 //! a 200 whose forced call this server cannot parse.
 //!
-//! Every format this server parses but one can be forced: the
+//! Every format this server parses can be forced, among them the
 //! three whose payload is a JSON object (hermes/qwen2.5, llama3,
 //! mistral), the five element grammars (qwen3_coder, glm47,
 //! minimax, deepseekv32, minimax_m3), gemma4's pair list, gpt-oss's
 //! harmony channel, ministral3's named call, and inkling's call block.
-//! The remaining one -- muse_glimmer -- is refused BY FORMAT NAME with
-//! the reason, in [`wire`]'s `shape`. A forced call
-//! served with a 200 that does not parse is worse than the 501, because
+//! A forced call served with a 200 that does not parse is worse than the 501, because
 //! the caller stops checking.
 //!
 //! # Lazy, and mandatory
@@ -337,19 +335,6 @@ fn invalid(message: impl Into<String>, param: &str) -> ApiError {
     )
 }
 
-fn unsupported(message: impl Into<String>) -> ApiError {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(serde_json::json!({
-            "error": {
-                "message": message.into(),
-                "type": "invalid_request_error",
-                "param": "tool_choice",
-            }
-        })),
-    )
-}
-
 fn internal(message: String) -> ApiError {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -506,8 +491,7 @@ mod tests {
         );
     }
 
-    /// Each format gets its own markers, and a format with no grammar is
-    /// refused by name rather than served a Hermes-shaped one.
+    /// Each format gets its own markers.
     #[test]
     fn each_supported_format_uses_its_own_markers() {
         let params = weather();
@@ -534,17 +518,6 @@ mod tests {
             &[r#"<|tool_call>call:get_weather{city:<|"|>Rome<|"|>}<tool_call|>"#]
         )
         .unwrap());
-
-        let (status, Json(body)) = build_one(Forced::Any, &tools, ToolCallFormat::MuseGlimmer)
-            .expect_err("a muse_glimmer call's boundary is a channel this cannot write");
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("muse_glimmer"),
-            "the refusal must name the format: {body}"
-        );
     }
 
     /// A tool with no `parameters` still needs a grammar, and it is the

@@ -230,7 +230,7 @@ fn gpt_oss_golden_is_not_vacuous() {
             .iter()
             .zip(GOLDEN_LOGITS.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max)
+            .fold(0f32, common::nan_max)
     };
 
     // 1. No attention sinks (the term frink had nowhere at all).

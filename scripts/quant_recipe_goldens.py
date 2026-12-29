@@ -145,6 +145,18 @@ CASES = {
     "xing4_0": ("xing4_0", base_kv("xing4_0", 2, {"xing4_0.hyper_connection.count": 4}), model(2, per_layer=[
         "blk.{i}.hc_attn_fn.weight:256x32",
     ])),
+    "glm_loop": ("glm-loop", base_kv("glm-loop", 4, {
+        "glm-loop.loop.start": 1, "glm-loop.loop.end": 3, "glm-loop.loop.count": 2,
+        "glm-loop.attention.sliding_window": 128,
+    }), model(4, top=["loop_gate_0.weight:256x32", "loop_gate_1.weight:256x32"])),
+    "quark": ("quark", base_kv("quark", 4, {"quark.attention.sliding_window": 128}), model(4, per_layer=[
+        "blk.{i}.attn_value_res_z.weight:256x32",
+        "blk.{i}.shortconv.in_proj.weight:256x32",
+    ])),
+    "plamo2": ("plamo2", base_kv("plamo2", 2), model(2, per_layer=[
+        "blk.{i}.ssm_in.weight:256x32",
+        "blk.{i}.ssm_out.weight:256x32",
+    ])),
     "vllm_decision2": ("vllm-decision2", base_kv("vllm-decision2", 4, {"vllm-decision2.expert_count": 4, "vllm-decision2.expert_used_count": 2}),
                        model(4, top=[
                            "decision.proj.weight:256x32",

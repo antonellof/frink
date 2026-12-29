@@ -117,6 +117,21 @@ impl ReasoningBudget {
         }
     }
 
+    /// The machine a request with llama.cpp's `reasoning_control` needs so
+    /// that its thought can be ended on demand
+    /// (`common/sampling.cpp:330`): the budget it has, or one no generation
+    /// spends. A family with no marker pair gets none, so there is nothing
+    /// to end in it.
+    pub(crate) fn controllable(self, format: Option<ReasoningFormat>) -> Self {
+        let has_markers = format.is_some_and(|f| f.continuation_markers().is_some());
+        match self {
+            ReasoningBudget::Unrestricted if has_markers => {
+                ReasoningBudget::Requested(UNRESTRICTED_TRACKER, None)
+            }
+            kept => kept,
+        }
+    }
+
     /// The number and message the caller asked for, for the response
     /// cache key: the plan is derived from them and the (already keyed)
     /// model and prompt, so this is the whole of what can differ.
@@ -143,7 +158,7 @@ impl ReasoningBudget {
     /// A checkpoint with no reasoning format has no thought to bound,
     /// which is llama.cpp's own answer (`server-common.cpp:1134`: no
     /// thinking tags, no sampler); the budget is vacuous there, not
-    /// dropped. A channel grammar (harmony, ATEM) has a reasoning block
+    /// dropped. A channel grammar (harmony) has a reasoning block
     /// but no closer a mask can force one token at a time here, so it
     /// is refused BY NAME rather than served unbounded.
     pub(crate) fn unsupported_for(format: Option<ReasoningFormat>) -> Option<String> {
@@ -252,7 +267,8 @@ const UNRESTRICTED_TRACKER: u32 = i32::MAX as u32;
 /// - `Closed` (`<think>\n\n</think>\n\n`, a toggle template with
 ///   thinking off) feeds the opener and the closer, leaving the machine
 ///   `Done`, so nothing waits for a block that already ended.
-/// - `Absent` feeds nothing and the machine waits at `Idle`.
+/// - `Absent` feeds nothing and the machine waits at `Idle`, but for a tail
+///   that is the start of the opener (Muse), which the reply finishes.
 fn prompt_prefill(
     format: ReasoningFormat,
     generation_prompt: &str,
@@ -264,6 +280,9 @@ fn prompt_prefill(
         .flatten();
     match (format.prompt_block(generation_prompt), opener) {
         (PromptBlock::Open | PromptBlock::Closed, Some(at)) => encode(&generation_prompt[at..]),
+        _ if !generation_prompt.is_empty() && start.starts_with(generation_prompt) => {
+            encode(generation_prompt)
+        }
         _ => Vec::new(),
     }
 }
@@ -313,6 +332,25 @@ mod tests {
             BudgetTokens::from_env(Some("nonsense")),
             BudgetTokens::Unrestricted
         );
+    }
+
+    /// `reasoning_control` arms a machine where there is a closer to force,
+    /// and keeps a budget the request already has.
+    #[test]
+    fn control_arms_an_unbounded_machine_only_for_a_marker_pair() {
+        let control = |budget: ReasoningBudget, format| budget.controllable(format).key();
+        let think = Some(ReasoningFormat::Think);
+        assert_eq!(
+            control(ReasoningBudget::Unrestricted, think),
+            Some((UNRESTRICTED_TRACKER, None))
+        );
+        assert_eq!(
+            control(ReasoningBudget::Requested(7, None), think),
+            Some((7, None))
+        );
+        for none in [None, Some(ReasoningFormat::GptOss)] {
+            assert_eq!(control(ReasoningBudget::Unrestricted, none), None);
+        }
     }
 
     fn encode(text: &str) -> Vec<usize> {
@@ -494,7 +532,7 @@ mod tests {
         assert!(matches!(plain, ReasoningBudget::Unrestricted));
         assert_eq!(ReasoningBudget::unsupported_for(None), None);
 
-        for channel in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
+        for channel in [ReasoningFormat::GptOss, ReasoningFormat::Inkling] {
             let why = ReasoningBudget::unsupported_for(Some(channel)).expect("refused");
             assert!(why.contains(channel.as_str()), "{why}");
             let err = ReasoningBudget::Requested(5, None)

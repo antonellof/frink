@@ -11,7 +11,7 @@ The guide is [The server](../guide/server.md). With `--api-key`, all routes here
 {"state": "ready",
  "model": {"id": "local", "tokenizer": "gguf-bpe", "synthetic_weights": false},
  "capabilities": [{"id": "metal", "available": true, "reason": "available", "detail": "…"}],
- "version": "0.86.0", "uptime_seconds": 12.5}
+ "version": "0.87.0", "uptime_seconds": 12.5}
 ```
 
 `capabilities` says for `cpu`, `metal`, `cuda` and others whether each can be used and, if
@@ -51,6 +51,18 @@ curl http://127.0.0.1:8383/v1/cancel \
 
 For `/v1/messages` the id is in the `request-id` header. The answer so far is kept, with
 `finish_reason` `cancelled`.
+
+## End a thought
+
+Start a chat stream with `"reasoning_control": true`, and send its `id` when you have
+waited long enough. The model stops thinking and writes its answer:
+
+```bash
+curl http://127.0.0.1:8383/v1/chat/completions/control \
+  -H 'content-type: application/json' -d '{"id": "chatcmpl-…", "action": "reasoning_end"}'
+```
+
+It answers `{"success": true}`, or `false` with a `message` that says why.
 
 ## Resume a stream
 
@@ -130,10 +142,13 @@ The server can keep conversations, one file each, in
 | Route | Body | What it does |
 |---|---|---|
 | `GET /v1/conversations` | | Lists them, newest first |
+| `GET /v1/conversations?q=rome+hotel` | | Lists those that contain both words, with a `snippet` |
 | `POST /v1/conversations` | `{"title": "Trip"}` | Makes one |
 | `GET /v1/conversations/{conversation_id}` | | Reads one, with its messages |
 | `POST /v1/conversations/{conversation_id}` | `{"title": "…", "append": […]}` | Renames it, or adds messages |
 | `POST /v1/conversations/{conversation_id}/delete` | | Deletes it |
+| `POST /v1/conversations/{conversation_id}` | `{"pinned": true, "group": "Trips"}` | Files it; `archived` too |
+| `POST /v1/conversations/{conversation_id}/messages/{message_id}/delete` | | Deletes a message and what is below it |
 
 A chat request with that id in `session_id` adds its answer to it.
 

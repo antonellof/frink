@@ -1,7 +1,7 @@
 //! `erff`, and the erf GELU ggml builds on it.
 //!
 //! ggml's CPU `geglu_erf` is `0.5f * x * (1.0f + erff(x * SQRT_2_INV)) *
-//! g` (`ggml-cpu/vec.h:1635-1640`), calling the C library's `erff`, and
+//! g` (`ggml-cpu/vec.h:1644-1649`), calling the C library's `erff`, and
 //! Rust's standard library has no `erf`. This is musl's `erff`
 //! (`src/math/erff.c`), itself FreeBSD's `s_erff.c`, transcribed
 //! operation for operation in `f32`: the same rational approximations
@@ -151,11 +151,31 @@ pub fn erff(x: f32) -> f32 {
     }
 }
 
-/// ggml's erf GELU, `0.5 x (1 + erff(x / sqrt 2))`, with the
-/// multiplication by `SQRT_2_INV` ggml writes (`ggml-cpu/vec.h:1638`).
+/// musl's `erfcf`, for the positive arguments [`gelu_erf`] has.
+fn erfcf_positive(x: f32) -> f32 {
+    debug_assert!(x >= 0.84375 || x.is_nan());
+    let ix = x.to_bits();
+    if ix >= 0x7f80_0000 {
+        // erfc(nan) = nan, erfc(inf) = 0.
+        return 1.0 / x;
+    }
+    if ix < 0x41e0_0000 {
+        // x < 28
+        return erfc2(ix, x);
+    }
+    0.0
+}
+
+/// ggml's erf GELU (`ggml_gelu_erf_f32`, `ggml-cpu/vec.h:1014-1019`):
+/// `0.5 x (1 + erff(x / sqrt 2))`, with the multiplication by
+/// `SQRT_2_INV` ggml writes, and below -5.5, where that sum cancels to 0,
+/// `0.5 x erfcf(-x / sqrt 2)`.
 #[inline]
 pub fn gelu_erf(x: f32) -> f32 {
     const SQRT_2_INV: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    if x < -5.5 {
+        return 0.5 * x * erfcf_positive(-x * SQRT_2_INV);
+    }
     0.5 * x * (1.0 + erff(x * SQRT_2_INV))
 }
 
@@ -168,6 +188,29 @@ mod tests {
         // Rust's std links against.
         #[link_name = "erff"]
         fn libm_erff(x: f32) -> f32;
+        #[link_name = "erfcf"]
+        fn libm_erfcf(x: f32) -> f32;
+    }
+
+    /// The tail ggml takes from `erfcf`, against the platform's, out to
+    /// where it underflows. The sum it replaces is 0 from about -5.54.
+    ///
+    /// Sabotage: drop the `x < -5.5` branch.
+    #[test]
+    fn gelu_erf_keeps_its_far_tail() {
+        let mut x = -5.6f32;
+        while x > -13.0 {
+            // SAFETY: `erfcf` is a pure libm function of one f32.
+            let want = 0.5 * x * unsafe { libm_erfcf(-x * std::f32::consts::FRAC_1_SQRT_2) };
+            let got = gelu_erf(x);
+            assert!(got < 0.0, "gelu_erf({x}) = {got}");
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-6,
+                "{x}: {got} vs {want}"
+            );
+            x -= 0.0137;
+        }
+        assert_eq!(gelu_erf(-60.0), 0.0);
     }
 
     /// Against the platform's `erff` over every range the
