@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { McpError, mcpClient, readResult } from "./mcp.ts";
+import { McpError, mcpClient, readResult, within } from "./mcp.ts";
 
 type Sent = { method?: string; id?: unknown; params?: Record<string, unknown>; result?: unknown; error?: { code: number }; headers: Headers; init: RequestInit };
 
@@ -128,4 +128,23 @@ test("a result is text, whatever it is made of", () => {
   assert.equal(failed, true);
   assert.equal(readResult({ structuredContent: { n: 1 } }).text, '{"n":1}');
   assert.equal(readResult({}).text, "(no output)");
+});
+
+test("a call that takes too long is given up and says so, and a stop is a stop", async () => {
+  const slow = (signal: AbortSignal) =>
+    new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => resolve("late"), 200);
+      signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      });
+    });
+  const never = new AbortController().signal;
+  await assert.rejects(within(0.02, never, slow), /did not answer within 0.02 seconds/);
+  assert.equal(await within(0, never, slow), "late");
+  await assert.rejects(within(0.02, never, async () => Promise.reject(new Error("its own"))), /its own/);
+  const stopped = new AbortController();
+  const call = within(5, stopped.signal, slow);
+  stopped.abort(new Error("stopped"));
+  await assert.rejects(call, /stopped/);
 });

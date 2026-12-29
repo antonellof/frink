@@ -17,6 +17,8 @@ test("a stored setting of the wrong kind is the default", () => {
   const prefs = parsePrefs({ sendOnEnter: "no", showStats: false, pasteAsFileChars: -5, other: 1 });
   assert.deepEqual(prefs, { ...DEFAULT_PREFS, showStats: false });
   assert.deepEqual(parsePrefs(null), DEFAULT_PREFS);
+  assert.deepEqual(parsePrefs({ pdfDpi: 600, mcpSeconds: -1 }), DEFAULT_PREFS);
+  assert.deepEqual(parsePrefs({ pdfDpi: 216, mcpSeconds: 0 }), { ...DEFAULT_PREFS, pdfDpi: 216, mcpSeconds: 0 });
 });
 
 test("custom fields are an object, and none of Studio's own", () => {

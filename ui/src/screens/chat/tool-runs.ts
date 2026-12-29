@@ -3,7 +3,7 @@
 
 import { prefs } from "@/lib/prefs";
 import { runTarget, type RunAction, type RunLanguage } from "@/lib/run-code";
-import type { McpResult } from "@/lib/mcp";
+import { within, type McpResult } from "@/lib/mcp";
 import { mcp, toolKey, wireName } from "@/lib/mcp-servers";
 import { setTool, toolChoice } from "@/lib/tool-choice";
 import {
@@ -256,7 +256,7 @@ async function runRemote(
   signal: AbortSignal,
 ): Promise<Outcome> {
   try {
-    const { text, failed } = await remote.run(args, signal);
+    const { text, failed } = await within(prefs().mcpSeconds, signal, (limited) => remote.run(args, limited));
     return { state: failed ? "failed" : "done", result: cutResult(text) };
   } catch (cause) {
     return { state: "failed", result: cause instanceof Error ? cause.message : String(cause) };

@@ -35,6 +35,22 @@ type Message = {
   error?: { message?: string };
 };
 
+/** `run`, given up after `seconds`; 0 is no limit. */
+export async function within<T>(
+  seconds: number,
+  signal: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (!seconds) return run(signal);
+  const limit = AbortSignal.timeout(seconds * 1000);
+  try {
+    return await run(AbortSignal.any([signal, limit]));
+  } catch (cause) {
+    if (!limit.aborted || signal.aborted) throw cause;
+    throw new McpError(`The server did not answer within ${seconds} ${seconds === 1 ? "second" : "seconds"}.`);
+  }
+}
+
 type Ask = { signal?: AbortSignal };
 
 export type McpClient = ReturnType<typeof mcpClient>;

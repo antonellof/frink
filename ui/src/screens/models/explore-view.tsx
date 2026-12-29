@@ -29,6 +29,7 @@ import { useRepoFiles, useHubSearch } from "@/lib/use-hub";
 import type { Library } from "@/lib/use-library";
 import { cn } from "@/lib/utils";
 import { FitBar, ModelTile, Picker, Speed } from "@/screens/models/parts";
+import { ReadmeButton } from "@/screens/models/readme";
 
 const FIRST = 12;
 
@@ -250,6 +251,9 @@ function RepoRow({
               Left out, in a format Frink cannot run: {files.unread.join(", ")}.
             </p>
           ) : null}
+          <div className="-mx-2">
+            <ReadmeButton repo={repo.id} name={repo.name} />
+          </div>
         </div>
       ) : null}
     </li>

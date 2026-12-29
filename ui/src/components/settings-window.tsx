@@ -29,7 +29,9 @@ import { parseToolsJson } from "@/lib/tools";
 import { BUILT_IN } from "@/screens/chat/tool-runs";
 import { getJson, routes } from "@/lib/api";
 import { saveText } from "@/lib/download";
-import { customFields, DEFAULT_PREFS, onPrefsChange, prefs, setPrefs, type Prefs } from "@/lib/prefs";
+import { TITLE_PROMPT } from "@/lib/chat-title";
+import { SUMMARY_REQUEST } from "@/lib/compact";
+import { customFields, DEFAULT_PREFS, onPrefsChange, prefs, RANGES, setPrefs, type Prefs } from "@/lib/prefs";
 import { SAMPLERS, serverSamplers, type Extra, type Sampler } from "@/lib/samplers";
 import { settingsFor } from "@/lib/sampling-wire";
 import { readSettingsFile, settingsFile } from "@/lib/settings-file";
@@ -111,6 +113,13 @@ function NumberBox({
   );
 }
 
+/** The mark on what is not at its default. */
+const Changed = ({ what }: { what: string }) => (
+  <span title={what} className="relative ml-2 inline-block size-1.5 rounded-full bg-ink align-middle">
+    <span className="sr-only">{what}</span>
+  </span>
+);
+
 function RowView({ row }: { row: Row }) {
   const revert = row.revert ? (
     <Button
@@ -127,6 +136,7 @@ function RowView({ row }: { row: Row }) {
   const label = (
     <label htmlFor={row.id} className="text-sm font-medium">
       {row.label}
+      {row.revert ? <Changed what="Changed" /> : null}
     </label>
   );
   const hint = (
@@ -260,7 +270,7 @@ function SettingsBody({
   });
 
   const text = (
-    key: "customJson" | "toolsJson" | "customCss",
+    key: "customJson" | "toolsJson" | "customCss" | "titlePrompt" | "summaryPrompt",
     section: Row["section"],
     label: string,
     hint: string,
@@ -277,7 +287,7 @@ function SettingsBody({
           id={key}
           rows={4}
           spellCheck={false}
-          className="font-mono text-xs"
+          className={cn("text-xs", !key.endsWith("Prompt") && "font-mono")}
           placeholder={placeholder}
           aria-invalid={!!error}
           value={chosen[key]}
@@ -292,6 +302,33 @@ function SettingsBody({
     ),
     revert: chosen[key] ? () => setPrefs({ [key]: "" }) : undefined,
   });
+
+  const amount = (
+    key: keyof typeof RANGES,
+    section: Row["section"],
+    label: string,
+    hint: string,
+    step: number,
+  ): Row => {
+    const reset = () => setPrefs({ [key]: DEFAULT_PREFS[key] });
+    return {
+      id: key,
+      section,
+      label,
+      hint,
+      control: (
+        <NumberBox
+          id={key}
+          value={chosen[key]}
+          min={RANGES[key].min}
+          max={RANGES[key].max === Infinity ? undefined : RANGES[key].max}
+          step={step}
+          onChange={(n) => (n === null ? reset() : setPrefs({ [key]: n }))}
+        />
+      ),
+      revert: chosen[key] === DEFAULT_PREFS[key] ? undefined : reset,
+    };
+  };
 
   const number = (
     key: "temperature" | "topP" | "topK" | "minP" | "maxTokens" | "reasoningBudget",
@@ -369,32 +406,17 @@ function SettingsBody({
     toggle("sendOnEnter", "general", "Enter sends", "Off, Enter starts a new line and Ctrl or ⌘ with Enter sends."),
     toggle("followAnswer", "display", "Scroll with the answer", "Off, your question stays at the top and the answer grows under it."),
     toggle("modelTitles", "general", "Titles written by the model", "One more short request after the first answer. Off, a chat is named by its first line."),
+    text("titlePrompt", "general", "What asks for a title", "{{USER}} and {{ASSISTANT}} stand for the first question and its answer. Empty, Studio's own words are used.", TITLE_PROMPT),
     toggle("autoCompact", "general", "Summarise a full chat", "When an answer leaves the context four fifths full, the older messages are summarised before you go on."),
-    {
-      id: "pasteAsFileChars",
-      section: "general",
-      label: "Add a long paste as a file",
-      hint: "Past this many characters. 0 always pastes the text.",
-      control: (
-        <NumberBox
-          id="pasteAsFileChars"
-          value={chosen.pasteAsFileChars}
-          min={0}
-          step={500}
-          onChange={(n) => setPrefs({ pasteAsFileChars: n ?? DEFAULT_PREFS.pasteAsFileChars })}
-        />
-      ),
-      revert:
-        chosen.pasteAsFileChars === DEFAULT_PREFS.pasteAsFileChars
-          ? undefined
-          : () => setPrefs({ pasteAsFileChars: DEFAULT_PREFS.pasteAsFileChars }),
-    },
+    text("summaryPrompt", "general", "What asks for a summary", "Sent after the messages to summarise. Empty, Studio's own words are used.", SUMMARY_REQUEST),
+    amount("pasteAsFileChars", "general", "Add a long paste as a file", "Past this many characters. 0 always pastes the text.", 500),
     toggle("showStats", "display", "Timings under an answer", "The server's own numbers: tokens, time to the first one, speed."),
     toggle("makerIcons", "display", "Icons of model makers", "Hugging Face serves them, and is told which makers' models you have, not which models. Off, a model has its first letters."),
     text("customCss", "display", "Your own CSS", "Added to this page, in this browser.", ".aui-md { font-size: 17px; }"),
     number("maxTokens", "general", "max_tokens", "The longest answer, its thinking included. Empty, the context is the limit.", { min: 1, step: 1, placeholder: "no cap" }),
     number("reasoningBudget", "general", "reasoning_budget_tokens", "Thinking allowed before the answer has to begin. 0 skips it.", { min: 0, step: 1, placeholder: "unrestricted" }),
     toggle("pdfAsImages", "general", "PDF pages as images", "For models that read images: tables and drawings are seen, and each page fills more of the context. A scanned PDF is always sent this way."),
+    amount("pdfDpi", "general", "Sharpness of PDF pages", "Pixels to the inch, 72 to 216, when pages go as images. More shows small print, and makes the saved chat larger: it holds 8 MB in all.", 12),
     toggle("sendThoughts", "general", "Send earlier thoughts back", "The model then sees how it reached its answers, and the context fills faster."),
     number("temperature", "sampling", "temperature", "Higher is more varied. 0 always takes the likeliest token.", { min: 0, max: 2, step: 0.05 }, hotWarning(sampling)),
     number("topK", "sampling", "top_k", "Keeps the k likeliest tokens. 0 keeps all.", { min: 0, step: 1 }),
@@ -425,6 +447,7 @@ function SettingsBody({
       '{"seed": 1}',
       customFields(chosen.customJson).error,
     ),
+    amount("mcpSeconds", "developer", "Time limit of a tool server", "Seconds that one call may take. 0 waits as long as it takes.", 10),
     text(
       "toolsJson",
       "developer",
@@ -491,6 +514,7 @@ function SettingsBody({
           >
             <Icon aria-hidden />
             {title}
+            {rows.some((row) => row.section === id && row.revert) ? <Changed what="Has changes" /> : null}
           </button>
         ))}
         <span className="flex-1 max-md:hidden" />

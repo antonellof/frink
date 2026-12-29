@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseFiles, parseQuants, parseRepos, searchUrl } from "./hub.ts";
+import { parseFiles, parseQuants, parseRepos, readmeBody, readmeLink, searchUrl } from "./hub.ts";
 import { bestQuant, fitOf, machineLine, modelRoom, picksFor, runsHere } from "./machine.ts";
 import { activeShare, estimate, parseSamples, withSample } from "./speed.ts";
 
@@ -177,4 +177,20 @@ test("the machine is told by what is known of it", () => {
   const chip = { processor: "Chip 1", gpu: "Chip 1", memory_bytes: 64 * GB, free_disk_bytes: 90.5 * GB };
   assert.equal(machineLine(chip), "Chip 1 · 64 GB memory · 90.5 GB free disk");
   assert.equal(machineLine({ processor: "CPU", gpu: "Card" }), "CPU · Card");
+});
+
+test("a README starts after its header, and a rule further on is not one", () => {
+  assert.equal(readmeBody("---\nlicense: mit\ntags:\n- a\n---\n# Name\n\n---\nmore"), "# Name\n\n---\nmore");
+  assert.equal(readmeBody("# Name\n---\na\n---\nb"), "# Name\n---\na\n---\nb");
+  assert.ok(readmeBody("x".repeat(200_000)).length < 101_000);
+});
+
+test("a README's links lead to its repo, and only to web pages", () => {
+  const to = (href: string) => readmeLink("a/b", href);
+  assert.equal(to("./docs/x.md"), "https://huggingface.co/a/b/blob/main/docs/x.md");
+  assert.equal(to("/c/d"), "https://huggingface.co/c/d");
+  assert.equal(to("#use"), "https://huggingface.co/a/b#use");
+  assert.equal(to("https://example.com/p?q"), "https://example.com/p?q");
+  assert.equal(to("javascript:alert(1)"), null);
+  assert.equal(to("file:///etc/passwd"), null);
 });

@@ -36,6 +36,11 @@ export const MAX_TEXT_BYTES = 256 * 1024;
 /** The most PDF pages sent as images: a stored chat holds 8 MiB in all. */
 export const MAX_PDF_PAGES = 10;
 
+/** The pixels of a PDF page, whose size is in points, 72 to the inch. More
+ * than 144 to the inch was asked for, so it is not cut to an image's side. */
+export const pagePixels = (width: number, height: number, dpi: number) =>
+  fitWithin((width * dpi) / 72, (height * dpi) / 72, MAX_IMAGE_SIDE * Math.max(1, dpi / 144));
+
 /** The words of a PDF page, its lines kept. */
 export function pageText(items: readonly object[]): string {
   return items
