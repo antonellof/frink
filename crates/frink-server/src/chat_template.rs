@@ -393,7 +393,10 @@ impl PromptTemplate {
                     .contains(crate::policy::parser::tool_call::SEED_OPEN)
                     .then_some(ToolCallFormat::SeedOss)
             };
-            let tools = ling3
+            let horizon = crate::policy::parser::k2_horizon::is_template(source);
+            let tools = horizon
+                .then_some(ToolCallFormat::K2Horizon)
+                .or(ling3)
                 .or_else(minicpm5)
                 .or_else(seed)
                 .or_else(json_list)
@@ -409,7 +412,10 @@ impl PromptTemplate {
             let has_think = source.contains(ReasoningFormat::THINK_TAGS.0);
             let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
             let cohere = crate::policy::parser::cohere::of_template(source);
-            let reasoning = if cohere.is_some() {
+            let reasoning = if horizon {
+                use crate::policy::parser::k2_horizon::Effort;
+                Some(ReasoningFormat::K2Horizon(Effort::High))
+            } else if cohere.is_some() {
                 cohere
             } else if source.contains("<mm:think>") {
                 Some(ReasoningFormat::MiniMaxM3)
@@ -539,6 +545,13 @@ impl PromptTemplate {
         }
         if format == crate::policy::parser::ReasoningFormat::Cohere2 {
             close = crate::policy::parser::cohere::THOUGHT_TO_TEXT;
+        }
+        if let crate::policy::parser::ReasoningFormat::K2Horizon(_) = format {
+            return Some(ThoughtTags {
+                open: format!("{open}\n"),
+                close: close.to_string(),
+                used: true,
+            });
         }
         // Measured, with the newlines the template writes around them.
         if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS

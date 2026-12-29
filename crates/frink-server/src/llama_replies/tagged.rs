@@ -7,6 +7,7 @@
 
 use super::*;
 
+const OSLO: &str = r#"{"city":"Oslo","days":3}"#;
 const ROME: &str = r#"{"city":"Rome"}"#;
 
 fn read(content: &str, arguments: &[&str]) -> Reply {
@@ -163,6 +164,36 @@ fn a_seed_oss_reply_reads_as_llama_cpp_reads_it() {
             ("unknown argument", plain("", &[r#"{"city":"Rome","x":1}"#])),
             ("missing argument", plain("", &[r#"{"days":3}"#])),
             ("one call allowed", plain("", &[ROME])),
+        ],
+    );
+}
+
+/// Sabotage, each red: in `chat_template`, read its thought as
+/// `ReasoningFormat::Think`; in `convert_value`, leave `K2Horizon` out; in
+/// `emit_text`, too.
+#[test]
+fn a_k2_horizon_reply_reads_as_llama_cpp_reads_it() {
+    check_replies(
+        include_str!("../../tests/llama_grammars/IFM-K2-Horizon.jinja"),
+        "<|ifm|im_start|>assistant\n<ifm|think>\n",
+        include_str!("../../tests/llama_replies/k2_horizon_cases.json"),
+        include_str!("../../tests/llama_replies/IFM-K2-Horizon.json"),
+        &[
+            ("two calls, one allowed", read("", &[ROME])),
+            ("two sections", read("", &[ROME, OSLO])),
+            ("no newline after the name", read("", &[ROME])),
+            // The prompt did not ask for the types, which only the parser
+            // of `tool_call_format: "xml_typed"` reads.
+            ("typed", read("", &[ROME])),
+            ("order", read("", &[r#"{"days":3,"city":"Rome"}"#])),
+            ("one offered, one not", read("", &[ROME])),
+            ("unknown argument", read("", &[r#"{"city":"Rome","x":1}"#])),
+            ("missing argument", read("", &[r#"{"days":3}"#])),
+            (
+                "text for number",
+                read("", &[r#"{"city":"Rome","days":"three"}"#]),
+            ),
+            ("spaced number", read("", &[r#"{"city":"Rome","days":3}"#])),
         ],
     );
 }

@@ -456,6 +456,11 @@ fn checked_in_grammars_match_libllama() {
             "seed_oss",
         ),
         (
+            include_str!("../tests/llama_grammars/IFM-K2-Horizon.jinja"),
+            include_str!("../tests/llama_grammars/IFM-K2-Horizon.json"),
+            "k2_horizon",
+        ),
+        (
             include_str!("../tests/llama_grammars/Cohere2MoE.jinja"),
             include_str!("../tests/llama_grammars/Cohere2MoE.json"),
             "cohere2",
@@ -544,7 +549,6 @@ const BOTH_REFUSE: &[&str] = &[
 /// The bundled templates whose `auto` calls llama-server constrains and
 /// this server does not. `docs/API.md` says why, by family.
 const FREE: &[&str] = &[
-    "IFM-K2-Horizon",
     "Kimi-K3",
     "deepseek-ai-DeepSeek-R1-Distill-Qwen-32B",
     "deepseek-ai-DeepSeek-V3.1",

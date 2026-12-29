@@ -202,6 +202,7 @@ impl ReasoningBudget {
         let Some(format) = format else {
             return Ok(ReasoningBudget::Unrestricted);
         };
+        let format = format.in_prompt(generation_prompt);
         let Some((start, end)) = format.continuation_markers() else {
             // `unsupported_for` said this family has markers.
             return Err(format!(
@@ -211,6 +212,7 @@ impl ReasoningBudget {
         };
         let closer = encode(end);
         let mut end_seqs = vec![closer.clone()];
+        end_seqs.extend(format.other_closer().map(&encode));
         // The message goes in front of the closer, tokenized the same
         // way (`server-schema.cpp:392-396`).
         let mut forced = message.as_deref().map(&encode).unwrap_or_default();
@@ -327,6 +329,33 @@ mod tests {
             }
             other => other.bytes().map(|b| b as usize).collect(),
         }
+    }
+
+    /// K2 Horizon's thought ends at the closer of its effort, which is the one
+    /// forced, at `high`'s, and at a section of calls.
+    ///
+    /// Sabotage, each red: in `armed`, leave out `in_prompt`; leave out
+    /// `other_closer`.
+    #[test]
+    fn a_k2_horizon_thought_is_closed_with_the_tag_of_its_effort() {
+        use crate::policy::parser::k2_horizon::Effort;
+        let armed = ReasoningBudget::Requested(40, None)
+            .armed(
+                Some(ReasoningFormat::K2Horizon(Effort::High)),
+                "<|ifm|im_start|>assistant\n<ifm|think_fast>\n",
+                encode,
+                false,
+            )
+            .unwrap();
+        let ReasoningBudget::Armed(plan, _) = armed else {
+            panic!("{armed:?}");
+        };
+        assert_eq!(plan.forced, encode("</ifm|think_fast>"));
+        assert_eq!(
+            plan.end_seqs,
+            ["</ifm|think_fast>", "</ifm|think>", "<ifm|tool_calls>"].map(encode)
+        );
+        assert_eq!(plan.prefill, encode("<ifm|think_fast>\n"));
     }
 
     /// The plan for a marker family: the opener arms, the closer both

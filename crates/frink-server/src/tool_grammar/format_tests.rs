@@ -84,7 +84,7 @@ const EXPECTED_ARGUMENTS: &str = r#"{"city":"Rome","days":3}"#;
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 32] = [
+const EVERY_FORMAT: [ToolCallFormat; 33] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -95,6 +95,7 @@ const EVERY_FORMAT: [ToolCallFormat; 32] = [
     ToolCallFormat::DeepSeekV4,
     ToolCallFormat::MiniMax,
     ToolCallFormat::SeedOss,
+    ToolCallFormat::K2Horizon,
     ToolCallFormat::MiniMaxM3,
     ToolCallFormat::GptOss,
     ToolCallFormat::Gemma4,
@@ -190,6 +191,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
                     | ToolCallFormat::Solar
                     | ToolCallFormat::Olala
                     | ToolCallFormat::SeedOss
+                    | ToolCallFormat::K2Horizon
                     | ToolCallFormat::FunctionaryV32
                     | ToolCallFormat::MiniCpm5
             ) {

@@ -19,6 +19,17 @@ pub(crate) fn prompt_from_messages(
     tools: &[ToolDef],
     extra: serde_json::Map<String, serde_json::Value>,
 ) -> Result<prompt_input::RenderedPrompt, ApiError> {
+    use crate::policy::parser::k2_horizon;
+    let (key, unread) = k2_horizon::CALL_FORMAT;
+    if !tools.is_empty()
+        && extra.get(key).and_then(|v| v.as_str()) == Some(unread)
+        && template.source().is_some_and(k2_horizon::is_template)
+    {
+        return Err(unsupported_feature(&format!(
+            "chat_template_kwargs.{key} {unread:?} is not implemented: the calls of this \
+             checkpoint are read as tags. Leave it out, or send \"xml\" or \"xml_typed\""
+        )));
+    }
     let rendered = if tools.is_empty() || template.handles_tools() {
         template.render_split(messages, tools, extra)
     } else {

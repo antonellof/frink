@@ -1154,7 +1154,8 @@ curl localhost:8383/v1/chat/completions -d '{"model":"m",
 
 For a family that reasons inside markers (`<think>`, DeepSeek's DSML
 variant, Gemma's channels, MiniMax-M3's namespaced pair, the gpt-oss
-harmony `analysis` channel, Olala's, Seed-OSS's `<seed:think>`, Cohere's `<|START_THINKING|>`), the block is split out of `content` into
+harmony `analysis` channel, Olala's, Seed-OSS's `<seed:think>`, Cohere's
+`<|START_THINKING|>`, K2 Horizon's `<ifm|think>`), the block is split out of `content` into
 `reasoning_content`, on the message and on each streamed delta. The
 split the deltas concatenate to is the buffered message's, however the
 output was cut into tokens.
@@ -1380,6 +1381,20 @@ are taken off, also when the request has no tools.
   in it. Calls in a reply to a request without tools stay in `content` as
   written.
 
+### K2 Horizon
+
+The thought's tag names the effort: `<ifm|think>` for `reasoning_effort`
+`high`, the default, `<ifm|think_fast>` for `medium` and `<ifm|think_faster>`
+for `low`. A thought ends at its own closer, at `</ifm|think>`, or at the opener
+of the calls.
+
+- The calls end the turn: text after them is dropped, as in llama.cpp.
+- `chat_template_kwargs.tool_call_format` may be `xml`, the default, or
+  `xml_typed`. `json` is a 501 for a request with tools.
+- llama.cpp stops at a second `<ifm|tool_calls>` section; frink reads its calls
+  too. Where llama.cpp fails a call its grammar would not have let the model
+  write (an argument that is not declared, one that is missing), frink returns it.
+
 ### Functionary v3.2
 
 A reply is parts that each begin with whom they are for: `>>>all` and a
@@ -1519,6 +1534,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | GLM, Laguna, Spark 2.5, Ling 3 | `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 | DeepSeek V3.2, V4 | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…`, inside `<｜DSML｜function_calls>` on V3.2 and `<｜DSML｜tool_calls>` on V4; outside its block it is text |
 | Cohere (North Mini Code, Command R7B) | `<\|START_ACTION\|>[{"tool_call_id": "0", "tool_name": …, "parameters": {…}}, …]<\|END_ACTION\|>`; see [above](#cohere) |
+| K2 Horizon | `<ifm\|tool_calls>` around one `<ifm\|tool_call>name` a call, a newline, an `<ifm\|arg_key>k</ifm\|arg_key><ifm\|arg_value>v</ifm\|arg_value>` each, and `</ifm\|tool_call>`; see [above](#k2-horizon) |
 | Seed-OSS | `<seed:tool_call>`, then `<function=name>`, a `<parameter=key>value</parameter>` each, and `</function>`, one per line, and `</seed:tool_call>` |
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
@@ -1539,7 +1555,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
   muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
-  Functionary v3.1 and v3.2, Solar, Olala, Seed-OSS and MiniCPM5 stream arguments as deltas: the first delta carries
+  Functionary v3.1 and v3.2, Solar, Olala, Seed-OSS, K2 Horizon and MiniCPM5 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -2051,6 +2067,7 @@ llama.cpp's own rule:
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
 | GLM 4.6 and 4.7, Laguna, Spark 2.5 | `<tool_call>` | the name and one `<arg_key>`, `<arg_value>` pair per argument; more blocks with `parallel_tool_calls` |
 | Cohere | `<\|START_ACTION\|>` | a list of `{"tool_call_id": …, "tool_name": …, "parameters": …}` and the closer, more than one with `parallel_tool_calls` |
+| K2 Horizon | `<ifm\|tool_calls>` | GLM's pairs under K2 Horizon's tags, the required arguments in any order; more calls in the section with `parallel_tool_calls` |
 | Seed-OSS | `<seed:tool_call>` and a newline | `<function=…>` with its `<parameter=…>`s and `</function>`, one to a block; more blocks with `parallel_tool_calls` |
 | MiniMax-M2 | `<minimax:tool_call>` and a newline | one `<invoke>` with its `<parameter>`s; more in the same block, after `, `, with `parallel_tool_calls` |
 | Ling 3 | `<tool_call>` | GLM's call with the required arguments in any order; text may follow the calls, up to `<\|role_end\|>` |

@@ -256,7 +256,7 @@ pub(crate) fn prompt_continuing_final_message(
             )));
         }
     }
-    let tags = format.and_then(|format| template.thought_tags(format));
+    let mut tags = format.and_then(|format| template.thought_tags(format));
     if tags.is_none() && !reasoning.is_empty() {
         return Err(unsupported_feature(
             "continue_final_message: the served model has no reasoning format, or its template \
@@ -268,6 +268,11 @@ pub(crate) fn prompt_continuing_final_message(
     let rendered = crate::prompt_from_messages(head, template, tools, extra)?;
     let generation_at = rendered.generation_at();
     let mut prompt = rendered.into_text();
+    if tags.is_some() {
+        // Which tag the effort of this request has, the prompt says.
+        let asked = format.map(|format| format.in_prompt(&prompt[generation_at..]));
+        tags = asked.and_then(|format| template.thought_tags(format));
+    }
     let lead = match mode {
         Continuation::Content if reasoning.is_empty() => {
             template.text_lead(&prompt[generation_at..])

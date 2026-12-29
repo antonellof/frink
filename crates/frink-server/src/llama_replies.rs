@@ -19,6 +19,7 @@ mod functionary;
 mod gemma;
 mod harmony;
 mod json_list;
+mod k2_horizon;
 mod kimi;
 mod lfm2;
 mod llama;

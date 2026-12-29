@@ -445,6 +445,7 @@ fn new_environment() -> minijinja::Environment<'static> {
     env.add_function("raise_exception", raise_exception);
     env.add_function("strftime_now", strftime_now);
     env.add_function("namespace", py_compat::namespace);
+    env.add_function("dict", py_compat::dict);
     env.add_filter("tojson", py_compat::tojson);
     env.add_filter("string", py_compat::string);
     env.set_formatter(py_compat::formatter);
