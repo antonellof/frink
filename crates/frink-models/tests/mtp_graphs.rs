@@ -140,11 +140,15 @@ fn a_position_shown_again_replaces_the_one_before() {
         let mut once = drafter(name, &target);
         once.observe_target(0, &GRAPH_PROMPT, &features);
         let pos = GRAPH_PROMPT.len();
-        assert_eq!(
-            again.draft_after(5, pos, 3),
-            once.draft_after(5, pos, 3),
-            "{name}"
-        );
+        let (again, once) = (again.draft_after(5, pos, 3), once.draft_after(5, pos, 3));
+        assert_eq!(once.len(), 3, "{name}");
+        // Seven rows in one batch and three in another: a CPU's kernels
+        // round by the batch's shape, so the scores may part by an ulp.
+        for (a, b) in again.iter().zip(&once) {
+            let near = (a.1 - b.1).abs() <= common::tolerance(SCORE_TOL);
+            assert!(a.0 == b.0 && near, "{name}: {again:?}, once {once:?}");
+        }
+        assert_eq!(again.len(), once.len(), "{name}");
     }
 }
 
