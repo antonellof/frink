@@ -1,0 +1,528 @@
+{
+  "text": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "one": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "text before": {
+    "whole": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "two": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    }
+  },
+  "two, no comma": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}} {\"get_weather\": {\"city\": \"Oslo\", \"days\": 3}}]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "Invalid diff: now finding less tool calls!"
+    }
+  },
+  "two blocks": {
+    "whole": {
+      "reasoning": "",
+      "content": "\n<|tools_prefix|>[{\"get_weather\": {\"city\": \"Oslo\", \"days\": 3}}]<|tools_suffix|>",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "\n<|tools_prefix|>[{\"get_weather\": {\"city\": \"Oslo\", \"days\": 3}}]<|tools_suffix|>",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "text after": {
+    "whole": {
+      "reasoning": "",
+      "content": "Done.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Done.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "space after": {
+    "whole": {
+      "reasoning": "",
+      "content": "\n",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "\n",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "spaces": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "not offered": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"nope\": {}}]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"nope\": {}}]<|tools_suffix|>",
+      "calls": []
+    }
+  },
+  "one offered, one not": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}}, {\"nope\": {}}]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "Invalid diff: now finding less tool calls!"
+    }
+  },
+  "no closer": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "no arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    }
+  },
+  "two keys": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}, \"ping\": {}}]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "Invalid diff: now finding less tool calls!"
+    }
+  },
+  "a name key": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}]<|tools_suffix|>",
+      "calls": []
+    }
+  },
+  "escapes": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\": \"a \\\"q\\\"\\n<|tools_suf\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\": \"a \\\"q\\\"\\n<|tools_suf\"}"
+        }
+      ]
+    }
+  },
+  "nested": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"obj\": {\"a\": \"x\"}, \"ok\": true}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"obj\": {\"a\": \"x\"}, \"ok\": true}"
+        }
+      ]
+    }
+  },
+  "no list": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>{\"get_weather\": {\"city\": \"Rome\"}}<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>{\"get_weather\": {\"city\": \"Rome\"}}<|tools_suffix|>",
+      "calls": []
+    }
+  },
+  "empty list": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[]<|tools_suffix|>",
+      "calls": []
+    }
+  },
+  "not json": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[get_weather(Rome)]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[get_weather(Rome)]<|tools_suffix|>",
+      "calls": []
+    }
+  },
+  "thought": {
+    "whole": {
+      "reasoning": "Hm.",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm.",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "thought, spaces": {
+    "whole": {
+      "reasoning": "\n Hm. \n",
+      "content": "\n\nHello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "\n Hm. \n",
+      "content": "\n\nHello.",
+      "calls": []
+    }
+  },
+  "thought and call": {
+    "whole": {
+      "reasoning": "Hm.",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "thought, text and call": {
+    "whole": {
+      "reasoning": "Hm.",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "Hm.",
+      "content": "Ok.",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "call in a thought": {
+    "whole": {
+      "reasoning": "Hm.<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}}]<|tools_suffix|>",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm.<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}}]<|tools_suffix|>",
+      "content": "",
+      "calls": []
+    }
+  },
+  "text, then a thought": {
+    "whole": {
+      "reasoning": "",
+      "content": "Ok.<|inner_prefix|>Hm.<|inner_suffix|>Done.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.<|inner_prefix|>Hm.<|inner_suffix|>Done.",
+      "calls": []
+    }
+  },
+  "open thought": {
+    "whole": {
+      "reasoning": "Hm.",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm.",
+      "content": "",
+      "calls": []
+    }
+  },
+  "one call allowed": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "no tools": {
+    "whole": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}}]<|tools_suffix|>",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<|tools_prefix|>[{\"get_weather\": {\"city\": \"Rome\"}}]<|tools_suffix|>",
+      "calls": []
+    }
+  },
+  "thought, no tools": {
+    "whole": {
+      "reasoning": "Hm.",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Hm.",
+      "content": "Hello.",
+      "calls": []
+    }
+  }
+}

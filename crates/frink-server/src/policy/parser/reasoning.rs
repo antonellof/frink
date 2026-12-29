@@ -106,6 +106,9 @@ pub enum ReasoningFormat {
     /// Apriel 1.6's: a sentence its generation prompt writes, up to
     /// `[BEGIN FINAL RESPONSE]`. Chosen by the template's text.
     Apriel,
+    /// Apertus 1.5's `<|inner_prefix|>` / `<|inner_suffix|>`. Chosen by the
+    /// template's text.
+    Apertus,
 }
 
 /// Around Apriel 1.6's thought. The first is the prompt's.
@@ -147,6 +150,7 @@ impl ReasoningFormat {
             ReasoningFormat::Ministral3 => "ministral3",
             ReasoningFormat::KimiK2 => "kimi_k2",
             ReasoningFormat::Apriel => "apriel",
+            ReasoningFormat::Apertus => "apertus1_5",
         }
     }
 
@@ -165,6 +169,7 @@ impl ReasoningFormat {
             "ministral3" => Some(ReasoningFormat::Ministral3),
             "kimi_k2" => Some(ReasoningFormat::KimiK2),
             "apriel" => Some(ReasoningFormat::Apriel),
+            "apertus1_5" => Some(ReasoningFormat::Apertus),
             _ => None,
         }
     }
@@ -311,7 +316,8 @@ impl ReasoningFormat {
             | ReasoningFormat::Gemma4
             | ReasoningFormat::Ministral3
             | ReasoningFormat::KimiK2
-            | ReasoningFormat::Apriel => {
+            | ReasoningFormat::Apriel
+            | ReasoningFormat::Apertus => {
                 let m = self.markers();
                 Some((m.start, m.end))
             }
@@ -387,6 +393,13 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+            },
+            ReasoningFormat::Apertus => Markers {
+                start: "<|inner_prefix|>",
+                end: "<|inner_suffix|>",
+                tool_starts: &[],
+                tool_ends: false,
+                exact: true,
             },
             // Read by `gemma::Thoughts`; this is for the prompt and the
             // budget.

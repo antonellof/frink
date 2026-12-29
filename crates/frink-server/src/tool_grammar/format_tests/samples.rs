@@ -263,6 +263,13 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
                        {\"city\":\"Rome\",\"days\":3}}",
                 near_miss: "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"days\"",
             },
+            Wrapper::Apertus | Wrapper::Apertus15 => Sample {
+                model: "Apertus-8B",
+                prose: "Let me look.",
+                call: "<|tools_prefix|>[{\"get_weather\": {\"city\":\"Rome\",\"days\":3}}]\
+                       <|tools_suffix|>",
+                near_miss: "<|tools_prefix|>[{\"get_weather\": {\"days\"",
+            },
         }),
 
         // Kimi K2, as `common/parsers/kimi-k2.cpp` reads a call.

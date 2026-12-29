@@ -34,6 +34,8 @@ pub(crate) fn of_reader(source: &str, own: &str) -> Option<String> {
         "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|><|START_THINKING|><|END_THINKING|><|START_TEXT|>"
     } else if (has("<|tool_list_start|>") && has("<|tool_list_end|>")) || has("List of tools: ") {
         "<|im_start|>assistant\n<think></think>"
+    } else if has("You are Apertus 1.5 Omni") && has("<|inner_prefix|>") {
+        "<|assistant_start|>"
     } else if is_deepseek_v4(source) {
         "<｜Assistant｜></think>"
     } else {

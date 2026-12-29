@@ -239,7 +239,12 @@ fn is_wrapped_call(text: &str, wrapper: Wrapper) -> bool {
         true => body.strip_prefix('[').and_then(|b| b.strip_suffix(']')),
         false => Some(body),
     };
-    call.is_some_and(|call| is_probe_call(call, "arguments"))
+    call.is_some_and(|call| match wrapper.is_keyed_by_name() {
+        true => serde_json::from_str::<Value>(call).is_ok_and(|call| {
+            call.as_object().is_some_and(|o| o.len() == 1) && call[PROBE_TOOLS[0]]["probe"] == "x"
+        }),
+        false => is_probe_call(call, "arguments"),
+    })
 }
 
 /// `{"name": …, "parameters": …}` with no marker of its own before it.

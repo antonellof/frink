@@ -24,6 +24,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Tool calls of GigaChat 3 and 3.1** (#898): read back from the reply, and
   held to their schema under `tool_choice: "auto"` with llama.cpp's grammar.
   A GigaChat 3 turn stopped before the call it was about to make.
+- **Tool calls of Apertus 8B and 1.5, and the thoughts of 1.5** (#898): both
+  read back and held to their schema as above. A thought of 1.5 arrives as
+  `reasoning_content`, and a message that has one can be continued.
 
 ## [0.84.0] - 2026-12-29
 

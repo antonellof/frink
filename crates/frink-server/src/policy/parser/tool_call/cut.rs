@@ -315,7 +315,11 @@ impl ToolCallParser {
                 rest = &rest[end..];
                 continue;
             }
-            return match json_call(rest) {
+            let read = match self.keyed_by_name() {
+                true => self.keyed_call(rest),
+                false => json_call(rest),
+            };
+            return match read {
                 // After a call, what the list ends with.
                 Err(()) if calls.len() > first => Tail::Read,
                 Err(()) => Tail::Text,
@@ -333,6 +337,25 @@ impl ToolCallParser {
                 }
             };
         }
+    }
+
+    /// [`json_call`] for `{"name": {…}}`. Upstream's reader of Apertus 1.5
+    /// takes the name with its colon, the other as soon as it is a tool's.
+    fn keyed_call(&self, text: &str) -> Result<Option<(String, String, Option<String>)>, ()> {
+        let rest = text.strip_prefix('{').ok_or(())?.trim_start();
+        if !rest.is_empty() && !rest.starts_with('"') {
+            return Err(());
+        }
+        let (key, whole) = json_prefix(rest);
+        let after = rest[key.len()..].trim_start();
+        if !whole || after.is_empty() {
+            let name = key.trim_matches('"');
+            let named = !self.keeps_what_is_no_call() && self.known(name);
+            return Ok(named.then(|| (name.to_string(), open_object(""), None)));
+        }
+        let value = after.strip_prefix(':').ok_or(())?.trim_start();
+        let name = serde_json::from_str::<String>(key).map_err(|_| ())?;
+        Ok(Some((name, open_object(json_prefix(value).0), None)))
     }
 
     /// Whether `body` ends before the name of its first call.

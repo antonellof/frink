@@ -1324,6 +1324,20 @@ with commas between them under `parallel_tool_calls`. Both are held to
 llama.cpp's grammar. Where llama.cpp's parser fails or drops a call with an
 `id`, or with the arguments before the name, frink returns it.
 
+### Apertus
+
+Apertus 8B and 1.5 name the tool by the key of its arguments:
+`<|tools_prefix|>[{"get_weather": {…}}]<|tools_suffix|>`. Both are held to
+llama.cpp's grammar, under which 1.5 may end its turn without the closer.
+
+- 1.5 thinks between `<|inner_prefix|>` and `<|inner_suffix|>`, returned as
+  `reasoning_content` with the space the model wrote. A call inside the
+  thought is part of it, as in llama.cpp, and a thought can be continued. On
+  the 8B model neither server takes a thought apart.
+- 1.5's reply is read as llama.cpp reads it: one list of calls, and a list
+  with anything else in it stays `content`. Where llama.cpp fails such a
+  reply of the 8B model, frink returns the text and the calls in it.
+
 ### Functionary v3.1 and Solar Open
 
 Functionary v3.1 writes `<function=name>{...}</function>`, read and enforced
@@ -1390,7 +1404,7 @@ census:
   thought between (`deviation:continued-thought-refused`). llama-server
   drops the thought on a template that shows none (Llama 3, Qwen2.5,
   Qwen3-Coder). On families whose thoughts frink does not write back
-  (Cohere, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS, Apriel) it continues it.
+  (Cohere, LFM2 without `<think>`, Kimi K2 Instruct, Granite 3.3, Apertus 8B, Seed-OSS, Apriel) it continues it.
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).
@@ -1433,6 +1447,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>[name(key=value)]<\|tool_call_end\|>`, see [above](#lfm2-and-lfm25) |
 | Functionary v3.1 | `<function=name>{…}</function>` |
+| Apertus 8B and 1.5 | `<\|tools_prefix\|>[{"name": {…}}, …]<\|tools_suffix\|>`; see [above](#apertus) |
 | GigaChat 3 | `<\|message_sep\|>`, an empty line, `function call<\|role_sep\|>`, a newline and `{"name": …, "arguments": {…}}`; see [above](#gigachat-3-and-31) |
 | GigaChat 3.1 | `<\|function_call\|>{"name": …, "arguments": {…}}` |
 | MiniCPM5 | `<function name="name"><param name="k">v</param>…</function>`, one after the other; a text value may be `<![CDATA[…]]>`, which may hold `</param>` |
@@ -1469,7 +1484,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   `response.output_item.added` then
   `response.function_call_arguments.delta`.
 - The JSON-payload families (Hermes, Llama 3, Mistral, Apriel, Nemotron
-  Nano v2, MiniMax-M1, GigaChat, MiniMax-M3, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
+  Nano v2, MiniMax-M1, GigaChat, Apertus, MiniMax-M3, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
@@ -1979,6 +1994,7 @@ llama.cpp's own rule:
 | Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>` | the list of calls [above](#lfm2-and-lfm25), several with `parallel_tool_calls`. An argument the schema calls a string is a quoted one; nothing else of the schema is enforced, and a tool that was not offered may be named |
 | Functionary v3.1 | `<function=` | `NAME>`, the arguments and `</function>`, repeated with `parallel_tool_calls` |
+| Apertus 8B and 1.5 | `<\|tools_prefix\|>` | a list of `{"name": {…}}` and the closer, which 1.5 may leave out, more than one with `parallel_tool_calls` |
 | GigaChat 3 | the whole opener [above](#gigachat-3-and-31) | one call |
 | GigaChat 3.1 | `<\|function_call\|>` | the call, several with commas between them with `parallel_tool_calls` |
 | MiniCPM5 | `<function` | ` name="NAME">`, the arguments in any order (as in llama.cpp, a required one may be missing) and `</function>`, repeated with `parallel_tool_calls` |
@@ -2021,7 +2037,7 @@ llama-server constrains them:
 - Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
   first token, with the free text written into it.
 - Templates whose calls frink does not read, such as Hy3,
-  Kimi K3, Command R and Apertus.
+  Kimi K3 and Command R.
 
 CI compares these rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
