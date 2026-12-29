@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/qwen4exp_mtp_tiny.gguf
+config: REFUSED: architecture 'qwen4exp' cannot use the generic Decoder: use load_qwen4exp_engine_from_path / ServedEngine::Qwen4exp (frink_models::models::qwen4exp): Qwen3.5's layers under gated residual streams, block-sparse attention and an n-gram table, which the generic GQA Decoder has no form of
