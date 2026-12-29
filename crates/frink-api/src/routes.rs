@@ -189,6 +189,10 @@ pub const ADMIN_TASKS: &str = "/admin/tasks";
 /// with [`admin_task_cancel`].
 pub const ADMIN_TASK_CANCEL: &str = "/admin/tasks/{task_id}/cancel";
 
+/// The machine this server runs on, and the model families it serves: what
+/// a client needs to say whether a model it finds would run here.
+pub const ADMIN_HOST: &str = "/admin/host";
+
 /// Counters, uptime, and the recent-request ring buffer.
 pub const ADMIN_STATS: &str = "/admin/stats";
 
@@ -317,6 +321,7 @@ pub const ALL: &[&str] = &[
     IS_SLEEPING,
     ADMIN_DOWNLOAD,
     ADMIN_TASKS,
+    ADMIN_HOST,
     ADMIN_STATS,
     V1_RESPONSES,
     V1_STATS,

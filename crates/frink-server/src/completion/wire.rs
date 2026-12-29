@@ -57,7 +57,7 @@ pub(super) fn stopping_word(finish: &FinishReason) -> &str {
 /// `predicted_per_second` are already llama.cpp's own names in
 /// `frink_api::Usage`. A timing this server did not measure is `null`
 /// rather than `0`, which would read as instantaneous.
-pub(super) fn timings(usage: &frink_api::Usage) -> Value {
+pub(crate) fn timings(usage: &frink_api::Usage) -> Value {
     let per_token = |ms: Option<f64>, n: usize| match (ms, n) {
         (Some(ms), n) if n > 0 => json!(ms / n as f64),
         _ => Value::Null,

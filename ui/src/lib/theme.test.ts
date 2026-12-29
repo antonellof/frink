@@ -5,8 +5,8 @@
 // theme and not the other renders as an unresolved `var()` (transparent,
 // in exactly one theme, on exactly one screen); a `--color-*` pointing at
 // a token that was renamed emits no CSS at all, so the utility class just
-// stops working; and a hue creeping back into the neutral ramp is
-// invisible in a diff of oklch triples but is the entire brief.
+// stops working; and a second hue creeping into the page is invisible in
+// a diff of oklch triples.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ const css = readFileSync(
   "utf8",
 );
 
-/** The tokens allowed to carry chroma, and what each one names. */
+/** The tokens that name a state. */
 const SEMANTIC = ["ok", "ok-soft", "warn", "warn-soft", "err", "err-soft"];
 
 /** `--name: value` pairs from one brace-delimited block. */
@@ -59,24 +59,23 @@ test("every Tailwind colour points at a token that exists", () => {
   }
 });
 
-test("the neutral ramp is hueless — nothing carries a brand colour", () => {
-  // This is the user-visible rule: chroma means "a state", and nothing
-  // else. If a fourth hue is ever wanted, it has to answer what state it
-  // names, and be added to SEMANTIC on purpose.
+test("the neutrals stay near grey, and only the ink is the brand's blue", () => {
   for (const [theme, tokens] of [
     ["light", light],
     ["dark", dark],
   ] as const) {
     for (const [name, value] of tokens) {
-      const oklch = /^oklch\(\s*[\d.]+\s+([\d.]+)\s/.exec(value);
+      const oklch = /^oklch\(\s*[\d.]+\s+([\d.]+)\s+([\d.]+)/.exec(value);
       if (!oklch) continue;
-      const chroma = Number(oklch[1]);
-      const semantic = SEMANTIC.includes(name.slice(2));
-      if (semantic) {
-        assert.ok(chroma > 0, `${theme} ${name} lost its hue: ${value}`);
-      } else {
-        assert.equal(chroma, 0, `${theme} ${name} carries a hue: ${value}`);
+      const [chroma, hue] = [Number(oklch[1]), Number(oklch[2])];
+      const at = `${theme} ${name}: ${value}`;
+      if (SEMANTIC.includes(name.slice(2))) {
+        assert.ok(chroma > 0 && (hue < 200 || hue > 260), `a state in the brand's blue. ${at}`);
+        continue;
       }
+      const brand = /^--(ink|select)/.test(name);
+      assert.ok(chroma <= (brand ? 0.11 : 0.045), `too loud. ${at}`);
+      assert.ok(chroma === 0 || (hue >= 210 && hue <= 245), `another hue. ${at}`);
     }
   }
 });

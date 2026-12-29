@@ -57,6 +57,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Titles written by the model** (#1068), off by default, in Settings.
 - **An answer goes on when you open another chat or screen** (#1068). It is
   saved in its chat, or picked up where it is when you come back.
+- **Studio finds models** (#1068): Explore, on the Models page, searches Hugging
+  Face or takes a link, and shows what fits in the machine's memory, the best
+  build for it and a speed judged by the answers it has given.
+- **Studio has a new look** (#1068), in the logo's blue, and Connect has the
+  settings for Claude Code, Codex, OpenCode and other tools.
+- **`GET /admin/host`** (#1068): the machine's processor, memory and free disk, and
+  the model families the build serves.
+- **`return_progress` and `timings_per_token` on a chat stream** (#1068), in
+  llama.cpp's shape. Studio shows how far a long prompt is and the speed of an
+  answer while it is written.
 - **`reasoning_control` and `POST /v1/chat/completions/control`** (#1068),
   llama.cpp's way to end the thinking of a running answer. Studio has it as
   "Answer now".

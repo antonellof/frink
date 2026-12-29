@@ -22,6 +22,7 @@
 // Route strings mirror `frink_api::routes` one-for-one. Keeping them
 // in a single object means a rename shows up here as one diff rather
 // than as a scattering of string literals.
+import { rateOf, type PromptProgress } from "./live-answer.ts";
 
 export const routes = {
   health: "/health",
@@ -49,6 +50,7 @@ export const routes = {
   adminModelsUnload: "/admin/models/unload",
   adminDownload: "/admin/download",
   adminTasks: "/admin/tasks",
+  adminHost: "/admin/host",
   adminStats: "/admin/stats",
   adminTaskCancel: (taskId: string) =>
     `/admin/tasks/${encodeURIComponent(taskId)}/cancel`,
@@ -377,6 +379,9 @@ export type ChatRequest = {
   reasoning_budget_tokens?: number;
   /** llama.cpp's: allows `endThought` on this stream. */
   reasoning_control?: boolean;
+  /** Report how far the prompt is, and the speed with every token. */
+  return_progress?: boolean;
+  timings_per_token?: boolean;
   /**
    * llama.cpp's field: render the trailing assistant message as a turn
    * still being written, so the model carries on from where it stopped
@@ -397,6 +402,8 @@ export type ChatRequest = {
 type StreamChunk = {
   request_id?: string;
   usage?: Usage;
+  prompt_progress?: PromptProgress;
+  timings?: { predicted_n?: number; predicted_per_second?: number };
   choices?: {
     finish_reason?: string | null;
     delta?: {
@@ -443,6 +450,10 @@ export type StreamHandlers = {
    */
   onReasoning?: (text: string) => void;
   onRequestId?: (id: string) => void;
+  /** How far the prompt is, of a request with `return_progress`. */
+  onProgress?: (progress: PromptProgress) => void;
+  /** Tokens a second so far, of one with `timings_per_token`. */
+  onRate?: (rate: number) => void;
   onStall?: (ms: number | null) => void;
   onTransport?: (transport: Transport) => void;
   stallMs?: number;
@@ -522,6 +533,9 @@ function applyEvent(
     handlers.onRequestId?.(chunk.request_id);
   }
   if (chunk.usage) state.usage = chunk.usage;
+  if (chunk.prompt_progress) handlers.onProgress?.(chunk.prompt_progress);
+  const rate = chunk.timings && rateOf(chunk.timings);
+  if (rate) handlers.onRate?.(rate);
   const choice = chunk.choices?.[0];
   if (choice?.finish_reason) state.finishReason = choice.finish_reason;
   // Reasoning first, because that is the order the server sends it in

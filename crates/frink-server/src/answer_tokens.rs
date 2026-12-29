@@ -185,6 +185,9 @@ impl AnswerTokens {
         if let Some(feed) = &ctx.params.serving {
             feed.decoded(1);
         }
+        if let Some(live) = &ctx.params.live {
+            live.token();
+        }
     }
 
     /// Everything the matcher and the decoder were still holding.

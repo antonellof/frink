@@ -218,4 +218,16 @@ pub(crate) struct ChatCompletionChunk {
     /// `finish_reason`), mirroring OpenAI's stream `usage` shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) usage: Option<generate::Usage>,
+    #[serde(flatten)]
+    pub(crate) live: ChunkLive,
+}
+
+/// What llama.cpp's `return_progress` and `timings_per_token` add to a
+/// chunk.
+#[derive(Default, Serialize)]
+pub(crate) struct ChunkLive {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_progress: Option<frink_api::PromptProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) timings: Option<serde_json::Value>,
 }

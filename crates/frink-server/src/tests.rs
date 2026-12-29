@@ -4,6 +4,7 @@ use frink_models::config::test_dense_fixture;
 mod cache_and_sessions;
 mod chat_fields;
 mod decode_paths;
+mod live_stream;
 mod model_lifecycle;
 mod native_wire;
 mod request_log;
@@ -52,6 +53,7 @@ pub(crate) fn greedy_params(max_tokens: usize) -> GenerationParams {
         grammar_type: crate::grammar_request::GrammarType::User,
         cancel: None,
         serving: None,
+        live: None,
         ignore_eos: false,
         reasoning_budget: crate::reasoning_budget::ReasoningBudget::Unrestricted,
         lora: None,

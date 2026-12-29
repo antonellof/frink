@@ -23,6 +23,7 @@ import {
   toAttachments,
   toPart,
 } from "./attachments.ts";
+import { LIVE_KEY } from "./live-answer.ts";
 import { readThought, THOUGHT_KEY, type Thought } from "./thought.ts";
 
 export type ConversationRole = "user" | "assistant" | "system";
@@ -313,7 +314,7 @@ export function pendingAppend(
     reachable.add(message.id);
     const reasoning = plainReasoning(message.content);
     const { metadata: rest, thoughtMs } = liftThought(message.metadata);
-    const metadata = withAttached(withOutcome(rest, message), message);
+    const metadata = withAttached(withOutcome(withoutLive(rest), message), message);
     messages.push({
       id: message.id,
       parent_id: parentId,
@@ -367,6 +368,15 @@ function liftThought(metadata: Record<string, unknown> | undefined): {
     metadata: { ...metadata, custom },
     thoughtMs: thought.state === "done" ? thought.ms : undefined,
   };
+}
+
+/** Without what was said while the answer was coming: a stopped one still
+ * carries it. */
+function withoutLive(metadata: Record<string, unknown> | undefined) {
+  const custom = metadata?.custom as Record<string, unknown> | undefined;
+  if (!custom || !(LIVE_KEY in custom)) return metadata;
+  const { [LIVE_KEY]: _live, ...rest } = custom;
+  return { ...metadata, custom: rest };
 }
 
 /** The outcome of an answer that was stopped, written down: the status

@@ -357,6 +357,14 @@ pub(crate) struct ChatCompletionRequest {
     /// value is a 400 naming the field. See [`crate::reasoning_budget`].
     #[serde(default, alias = "thinking_budget_tokens")]
     pub(crate) reasoning_budget_tokens: Option<reasoning_budget::BudgetTokens>,
+    /// llama.cpp's `return_progress`: a stream says how much of the prompt
+    /// is done, from before its first token.
+    #[serde(default)]
+    pub(crate) return_progress: Option<bool>,
+    /// llama.cpp's `timings_per_token`: each chunk of a stream carries the
+    /// `timings` so far.
+    #[serde(default)]
+    pub(crate) timings_per_token: Option<bool>,
     /// llama.cpp's `reasoning_control`: lets
     /// `POST /v1/chat/completions/control` end the thought of this stream.
     #[serde(default)]

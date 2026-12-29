@@ -251,6 +251,8 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // what they are: the same request answers identically whether
         // or not anything is counting.
         serving: _,
+        // NOT KEYED, for the same reason.
+        live: _,
         ignore_eos,
         reasoning_budget,
         lora,
@@ -669,6 +671,7 @@ mod tests {
             grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
+            live: None,
             ignore_eos: false,
             reasoning_budget: crate::reasoning_budget::ReasoningBudget::Unrestricted,
             lora: None,

@@ -64,6 +64,7 @@ fn batch_refusal(params: &GenerationParams) -> Option<String> {
         // and what is reported of it.
         reports: _,
         serving: _,
+        live: _,
         // The scheduler's own: admission, preemption, aborts, the prefix
         // tree.
         max_tokens: _,

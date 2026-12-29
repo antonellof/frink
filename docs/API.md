@@ -48,6 +48,7 @@ implement it), with a message that names the field or the problem.
 | `POST /admin/models/load` · `POST /admin/models/unload` | Swap or drop the served model. A load is a background task |
 | `POST /admin/download` | Fetch one `.gguf` from the Hugging Face Hub into the model directory, as a background task |
 | `GET /admin/tasks` · `POST /admin/tasks/{task_id}/cancel` | List background tasks, or ask one to stop |
+| `GET /admin/host` | The machine, and the model families this build serves |
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
@@ -124,6 +125,8 @@ carries no keys decodes greedily.
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
 | `reasoning_effort` | Supported, passed to the template as sent (as llama-server); `none`/`off` turn thinking off, and `on`/`adaptive` select those states where the template has them. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
 | `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name; on Inkling the thinking block stays in `content` with its own two markers, as llama.cpp keeps it. Also accepted at the top level of a `/v1/responses` body |
+| `return_progress` | llama.cpp's: a stream starts with chunks that carry `prompt_progress` (`total`, `cache`, `processed`, `time_ms`). A batched server (`-np`) reports every 128 tokens or more; otherwise once before the prompt and once after, and after each batch when `-b` is set. No effect without `stream: true` |
+| `timings_per_token` | llama.cpp's: every chunk with a token carries `timings` so far. No effect without `stream: true` |
 | `reasoning_control` | llama.cpp's: lets `POST /v1/chat/completions/control` end this stream's thought. No effect without `stream: true` |
 | `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000. There `adaptive`, what Claude Code sends, leaves the template's default, and `output_config.effort` is `reasoning_effort` |
@@ -441,6 +444,7 @@ are defined in the `frink-api` crate.
 | `POST /admin/download` `{"repo":"…","file":"*.gguf"}` | `202 {"task_id":"…"}` |
 | `GET /admin/tasks` | every task, newest last |
 | `POST /admin/tasks/{task_id}/cancel` | `200 {"ok":true}` |
+| `GET /admin/host` | `processor`, `gpu`, `memory_bytes`, `gpu_memory_bytes` (what Metal is willing to hold, a share of the memory; null on other builds), `free_disk_bytes` where downloads go, and `architectures`, every text family with an engine by its `general.architecture`. What the platform does not say is null |
 | `GET /admin/stats` | counters and the recent-request ring |
 
 `POST /sleep`, `POST /wake_up` and `GET /is_sleeping` sit at the root,

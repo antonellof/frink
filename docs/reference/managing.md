@@ -27,6 +27,7 @@ not, why.
 | `POST /admin/download` | `{"repo": "Qwen/Qwen3-0.6B-GGUF", "file": "*Q8_0.gguf"}` | Downloads a file into the folder |
 | `GET /admin/tasks` | | Shows loads and downloads, with their progress |
 | `POST /admin/tasks/{task_id}/cancel` | | Stops one |
+| `GET /admin/host` | | Shows the memory, the free disk and the model families it can run |
 
 A load and a download answer at once with a `task_id`, and go on by themselves. Requests
 already running finish on the old model.

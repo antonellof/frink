@@ -687,6 +687,7 @@ pub async fn completions(
         stop_token_ids: Vec::new(),
         cancel: None,
         serving: None,
+        live: None,
         ignore_eos: defaults.request.ignore_eos(req.ignore_eos),
         // A raw completion has no reasoning format (`reasoning: None`
         // above), so there is no block for a budget to bound.

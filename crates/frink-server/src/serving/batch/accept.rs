@@ -193,7 +193,7 @@ pub(super) fn accept(
         None => PrefillState::new(Arc::clone(decoder), &run, chunk_size),
     };
     let answer = answer.unwrap_or_else(|| Answer::fresh(&params, reported_prompt, cached_tokens));
-    Accepted::Prefill(Box::new(Prefill {
+    let prefill = Box::new(Prefill {
         state,
         params,
         stop_tokens,
@@ -203,5 +203,7 @@ pub(super) fn accept(
         lifetime_blocks: blocks,
         answer,
         drafter: None,
-    }))
+    });
+    prefill.report_progress();
+    Accepted::Prefill(prefill)
 }

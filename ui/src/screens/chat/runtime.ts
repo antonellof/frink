@@ -11,6 +11,7 @@
 // deltas of the stream, which `usage` does not measure and only the
 // stream's consumer can.
 
+import { LIVE_KEY, type Live } from "@/lib/live-answer";
 import { useState } from "react";
 import {
   useLocalRuntime,
@@ -365,7 +366,7 @@ function answers(deps: RunDeps) {
       // Two queues drained in sequence would be two structures that
       // have to agree about ordering, and they would disagree the first
       // time a model interleaved thinking with its answer.
-      const tokens = pump<{ kind: "text" | "reasoning"; text: string }>();
+      const tokens = pump<{ kind: "text" | "reasoning"; text: string } | { kind: "live"; live: Live }>();
       let requestId: string | null = null;
       let result: StreamResult | null = null;
       let failure: unknown = null;
@@ -386,6 +387,8 @@ function answers(deps: RunDeps) {
           ...samplingToWire(cut ? { ...sampling, maxTokens: null } : sampling),
           ...deps.think(),
           ...(deps.thinks() ? { reasoning_control: true } : {}),
+          return_progress: true,
+          timings_per_token: true,
           ...customFields(prefs().customJson).fields,
           ...(resume ? { continue_final_message: true } : {}),
         },
@@ -399,6 +402,8 @@ function answers(deps: RunDeps) {
             nameRun(run, id);
             live.add(id);
           },
+          onProgress: (prompt) => tokens.push({ kind: "live", live: { prompt } }),
+          onRate: (rate) => tokens.push({ kind: "live", live: { rate } }),
           onToken: (token) => tokens.push({ kind: "text", text: token }),
           onReasoning: (token) =>
             tokens.push({ kind: "reasoning", text: token }),
@@ -420,6 +425,7 @@ function answers(deps: RunDeps) {
 
       let text = resume?.text ?? "";
       let reasoning = resume?.reasoning ?? "";
+      let now: Live = {};
       // Thinking is shown ABOVE the answer, which is also the order it
       // arrives in. An empty part is never emitted: a model that does
       // not think must not grow an empty block, and an answer that has
@@ -460,14 +466,18 @@ function answers(deps: RunDeps) {
 
       try {
         for await (const chunk of tokens.drain()) {
-          if (chunk.kind === "reasoning") {
+          if (chunk.kind === "live") {
+            now = chunk.live;
+            // A speed comes with a token, whose update shows it.
+            if (now.rate) continue;
+          } else if (chunk.kind === "reasoning") {
             reasoning += chunk.text;
             thoughtStarts();
           } else {
             text += chunk.text;
             thoughtEnds();
           }
-          yield { content: parts(), metadata: { custom: custom() } };
+          yield { content: parts(), metadata: { custom: custom({ [LIVE_KEY]: now }) } };
         }
         await task;
       } finally {
