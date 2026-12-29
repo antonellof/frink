@@ -43,14 +43,14 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
  *
  * A window, not a menu on the button: the button is in the middle of a new
  * chat, and the list is taller than the room above it. It says that a swap
- * is for everyone the server answers. The button shows a spinner with the
- * target's name until the server has a verdict, also after the window is
- * closed (`use-models.ts`).
+ * is for everyone the server answers. It stays open when a model is picked:
+ * the row shows the load and its verdict, and so does the button when the
+ * window is closed before that (`use-models.ts`).
  */
 export function ModelSwitcher({
   active,
   open,
-  onOpenChange: setOpen,
+  onOpenChange,
   images,
   imageOn,
   onImage,
@@ -65,10 +65,11 @@ export function ModelSwitcher({
   onImage: (on: boolean) => void;
 }) {
   const { inventory, unsupported, loading, error, refresh, swap } = useModelsContext();
-  // Controlled, so that picking an entry closes the window: the
-  // button carries the spinner from there on, and an error re-opens
-  // nothing -- it is shown the next time it is opened.
   const [query, setQuery] = useState("");
+  const kept = useSyncExternalStore(onMarksChange, marks);
+  // As it was on opening: a pick must not move the rows under the pointer.
+  const [recent, setRecent] = useState(kept.recent);
+  if (!open && recent !== kept.recent) setRecent(kept.recent);
   useEffect(() => {
     if (open) void refresh();
   }, [open, refresh]);
@@ -85,19 +86,17 @@ export function ModelSwitcher({
       live = false;
     };
   }, [images, open, imageOn]);
-  const kept = useSyncExternalStore(onMarksChange, marks);
   const files = inventory?.models ?? [];
   const models = files.filter(canChat);
-  const sections = menuSections(models, kept, inventory?.active, query);
+  const sections = menuSections(models, { ...kept, recent }, inventory?.active, query);
 
   const pick = (id: string) => {
     onImage(false);
-    if (id === inventory?.active) setOpen(false);
-    else void swap(id, () => setOpen(false));
+    if (id !== inventory?.active) void swap(id);
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Trigger asChild>
         <button
           type="button"
@@ -183,15 +182,17 @@ export function ModelSwitcher({
                       // The server's own view, so a load started by another
                       // client shows here too, not only one begun here.
                       const isLoading = entry.id === loading || entry.state === "loading";
+                      const busy = !!loading || isLoading;
                       return (
                         <li key={entry.id}>
                           <button
                             type="button"
                             data-row
                             aria-current={isActive || undefined}
-                            disabled={!!loading || isLoading}
-                            onClick={() => pick(entry.id)}
-                            className={cn(ROW, isActive && "bg-inset")}
+                            // Not `disabled`: the row picked keeps the focus.
+                            aria-disabled={busy || undefined}
+                            onClick={() => !busy && pick(entry.id)}
+                            className={cn(ROW, isActive && "bg-inset", busy && !isLoading && "opacity-50")}
                           >
                             {isLoading ? (
                               <Loader2 className="size-4 shrink-0 animate-spin" />
@@ -241,10 +242,7 @@ export function ModelSwitcher({
                 data-row
                 disabled={!imageModel}
                 aria-pressed={imageOn}
-                onClick={() => {
-                  onImage(true);
-                  setOpen(false);
-                }}
+                onClick={() => onImage(true)}
                 className={cn(ROW, imageOn && "bg-inset")}
               >
                 {imageOn ? (
@@ -266,7 +264,7 @@ export function ModelSwitcher({
           </div>
 
           <div className="shrink-0 border-t border-line px-5 py-3 text-xs text-faint">
-            {error ? <p className="mb-2 rounded-lg bg-err-soft px-2.5 py-2 text-err">{error}</p> : null}
+            {error ? <p role="alert" className="mb-2 rounded-lg bg-err-soft px-2.5 py-2 text-err">{error}</p> : null}
             Changing the model changes it for everyone this server answers.
           </div>
         </Dialog.Content>

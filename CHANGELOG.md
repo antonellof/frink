@@ -48,6 +48,7 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   ticked chats can be pinned, archived and grouped together, an answer being
   written in another chat can be stopped from the sidebar, and keys rename or
   delete the open chat and open the models (#1068).
+- Studio's model list stays open when a model is picked, and shows it load (#1068).
 - Studio shows the icon of a model's maker, from Hugging Face, which is told the
   maker and not the model. "Icons of model makers" in Settings turns it off (#1068).
 - In Studio, images and diagrams can be zoomed and moved, an attached text file
