@@ -3,7 +3,8 @@
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { fitWithin, MAX_IMAGE_SIDE, MAX_PDF_PAGES, pageText } from "@/lib/attachments";
+import { MAX_PDF_PAGES, pagePixels, pageText } from "@/lib/attachments";
+import { prefs } from "@/lib/prefs";
 
 const JPEG_QUALITY = 0.85;
 
@@ -47,8 +48,7 @@ export async function openPdf(file: File): Promise<Pdf> {
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n);
         const { width, height } = page.getViewport({ scale: 1 });
-        // Two pixels a point is 144 to the inch: small print stays readable.
-        const size = fitWithin(width * 2, height * 2, MAX_IMAGE_SIDE);
+        const size = pagePixels(width, height, prefs().pdfDpi);
         const canvas = document.createElement("canvas");
         canvas.width = size.width;
         canvas.height = size.height;

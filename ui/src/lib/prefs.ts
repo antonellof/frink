@@ -13,8 +13,15 @@ export type Prefs = {
   pasteAsFileChars: number;
   /** Send a PDF as pictures of its pages, to a model that reads images. */
   pdfAsImages: boolean;
+  /** Pixels to the inch of those pictures. */
+  pdfDpi: number;
   /** Have the model name a new chat, instead of using its first line. */
   modelTitles: boolean;
+  /** What asks for a title and for a summary; empty, Studio's own words. */
+  titlePrompt: string;
+  summaryPrompt: string;
+  /** Seconds a tool server has for one call. 0 waits as long as it takes. */
+  mcpSeconds: number;
   /** Summarise a chat by itself when its context is nearly full. */
   autoCompact: boolean;
   /** Fields added to every request, as a JSON object. */
@@ -33,13 +40,24 @@ export const DEFAULT_PREFS: Prefs = {
   sendThoughts: false,
   pasteAsFileChars: 3000,
   pdfAsImages: false,
+  pdfDpi: 144,
   modelTitles: false,
+  titlePrompt: "",
+  summaryPrompt: "",
+  mcpSeconds: 300,
   autoCompact: false,
   customJson: "",
   toolsJson: "",
   customCss: "",
   makerIcons: true,
 };
+
+/** The numbers here, and where each has to lie. */
+export const RANGES = {
+  pasteAsFileChars: { min: 0, max: Infinity },
+  pdfDpi: { min: 72, max: 216 },
+  mcpSeconds: { min: 0, max: 86_400 },
+} as const;
 
 const KEY = "frink.studio.prefs.v1";
 
@@ -51,8 +69,10 @@ export function parsePrefs(value: unknown): Prefs {
     if (typeof given[key] === typeof fallback) out[key] = given[key];
   }
   const prefs = out as Prefs;
-  const chars = Math.round(prefs.pasteAsFileChars);
-  prefs.pasteAsFileChars = chars >= 0 ? chars : DEFAULT_PREFS.pasteAsFileChars;
+  for (const key of Object.keys(RANGES) as (keyof typeof RANGES)[]) {
+    const n = Math.round(prefs[key]);
+    prefs[key] = n >= RANGES[key].min && n <= RANGES[key].max ? n : DEFAULT_PREFS[key];
+  }
   return prefs;
 }
 

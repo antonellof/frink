@@ -39,7 +39,8 @@ Models carry their maker's icon. Hugging Face serves it, so it learns which make
 models you have; "Icons of model makers" in Settings turns that off.
 
 **Settings**, at the bottom of the sidebar, has the theme, the system prompt, the
-samplers, and a file to move all of it to another browser. The sun or moon beside it
+samplers, and a file to move all of it to another browser. A dot marks what you
+changed, and the arrow beside it takes the default back. The sun or moon beside it
 changes between light and dark.
 
 ### Tools
@@ -74,7 +75,8 @@ the memory back.
 **Explore** searches Hugging Face, or takes a link to a model there. Each model shows
 its size, whether it fits in the server's memory, and the best build for it. *Est.
 tok/s* appears once a model has answered on this machine: it is judged by that speed
-and the size of the file, so it is a rough guide. The search goes from your browser to
+and the size of the file, so it is a rough guide. Press a model for its builds and
+the description its publisher wrote. The search goes from your browser to
 Hugging Face, which sees the words and nothing of your chats.
 
 ## Activity and Connect

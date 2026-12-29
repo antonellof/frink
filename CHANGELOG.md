@@ -52,6 +52,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   ticked chats can be pinned, archived and grouped together, an answer being
   written in another chat can be stopped from the sidebar, and keys rename or
   delete the open chat and open the models (#1068).
+- Studio's settings mark what was changed, and add the words that ask for a title
+  and for a summary, the sharpness of PDF pages sent as images, and a time limit
+  for tool servers: a call now ends after 300 seconds, and 0 waits for ever (#1068).
+- Studio's Explore shows the description of a model, without its pictures (#1068).
 - In Studio's Explore, a press anywhere on a model shows its builds (#1068).
 - Studio shows the icon of a model's maker, from Hugging Face, which is told the
   maker and not the model. "Icons of model makers" in Settings turns it off (#1068).

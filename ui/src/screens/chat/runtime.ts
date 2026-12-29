@@ -352,7 +352,7 @@ function answers(deps: RunDeps) {
       if (cut) {
         const older = historyToWire(cut.older);
         wire.push(...shorten(older, summaryShare(older, whole, contextTokens(messages), deps.context())));
-        wire.push({ role: "user", content: SUMMARY_REQUEST });
+        wire.push({ role: "user", content: prefs().summaryPrompt.trim() || SUMMARY_REQUEST });
         // Marked before the first token, so it never looks like an answer.
         yield { content: [], metadata: { custom: { [COMPACTED_KEY]: cut.keeps } } };
       } else {

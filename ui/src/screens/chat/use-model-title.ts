@@ -38,7 +38,7 @@ export function useModelTitle(
     if (!question || !answer || !isFirstLine(chat.title, question)) return;
     postJson<Answer>(routes.chatCompletions, {
       model: modelId,
-      messages: [{ role: "user", content: titleRequest(question, answer) }],
+      messages: [{ role: "user", content: titleRequest(question, answer, prefs().titlePrompt) }],
       temperature: 0,
       max_tokens: 400,
       // As little thinking as the model has: the one after the default.
