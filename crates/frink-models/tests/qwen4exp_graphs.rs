@@ -184,7 +184,23 @@ fn zz_diagnose_the_hosts_products() {
             std::is_x86_feature_detected!("avx512f")
         );
     }
-    for bits in 0..8u8 {
+    let grid = || {
+        (0x3a80_0000u32..0x4180_0000)
+            .step_by(101)
+            .map(f32::from_bits)
+    };
+    let off: Vec<f32> = grid()
+        .filter(|x| x.ln_1p() != f64::from(*x).ln_1p() as f32)
+        .collect();
+    table += &format!(
+        "DIAG log1pf not rounded at {} of {}\n",
+        off.len(),
+        grid().count()
+    );
+    for x in off.iter().step_by(off.len() / 6 + 1) {
+        table += &format!("DIAG at {:#x} is {:#x}\n", x.to_bits(), x.ln_1p().to_bits());
+    }
+    for bits in [0, 4u8] {
         frink_models::models::qwen4exp::FUSE.store(bits, std::sync::atomic::Ordering::Relaxed);
         for (file, name) in [
             ("qwen4exp", "qwen4exp"),

@@ -37,6 +37,11 @@ pub fn softplus(x: f32) -> f32 {
     if x > 20.0 {
         x
     } else {
+        // TEMPORARY (#1086)
+        static ROUNDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ROUNDED.get_or_init(|| std::env::var_os("ZZ_LOG1P").is_some()) {
+            return f64::from(x.exp()).ln_1p() as f32;
+        }
         x.exp().ln_1p()
     }
 }
