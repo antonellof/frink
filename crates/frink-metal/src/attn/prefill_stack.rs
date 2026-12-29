@@ -76,6 +76,16 @@ impl<'a> PrefillFfnMetal<'a> {
     }
 }
 
+/// One sequence's part of a stack batch: `rows` consecutive rows, which
+/// continue its own device KV. The lanes' rows follow one another in the
+/// batch in the lanes' order. A prompt is one lane; the continuous
+/// batch's decode step has one per request.
+pub struct StackLane<'a> {
+    /// The sequence's caches, one per slot the layers name.
+    pub kvs: &'a mut [MetalKvBuffers],
+    pub rows: usize,
+}
+
 struct PrefillScratchView<'a> {
     h: &'a ProtocolObject<dyn MTLBuffer>,
     x: &'a ProtocolObject<dyn MTLBuffer>,
@@ -189,7 +199,7 @@ fn encode_prefill_dense_layer(
     layer: &PrefillDenseLayerMetal<'_>,
     resident: &PrefillDenseLayerResident,
     scratch: &PrefillScratchView<'_>,
-    kv: &MetalKvBuffers,
+    lanes: &[AttnLane<'_>],
     n_heads: usize,
     batch: usize,
     hidden_dim: usize,
@@ -204,6 +214,8 @@ fn encode_prefill_dense_layer(
         &crate::ple::PleScratch,
     )>,
 ) -> Result<(), MetalError> {
+    // One geometry for every lane: `check_lanes`.
+    let kv = lanes[0].kv;
     let n_kv_heads = kv.n_kv_heads;
     let head_dim = kv.head_dim;
     let own_kv = layer.kv.own().zip(resident.kv_w.as_ref());
@@ -220,8 +232,6 @@ fn encode_prefill_dense_layer(
     let down_buf = scratch.down;
     let half_act = scratch.half_act;
     let act = ActPlane::new(half_act, batch);
-    let kv_k = kv.k.as_ref();
-    let kv_v = kv.v.as_ref();
 
     // attn_norm: h → the activation plane, as half where only the GEMM
     // reads it.
@@ -313,19 +323,15 @@ fn encode_prefill_dense_layer(
         mrs.end_op(qk, qk);
     }
 
-    // `kv.seq_len` is the slot's length BEFORE this batch for every layer
-    // of the stack: the counters advance once, after the wait. So the
-    // owner appends at `kv.seq_len` and a layer sharing its slot attends
-    // over the same `kv.seq_len + batch` rows the owner just wrote. Rows,
-    // not positions: those are `positions`, and part after an image.
+    // A lane's `kv.seq_len` is its slot's length BEFORE this batch for
+    // every layer of the stack: the counters advance once, after the
+    // wait. So the owner appends at `kv.seq_len` and a layer sharing its
+    // slot attends over the same `kv.seq_len + rows` rows the owner just
+    // wrote. Rows, not positions: those are `positions`, and part after
+    // an image.
     if own_kv.is_some() {
-        let kv_width = n_kv_heads * head_dim;
-        let token_elems = (batch * kv_width) as u32;
-        let offset = (kv.seq_len * kv_width) as u32;
         spans.span(cmd_buf, encoder, "pf_kv_append")?;
-        mrs.begin_op(encoder, &[k_buf, v_buf], &[kv_k, kv_v]);
-        encode_kv_store_append(encoder, device, k_buf, v_buf, kv, offset, token_elems)?;
-        mrs.end_op(&[k_buf, v_buf], &[kv_k, kv_v]);
+        encode_kv_append_lanes(encoder, mrs, device, k_buf, v_buf, lanes)?;
     }
 
     spans.span(cmd_buf, encoder, "pf_attention")?;
@@ -334,13 +340,11 @@ fn encode_prefill_dense_layer(
         mrs,
         device,
         q_buf,
-        kv,
+        lanes,
         attn_buf,
         n_heads as u32,
         n_kv_heads as u32,
         head_dim as u32,
-        batch as u32,
-        kv.seq_len as u32,
         attn_softcap,
         AttnMask {
             sinks: resident.extras.sinks(),
@@ -538,8 +542,47 @@ fn encode_prefill_dense_layer(
     Ok(())
 }
 
-/// Consecutive dense prefill layers in **one** command buffer, for a
-/// batch [`crate::few_row::takes_batch`] admits.
+/// `Err` where a lane has no room for its rows; panics where the lanes do
+/// not make up the batch or their caches differ in shape.
+fn check_lanes(
+    lanes: &[StackLane<'_>],
+    batch: usize,
+    positions: &RopePositions<'_>,
+) -> Result<(), MetalError> {
+    assert_eq!(
+        lanes.iter().map(|l| l.rows).sum::<usize>(),
+        batch,
+        "every row belongs to one lane"
+    );
+    assert!(
+        lanes.len() == 1 || !matches!(positions, RopePositions::Run(_)),
+        "the rows of several sequences are not one run of positions"
+    );
+    let first = &*lanes[0].kvs;
+    for lane in lanes {
+        assert!(lane.rows > 0, "a lane with no rows");
+        assert_eq!(lane.kvs.len(), first.len(), "one cache per slot, per lane");
+        // Every slot holds the same sequence, so its rows land at one row
+        // in all of them; their RoPE positions are `positions`, not that.
+        let held = lane.kvs.first().map_or(0, |kv| kv.seq_len);
+        for (kv, like) in lane.kvs.iter().zip(first) {
+            assert_eq!(kv.seq_len, held, "every slot holds the same rows");
+            assert_eq!(
+                (kv.n_kv_heads, kv.head_dim, kv.dtype, kv.k_rotated),
+                (like.n_kv_heads, like.head_dim, like.dtype, like.k_rotated),
+                "one cache shape for every lane"
+            );
+            if kv.seq_len + lane.rows > kv.capacity {
+                return Err(MetalError::CommandFailed);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Consecutive dense prefill layers in **one** command buffer, over a
+/// prompt's rows or rows of several sequences ([`StackLane`]). Everything but the KV append and
+/// the attention runs over the whole batch at once.
 ///
 /// Layer 0 copies `hidden` into scratch `h`; later layers leave `h` in
 /// place after each residual add. Activations stay in [`PrefillScratch`]
@@ -552,7 +595,7 @@ fn encode_prefill_dense_layer(
 pub fn launch_prefill_dense_stack(
     hidden: &[f32],
     layers: &[PrefillDenseLayerMetal<'_>],
-    kvs: &mut [MetalKvBuffers],
+    lanes: &mut [StackLane<'_>],
     n_heads: usize,
     batch: usize,
     rope_layout: MetalRope,
@@ -562,13 +605,14 @@ pub fn launch_prefill_dense_stack(
     attn_softcap: Option<f32>,
     ple: Option<&PleInputMetal<'_, PrefillMatMetal<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
-    if !crate::few_row::takes_batch(batch) {
-        return Err(MetalError::CommandFailed);
-    }
+    // One row is one request's step in a continuous batch. A single
+    // sequence's own decode step has its own launch
+    // (`crate::few_row::takes_batch`, which its callers ask).
+    assert!(batch > 0);
     assert!(!layers.is_empty());
-    // Every slot holds the same sequence, so the batch lands at one row
-    // in all of them; its RoPE positions are `positions`, not that row.
-    let rows_before = kvs.first().map_or(0, |kv| kv.seq_len);
+    check_lanes(lanes, batch, &positions)?;
+    // The shape of every lane's caches.
+    let kvs = &*lanes[0].kvs;
 
     let hidden_dim = layers[0].attn_norm_w.len();
     assert_eq!(hidden.len(), batch * hidden_dim);
@@ -605,10 +649,6 @@ pub fn launch_prefill_dense_stack(
             if !moe.is_supported() {
                 return Err(MetalError::CommandFailed);
             }
-        }
-        assert_eq!(kv.seq_len, rows_before, "every slot holds the same rows");
-        if kv.seq_len + batch > kv.capacity {
-            return Err(MetalError::CommandFailed);
         }
         assert_freq_factors_len(
             layer.rope.and_then(|r| r.freq_factors).map(|f| &f[..]),
@@ -693,7 +733,7 @@ pub fn launch_prefill_dense_stack(
     // One band table for the run: embedding rows ride a stack of one
     // head width only (no such stack has two; Gemma-4's takes no image).
     let n_bands = rope_bands(rope_layout, kvs[0].head_dim);
-    if matches!(positions, RopePositions::Streams { .. })
+    if !matches!(positions, RopePositions::Run(_))
         && kvs
             .iter()
             .any(|kv| rope_bands(rope_layout, kv.head_dim) != n_bands)
@@ -759,7 +799,19 @@ pub fn launch_prefill_dense_stack(
     }
 
     for (layer_idx, layer) in layers.iter().enumerate() {
-        let kv = &kvs[layer.kv.slot()];
+        let mut first = 0;
+        let attn_lanes: Vec<AttnLane<'_>> = lanes
+            .iter()
+            .map(|lane| {
+                let at = first;
+                first += lane.rows;
+                AttnLane {
+                    kv: &lane.kvs[layer.kv.slot()],
+                    first: at,
+                    rows: lane.rows,
+                }
+            })
+            .collect();
         let resident = resident_prefill_dense_layer(device, layer, hidden_dim)?;
         encode_prefill_dense_layer(
             &mut encoder,
@@ -770,7 +822,7 @@ pub fn launch_prefill_dense_stack(
             layer,
             &resident,
             &scratch_view,
-            kv,
+            &attn_lanes,
             n_heads,
             batch,
             hidden_dim,
@@ -794,8 +846,10 @@ pub fn launch_prefill_dense_stack(
         crate::timing::commit_wait_note(&cmd_buf, "prefill-dense-stack", 1, clock).as_micros();
     spans.finish(&cmd_buf, "prefill-dense-stack", 1);
 
-    for kv in kvs.iter_mut() {
-        kv.seq_len += batch;
+    for lane in lanes.iter_mut() {
+        for kv in lane.kvs.iter_mut() {
+            kv.seq_len += lane.rows;
+        }
     }
     drop(ple_guard);
 
@@ -836,7 +890,10 @@ pub fn launch_prefill_dense_layer(
     launch_prefill_dense_stack(
         hidden,
         std::slice::from_ref(layer),
-        std::slice::from_mut(kv),
+        &mut [StackLane {
+            kvs: std::slice::from_mut(kv),
+            rows: batch,
+        }],
         n_heads,
         batch,
         rope_layout,

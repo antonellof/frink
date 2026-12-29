@@ -219,7 +219,13 @@ jobs:
       - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages -- --ignored
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
-      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq -- --ignored
+      # The batch's lanes over a quantized KV store, which is read back
+      # through one scratch and picked once per process.
+      - run: |
+          for ctk in q8_0 q4_0; do
+            FRINK_CTK=$ctk cargo test --release -p frink-models --features metal --test metal_multi_seq -- --ignored
+          done
       # The delta net's kernels, the fused layers and the state-space
       # prefill against the host's code. These are unit tests of the
       # library, which no `--test` list above reaches (#927).

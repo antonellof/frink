@@ -20,7 +20,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
 
-use crate::attn::{dispatch_counted, MetalKvBuffers};
+use crate::attn::{dispatch_counted, MetalKvBuffers, RowsAt};
 use crate::gpu::{ensure_pipeline, MetalError};
 
 const KV_APPEND_KERNEL_SRC: &str = r#"
@@ -584,15 +584,16 @@ pub fn encode_kv_dequant_to_f16(
 /// Taking both planes as parameters is also why there is no `KvPlane`
 /// enum any more: a single-plane entry point would be a second code path
 /// to keep in step with this one.
-pub fn encode_kv_store_append(
+pub(crate) fn encode_kv_store_append<'a>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    k_src: &ProtocolObject<dyn MTLBuffer>,
-    v_src: &ProtocolObject<dyn MTLBuffer>,
+    k_src: impl Into<RowsAt<'a>>,
+    v_src: impl Into<RowsAt<'a>>,
     kv: &MetalKvBuffers,
     offset_elems: u32,
     n_elems: u32,
 ) -> Result<(), MetalError> {
+    let (k_src, v_src) = (k_src.into(), v_src.into());
     let kernel = kv_append_kernel(kv.dtype);
     let unit = kernel.elems_per_unit;
     // A quantized wire writes whole blocks, so a token that does not sit
@@ -605,7 +606,7 @@ pub fn encode_kv_store_append(
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(k_src), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(k_src.buf), k_src.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(&kv.k), 0, 1);
         let mut off = offset_elems;
         encoder.setBytes_length_atIndex(
@@ -615,17 +616,21 @@ pub fn encode_kv_store_append(
         );
         let mut n = n_elems;
         encoder.setBytes_length_atIndex(NonNull::new(&mut n as *mut u32 as *mut _).unwrap(), 4, 3);
-        encoder.setBuffer_offset_atIndex(Some(v_src), 0, 4);
+        encoder.setBuffer_offset_atIndex(Some(v_src.buf), v_src.bytes, 4);
         encoder.setBuffer_offset_atIndex(Some(&kv.v), 0, 5);
     }
     if kv.dtype == MetalKvDtype::Q4_0 {
-        // Per (head, plane), because the rotation is over a whole head
-        // and the quantization groups inside it share a threadgroup.
-        let head_dim = kv.head_dim;
-        if head_dim == 0 || !n_elems.is_multiple_of(head_dim as u32) {
-            return Err(MetalError::CommandFailed);
-        }
-        if !offset_elems.is_multiple_of(head_dim as u32) {
+        // Per (span, plane). The rotation is over a whole head, whose
+        // groups share the threadgroup. Without it a group is all there
+        // is: a head that is not whole groups wide has no boundary the
+        // store knows (spans of a head packed 32 values from 8).
+        let head_dim = if kv.k_rotated {
+            kv.head_dim
+        } else {
+            frink_quant::Q4_KV_GROUP
+        };
+        if !n_elems.is_multiple_of(head_dim as u32) || !offset_elems.is_multiple_of(head_dim as u32)
+        {
             return Err(MetalError::CommandFailed);
         }
         let heads = (n_elems / head_dim as u32) as usize;
@@ -695,10 +700,10 @@ pub fn encode_kv_store_append(
 /// do it in the same block that fills the f16 scratch, so the rotated
 /// K and the rotated Q are produced together or not at all.
 #[allow(clippy::too_many_arguments)]
-pub fn encode_rotate_q_q4(
+pub(crate) fn encode_rotate_q_q4(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    src: &ProtocolObject<dyn MTLBuffer>,
+    src: RowsAt<'_>,
     dst: &ProtocolObject<dyn MTLBuffer>,
     n_q: u32,
     n_heads: u32,
@@ -712,7 +717,7 @@ pub fn encode_rotate_q_q4(
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(src), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(src.buf), src.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(dst), 0, 1);
         let mut hd = head_dim;
         encoder.setBytes_length_atIndex(NonNull::new(&mut hd as *mut u32 as *mut _).unwrap(), 4, 2);

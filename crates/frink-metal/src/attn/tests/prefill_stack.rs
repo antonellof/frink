@@ -142,7 +142,10 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
     let h_stack = launch_prefill_dense_stack(
         &hidden0,
         &layers,
-        &mut kv_stack,
+        &mut [StackLane {
+            kvs: &mut kv_stack,
+            rows: batch,
+        }],
         n_heads,
         batch,
         rope,
@@ -184,7 +187,10 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
     let h_one = launch_prefill_dense_stack(
         &hidden0,
         &one_set,
-        &mut kv_one,
+        &mut [StackLane {
+            kvs: &mut kv_one,
+            rows: batch,
+        }],
         n_heads,
         batch,
         rope,
@@ -262,7 +268,10 @@ fn a_prefill_stack_leaves_a_layer_with_no_rope_unrotated() {
         launch_prefill_dense_stack(
             &hidden0,
             &layers,
-            &mut kvs,
+            &mut [StackLane {
+                kvs: &mut kvs,
+                rows: batch,
+            }],
             n_heads,
             batch,
             rope,
