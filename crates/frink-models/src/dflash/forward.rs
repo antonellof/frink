@@ -10,10 +10,11 @@ use frink_core::matmul::{rms_norm, rms_norm_per_head};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgufFile, TensorSource};
 
-use super::config::{DFlashConfig, DFlashError};
+use super::config::{DFlashConfig, DFlashError, DFlashHead};
+use super::markov::{ConfidenceHead, MarkovHead};
 use super::selector::Selector;
 use crate::decoder::Decoder;
-use crate::draft_shape::HeadKv;
+use crate::draft_shape::{HeadKv, TokenMap};
 use crate::loader::{load_f32_vec, load_weight_matrix};
 use crate::norm::rms_norm_no_params;
 
@@ -88,6 +89,15 @@ pub struct DFlashDraft {
     tok_embd: Option<WeightMatrix>,
     output: Option<WeightMatrix>,
     pub(super) selector: Option<Selector>,
+    pub(super) markov: Option<MarkovHead>,
+    /// The target's tokens for a reduced vocabulary.
+    pub(super) d2t: Option<TokenMap>,
+    /// A norm on the token embeddings, or on the anchor's alone where the
+    /// masks have rows of their own.
+    tok_norm: Option<Vec<f32>>,
+    /// `{n_embd, block - 1}`: the row each masked slot reads instead of
+    /// the mask token's.
+    mask_embd: Option<WeightMatrix>,
 }
 
 /// What the noise-block forward hands the walk.
@@ -152,11 +162,8 @@ impl<F: TensorSource> Loader<'_, F> {
 }
 
 /// Tensors that make `dflash.cpp` build a graph this file does not.
-const REFUSED_TENSORS: &[(&str, &str)] = &[
-    ("markov_w1.weight", "a DSpark draft (Markov head)"),
-    ("d2t", "a draft with a reduced vocabulary (d2t)"),
-    ("rope_freqs.weight", "a draft with rope frequency factors"),
-];
+const REFUSED_TENSORS: &[(&str, &str)] =
+    &[("rope_freqs.weight", "a draft with rope frequency factors")];
 const REFUSED_LAYER_TENSORS: &[(&str, &str)] = &[
     ("attn_sinks.weight", "a draft with attention sinks"),
     (
@@ -250,6 +257,30 @@ impl DFlashDraft {
             None
         };
 
+        let markov = if cfg.head == DFlashHead::DSpark {
+            let w = ld.opt_matrix("conf_proj.weight")?;
+            let b = ld
+                .opt_vec("conf_proj.bias")?
+                .and_then(|b| b.first().copied());
+            Some(MarkovHead {
+                w1: ld.matrix("markov_w1.weight")?,
+                w2: ld.matrix("markov_w2.weight")?,
+                bias: ld.opt_vec("markov_w2.bias")?,
+                confidence: w.map(|w| ConfidenceHead { w, b }),
+            })
+        } else {
+            None
+        };
+        let d2t = TokenMap::read(file)?;
+        if d2t.is_some() {
+            ld.used.insert("d2t".into());
+        }
+        let tok_norm = ld.opt_vec("token_embd_norm.weight")?;
+        let mask_embd = match markov {
+            Some(_) => ld.opt_matrix("mask_embd.weight")?,
+            None => None,
+        };
+
         let leftover: Vec<&str> = file
             .tensors
             .iter()
@@ -272,6 +303,10 @@ impl DFlashDraft {
             tok_embd,
             output,
             selector,
+            markov,
+            d2t,
+            tok_norm,
+            mask_embd,
         };
         draft.check_shapes()?;
         Ok(draft)
@@ -310,6 +345,25 @@ impl DFlashDraft {
         }
         if self.fc.rows() != c.n_embd || !self.fc.cols().is_multiple_of(c.target_layers.len()) {
             return bad("the fc projection does not match the target layer count".into());
+        }
+        let embd_norm = self.tok_norm.as_ref().is_none_or(|n| n.len() == c.n_embd);
+        let masks = self
+            .mask_embd
+            .as_ref()
+            .is_none_or(|m| m.cols() == c.n_embd && m.rows() + 1 == c.block_size);
+        if !embd_norm || !masks {
+            return bad("its token norm or mask rows do not match the metadata".into());
+        }
+        if let Some(m) = &self.markov {
+            let rank = m.w1.cols();
+            let ok = m.w2.cols() == rank
+                && m.bias.as_ref().is_none_or(|b| b.len() == m.w2.rows())
+                && m.confidence
+                    .as_ref()
+                    .is_none_or(|conf| conf.w.rows() == 1 && conf.w.cols() == c.n_embd + rank);
+            if !ok {
+                return bad("its Markov head does not match the metadata".into());
+            }
         }
         // dflash.cpp:133-134: both are sized by the DRAFT's width.
         if let Some(norm) = &self.fc_norm {
@@ -362,8 +416,27 @@ impl DFlashDraft {
                 embd.rows()
             )));
         }
+        let vocab = self.vocab(target);
+        let drafts = self.d2t.as_ref().map_or(vocab, TokenMap::len);
+        let outside = self.d2t.as_ref().is_some_and(|d2t| !d2t.within(vocab));
+        if head.rows() != drafts || outside {
+            return Err(DFlashError::Mismatch(format!(
+                "its output head has {} rows for {drafts} of the target's {vocab} tokens",
+                head.rows()
+            )));
+        }
+        if let Some(m) = &self.markov {
+            if m.w1.rows() < vocab || m.w2.rows() != drafts {
+                return Err(DFlashError::Mismatch(format!(
+                    "its Markov head goes from {} tokens to {}, and it drafts {drafts} of the \
+                     target's {vocab}",
+                    m.w1.rows(),
+                    m.w2.rows()
+                )));
+            }
+        }
         if let Some(sel) = &self.selector {
-            if sel.prev.rows() != head.rows() || sel.next.rows() != head.rows() {
+            if sel.prev.rows() != vocab || sel.next.rows() != vocab {
                 return Err(DFlashError::Mismatch(
                     "its selector codebooks do not cover the target vocabulary".into(),
                 ));
@@ -456,15 +529,47 @@ impl DFlashDraft {
         (k, v)
     }
 
+    /// Logits per row: the target's tokens where a map says which they are,
+    /// and the output head's own rows otherwise.
+    fn vocab(&self, target: &Decoder) -> usize {
+        match &self.d2t {
+            Some(_) => target.output_head.rows(),
+            None => self.output.as_ref().unwrap_or(&target.output_head).rows(),
+        }
+    }
+
+    /// What slot `slot` of a block reads: the anchor's row, or a mask's
+    /// (`build_dspark_inp_block`, `dspark.cpp:193-224`).
+    fn slot_row(&self, target: &Decoder, slot: usize, anchor: usize) -> Vec<f32> {
+        if let Some(masks) = self.mask_embd.as_ref().filter(|_| slot > 0) {
+            let mut row = masks.dequant_row(slot - 1);
+            self.scale_embedding(&mut row);
+            return row;
+        }
+        let token = if slot == 0 {
+            anchor
+        } else {
+            self.cfg.mask_token
+        };
+        self.token_row(target, token)
+    }
+
+    fn scale_embedding(&self, row: &mut [f32]) {
+        if let Some(s) = self.cfg.embedding_scale {
+            row.iter_mut().for_each(|x| *x *= s);
+        }
+    }
+
     fn token_row(&self, target: &Decoder, token: usize) -> Vec<f32> {
         let mut row = self
             .tok_embd
             .as_ref()
             .unwrap_or(&target.embedding)
             .dequant_row(token);
-        if let Some(s) = self.cfg.embedding_scale {
-            row.iter_mut().for_each(|x| *x *= s);
+        if let Some(norm) = &self.tok_norm {
+            row = rms_norm(&row, norm, self.cfg.rms_eps);
         }
+        self.scale_embedding(&mut row);
         row
     }
 
@@ -487,7 +592,7 @@ impl DFlashDraft {
         let kvw = c.n_head_kv * c.head_dim;
         let qw = c.n_head * c.head_dim;
         let mut x: Vec<f32> = (0..n_block)
-            .flat_map(|i| self.token_row(target, if i == 0 { anchor } else { c.mask_token }))
+            .flat_map(|slot| self.slot_row(target, slot, anchor))
             .collect();
 
         for (il, layer) in self.layers.iter().enumerate() {
@@ -529,19 +634,26 @@ impl DFlashDraft {
                 .graph(false, KvTypes::same(KvDtype::F32), n_block);
             let mut attn = Vec::with_capacity(n_block * qw);
             for b in 0..n_block {
-                let qpos = pos0 + b;
+                // `block_uniform` (`dspark.cpp:528`): under a window, a
+                // draft with mask rows gives every slot the anchor's view.
+                let seen_from = match (&self.mask_embd, window) {
+                    (Some(_), Some(_)) => 0,
+                    _ => b,
+                };
+                let qpos = pos0 + seen_from;
                 // `is_masked_swa` (standard): a key at p0 is masked when
                 // qpos - p0 >= window; later keys never are.
                 let first = window
                     .map_or(0, |w| (qpos + 1).saturating_sub(w))
                     .min(ctx_len);
-                let visible = if c.causal { b + 1 } else { n_block };
+                let visible = if c.causal { seen_from + 1 } else { n_block };
                 let mut keys = Vec::with_capacity((ctx_len - first + visible) * kvw);
                 let mut vals = Vec::with_capacity(keys.capacity());
                 keys.extend_from_slice(&ctx_kv.k[first * kvw..ctx_len * kvw]);
                 vals.extend_from_slice(&ctx_kv.v[first * kvw..ctx_len * kvw]);
                 // A block key behind the window is masked too.
-                let block_first = window.map_or(0, |w| (b + 1).saturating_sub(w).min(visible));
+                let block_first =
+                    window.map_or(0, |w| (seen_from + 1).saturating_sub(w).min(visible));
                 keys.extend_from_slice(&bk[block_first * kvw..visible * kvw]);
                 vals.extend_from_slice(&bv[block_first * kvw..visible * kvw]);
                 let seq = keys.len() / kvw;
@@ -618,9 +730,13 @@ impl DFlashDraft {
                 }
             }
         }
-        let vocab = head.rows();
+        let vocab = self.vocab(target);
+        let row = |row: &[f32]| match &self.d2t {
+            Some(d2t) => d2t.scatter(row, vocab, f32::NEG_INFINITY),
+            None => row.to_vec(),
+        };
         BlockOutput {
-            logits: logits.chunks(vocab).map(<[f32]>::to_vec).collect(),
+            logits: logits.chunks(head.rows()).map(row).collect(),
             hidden,
         }
     }
@@ -677,6 +793,8 @@ mod tests {
             rms_eps: 1e-6,
             rope_theta: 10_000.0,
             n_rot: e,
+            head: DFlashHead::DFlash,
+            sample_from_anchor: false,
             block_size: 4,
             conv_kernel: k,
             conv_group: group,

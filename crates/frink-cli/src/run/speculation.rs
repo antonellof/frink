@@ -73,15 +73,16 @@ pub(super) fn run_infer_speculative(
             tapped = TappedDrafter::Mtp(drafter);
             Some(&mut tapped)
         }
-        Some(DraftModelType::DFlash) => {
+        Some(DraftModelType::DFlash(_)) => {
             let draft = DFlashDraft::load(&frink_gguf::GgufFile::open(path)?)?
                 .with_flash_attn(decoder.config.flash_attn);
             // Refused at construction when the draft does not fit the
             // target: widths, the token table, the layers it reads.
             let drafter = DFlashDrafter::new(draft, decoder, args.draft_max, args.draft_p_min)?;
             eprintln!(
-                "frink: DFlash draft {path} (block {}, drafting up to {}, reading target layers \
+                "frink: {} draft {path} (block {}, drafting up to {}, reading target layers \
                  {:?})",
+                drafter.config().head.as_str(),
                 drafter.config().block_size,
                 drafter.n_max(),
                 drafter.config().target_layers

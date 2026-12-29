@@ -268,6 +268,10 @@ fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflas
 fixtures/dflash/dflash1_biased_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_biased_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_gated_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_gated_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_softcap_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_softcap_draft_tiny.gguf 4 4 @GRAPH
+fixtures/dflash/dspark_confidence_draft.txt dflash $F/dflash_target_tiny.gguf $F/dspark_confidence_draft_tiny.gguf 9 6 @GRAPH
+fixtures/dflash/dspark_confidence_cut.txt dflash $F/dflash_target_tiny.gguf $F/dspark_confidence_draft_tiny.gguf 9:0.3 8 @GRAPH
+fixtures/dflash/dspark_bonus_draft.txt dflash $F/dflash_target_tiny.gguf $F/dspark_bonus_draft_tiny.gguf 9 6 @GRAPH
+fixtures/dflash/dspark_masks_draft.txt dflash $F/dflash_target_tiny.gguf $F/dspark_masks_draft_tiny.gguf 9 6 @GRAPH
 fixtures/eagle3/eagle3_draft.txt eagle3 $F/dflash_target_tiny.gguf $F/eagle3_draft_tiny.gguf 3 6 @GRAPH
 fixtures/eagle3/eagle3_own_draft.txt eagle3 $F/dflash_target_tiny.gguf $F/eagle3_own_draft_tiny.gguf 3 6 @GRAPH
 fixtures/eagle3/eagle3_residual_draft.txt eagle3 $F/dflash_target_tiny.gguf $F/eagle3_residual_draft_tiny.gguf 3 6 @GRAPH

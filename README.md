@@ -39,8 +39,8 @@ tested against.
   [Measured](benchmarks/RESULTS.md#serving-features-measured): 1.28x
   throughput at eight concurrent requests, and 736 of 757 prompt tokens
   reused on a shared system prompt.
-- **Speculative decoding.** A draft model, a DFlash or EAGLE-3 draft, the
-  model's own MTP head, or n-gram drafts with no second model.
+- **Speculative decoding.** A draft model, a DFlash, DSpark or EAGLE-3 draft,
+  the model's own MTP head, or n-gram drafts with no second model.
 - **Tools.** `download`, `quantize`, `imatrix`, `gguf-split`, `bench`,
   and `parity`, which checks a model against the reference.
 

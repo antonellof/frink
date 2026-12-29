@@ -1,4 +1,4 @@
-//! DFlash / DFlash2 block-diffusion drafts: llama.cpp's `dflash`
+//! DFlash, DFlash2 and DSpark block-diffusion drafts: llama.cpp's `dflash`
 //! architecture (`src/models/dflash.cpp`) and the drafting loop around
 //! it (`common/speculative.cpp`, `common_speculative_impl_draft_dflash`).
 //!
@@ -15,19 +15,25 @@
 //! selector that walks one coherent path through the top-k candidates
 //! of each block position ([`selector`]).
 //!
-//! What refuses by name rather than runs: the DSpark variants (a Markov
-//! head, or a DeepSeek-V4 or Mistral Large 4 backbone), LiLiCorr heads,
-//! reduced draft vocabularies (`d2t`), M-RoPE targets, attention sinks,
-//! per-layer output scales, rope frequency factors, per-layer context
-//! mixes, a norm on the token embeddings and the `swigluoai` activation.
-//! Each is a different graph in `dflash.cpp`, and none has a fixture.
+//! DSpark (`src/models/dspark.cpp`) reads the same block with a Markov
+//! head, which biases each position by the token drafted before it, and
+//! an optional confidence head ([`markov`]). Its block may draft from the
+//! anchor's own row, and its masks may have an embedding each.
+//!
+//! What refuses by name rather than runs: DSpark on a DeepSeek-V4 or
+//! Mistral Large 4 backbone or with a recurrent Markov head, LiLiCorr
+//! heads, M-RoPE targets, drafts that read the target's attention input,
+//! attention sinks, per-layer output scales, rope frequency factors,
+//! per-layer context mixes and the `swigluoai` activation. Each is a
+//! different graph in llama.cpp, and none has a fixture.
 
 mod config;
 mod drafter;
 mod forward;
+mod markov;
 mod selector;
 
-pub use config::{DFlashConfig, DFlashError};
+pub use config::{DFlashConfig, DFlashError, DFlashHead};
 pub use drafter::DFlashDrafter;
 pub use forward::DFlashDraft;
 

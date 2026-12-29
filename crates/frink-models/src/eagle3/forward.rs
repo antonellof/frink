@@ -12,12 +12,12 @@ use frink_core::attention::{
 use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
-use frink_gguf::{GgmlType, ShardedGguf, TensorSource};
+use frink_gguf::{ShardedGguf, TensorSource};
 use frink_moe::GluAct;
 
 use super::{Eagle3Error, EAGLE3_ARCH};
 use crate::decoder::Decoder;
-use crate::draft_shape::{DraftShape, HeadKv};
+use crate::draft_shape::{DraftShape, HeadKv, TokenMap};
 use crate::loader::{load_f32_vec, load_weight_matrix};
 use crate::stream_head::StreamHead;
 
@@ -44,7 +44,7 @@ pub struct Eagle3Draft {
     tok_embd: Option<WeightMatrix>,
     output: Option<WeightMatrix>,
     /// The target's token for each of the draft's, where it has fewer.
-    d2t: Option<Vec<usize>>,
+    d2t: Option<TokenMap>,
     rope_factors: Option<Vec<f32>>,
     /// `-fa`, the target's.
     flash_attn: FlashAttn,
@@ -122,7 +122,7 @@ impl Eagle3Draft {
         };
         let tok_embd = optional("token_embd.weight")?;
         let output = optional("output.weight")?;
-        let d2t = has("d2t").then(|| token_map(&file)).transpose()?;
+        let d2t = TokenMap::read(&file)?;
         let rope_factors = has("rope_freqs.weight")
             .then(|| vector("rope_freqs.weight", shape.n_rot / 2))
             .transpose()?;
@@ -191,8 +191,8 @@ impl Eagle3Draft {
                 head.cols()
             ));
         }
-        let drafts = self.d2t.as_ref().map_or(vocab, Vec::len);
-        let outside = self.d2t.iter().flatten().any(|&token| token >= vocab);
+        let drafts = self.d2t.as_ref().map_or(vocab, TokenMap::len);
+        let outside = self.d2t.as_ref().is_some_and(|d2t| !d2t.within(vocab));
         if embd.rows() < vocab || head.rows() != drafts || outside {
             return mismatch(format!(
                 "it reads {} tokens and drafts {}, and the target has {vocab}",
@@ -309,29 +309,6 @@ fn fits(name: &str, got: (usize, usize), want: (usize, usize)) -> Result<(), Eag
     )))
 }
 
-/// `d2t`, one 64-bit target token per token of the draft.
-fn token_map(file: &ShardedGguf) -> Result<Vec<usize>, Eagle3Error> {
-    let dtype = file.find_tensor("d2t").map(|info| info.dtype);
-    if dtype != Some(GgmlType::I64) {
-        let what = format!("one whose d2t is {dtype:?} and not I64");
-        return Err(Eagle3Error::Unsupported(what));
-    }
-    let bytes = file
-        .tensor_bytes("d2t")
-        .map_err(crate::loader::LoadError::from)?;
-    bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|b| i64::from_le_bytes(*b))
-        .map(|token| {
-            usize::try_from(token).map_err(|_| {
-                Eagle3Error::Unsupported(format!("one whose d2t names the token {token}"))
-            })
-        })
-        .collect()
-}
-
 /// A draft and the target whose token table and output head it reads where
 /// it has none of its own.
 #[derive(Clone)]
@@ -409,13 +386,10 @@ impl<T: Deref<Target = Decoder>> StreamHead for Eagle3Head<T> {
         let d = &self.draft;
         let head = d.output.as_ref().unwrap_or(&self.target.output_head);
         let logits = head.apply_batch(&rms_norm(row, &d.output_norm, d.shape.rms_eps), 1);
-        let Some(d2t) = &d.d2t else {
-            return logits;
-        };
-        let mut all = vec![f32::NEG_INFINITY; self.target.output_head.rows()];
-        for (&token, logit) in d2t.iter().zip(logits) {
-            all[token] = logit;
+        let vocab = self.target.output_head.rows();
+        match &d.d2t {
+            Some(d2t) => d2t.scatter(&logits, vocab, f32::NEG_INFINITY),
+            None => logits,
         }
-        all
     }
 }

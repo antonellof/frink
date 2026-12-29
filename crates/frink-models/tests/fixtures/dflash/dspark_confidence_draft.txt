@@ -1,0 +1,7 @@
+# libllama's DFlash rounds: scripts/dflash_reference.cpp crates/frink-models/tests/fixtures/dflash_target_tiny.gguf dspark_confidence_draft_tiny.gguf 9 6 @GRAPH
+round 0 anchor 11 draft 16 17 25 25 36 scores 7.92801714 4.8094492 5.11515951 5.31197548 5.54147625
+round 1 anchor 13 draft 43 22 19 17 19 scores 5.10897255 6.1188035 6.48231554 5.89513588 6.89565372
+round 2 anchor 29 draft 8 22 19 17 19 scores 7.45431995 4.68243551 5.88163805 6.04300404 5.6388073
+round 3 anchor 28 draft 18 16 16 16 16 scores 4.11853647 6.89923239 6.88588715 6.78956127 6.56502295
+round 4 anchor 11 draft 16 16 16 16 16 scores 8.35719681 6.15260553 7.05659866 6.72413063 5.95424366
+round 5 anchor 8 draft 36 22 22 22 22 scores 3.6968472 5.96879721 5.01768255 5.16358185 5.4486928

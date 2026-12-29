@@ -1,0 +1,7 @@
+# libllama's DFlash rounds: scripts/dflash_reference.cpp crates/frink-models/tests/fixtures/dflash_target_tiny.gguf dspark_bonus_draft_tiny.gguf 9 6 @GRAPH
+round 0 anchor 11 draft 0 39 5 5 scores -15.9729671 -14.3543148 -16.0877953 -13.7369576
+round 1 anchor 13 draft 17 5 5 5 scores -14.1720448 -14.4060831 -13.6363907 -13.6630478
+round 2 anchor 29 draft 24 23 39 39 scores -14.0707169 -15.6980076 -11.7858696 -16.0485172
+round 3 anchor 28 draft 5 5 5 5 scores -15.2123489 -14.3257437 -14.5943413 -14.8790798
+round 4 anchor 11 draft 23 39 39 5 scores -14.6077766 -13.5117836 -17.1962948 -16.7462654
+round 5 anchor 8 draft 22 5 5 5 scores -12.8646612 -16.3369637 -13.2234745 -13.4547701
