@@ -49,6 +49,7 @@ test("a settings file comes back whole, without the model", () => {
   const prefs = { ...DEFAULT_PREFS, customCss: "a {}", sendOnEnter: false };
   const sampling = { ...SAMPLING, model: "m", system: "Be brief", maxTokens: 9, extra: { dry_base: 2 } };
   const file = settingsFile(prefs, sampling);
+  assert.ok(!file.includes('"model"'));
   assert.deepEqual(readSettingsFile(file, SAMPLING), {
     prefs,
     sampling: { ...sampling, model: null },

@@ -37,7 +37,7 @@ export function readSettingsFile<T extends Sampling>(
     const given = file.sampling?.[key];
     // A `null` default is an unset number.
     const fits = fallback === null ? typeof given === "number" : typeof given === typeof fallback;
-    if (key !== "model" && fits) sampling[key] = given;
+    if (fits) sampling[key] = given;
   }
   sampling.extra = parseExtra(sampling.extra);
   return { prefs: parsePrefs(file.prefs), sampling: sampling as T };
