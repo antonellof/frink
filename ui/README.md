@@ -1,6 +1,6 @@
 # Frink Studio
 
-The web frontend for `frink-server`: Chat, Models, Activity, Connect.
+The web frontend for `frink-server`: Chat, Models, Activity, Connect, Settings.
 It knows no model by name: what it offers for one (images, think levels, tool
 calls, the context) is what the server reports for it.
 
@@ -23,6 +23,17 @@ for a picture instead, and so does `/image` before the prompt. Beside it are
 the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
 `quality` for any other server, and nothing where the server has a fixed
 schedule.
+
+Code is highlighted, by a highlighter that is loaded with the first block that
+needs it. A single newline is a line break, and right-to-left text runs that way.
+A pasted text over 3,000 characters is added as a file. What is typed and not
+sent stays with its chat, files included until the page is reloaded.
+
+Under an answer is the model that wrote it, and beside Regenerate a menu that
+loads another model and answers again. The ring in the header is how much of the
+context the chat fills. A chat can have a system prompt of its own, which is kept
+with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
+and sends nothing.
 
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
@@ -47,6 +58,11 @@ and the OpenAI SDK filled in from the model the server reports right
 now. The image server's address is set here too.
 
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
+
+**Settings.** Every sampler the server takes, under the name the request uses,
+with the server's own value shown until one is set; the system prompt; whether
+Enter sends; custom request fields; your own CSS. It is kept in the browser. Export
+writes a file without server addresses and API keys.
 
 ## Working on it
 

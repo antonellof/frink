@@ -1,6 +1,7 @@
 // What this server is serving right now, and what that model can do.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { getJson, routes } from "@/lib/api";
 import { servedLabel } from "@/lib/model-files";
 import { parseThinkGears, type ThinkGears } from "@/lib/think-gears";
@@ -15,7 +16,15 @@ export type Serving = {
   gears: ThinkGears | null;
   /** Whether it can be shown an image: it was loaded with a projector. */
   vision: boolean;
+  /** Tokens of context a chat has. */
+  context: number | null;
   error: string | null;
+};
+
+type Props = {
+  modalities?: { vision?: boolean };
+  model_path?: string;
+  default_generation_settings?: { n_ctx?: number };
 };
 
 const NOTHING: Serving = {
@@ -24,6 +33,7 @@ const NOTHING: Serving = {
   synthetic: false,
   gears: null,
   vision: false,
+  context: null,
   error: null,
 };
 
@@ -38,40 +48,47 @@ const NOTHING: Serving = {
  * one blocks Send, a stale "no model loaded" would strand the user on a
  * server that is ready.
  */
-export function useServingModel(healthModelId: string | null): [Serving, () => void] {
+export function useServingModel(
+  healthModelId: string | null,
+): [Serving, () => Promise<void>] {
   const [state, setState] = useState<Serving>(NOTHING);
-  const [nonce, setNonce] = useState(0);
+  // An answer that comes after a later question is dropped.
+  const asked = useRef(0);
+
+  const read = useCallback(async () => {
+    const mine = ++asked.current;
+    let next: Serving;
+    try {
+      const [body, props] = await Promise.all([
+        getJson<{ data?: { id: string; frink_synthetic_weights?: boolean }[] }>(routes.models),
+        // llama.cpp's own way of saying what a model takes. A server that
+        // does not say is taken not to read images, and Studio says so.
+        getJson<Props>(routes.props).catch(() => null),
+      ]);
+      const first = body?.data?.[0];
+      next = {
+        modelId: first?.id ?? null,
+        label: first ? servedLabel(first.id, props?.model_path) : null,
+        synthetic: !!first?.frink_synthetic_weights,
+        gears: parseThinkGears(first),
+        vision: props?.modalities?.vision === true,
+        context: props?.default_generation_settings?.n_ctx ?? null,
+        error: null,
+      };
+    } catch (error) {
+      next = { ...NOTHING, error: (error as Error).message };
+    }
+    // On screen before the promise ends: whoever waited for it may ask the
+    // new model at once.
+    if (mine === asked.current) flushSync(() => setState(next));
+  }, []);
+
+  const drop = useCallback(() => void asked.current++, []);
 
   useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      getJson<{ data?: { id: string; frink_synthetic_weights?: boolean }[] }>(
-        routes.models,
-      ),
-      // llama.cpp's own way of saying what a model takes. A server that
-      // does not say is taken not to read images, and Studio says so.
-      getJson<{ modalities?: { vision?: boolean }; model_path?: string }>(routes.props).catch(() => null),
-    ])
-      .then(([body, props]) => {
-        if (cancelled) return;
-        const first = body?.data?.[0];
-        setState({
-          modelId: first?.id ?? null,
-          label: first ? servedLabel(first.id, props?.model_path) : null,
-          synthetic: !!first?.frink_synthetic_weights,
-          gears: parseThinkGears(first),
-          vision: props?.modalities?.vision === true,
-          error: null,
-        });
-      })
-      .catch((error: Error) => {
-        if (cancelled) return;
-        setState({ ...NOTHING, error: error.message });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [nonce, healthModelId]);
+    void read();
+    return drop;
+  }, [read, drop, healthModelId]);
 
-  return [state, useCallback(() => setNonce((n) => n + 1), [])];
+  return [state, read];
 }

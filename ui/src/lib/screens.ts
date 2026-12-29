@@ -1,7 +1,7 @@
-import { Activity, Boxes, MessagesSquare, Plug } from "lucide-react";
+import { Activity, Boxes, MessagesSquare, Plug, Settings } from "lucide-react";
 
 /**
- * The four screens, in the order the sidebar lists them.
+ * The screens, in the order the sidebar lists them.
  *
  * One list, read by the sidebar and by the router, so a screen cannot
  * exist in the nav and nowhere else — or the reverse.
@@ -30,5 +30,11 @@ export const SCREENS = [
     label: "Connect",
     icon: Plug,
     blurb: "Point a tool here",
+  },
+  {
+    to: "/ui/settings",
+    label: "Settings",
+    icon: Settings,
+    blurb: "How Studio behaves",
   },
 ] as const;

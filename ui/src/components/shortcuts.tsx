@@ -9,9 +9,11 @@ const MOD = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
 const SHORTCUTS: [string, string[]][] = [
   ["New chat", [MOD, "Shift", "O"]],
   ["Search chats", [MOD, "K"]],
+  ["Settings", [MOD, ","]],
   ["Show or hide the sidebar", [MOD, "Shift", "S"]],
-  ["Send", ["Enter"]],
+  ["Send, or as set in Settings", ["Enter"]],
   ["New line", ["Shift", "Enter"]],
+  ["Write a message", ["any letter"]],
   ["Create an image", ["/image"]],
   ["Stop the answer", ["Esc"]],
   ["This list", [MOD, "/"]],

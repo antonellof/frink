@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -9,7 +9,11 @@ import {
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
-import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
+import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
+import type { Command } from "@/lib/commands";
+import { onPrefsChange, prefs } from "@/lib/prefs";
+import { SlashMenu } from "@/screens/chat/slash-menu";
+import { useSlashMenu } from "@/screens/chat/use-slash-menu";
 import {
   asksForImage,
   imageCommand,
@@ -220,6 +224,8 @@ export type ComposerProps = {
   error: string | null;
   imageMode: ImageRequest | null;
   onImageMode: (next: ImageRequest | null) => void;
+  /** A `/` command other than `/image`, which is the composer's own. */
+  onCommand: (name: Exclude<Command["name"], "image">) => void;
 };
 
 export function Composer({
@@ -229,12 +235,14 @@ export function Composer({
   error,
   imageMode,
   onImageMode,
+  onCommand,
 }: ComposerProps) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const hasFiles = useAuiState((s) => s.composer.attachments.length > 0);
   const text = useAuiState((s) => s.composer.text);
+  const { sendOnEnter } = useSyncExternalStore(onPrefsChange, prefs);
   // Pressed with no image server set: the line above the box says so.
   const [asked, setAsked] = useState(false);
   const wantsImage = asked || asksForImage(text);
@@ -245,6 +253,37 @@ export function Composer({
     else setAsked(true);
     focusInput();
   };
+
+  /** A long text goes beside the message, where it can be read and removed. */
+  const pasteAsFile = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData("text/plain");
+    const limit = prefs().pasteAsFileChars;
+    const isText = !event.clipboardData.files.length;
+    if (imageMode || !isText || !limit || pasted.length <= limit) return;
+    event.preventDefault();
+    const taken = aui.composer.getState().attachments.map((file) => file.name);
+    const file = new File([pasted], pastedName(taken), { type: "text/plain" });
+    // Too long for a file as well: the composer has said so.
+    aui.composer.addAttachment(file).catch(() => {});
+  };
+
+  // Typing anywhere on the page writes here.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.length !== 1 || event.key === " " || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      if (document.activeElement !== document.body) return;
+      form.current?.querySelector("textarea")?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const menu = useSlashMenu(text, (name) => {
+    aui.composer.setText("");
+    if (name === "image") startImage();
+    else onCommand(name);
+  });
 
   // `/image a tree` is the switch and the prompt in one line.
   const command = imageServerSet ? imageCommand(text) : null;
@@ -298,10 +337,15 @@ export function Composer({
       {wantsImage && !imageMode ? (
         <ImageOffer ready={imageServerSet} onAccept={startImage} />
       ) : null}
+      <SlashMenu {...menu} />
       <ComposerPrimitive.Input
         rows={1}
         autoFocus
         disabled={!!blocked}
+        dir="auto"
+        submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
+        onPaste={pasteAsFile}
+        onKeyDown={menu.onKeyDown}
         placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
         className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"
       />
