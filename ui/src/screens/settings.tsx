@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { Notice } from "@/components/ui/feedback";
 import { Input, Textarea } from "@/components/ui/field";
+import { parseToolsJson } from "@/lib/tools";
+import { BUILT_IN } from "@/screens/chat/tool-runs";
 import { getJson, routes } from "@/lib/api";
 import { saveText } from "@/lib/download";
 import { customFields, DEFAULT_PREFS, onPrefsChange, prefs, setPrefs, type Prefs } from "@/lib/prefs";
@@ -138,7 +140,7 @@ export function SettingsScreen() {
   };
 
   const toggle = (
-    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles",
+    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles" | "autoCompact",
     section: Row["section"],
     label: string,
     hint: string,
@@ -155,7 +157,7 @@ export function SettingsScreen() {
   });
 
   const text = (
-    key: "customJson" | "customCss",
+    key: "customJson" | "toolsJson" | "customCss",
     section: Row["section"],
     label: string,
     hint: string,
@@ -240,6 +242,7 @@ export function SettingsScreen() {
     toggle("sendOnEnter", "Chat", "Enter sends", "Off, Enter starts a new line and Ctrl or ⌘ with Enter sends."),
     toggle("followAnswer", "Chat", "Scroll with the answer", "Off, your question stays at the top and the answer grows under it."),
     toggle("modelTitles", "Chat", "Titles written by the model", "One more short request after the first answer. Off, a chat is named by its first line."),
+    toggle("autoCompact", "Chat", "Summarise a full chat", "When an answer leaves the context four fifths full, the older messages are summarised before you go on."),
     {
       id: "pasteAsFileChars",
       section: "Chat",
@@ -319,6 +322,14 @@ export function SettingsScreen() {
       '{"seed": 1}',
       customFields(chosen.customJson).error,
     ),
+    text(
+      "toolsJson",
+      "Requests",
+      "Your own tools",
+      "A JSON list of tools, each with a name, a description and parameters. Turn them on in the chat's Tools menu. When the model calls one, you type its result.",
+      '[{"name": "find_order", "description": "Looks up an order", "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}]',
+      parseToolsJson(chosen.toolsJson, BUILT_IN.map((t) => t.name)).error,
+    ),
   ];
 
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -334,8 +345,8 @@ export function SettingsScreen() {
       setSampling({ ...next.sampling, model: sampling.model });
       setSaid({
         text: `Settings read from ${file.name}.${
-          next.prefs.customCss || next.prefs.customJson
-            ? " It brought its own CSS or request fields: look at them below."
+          next.prefs.customCss || next.prefs.customJson || next.prefs.toolsJson
+            ? " It brought its own CSS, request fields or tools: look at them below."
             : ""
         }`,
         bad: false,

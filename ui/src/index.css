@@ -18,9 +18,9 @@
  * Four rules the rest of the app is built on. They are written down
  * because a rule nobody can quote is a rule that drifts:
  *
- *   COLOUR. One brand hue, the blue of the logo, and three states. The
- *     neutral ramp leans towards that blue and stays quiet; `--ink` is the
- *     blue itself. `ok`, `warn` and `err` each name a STATE and are never
+ *   COLOUR. One brand hue, the blue of the logo, in the light theme, and
+ *     three states. There the neutral ramp leans towards that blue and stays
+ *     quiet, and `--ink` is the blue itself. The dark theme is plain greys. `ok`, `warn` and `err` each name a STATE and are never
  *     decoration, so nothing else may be green, amber or red.
  *
  *   EMPHASIS. Four levers, in order of volume: INK (a solid fill for the
@@ -46,7 +46,7 @@
  */
 
 :root {
-  /* The neutral ramp: near grey, by rule and by test. */
+  /* The neutral ramp: near grey, and grey in the dark, by rule and by test. */
   --bg: oklch(0.985 0.004 230);
   --bg-raised: oklch(1 0 0);
   --bg-sunken: oklch(0.968 0.007 230);
@@ -78,21 +78,23 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: oklch(0.185 0.028 235);
-  --bg-raised: oklch(0.23 0.032 240);
-  --bg-sunken: oklch(0.163 0.026 238);
-  --bg-inset: oklch(0.283 0.036 241);
-  --border: oklch(0.325 0.035 240);
-  --border-strong: oklch(0.43 0.04 238);
-  --fg: oklch(0.962 0.008 230);
-  --fg-muted: oklch(0.755 0.026 235);
-  --fg-faint: oklch(0.64 0.032 237);
+  --bg: oklch(0.178 0 0);
+  --bg-raised: oklch(0.216 0 0);
+  --bg-sunken: oklch(0.152 0 0);
+  --bg-inset: oklch(0.262 0 0);
+  --border: oklch(0.301 0 0);
+  --border-strong: oklch(0.408 0 0);
+  --fg: oklch(0.962 0 0);
+  --fg-muted: oklch(0.719 0 0);
+  --fg-faint: oklch(0.586 0 0);
 
-  --ink: oklch(0.79 0.1 215);
-  --ink-hover: oklch(0.86 0.075 213);
-  --on-ink: oklch(0.185 0.028 235);
+  /* No hue in the dark: the loudest fill is the one furthest from the
+   * background, which is white. */
+  --ink: oklch(0.962 0 0);
+  --ink-hover: oklch(0.865 0 0);
+  --on-ink: oklch(0.178 0 0);
 
-  --select: oklch(0.36 0.055 225);
+  --select: oklch(0.345 0 0);
 
   --ok: oklch(0.762 0.143 158);
   --ok-soft: oklch(0.276 0.045 158);

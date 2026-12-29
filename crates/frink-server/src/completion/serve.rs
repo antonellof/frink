@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde_json::json;
+use futures_util::StreamExt;
 
 use super::wire::{final_body, frame, partial_body};
 use super::{Budget, CompletionRequest};
@@ -317,7 +317,8 @@ async fn stream(
     let stats_state = Arc::clone(&state);
     let stats_request_id = request_id.clone();
 
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    let (refuse, refused) = tokio::sync::oneshot::channel();
     // A partial with empty content: a concatenating client adds nothing
     // and the transport sees traffic. See `sse::with_keepalive` for why
     // this is a data frame rather than an SSE comment.
@@ -336,8 +337,10 @@ async fn stream(
                 cancel_token.cancel();
             }
         };
+        let mut started_answer = false;
         let result = handles.run_emit((&prompt).into(), &params, |_choice, chunk| {
             if !chunk.is_empty() {
+                started_answer = true;
                 send(frame(&partial_body(chunk)));
             }
         });
@@ -372,27 +375,35 @@ async fn stream(
             }
             Err(e) => {
                 tracing::warn!("decode error on streamed completion {stats_request_id}: {e}");
-                // The socket already carried 200 -- SSE headers precede
-                // the first token -- so the failure can only ride IN the
-                // stream. Upstream's own shape for that is a frame whose
-                // body is `{"error": …}` (`server-context.cpp:4271`).
-                let (status, body) = crate::decode_error_response(e);
+                let error = crate::decode_error_response(e);
                 stats_state.record_request(stats::Record {
                     request_id: &stats_request_id,
                     route: &route,
                     model: Some(model_name.clone()),
-                    status: status.as_u16(),
+                    status: error.0.as_u16(),
                     stream: true,
                     duration_ms: started.elapsed().as_millis() as u64,
                     usage: None,
                     attribution: &attribution,
                 });
-                send(frame(&json!({ "error": body.0["error"] })));
+                let late = if started_answer {
+                    Some(error)
+                } else {
+                    refuse.send(error).err()
+                };
+                if let Some(error) = late {
+                    send(frame(&sse::failure_frame(&error)));
+                }
             }
         }
     });
 
-    let stream = sse::with_keepalive(rx, keepalive, sse::KEEPALIVE_INTERVAL);
+    let first = sse::first_event(&mut rx, refused, sse::KEEPALIVE_INTERVAL).await?;
+    let stream = futures_util::stream::iter(first).chain(sse::with_keepalive(
+        rx,
+        keepalive,
+        sse::KEEPALIVE_INTERVAL,
+    ));
     Ok((
         // See `chat_completions_stream`: nginx and the proxies that
         // copied it buffer `text/event-stream` by default, which turns

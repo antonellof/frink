@@ -1,6 +1,6 @@
 import { useAuiState } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button";
-import { contextTokens } from "@/lib/chat-context";
+import { contextTokens, nearlyFull } from "@/lib/chat-context";
 import { fmtInt } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -11,7 +11,7 @@ export function ContextGauge({ size, onCompact }: { size: number | null; onCompa
   const isRunning = useAuiState((s) => s.thread.isRunning);
   if (used === null || !size) return null;
   const share = Math.min(1, used / size);
-  const full = share >= 0.9;
+  const full = nearlyFull(used, size);
   const text = `${fmtInt(used)} of ${fmtInt(size)} tokens of context used${
     full ? ". A long chat stops fitting: summarise it, or load the model with a larger context" : ""
   }`;

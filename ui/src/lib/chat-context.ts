@@ -34,6 +34,11 @@ export function contextTokens(messages: readonly Message[]): number | null {
   return Number.isNaN(tokens) ? null : tokens;
 }
 
+/** Little enough is left that a chat should be summarised: the next question
+ * and its answer have to fit as well. */
+export const nearlyFull = (used: number | null, size: number | null): boolean =>
+  used !== null && !!size && used / size >= 0.8;
+
 /**
  * The chat's own system prompt, as its last answer recorded it.
  *

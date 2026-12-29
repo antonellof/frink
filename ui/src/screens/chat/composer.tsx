@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
 import type { Command } from "@/lib/commands";
 import { onPrefsChange, prefs } from "@/lib/prefs";
+import { ToolsMenu } from "@/screens/chat/tools-menu";
 import { SlashMenu } from "@/screens/chat/slash-menu";
 import { useSlashMenu } from "@/screens/chat/use-slash-menu";
 import {
@@ -232,6 +233,8 @@ export type ComposerProps = {
   onImageMode: (next: ImageRequest | null) => void;
   /** A `/` command other than `/image`, which is the composer's own. */
   onCommand: (name: Exclude<Command["name"], "image">) => void;
+  /** An answer has ended. `true` when that started another run. */
+  onAnswer: () => boolean;
 };
 
 export function Composer({
@@ -243,6 +246,7 @@ export function Composer({
   imageMode,
   onImageMode,
   onCommand,
+  onAnswer,
 }: ComposerProps) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -302,7 +306,7 @@ export function Composer({
 
   // The image server answers whether or not a model is loaded here.
   const blocked = imageMode ? null : disabledReason;
-  const waiting = useSendQueue(conversationId, !!blocked);
+  const waiting = useSendQueue(conversationId, !!blocked, onAnswer);
 
   /** Enter while an answer is being written. */
   const enqueue = () => {
@@ -419,6 +423,7 @@ export function Composer({
             onImageMode(next);
           }}
         />
+        {imageMode ? null : <ToolsMenu />}
         <span className="flex-1" />
         {isRunning && !isEmpty ? (
           <Button type="submit" variant="primary" size="round" aria-label="Send after this answer" title="Send after this answer">

@@ -8,6 +8,7 @@
 import type { ChatMessage, ContentPart } from "./api.ts";
 import { fileText, type Attached } from "./attachments.ts";
 import { liveTurns, withSummary } from "./compact.ts";
+import { stepsToWire, type ToolStep } from "./tools.ts";
 
 export type HistoryTurn = {
   role: string;
@@ -17,6 +18,8 @@ export type HistoryTurn = {
   failed: boolean;
   /** An assistant turn's thought, where the reader wants it sent back. */
   thought?: string;
+  /** The rounds of tool calls that led to an assistant turn's answer. */
+  steps?: readonly ToolStep[];
   /** Images and text files added to a user turn. */
   files?: readonly Attached[];
   /** A user turn that asked the image server, not the model. */
@@ -74,6 +77,8 @@ export function historyToWire(turns: readonly HistoryTurn[]): ChatMessage[] {
     const content = turn.role === "user" ? userContent(turn, summary) : turn.text;
     if (!content.length && turn.role !== "assistant") continue;
     if (turn.role === "user") summary = null;
+    if (turn.role === "assistant" && turn.steps?.length)
+      wire.push(...stepsToWire(turn.steps, turn.thought !== undefined));
     const thought = turn.role === "assistant" && turn.thought;
     wire.push({ role: turn.role, content, ...(thought ? { reasoning_content: thought } : {}) });
   }

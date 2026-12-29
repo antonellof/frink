@@ -333,6 +333,22 @@ test("a non-resumable stream that ends early fails closed and never reconnects",
   assert.equal(body.stream_resumable, false);
 });
 
+test("an error inside a stream ends the answer as a failure, not as text", async () => {
+  const heard: string[] = [];
+  responders = [
+    async () =>
+      new Response(
+        'data: {"request_id":"r","choices":[{"delta":{"content":"half"}}]}\n\ndata: {"error":{"message":"out of room"}}\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  ];
+  await assert.rejects(
+    () => streamChat({ model: "m", messages: [] }, { onToken: (t) => heard.push(t) }),
+    /out of room/,
+  );
+  assert.deepEqual(heard, ["half"]);
+});
+
 test("an error answer is read as JSON rather than as an empty stream", async () => {
   responders = [
     async () => json({ error: { message: "no model is loaded" } }, 503),
