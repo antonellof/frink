@@ -44,6 +44,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   delete the open chat and open the models (#1068).
 - Studio shows the icon of a model's maker, from Hugging Face, which is told the
   maker and not the model. "Icons of model makers" in Settings turns it off (#1068).
+- In Studio, images and diagrams can be zoomed and moved, an attached text file
+  opens to be read, and a file of chats can be dropped on the sidebar, which
+  shows what is in it before anything is added (#1068).
 
 ### Fixed
 

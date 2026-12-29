@@ -35,12 +35,14 @@ export type ConversationList = {
   fileAll: (ids: readonly string[], filing: Filing) => Promise<number>;
   /** Save the conversation as a Markdown file. */
   download: (id: string) => Promise<boolean>;
-  /** Save conversations as one file that `importFile` reads. */
+  /** Save conversations as one file that `readFile` reads. */
   downloadAll: (ids: readonly string[]) => Promise<boolean>;
   /** How many were deleted; `error` says why the rest were not. */
   removeAll: (ids: readonly string[]) => Promise<number>;
-  /** Add the chats of a file; how many. */
-  importFile: (file: File) => Promise<number>;
+  /** The chats in a file, none of them added yet. */
+  readFile: (file: File) => Promise<ChatFromFile[] | null>;
+  /** Add chats read from a file; how many. */
+  importChats: (chats: readonly ChatFromFile[]) => Promise<number>;
 };
 
 /**
@@ -134,11 +136,12 @@ export function useConversationList(): ConversationList {
       return true;
     },
     removeAll: (ids) => each(ids, deleteConversation),
-    importFile: async (file) => {
-      let chats: ChatFromFile[] = [];
-      if (!(await attempt(async () => (chats = await readChats(file))))) return 0;
-      return each(chats, storeChat);
+    readFile: async (file) => {
+      let chats: ChatFromFile[] | null = null;
+      await attempt(async () => (chats = await readChats(file)));
+      return chats;
     },
+    importChats: (chats) => each(chats, storeChat),
   };
 }
 

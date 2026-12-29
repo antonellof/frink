@@ -31,6 +31,10 @@ Answers show their speed, and your message how fast it was read; a long prompt s
 far it has been read. Conversations are kept by the server. The logo opens the list of them, and the icon at its
 top right closes it.
 
+Press an image, a diagram or an attached text file to open it: the wheel zooms and
+dragging moves it. Drop a file of chats on the sidebar to import it; Studio lists
+the chats in it first, to choose from.
+
 Models carry their maker's icon. Hugging Face serves it, so it learns which makers'
 models you have; "Icons of model makers" in Settings turns that off.
 
