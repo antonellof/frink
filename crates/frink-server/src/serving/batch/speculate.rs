@@ -55,10 +55,14 @@ enum Other {
 
 impl RowDrafter {
     /// The drafter for a row, or `None` when the server was told not to
-    /// draft. A grammar drafts, as on the private loop: [`settle`] commits
+    /// draft, or not told to and the target is recurrent: a rejected block
+    /// costs it a second forward, so it drafts only when asked. A grammar drafts, as on the private loop: [`settle`] commits
     /// one draw at a time, so the grammar only sees tokens of the answer.
     pub(super) fn for_row(draft: Option<&ServerDraft>, decoder: &Arc<Decoder>) -> Option<Self> {
         let Some(draft) = draft else {
+            if decoder.config.has_recurrent_layers() {
+                return None;
+            }
             return Some(RowDrafter {
                 ngram: None,
                 other: Some(Other::Lookup(PromptLookupSpeculator::new(

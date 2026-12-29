@@ -37,6 +37,22 @@ in one step, 3 by default.
 A DFlash draft is a model made to draft for one other model. It is used the same
 way, and recognised from its file.
 
+## With the model's own head
+
+Some models come with an extra block trained to predict the tokens after the next
+one, called an MTP head. `--mtp` drafts with it, and there is no second file to
+download:
+
+```bash
+frink serve -m model.gguf --mtp
+frink -m model.gguf --mtp -p "Write a haiku" -n 64
+```
+
+It works for the Qwen3.5 and Qwen3-Next families, GLM-4.5 and GLM-4.6,
+Cohere's MoE models and Mellum, when the file was converted with the head in it. A
+file without one is refused with a message that says so. If the head comes as a file
+of its own, name it with `-md`.
+
 ## Is it helping?
 
 `usage` in an answer counts the tokens that were proposed and those that were kept.

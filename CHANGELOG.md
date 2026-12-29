@@ -21,6 +21,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
+  `--mtp`, uses the MTP block of `cohere2moe`, `glm4moe`, `mellum`, `qwen35`,
+  `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts
+  are llama.cpp's, on the CPU and on Metal. A `-md` file whose last block is
+  such a head drafts with it, as in llama.cpp.
+- Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
+  the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
+  drafter. They drafted on the private loop only.
+
+### Added
+
 - **A reference to look things up in**: every option, route, common variable and
   supported model on short pages under `docs/reference/`, which tests hold to
   the code. The long documents stay as they were, under "In depth" on the site.

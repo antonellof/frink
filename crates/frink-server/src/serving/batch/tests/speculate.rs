@@ -546,3 +546,13 @@ fn a_grammar_row_drafts_and_answers_as_it_does_undrafted() {
         }
     }
 }
+
+/// Nobody asked a recurrent target's batch to draft, and a rejected block
+/// would cost it a second forward.
+#[test]
+fn a_recurrent_target_drafts_in_the_batch_only_when_told_to() {
+    let (decoder, draft) = mtp_model("qwen35_mtp");
+    let drafts = |draft| super::super::speculate::RowDrafter::for_row(draft, &decoder).is_some();
+    assert!(drafts(Some(&draft)));
+    assert!(!drafts(None));
+}

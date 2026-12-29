@@ -125,6 +125,7 @@ See the [guide](../guide/speculative-decoding.md).
 | Option | What it does | Default |
 |---|---|---|
 | `-md`, `--model-draft` FILE | A small model that proposes tokens | |
+| `--mtp` | Proposes tokens with the prediction head in the model's own file. The same as `--spec-type draft-mtp` | off |
 | `--spec-draft-n-max` N | The most tokens proposed in a step. Also `--draft-max` | 3 |
 | `--spec-draft-n-min` N | Shorter proposals are dropped | 0 |
 | `--spec-draft-p-min` N | Stops proposing below this probability | 0 |
@@ -133,7 +134,7 @@ See the [guide](../guide/speculative-decoding.md).
 
 | Option | What it does | Default |
 |---|---|---|
-| `--spec-type` TYPE | `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod`, `ngram-cache`, `draft-simple`, `draft-dflash` or `none`. Several with commas | |
+| `--spec-type` TYPE | `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod`, `ngram-cache`, `draft-mtp`, `draft-simple`, `draft-dflash` or `none`. Several with commas | |
 | `--spec-default` | `ngram-mod` with its own sizes | |
 | `--spec-ngram-simple-size-n` N | Tokens `ngram-simple` looks up | 12 |
 | `--spec-ngram-simple-size-m` N | Tokens it proposes | 48 |
@@ -178,7 +179,6 @@ values are used.
 |---|---|
 | `--jinja` | Always on. `--no-jinja` is refused |
 | `-st`, `--single-turn` | `frink run` is one turn already |
-| `--mtp` | An error: heads that predict several tokens are not supported yet |
 | `--allow-multiple-instances` | Frink's own: starts beside another Frink that holds a model |
 
 How the defaults differ from llama.cpp's is in

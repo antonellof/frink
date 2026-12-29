@@ -173,7 +173,6 @@ frink's own:
 | `--strict-budget` | Stop with an error when the pre-load budget says the context will not fit (default: warn and continue, since mmapped weights can page) |
 | `--no-cnv` | Raw prompt, no chat template (llama-completion's spelling). Refused together with `--system`, which only the template can place |
 | `--ctk fp8`, `--ctv fp8` | The Q8_0 wire under another name |
-| `--mtp` | Errors: MTP draft heads (`num_nextn_predict_layers`) are not loaded from GGUF yet |
 
 The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5) refuse `--lora`, `--model-draft` and the RoPE overrides by
@@ -350,7 +349,7 @@ comma-separated list, on `frink run` and on the server:
 
 `size-n` and `n-match` are the tokens looked up, `size-m` and `n-max` the
 most drafted. `--spec-default` is `--spec-type ngram-mod`. Several types may
-be given, `draft-simple` or `draft-dflash` with `-md` among them: in each
+be given, `draft-mtp`, or `draft-simple` or `draft-dflash` with `-md`, among them: in each
 round the first with a draft wins, in the order of this table whatever the
 order given, and the draft model last. `none` drafts nothing. The drafts are
 llama.cpp's, held to it by a recorded test, but for three things that cannot
@@ -358,9 +357,21 @@ change an answer: maps and counts start anew with each request, where
 llama-server keeps a slot's; equally frequent continuations in `ngram-cache`
 go to the one seen first; and the lookup files (`-lcs`, `-lcd`) are not read.
 
-Refused by name: the types frink does not have (`draft-eagle3`, `draft-mtp`,
+**Drafting with the model's own head.** `--spec-type draft-mtp`, or
+`--mtp`, drafts with the multi-token-prediction (MTP) block some files carry
+after their layers, on `frink run` and on the server. The head reads the
+target's last hidden row and drafts one token at a time from its own.
+`--spec-draft-n-max` and `--spec-draft-p-min` apply. It needs no `-md`; a
+`-md` file whose last block is a head is used as one, and may hold the head
+alone. It runs for `cohere2moe`, `glm4moe`, `mellum`, `qwen35`, `qwen35moe` and
+`qwen3next`, with the drafts held to libllama's (`tests/mtp_graphs.rs`).
+Refused by name: another family's head, a file with more than one MTP block,
+and a head with a reduced vocabulary (`d2t`). `--mtp` does not download a head
+that a `-hf` repository keeps in a separate file; give it with `-md`.
+
+Refused by name: the types frink does not have (`draft-eagle3`,
 `draft-dspark`, `draft-dflash2`, `draft-lilicorr`), a size whose type is not
-asked for, a draft type without `-md`, and `-md` beside types that do not
+asked for, `draft-simple` or `draft-dflash` without `-md`, and `-md` beside types that do not
 use it. `--spec-ngram-simple-min-hits` and `--spec-ngram-map-k-min-hits` are
 read and change nothing, as in llama.cpp.
 
@@ -1361,7 +1372,9 @@ frink's own behaviour:
   startup: a dedicated-engine model, a recurrent
   draft, a drafter of another vocabulary size, an autoregressive
   drafter whose KV lands on the device (`--device cpu`), and a DFlash
-  draft beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. `--draft-max`
+  draft or an MTP head beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. With
+  `--spec-type draft-mtp` a model swapped in drafts with its own head, and one
+  without a head refuses the swap. `--draft-max`
   (default 3) and `--draft-p-min` (default 0) are llama.cpp's.
 
 ### Sampling defaults
