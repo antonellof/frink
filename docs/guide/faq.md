@@ -4,7 +4,7 @@
 
 The error says what is missing: usually an architecture, a tensor or a setting in
 the file that Frink does not implement. It stops because the alternative is an
-answer that looks right and is not. [Models](../MODELS.md) lists what runs, and
+answer that looks right and is not. [Models](../reference/models.md) lists what runs, and
 [why a model stops](../MODELS.md#why-a-model-stops) explains the messages.
 
 ## Why does it say another model is already running?

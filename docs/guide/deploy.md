@@ -58,7 +58,7 @@ address needs `--cors-origins` with that exact address.
 `--port 0` takes a free port, and the server prints one line of JSON to standard
 output when it is ready, with the address.
 [Commands](../CLI.md#running-under-a-supervisor) shows it. To stop without cutting
-answers off, see [a clean stop](../API.md#cache-pools-and-a-clean-stop).
+answers off, see [a clean stop](../reference/managing.md#before-stopping).
 
 ## Reporting a problem
 

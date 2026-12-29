@@ -37,7 +37,7 @@ reason beside it.
 Besides the OpenAI routes, llama-server's `/completion`, `/infill`,
 `/tokenize`, `/detokenize`, `/apply-template`, `/props`, `/slots`,
 `/lora-adapters` and `/rerank` answer in llama.cpp's shapes. The
-[HTTP API](../API.md#endpoints) lists them all. `GET /` is a 404: the web page is
+[HTTP API](../reference/http.md) lists them all. `GET /` is a 404: the web page is
 [a separate program](studio.md).
 
 ## Checking an answer

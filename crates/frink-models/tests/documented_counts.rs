@@ -268,6 +268,39 @@ fn documented_environment_variables_match_what_the_code_reads() {
     );
 }
 
+/// The short list of variables names only ones the full list has.
+#[test]
+fn the_reference_names_only_documented_environment_variables() {
+    let full = read("docs/CONFIG.md");
+    let removed = full.find("## Removed").expect("a Removed section");
+    let known = frink_env_names(&full[..removed]);
+    let page = read("docs/reference/environment.md");
+    // The installer's two are the script's, not the program's.
+    let installer = page.find("## The installer").expect("an installer section");
+    let named = frink_env_names(&page[..installer]);
+    assert!(named.len() > 25, "only {} parsed", named.len());
+    let unknown: Vec<_> = named.iter().filter(|v| !known.contains(v)).collect();
+    assert!(unknown.is_empty(), "not in docs/CONFIG.md: {unknown:?}");
+}
+
+/// A reader looks a model up by its architecture, so the page has all of
+/// those that run.
+#[test]
+fn the_reference_lists_every_audited_architecture() {
+    let page = read("docs/reference/models.md");
+    let runs = &page[..page
+        .find("## Not supported")
+        .expect("a Not supported section")];
+    let missing: Vec<_> = frink_models::capability::AUDITED_GENERIC_GQA
+        .iter()
+        .filter(|arch| !runs.contains(&format!("`{arch}`")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "docs/reference/models.md lacks {missing:?}"
+    );
+}
+
 fn frink_env_names(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for part in text.split('`') {

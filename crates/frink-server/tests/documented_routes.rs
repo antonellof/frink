@@ -130,3 +130,25 @@ fn the_endpoint_table_is_what_the_server_mounts() {
         "docs/API.md lacks {missing:?} and lists {extra:?}, which no route mounts"
     );
 }
+
+/// The page a reader looks a route up on names all of them too.
+#[test]
+fn the_reference_lists_every_route() {
+    let page = "docs/reference/http.md";
+    let doc = std::fs::read_to_string(repo_root().join(page)).expect(page);
+    let listed: Routes = doc
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|code| code.split_once(' '))
+        .filter(|(method, path)| ["GET", "POST"].contains(method) && *path != "/")
+        .map(|(method, path)| (method.into(), normal(path)))
+        .collect();
+    let mounted = mounted();
+    let missing: Vec<_> = mounted.difference(&listed).collect();
+    let extra: Vec<_> = listed.difference(&mounted).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "{page} lacks {missing:?} and lists {extra:?}, which no route mounts"
+    );
+}
