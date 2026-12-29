@@ -172,7 +172,7 @@ enum Commands {
     /// trained range instead of an uncalibrated one (issue #82).
     #[command(name = "splice-pooler")]
     SplicePooler(splice_pooler::SplicePoolerArgs),
-    /// Print GGUF header metadata and tensor list for a model file.
+    /// Print a model file's name, architecture, trained context and tensors.
     Inspect { path: String },
     /// Dry-run residency plan for a GGUF checkpoint: what it would
     /// cost to run (dense weights, routed experts resident vs.

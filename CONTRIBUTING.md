@@ -199,6 +199,11 @@ in `docs/MODELS.md`, HTTP routes in `docs/API.md`, environment in
 in `benchmarks/README.md`, and open work in `docs/plans/north-star.md`
 and `docs/plans/README.md`.
 
+Users look things up in `docs/reference/` and learn from `docs/guide/`,
+which say what a thing does in a line; the files above hold the rules,
+exceptions and reasons. A new flag, route or architecture goes on its
+reference page too, and a test fails until it does.
+
 Do not duplicate those. A plan in `docs/plans/` designs one north-star
 item; when it lands, its decisions become ADRs and the plan is deleted
 ([ADR 0007](docs/adr/0007-issues-plans-adrs.md)). A count is stated in

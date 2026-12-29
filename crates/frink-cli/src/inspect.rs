@@ -61,7 +61,13 @@ mod tests {
             "/../frink-models/tests/fixtures/qwen35_tiny.gguf"
         );
         let lines = header(&ShardedGguf::open(path).expect("a fixture"));
-        assert!(lines.contains(&"Architecture: qwen35".to_string()), "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("Trained context: ")), "{lines:?}");
+        assert!(
+            lines.contains(&"Architecture: qwen35".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("Trained context: ")),
+            "{lines:?}"
+        );
     }
 }

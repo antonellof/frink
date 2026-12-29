@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **A reference to look things up in**: every option, route, common variable and
+  supported model on short pages under `docs/reference/`, which tests hold to
+  the code. The long documents stay as they were, under "In depth" on the site.
+- `frink inspect` prints the model's architecture and trained context.
 - **Drafting without a second model** (#533): `--spec-type` takes llama.cpp's
   `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`, `ngram-mod` and
   `ngram-cache`, with their `--spec-ngram-*` sizes and `--spec-default`, on
