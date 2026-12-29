@@ -13,6 +13,8 @@ import { History, SquarePen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/feedback";
 import { Badge } from "@/components/ui/badge";
+import { prefs } from "@/lib/prefs";
+import { contextTokens, nearlyFull } from "@/lib/chat-context";
 import { routes } from "@/lib/api";
 import type { HealthState } from "@/lib/use-health";
 import { useLatest } from "@/lib/use-latest";
@@ -135,7 +137,12 @@ function ChatInner({
           : "There is nothing to summarise yet.";
     setRefused(why ? { why, at: messages.length } : null);
     if (!why) aui.thread.startRun({ parentId: messages.at(-1)!.id, runConfig: summaryRun });
+    return !why;
   };
+  const compactIfFull = () =>
+    prefs().autoCompact &&
+    nearlyFull(contextTokens(aui.thread.getState().messages), serving.context) &&
+    compact();
 
   return (
     <ModelsContext value={models}>
@@ -267,6 +274,7 @@ function ChatInner({
             conversationId,
             imageMode: images.base ? imageMode : null,
             onImageMode: setImageMode,
+            onAnswer: compactIfFull,
             onCommand: (name) =>
               ({
                 compact,
@@ -344,6 +352,7 @@ export function ChatScreen() {
   const runtime = useFrinkRuntime({
     modelId: () => servingRef.current.modelId,
     modelLabel: () => servingRef.current.label,
+    context: () => servingRef.current.context,
     system: () => systemRef.current,
     sampling: () => samplingRef.current,
     imageRefusal: () => imageRefusalOf(servingRef.current),

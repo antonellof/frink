@@ -23,6 +23,7 @@
 // in a single object means a rename shows up here as one diff rather
 // than as a scattering of string literals.
 import { rateOf, type PromptProgress } from "./live-answer.ts";
+import type { CallDelta, ToolDefinition } from "./tools.ts";
 
 export const routes = {
   health: "/health",
@@ -360,6 +361,9 @@ export type ChatMessage = {
    * is not to replay it.
    */
   reasoning_content?: string;
+  /** An assistant turn's calls, and the call a `tool` turn answers. */
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
 };
 
 export type ChatRequest = {
@@ -381,6 +385,8 @@ export type ChatRequest = {
   reasoning_control?: boolean;
   /** Report how far the prompt is, and the speed with every token. */
   return_progress?: boolean;
+  tools?: ToolDefinition[];
+  tool_choice?: "auto" | "none";
   timings_per_token?: boolean;
   /**
    * llama.cpp's field: render the trailing assistant message as a turn
@@ -400,6 +406,7 @@ export type ChatRequest = {
 
 /** One SSE frame's payload, as far as this client reads it. */
 type StreamChunk = {
+  error?: { message?: string };
   request_id?: string;
   usage?: Usage;
   prompt_progress?: PromptProgress;
@@ -417,6 +424,7 @@ type StreamChunk = {
        * empty, the stream looks dead, and then the answer lands whole.
        */
       reasoning_content?: string | null;
+      tool_calls?: CallDelta[];
     };
   }[];
 };
@@ -449,6 +457,8 @@ export type StreamHandlers = {
    * which is the old behaviour.
    */
   onReasoning?: (text: string) => void;
+  /** Pieces of the calls the model makes. */
+  onCalls?: (deltas: CallDelta[]) => void;
   onRequestId?: (id: string) => void;
   /** How far the prompt is, of a request with `return_progress`. */
   onProgress?: (progress: PromptProgress) => void;
@@ -528,6 +538,8 @@ function applyEvent(
   } catch {
     return; // a keep-alive comment or a partial frame; not fatal
   }
+  // The server gave up on an answer it had begun. Nothing comes after it.
+  if (chunk.error) throw new ApiError(500, chunk.error.message ?? "the server failed", chunk);
   if (chunk.request_id && !state.requestId) {
     state.requestId = chunk.request_id;
     handlers.onRequestId?.(chunk.request_id);
@@ -545,6 +557,8 @@ function applyEvent(
   if (reasoning) handlers.onReasoning?.(reasoning);
   const text = choice?.delta?.content;
   if (text) handlers.onToken?.(text);
+  const calls = choice?.delta?.tool_calls;
+  if (calls?.length) handlers.onCalls?.(calls);
 }
 
 /**

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPACTED_KEY, cutForSummary, liveTurns, summaryKeeps } from "./compact.ts";
+import { COMPACTED_KEY, cutForSummary, liveTurns, summaryKeeps, shorten, summaryShare } from "./compact.ts";
 import { historyToWire, type HistoryTurn } from "./history-wire.ts";
 
 const user = (text: string): HistoryTurn => ({ role: "user", text, failed: false });
@@ -76,4 +76,29 @@ test("the mark is a count", () => {
   assert.equal(summaryKeeps({ [COMPACTED_KEY]: 0 }), 0);
   for (const bad of [undefined, {}, { [COMPACTED_KEY]: "2" }, { [COMPACTED_KEY]: -1 }])
     assert.equal(summaryKeeps(bad), undefined);
+});
+
+const said = (content: string) => ({ role: "user", content });
+
+test("a chat too long to summarise gives up the middle of its long messages", () => {
+  const chat = [said("short"), said(`${"a".repeat(500)}${"z".repeat(500)}`), said("b".repeat(300))];
+  const cut = shorten(chat, 0.5).map((m) => String(m.content));
+  assert.equal(cut[0], "short");
+  assert.match(cut[1], /^a+\n\[… part left out …\]\nz+$/);
+  assert.equal(cut[2].length, 300, "what fits under the limit stays whole");
+  const total = cut.join("").length;
+  assert.ok(total <= 1305 * 0.5 && total > 1305 * 0.48, String(total));
+  assert.deepEqual(shorten(chat, 1), chat);
+  const two = shorten([said("a".repeat(2000)), said("b".repeat(4000))], 0.5);
+  assert.deepEqual(two.map((m) => Math.round(m.content.length / 10)), [150, 150], "the long ones share alike");
+  const images = [{ role: "user", content: [{ type: "text" as const, text: "x" }] }];
+  assert.deepEqual(shorten(images, 0.1), images);
+});
+
+test("a summary's messages get seven tenths of the context", () => {
+  const all = [said("x".repeat(100)), said("x".repeat(100))];
+  assert.equal(summaryShare(all, all, 1000, 1000), 0.7);
+  assert.equal(summaryShare(all.slice(1), all, 1000, 1000), 1.4);
+  assert.equal(summaryShare(all, all, null, 1000), 1);
+  assert.equal(summaryShare(all, all, 1000, null), 1);
 });

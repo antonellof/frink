@@ -15,8 +15,12 @@ export type Prefs = {
   pdfAsImages: boolean;
   /** Have the model name a new chat, instead of using its first line. */
   modelTitles: boolean;
+  /** Summarise a chat by itself when its context is nearly full. */
+  autoCompact: boolean;
   /** Fields added to every request, as a JSON object. */
   customJson: string;
+  /** Tools of the reader's own, as a JSON list of definitions. */
+  toolsJson: string;
   customCss: string;
 };
 
@@ -28,7 +32,9 @@ export const DEFAULT_PREFS: Prefs = {
   pasteAsFileChars: 3000,
   pdfAsImages: false,
   modelTitles: false,
+  autoCompact: false,
   customJson: "",
+  toolsJson: "",
   customCss: "",
 };
 
@@ -48,7 +54,7 @@ export function parsePrefs(value: unknown): Prefs {
 }
 
 /** What Studio writes itself: another value would break the page. */
-const OURS = ["messages", "stream", "stream_resumable", "continue_final_message"];
+const OURS = ["messages", "tools", "stream", "stream_resumable", "continue_final_message"];
 
 /** The custom fields, or why they cannot be sent. */
 export function customFields(

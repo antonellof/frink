@@ -126,3 +126,36 @@ async fn the_host_route_describes_the_machine() {
         "{body}"
     );
 }
+
+/// A request refused before its first token has the refusal's status, on
+/// both streams. A 200 with the error in the text read as an answer.
+#[tokio::test]
+async fn a_refused_stream_answers_with_the_refusals_status() {
+    let mut state = test_state(
+        test_byte_model(None, false),
+        ResponseCache::new(1000, Duration::from_secs(3600)),
+    );
+    // One block, and more layers than that: nothing can be served.
+    state.kv_pool = Some(generate::KvPoolConfig {
+        pool: Arc::new(Mutex::new(frink_core::cache::KvBlockPool::new(64, 1))),
+        queue_wait: Duration::ZERO,
+        byte_budget: None,
+    });
+    let state = Arc::new(state);
+    let app = test_app_with_state(Arc::clone(&state));
+    for (uri, body) in [
+        (
+            frink_api::routes::V1_CHAT_COMPLETIONS,
+            serde_json::json!({"model": "m", "stream": true, "max_tokens": 4,
+                "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+        (
+            frink_api::routes::COMPLETION,
+            serde_json::json!({"prompt": "hi", "stream": true, "n_predict": 4}),
+        ),
+    ] {
+        let (status, body) = post_json_uri(&app, uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body["error"]["message"].is_string(), "{uri}: {body}");
+    }
+}

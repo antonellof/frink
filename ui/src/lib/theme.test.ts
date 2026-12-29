@@ -59,7 +59,7 @@ test("every Tailwind colour points at a token that exists", () => {
   }
 });
 
-test("the neutrals stay near grey, and only the ink is the brand's blue", () => {
+test("the light theme leans to the brand's blue, and the dark one is grey", () => {
   for (const [theme, tokens] of [
     ["light", light],
     ["dark", dark],
@@ -71,6 +71,10 @@ test("the neutrals stay near grey, and only the ink is the brand's blue", () => 
       const at = `${theme} ${name}: ${value}`;
       if (SEMANTIC.includes(name.slice(2))) {
         assert.ok(chroma > 0 && (hue < 200 || hue > 260), `a state in the brand's blue. ${at}`);
+        continue;
+      }
+      if (theme === "dark") {
+        assert.equal(chroma, 0, `a hue in the dark. ${at}`);
         continue;
       }
       const brand = /^--(ink|select)/.test(name);
