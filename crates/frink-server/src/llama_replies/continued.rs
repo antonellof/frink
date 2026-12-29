@@ -49,6 +49,8 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/MiniMax-M1.json"),
     include_str!("../../tests/llama_replies/continued/GigaChat3-10B-A1.8B.json"),
     include_str!("../../tests/llama_replies/continued/GigaChat3.1-10B-A1.8B.json"),
+    include_str!("../../tests/llama_replies/continued/Apertus-8B-Instruct.json"),
+    include_str!("../../tests/llama_replies/continued/swiss-ai-Apertus-v1.5.json"),
     include_str!("../../tests/llama_replies/continued/openbmb-MiniCPM5-1B.json"),
     include_str!("../../tests/llama_replies/continued/meetkai-functionary-medium-v3.1.json"),
     include_str!("../../tests/llama_replies/continued/upstage-Solar-Open-100B.json"),
@@ -378,7 +380,9 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         JsonList(Wrapper::NemotronNano2) => JsonList(Wrapper::MiniMaxM1),
         JsonList(Wrapper::MiniMaxM1) => JsonList(Wrapper::GigaChat3),
         JsonList(Wrapper::GigaChat3) => JsonList(Wrapper::GigaChat31),
-        JsonList(Wrapper::GigaChat31) => return None,
+        JsonList(Wrapper::GigaChat31) => JsonList(Wrapper::Apertus),
+        JsonList(Wrapper::Apertus) => JsonList(Wrapper::Apertus15),
+        JsonList(Wrapper::Apertus15) => return None,
     })
 }
 

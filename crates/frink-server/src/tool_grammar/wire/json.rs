@@ -23,7 +23,7 @@ pub(super) fn json_root(
     array: bool,
 ) -> Result<(String, LazyTriggers), ApiError> {
     let markers = format.markers();
-    let call = call_rule(builder, tools, &HERMES)?;
+    let call = call_rule(builder, tools, spelling(format))?;
     let payload = if array {
         builder.add_rule("tool-call-list", &format!(r#""[" space {call} space "]""#))
     } else {
@@ -83,13 +83,19 @@ pub(super) fn wrapped_auto_root(
         let call = call_rule(builder, tools, &HERMES)?;
         return Ok((block(open, &call, ""), auto_trigger(open)?));
     }
-    let calls = calls(builder, tools, &HERMES, parallel)?;
+    let spelling = spelling(ToolCallFormat::JsonList(wrapper));
+    let calls = calls(builder, tools, spelling, parallel)?;
     let body = if wrapper.is_array() {
         format!(r#"space "[" {calls} "]" space"#)
     } else {
         calls
     };
-    let one = builder.add_rule("tool-call-block", &block(open, &body, wrapper.tags().1));
+    let close = wrapper.tags().1;
+    let block = match wrapper.may_leave_out_the_closer() {
+        true => block(open, &format!(r#"{body} "{close}"?"#), ""),
+        false => block(open, &body, close),
+    };
+    let one = builder.add_rule("tool-call-block", &block);
     let root = if wrapper.repeats() {
         format!("{one} | ({one}? space)+")
     } else {
@@ -151,29 +157,43 @@ pub(super) fn llama_root(
 struct Spelling {
     /// What may stand before the name.
     lead: &'static str,
-    arguments: &'static str,
+    /// The arguments' key, or `None` where the tool's name is that.
+    arguments: Option<&'static str>,
     /// What may stand after the arguments.
     tail: &'static str,
 }
 
 const HERMES: Spelling = Spelling {
     lead: "",
-    arguments: "arguments",
+    arguments: Some("arguments"),
     tail: "",
 };
+
+const KEYED: Spelling = Spelling {
+    lead: "",
+    arguments: None,
+    tail: "",
+};
+
+fn spelling(format: ToolCallFormat) -> &'static Spelling {
+    match format {
+        ToolCallFormat::JsonList(wrapper) if wrapper.is_keyed_by_name() => &KEYED,
+        _ => &HERMES,
+    }
+}
 
 /// The comma is not the id's: upstream's rule has one before an id that may
 /// be left out (`standard_json_tools`, `common/chat-peg-parser.cpp`).
 /// `call-id` is [`CALL_ID`].
 const MISTRAL: Spelling = Spelling {
     lead: "",
-    arguments: "arguments",
+    arguments: Some("arguments"),
     tail: r#" "," space ("\"id\"" space ":" space call-id)? space"#,
 };
 
 const LLAMA: Spelling = Spelling {
     lead: r#"("\"type\"" space ":" space "\"function\"" space "," space)? "#,
-    arguments: "parameters",
+    arguments: Some("parameters"),
     tail: "",
 };
 
@@ -208,10 +228,14 @@ fn call_rule(
         let args = builder
             .add_schema_value(&format!("tool-{}-args", tool.name), parameters(tool))
             .map_err(|e| schema_refused(tool.name, &e))?;
-        let body = format!(
-            r#""{{" space {lead}"\"name\"" space ":" space "\"{name}\"" space "," space "\"{arguments}\"" space ":" space {args} space{tail} "}}""#,
-            name = tool.name,
-        );
+        let name = tool.name;
+        let head = match arguments {
+            Some(key) => {
+                format!(r#""\"name\"" space ":" space "\"{name}\"" space "," space "\"{key}\"""#)
+            }
+            None => format!(r#""\"{name}\"""#),
+        };
+        let body = format!(r#""{{" space {lead}{head} space ":" space {args} space{tail} "}}""#);
         alternatives.push(builder.add_rule(&format!("tool-{}-call", tool.name), &body));
     }
 

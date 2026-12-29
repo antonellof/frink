@@ -135,3 +135,53 @@ fn a_gigachat_3_turn_does_not_stop_before_its_call() {
     assert_eq!(end(three), None);
     assert!(end(newer).is_some_and(|marker| marker.starts_with("<|message_sep|>")));
 }
+
+/// Apertus and Apertus 1.5, whose calls name the tool as a key. A thought
+/// is read on the second alone. There llama.cpp keeps as text what is no
+/// list of offered calls; on the first it fails.
+///
+/// Sabotage, each red: in `Wrapper::of_template`, tell the two apart the
+/// other way; in `ToolCallParser::keeps_what_is_no_call`, say `false`; in
+/// `whole_list`, leave out the calls that are none; in `chat_template`,
+/// name no thought for the second.
+#[test]
+fn an_apertus_reply_reads_as_llama_cpp_reads_it() {
+    let read = |content: &str, calls: &[(&str, &str)]| Reply {
+        content: content.to_string(),
+        calls: calls
+            .iter()
+            .map(|(name, arguments)| Call {
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+                id: None,
+            })
+            .collect(),
+        ..Reply::default()
+    };
+    check_replies(
+        include_str!("../../tests/llama_grammars/Apertus-8B-Instruct.jinja"),
+        "",
+        include_str!("../../tests/llama_replies/apertus_cases.json"),
+        include_str!("../../tests/llama_replies/Apertus-8B-Instruct.json"),
+        &[
+            ("two, no comma", read("", &[ROME, OSLO])),
+            ("two blocks", read("", &[ROME, OSLO])),
+            ("text after", read("Done.", &[ROME])),
+            ("space after", read("", &[ROME])),
+            ("not offered", read("", &[])),
+            ("one offered, one not", read("", &[ROME])),
+            ("two keys", read("", &[])),
+            ("a name key", read("", &[])),
+            ("no list", read("", &[ROME])),
+            ("empty list", read("", &[])),
+            ("not json", read("", &[])),
+        ],
+    );
+    check_replies(
+        include_str!("../../tests/llama_grammars/swiss-ai-Apertus-v1.5.jinja"),
+        "",
+        include_str!("../../tests/llama_replies/apertus1_5_cases.json"),
+        include_str!("../../tests/llama_replies/swiss-ai-Apertus-v1.5.json"),
+        &[],
+    );
+}

@@ -244,7 +244,7 @@ pub enum ToolCallFormat {
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 24] = [
+pub const TOOL_MARKERS: [&str; 25] = [
     "<tool_call>",
     "<function=",
     minicpm5::CALL_OPEN,
@@ -267,6 +267,7 @@ pub const TOOL_MARKERS: [&str; 24] = [
     "<TOOLCALL>",
     json_list::GIGACHAT3_END,
     json_list::GIGACHAT31_OPEN,
+    "<|tools_prefix|>",
     solar::SECTION_OPEN,
     solar::CALL_OPEN,
 ];
@@ -1366,7 +1367,7 @@ impl ToolCallParser {
         let close = self.markers.close;
         // Mistral has no closing marker, so its calls are only parseable
         // at the end of the stream.
-        if close.is_empty() {
+        if close.is_empty() || self.keeps_what_is_no_call() {
             return false;
         }
         let end = match self.format {
@@ -1703,6 +1704,29 @@ impl ToolCallParser {
                 }
                 return (normal, calls);
             }
+            if self.keeps_what_is_no_call() {
+                // Upstream reads one list, and what is none is text.
+                let list = text[body_start..].trim_start();
+                match self.whole_list(&text[body_start..]) {
+                    Some((read, end)) => {
+                        calls = read;
+                        let after = &text[body_start + end..];
+                        // A closer cut off is no text either.
+                        if !close.starts_with(after) {
+                            normal.push_str(after.strip_prefix(close).unwrap_or(after));
+                        }
+                    }
+                    None if !matches!(list.chars().next(), None | Some('['))
+                        || json_array_end(list).is_some()
+                        || self.cut_list(&text[body_start..], &mut calls) == cut::Tail::Text =>
+                    {
+                        calls.clear();
+                        normal.push_str(&text[start..]);
+                    }
+                    None => {}
+                }
+                return (normal, calls);
+            }
             let closed = (!close.is_empty()).then(|| text[body_start..].find(close));
             let Some(end) = closed.flatten().map(|i| i + body_start) else {
                 // No closer. When tools are active the server itself
@@ -1905,6 +1929,26 @@ impl ToolCallParser {
         self.call_from_value(&value, index)
     }
 
+    /// The calls of the JSON array `text` begins with, if each of its
+    /// members is one, and where what follows the array begins.
+    fn whole_list(&self, text: &str) -> Option<(Vec<ToolCall>, usize)> {
+        let list = text.trim_start();
+        let end = json_array_end(list)?;
+        let items: Vec<Value> = serde_json::from_str(&list[..end]).ok()?;
+        let calls = items.iter().enumerate();
+        let calls: Option<Vec<_>> = calls
+            .map(|(index, item)| self.call_from_value(item, index))
+            .collect();
+        let after = list[end..].trim_start();
+        // The space before the closer is the list's, any other is text.
+        let after = match after.starts_with(self.markers.close) {
+            true => after,
+            false => &list[end..],
+        };
+        let calls = calls.filter(|calls| !calls.is_empty())?;
+        Some((calls, text.len() - after.len()))
+    }
+
     /// The calls of one block: an object, or several with commas between
     /// them, which llama.cpp's grammar for these templates allows. A body
     /// that is anything else holds none.
@@ -1919,7 +1963,29 @@ impl ToolCallParser {
         calls
     }
 
+    /// Whether upstream's parser reads one list of calls, and leaves in the
+    /// text all else, a list that is none included. That is only known at
+    /// the end of the reply.
+    fn keeps_what_is_no_call(&self) -> bool {
+        self.format == ToolCallFormat::JsonList(Wrapper::Apertus15)
+    }
+
+    /// Whether a call is `{"name": {…}}`.
+    fn keyed_by_name(&self) -> bool {
+        matches!(self.format, ToolCallFormat::JsonList(wrapper) if wrapper.is_keyed_by_name())
+    }
+
     fn call_from_value(&self, value: &Value, index: usize) -> Option<ToolCall> {
+        if self.keyed_by_name() {
+            let mut members = value.as_object()?.iter();
+            let (name, arguments) = members.next()?;
+            return (members.next().is_none() && self.known(name)).then(|| ToolCall {
+                index,
+                name: name.clone(),
+                arguments: arguments.to_string(),
+                id: None,
+            });
+        }
         let name = value.get("name")?.as_str()?.to_string();
         if !self.known(&name) {
             return None;

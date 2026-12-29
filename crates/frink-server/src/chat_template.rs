@@ -391,6 +391,8 @@ impl PromptTemplate {
                 Some(ReasoningFormat::MiniMaxM3)
             } else if crate::policy::parser::reasoning::is_apriel_template(source) {
                 Some(ReasoningFormat::Apriel)
+            } else if reshape.family == Some(Family::Apertus15) {
+                Some(ReasoningFormat::Apertus)
             } else if source.contains("<atem:function_calls>")
                 && source.contains("<|eom|>")
                 // Muse Spark's, which upstream looks for first.

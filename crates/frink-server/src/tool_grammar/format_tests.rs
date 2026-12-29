@@ -82,7 +82,7 @@ const EXPECTED_ARGUMENTS: &str = r#"{"city":"Rome","days":3}"#;
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 26] = [
+const EVERY_FORMAT: [ToolCallFormat; 28] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -109,6 +109,8 @@ const EVERY_FORMAT: [ToolCallFormat; 26] = [
     ToolCallFormat::JsonList(Wrapper::MiniMaxM1),
     ToolCallFormat::JsonList(Wrapper::GigaChat3),
     ToolCallFormat::JsonList(Wrapper::GigaChat31),
+    ToolCallFormat::JsonList(Wrapper::Apertus),
+    ToolCallFormat::JsonList(Wrapper::Apertus15),
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -710,12 +712,14 @@ fn a_call_to_a_tool_that_was_not_offered_is_not_streamed() {
         for piece in sample.call.split_inclusive(' ') {
             events.extend(parser.push(piece));
         }
-        // gpt-oss ends its turn with the call, Ministral 3 reads nothing
-        // after such a one, and the others have no marker that ends one.
+        // gpt-oss ends its turn with the call, Ministral 3 and Apertus 1.5
+        // read none after such a one, and the others have no marker that ends one.
         let one = matches!(
             format,
             ToolCallFormat::GptOss
-                | ToolCallFormat::JsonList(Wrapper::GigaChat3 | Wrapper::GigaChat31)
+                | ToolCallFormat::JsonList(
+                    Wrapper::GigaChat3 | Wrapper::GigaChat31 | Wrapper::Apertus15
+                )
                 | ToolCallFormat::Ministral3
                 | ToolCallFormat::Llama3
                 | ToolCallFormat::Mistral

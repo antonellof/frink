@@ -122,8 +122,6 @@ muse-spark/continued_thought deviation:continued-thought-refused
 openai-gpt-oss-120b/continued_answer deviation:continued-thought-refused
 openai-gpt-oss-120b/continued_text deviation:continued-message-refused
 openai-gpt-oss-120b/continued_thought deviation:continued-thought-refused
-swiss-ai-Apertus-v1.5/continued_answer deviation:continued-thought-refused
-swiss-ai-Apertus-v1.5/continued_thought deviation:continued-thought-refused
 tencent-Hy3/continued_answer deviation:continued-thought-refused
 tencent-Hy3/continued_thought deviation:continued-thought-refused
 thinkingmachines-Inkling-2-Small/continued_answer deviation:continued-thought-refused

@@ -304,6 +304,22 @@
    "format": "gigachat3_1",
    "in": "content",
    "text": "Ok.<|function_call|>{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}"
+  },
+  {
+   "name": "apertus",
+   "template": "Apertus-8B-Instruct",
+   "format": "apertus",
+   "in": "content",
+   "text": "Ok.<|tools_prefix|>[{\"put\": {\"text\": \"a b\", \"ok\": true}}]<|tools_suffix|>"
+  },
+  {
+   "name": "apertus1_5",
+   "template": "swiss-ai-Apertus-v1.5",
+   "format": "apertus1_5",
+   "reasoning": "apertus1_5",
+   "thought": "Hm",
+   "in": "content",
+   "text": "Ok.<|tools_prefix|>[{\"put\": {\"text\": \"a b\", \"ok\": true}}]<|tools_suffix|>"
   }
  ]
 }
