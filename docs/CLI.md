@@ -510,8 +510,9 @@ fill-in-the-middle separators, less the two texts llama.cpp takes out
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`
 (LLaVA 1.5 and 1.6, Yi-VL), `idefics3` (SmolVLM,
-SmolVLM2), `internvl` (InternVL 2.5 and 3) and `resampler` (MiniCPM-V 2.5
-to 4.5, and MiniCPM-o's images) are served, every other
+SmolVLM2), `internvl` (InternVL 2.5 and 3), `resampler` (MiniCPM-V 2.5
+to 4.5, and MiniCPM-o's images), and `muse-glimmer` and
+`muse-glimmer-1.5` are served, every other
 projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
@@ -524,7 +525,8 @@ advances by its longer side (Qwen, M-RoPE) or by its row count
 (Gemma 3, whose image rows are also decoded with causal attention
 off, as libmtmd decodes them; Pixtral, whose rows include an
 `[IMG_BREAK]` after each row of the image, and `[IMG_END]` after it;
-LLaVA, one row per patch and no marker on either side). `idefics3` cuts
+LLaVA, one row per patch and no marker on either side; Muse Glimmer, one
+row per two by two patches). `idefics3` cuts
 each image into a grid of tiles and an overview, each encoded and
 decoded on its own behind the text that names its row and column;
 `internvl`, and `mlp` for a LLaVA 1.6, do the same with no text between
