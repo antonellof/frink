@@ -90,6 +90,20 @@ fn a_draft_that_does_not_fit_is_refused_by_name() {
     }
 }
 
+/// Every token the draft can name has to be one of the target's.
+#[test]
+fn a_draft_of_another_vocabulary_is_refused() {
+    let mut target = load_graph_fixture(TARGET);
+    let cols = target.output_head.cols();
+    let zeros = frink_core::tensor::Tensor::zeros(vec![10, cols]);
+    target.output_head = frink_core::weight_matrix::WeightMatrix::F32(zeros);
+    for name in ["eagle3_own_draft", "eagle3_residual_draft"] {
+        let draft = Eagle3Draft::load(graph_fixture_path(name)).unwrap();
+        let why = draft.check_target(&target).unwrap_err().to_string();
+        assert!(why.contains("the target has 10"), "{name}: {why}");
+    }
+}
+
 /// llama.cpp reads the stream after the last layer from `t_h_nextn`, whose
 /// place around the final norm is the graph's own.
 #[test]

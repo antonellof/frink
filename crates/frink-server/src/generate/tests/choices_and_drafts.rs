@@ -584,10 +584,10 @@ fn an_eagle3_draft_changes_the_forward_count_and_not_the_answer() {
 }
 
 fn token_prompts() -> Vec<String> {
-    (0..12u8)
+    (0..36u32)
         .map(|i| {
             (0..6)
-                .map(|j| char::from(1 + (i * 7 + j * 11) % 40))
+                .map(|j| char::from_u32(1 + (i * 7 + j * 11) % 40).unwrap())
                 .collect()
         })
         .collect()
