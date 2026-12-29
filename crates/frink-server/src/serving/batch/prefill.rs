@@ -242,23 +242,27 @@ impl PrefillState {
             self.run.at().rows,
             "the KV write cursor and the prompt cursor diverged"
         );
+        // A batched decode that attends on the host reads the prompt's rows
+        // there, and a Metal prefill leaves placeholders unless it is asked
+        // for them. One that stays on the device reads the device's.
+        let host_kv = !self.decoder.batch_decodes_on_device();
         let chunks = Arc::clone(&self.chunks);
         let chunk = match self.run.next(&chunks, budget, n_batch) {
             None => return Ok(true),
             Some(Batch::Image(slice)) => {
-                // Host rows, for the batched decode that reads them next.
                 let (run, decoder) = (&mut self.run, &self.decoder);
-                let mut decode = |slice: ImageSlice<'_>, caches: &mut [KvCache]| {
-                    run.decode_image(decoder, &chunks, slice, true, caches)
+                let mut decode = |slice: ImageSlice<'_>, host_kv, caches: &mut [KvCache]| {
+                    run.decode_image(decoder, &chunks, slice, host_kv, caches)
                         .map_err(DecodeError::Unsupported)
                 };
                 match &mut self.kv {
-                    RowKv::Contiguous(caches) => decode(slice, caches)?,
+                    RowKv::Contiguous(caches) => decode(slice, host_kv, caches)?,
                     RowKv::Paged(lease) => {
                         let store = Arc::clone(lease.store());
                         let (rows, pages) = (slice.rows(), lease.caches_mut());
-                        decoder
-                            .on_contiguous_copy(rows, pages, &store, |copy| decode(slice, copy))?
+                        decoder.on_contiguous_copy(rows, pages, &store, |copy| {
+                            decode(slice, true, copy)
+                        })?
                     }
                 }
                 self.logits = Vec::new();
@@ -271,21 +275,18 @@ impl PrefillState {
         };
         let pos = self.run.at().next.0;
         self.logits = match &mut self.kv {
-            // Batched decode reads host K/V via `forward_multi_seq`, and a
-            // Metal prefill that keeps the rows on the device leaves the host
-            // placeholders. So each chunk brings its rows down: the same
-            // contract as `forward_prompt_batch(..., host_kv: true)`.
             RowKv::Contiguous(caches) if !self.taps.is_empty() => {
                 let (logits, features) = self
                     .decoder
-                    .forward_batch_last_with_taps(chunk, pos, caches, &self.taps, true)
+                    .forward_batch_last_with_taps(chunk, pos, caches, &self.taps, host_kv)
                     .expect("the draft's layers were checked against the target at startup");
                 self.features.extend(features);
                 logits
             }
-            RowKv::Contiguous(caches) => {
+            RowKv::Contiguous(caches) if host_kv => {
                 self.decoder.forward_batch_last_host_kv(chunk, pos, caches)
             }
+            RowKv::Contiguous(caches) => self.decoder.forward_batch_last(chunk, pos, caches),
             RowKv::Paged(lease) => {
                 let store = Arc::clone(lease.store());
                 self.decoder

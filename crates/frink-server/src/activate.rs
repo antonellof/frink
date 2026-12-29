@@ -329,9 +329,9 @@ pub(crate) fn resolve_continuous_batching_enabled(
         return false;
     }
     // Off unless asked for (`--cont-batching`, `--parallel` or the
-    // env var). On Metal the batched decode attends on the host, about
-    // a tenth of the private loop's speed at long context, so one
-    // client is better served one request at a time.
+    // env var). On Metal the batch decodes on the device only for a model
+    // whose whole stack runs there (`Decoder::batch_decodes_on_device`),
+    // and nobody has measured that against the private loop.
     continuous_batching_env() == Some(true)
 }
 

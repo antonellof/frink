@@ -106,7 +106,14 @@ pub(crate) fn encode_gqa_with_kv(
             let sq = scratch.q.as_ref();
             mrs.begin_op(encoder, &[q], &[sq]);
             let r = crate::kv_wire::encode_rotate_q_q4(
-                encoder, device, q, &scratch.q, 1, n_heads, n_kv_heads, head_dim,
+                encoder,
+                device,
+                q.into(),
+                &scratch.q,
+                1,
+                n_heads,
+                n_kv_heads,
+                head_dim,
             );
             mrs.end_op(&[q], &[sq]);
             r?;
@@ -133,97 +140,181 @@ pub(crate) fn encode_gqa_with_kv(
     }
 }
 
-/// Prefill GQA against the layer's KV cache, hazard-tracked through `mrs`.
+/// Where a dispatch's rows start in a buffer that holds every
+/// sequence's.
+#[derive(Clone, Copy)]
+pub(crate) struct RowsAt<'a> {
+    pub(crate) buf: &'a ProtocolObject<dyn MTLBuffer>,
+    pub(crate) bytes: usize,
+}
+
+impl<'a> RowsAt<'a> {
+    /// The rows after the first `elems` f32s.
+    pub(crate) fn after_f32(buf: &'a ProtocolObject<dyn MTLBuffer>, elems: usize) -> Self {
+        Self {
+            buf,
+            bytes: elems * 4,
+        }
+    }
+}
+
+impl<'a> From<&'a ProtocolObject<dyn MTLBuffer>> for RowsAt<'a> {
+    fn from(buf: &'a ProtocolObject<dyn MTLBuffer>) -> Self {
+        Self::after_f32(buf, 0)
+    }
+}
+
+impl<'a> From<&'a Retained<ProtocolObject<dyn MTLBuffer>>> for RowsAt<'a> {
+    fn from(buf: &'a Retained<ProtocolObject<dyn MTLBuffer>>) -> Self {
+        Self::after_f32(buf, 0)
+    }
+}
+
+/// One sequence's queries in an attention batch: `rows` of them from row
+/// `first`, over the `kv.seq_len` rows its own cache held before the
+/// batch and the `rows` appended to it.
+#[derive(Clone, Copy)]
+pub(crate) struct AttnLane<'a> {
+    pub(crate) kv: &'a MetalKvBuffers,
+    pub(crate) first: usize,
+    pub(crate) rows: usize,
+}
+
+impl<'a> AttnLane<'a> {
+    /// A batch that is all one sequence's.
+    pub(crate) fn whole(kv: &'a MetalKvBuffers, rows: usize) -> Self {
+        Self { kv, first: 0, rows }
+    }
+}
+
+/// Every lane's K and V buffers.
+fn caches_of<'a>(lanes: &[AttnLane<'a>]) -> Vec<&'a ProtocolObject<dyn MTLBuffer>> {
+    lanes.iter().flat_map(|l| [&*l.kv.k, &*l.kv.v]).collect()
+}
+
+/// Appends every lane's K and V rows to its own cache, as one concurrent
+/// set: they read disjoint rows and write different caches.
+pub(crate) fn encode_kv_append_lanes(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    mrs: &mut MemRanges,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    k: &ProtocolObject<dyn MTLBuffer>,
+    v: &ProtocolObject<dyn MTLBuffer>,
+    lanes: &[AttnLane<'_>],
+) -> Result<(), MetalError> {
+    let caches = caches_of(lanes);
+    mrs.begin_op(encoder, &[k, v], &caches);
+    for lane in lanes {
+        let width = lane.kv.elems_per_token();
+        encode_kv_store_append(
+            encoder,
+            device,
+            RowsAt::after_f32(k, lane.first * width),
+            RowsAt::after_f32(v, lane.first * width),
+            lane.kv,
+            (lane.kv.seq_len * width) as u32,
+            (lane.rows * width) as u32,
+        )?;
+    }
+    mrs.end_op(&[k, v], &caches);
+    Ok(())
+}
+
+/// Prefill GQA of every lane against its own KV cache, hazard-tracked
+/// through `mrs`.
 ///
-/// A quantized KV cache is dequantized into a *shared, process-wide* f16
-/// scratch first. That scratch is the one buffer in the prefill layer that
-/// is not visible to the caller, so the tracking has to happen in here:
-/// the next layer's dequant writes it again (WAR against this layer's GQA
-/// read) and nothing outside would know to order those.
+/// The lanes write disjoint rows of `out` and run concurrently, unless
+/// the caches are quantized: those are dequantized into a *shared,
+/// process-wide* f16 scratch first, so one lane has to finish reading it
+/// before the next fills it. That scratch is the one buffer in the
+/// prefill layer that is not visible to the caller, so the tracking has
+/// to happen in here: the next layer's dequant writes it again (WAR
+/// against this layer's GQA read) and nothing outside would know to
+/// order those.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_gqa_prefill_with_kv(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     mrs: &mut MemRanges,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     q: &ProtocolObject<dyn MTLBuffer>,
-    kv: &MetalKvBuffers,
+    lanes: &[AttnLane<'_>],
     out: &ProtocolObject<dyn MTLBuffer>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
-    n_q: u32,
-    kv_prefix_len: u32,
     attn_softcap: Option<f32>,
     mask: AttnMask<'_>,
 ) -> Result<(), MetalError> {
-    let total_seq = kv_prefix_len + n_q;
-    if kv.dtype.needs_f16_scratch() {
-        let elems = (total_seq as usize) * kv.elems_per_token();
-        let q_elems = (n_q as usize) * (n_heads as usize) * (head_dim as usize);
-        let mut guard = borrow_q8_attn_scratch(device, elems, q_elems)?;
-        let scratch = guard.as_mut().unwrap();
-        let (sk, sv) = (scratch.k.as_ref(), scratch.v.as_ref());
-        let (kk, vv) = (kv.k.as_ref(), kv.v.as_ref());
+    // `visible` holds one range per query of the whole batch.
+    assert!(mask.visible.is_none() || lanes.len() == 1);
+    let q_width = (n_heads * head_dim) as usize;
+    let attend = |lane: &AttnLane<'_>, q: RowsAt<'_>, k: _, v: _, dequantized: bool| {
+        encode_gqa_prefill(
+            encoder,
+            device,
+            q,
+            k,
+            v,
+            RowsAt::after_f32(out, lane.first * q_width),
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            lane.rows as u32,
+            lane.kv.seq_len as u32,
+            attn_softcap,
+            mask,
+            PrefillAttnKernel::Auto,
+            dequantized,
+        )
+    };
+    let at = |lane: &AttnLane<'_>| RowsAt::after_f32(q, lane.first * q_width);
+    if !lanes.iter().any(|l| l.kv.dtype.needs_f16_scratch()) {
+        let mut srcs = vec![q];
+        srcs.extend(caches_of(lanes));
+        mrs.begin_op(encoder, &srcs, &[out]);
+        for lane in lanes {
+            attend(lane, at(lane), &lane.kv.k, &lane.kv.v, false)?;
+        }
+        mrs.end_op(&srcs, &[out]);
+        return Ok(());
+    }
+    // One borrow, at the longest lane's size: growing it between lanes
+    // would replace buffers the encoder already refers to.
+    let elems = |l: &AttnLane<'_>| (l.kv.seq_len + l.rows) * l.kv.elems_per_token();
+    let most = |f: &dyn Fn(&AttnLane<'_>) -> usize| lanes.iter().map(f).max().unwrap_or(0);
+    let mut guard = borrow_q8_attn_scratch(device, most(&elems), most(&|l| l.rows * q_width))?;
+    let scratch = guard.as_mut().unwrap();
+    let (sk, sv, sq) = (scratch.k.as_ref(), scratch.v.as_ref(), scratch.q.as_ref());
+    for lane in lanes {
+        let kv = lane.kv;
+        let (kk, vv, n) = (kv.k.as_ref(), kv.v.as_ref(), elems(lane) as u32);
         mrs.begin_op(encoder, &[kk, vv], &[sk, sv]);
-        encode_kv_dequant_to_f16(encoder, device, kv.dtype, &kv.k, &scratch.k, elems as u32)?;
-        encode_kv_dequant_to_f16(encoder, device, kv.dtype, &kv.v, &scratch.v, elems as u32)?;
+        encode_kv_dequant_to_f16(encoder, device, kv.dtype, &kv.k, &scratch.k, n)?;
+        encode_kv_dequant_to_f16(encoder, device, kv.dtype, &kv.v, &scratch.v, n)?;
         mrs.end_op(&[kk, vv], &[sk, sv]);
-        let q = if kv.k_rotated {
-            let sq = scratch.q.as_ref();
+        let lane_q = if kv.k_rotated {
             mrs.begin_op(encoder, &[q], &[sq]);
-            let r = crate::kv_wire::encode_rotate_q_q4(
-                encoder, device, q, &scratch.q, n_q, n_heads, n_kv_heads, head_dim,
-            );
+            crate::kv_wire::encode_rotate_q_q4(
+                encoder,
+                device,
+                at(lane),
+                &scratch.q,
+                lane.rows as u32,
+                n_heads,
+                n_kv_heads,
+                head_dim,
+            )?;
             mrs.end_op(&[q], &[sq]);
-            r?;
-            scratch.q.as_ref()
+            RowsAt::from(sq)
         } else {
-            q
+            at(lane)
         };
         // GQA must not race the dequant writes it just queued.
-        mrs.begin_op(encoder, &[q, sk, sv], &[out]);
-        let res = encode_gqa_prefill(
-            encoder,
-            device,
-            q,
-            &scratch.k,
-            &scratch.v,
-            out,
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            n_q,
-            kv_prefix_len,
-            attn_softcap,
-            mask,
-            PrefillAttnKernel::Auto,
-            true,
-        );
-        mrs.end_op(&[q, sk, sv], &[out]);
-        res
-    } else {
-        let (kk, vv) = (kv.k.as_ref(), kv.v.as_ref());
-        mrs.begin_op(encoder, &[q, kk, vv], &[out]);
-        let res = encode_gqa_prefill(
-            encoder,
-            device,
-            q,
-            &kv.k,
-            &kv.v,
-            out,
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            n_q,
-            kv_prefix_len,
-            attn_softcap,
-            mask,
-            PrefillAttnKernel::Auto,
-            false,
-        );
-        mrs.end_op(&[q, kk, vv], &[out]);
-        res
+        mrs.begin_op(encoder, &[lane_q.buf, sk, sv], &[out]);
+        attend(lane, lane_q, &scratch.k, &scratch.v, true)?;
+        mrs.end_op(&[lane_q.buf, sk, sv], &[out]);
     }
+    Ok(())
 }
 
 /// TG size for decode GQA: multiple of 32 with **power-of-two** N_SG
@@ -291,10 +382,10 @@ pub(super) fn gqa_prefill_fa_vec_supported(head_dim: u32) -> bool {
 fn encode_gqa_prefill_fa_ext(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: &ProtocolObject<dyn MTLBuffer>,
+    q: RowsAt<'_>,
     k: &ProtocolObject<dyn MTLBuffer>,
     v: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
+    out: RowsAt<'_>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
@@ -334,10 +425,10 @@ fn encode_gqa_prefill_fa_ext(
     let tg_mem = ((2 * QN * d + QN * SH) * 4) as usize + (2 * 8 * d * 2) as usize;
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(q.buf), q.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
         encoder.setBuffer_offset_atIndex(Some(v), 0, 2);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 3);
+        encoder.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 3);
         let mut nh = n_heads;
         encoder.setBytes_length_atIndex(NonNull::new(&mut nh as *mut u32 as *mut _).unwrap(), 4, 4);
         let mut nkv = n_kv_heads;
@@ -358,7 +449,7 @@ fn encode_gqa_prefill_fa_ext(
         );
         let mut sc = softcap;
         encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
-        mask.bind(encoder, q);
+        mask.bind(encoder, q.buf);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
     dispatch_counted(
@@ -421,10 +512,10 @@ pub enum PrefillAttnKernel {
 fn encode_gqa_prefill_fa_vec(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: &ProtocolObject<dyn MTLBuffer>,
+    q: RowsAt<'_>,
     k: &ProtocolObject<dyn MTLBuffer>,
     v: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
+    out: RowsAt<'_>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
@@ -507,10 +598,10 @@ fn encode_gqa_prefill_fa_vec(
     let tg_mem = ((head_dim + nsg * (32 + head_dim)) * 4) as usize;
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(q.buf), q.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
         encoder.setBuffer_offset_atIndex(Some(v), 0, 2);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 3);
+        encoder.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 3);
         let mut nh = n_heads;
         encoder.setBytes_length_atIndex(NonNull::new(&mut nh as *mut u32 as *mut _).unwrap(), 4, 4);
         let mut nkv = n_kv_heads;
@@ -531,7 +622,7 @@ fn encode_gqa_prefill_fa_vec(
         );
         let mut sc = softcap;
         encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
-        mask.bind(encoder, q);
+        mask.bind(encoder, q.buf);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
     dispatch_counted(
@@ -661,13 +752,13 @@ pub(super) fn encode_gqa(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_gqa_prefill(
+pub(crate) fn encode_gqa_prefill<'a>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: &ProtocolObject<dyn MTLBuffer>,
+    q: impl Into<RowsAt<'a>>,
     k: &ProtocolObject<dyn MTLBuffer>,
     v: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
+    out: impl Into<RowsAt<'a>>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
@@ -678,6 +769,7 @@ pub(crate) fn encode_gqa_prefill(
     kernel: PrefillAttnKernel,
     kv_dequantized: bool,
 ) -> Result<(), MetalError> {
+    let (q, out) = (q.into(), out.into());
     let softcap = attn_softcap.filter(|&c| c > 0.0).unwrap_or(0.0);
     // Only `gqa_prefill` reads per-query ranges (`AttnMask::visible`):
     // any other kernel would attend causally and answer fluently wrong.
@@ -737,10 +829,10 @@ pub(crate) fn encode_gqa_prefill(
     let tg_mem = ((2 * tg + tg * head_dim) * 4) as usize;
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(q.buf), q.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
         encoder.setBuffer_offset_atIndex(Some(v), 0, 2);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 3);
+        encoder.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 3);
         let mut nh = n_heads;
         encoder.setBytes_length_atIndex(NonNull::new(&mut nh as *mut u32 as *mut _).unwrap(), 4, 4);
         let mut nkv = n_kv_heads;
@@ -761,7 +853,7 @@ pub(crate) fn encode_gqa_prefill(
         );
         let mut sc = softcap;
         encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
-        mask.bind(encoder, q);
+        mask.bind(encoder, q.buf);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
     dispatch_counted(

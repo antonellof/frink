@@ -465,9 +465,7 @@ fn empty_prompt_prefills_one_stand_in_token() {
 /// Chunking is a scheduling boundary, not a numerical one: whatever
 /// the chunk size, the prompt runs through the same prefill at the
 /// same positions, so the final logits match the sequential reference.
-/// Prefill uses `forward_batch_last_host_kv` so host K/V stays
-/// authoritative for batched Metal decode; tiny float drift vs
-/// per-token `forward_token` on CPU is expected and harmless.
+/// Tiny float drift vs per-token `forward_token` is expected and harmless.
 #[test]
 fn prefill_chunking_does_not_change_logits() {
     let decoder = tiny_decoder();

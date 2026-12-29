@@ -280,18 +280,15 @@ pub(super) fn settle(
             }
         }
         (Some(_), _) => {}
-        (None, kv) => truncate(kv, slot.at.rows),
+        (None, kv) => truncate(kv, decoder, slot.at.rows),
     }
 }
 
 /// Drops every row past the first `rows`.
-fn truncate(kv: &mut RowKv, rows: CacheRows) {
+fn truncate(kv: &mut RowKv, decoder: &Decoder, rows: CacheRows) {
     match kv {
-        RowKv::Contiguous(caches) => {
-            for cache in caches {
-                cache.truncate(rows.0);
-            }
-        }
+        // With the device's copy, which may hold rows the host does not.
+        RowKv::Contiguous(caches) => decoder.truncate_kv(caches, rows.0),
         RowKv::Paged(lease) => {
             for cache in lease.caches_mut() {
                 cache.truncate(rows.0);

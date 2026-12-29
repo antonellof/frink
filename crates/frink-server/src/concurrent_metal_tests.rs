@@ -8,15 +8,20 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::Router;
-use frink_models::config::test_dense_fixture;
+use frink_models::config::{test_dense_fixture, ModelConfig};
 use frink_models::Decoder;
 
 use crate::response_cache::ResponseCache;
+use crate::serving::batch::{BatcherConfig, ContinuousBatcher};
 use crate::tests::{post_json_uri, test_app_with_state, test_state};
 use crate::{chat_template, model, GgufModel, Model, ServerTokenizer, StopTokens};
 
 /// A decoder the fused Metal stacks serve, over a byte vocabulary.
 fn decoder() -> Arc<Decoder> {
+    built(Decoder::new_random_small)
+}
+
+fn built(new: fn(ModelConfig, usize, usize) -> Decoder) -> Arc<Decoder> {
     for k in ["FRINK_METAL", "FRINK_METAL_ATTN"] {
         std::env::set_var(k, "1");
     }
@@ -31,13 +36,18 @@ fn decoder() -> Arc<Decoder> {
     cfg.head_dim = 64;
     cfg.moe.hidden_dim = 256;
     cfg.moe.expert_ffn_dim = 512;
-    Arc::new(Decoder::new_random_small(cfg, 2, 256))
+    Arc::new(new(cfg, 2, 256))
 }
 
 /// The routes over `decoder` with nothing remembered from another app,
 /// so a repeated request is decoded again. `gated` is the private decode
 /// gate a Metal server starts with.
 fn app(decoder: &Arc<Decoder>, gated: bool) -> Router {
+    app_with(decoder, gated, None)
+}
+
+/// [`app`], its requests decoded by `batcher` when there is one.
+fn app_with(decoder: &Arc<Decoder>, gated: bool, batcher: Option<ContinuousBatcher>) -> Router {
     let model = Model::Gguf(GgufModel {
         decoder: Arc::clone(decoder),
         tokenizer: Arc::new(ServerTokenizer::Byte),
@@ -50,24 +60,37 @@ fn app(decoder: &Arc<Decoder>, gated: bool) -> Router {
         mmproj: None,
     });
     let mut state = test_state(model, ResponseCache::new(16, Duration::from_secs(60)));
+    state.continuous_batching_enabled = batcher.is_some();
+    let mut active = state.active.write().expect("the active model");
+    Arc::get_mut(active.as_mut().expect("a model"))
+        .expect("one owner")
+        .batcher = batcher;
+    drop(active);
     state.metal_private_decode_gate = gated.then(|| Arc::new(Mutex::new(())));
     test_app_with_state(Arc::new(state))
 }
 
 async fn complete(app: &Router, prompt: &str) -> String {
+    choices(app, prompt, 1).await.remove(0)
+}
+
+/// The `n` greedy answers of one request.
+async fn choices(app: &Router, prompt: &str, n: usize) -> Vec<String> {
     let (status, body) = post_json_uri(
         app,
         "/v1/completions",
         serde_json::json!({
-            "model": "m", "prompt": prompt, "max_tokens": 64, "temperature": 0
+            "model": "m", "prompt": prompt, "max_tokens": 64, "temperature": 0, "n": n
         }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body["choices"][0]["text"]
-        .as_str()
-        .expect("text")
-        .to_string()
+    let choices = body["choices"].as_array().expect("choices");
+    assert_eq!(choices.len(), n);
+    choices
+        .iter()
+        .map(|c| c["text"].as_str().expect("text").to_string())
+        .collect()
 }
 
 /// A completion decoding while `/v1/embeddings` runs answers what it
@@ -176,18 +199,65 @@ async fn every_choice_of_one_request_continues_the_prompt() {
     let decoder = decoder();
     let prompt = "the quick brown fox";
     let alone = complete(&app(&decoder, true), prompt).await;
-    let (status, body) = post_json_uri(
-        &app(&decoder, true),
-        "/v1/completions",
-        serde_json::json!({
-            "model": "m", "prompt": prompt, "max_tokens": 64, "temperature": 0, "n": 3
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let choices = body["choices"].as_array().expect("choices");
-    assert_eq!(choices.len(), 3);
+    let choices = choices(&app(&decoder, true), prompt, 3).await;
     for (i, c) in choices.iter().enumerate() {
-        assert_eq!(c["text"], alone.as_str(), "choice {i}");
+        assert_eq!(*c, alone, "choice {i}");
+    }
+}
+
+/// Requests that share the continuous batch's device steps answer as the
+/// private loop answers each: rows of different lengths, joining and
+/// leaving, forked choices, and drafts taken back.
+///
+/// Sabotage: in `speculate::truncate`, shorten the host's caches without
+/// the device's; red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs an Apple Metal GPU"]
+async fn the_batch_decodes_on_the_device_and_answers_as_the_private_loop() {
+    if frink_metal::gpu::probe().is_none() {
+        eprintln!("skip: no Metal GPU detected");
+        return;
+    }
+    let decoder = built(Decoder::new_random_small_q8_0);
+    assert!(decoder.batch_decodes_on_device(), "the host would serve it");
+    // Repeats, so that prompt lookup drafts.
+    let prompts = [
+        "abcabcabcabcabc",
+        "a lazy dog slept, a lazy dog slept, a lazy",
+        "x",
+        "one two one two one two one",
+    ];
+    let mut alone = Vec::new();
+    for p in prompts {
+        alone.push(complete(&app(&decoder, false), p).await);
+    }
+    for speculate in [false, true] {
+        for round in 0..4 {
+            let batcher = ContinuousBatcher::spawn_with_config(
+                Arc::clone(&decoder),
+                Arc::new(|ids: &[usize]| ServerTokenizer::Byte.decode_bytes(ids)),
+                BatcherConfig {
+                    speculate,
+                    prefill_chunk: 8,
+                    ..BatcherConfig::default()
+                },
+            );
+            let app = app_with(&decoder, false, Some(batcher));
+            let running: Vec<_> = prompts
+                .iter()
+                .map(|&p| {
+                    let app = app.clone();
+                    tokio::spawn(async move { choices(&app, p, 2).await })
+                })
+                .collect();
+            for (i, r) in running.into_iter().enumerate() {
+                for (c, text) in r.await.unwrap().iter().enumerate() {
+                    assert_eq!(
+                        *text, alone[i],
+                        "speculate {speculate}, round {round}, request {i}, choice {c}"
+                    );
+                }
+            }
+        }
     }
 }
