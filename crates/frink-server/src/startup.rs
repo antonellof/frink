@@ -784,7 +784,7 @@ pub(crate) async fn run(
     media::install(
         &loaded,
         media::Conflicts {
-            draft: draft.is_some(),
+            draft: draft.as_ref().is_some_and(|d| d.model.is_some()),
         },
     )?;
 

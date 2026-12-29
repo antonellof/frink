@@ -316,9 +316,8 @@ its own confidence drops below it. The pre-rename spellings
 
 A DFlash or DFlash2 draft (`general.architecture` = `dflash`, as
 llama.cpp's converter writes it) is detected from the file.
-`--spec-type draft-dflash` asks for it explicitly, `draft-simple` asks
-for an autoregressive draft, `none` turns speculation off, and every
-other upstream type is refused by name. A DFlash draft reads the
+`--spec-type draft-dflash` asks for it explicitly and `draft-simple` asks
+for an autoregressive draft. A DFlash draft reads the
 target's residual stream and drafts a whole block in one pass;
 `--spec-draft-n-max` is clamped to its trained block minus one. Refused:
 a draft whose widths, token table or target layers do not fit the
@@ -334,6 +333,33 @@ has recurrent layers, and when an autoregressive drafter's KV would
 live on the device (a Metal or CUDA drafter; `--device cpu` runs it).
 `frink-server` takes `-md` too, and drafts by prompt lookup without it
 (see [Server flags](#server-flags)).
+
+**Drafting without a second model.** `--spec-type` takes llama.cpp's
+comma-separated list, on `frink run` and on the server:
+
+| Type | Drafts | Sizes (default) |
+|---|---|---|
+| `ngram-simple` | what followed the newest tokens the last time they came up | `--spec-ngram-simple-size-n` (12), `--spec-ngram-simple-size-m` (48) |
+| `ngram-map-k` | the same, through an index, and never more than was kept of the key's last draft | `--spec-ngram-map-k-size-n` (12), `--spec-ngram-map-k-size-m` (48) |
+| `ngram-map-k4v` | the most frequent of up to four continuations, if it is at least twice as frequent as the others together | `--spec-ngram-map-k4v-size-n` (12), `--spec-ngram-map-k4v-size-m` (48), `--spec-ngram-map-k4v-min-hits` (1) |
+| `ngram-mod` | from one hash table that all requests of a server share | `--spec-ngram-mod-n-match` (24), `--spec-ngram-mod-n-min` (48), `--spec-ngram-mod-n-max` (64) |
+| `ngram-cache` | up to 8 tokens, from counts of what followed each run of 1 to 4 tokens | none |
+
+`size-n` and `n-match` are the tokens looked up, `size-m` and `n-max` the
+most drafted. `--spec-default` is `--spec-type ngram-mod`. Several types may
+be given, `draft-simple` or `draft-dflash` with `-md` among them: in each
+round the first with a draft wins, in the order of this table whatever the
+order given, and the draft model last. `none` drafts nothing. The drafts are
+llama.cpp's, held to it by a recorded test, but for three things that cannot
+change an answer: maps and counts start anew with each request, where
+llama-server keeps a slot's; equally frequent continuations in `ngram-cache`
+go to the one seen first; and the lookup files (`-lcs`, `-lcd`) are not read.
+
+Refused by name: the types frink does not have (`draft-eagle3`, `draft-mtp`,
+`draft-dspark`, `draft-dflash2`, `draft-lilicorr`), a size whose type is not
+asked for, a draft type without `-md`, and `-md` beside types that do not
+use it. `--spec-ngram-simple-min-hits` and `--spec-ngram-map-k-min-hits` are
+read and change nothing, as in llama.cpp.
 
 `frink speculative` is a demo on synthetic random weights that drafts
 by n-gram lookup; its hit rate says nothing about a real drafter.
@@ -1258,7 +1284,8 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 `-ub` / `--ubatch-size`, `--slot-save-path DIR`, `--lora`,
 `--lora-scaled`, `--lora-init-without-apply`, `-md` / `--model-draft` /
 `--spec-draft-model`, `--draft-max` / `--draft` / `--draft-n`,
-`--draft-p-min` / `--spec-draft-p-min`, `--reasoning-budget N`,
+`--draft-p-min` / `--spec-draft-p-min`, `--spec-type`, `--spec-default`
+and its sizes, `--reasoning-budget N`,
 `--prefill-assistant` / `--no-prefill-assistant`, `--jinja`,
 `--chat-template`, `--chat-template-file`, `--chat-template-kwargs`,
 `-rea` / `--reasoning`, `--reasoning-effort`,
@@ -1320,13 +1347,15 @@ frink's own behaviour:
   DeepSeek-V4).
 - `--reasoning-budget` sets `FRINK_REASONING_BUDGET`, the default for a
   request's `reasoning_budget_tokens`.
-- Without `-md` the server drafts by prompt lookup where verification
-  can reproduce the sampling; `usage` reports what it bought
+- Without `-md` and `--spec-type` the server drafts by prompt lookup;
+  `usage` reports what it bought
   ([`API.md`](API.md#usage-timings)). `-md` (sets `FRINK_MODEL_DRAFT`)
   loads one draft model (autoregressive, DFlash or DFlash2) for every
   request, on both decode paths and also for models swapped in through
-  `/admin/models/load`. Grammar and `json_object` requests do not
-  speculate. Refused at startup: a dedicated-engine model, a recurrent
+  `/admin/models/load`. `--spec-type` (sets `FRINK_SPEC_TYPE`) and its
+  sizes (`FRINK_SPEC_NGRAM`) name the drafters instead, as
+  [above](#completion-flags); `none` turns speculation off. Refused at
+  startup: a dedicated-engine model, a recurrent
   draft, a drafter of another vocabulary size, an autoregressive
   drafter whose KV lands on the device (`--device cpu`), and a DFlash
   draft beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. `--draft-max`

@@ -440,14 +440,8 @@ pub struct InferArgs {
     #[arg(long = "spec-draft-n-min", value_name = "N", default_value_t = 0)]
     pub draft_min: usize,
 
-    /// Speculative decoding type (llama.cpp's `--spec-type`). Without
-    /// it the type follows the `-md` file, as upstream infers it:
-    /// `draft-dflash` for a `dflash` GGUF, `draft-simple` otherwise.
-    /// `none` turns speculation off. The other upstream types
-    /// (`draft-eagle3`, `draft-mtp`, `draft-dspark`, `ngram-*`) are
-    /// refused by name.
-    #[arg(long = "spec-type", value_name = "TYPE")]
-    pub spec_type: Option<String>,
+    #[command(flatten)]
+    pub spec: frink_core::argv::spec::SpecArgs,
 
     /// Stop drafting when the drafter's own probability for the token
     /// it just chose is below this (llama.cpp's `--spec-draft-p-min`,

@@ -168,7 +168,7 @@ pub fn generate<'p>(
     // DFlash draft at startup, so that is a drift). `None` otherwise,
     // and for every other drafter.
     let mut dflash_base = (restored.is_none() && media.is_none())
-        .then(|| draft.and_then(|d| d.dflash(decoder)))
+        .then(|| draft?.model.as_ref()?.dflash(decoder))
         .flatten();
 
     // One logit row per prompt position, only when the request asked
@@ -375,7 +375,7 @@ pub fn generate<'p>(
     let draft_max = if media.is_some() {
         0
     } else {
-        draft.map_or(crate::sampling_loop::DEFAULT_DRAFT_MAX, |d| d.max)
+        draft.map_or(crate::sampling_loop::DEFAULT_DRAFT_MAX, |d| d.max())
     };
     // `n` completions of ONE prompt, which is the whole reason the
     // field exists: the prefill above ran once and the forks below
@@ -445,6 +445,7 @@ pub fn generate<'p>(
                 first_token_at: &first_token_at,
                 #[cfg(feature = "metal")]
                 kv_offload,
+                ngram: None,
                 drafter: None,
                 checkpoint: None,
                 rounds: Default::default(),
@@ -505,13 +506,16 @@ pub fn generate<'p>(
                 first_token_at: &first_token_at,
                 #[cfg(feature = "metal")]
                 kv_offload,
+                ngram: draft.filter(|_| draft_max > 0).and_then(|d| d.ngram()),
                 drafter: (draft_max > 0)
                     .then(|| match draft {
                         Some(_) if dflash_base.is_some() => dflash_base
                             .as_ref()
                             .map(|base| ServerDrafter::DFlash(Box::new(base.clone()))),
                         Some(d) => d
-                            .speculator(&decoder.config)
+                            .model
+                            .as_ref()
+                            .and_then(|m| m.speculator(&decoder.config))
                             .map(|s| ServerDrafter::Model(Box::new(s))),
                         None => Some(ServerDrafter::Lookup(
                             frink_models::speculative::PromptLookupSpeculator::new(

@@ -152,8 +152,9 @@ without a rental.
 
 16. **Reuse the previous prompt by default** (#940), as llama-server
     does.
-17. **Drafters still missing**: multi-token-prediction heads as a
-    drafter (#533), DFlash drafts verified on CUDA (#600), recurrent
+17. **Drafters still missing**
+    ([`faster-serving.md`](faster-serving.md)): multi-token-prediction
+    heads (#533), EAGLE-3, DSpark, DFlash drafts verified on CUDA (#600), recurrent
     targets drafting in the batch (needs a batched checkpoint), and
     per-token recurrent snapshots so a partial accept does not replay.
 18. **Memory**: per-layer sliding-window eviction in the paged store,
@@ -163,7 +164,22 @@ without a rental.
     growth stays opt-in
     ([measured](serving-parity-audit.md), #761).
 
-### H. Reach
+### H. Faster, with the same tokens
+
+The design is [`faster-serving.md`](faster-serving.md). Metal and the CPU
+first; the CUDA side waits for section E.
+
+22. **Overlapped scheduling**: the next step is prepared while the device
+    runs the current one.
+23. **Kernels that serve many requests at once**: attention over paged and
+    latent KV, grouped expert products, sampling on the device, #928, #27.
+24. **New models**: Qwen3.8-27B with images and its prediction head, then
+    GLM-5.3-Flash, Qwen3.8-Flash-Next, GLM-5.3 and DeepSeek V4.1 Flash on
+    Metal.
+25. **Several GPUs**: tensor, expert and attention parallelism on one node,
+    its logic tested on the CPU before any rental.
+
+### I. Reach
 
 19. **Quantized safetensors** (FP8 blockwise, GPTQ, AWQ) and
     quantizing a BF16 checkpoint while loading it (#539); then more
@@ -174,7 +190,7 @@ without a rental.
     per operation, with its quiet-host receipt (#27), then the prefill
     rows that are behind.
 
-### I. The health of the code
+### J. The health of the code
 
 21. **The review of 2026-12-26**
     ([`repo-review.md`](repo-review.md)): the per-token sampler sort,
@@ -186,7 +202,7 @@ without a rental.
 **Not now:** image generation (Qwen-Image, FLUX, Stable Diffusion):
 llama.cpp has none, so there is no oracle, and taking it on needs a
 second one ([ADR 0012](../adr/0012-generation-outside-llama-cpp.md)).
-Tensor, pipeline and multi-node parallelism,
+Pipeline and multi-node parallelism,
 prefill/decode disaggregation, MCP tool invocation, an embedded chat
 page or desktop shell, and the 2023 architecture tail beyond what the
 generic path covers. Each comes back when the items above are done, or

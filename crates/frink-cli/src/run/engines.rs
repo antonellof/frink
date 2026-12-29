@@ -536,7 +536,7 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         lora_scaled,
         draft_max: _,
         draft_min: _,
-        spec_type,
+        spec,
         draft_p_min: _,
         system: _,
         // Settled for every path by `InferArgs::apply_llama_flags`
@@ -594,10 +594,11 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
              attaches adapters); refusing rather than running the base weights"
         );
     }
-    if model_draft.is_some() || spec_type.as_deref().is_some_and(|t| t != "none") {
+    if model_draft.is_some() || spec.types().is_some_and(|t| t != "none") || spec.sizes().is_some()
+    {
         anyhow::bail!(
-            "--model-draft is not implemented for the {arch} engine (only the generic decoder \
-             speculates); refusing rather than decoding without the draft"
+            "--model-draft and --spec-type are not implemented for the {arch} engine (only the \
+             generic decoder speculates); refusing rather than decoding without the draft"
         );
     }
     // The Inkling 2 engine's device path is Metal's (#693 step 4): its

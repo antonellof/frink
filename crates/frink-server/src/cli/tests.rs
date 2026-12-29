@@ -477,6 +477,32 @@ fn the_draft_flags_lower_to_the_variables_the_drafter_reads() {
     );
 }
 
+/// `--spec-type` and the sizes, by llama.cpp's names, reach the variables
+/// `server_draft` reads.
+#[test]
+fn the_ngram_flags_lower_to_the_variables_the_drafters_read() {
+    use crate::server_draft::{SPEC_NGRAM_ENV, SPEC_TYPE_ENV};
+    let line = "frink-server --spec-type ngram-simple,ngram-map-k4v --spec-default \
+                --spec-ngram-simple-size-m 9 --spec-ngram-map-k4v-min-hits 2 \
+                --spec-ngram-mod-n-match 16";
+    let line = line.split_whitespace().map(String::from).collect();
+    let args = ServerArgs::try_parse_from(rewrite(line)).unwrap();
+    apply_cli_overrides(&args).unwrap();
+    let got = [SPEC_TYPE_ENV, SPEC_NGRAM_ENV].map(|k| {
+        let value = std::env::var(k).ok();
+        // SAFETY: test-only, and no other test reads these variables.
+        unsafe { std::env::remove_var(k) };
+        value.unwrap()
+    });
+    assert_eq!(
+        got,
+        [
+            "ngram-simple,ngram-map-k4v,ngram-mod",
+            "simple-size-m=9,map-k4v-min-hits=2,mod-n-match=16"
+        ]
+    );
+}
+
 /// llama.cpp's `--slots` / `--no-slots` pair, its `LLAMA_ARG_ENDPOINT_SLOTS`
 /// in both truthy and falsy spellings, and `--spm-infill`, by their
 /// llama.cpp names. Parsing only: lowering `--no-slots` would turn the

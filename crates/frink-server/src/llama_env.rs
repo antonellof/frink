@@ -56,6 +56,7 @@ pub const LLAMA_ENV_FLAGS: &[(&str, &str)] = &[
     ("LLAMA_ARG_UBATCH", "ubatch-size"),
     ("LLAMA_ARG_SLOT_SAVE_PATH", "slot-save-path"),
     ("LLAMA_ARG_SPEC_DRAFT_MODEL", "model-draft"),
+    ("LLAMA_ARG_SPEC_TYPE", "spec-type"),
     ("LLAMA_ARG_DRAFT_MAX", "draft-max"),
     ("LLAMA_ARG_SPEC_DRAFT_P_MIN", "draft-p-min"),
     ("LLAMA_ARG_THINK_BUDGET", "reasoning-budget"),
