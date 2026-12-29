@@ -238,6 +238,11 @@ function RepoRow({
               ))}
             </ul>
           )}
+          {files?.unread.length ? (
+            <p className="py-1 text-xs text-faint">
+              Left out, in a format Frink cannot run: {files.unread.join(", ")}.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </li>

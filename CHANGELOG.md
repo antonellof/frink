@@ -47,6 +47,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - In Studio, images and diagrams can be zoomed and moved, an attached text file
   opens to be read, and a file of chats can be dropped on the sidebar, which
   shows what is in it before anything is added (#1068).
+- Studio's Explore no longer calls a model unsupported because its repo has a
+  DFlash draft beside it, does not offer the draft as a build, and names the
+  builds in formats Frink cannot run instead of offering them (#1068).
 
 ### Fixed
 
