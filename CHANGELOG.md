@@ -19,17 +19,24 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-29
+
 ### Added
 
 - **Tool calls of GigaChat 3 and 3.1** (#898): read back from the reply, and
   held to their schema under `tool_choice: "auto"` with llama.cpp's grammar.
-  A GigaChat 3 turn stopped before the call it was about to make.
 - **Tool calls of Apertus 8B and 1.5, and the thoughts of 1.5** (#898): both
   read back and held to their schema as above. A thought of 1.5 arrives as
   `reasoning_content`, and a message that has one can be continued.
 - **Olala's thoughts and tool calls** (#898): its three channels are told
   apart, and a turn is held to llama.cpp's grammar, also under a forced
-  `tool_choice`. A turn stopped after its thought.
+  `tool_choice`.
+
+### Fixed
+
+- **GigaChat 3 and Olala turns no longer stop early.** A marker that closes the
+  text or the thought was taken for the end of the turn, so a GigaChat 3 turn
+  ended before its call, and an Olala turn before its answer.
 
 ## [0.84.0] - 2026-12-29
 
