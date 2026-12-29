@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { Settings, SquarePen } from "lucide-react";
+import { ThemeButton } from "@/components/theme-controls";
 import { MOD, SCREENS } from "@/lib/screens";
 import { HealthPill } from "@/components/health-pill";
 import { ConversationRail } from "@/components/conversation-rail";
@@ -127,7 +128,10 @@ export function AppShell() {
   );
   const sidebar = (
     <>
-      <div className="px-1">{logo("Close the sidebar", isDesktop() ? toggleSidebar : closeDrawer)}</div>
+      <div className="flex items-center justify-between px-1">
+        {logo("Close the sidebar", isDesktop() ? toggleSidebar : closeDrawer)}
+        <ThemeButton />
+      </div>
       <div className="mt-4 px-2">
         <NewChatLink onNavigate={closeDrawer} />
       </div>
@@ -173,8 +177,9 @@ export function AppShell() {
 
       {/* On a wide screen: the panel, or the logo that brings it back. */}
       {hidden ? (
-        <aside className="hidden w-14 shrink-0 justify-center pt-4 md:flex">
+        <aside className="hidden w-14 shrink-0 flex-col items-center justify-between py-4 md:flex">
           {logo("Open the sidebar", toggleSidebar)}
+          <ThemeButton />
         </aside>
       ) : (
         <aside className={cn(panel, "my-2 ml-2 hidden w-72 shrink-0 md:flex")}>{sidebar}</aside>

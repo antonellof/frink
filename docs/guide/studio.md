@@ -26,7 +26,8 @@ elsewhere, start it with `FRINK_BACKEND=http://host:port npm run dev`.
 The model that answers is chosen in the message box, and the ring beside it shows how
 full its context is. `+` adds text files, and pictures when the model reads them; so
 does a paste or a drop. A light bulb appears for a model that can think more or less.
-Answers show their speed, and a long prompt how far it has been read. Conversations are kept by the server. The logo opens and closes the list of them.
+Answers show their speed, and a long prompt how far it has been read. Conversations are kept by the server. The logo opens and closes the list of them, and the
+sun or moon beside it changes between light and dark.
 
 **Settings**, at the bottom of the sidebar, has the theme, the system prompt, the
 samplers, and a file to move all of it to another browser.

@@ -23,9 +23,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 - Studio has the layout of llama.cpp's web UI: a floating sidebar that closes
   to the logo, a greeting over the message box, and the model, the context, the
-  think level and the `+` menu inside that box. Settings is a window over the
-  page (`/ui/settings` still opens it), and a change there applies to the open
-  chat at once. Both themes are plain greys, and code is coloured (#1068).
+  think level and the `+` menu inside that box. The model is chosen in a window.
+  Settings is one too (`/ui/settings` still opens it), and a change there
+  applies to the open chat at once. Both themes are plain greys, and code is coloured (#1068).
 
 ### Fixed
 

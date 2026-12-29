@@ -110,7 +110,8 @@ now. The image server's address is set here too.
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />
 
 **Settings.** A window over the page, from the sidebar or ⌘ and comma, at
-`#settings` of any address. Every sampler the server takes, under the name the request uses,
+`#settings` of any address. The sun or moon beside the logo changes the theme;
+following the system again is in Settings. Every sampler the server takes, under the name the request uses,
 with the server's own value shown until one is set; the system prompt; whether
 Enter sends; custom request fields; your own CSS. It is kept in the browser. Export
 writes a file without server addresses and API keys.
@@ -349,7 +350,7 @@ saved-at stamp. One rule, two callers.
 
 ## Choosing a model
 
-The menu in the message box is where the answering model is chosen. A model
+The model in the message box opens a window where the answering one is chosen. A model
 is called by its file name there, on Models and in exports, since the name
 inside a file is sometimes a hash. **Models** can load one too, beside what
 the menu has no room for: size, state, downloads and `Unload`. Both send the

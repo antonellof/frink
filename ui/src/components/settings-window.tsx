@@ -21,7 +21,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { ThemeSelect } from "@/components/theme-select";
+import { ThemeSelect } from "@/components/theme-controls";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/feedback";
 import { Input, Textarea } from "@/components/ui/field";
