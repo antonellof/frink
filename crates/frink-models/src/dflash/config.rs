@@ -22,6 +22,8 @@ pub enum DFlashError {
          runs a different graph for it); use a plain DFlash or DFlash2 draft"
     )]
     Unsupported(String),
+    #[error("this DSpark draft has no confidence head, so it cannot stop below a probability; set --spec-draft-p-min 0")]
+    NoConfidence,
     #[error("the DFlash draft does not fit its target: {0}")]
     Mismatch(String),
     #[error(transparent)]
@@ -39,6 +41,40 @@ impl From<ShapeError> for DFlashError {
     }
 }
 
+/// Which head reads a block's output (`llama_model_dflash::variant`),
+/// told by its tensors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DFlashHead {
+    /// The likeliest token at each position.
+    DFlash,
+    /// A selector over the candidates of the block.
+    DFlash2,
+    /// A Markov head, and optionally a confidence head.
+    DSpark,
+}
+
+impl DFlashHead {
+    pub fn of(file: &impl TensorSource) -> Self {
+        let has = |name| file.find_tensor(name).is_some();
+        if has("markov_w1.weight") {
+            Self::DSpark
+        } else if has("selector_hidden.weight") {
+            Self::DFlash2
+        } else {
+            Self::DFlash
+        }
+    }
+
+    /// The name of its drafts.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DFlash => "DFlash",
+            Self::DFlash2 => "DFlash2",
+            Self::DSpark => "DSpark",
+        }
+    }
+}
+
 /// A DFlash draft's shape, as `dflash.cpp` reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DFlashConfig {
@@ -52,6 +88,11 @@ pub struct DFlashConfig {
     pub rope_theta: f32,
     /// Leading dimensions of each head that rotate (NeoX layout).
     pub n_rot: usize,
+    pub head: DFlashHead,
+    /// `dflash.sample_from_anchor`: the anchor's own row drafts the first
+    /// token. Only a DSpark draft can say so, and it does unless told
+    /// otherwise.
+    pub sample_from_anchor: bool,
     /// `dflash.block_size`: the trained block, anchor included.
     pub block_size: usize,
     /// `dflash.conv_kernel_size` / `conv_group_size`, both zero for a
@@ -131,6 +172,29 @@ impl DFlashConfig {
                 "a DSpark draft with a Mistral Large 4 backbone".into(),
             ));
         }
+        // speculative.cpp, `target_feature_tap`: what a layer's input is
+        // read from. `attn_input` is the stream past the attention norm.
+        match file.metadata_str(&key("target_feature_tap")) {
+            None | Some("layer_input") => {}
+            Some(tap) => {
+                return Err(DFlashError::Unsupported(format!(
+                    "a draft that reads the target's {tap}"
+                )))
+            }
+        }
+        // dspark.cpp: a head that carries a state along the block.
+        if file.metadata_bool(&key("has_markov_context")) == Some(true)
+            || file.find_tensor("joint_proj.weight").is_some()
+        {
+            return Err(DFlashError::Unsupported(
+                "a DSpark draft with a recurrent Markov head".into(),
+            ));
+        }
+        let head = DFlashHead::of(file);
+        let sample_from_anchor = head == DFlashHead::DSpark
+            && file
+                .metadata_bool(&key("sample_from_anchor"))
+                .unwrap_or(true);
         let act = match file.metadata_str(&key("hidden_activation")) {
             None | Some("silu") => GluAct::Swiglu,
             Some("gelu") => GluAct::GegluErf,
@@ -226,6 +290,8 @@ impl DFlashConfig {
             rms_eps,
             rope_theta,
             n_rot,
+            head,
+            sample_from_anchor,
             block_size,
             conv_kernel: if has_conv { conv_kernel } else { 0 },
             conv_group: if has_conv { conv_group } else { 0 },
@@ -256,10 +322,16 @@ impl DFlashConfig {
         self.selector_rank > 0 && self.selector_top_k > 0
     }
 
-    /// Most tokens one block can draft: the anchor fills one of the
-    /// trained block's slots (`speculative.cpp:1099`).
+    /// The first row of a block that drafts: the anchor's own fills a slot
+    /// without drafting (`speculative.cpp:1099`), unless the draft samples
+    /// from it.
+    pub fn first_draft_row(&self) -> usize {
+        usize::from(!self.sample_from_anchor)
+    }
+
+    /// Most tokens one block can draft.
     pub fn max_draft(&self) -> usize {
-        self.block_size - 1
+        self.block_size - self.first_draft_row()
     }
 
     /// Values per position the draft reads from the target.

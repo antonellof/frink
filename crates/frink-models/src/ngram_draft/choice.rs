@@ -1,6 +1,8 @@
 //! What `--spec-type`, `--spec-ngram-*` and `-md` ask for together, read
 //! once for both front ends.
 
+use crate::dflash::DFlashHead;
+
 use super::{MapSizes, ModSizes, NgramKind, NgramParams, NgramSpec};
 
 /// How a model drafts, as `--spec-type` names it.
@@ -8,8 +10,9 @@ use super::{MapSizes, ModSizes, NgramKind, NgramParams, NgramSpec};
 pub enum DraftModelType {
     /// `draft-simple`, an autoregressive model.
     Simple,
-    /// `draft-dflash`, a DFlash or DFlash2 block draft.
-    DFlash,
+    /// `draft-dflash`, a block draft with any head, or one held to the head
+    /// that `draft-dflash2` or `draft-dspark` names.
+    DFlash(Option<DFlashHead>),
     /// `draft-eagle3`, an EAGLE-3 draft.
     Eagle3,
     /// `draft-mtp`, the prediction head of the target's own file, or of
@@ -21,7 +24,7 @@ pub enum DraftModelType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftFile {
     Model,
-    DFlash,
+    DFlash(DFlashHead),
     Eagle3,
     /// A model whose last block is an MTP head.
     Mtp,
@@ -30,7 +33,7 @@ pub enum DraftFile {
 impl DraftFile {
     pub fn of(file: &impl frink_gguf::TensorSource) -> Self {
         if crate::dflash::is_dflash_draft(file) {
-            return Self::DFlash;
+            return Self::DFlash(DFlashHead::of(file));
         }
         if file.metadata_str("general.architecture") == Some(crate::eagle3::EAGLE3_ARCH) {
             return Self::Eagle3;
@@ -90,14 +93,16 @@ impl SpecChoice {
                 "none" if names.len() == 1 => continue,
                 "none" => return Err(format!("--spec-type {types} names none and a drafter")),
                 "draft-simple" => DraftModelType::Simple,
-                "draft-dflash" => DraftModelType::DFlash,
+                "draft-dflash" => DraftModelType::DFlash(None),
+                "draft-dflash2" => DraftModelType::DFlash(Some(DFlashHead::DFlash2)),
+                "draft-dspark" => DraftModelType::DFlash(Some(DFlashHead::DSpark)),
                 "draft-eagle3" => DraftModelType::Eagle3,
                 "draft-mtp" => DraftModelType::Mtp,
                 other => {
                     return Err(format!(
                         "--spec-type {other} is not implemented: frink drafts with ngram-simple, \
                          ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache, draft-simple, \
-                         draft-dflash, draft-eagle3 and draft-mtp"
+                         draft-dflash, draft-dflash2, draft-dspark, draft-eagle3 and draft-mtp"
                     ))
                 }
             };
@@ -112,7 +117,8 @@ impl SpecChoice {
             return Err(if has_model {
                 format!(
                     "--spec-type {types} does not draft with a model, and -md names one it would \
-                     ignore; drop -md, or add draft-simple, draft-dflash, draft-eagle3 or draft-mtp"
+                     ignore; drop -md, or add draft-simple, draft-dflash, draft-dflash2, \
+                     draft-dspark, draft-eagle3 or draft-mtp"
                 )
             } else {
                 format!("--spec-type {types} drafts with a model, and none was given: add -md FILE")
@@ -132,7 +138,17 @@ impl SpecChoice {
     pub fn model_type(&self, path: &str, file: DraftFile) -> Result<DraftModelType, String> {
         match (self.model, file) {
             (None | Some(DraftModelType::Simple), DraftFile::Model) => Ok(DraftModelType::Simple),
-            (None | Some(DraftModelType::DFlash), DraftFile::DFlash) => Ok(DraftModelType::DFlash),
+            (None, DraftFile::DFlash(_)) => Ok(DraftModelType::DFlash(None)),
+            (Some(DraftModelType::DFlash(asked)), DraftFile::DFlash(head)) => match asked {
+                Some(asked) if asked != head => Err(format!(
+                    "--spec-type draft-{} does not match {path}, a {} draft; use draft-{} or \
+                     draft-dflash, which runs all of them",
+                    asked.as_str().to_lowercase(),
+                    head.as_str(),
+                    head.as_str().to_lowercase()
+                )),
+                _ => Ok(DraftModelType::DFlash(asked)),
+            },
             (None | Some(DraftModelType::Mtp), DraftFile::Mtp) => Ok(DraftModelType::Mtp),
             (Some(DraftModelType::Eagle3), DraftFile::Eagle3) => Ok(DraftModelType::Eagle3),
             // `common_speculative_types_from_gguf` does not tell one either.
@@ -146,11 +162,11 @@ impl SpecChoice {
             )),
             // A whole model that has a head too still drafts as a model.
             (Some(DraftModelType::Simple), DraftFile::Mtp) => Ok(DraftModelType::Simple),
-            (Some(DraftModelType::Simple), DraftFile::DFlash) => Err(format!(
+            (Some(DraftModelType::Simple), DraftFile::DFlash(_)) => Err(format!(
                 "--spec-type draft-simple names an autoregressive draft model, and {path} is a \
                  DFlash draft; use --spec-type draft-dflash or leave the type to the file"
             )),
-            (Some(DraftModelType::DFlash), _) => Err(format!(
+            (Some(DraftModelType::DFlash(_)), _) => Err(format!(
                 "--spec-type draft-dflash needs a DFlash draft (general.architecture \"dflash\"), \
                  and {path} is not one"
             )),
@@ -245,7 +261,7 @@ mod tests {
         let choice = SpecChoice::parse(Some(types), Some(all), true)
             .unwrap()
             .unwrap();
-        assert_eq!(choice.model, Some(DraftModelType::DFlash));
+        assert_eq!(choice.model, Some(DraftModelType::DFlash(None)));
         let ngram = choice.ngram.unwrap();
         let map = |n, m, min_hits| MapSizes { n, m, min_hits };
         assert_eq!(
@@ -269,10 +285,10 @@ mod tests {
     fn what_would_do_nothing_is_refused_by_name() {
         for (types, sizes, has_model, named) in [
             (
-                Some("draft-dspark"),
+                Some("draft-lilicorr"),
                 None,
                 true,
-                "draft-dspark is not implemented",
+                "draft-lilicorr is not implemented",
             ),
             (
                 Some("ngram-mod,none"),
@@ -281,6 +297,7 @@ mod tests {
                 "names none and a drafter",
             ),
             (Some("draft-simple,draft-dflash"), None, true, "two kinds"),
+            (Some("draft-dspark,draft-dflash"), None, true, "two kinds"),
             (
                 Some("ngram-mod"),
                 None,
@@ -323,7 +340,7 @@ mod tests {
         let choice = |t| SpecChoice::parse(Some(t), None, true).unwrap().unwrap();
         let files = [
             DraftFile::Model,
-            DraftFile::DFlash,
+            DraftFile::DFlash(DFlashHead::DSpark),
             DraftFile::Mtp,
             DraftFile::Eagle3,
         ];
@@ -339,8 +356,18 @@ mod tests {
             ),
             (
                 "draft-dflash",
-                [None, Some(DraftModelType::DFlash), None, None],
+                [None, Some(DraftModelType::DFlash(None)), None, None],
             ),
+            (
+                "draft-dspark",
+                [
+                    None,
+                    Some(DraftModelType::DFlash(Some(DFlashHead::DSpark))),
+                    None,
+                    None,
+                ],
+            ),
+            ("draft-dflash2", [None; 4]),
             ("draft-mtp", [None, None, Some(DraftModelType::Mtp), None]),
             (
                 "draft-eagle3",
@@ -353,11 +380,15 @@ mod tests {
         let by_file = files.map(|file| SpecChoice::default().model_type("x", file).ok());
         let told = [
             Some(DraftModelType::Simple),
-            Some(DraftModelType::DFlash),
+            Some(DraftModelType::DFlash(None)),
             Some(DraftModelType::Mtp),
             None,
         ];
         assert_eq!(by_file, told);
+        let why = choice("draft-dflash2")
+            .model_type("x", files[1])
+            .unwrap_err();
+        assert!(why.contains("use draft-dspark"), "{why}");
     }
 
     /// The head is in the target's file, so it needs no `-md`.
@@ -380,7 +411,13 @@ mod tests {
         };
         assert_eq!(of("qwen35"), DraftFile::Model);
         assert_eq!(of("qwen35_mtp"), DraftFile::Mtp);
-        assert_eq!(of("dflash2_draft"), DraftFile::DFlash);
+        for (name, head) in [
+            ("dflash1_draft", DFlashHead::DFlash),
+            ("dflash2_draft", DFlashHead::DFlash2),
+            ("dspark_bonus_draft", DFlashHead::DSpark),
+        ] {
+            assert_eq!(of(name), DraftFile::DFlash(head));
+        }
         assert_eq!(of("eagle3_draft"), DraftFile::Eagle3);
     }
 }

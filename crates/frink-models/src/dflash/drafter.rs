@@ -44,7 +44,8 @@ pub struct DFlashDrafter<T: Deref<Target = Decoder>> {
 
 impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
     /// Pairs `draft` with `target`, refusing a pair that does not fit
-    /// (widths, vocabulary, the layers it reads). `n_max` is clamped to
+    /// (widths, vocabulary, the layers it reads), and a DSpark draft
+    /// without a confidence head to hold `p_min` against. `n_max` is clamped to
     /// the trained block, as `common_speculative` clamps it
     /// (`speculative.cpp:1099-1105`).
     pub fn new(
@@ -55,6 +56,15 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
     ) -> Result<Self, DFlashError> {
         let draft = draft.into();
         draft.check_target(&target)?;
+        // `common_speculative_impl_draft_dspark` refuses it too.
+        if p_min > 0.0
+            && draft
+                .markov
+                .as_ref()
+                .is_some_and(|m| m.confidence.is_none())
+        {
+            return Err(DFlashError::NoConfidence);
+        }
         let n_max = n_max.min(draft.config().max_draft());
         let layers = draft.config().n_layer;
         Ok(Self {
@@ -95,7 +105,8 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
 
     /// Drafts after `anchor` at the position after the context, with
     /// up to `max_len` tokens, each with the score the walk chose it on
-    /// (the lattice score for DFlash2, the logit for DFlash). Public for
+    /// (the lattice score for DFlash2, the logit for DFlash, the biased
+    /// one for DSpark). Public for
     /// the reference test, which pins both against libllama's.
     pub fn draft_block(&self, anchor: usize, max_len: usize) -> Vec<(usize, f32)> {
         self.draft_after(anchor, self.ctx_len, max_len)
@@ -117,10 +128,13 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
         if n_draft == 0 || self.gapped || anchor_pos == 0 || anchor_pos > self.ctx_len {
             return Vec::new();
         }
-        let out =
-            self.draft
-                .block_forward(&self.target, anchor, n_draft + 1, anchor_pos, &self.ctx);
-        match &self.draft.selector {
+        let d = &self.draft;
+        let first = d.cfg.first_draft_row();
+        let out = d.block_forward(&self.target, anchor, n_draft + first, anchor_pos, &self.ctx);
+        if let Some(markov) = &d.markov {
+            return markov.walk(&out, first, anchor, d.d2t.as_ref(), self.p_min);
+        }
+        match &d.selector {
             Some(sel) => sel.walk(&out, anchor, self.p_min),
             None => read_out(&out, self.p_min),
         }

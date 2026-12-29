@@ -583,6 +583,20 @@ fn an_eagle3_draft_changes_the_forward_count_and_not_the_answer() {
     }
 }
 
+/// `--spec-type draft-dspark` on the private loop.
+#[test]
+fn a_dspark_draft_changes_the_forward_count_and_not_the_answer() {
+    let prompts = token_prompts();
+    for name in ["dspark_confidence_draft", "dspark_masks_draft"] {
+        let asked = crate::server_draft::Asked {
+            types: Some("draft-dspark".into()),
+            path: Some(fixture_path(name)),
+            ..Default::default()
+        };
+        assert_drafting_keeps_the_answer("dflash_target", asked, &prompts);
+    }
+}
+
 fn token_prompts() -> Vec<String> {
     (0..36u32)
         .map(|i| {

@@ -2,7 +2,7 @@
 //! hyperparameters every one of them reads ([`crate::dflash`],
 //! [`crate::eagle3`]) and the KV they keep.
 
-use frink_gguf::{GgufValue, TensorSource};
+use frink_gguf::{GgmlType, GgufValue, TensorSource};
 
 /// A draft whose layers frink does not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,55 @@ impl DraftShape {
             n_rot,
             target_layers,
         })
+    }
+}
+
+/// A reduced vocabulary's tokens in the target's (`d2t`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TokenMap(Vec<usize>);
+
+impl TokenMap {
+    /// `d2t`, one 64-bit target token per token of the draft. `None` for a
+    /// draft of the whole vocabulary.
+    pub(crate) fn read(file: &impl TensorSource) -> Result<Option<Self>, ShapeError> {
+        let Some(info) = file.find_tensor("d2t") else {
+            return Ok(None);
+        };
+        let unsupported = |what: String| ShapeError::Unsupported(what);
+        if info.dtype != GgmlType::I64 {
+            let what = format!("one whose d2t is {:?} and not I64", info.dtype);
+            return Err(unsupported(what));
+        }
+        let bytes = file
+            .tensor_bytes("d2t")
+            .map_err(|e| unsupported(format!("one whose d2t cannot be read ({e})")))?;
+        let token = |b: &[u8; 8]| {
+            let token = i64::from_le_bytes(*b);
+            usize::try_from(token)
+                .map_err(|_| unsupported(format!("one whose d2t names the token {token}")))
+        };
+        let tokens: Result<_, _> = bytes.as_chunks::<8>().0.iter().map(token).collect();
+        Ok(Some(TokenMap(tokens?)))
+    }
+
+    /// Tokens the draft can name.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether every token is one of a target of `vocab` tokens.
+    pub(crate) fn within(&self, vocab: usize) -> bool {
+        self.0.iter().all(|&token| token < vocab)
+    }
+
+    /// `values`, one per token of the draft, at the target's tokens, and
+    /// `fill` at those the draft leaves out.
+    pub(crate) fn scatter(&self, values: &[f32], vocab: usize, fill: f32) -> Vec<f32> {
+        let mut all = vec![fill; vocab];
+        for (&token, &value) in self.0.iter().zip(values) {
+            all[token] = value;
+        }
+        all
     }
 }
 

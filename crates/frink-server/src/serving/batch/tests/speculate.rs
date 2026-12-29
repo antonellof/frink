@@ -212,6 +212,26 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
     assert_each_answers_as_alone("dflash", decoder, draft, jobs);
 }
 
+/// `--spec-type draft-dspark`, on every draft `dflash_graphs.rs` holds to
+/// libllama.
+#[test]
+fn a_dspark_draft_in_the_batch_answers_as_each_request_alone() {
+    for name in [
+        "dspark_confidence_draft",
+        "dspark_bonus_draft",
+        "dspark_masks_draft",
+    ] {
+        let asked = crate::server_draft::Asked {
+            types: Some("draft-dspark".into()),
+            path: Some(fixture(name)),
+            max: Some("5".into()),
+            ..Default::default()
+        };
+        let (decoder, draft) = drafted_model("dflash_target", asked);
+        assert_each_answers_as_alone(name, decoder, draft, mixed_jobs());
+    }
+}
+
 /// `--spec-type draft-mtp`: the model's own head, on every family
 /// `mtp_graphs.rs` holds to libllama. The recurrent ones (`qwen35*`,
 /// `qwen3next`) undo a rejected block from a checkpoint.

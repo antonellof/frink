@@ -6,7 +6,8 @@
         python3 scripts/make_dflash_fixture.py OUT.gguf --target
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_dflash_fixture.py OUT.gguf [--dflash1] [--window N] \\
-            [--biased | --gated] [--softcap-after CAP]
+            [--biased | --gated] [--softcap-after CAP] \\
+            [--dspark confidence|bonus|masks]
 
 The draft is what `src/models/dflash.cpp` loads (llama.cpp#27342 for the
 DFlash2 parts). What it is built to tell apart:
@@ -40,6 +41,19 @@ Three more shapes (#843):
   * `--softcap-after CAP`: DFlash2 with the softcap on the selector's
     scores instead of on the logits.
 
+And three DSpark ones (`dspark.cpp`), without convolutions or selector:
+
+  * `--dspark confidence`: a Markov head strong enough to turn most
+    argmaxes, chained through the block from the anchor's own row, and a
+    confidence head with a bias.
+  * `--dspark bonus`: `sample_from_anchor` false, so the anchor's row does
+    not draft; a reduced vocabulary (`d2t`, out of order) with an output
+    head of its own; a bias on the Markov head; a norm on every token
+    embedding; no confidence head.
+  * `--dspark masks`: an embedding per masked slot, the token norm on the
+    anchor alone, an embedding scale, and (with `--window N`) the
+    anchor's window for the whole block.
+
 Weights are pseudo-random from fixed seeds, so the files are byte-stable.
 The goldens come from libllama (`scripts/dflash_reference.cpp`), never
 from frink.
@@ -70,6 +84,8 @@ CONV_KERNEL = 2
 CONV_GROUP = 8
 SELECTOR_RANK = 6
 SELECTOR_TOP_K = 4
+MARKOV_RANK = 6
+DRAFT_VOCAB = 30
 # The stream entering target layers 1 and 3 (HF ids 0 and 2, plus one).
 EXTRACT = [1, 3]
 
@@ -154,8 +170,8 @@ def target(out):
     write(w)
 
 
-def draft(out, dflash1, window, biased, gated, softcap_after):
-    seed = 0xDFB if biased else 0xDF6 if gated else 0xDF1 if dflash1 else 0xDF2
+def draft(out, dflash1, window, biased, gated, softcap_after, dspark):
+    seed = 0xD5A + len(dspark) if dspark else 0xDFB if biased else 0xDF6 if gated else 0xDF1 if dflash1 else 0xDF2
     rng = np.random.default_rng(seed)
 
     def rnd(*shape):
@@ -184,6 +200,12 @@ def draft(out, dflash1, window, biased, gated, softcap_after):
         w.add_selector_rank(SELECTOR_RANK)
         w.add_selector_top_k(SELECTOR_TOP_K)
 
+    if dspark:
+        w.add_sample_from_anchor(dspark != "bonus")
+        w.add_has_confidence_head(dspark == "confidence")
+    if dspark == "masks":
+        w.add_embedding_scale(1.5)
+
     groups = N_EMBD // CONV_GROUP
     for il in range(DRAFT_LAYERS):
         # Layer 1 shares K as V; layer 0 has its own V.
@@ -208,6 +230,22 @@ def draft(out, dflash1, window, biased, gated, softcap_after):
         w.add_tensor("selector_predecessor.weight", rnd(N_VOCAB, SELECTOR_RANK) * 4)
         w.add_tensor("selector_successor.weight", rnd(N_VOCAB, SELECTOR_RANK) * 4)
         w.add_tensor("selector_hidden.weight", rnd(SELECTOR_RANK, N_EMBD))
+    if dspark:
+        drafts = DRAFT_VOCAB if dspark == "bonus" else N_VOCAB
+        # ne = {rank, n_vocab} and {rank, drafted vocabulary}.
+        w.add_tensor("markov_w1.weight", rnd(N_VOCAB, MARKOV_RANK) * 3)
+        w.add_tensor("markov_w2.weight", rnd(drafts, MARKOV_RANK) * 3)
+    if dspark == "confidence":
+        w.add_tensor("conf_proj.weight", rnd(1, N_EMBD + MARKOV_RANK) * 0.4)
+        w.add_tensor("conf_proj.bias", np.array([0.5], dtype=np.float32))
+    if dspark == "bonus":
+        w.add_tensor("markov_w2.bias", rnd(DRAFT_VOCAB) * 4)
+        w.add_tensor("output.weight", rnd(DRAFT_VOCAB, N_EMBD))
+        w.add_tensor("d2t", rng.permutation(N_VOCAB)[:DRAFT_VOCAB].astype(np.int64))
+    if dspark == "masks":
+        w.add_tensor("mask_embd.weight", rnd(BLOCK - 1, N_EMBD))
+    if dspark in ("bonus", "masks"):
+        w.add_tensor("token_embd_norm.weight", (rnd(N_EMBD) + 1.0).astype(np.float32))
     write(w)
 
 
@@ -220,11 +258,12 @@ def main():
     ap.add_argument("--biased", action="store_true")
     ap.add_argument("--gated", action="store_true")
     ap.add_argument("--softcap-after", type=float, default=0.0)
+    ap.add_argument("--dspark", choices=["confidence", "bonus", "masks"], default="")
     a = ap.parse_args()
     if a.target:
         target(a.out)
     else:
-        draft(a.out, a.dflash1, a.window, a.biased, a.gated, a.softcap_after)
+        draft(a.out, a.dflash1 or bool(a.dspark), a.window, a.biased, a.gated, a.softcap_after, a.dspark)
     print(f"wrote {a.out}")
 
 

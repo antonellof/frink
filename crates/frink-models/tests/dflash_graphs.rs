@@ -101,8 +101,13 @@ fn replay(target: &Decoder, drafter: &mut DFlashDrafter<&Decoder>, rounds: usize
 }
 
 fn assert_matches_libllama(draft_fixture: &str, golden_name: &str) {
+    assert_rounds_match(draft_fixture, golden_name, 4, 0.0);
+}
+
+fn assert_rounds_match(draft_fixture: &str, golden_name: &str, n_max: usize, p_min: f32) {
     let target = load_graph_fixture("dflash_target");
-    let mut drafter = DFlashDrafter::new(draft(draft_fixture).unwrap(), &target, 4, 0.0).unwrap();
+    let draft = draft(draft_fixture).unwrap();
+    let mut drafter = DFlashDrafter::new(draft, &target, n_max, p_min).unwrap();
     let want = golden(golden_name);
     let got = replay(&target, &mut drafter, want.len());
     for (r, (g, w)) in got.iter().zip(&want).enumerate() {
@@ -164,6 +169,80 @@ fn each_gelu_spelling_is_its_own_activation() {
 #[test]
 fn a_softcap_on_the_selector_scores_matches_libllama() {
     assert_matches_libllama("dflash2_softcap_draft", "dflash2_softcap_draft");
+}
+
+/// The Markov head chained from the anchor's own row, which drafts a token
+/// more than the block has masks (`dspark.cpp:259-498`).
+///
+/// Sabotage: in `MarkovHead::walk`, bias every row by the anchor; red.
+#[test]
+fn dspark_rounds_match_libllama() {
+    assert_rounds_match("dspark_confidence_draft", "dspark_confidence_draft", 9, 0.0);
+}
+
+/// `--spec-draft-p-min` on a DSpark draft is held against its confidence
+/// head, and cuts these rounds at 0, 1, 2 and 5 tokens.
+///
+/// Sabotage: in `ConfidenceHead::at`, drop the bias; red.
+#[test]
+fn a_dspark_draft_ends_where_its_confidence_does() {
+    let name = "dspark_confidence_cut";
+    assert_rounds_match("dspark_confidence_draft", name, 9, 0.3);
+    let lengths: std::collections::BTreeSet<usize> =
+        golden(name).iter().map(|r| r.draft.len()).collect();
+    assert_eq!(lengths.into_iter().collect::<Vec<_>>(), [0, 1, 2, 5]);
+}
+
+/// `sample_from_anchor` false, a reduced vocabulary with an output head of
+/// its own, a bias on the Markov head and a norm on every embedding.
+///
+/// Sabotage: in `MarkovHead::walk`, leave out `bias`; red.
+#[test]
+fn a_dspark_draft_of_a_reduced_vocabulary_matches_libllama() {
+    assert_rounds_match("dspark_bonus_draft", "dspark_bonus_draft", 9, 0.0);
+}
+
+/// An embedding per masked slot, the token norm on the anchor alone, and
+/// the anchor's window for the whole block (`dspark.cpp:193-224,528`).
+///
+/// Sabotage: in `block_forward`, set `seen_from` to `b`; red.
+#[test]
+fn a_dspark_draft_with_mask_rows_matches_libllama() {
+    assert_rounds_match("dspark_masks_draft", "dspark_masks_draft", 9, 0.0);
+}
+
+/// As `common_speculative_impl_draft_dspark` refuses it.
+#[test]
+fn a_probability_without_a_confidence_head_is_refused() {
+    let target = load_graph_fixture("dflash_target");
+    let draft = draft("dspark_bonus_draft").unwrap();
+    let err = DFlashDrafter::new(draft, &target, 4, 0.5).err().unwrap();
+    assert!(err.to_string().contains("--spec-draft-p-min 0"), "{err}");
+}
+
+/// What another graph reads is refused by the name of the thing, on a file
+/// frink otherwise runs.
+#[test]
+fn a_draft_frink_would_misread_is_refused_by_name() {
+    use frink_gguf::GgufValue;
+    for (key, value, why) in [
+        (
+            "dflash.target_feature_tap",
+            GgufValue::String("attn_input".into()),
+            "attn_input",
+        ),
+        (
+            "dflash.has_markov_context",
+            GgufValue::Bool(true),
+            "recurrent Markov head",
+        ),
+    ] {
+        let path = graph_fixture_path("dspark_confidence_draft");
+        let mut file = frink_gguf::GgufFile::open(path).unwrap();
+        file.metadata.insert(key.into(), value);
+        let err = DFlashDraft::load(&file).err().expect("refused");
+        assert!(err.to_string().contains(why), "{err}");
+    }
 }
 
 /// A prompt on which the random fixture draft is right at least once

@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context};
-use frink_models::dflash::{DFlashDraft, DFlashDrafter};
+use frink_models::dflash::{DFlashDraft, DFlashDrafter, DFlashHead};
 use frink_models::eagle3::{Eagle3Draft, Eagle3Drafter, Eagle3Head};
 use frink_models::mtp::{MtpDrafter, MtpHead};
 use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
@@ -66,7 +66,7 @@ pub(crate) const DEFAULT_DRAFT_P_MIN: f32 = 0.0;
 pub(crate) enum DraftKind {
     /// An autoregressive checkpoint of the target's family.
     Model(frink_models::DraftWeights),
-    /// A DFlash / DFlash2 block draft.
+    /// A DFlash, DFlash2 or DSpark block draft.
     DFlash(Arc<DFlashDraft>),
     Eagle3(Arc<Eagle3Draft>),
     /// An MTP head: the served model's own, or a `-md` file's.
@@ -168,7 +168,7 @@ impl ModelDraft {
         use frink_models::speculative::Drafter;
         let weights = match &self.kind {
             DraftKind::DFlash(draft) => {
-                DFlashDrafter::new(Arc::clone(draft), target, 1, 0.0)?;
+                DFlashDrafter::new(Arc::clone(draft), target, 1, self.p_min)?;
                 return Ok(());
             }
             DraftKind::Eagle3(draft) => return Ok(draft.check_target(target)?),
@@ -384,7 +384,11 @@ fn model_draft(
     };
     let what = match &kind {
         DraftKind::Model(_) => "draft model",
-        DraftKind::DFlash(_) => "DFlash draft",
+        DraftKind::DFlash(draft) => match draft.config().head {
+            DFlashHead::DFlash => "DFlash draft",
+            DFlashHead::DFlash2 => "DFlash2 draft",
+            DFlashHead::DSpark => "DSpark draft",
+        },
         DraftKind::Eagle3(_) => "EAGLE-3 draft",
         DraftKind::Mtp { .. } => "MTP head",
     };
@@ -410,7 +414,7 @@ fn file_draft(
         DraftModelType::Simple => {
             DraftKind::Model(frink_models::draft_model::load(path, &target.config)?)
         }
-        DraftModelType::DFlash => {
+        DraftModelType::DFlash(_) => {
             refuse_untapped("a DFlash --model-draft", deployment)?;
             let draft = DFlashDraft::load(&frink_gguf::GgufFile::open(path)?)?;
             DraftKind::DFlash(Arc::new(draft.with_flash_attn(target.config.flash_attn)))
@@ -596,6 +600,27 @@ mod tests {
             let refused = format!("{refused:#}");
             assert!(refused.contains(why), "{refused}");
         }
+
+        // A DSpark draft without a confidence head cannot honour a
+        // probability, and says so at startup.
+        let dspark = |p_min: Option<&str>| {
+            let asked = Asked {
+                path: Some(fixture("dspark_bonus_draft")),
+                types: Some("draft-dspark".into()),
+                p_min: p_min.map(str::to_string),
+                ..Asked::default()
+            };
+            configure(asked, None, Some(&t), Deployment::default())
+        };
+        assert!(dspark(None)
+            .unwrap()
+            .unwrap()
+            .model
+            .unwrap()
+            .tapped(&t)
+            .is_some());
+        let refused = format!("{:#}", dspark(Some("0.5")).err().expect("refused"));
+        assert!(refused.contains("no confidence head"), "{refused}");
 
         // A target of another width is refused, at startup and on a swap.
         let other = target();
