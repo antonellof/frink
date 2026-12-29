@@ -292,7 +292,6 @@ impl Decoder {
                                 &hidden_batch,
                                 &rows,
                                 batch_size,
-                                n_heads,
                                 metal_kvs,
                                 kv_caches,
                                 host_kv_authoritative,

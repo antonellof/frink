@@ -925,9 +925,18 @@ model): many in-flight sequences, one `forward_multi_seq` step per tick.
 Off by default on every backend. `--cont-batching` / `-cb`,
 `-np N` / `--parallel N` (which also caps in-flight sequences at N) or
 `FRINK_CONTINUOUS_BATCHING=1` turn it on. Without it, requests run one
-at a time on the private decode loop, which is faster for one client on
-Metal (it attends on the device; the batched decode attends on the
-host).
+at a time on the private decode loop.
+
+On Metal a step of the batch is one command buffer for all its requests,
+each attending over its own KV on the device (#1081). That takes a model
+whose every layer the prefill stack runs: quantized weights with a Metal
+matrix kernel, and attention, dense or routed FFNs of the shapes in
+[`KERNELS.md`](KERNELS.md). Any other model, and any model on the paged
+store, attends on the host in the batch, which is much slower at long
+context. The matrix kernel follows the number of rows in the step, by
+ggml-metal's rule (#902), so a greedy answer can part from the one given
+alone where two tokens nearly tie. How the device batch compares with the private loop has not been
+measured, so it stays off unless asked for.
 
 It serves the generic GGUF decoder only; the dedicated engines stay on
 the private loop. On the contiguous KV path, a KV pool

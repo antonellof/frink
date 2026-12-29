@@ -26,6 +26,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- **The continuous batch decodes on the GPU on a Mac** (#1081). With `-np` or
+  `-cb`, a step is one Metal command buffer for all the requests in it, each
+  over its own KV on the device. It used to bring every request's KV to the
+  host and attend there. This holds for a model whose every layer runs on the
+  Metal prefill stack; others, and paged KV, attend on the host as before.
+  Speed is not measured yet and batching stays off unless asked for.
 - Studio has the layout of llama.cpp's web UI: a floating sidebar that closes
   to the logo, a greeting over the message box, and the model, the context, the
   think level and the `+` menu inside that box. The model is chosen in a window.
@@ -34,6 +40,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **`-ctk q4_0` on Metal gave wrong answers for some models.** With attention
+  heads that are not a multiple of 32 wide, the 4-bit KV was packed from memory
+  nobody had written, so the same prompt could answer differently each time
+  (#1081).
 - Studio's chat menus no longer offer a model that only makes embeddings, and
   Models shows no writing speed for one (#1068).
 

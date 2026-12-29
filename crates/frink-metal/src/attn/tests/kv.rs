@@ -304,3 +304,49 @@ fn q4_kv_prefill_matches_f16_path() {
     assert_head_l2_close(&k_f16, &k_t4, head_dim, 0.20, "k");
     assert_head_l2_close(&v_f16, &v_t4, head_dim, 0.20, "v");
 }
+
+/// Heads that are not whole 4-bit groups wide: a group then spans heads,
+/// and the append has to pack it from all of them. It packed one head per
+/// threadgroup, so a group read past its head's values into memory nobody
+/// wrote, and each head of it overwrote the last.
+///
+/// V, which neither RoPE nor the rotation touches, against the host's
+/// packing.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn q4_append_packs_groups_that_span_heads() {
+    for (n_kv_heads, head_dim) in [(4, 8), (2, 48), (4, 40)] {
+        let n_q = 3;
+        let n = n_q * n_kv_heads * head_dim;
+        // No ties: the shader and the host may round one apart.
+        let rows = |step: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * step).sin()).collect() };
+        let (k, v) = (rows(0.37), rows(0.53));
+        let mut kv =
+            MetalKvBuffers::with_capacity_dtype(n_kv_heads, head_dim, 16, MetalKvDtype::Q4_0)
+                .expect("q4 kv");
+        assert!(!kv.k_rotated);
+        launch_prefill_attn_block(
+            &k,
+            &k,
+            &v,
+            &mut kv,
+            n_kv_heads,
+            n_q,
+            MetalRope::new(MetalRopeLayout::Norm),
+            LayerRope {
+                theta: 10000.0,
+                freq_factors: None,
+            },
+            RopePositions::Run(0),
+            None,
+            None,
+            BatchAttention::Causal,
+            false,
+        )
+        .expect("q4 prefill");
+        let host = frink_quant::unpack_q4_kv_blocks(&frink_quant::pack_q4_kv_blocks(&v))
+            .expect("whole groups");
+        let (_, got) = kv.tokens_host(0, n_q);
+        assert_eq!(got, host, "{n_kv_heads} heads of {head_dim}");
+    }
+}

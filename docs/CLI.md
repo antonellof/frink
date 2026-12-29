@@ -1513,9 +1513,10 @@ cargo build --release -p frink-cli --features "serve metal"
 Continuous batching is off on every backend unless `-cb` /
 `--cont-batching` or `-np` / `--parallel N` asks for it; `-nocb` keeps
 it off even with `-np`. Without it requests run one at a time on the
-private decode loop (on Metal, attention on the device); the batched
-decode attends on the host, slower for one client at long context but
-serving many at once. `-cb` beside
+private decode loop. On Metal the batch decodes on the device too, one
+command buffer for all its requests, when the model's whole stack runs
+there and KV is not paged; otherwise it attends on the host, slower at
+long context ([API.md](API.md#continuous-batching)). `-cb` beside
 `FRINK_PREFIX_CACHE_ENTRIES` or the KV pool (without paged KV) is
 refused at startup ([CONFIG.md](CONFIG.md#tuning)).
 
