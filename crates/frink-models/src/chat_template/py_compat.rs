@@ -371,6 +371,25 @@ pub(super) fn namespace(defaults: Option<JinjaValue>) -> Result<JinjaValue, Erro
     minijinja::functions::namespace(Some(mutable.into_iter().collect()))
 }
 
+/// Python's `dict(...)`, which also takes a list of pairs
+/// (`common/jinja/value.cpp`, `toobject`). K2 Horizon's template puts a
+/// schema's `$ref` and what it names together this way.
+pub(super) fn dict(base: Option<JinjaValue>, more: Kwargs) -> Result<JinjaValue, Error> {
+    // Two lists added up are an iterable.
+    let listed = |b: &&JinjaValue| matches!(b.kind(), ValueKind::Seq | ValueKind::Iterable);
+    let Some(list) = base.as_ref().filter(listed) else {
+        return minijinja::functions::dict(base, more);
+    };
+    let pairs = list.try_iter()?.map(|pair| {
+        let pair: Vec<JinjaValue> = pair.try_iter()?.collect();
+        let pair = <[JinjaValue; 2]>::try_from(pair);
+        pair.map(|[key, value]| (key, value))
+            .map_err(|_| invalid("dict() takes a list of pairs"))
+    });
+    let pairs: Vec<_> = pairs.collect::<Result<_, Error>>()?;
+    minijinja::functions::dict(Some(pairs.into_iter().collect()), more)
+}
+
 /// `str.format`, with `{}` placeholders only, which is all llama.cpp's
 /// engine supports (`common/jinja/value.cpp`, `format`).
 pub(super) fn format(template: &str, args: &[JinjaValue]) -> Result<JinjaValue, Error> {
@@ -490,6 +509,26 @@ mod tests {
         assert_eq!(render(source, vec![tool.clone()]).unwrap(), "[|0|]");
         // No method of one there either.
         assert!(render("{{ tools[0].gone.keys() }}", vec![tool]).is_err());
+    }
+
+    /// `dict()` of a list of pairs, as of a map: the last of a key wins, in
+    /// the place of the first, and a keyword argument is a pair too.
+    ///
+    /// Sabotage: register minijinja's own `dict`; red.
+    #[test]
+    fn dict_takes_a_list_of_pairs() {
+        assert_eq!(
+            rendered(
+                r#"{%- set a = {"b": 1, "a": 2} -%}
+                {{- dict((a | items | list) + [["b", 3]], c=4) | tojson }}"#
+            ),
+            r#"{"b": 3, "a": 2, "c": 4}"#
+        );
+        assert_eq!(
+            rendered("{{ dict({'a': 1}, b=2) | tojson }}{{ dict() | tojson }}"),
+            r#"{"a": 1, "b": 2}{}"#
+        );
+        assert!(render("{{ dict([[1, 2, 3]]) }}", Vec::new()).is_err());
     }
 
     /// A map's keys come out in the order they were written, nested and

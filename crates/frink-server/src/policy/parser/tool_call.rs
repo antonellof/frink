@@ -88,6 +88,7 @@ use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::json_list::{self, Wrapper};
+use crate::policy::parser::k2_horizon;
 use crate::policy::parser::kimi;
 use crate::policy::parser::lfm2;
 use crate::policy::parser::minicpm5;
@@ -243,6 +244,9 @@ pub enum ToolCallFormat {
     /// Seed-OSS: Qwen3-Coder's tags in a block of its own, with the values as
     /// written. The template selects it.
     SeedOss,
+    /// K2 Horizon's section of calls, each with GLM's pairs under other tags
+    /// ([`super::k2_horizon`]). The template selects it.
+    K2Horizon,
     /// Functionary v3.2's parts, read by [`super::recipient`], which also
     /// takes the recipient off a reply without calls. The template selects it.
     FunctionaryV32,
@@ -260,7 +264,7 @@ pub(crate) const SEED_OPEN: &str = "<seed:tool_call>";
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 28] = [
+pub const TOOL_MARKERS: [&str; 29] = [
     "<tool_call>",
     "<function=",
     minicpm5::CALL_OPEN,
@@ -287,6 +291,7 @@ pub const TOOL_MARKERS: [&str; 28] = [
     cohere::ACTION.0,
     olala::TOOLS_OPEN,
     SEED_OPEN,
+    k2_horizon::SECTION.0,
     solar::SECTION_OPEN,
     solar::CALL_OPEN,
 ];
@@ -333,6 +338,7 @@ impl ToolCallFormat {
             ToolCallFormat::Solar => "solar",
             ToolCallFormat::Olala => "olala",
             ToolCallFormat::SeedOss => "seed_oss",
+            ToolCallFormat::K2Horizon => "k2_horizon",
             ToolCallFormat::FunctionaryV32 => "functionary_v3_2",
             ToolCallFormat::MiniCpm5 => "minicpm5",
             ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
@@ -377,6 +383,7 @@ impl ToolCallFormat {
             "solar" => Some(ToolCallFormat::Solar),
             "olala" => Some(ToolCallFormat::Olala),
             "seed_oss" => Some(ToolCallFormat::SeedOss),
+            "k2_horizon" => Some(ToolCallFormat::K2Horizon),
             "functionary_v3_2" => Some(ToolCallFormat::FunctionaryV32),
             "minicpm5" => Some(ToolCallFormat::MiniCpm5),
             _ => Wrapper::ALL
@@ -453,6 +460,7 @@ impl ToolCallFormat {
             ToolCallFormat::DeepSeekV4 => Some("<｜DSML｜tool_calls>"),
             ToolCallFormat::MiniMax => Some("<minimax:tool_call>"),
             ToolCallFormat::SeedOss => Some(SEED_OPEN),
+            ToolCallFormat::K2Horizon => Some(k2_horizon::SECTION.0),
             ToolCallFormat::MiniMaxM3 => Some(M3_OPEN),
             ToolCallFormat::Gemma4 => Some("<|tool_call>"),
             // A harmony call opens with a channel header, which also
@@ -496,6 +504,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::DeepSeekV4
                 | ToolCallFormat::MiniMax
                 | ToolCallFormat::SeedOss
+                | ToolCallFormat::K2Horizon
                 | ToolCallFormat::MiniCpm5
                 | ToolCallFormat::Glm47
                 | ToolCallFormat::Ling3
@@ -534,6 +543,7 @@ impl ToolCallFormat {
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMax
             | ToolCallFormat::SeedOss
+            | ToolCallFormat::K2Horizon
             | ToolCallFormat::MiniMaxM3
             | ToolCallFormat::GptOss
             | ToolCallFormat::Gemma4
@@ -688,6 +698,26 @@ impl ToolCallFormat {
                 trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
             },
+            ToolCallFormat::K2Horizon => Markers {
+                open: k2_horizon::SECTION.0,
+                close: k2_horizon::SECTION.1,
+                invoke: Some(TagGrammar {
+                    open: k2_horizon::CALL.0,
+                    name: NameStyle::Line,
+                    close: k2_horizon::CALL.1,
+                }),
+                param: Some(TagGrammar {
+                    open: "<ifm|arg_key>",
+                    name: NameStyle::Paired {
+                        key_close: "</ifm|arg_key>",
+                        value_open: "<ifm|arg_value>",
+                    },
+                    close: "</ifm|arg_value>",
+                }),
+                value_close: None,
+                trim_newlines: TrimStyle::None,
+                undeclared: Undeclared::Loose,
+            },
             ToolCallFormat::SeedOss => Markers {
                 open: SEED_OPEN,
                 close: "</seed:tool_call>",
@@ -769,6 +799,8 @@ impl ToolCallFormat {
 pub(crate) enum NameStyle {
     /// The name is everything between the opener and `>`.
     Bare,
+    /// The name is the rest of the line after the opener.
+    Line,
     /// The name is the `name="…"` attribute.
     Attribute,
     /// The name is an element of its own, and the value opens in a
@@ -794,6 +826,21 @@ pub(crate) enum NameStyle {
     /// The only style whose closing tag depends on the argument, which
     /// is why `TagGrammar::close` cannot be used as a literal for it.
     Element,
+}
+
+impl NameStyle {
+    /// Where the name ends in `text`, which begins after its opener, and how
+    /// much of what ends it goes with it.
+    pub(super) fn end_in(self, text: &str) -> Option<(usize, usize)> {
+        match self {
+            // The first argument ends a line that no newline did.
+            NameStyle::Line => {
+                let at = text.find(['\n', '<'])?;
+                Some((at, usize::from(text[at..].starts_with('\n'))))
+            }
+            _ => Some((text.find('>')?, 1)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1126,6 +1173,7 @@ impl ToolCallParser {
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
             | ToolCallFormat::SeedOss
+            | ToolCallFormat::K2Horizon
             | ToolCallFormat::MiniCpm5
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4 => self.parse_invoke(text),
@@ -1383,7 +1431,10 @@ impl ToolCallParser {
     fn between_calls(&self, text: &str) -> bool {
         let shared = matches!(
             self.format,
-            ToolCallFormat::MiniMax | ToolCallFormat::DeepSeekV32 | ToolCallFormat::DeepSeekV4
+            ToolCallFormat::MiniMax
+                | ToolCallFormat::DeepSeekV32
+                | ToolCallFormat::DeepSeekV4
+                | ToolCallFormat::K2Horizon
         );
         let text = text.trim();
         if self.format == ToolCallFormat::MiniCpm5 {
@@ -1415,7 +1466,11 @@ impl ToolCallParser {
     /// would print raw markup into an answer, which is exactly what a
     /// client renders verbatim.
     fn emit_text(&mut self, text: String, events: &mut Vec<ToolCallEvent>) {
-        if self.format == ToolCallFormat::Gemma4 && self.emitted > 0 {
+        let calls_end_it = matches!(
+            self.format,
+            ToolCallFormat::Gemma4 | ToolCallFormat::K2Horizon
+        );
+        if calls_end_it && self.emitted > 0 {
             return;
         }
         if text.contains(self.markers.close) {
@@ -1497,17 +1552,15 @@ impl ToolCallParser {
             return false;
         };
         let attrs_start = start + invoke.open.len();
-        let Some(gt) = self.buffer[attrs_start..]
-            .find('>')
-            .map(|i| i + attrs_start)
-        else {
+        let Some((name_len, end_len)) = invoke.name.end_in(&self.buffer[attrs_start..]) else {
             return false;
         };
+        let gt = attrs_start + name_len;
         let attrs = &self.buffer[attrs_start..gt];
         let Some(name) = read_name(attrs, invoke.name) else {
             // A malformed opener: drop it rather than stalling. With no
             // block around it, it is text.
-            let opener: String = self.buffer.drain(..gt + 1).collect();
+            let opener: String = self.buffer.drain(..gt + end_len).collect();
             if self.format == ToolCallFormat::MiniCpm5 {
                 events.push(ToolCallEvent::Text(opener));
             }
@@ -1521,7 +1574,7 @@ impl ToolCallParser {
             ledger: String::new(),
             started: false,
         });
-        self.buffer.drain(..gt + 1);
+        self.buffer.drain(..gt + end_len);
         events.push(ToolCallEvent::CallStart {
             index,
             name,
@@ -1707,6 +1760,8 @@ impl ToolCallParser {
             // through the shared invoke path, which `push` and
             // `parse_complete` both send to `drain_m3` instead.
             NameStyle::Element => None,
+            // Only an invoke is named so.
+            NameStyle::Line => None,
             NameStyle::Attribute => {
                 let attrs_start = start + param.open.len();
                 let gt = self.buffer[attrs_start..].find('>')? + attrs_start;
@@ -1741,7 +1796,7 @@ impl ToolCallParser {
         }
         if matches!(
             self.format,
-            ToolCallFormat::Qwen3Coder | ToolCallFormat::Ling3
+            ToolCallFormat::Qwen3Coder | ToolCallFormat::Ling3 | ToolCallFormat::K2Horizon
         ) {
             let declared = self.tools.get(tool).and_then(|t| {
                 let document = t.parameters.as_ref()?;
@@ -3145,7 +3200,7 @@ fn convert_declared(text: &str, declared: Option<&str>) -> Value {
 /// Read a `name` out of a tag's attribute text.
 fn read_name(attrs: &str, style: NameStyle) -> Option<String> {
     match style {
-        NameStyle::Bare => {
+        NameStyle::Bare | NameStyle::Line => {
             let name = attrs.trim();
             (!name.is_empty()).then(|| name.to_string())
         }

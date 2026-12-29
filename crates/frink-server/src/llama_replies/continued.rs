@@ -53,6 +53,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/swiss-ai-Apertus-v1.5.json"),
     include_str!("../../tests/llama_replies/continued/OVHaiLLM-Olala-v1.0-mini.json"),
     include_str!("../../tests/llama_replies/continued/ByteDance-Seed-OSS.json"),
+    include_str!("../../tests/llama_replies/continued/IFM-K2-Horizon.json"),
     include_str!("../../tests/llama_replies/continued/Cohere2MoE.json"),
     include_str!(
         "../../tests/llama_replies/continued/CohereForAI-c4ai-command-r7b-12-2024-tool_use.json"
@@ -393,7 +394,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         JsonList(Wrapper::Cohere) => Olala,
         Olala => FunctionaryV32,
         FunctionaryV32 => SeedOss,
-        SeedOss => return None,
+        SeedOss => K2Horizon,
+        K2Horizon => return None,
     })
 }
 

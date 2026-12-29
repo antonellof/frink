@@ -102,7 +102,13 @@ impl AutoCalls {
             let user = json!({"role": "user", "content": "probe"});
             let before = render(std::slice::from_ref(&user), &tools).ok()?;
             let call = json!({"role": "assistant", "content": "", "tool_calls": calls});
-            let after = render(&[user, call], &tools).ok()?;
+            let mut turns = [user, call];
+            let after = render(&turns, &tools).or_else(|_| {
+                // K2 Horizon's template wants a thought in every turn.
+                turns[1]["reasoning_content"] = json!("");
+                render(&turns, &tools)
+            });
+            let after = after.ok()?;
             // What the call added: the tools' own listing names them too.
             let same = before
                 .bytes()
@@ -123,6 +129,7 @@ impl AutoCalls {
             | ToolCallFormat::GptOss
             | ToolCallFormat::Gemma4
             | ToolCallFormat::Ling3
+            | ToolCallFormat::K2Horizon
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
             | ToolCallFormat::Lfm2

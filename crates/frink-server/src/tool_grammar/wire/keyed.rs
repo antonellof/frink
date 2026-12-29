@@ -1,8 +1,12 @@
-//! Ling 3's call under `tool_choice: "auto"`, as `common/parsers/ling3.cpp`
-//! writes one. Its tags are GLM's and its rule is Qwen3-Coder's: the
-//! required arguments stand in any order, and one of no stated type may be
-//! text. Space may stand between any two tags, and text may follow the
-//! calls, up to the token that ends the turn.
+//! The calls of Ling 3 and K2 Horizon under `tool_choice: "auto"`, as
+//! `common/parsers/{ling3,k2-horizon}.cpp` write them. The arguments are
+//! GLM's pairs of tags and the rule is Qwen3-Coder's: the required ones
+//! stand in any order, and one of no stated type may be text. Space may
+//! stand between any two tags.
+//!
+//! Ling 3's calls stand alone, and text may follow them, up to the token
+//! that ends the turn. K2 Horizon's stand in a section that ends the turn,
+//! and a newline ends the name of each.
 
 use frink_models::grammar::json_schema::GrammarBuilder;
 use frink_models::grammar::LazyTriggers;
@@ -19,30 +23,37 @@ use crate::ApiError;
 const ROLE_END: &str = "<|role_end|>";
 const ARG_TEXT: &str = "arg-text";
 
-pub(super) fn ling3_root(
+pub(super) fn keyed_root(
     builder: &mut GrammarBuilder,
+    format: ToolCallFormat,
     tools: &[ToolSpec<'_>],
     parallel: bool,
 ) -> Result<(String, LazyTriggers), ApiError> {
+    let keyed = format!("{} names no argument in a pair", format.as_str());
     let Markers {
         open,
         close,
+        invoke,
         param: Some(param),
         ..
-    } = ToolCallFormat::Ling3.markers()
+    } = format.markers()
     else {
-        return Err(internal("ling3 declares no parameter tag".to_string()));
+        return Err(internal(keyed));
     };
     let NameStyle::Paired {
         key_close,
         value_open,
     } = param.name
     else {
-        return Err(internal("ling3 names its arguments in a pair".to_string()));
+        return Err(internal(keyed));
     };
+    let (call_open, call_close) = invoke.map_or((open, close), |tag| (tag.open, tag.close));
     // First: the automata's states name each other.
     text_until(builder, ARG_TEXT, &[(param.close, "")], false)?;
-    let tail = text_excluding(builder, "tail", &[ROLE_END])?;
+    let tail = match invoke {
+        Some(_) => None,
+        None => Some(text_excluding(builder, "tail", &[ROLE_END])?),
+    };
 
     let mut calls = Vec::with_capacity(tools.len());
     for (i, tool) in tools.iter().enumerate() {
@@ -63,12 +74,18 @@ pub(super) fn ling3_root(
             let rule = builder.add_rule(&format!("tool-{i}-arg-{n}"), &body);
             if needed { &mut required } else { &mut optional }.push(rule);
         }
-        let mut body = vec![literal(&format!("{open}{}", tool.name)), "space".into()];
+        let mut body = match invoke {
+            Some(_) => vec![literal(&format!("{call_open}{}\n", tool.name))],
+            None => vec![
+                literal(&format!("{call_open}{}", tool.name)),
+                "space".into(),
+            ],
+        };
         body.extend(permute(builder, &format!("tool-{i}-args"), &required));
         if !optional.is_empty() {
             body.push(format!("({})*", optional.join(" | ")));
         }
-        body.push(format!("space {}", literal(close)));
+        body.push(format!("space {}", literal(call_close)));
         calls.push(builder.add_rule(&format!("tool-{i}"), &body.join(" ")));
     }
     let any = builder.add_rule("tool-any", &calls.join(" | "));
@@ -77,10 +94,15 @@ pub(super) fn ling3_root(
     } else {
         String::new()
     };
-    Ok((
-        format!("{any}{more} space {tail} {}?", literal(ROLE_END)),
-        auto_trigger(open)?,
-    ))
+    let root = match tail {
+        Some(tail) => format!("{any}{more} space {tail} {}?", literal(ROLE_END)),
+        None => format!(
+            "{} space {any}{more} space {}",
+            literal(open),
+            literal(close)
+        ),
+    };
+    Ok((root, auto_trigger(open)?))
 }
 
 fn literal(text: &str) -> String {

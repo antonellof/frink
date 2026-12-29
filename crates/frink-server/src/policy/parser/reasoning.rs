@@ -55,6 +55,7 @@ use super::gemma;
 use super::harmony;
 use super::inkling::Blocks;
 use super::json_args::is_c_space;
+use super::k2_horizon::{self, Effort};
 use super::{cohere, kimi, ministral3, olala};
 
 /// Around a thought of Seed-OSS.
@@ -119,6 +120,9 @@ pub enum ReasoningFormat {
     Cohere2,
     /// Command R7B's, which are named otherwise.
     CommandR7b,
+    /// K2 Horizon's `<ifm|think>`, whose tag names the effort. Chosen by the
+    /// template's text, and by its prompt ([`Self::in_prompt`]).
+    K2Horizon(Effort),
     /// Olala's `analysis` channel, before those of the answer and the calls.
     /// Chosen by the template's text; see [`super::olala`].
     Olala,
@@ -168,6 +172,7 @@ impl ReasoningFormat {
             ReasoningFormat::Cohere2 => "cohere2",
             ReasoningFormat::CommandR7b => "command_r7b",
             ReasoningFormat::SeedOss => "seed_oss",
+            ReasoningFormat::K2Horizon(_) => "k2_horizon",
         }
     }
 
@@ -191,6 +196,7 @@ impl ReasoningFormat {
             "cohere2" => Some(ReasoningFormat::Cohere2),
             "command_r7b" => Some(ReasoningFormat::CommandR7b),
             "seed_oss" => Some(ReasoningFormat::SeedOss),
+            "k2_horizon" => Some(ReasoningFormat::K2Horizon(Effort::High)),
             _ => None,
         }
     }
@@ -309,6 +315,23 @@ impl ReasoningFormat {
         self.prompt_block(generation_prompt) == PromptBlock::Open
     }
 
+    /// This format as `generation_prompt` has the reply written: K2 Horizon's
+    /// template opens the thought with the tag of the effort asked for.
+    pub(crate) fn in_prompt(self, generation_prompt: &str) -> ReasoningFormat {
+        let ReasoningFormat::K2Horizon(own) = self else {
+            return self;
+        };
+        let asked = Effort::ALL
+            .into_iter()
+            .find(|effort| generation_prompt.contains(effort.tags().0));
+        ReasoningFormat::K2Horizon(asked.unwrap_or(own))
+    }
+
+    /// A second closer that ends the thought.
+    pub(crate) fn other_closer(self) -> Option<&'static str> {
+        self.markers().other_end
+    }
+
     fn is_cohere(self) -> bool {
         matches!(self, ReasoningFormat::Cohere2 | ReasoningFormat::CommandR7b)
     }
@@ -339,6 +362,7 @@ impl ReasoningFormat {
             | ReasoningFormat::Qwen3Coder
             | ReasoningFormat::MiniMaxM3
             | ReasoningFormat::SeedOss
+            | ReasoningFormat::K2Horizon(_)
             | ReasoningFormat::Gemma4
             | ReasoningFormat::Ministral3
             | ReasoningFormat::KimiK2
@@ -380,6 +404,7 @@ impl ReasoningFormat {
                 tool_starts: &["<｜DSML｜"],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
             ReasoningFormat::Think => Markers {
                 start: "<think>",
@@ -387,6 +412,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
             ReasoningFormat::SeedOss => Markers {
                 start: SEED_TAGS.0,
@@ -394,6 +420,15 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
+            },
+            ReasoningFormat::K2Horizon(effort) => Markers {
+                start: effort.tags().0,
+                end: effort.tags().1,
+                tool_starts: &[k2_horizon::SECTION.0],
+                tool_ends: true,
+                exact: true,
+                other_end: effort.other_closer(),
             },
             ReasoningFormat::Qwen3Coder => Markers {
                 start: "<think>",
@@ -401,6 +436,7 @@ impl ReasoningFormat {
                 tool_starts: &["<tool_call>"],
                 tool_ends: true,
                 exact: false,
+                other_end: None,
             },
             ReasoningFormat::MiniMaxM3 => Markers {
                 start: "<mm:think>",
@@ -408,6 +444,7 @@ impl ReasoningFormat {
                 tool_starts: &["]<]minimax[>[<tool_call>"],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
             ReasoningFormat::Ministral3 => Markers {
                 start: ministral3::THINK_OPEN,
@@ -415,6 +452,7 @@ impl ReasoningFormat {
                 tool_starts: &[ministral3::CALL_OPEN],
                 tool_ends: true,
                 exact: true,
+                other_end: None,
             },
             ReasoningFormat::KimiK2 => Markers {
                 start: "<think>",
@@ -422,6 +460,7 @@ impl ReasoningFormat {
                 tool_starts: &[kimi::SECTION_OPEN, kimi::CALL_OPEN],
                 tool_ends: true,
                 exact: true,
+                other_end: None,
             },
             ReasoningFormat::Apriel => Markers {
                 start: APRIEL_THOUGHT.0,
@@ -429,6 +468,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
             ReasoningFormat::Apertus => Markers {
                 start: "<|inner_prefix|>",
@@ -436,6 +476,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: true,
+                other_end: None,
             },
             // Read by `cohere::Blocks`; this is for the prompt and the
             // budget.
@@ -445,6 +486,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: true,
+                other_end: None,
             },
             // Read by `olala::Channels`; this is for the prompt and the
             // budget.
@@ -454,6 +496,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: true,
+                other_end: None,
             },
             // Read by `gemma::Thoughts`; this is for the prompt and the
             // budget.
@@ -463,6 +506,7 @@ impl ReasoningFormat {
                 tool_starts: &["<|tool_call>"],
                 tool_ends: true,
                 exact: false,
+                other_end: None,
             },
             // Not marker-delimited; see `HarmonyState`.
             ReasoningFormat::GptOss => Markers {
@@ -471,6 +515,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
             // Not marker-delimited either; see `AtemState`. The pair is
             // still filled in, because for a channel grammar
@@ -485,6 +530,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
             // Not a marker pair; see `super::inkling::Blocks`.
             ReasoningFormat::Inkling => Markers {
@@ -493,6 +539,7 @@ impl ReasoningFormat {
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
+                other_end: None,
             },
         }
     }
@@ -725,9 +772,25 @@ struct Markers {
     /// first byte, whitespace inside the block is the thought's, and a
     /// thought of nothing else is none.
     exact: bool,
+    /// A second closer, whichever comes first.
+    other_end: Option<&'static str>,
 }
 
 impl Markers {
+    /// What closes the thought, any of them.
+    fn ends(&self) -> impl Iterator<Item = &'static str> + Clone {
+        let end = Some(self.end).filter(|end| !end.is_empty());
+        end.into_iter().chain(self.other_end)
+    }
+
+    /// Where the first closer stands in `text`, and its length.
+    fn end_at(&self, text: &str) -> Option<(usize, usize)> {
+        let found = self
+            .ends()
+            .filter_map(|end| Some((text.find(end)?, end.len())));
+        found.min()
+    }
+
     /// Where the first call opens in `text`.
     fn tool_at(&self, text: &str) -> Option<usize> {
         let found = self.tool_starts.iter().filter_map(|tool| text.find(tool));
@@ -1395,7 +1458,7 @@ impl ReasoningParser {
                 Phase::Reasoning { begun: false } if self.markers.exact => {
                     let body = self.buffer.trim_start_matches(is_c_space);
                     let tools = self.markers.tool_starts.iter().copied();
-                    let mut ends = std::iter::once(self.markers.end).chain(tools);
+                    let mut ends = self.markers.ends().chain(tools);
                     if body.is_empty() || ends.clone().any(|end| is_partial_prefix(body, end)) {
                         return out;
                     }
@@ -1433,11 +1496,8 @@ impl ReasoningParser {
     /// has already committed the tool call, so the whole-text parse
     /// must too, or the two would disagree on where the stream was cut.
     fn scan_reasoning(&mut self, out: &mut ReasoningDelta) -> bool {
-        let end_at = if self.markers.end.is_empty() {
-            None
-        } else {
-            self.buffer.find(self.markers.end)
-        };
+        let (end_at, end_len) = self.markers.end_at(&self.buffer).unzip();
+        let end_len = end_len.unwrap_or(0);
         let tool_at = self.markers.tool_at(&self.buffer);
         if self.markers.tool_ends {
             let tool_first = tool_at.filter(|tool| end_at.is_none_or(|end| *tool < end));
@@ -1448,20 +1508,14 @@ impl ReasoningParser {
                 } else {
                     thought.trim_end()
                 });
-                let closer = if tool_first.is_some() {
-                    0
-                } else {
-                    self.markers.end.len()
-                };
+                let closer = if tool_first.is_some() { 0 } else { end_len };
                 self.buffer.drain(..at + closer);
                 self.phase = Phase::Content { begun: false };
                 return true;
             }
         }
         let closer = match (end_at, tool_at) {
-            (Some(end), Some(tool))
-                if end < tool || end + self.markers.end.len() - tool <= TOOL_HOLD_MAX =>
-            {
+            (Some(end), Some(tool)) if end < tool || end + end_len - tool <= TOOL_HOLD_MAX => {
                 Some(end)
             }
             (Some(end), None) => Some(end),
@@ -1469,7 +1523,7 @@ impl ReasoningParser {
         };
         if let Some(end) = closer {
             out.reasoning.push_str(self.buffer[..end].trim_end());
-            self.buffer.drain(..end + self.markers.end.len());
+            self.buffer.drain(..end + end_len);
             self.phase = Phase::Content { begun: false };
             return true;
         }
@@ -1514,11 +1568,13 @@ impl ReasoningParser {
     /// The longest trailing run of the buffer that could still grow
     /// into one of the markers this parser tracks.
     fn trailing_partial_len(&self) -> usize {
-        let mut candidates: Vec<String> = Vec::new();
-        if !self.markers.end.is_empty() {
-            candidates.push(self.markers.end.to_string());
-        }
-        candidates.extend(self.markers.tool_starts.iter().map(|tool| tool.to_string()));
+        let tools = self.markers.tool_starts.iter().copied();
+        let candidates: Vec<String> = self
+            .markers
+            .ends()
+            .chain(tools)
+            .map(str::to_string)
+            .collect();
         let hold = crate::policy::detokenize::stop_prefix_holdback(&self.buffer, &candidates);
         let split =
             crate::policy::detokenize::floor_char_boundary(&self.buffer, self.buffer.len() - hold);

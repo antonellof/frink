@@ -165,6 +165,7 @@ impl OutputPosture {
         tools: ToolCallFormat,
         generation_prompt: &str,
     ) -> Self {
+        let reasoning = reasoning.map(|format| format.in_prompt(generation_prompt));
         OutputPosture {
             reasoning,
             block: reasoning
@@ -393,6 +394,7 @@ fn extract_tool_calls(
             | ToolCallFormat::MiniCpm5
             | ToolCallFormat::MiniMax
             | ToolCallFormat::SeedOss
+            | ToolCallFormat::K2Horizon
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::Glm47

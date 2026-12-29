@@ -202,6 +202,7 @@ impl ReasoningBudget {
         let Some(format) = format else {
             return Ok(ReasoningBudget::Unrestricted);
         };
+        let format = format.in_prompt(generation_prompt);
         let Some((start, end)) = format.continuation_markers() else {
             // `unsupported_for` said this family has markers.
             return Err(format!(
@@ -211,6 +212,7 @@ impl ReasoningBudget {
         };
         let closer = encode(end);
         let mut end_seqs = vec![closer.clone()];
+        end_seqs.extend(format.other_closer().map(&encode));
         // The message goes in front of the closer, tokenized the same
         // way (`server-schema.cpp:392-396`).
         let mut forced = message.as_deref().map(&encode).unwrap_or_default();

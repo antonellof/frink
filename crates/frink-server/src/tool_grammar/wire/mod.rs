@@ -43,8 +43,8 @@ mod harmony;
 mod headed;
 mod inkling;
 mod json;
+mod keyed;
 mod lfm2;
-mod ling3;
 pub(super) mod m3;
 mod minicpm5;
 mod named;
@@ -152,6 +152,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         | ToolCallFormat::Ling3
         | ToolCallFormat::MiniMax
         | ToolCallFormat::SeedOss
+        | ToolCallFormat::K2Horizon
         | ToolCallFormat::DeepSeekV32
         | ToolCallFormat::DeepSeekV4
         // MiniMax-M3 is the same shape with its own tags: an invoke
@@ -235,8 +236,10 @@ pub(super) fn build_root(
             Shape::Elements if format == ToolCallFormat::MiniMaxM3 => {
                 m3::m3_auto_root(builder, tools, turn.parallel)
             }
-            Shape::Elements if format == ToolCallFormat::Ling3 => {
-                ling3::ling3_root(builder, tools, turn.parallel)
+            Shape::Elements
+                if matches!(format, ToolCallFormat::Ling3 | ToolCallFormat::K2Horizon) =>
+            {
+                keyed::keyed_root(builder, format, tools, turn.parallel)
             }
             Shape::Elements => tagged::tagged_root(builder, turn.framing, tools, turn.parallel),
             _ => Err(internal(format!(

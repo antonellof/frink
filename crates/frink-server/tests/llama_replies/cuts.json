@@ -354,6 +354,8 @@
       "prompt": "",
       "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Ok.<|END_RESPONSE|>"
     },
-    {"name": "hermes, its closer in a string", "template": "Qwen-Qwen3-0.6B", "format": "qwen25", "reasoning": "qwen3", "prompt": "", "output": "<tool_call>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"</tool_call>\\\" b\", \"ok\": true}}\n</tool_call>"}
+    {"name": "hermes, its closer in a string", "template": "Qwen-Qwen3-0.6B", "format": "qwen25", "reasoning": "qwen3", "prompt": "", "output": "<tool_call>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"</tool_call>\\\" b\", \"ok\": true}}\n</tool_call>"},
+    {"name": "k2-horizon", "template": "IFM-K2-Horizon", "format": "k2_horizon", "reasoning": "k2_horizon", "prompt": "<|ifm|im_start|>assistant\n<ifm|think>\n", "output": "Hm.</ifm|think>Ok.\n<ifm|tool_calls>\n<ifm|tool_call>put\n<ifm|arg_key>text</ifm|arg_key><ifm|arg_value>a \"q\"\n b</ifm|arg_value>\n<ifm|arg_key>ok</ifm|arg_key><ifm|arg_value>true</ifm|arg_value>\n<ifm|arg_key>obj</ifm|arg_key><ifm|arg_value>{\"a\": \"x\"}</ifm|arg_value>\n</ifm|tool_call>\n<ifm|tool_call>put\n<ifm|arg_key>text</ifm|arg_key><ifm|arg_value>a \"q\"\n b</ifm|arg_value>\n<ifm|arg_key>ok</ifm|arg_key><ifm|arg_value>true</ifm|arg_value>\n<ifm|arg_key>obj</ifm|arg_key><ifm|arg_value>{\"a\": \"x\"}</ifm|arg_value>\n</ifm|tool_call>\n</ifm|tool_calls>"},
+    {"name": "k2-horizon, from the thought", "template": "IFM-K2-Horizon", "format": "k2_horizon", "reasoning": "k2_horizon", "prompt": "<|ifm|im_start|>assistant\n<ifm|think>\n", "output": "Hm.\n<ifm|tool_calls>\n<ifm|tool_call>put\n<ifm|arg_key>text</ifm|arg_key><ifm|arg_value>a \"q\"\n b</ifm|arg_value>\n<ifm|arg_key>ok</ifm|arg_key><ifm|arg_value>true</ifm|arg_value>\n<ifm|arg_key>obj</ifm|arg_key><ifm|arg_value>{\"a\": \"x\"}</ifm|arg_value>\n</ifm|tool_call>\n</ifm|tool_calls>"}
   ]
 }
