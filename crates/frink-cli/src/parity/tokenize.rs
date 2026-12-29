@@ -151,7 +151,7 @@ impl Report {
 enum Encoder {
     Bpe(Box<GgufBpeTokenizer>),
     Spm(GgufSpmTokenizer),
-    Unigram(GgufUnigramTokenizer),
+    Unigram(Box<GgufUnigramTokenizer>),
     /// `tokenizer.ggml.model == "bert"`, i.e. WordPiece — every BGE,
     /// E5, nomic-embed, jina-embed and GTE checkpoint.
     WordPiece(GgufWordPieceTokenizer),
@@ -164,7 +164,7 @@ impl Encoder {
         Ok(match file.metadata_str("tokenizer.ggml.model") {
             Some("gpt2" | "gemma4") => Encoder::Bpe(Box::new(GgufBpeTokenizer::from_gguf(file)?)),
             Some("llama") => Encoder::Spm(GgufSpmTokenizer::from_gguf(file)?),
-            Some("t5") => Encoder::Unigram(GgufUnigramTokenizer::from_gguf(file)?),
+            Some("t5") => Encoder::Unigram(Box::new(GgufUnigramTokenizer::from_gguf(file)?)),
             Some("bert") => Encoder::WordPiece(GgufWordPieceTokenizer::from_gguf(file)?),
             Some("plamo2") => Encoder::Plamo2(Box::new(GgufPlamo2Tokenizer::from_gguf(file)?)),
             other => anyhow::bail!(
