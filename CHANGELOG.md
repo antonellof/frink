@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.84.0] - 2026-12-29
+
 ### Added
 
 - **Tool calls of Apriel 1.5 and 1.6, Nemotron Nano v2 and MiniMax-M1**
