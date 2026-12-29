@@ -23,10 +23,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FrinkMark } from "@/components/logo";
+import { Progress } from "@/components/ui/progress";
 import { ImageView } from "@/components/ui/image-view";
 import { attachedTo, type Carrier } from "@/lib/attachments";
 import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
+import { rateLine, readingLine, readLive } from "@/lib/live-answer";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { MODEL_KEY } from "@/lib/chat-context";
 import { summaryKeeps } from "@/lib/compact";
@@ -209,13 +211,33 @@ function StatLine() {
   );
 }
 
+/** How fast the answer is coming, while it does. */
+function LiveRate() {
+  const { showStats } = usePrefs();
+  const line = useAuiState((s) =>
+    s.message.status?.type === "running" ? rateLine(readLive(s.message.metadata.custom)) : null,
+  );
+  return showStats && line ? (
+    <p className="mt-2 font-mono text-2xs leading-relaxed text-faint tabular-nums">{line}</p>
+  ) : null;
+}
+
 /** What an answer shows before there is any of it. */
 function Waiting() {
   const waiting = useAuiState(
     (s) => s.message.status?.type === "running" && !s.message.content.length,
   );
   const drawing = useDrawing();
+  const live = useAuiState((s) => readLive(s.message.metadata.custom));
   if (!waiting) return null;
+  const reading = readingLine(live);
+  if (reading)
+    return (
+      <div role="status" className="mt-2 max-w-xs space-y-1.5">
+        <p className="text-xs text-muted">{reading.text}</p>
+        <Progress fraction={reading.done} label="Reading the prompt" />
+      </div>
+    );
   return drawing ? (
     <div
       role="status"
@@ -348,6 +370,7 @@ const AssistantMessage: FC = () => {
         </MessagePrimitive.Error>
 
         <CutOff />
+        <LiveRate />
         <StatLine />
 
         <div className="mt-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
