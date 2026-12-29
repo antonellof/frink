@@ -12,6 +12,7 @@
 mod common;
 
 use common::{argmax, graph_caches, graph_fixture_path, load_graph_fixture, GRAPH_PROMPT};
+use frink_models::decoder::KvWindowPolicy;
 use frink_models::dflash::{DFlashDraft, DFlashDrafter, DFlashError};
 use frink_models::sampling::SamplingParams;
 use frink_models::speculative::{speculative_decode_with, Drafter, SpeculativeOptions};
@@ -104,10 +105,20 @@ fn assert_matches_libllama(draft_fixture: &str, golden_name: &str) {
 
 fn assert_rounds_match(draft_fixture: &str, golden_name: &str, n_max: usize, p_min: f32) {
     let target = load_graph_fixture("dflash_target");
+    assert_target_rounds_match(&target, draft_fixture, golden_name, n_max, p_min);
+}
+
+fn assert_target_rounds_match(
+    target: &Decoder,
+    draft_fixture: &str,
+    golden_name: &str,
+    n_max: usize,
+    p_min: f32,
+) {
     let draft = draft(draft_fixture).unwrap();
-    let mut drafter = DFlashDrafter::new(draft, &target, n_max, p_min).unwrap();
+    let mut drafter = DFlashDrafter::new(draft, target, n_max, p_min).unwrap();
     let want = golden(golden_name);
-    let got = replay(&target, &mut drafter, want.len());
+    let got = replay(target, &mut drafter, want.len());
     for (r, (g, w)) in got.iter().zip(&want).enumerate() {
         assert_eq!(g.anchor, w.anchor, "{golden_name} round {r}: anchor");
         assert_eq!(g.draft, w.draft, "{golden_name} round {r}: drafted tokens");
@@ -133,6 +144,49 @@ fn dflash1_rounds_match_libllama() {
 #[test]
 fn dflash2_with_a_sliding_window_matches_libllama() {
     assert_matches_libllama("dflash2_swa_draft", "dflash2_swa_draft");
+}
+
+/// A target that norms its embeddings and scales and caps its logits
+/// (`muse-glimmer.cpp:69,186-193`). The draft borrows the embedding rows
+/// and the output head as the file has them (`dflash.cpp:332-352`), and
+/// does none of the three.
+///
+/// Sabotage: in `DFlashDraft::token_row`, RMS-norm the target's row; red.
+#[test]
+fn a_muse_glimmer_target_drafts_as_libllama_does() {
+    assert_muse_glimmer_matches_libllama();
+}
+
+fn assert_muse_glimmer_matches_libllama() {
+    let mut target = load_graph_fixture("muse_glimmer");
+    // `dflash_reference.cpp` takes back a whole block of 4, further than
+    // a cache evicting behind this fixture's window of 3 can go.
+    target.kv_window = KvWindowPolicy::off();
+    let name = "muse_glimmer_draft";
+    assert_target_rounds_match(&target, "dflash2_swa_draft", name, 4, 0.0);
+}
+
+/// And the answer is the one without a draft, with every row kept and with
+/// the caches evicting behind the window, where the loop drafts no more
+/// than they can take back.
+///
+/// Sabotage: in `speculative_decode_with`, leave `rollback` out of
+/// `draft_budget`; red.
+#[test]
+fn a_muse_glimmer_answer_is_the_same_with_a_draft() {
+    let mut target = load_graph_fixture("muse_glimmer");
+    for policy in [KvWindowPolicy::off(), KvWindowPolicy::on()] {
+        target.kv_window = policy;
+        let mut accepted = 0;
+        for first in 3..19 {
+            let prompt = [first, 7, 11, 19, 23, 5];
+            let (plain, spec, kept) =
+                plain_and_speculative(&target, "dflash2_swa_draft", &prompt, 40);
+            assert_eq!(spec, plain, "{policy:?}, prompt {prompt:?}");
+            accepted += kept;
+        }
+        assert!(accepted > 0, "{policy:?}: no draft was ever accepted");
+    }
 }
 
 /// A bias on every attention projection (K's reaching the shared V of
@@ -248,27 +302,29 @@ fn a_draft_frink_would_misread_is_refused_by_name() {
 /// speculation that accepts nothing has not tested acceptance.
 const ACCEPTING_PROMPT: [usize; 6] = [21, 22, 11, 16, 47, 20];
 
-/// Plain greedy decoding of `n` tokens after [`ACCEPTING_PROMPT`], and
-/// the speculative loop with the DFlash2 draft over the same tokens:
-/// both outputs and the drafted tokens the target accepted.
-fn plain_and_speculative(target: &Decoder, n: usize) -> (Vec<usize>, Vec<usize>, usize) {
+/// Plain greedy decoding of `n` tokens after `prompt`, and the
+/// speculative loop with the draft over the same tokens: both outputs
+/// and the drafted tokens the target accepted.
+fn plain_and_speculative(
+    target: &Decoder,
+    draft_fixture: &str,
+    prompt: &[usize],
+    n: usize,
+) -> (Vec<usize>, Vec<usize>, usize) {
     let mut plain = Vec::new();
     let mut caches = graph_caches(target);
-    let mut logits = target
-        .forward_batch(&ACCEPTING_PROMPT, 0, &mut caches)
-        .pop()
-        .unwrap();
-    for pos in (ACCEPTING_PROMPT.len()..).take(n) {
+    let mut logits = target.forward_batch(prompt, 0, &mut caches).pop().unwrap();
+    for pos in (prompt.len()..).take(n) {
         let t = argmax(&logits);
         plain.push(t);
         logits = target.forward_token(t, pos, &mut caches);
     }
 
-    let mut drafter = DFlashDrafter::new(draft("dflash2_draft").unwrap(), target, 4, 0.0).unwrap();
+    let mut drafter = DFlashDrafter::new(draft(draft_fixture).unwrap(), target, 4, 0.0).unwrap();
     let mut caches = graph_caches(target);
     let result = speculative_decode_with(
         target,
-        &ACCEPTING_PROMPT,
+        prompt,
         &mut caches,
         &mut drafter,
         &SpeculativeOptions {
@@ -288,7 +344,8 @@ fn plain_and_speculative(target: &Decoder, n: usize) -> (Vec<usize>, Vec<usize>,
 fn speculative_decoding_with_a_dflash_draft_is_greedy_decoding() {
     let target = load_graph_fixture("dflash_target");
     let n = 40;
-    let (plain, spec, accepted) = plain_and_speculative(&target, n);
+    let (plain, spec, accepted) =
+        plain_and_speculative(&target, "dflash2_draft", &ACCEPTING_PROMPT, n);
     assert_eq!(spec, plain);
     assert!(
         accepted > 0,
@@ -312,7 +369,8 @@ fn metal_speculation_rewinds_the_device_kv() {
     {
         common::pin_backend(common::Backend::Metal);
         let target = load_graph_fixture("dflash_target");
-        let (plain, spec, accepted) = plain_and_speculative(&target, 48);
+        let (plain, spec, accepted) =
+            plain_and_speculative(&target, "dflash2_draft", &ACCEPTING_PROMPT, 48);
         assert_eq!(spec, plain);
         assert!(
             accepted > 0,
@@ -337,6 +395,7 @@ fn metal_targets_draft_as_libllama_does() {
         common::pin_backend(common::Backend::Metal);
         assert_matches_libllama("dflash1_draft", "dflash1_draft");
         assert_matches_libllama("dflash2_draft", "dflash2_draft");
+        assert_muse_glimmer_matches_libllama();
         for (draft, golden, p_min) in [
             ("dspark_confidence_draft", "dspark_confidence_draft", 0.0),
             ("dspark_confidence_draft", "dspark_confidence_cut", 0.3),

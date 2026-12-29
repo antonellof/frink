@@ -332,7 +332,10 @@ Large 4 backbone or with a recurrent Markov head, and LiLiCorr. The
 optional parts of a draft are read when the file has them: attention
 biases, a per-head attention gate, `fc_norm`, either GELU,
 `attention.rope_pattern`, a reduced vocabulary (`d2t`), a norm on the token
-embeddings, an embedding per mask, and no QK norm.
+embeddings, an embedding per mask, and no QK norm. The draft works on the
+target's token ids, so the tokenizers named in the two files are not compared,
+as in llama.cpp. A target that evicts behind a sliding window drafts no more
+than its caches can take back.
 
 A target with recurrent (Mamba) layers is served (its caches are
 checkpointed around each verify batch). `-md` is refused without a
