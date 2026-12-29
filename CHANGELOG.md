@@ -21,22 +21,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
-- **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
-  `--mtp`, uses the MTP block of `cohere2moe`, `glm4moe`, `mellum`, `qwen35`,
-  `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts
-  are llama.cpp's, on the CPU and on Metal. A `-md` file whose last block is
-  such a head drafts with it, as in llama.cpp.
-- **EAGLE-3 drafts** (#533): `--spec-type draft-eagle3 -md FILE`, on
-  `frink run` and on the server. The drafts are llama.cpp's, on the CPU and on
-  Metal.
-- **DSpark drafts** (#600): a DFlash-family file with a Markov head drafts with
-  `-md`, and `--spec-draft-p-min` is held against its confidence head.
-  `--spec-type` takes `draft-dspark` and `draft-dflash2`, which refuse a draft
-  of another kind. Drafts with a reduced vocabulary (`d2t`) or a norm on the
-  token embeddings run too. The drafts are llama.cpp's.
-- Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
-  the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
-  drafter. They drafted on the private loop only.
 - K2 Horizon's tokenizer (`k2-horizon`) is served; llama.cpp has its patterns
   now.
 
@@ -62,6 +46,30 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   bytes instead of returning the unknown token.
 - A rank head runs the activation its file names (tanh, GELU, ReLU or SiLU). It
   was always tanh.
+
+## [0.87.0] - 2026-12-29
+
+### Added
+
+- **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
+  `--mtp`, uses the MTP block of `cohere2moe`, `glm4moe`, `mellum`, `qwen35`,
+  `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts
+  are llama.cpp's, on the CPU and on Metal. A `-md` file whose last block is
+  such a head drafts with it, as in llama.cpp.
+- **EAGLE-3 drafts** (#533): `--spec-type draft-eagle3 -md FILE`, on
+  `frink run` and on the server. The drafts are llama.cpp's, on the CPU and on
+  Metal.
+- **DSpark drafts** (#600): a DFlash-family file with a Markov head drafts with
+  `-md`, and `--spec-draft-p-min` is held against its confidence head.
+  `--spec-type` takes `draft-dspark` and `draft-dflash2`, which refuse a draft
+  of another kind. Drafts with a reduced vocabulary (`d2t`) or a norm on the
+  token embeddings run too. The drafts are llama.cpp's.
+- Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
+  the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
+  drafter. They drafted on the private loop only.
+
+### Fixed
+
 - A DFlash draft trained on the target's attention input
   (`dflash.target_feature_tap`) is refused. It loaded, and drafted from the
   layer input instead: the answer was right, and few of its drafts were kept.
