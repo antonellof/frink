@@ -271,6 +271,11 @@ impl OutputPosture {
         })
     }
 
+    /// See [`ToolCallFormat::heads_text`].
+    pub(crate) fn heads_text(&self) -> bool {
+        self.tools.heads_text()
+    }
+
     pub(crate) fn tool_call_parser(&self, tools: &[ToolDef]) -> ToolCallParser {
         ToolCallParser::new(self.tools, tool_schemas(tools)).one_call(self.one_call)
     }
@@ -386,7 +391,9 @@ fn extract_tool_calls(
             | ToolCallFormat::Ling3
             | ToolCallFormat::Qwen3Coder
     );
-    if tools.is_empty()
+    if native.heads_text() {
+        // Text has a head to take off, whatever was offered.
+    } else if tools.is_empty()
         || !(bare_llama_call || channels || ToolCallParser::text_may_contain_call(text))
     {
         return (text.to_string(), Vec::new());

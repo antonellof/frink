@@ -88,7 +88,8 @@ impl Parsers {
     fn new(posture: &OutputPosture, offered: &[ToolDef]) -> Self {
         Parsers {
             reasoning: posture.reasoning_parser(),
-            tools: (!offered.is_empty()).then(|| posture.tool_call_parser(offered)),
+            tools: (!offered.is_empty() || posture.heads_text())
+                .then(|| posture.tool_call_parser(offered)),
         }
     }
 

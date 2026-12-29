@@ -30,6 +30,7 @@
 //! | [`Shape::Pairs`] | gemma4 | free text or a thought, then a name and `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
+//! | [`Shape::Recipient`] | functionary_v3_2 | text for `all`, then parts of a tool's name and its arguments as JSON |
 //! | [`Shape::Olala`] | olala | free text or whole channels, then the tools channel, its calls' arguments as JSON |
 //! | [`Shape::Python`] | lfm2 | the marker, a list of `name(key=value)`, the closer |
 //!
@@ -49,6 +50,7 @@ mod minicpm5;
 mod named;
 mod olala;
 mod pairs;
+mod recipient;
 mod tagged;
 
 pub(super) use json::HERMES_AUTO_OPEN;
@@ -125,6 +127,8 @@ enum Shape {
     /// Olala's channel of calls, after the free text or the channels the
     /// same grammar scans.
     Olala,
+    /// Functionary v3.2's calls, after the text the same grammar scans.
+    Recipient,
     /// LFM2's Python-like list of calls.
     Python,
     /// MiniCPM5's elements, whose text values may be CDATA.
@@ -167,6 +171,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         | ToolCallFormat::FunctionaryV31
         | ToolCallFormat::Solar => Ok(Shape::Headed),
         ToolCallFormat::Olala => Ok(Shape::Olala),
+        ToolCallFormat::FunctionaryV32 => Ok(Shape::Recipient),
         ToolCallFormat::Lfm2 => Ok(Shape::Python),
         ToolCallFormat::MiniCpm5 => Ok(Shape::Cdata),
         ToolCallFormat::JsonList(wrapper) => Ok(Shape::Wrapped(wrapper)),
@@ -208,6 +213,7 @@ pub(super) fn build_root(
         }
         Shape::Harmony => return harmony::harmony_root(builder, tools, turn),
         Shape::Olala => return olala::olala_root(builder, tools, turn),
+        Shape::Recipient => return recipient::recipient_root(builder, tools, turn),
         Shape::Pairs => return pairs::pairs_root(builder, tools, turn),
         _ => {}
     }
@@ -249,10 +255,9 @@ fn forced_root(
     turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
-        Shape::Coder | Shape::Harmony | Shape::Pairs | Shape::Olala => Err(internal(format!(
-            "{}'s grammar is not lazy",
-            format.as_str()
-        ))),
+        Shape::Coder | Shape::Harmony | Shape::Pairs | Shape::Olala | Shape::Recipient => Err(
+            internal(format!("{}'s grammar is not lazy", format.as_str())),
+        ),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
         Shape::Wrapped(wrapper) => json::json_root(builder, format, tools, wrapper.is_array()),
         Shape::Bare => json::llama_root(builder, tools, turn),

@@ -19,6 +19,7 @@
 //! | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
 //! | Functionary v3.1 | `<function=name>{…}</function>` |
 //! | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>` |
+//! | Functionary v3.2 | `>>>name` and a newline, then `{…}` |
 //! | Olala | `<\|channel_start\|>tools<\|content\|><toolcalls><call id="id"><name>name</name><arguments>{…}</arguments></call></toolcalls><\|channel_end\|>` |
 //! | Apriel | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>` |
 //! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
@@ -96,7 +97,7 @@ use crate::policy::parser::reasoning::{
 };
 use crate::policy::parser::solar;
 use crate::policy::parser::value_types::{Kind, Types};
-use crate::policy::parser::{headed, olala};
+use crate::policy::parser::{headed, olala, recipient};
 
 /// One recognized call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +238,9 @@ pub enum ToolCallFormat {
     /// Olala's channel of calls, read by [`super::headed`]. The template
     /// selects it ([`super::olala`]).
     Olala,
+    /// Functionary v3.2's parts, read by [`super::recipient`], which also
+    /// takes the recipient off a reply without calls. The template selects it.
+    FunctionaryV32,
     /// MiniCPM5's `<function name=`/`<param name=`, with values that may be
     /// CDATA ([`super::minicpm5`]). The template selects it.
     MiniCpm5,
@@ -318,6 +322,7 @@ impl ToolCallFormat {
             ToolCallFormat::FunctionaryV31 => "functionary_v3_1",
             ToolCallFormat::Solar => "solar",
             ToolCallFormat::Olala => "olala",
+            ToolCallFormat::FunctionaryV32 => "functionary_v3_2",
             ToolCallFormat::MiniCpm5 => "minicpm5",
             ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
         }
@@ -360,6 +365,7 @@ impl ToolCallFormat {
             "functionary_v3_1" => Some(ToolCallFormat::FunctionaryV31),
             "solar" => Some(ToolCallFormat::Solar),
             "olala" => Some(ToolCallFormat::Olala),
+            "functionary_v3_2" => Some(ToolCallFormat::FunctionaryV32),
             "minicpm5" => Some(ToolCallFormat::MiniCpm5),
             _ => Wrapper::ALL
                 .into_iter()
@@ -413,6 +419,12 @@ impl ToolCallFormat {
         }
     }
 
+    /// Whether a reply names whom its text is for, so that it is read with
+    /// no tools offered too.
+    pub(crate) fn heads_text(self) -> bool {
+        self == ToolCallFormat::FunctionaryV32
+    }
+
     /// The marker that opens a call in this format -- what a scheduler
     /// watches for when it wants to checkpoint state at the start of a
     /// tool call.
@@ -448,6 +460,8 @@ impl ToolCallFormat {
             ToolCallFormat::FunctionaryV31 => Some(functionary::CALL_OPEN),
             ToolCallFormat::Solar => Some(solar::CALL_OPEN),
             ToolCallFormat::Olala => Some(olala::TOOLS_OPEN),
+            // Text opens the same way.
+            ToolCallFormat::FunctionaryV32 => None,
             ToolCallFormat::MiniCpm5 => Some(minicpm5::CALL_OPEN),
             ToolCallFormat::JsonList(wrapper) => Some(wrapper.tags().0),
         }
@@ -480,6 +494,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::FunctionaryV31
                 | ToolCallFormat::Solar
                 | ToolCallFormat::Olala
+                | ToolCallFormat::FunctionaryV32
         )
     }
 
@@ -493,7 +508,8 @@ impl ToolCallFormat {
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
             | ToolCallFormat::Solar
-            | ToolCallFormat::Olala => true,
+            | ToolCallFormat::Olala
+            | ToolCallFormat::FunctionaryV32 => true,
             ToolCallFormat::Qwen25
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
@@ -530,6 +546,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::FunctionaryV31
                 | ToolCallFormat::Solar
                 | ToolCallFormat::Olala
+                | ToolCallFormat::FunctionaryV32
         )
     }
 
@@ -565,6 +582,7 @@ impl ToolCallFormat {
             }
             ToolCallFormat::Solar => Markers::block(solar::CALL_OPEN, solar::CALL_CLOSE),
             ToolCallFormat::Olala => Markers::block(olala::TOOLS_OPEN, olala::CHANNEL_CLOSE),
+            ToolCallFormat::FunctionaryV32 => Markers::block(recipient::OPEN, ""),
             ToolCallFormat::JsonList(wrapper) => {
                 let (open, close) = wrapper.tags();
                 Markers::block(open, close)
@@ -870,6 +888,8 @@ pub struct ToolCallParser {
     headed: Option<headed::Calls>,
     /// LFM2 only: the call reader.
     lfm2: lfm2::Calls,
+    /// Functionary v3.2 only: the reader of its parts.
+    recipients: recipient::Parts,
     /// gpt-oss only: the call reader.
     harmony: harmony::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
@@ -945,6 +965,7 @@ impl ToolCallParser {
             ministral3: ministral3::Calls::default(),
             headed: format.dialect().map(headed::Calls::new),
             lfm2: lfm2::Calls::default(),
+            recipients: recipient::Parts::default(),
             harmony: harmony::Calls::default(),
             one_call: false,
             dropping: false,
@@ -1031,7 +1052,7 @@ impl ToolCallParser {
 
     /// Parse a complete response into its text and its calls.
     pub fn parse_complete(&self, text: &str) -> (String, Vec<ToolCall>) {
-        if self.tools.is_empty() {
+        if self.tools.is_empty() && !self.format.heads_text() {
             return (text.to_string(), Vec::new());
         }
         // muse-glimmer takes no such shortcut: its channel layer
@@ -1060,7 +1081,8 @@ impl ToolCallParser {
             | ToolCallFormat::Lfm2
             | ToolCallFormat::FunctionaryV31
             | ToolCallFormat::Solar
-            | ToolCallFormat::Olala => {
+            | ToolCallFormat::Olala
+            | ToolCallFormat::FunctionaryV32 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 | ToolCallFormat::JsonList(_) => {
@@ -1087,7 +1109,7 @@ impl ToolCallParser {
     fn read(&mut self, chunk: &str) -> Vec<ToolCallEvent> {
         self.buffer.push_str(chunk);
         let mut events = Vec::new();
-        if self.tools.is_empty() {
+        if self.tools.is_empty() && !self.format.heads_text() {
             let text = std::mem::take(&mut self.buffer);
             if !text.is_empty() {
                 events.push(ToolCallEvent::Text(text));
@@ -1121,6 +1143,13 @@ impl ToolCallParser {
                 if let Some(calls) = &mut self.headed {
                     calls.push(&chunk, offered, &mut events);
                 }
+            }
+            ToolCallFormat::FunctionaryV32 => {
+                let chunk = std::mem::take(&mut self.buffer);
+                let tools = &self.tools;
+                let offered = |name: &str| offers(tools, name);
+                self.recipients
+                    .push(&chunk, !tools.is_empty(), offered, &mut events);
             }
             ToolCallFormat::Lfm2 => {
                 let chunk = std::mem::take(&mut self.buffer);
@@ -1175,6 +1204,12 @@ impl ToolCallParser {
             self.last_has_id = calls.last_has_id();
             self.last_is_cut = calls.in_a_call();
             calls.finish(&mut events);
+            return events;
+        }
+        if self.format == ToolCallFormat::FunctionaryV32 {
+            let tools = &self.tools;
+            let begins = |cut: &str| tools.keys().any(|name| name.starts_with(cut));
+            self.recipients.finish(begins, &mut events);
             return events;
         }
         if self.format == ToolCallFormat::Lfm2 {

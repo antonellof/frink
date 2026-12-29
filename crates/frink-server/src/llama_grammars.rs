@@ -16,11 +16,15 @@
 //! llama.cpp bundles whether this server constrains it, and holds the
 //! templates it leaves free to [`FREE`].
 
+mod differ;
+
 use frink_models::grammar::Grammar;
 use serde_json::{json, Map, Value};
 
 use crate::chat_template::PromptTemplate;
 use crate::ChatCompletionRequest;
+
+use differ::DIFFER;
 
 const REQUESTS: &str = include_str!("../tests/llama_grammars/requests.json");
 
@@ -157,7 +161,7 @@ fn first_disagreement(ours: &Grammar, theirs: &Grammar) -> Option<String> {
 
 /// Both grammars from where they start: the first character of the reply,
 /// or the call that the trigger opens.
-fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
+fn compare(ours: &Grammar, golden: &Value, parallel: bool) -> Result<(), String> {
     let triggers = golden["triggers"].as_array().unwrap();
 
     // Solar's call has the id of llama.cpp's own probe in it
@@ -166,6 +170,9 @@ fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
         r#""call00001<|tool_call:name|>""#,
         r#"[^<]+ "<|tool_call:name|>""#,
     );
+    if triggers.iter().any(|t| t["value"] == json!(">>>(?!all)")) && golden["lazy"] == json!(true) {
+        return compare_functionary(ours, &grammar, parallel);
+    }
     let mut theirs = Grammar::from_str_with_root(&grammar, "root")
         .map_err(|e| format!("llama.cpp's grammar does not parse here: {e}"))?;
     if golden["lazy"] == json!(true) {
@@ -192,6 +199,49 @@ fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
         None => Ok(()),
         Some(at) => Err(at),
     }
+}
+
+/// Functionary v3.2's, after the head of a call to each tool. llama.cpp's
+/// rule has no `>>>` between two calls, where its template writes one
+/// (`crate::policy::parser::recipient`); it is put there. Nor does the rule
+/// stop after one call where the request allows no more.
+fn compare_functionary(ours: &Grammar, grammar: &str, parallel: bool) -> Result<(), String> {
+    let (before, rest) = grammar
+        .split_once("\ntools ::= ")
+        .ok_or("no rule of calls")?;
+    let (calls, after) = rest.split_once("+\n").unwrap_or((rest, ""));
+    let more = if parallel {
+        format!(" (\">>>\" {calls})*")
+    } else {
+        String::new()
+    };
+    let grammar = format!("{before}\ntools ::= {calls}{more}\n{after}");
+    let theirs = Grammar::from_str_with_root(&grammar, "root").map_err(|e| e.to_string())?;
+    let heads: Vec<&str> = grammar
+        .split("::= (\"")
+        .skip(1)
+        .filter_map(|rule| Some(rule.split_once("\" \"\\n\")")?.0))
+        .collect();
+    if heads.is_empty() {
+        return Err("no call in llama.cpp's grammar".to_string());
+    }
+    for name in heads {
+        let (mut ours_at, mut theirs) = (ours.clone(), theirs.clone());
+        // The prompt may have begun a text, which the marker ends.
+        if ours_at.accept_str(&format!(">>>{name}\n")).is_err() {
+            ours_at = ours.clone();
+            ours_at
+                .accept_str(&format!("{name}\n"))
+                .map_err(|e| e.to_string())?;
+        }
+        theirs
+            .accept_str(&format!("{name}\n"))
+            .map_err(|e| e.to_string())?;
+        if let Some(at) = first_disagreement(&ours_at, &theirs) {
+            return Err(at);
+        }
+    }
+    Ok(())
 }
 
 /// Texts that llama.cpp's `trigger` fires on with their last character: a
@@ -247,7 +297,9 @@ fn judge(source: &str, spec: &Value, request: &Value, theirs: &Value) -> Result<
         (Outcome::Refused, None) => Err("a 400 llama-server does not answer".to_string()),
         (_, Some(e)) => Err(format!("llama-server refuses: {e}")),
         (Outcome::Free, None) => Err("free".to_string()),
-        (Outcome::Grammar(g), None) => compare(&g, theirs),
+        (Outcome::Grammar(g), None) => {
+            compare(&g, theirs, request["parallel_tool_calls"] == json!(true))
+        }
     }
 }
 
@@ -399,6 +451,11 @@ fn checked_in_grammars_match_libllama() {
             "olala",
         ),
         (
+            include_str!("../tests/llama_grammars/meetkai-functionary-medium-v3.2.jinja"),
+            include_str!("../tests/llama_grammars/meetkai-functionary-medium-v3.2.json"),
+            "functionary_v3_2",
+        ),
+        (
             include_str!("../tests/llama_grammars/openbmb-MiniCPM5-1B.jinja"),
             include_str!("../tests/llama_grammars/openbmb-MiniCPM5-1B.json"),
             "minicpm5",
@@ -443,377 +500,6 @@ fn checked_in_grammars_match_libllama() {
     assert_eq!(wrong, DIFFER, "{wrong:#?}");
 }
 
-/// Tools whose calls stay free: `crate::grammar_request`'s converter
-/// refuses the keyword, where llama.cpp's has a rule for it (the range,
-/// `allOf`) or leaves it out of the grammar; and Ministral 3 and gpt-oss
-/// arguments that are no object, which their reply parse cannot hand
-/// back. And the
-/// forced calls of the lazy families, which wait for the call's
-/// marker here and run from the first token there
-/// (`crate::tool_grammar`). In an open thought llama.cpp's forced rule
-/// also takes a `<tool_call>` that starts no call, as the end of one
-/// text and the start of the next; its own parser then fails the reply.
-/// And its gpt-oss rule takes any offered tool where the choice names
-/// one; here only that one. `501` is a continued message whose prompt this
-/// server does not write (`crate::continuation`): a thought for a template
-/// without one, and every gpt-oss reply
-/// ([`a_gpt_oss_call_is_held_to_where_a_continued_reply_stands`]).
-const DIFFER: &[&str] = &[
-    "hermes/schema: integer range: free",
-    "hermes/schema: unanchored pattern: free",
-    "hermes/schema: broken pattern: free",
-    "hermes/schema: email format: free",
-    "hermes/schema: allOf: free",
-    "hermes/schema: not: free",
-    "hermes/required: only one of the two waits for a trigger",
-    "hermes/required, one call: only one of the two waits for a trigger",
-    "hermes/named: only one of the two waits for a trigger",
-    "hermes/continue: thought, required: only one of the two waits for a trigger",
-    "hermes/continue: answer, required: only one of the two waits for a trigger",
-    "hermes/continue: thought and answer, required: only one of the two waits for a trigger",
-    "hermes/continue: closed thought, required: only one of the two waits for a trigger",
-    "ministral3/schema: integer range: free",
-    "ministral3/schema: unanchored pattern: free",
-    "ministral3/schema: broken pattern: free",
-    "ministral3/schema: email format: free",
-    "ministral3/schema: allOf: free",
-    "ministral3/schema: not: free",
-    "ministral3/schema: not an object: free",
-    "ministral3/required: only one of the two waits for a trigger",
-    "ministral3/required, one call: only one of the two waits for a trigger",
-    "ministral3/named: only one of the two waits for a trigger",
-    "ministral3/continue: thought, required: only one of the two waits for a trigger",
-    "ministral3/continue: answer, required: only one of the two waits for a trigger",
-    "ministral3/continue: thought and answer, required: only one of the two waits for a trigger",
-    "ministral3/continue: closed thought, required: only one of the two waits for a trigger",
-    "qwen3-coder/schema: integer range: free",
-    "qwen3-coder/continue: thought: 501",
-    "qwen3-coder/continue: thought, required: 501",
-    "qwen3-coder/continue: thought and answer: 501",
-    "qwen3-coder/continue: thought and answer, required: 501",
-    "qwen3-coder/continue: closed thought, required: 501",
-    "qwen3.5/schema: integer range: free",
-    "qwen3.5/required: \"<tool_call>\": only theirs takes ' '",
-    "qwen3.5/required, one call: \"<tool_call>\": only theirs takes ' '",
-    "qwen3.5/named: \"<tool_call>\": only theirs takes ' '",
-    "qwen3.5/continue: thought, required: \"<tool_call>\": only theirs takes ' '",
-    "gpt-oss/schema: integer range: free",
-    "gpt-oss/schema: unanchored pattern: free",
-    "gpt-oss/schema: broken pattern: free",
-    "gpt-oss/schema: email format: free",
-    "gpt-oss/schema: allOf: free",
-    "gpt-oss/schema: not: free",
-    "gpt-oss/schema: not an object: free",
-    "gpt-oss/named: \" to=functions.\": only theirs takes 'g'",
-    "gpt-oss/continue: thought: 501",
-    "gpt-oss/continue: thought, required: 501",
-    "gpt-oss/continue: answer: 501",
-    "gpt-oss/continue: answer, required: 501",
-    "gpt-oss/continue: thought and answer: 501",
-    "gpt-oss/continue: thought and answer, required: 501",
-    "gpt-oss/continue: closed thought, required: 501",
-    "gpt-oss/continue: inside a call: 501",
-    "gemma-4/named: \"<|tool_call>call:\": only theirs takes 'g'",
-    "llama-3.1/schema: integer range: free",
-    "llama-3.1/schema: unanchored pattern: free",
-    "llama-3.1/schema: broken pattern: free",
-    "llama-3.1/schema: email format: free",
-    "llama-3.1/schema: allOf: free",
-    "llama-3.1/schema: not: free",
-    "llama-3.1/required: only one of the two waits for a trigger",
-    "llama-3.1/required, one call: only one of the two waits for a trigger",
-    "llama-3.1/named: only one of the two waits for a trigger",
-    "llama-3.1/continue: thought: 501",
-    "llama-3.1/continue: thought, required: 501",
-    "llama-3.1/continue: answer, required: only one of the two waits for a trigger",
-    "llama-3.1/continue: thought and answer: 501",
-    "llama-3.1/continue: thought and answer, required: 501",
-    "llama-3.1/continue: closed thought, required: 501",
-    "glm-4.6/schema: integer range: free",
-    "glm-4.6/schema: not: free",
-    "glm-4.6/required: only one of the two waits for a trigger",
-    "glm-4.6/required, one call: only one of the two waits for a trigger",
-    "glm-4.6/named: only one of the two waits for a trigger",
-    "glm-4.6/continue: thought, required: only one of the two waits for a trigger",
-    "glm-4.6/continue: answer, required: only one of the two waits for a trigger",
-    "glm-4.6/continue: thought and answer, required: only one of the two waits for a trigger",
-    "glm-4.6/continue: closed thought, required: only one of the two waits for a trigger",
-    "glm-4.7/schema: integer range: free",
-    "glm-4.7/schema: not: free",
-    "glm-4.7/required: only one of the two waits for a trigger",
-    "glm-4.7/required, one call: only one of the two waits for a trigger",
-    "glm-4.7/named: only one of the two waits for a trigger",
-    "glm-4.7/continue: thought, required: only one of the two waits for a trigger",
-    "glm-4.7/continue: answer, required: only one of the two waits for a trigger",
-    "glm-4.7/continue: thought and answer, required: only one of the two waits for a trigger",
-    "glm-4.7/continue: closed thought, required: only one of the two waits for a trigger",
-    "laguna/schema: integer range: free",
-    "laguna/schema: not: free",
-    "laguna/required: only one of the two waits for a trigger",
-    "laguna/required, one call: only one of the two waits for a trigger",
-    "laguna/named: only one of the two waits for a trigger",
-    "laguna/continue: thought, required: only one of the two waits for a trigger",
-    "laguna/continue: answer, required: only one of the two waits for a trigger",
-    "laguna/continue: thought and answer, required: only one of the two waits for a trigger",
-    "laguna/continue: closed thought, required: only one of the two waits for a trigger",
-    "minimax-m2/schema: integer range: free",
-    "minimax-m2/schema: not: free",
-    "minimax-m2/required: only one of the two waits for a trigger",
-    "minimax-m2/required, one call: only one of the two waits for a trigger",
-    "minimax-m2/named: only one of the two waits for a trigger",
-    "minimax-m2/continue: thought, required: only one of the two waits for a trigger",
-    "minimax-m2/continue: answer, required: only one of the two waits for a trigger",
-    "minimax-m2/continue: thought and answer, required: only one of the two waits for a trigger",
-    "minimax-m2/continue: closed thought, required: only one of the two waits for a trigger",
-    "deepseek-v4/schema: integer range: free",
-    "deepseek-v4/schema: not: free",
-    "deepseek-v4/required: only one of the two waits for a trigger",
-    "deepseek-v4/required, one call: only one of the two waits for a trigger",
-    "deepseek-v4/named: only one of the two waits for a trigger",
-    "deepseek-v4/continue: thought, required: only one of the two waits for a trigger",
-    "deepseek-v4/continue: answer, required: only one of the two waits for a trigger",
-    "deepseek-v4/continue: thought and answer, required: only one of the two waits for a trigger",
-    "deepseek-v4/continue: closed thought, required: only one of the two waits for a trigger",
-    "nemo/schema: integer range: free",
-    "nemo/schema: unanchored pattern: free",
-    "nemo/schema: broken pattern: free",
-    "nemo/schema: email format: free",
-    "nemo/schema: allOf: free",
-    "nemo/schema: not: free",
-    "nemo/required: only one of the two waits for a trigger",
-    "nemo/required, one call: only one of the two waits for a trigger",
-    "nemo/named: only one of the two waits for a trigger",
-    "nemo/continue: thought: 501",
-    "nemo/continue: thought, required: 501",
-    "nemo/continue: answer, required: only one of the two waits for a trigger",
-    "nemo/continue: thought and answer: 501",
-    "nemo/continue: thought and answer, required: 501",
-    "nemo/continue: closed thought, required: 501",
-    "minimax-m3/schema: integer range: free",
-    "minimax-m3/schema: not: free",
-    "minimax-m3/required: only one of the two waits for a trigger",
-    "minimax-m3/required, one call: only one of the two waits for a trigger",
-    "minimax-m3/named: only one of the two waits for a trigger",
-    "minimax-m3/continue: thought, required: only one of the two waits for a trigger",
-    "minimax-m3/continue: answer, required: only one of the two waits for a trigger",
-    "minimax-m3/continue: thought and answer, required: only one of the two waits for a trigger",
-    "minimax-m3/continue: closed thought, required: only one of the two waits for a trigger",
-    "ling-3/schema: integer range: free",
-    "ling-3/required: only one of the two waits for a trigger",
-    "ling-3/required, one call: only one of the two waits for a trigger",
-    "ling-3/named: only one of the two waits for a trigger",
-    "ling-3/continue: thought, required: only one of the two waits for a trigger",
-    "ling-3/continue: answer, required: only one of the two waits for a trigger",
-    "ling-3/continue: thought and answer, required: only one of the two waits for a trigger",
-    "ling-3/continue: closed thought, required: only one of the two waits for a trigger",
-    "kimi-k2/schema: integer range: free",
-    "kimi-k2/schema: unanchored pattern: free",
-    "kimi-k2/schema: broken pattern: free",
-    "kimi-k2/schema: email format: free",
-    "kimi-k2/schema: allOf: free",
-    "kimi-k2/schema: not: free",
-    "kimi-k2/required: only one of the two waits for a trigger",
-    "kimi-k2/required, one call: only one of the two waits for a trigger",
-    "kimi-k2/named: only one of the two waits for a trigger",
-    "kimi-k2/continue: thought, required: only one of the two waits for a trigger",
-    "kimi-k2/continue: answer, required: only one of the two waits for a trigger",
-    "kimi-k2/continue: thought and answer, required: only one of the two waits for a trigger",
-    "kimi-k2/continue: closed thought, required: only one of the two waits for a trigger",
-    "mistral-small-3.2/schema: integer range: free",
-    "mistral-small-3.2/schema: unanchored pattern: free",
-    "mistral-small-3.2/schema: broken pattern: free",
-    "mistral-small-3.2/schema: email format: free",
-    "mistral-small-3.2/schema: allOf: free",
-    "mistral-small-3.2/schema: not: free",
-    "mistral-small-3.2/required: only one of the two waits for a trigger",
-    "mistral-small-3.2/required, one call: only one of the two waits for a trigger",
-    "mistral-small-3.2/named: only one of the two waits for a trigger",
-    "mistral-small-3.2/continue: thought: 501",
-    "mistral-small-3.2/continue: thought, required: 501",
-    "mistral-small-3.2/continue: answer, required: only one of the two waits for a trigger",
-    "mistral-small-3.2/continue: thought and answer: 501",
-    "mistral-small-3.2/continue: thought and answer, required: 501",
-    "mistral-small-3.2/continue: closed thought, required: 501",
-    "lfm2.5/required: only one of the two waits for a trigger",
-    "lfm2.5/required, one call: only one of the two waits for a trigger",
-    "lfm2.5/named: only one of the two waits for a trigger",
-    "lfm2.5/continue: thought, required: only one of the two waits for a trigger",
-    "lfm2.5/continue: answer, required: only one of the two waits for a trigger",
-    "lfm2.5/continue: thought and answer, required: only one of the two waits for a trigger",
-    "lfm2.5/continue: closed thought, required: only one of the two waits for a trigger",
-    "lfm2/required: only one of the two waits for a trigger",
-    "lfm2/required, one call: only one of the two waits for a trigger",
-    "lfm2/named: only one of the two waits for a trigger",
-    "lfm2/continue: thought: 501",
-    "lfm2/continue: thought, required: 501",
-    "lfm2/continue: answer, required: only one of the two waits for a trigger",
-    "lfm2/continue: thought and answer: 501",
-    "lfm2/continue: thought and answer, required: 501",
-    "lfm2/continue: closed thought, required: 501",
-    "apriel-1.5/schema: integer range: free",
-    "apriel-1.5/schema: unanchored pattern: free",
-    "apriel-1.5/schema: broken pattern: free",
-    "apriel-1.5/schema: email format: free",
-    "apriel-1.5/schema: allOf: free",
-    "apriel-1.5/schema: not: free",
-    "apriel-1.5/required: only one of the two waits for a trigger",
-    "apriel-1.5/required, one call: only one of the two waits for a trigger",
-    "apriel-1.5/named: only one of the two waits for a trigger",
-    "apriel-1.5/continue: thought: 501",
-    "apriel-1.5/continue: thought, required: 501",
-    "apriel-1.5/continue: answer, required: only one of the two waits for a trigger",
-    "apriel-1.5/continue: thought and answer: 501",
-    "apriel-1.5/continue: thought and answer, required: 501",
-    "apriel-1.5/continue: closed thought, required: 501",
-    "apriel-1.6/schema: integer range: free",
-    "apriel-1.6/schema: unanchored pattern: free",
-    "apriel-1.6/schema: broken pattern: free",
-    "apriel-1.6/schema: email format: free",
-    "apriel-1.6/schema: allOf: free",
-    "apriel-1.6/schema: not: free",
-    "apriel-1.6/required: only one of the two waits for a trigger",
-    "apriel-1.6/required, one call: only one of the two waits for a trigger",
-    "apriel-1.6/named: only one of the two waits for a trigger",
-    "apriel-1.6/continue: thought: 501",
-    "apriel-1.6/continue: thought, required: 501",
-    "apriel-1.6/continue: answer, required: only one of the two waits for a trigger",
-    "apriel-1.6/continue: thought and answer: 501",
-    "apriel-1.6/continue: thought and answer, required: 501",
-    "apriel-1.6/continue: closed thought, required: 501",
-    "nemotron-nano-v2/schema: integer range: free",
-    "nemotron-nano-v2/schema: unanchored pattern: free",
-    "nemotron-nano-v2/schema: broken pattern: free",
-    "nemotron-nano-v2/schema: email format: free",
-    "nemotron-nano-v2/schema: allOf: free",
-    "nemotron-nano-v2/schema: not: free",
-    "nemotron-nano-v2/required: only one of the two waits for a trigger",
-    "nemotron-nano-v2/required, one call: only one of the two waits for a trigger",
-    "nemotron-nano-v2/named: only one of the two waits for a trigger",
-    "nemotron-nano-v2/continue: thought, required: only one of the two waits for a trigger",
-    "nemotron-nano-v2/continue: answer, required: only one of the two waits for a trigger",
-    "nemotron-nano-v2/continue: thought and answer, required: only one of the two waits for a trigger",
-    "nemotron-nano-v2/continue: closed thought, required: only one of the two waits for a trigger",
-    "minimax-m1/schema: integer range: free",
-    "minimax-m1/schema: unanchored pattern: free",
-    "minimax-m1/schema: broken pattern: free",
-    "minimax-m1/schema: email format: free",
-    "minimax-m1/schema: allOf: free",
-    "minimax-m1/schema: not: free",
-    "minimax-m1/required: only one of the two waits for a trigger",
-    "minimax-m1/required, one call: only one of the two waits for a trigger",
-    "minimax-m1/named: only one of the two waits for a trigger",
-    "minimax-m1/continue: thought: 501",
-    "minimax-m1/continue: thought, required: 501",
-    "minimax-m1/continue: answer, required: only one of the two waits for a trigger",
-    "minimax-m1/continue: thought and answer: 501",
-    "minimax-m1/continue: thought and answer, required: 501",
-    "minimax-m1/continue: closed thought, required: 501",
-    "gigachat3/schema: integer range: free",
-    "gigachat3/schema: unanchored pattern: free",
-    "gigachat3/schema: broken pattern: free",
-    "gigachat3/schema: email format: free",
-    "gigachat3/schema: allOf: free",
-    "gigachat3/schema: not: free",
-    "gigachat3/required: only one of the two waits for a trigger",
-    "gigachat3/required, one call: only one of the two waits for a trigger",
-    "gigachat3/named: only one of the two waits for a trigger",
-    "gigachat3/continue: thought: 501",
-    "gigachat3/continue: thought, required: 501",
-    "gigachat3/continue: answer, required: only one of the two waits for a trigger",
-    "gigachat3/continue: thought and answer: 501",
-    "gigachat3/continue: thought and answer, required: 501",
-    "gigachat3/continue: closed thought, required: 501",
-    "gigachat3_1/schema: integer range: free",
-    "gigachat3_1/schema: unanchored pattern: free",
-    "gigachat3_1/schema: broken pattern: free",
-    "gigachat3_1/schema: email format: free",
-    "gigachat3_1/schema: allOf: free",
-    "gigachat3_1/schema: not: free",
-    "gigachat3_1/required: only one of the two waits for a trigger",
-    "gigachat3_1/required, one call: only one of the two waits for a trigger",
-    "gigachat3_1/named: only one of the two waits for a trigger",
-    "gigachat3_1/continue: thought: 501",
-    "gigachat3_1/continue: thought, required: 501",
-    "gigachat3_1/continue: answer, required: only one of the two waits for a trigger",
-    "gigachat3_1/continue: thought and answer: 501",
-    "gigachat3_1/continue: thought and answer, required: 501",
-    "gigachat3_1/continue: closed thought, required: 501",
-    "apertus/schema: integer range: free",
-    "apertus/schema: unanchored pattern: free",
-    "apertus/schema: broken pattern: free",
-    "apertus/schema: email format: free",
-    "apertus/schema: allOf: free",
-    "apertus/schema: not: free",
-    "apertus/required: only one of the two waits for a trigger",
-    "apertus/required, one call: only one of the two waits for a trigger",
-    "apertus/named: only one of the two waits for a trigger",
-    "apertus/continue: thought: 501",
-    "apertus/continue: thought, required: 501",
-    "apertus/continue: answer, required: only one of the two waits for a trigger",
-    "apertus/continue: thought and answer: 501",
-    "apertus/continue: thought and answer, required: 501",
-    "apertus/continue: closed thought, required: 501",
-    "apertus1_5/schema: integer range: free",
-    "apertus1_5/schema: unanchored pattern: free",
-    "apertus1_5/schema: broken pattern: free",
-    "apertus1_5/schema: email format: free",
-    "apertus1_5/schema: allOf: free",
-    "apertus1_5/schema: not: free",
-    "apertus1_5/required: only one of the two waits for a trigger",
-    "apertus1_5/required, one call: only one of the two waits for a trigger",
-    "apertus1_5/named: only one of the two waits for a trigger",
-    "apertus1_5/continue: thought, required: only one of the two waits for a trigger",
-    "apertus1_5/continue: answer, required: only one of the two waits for a trigger",
-    "apertus1_5/continue: thought and answer, required: only one of the two waits for a trigger",
-    "apertus1_5/continue: closed thought, required: only one of the two waits for a trigger",
-    "olala/schema: integer range: free",
-    "olala/schema: unanchored pattern: free",
-    "olala/schema: broken pattern: free",
-    "olala/schema: email format: free",
-    "olala/schema: allOf: free",
-    "olala/schema: not: free",
-    "olala/named: \"<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\\\"\\\"><name>\": only theirs takes 'g'",
-    "minicpm5/schema: integer range: free",
-    "minicpm5/schema: not: free",
-    "minicpm5/required: only one of the two waits for a trigger",
-    "minicpm5/required, one call: only one of the two waits for a trigger",
-    "minicpm5/named: only one of the two waits for a trigger",
-    "minicpm5/continue: thought, required: only one of the two waits for a trigger",
-    "minicpm5/continue: answer, required: only one of the two waits for a trigger",
-    "minicpm5/continue: thought and answer, required: only one of the two waits for a trigger",
-    "minicpm5/continue: closed thought, required: only one of the two waits for a trigger",
-    "solar/schema: integer range: free",
-    "solar/schema: unanchored pattern: free",
-    "solar/schema: broken pattern: free",
-    "solar/schema: email format: free",
-    "solar/schema: allOf: free",
-    "solar/schema: not: free",
-    "solar/required: only one of the two waits for a trigger",
-    "solar/required, one call: only one of the two waits for a trigger",
-    "solar/named: only one of the two waits for a trigger",
-    "solar/continue: thought: 501",
-    "solar/continue: thought, required: 501",
-    "solar/continue: answer, required: only one of the two waits for a trigger",
-    "solar/continue: thought and answer: 501",
-    "solar/continue: thought and answer, required: 501",
-    "solar/continue: closed thought, required: 501",
-    "functionary-v3.1/schema: integer range: free",
-    "functionary-v3.1/schema: unanchored pattern: free",
-    "functionary-v3.1/schema: broken pattern: free",
-    "functionary-v3.1/schema: email format: free",
-    "functionary-v3.1/schema: allOf: free",
-    "functionary-v3.1/schema: not: free",
-    "functionary-v3.1/required: only one of the two waits for a trigger",
-    "functionary-v3.1/required, one call: only one of the two waits for a trigger",
-    "functionary-v3.1/named: only one of the two waits for a trigger",
-    "functionary-v3.1/continue: thought: 501",
-    "functionary-v3.1/continue: thought, required: 501",
-    "functionary-v3.1/continue: answer, required: only one of the two waits for a trigger",
-    "functionary-v3.1/continue: thought and answer: 501",
-    "functionary-v3.1/continue: thought and answer, required: 501",
-    "functionary-v3.1/continue: closed thought, required: 501",
-];
-
 /// The bundled templates llama-server renders and constrains, and this
 /// server refuses with a 400 before any grammar: the deviation
 /// `docs/CLI.md` lists (#522).
@@ -848,7 +534,6 @@ const FREE: &[&str] = &[
     "deepseek-ai-DeepSeek-V3.1",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
-    "meetkai-functionary-medium-v3.2",
     "muse-glimmer",
     "muse-spark",
     "tencent-Hy3",
@@ -889,7 +574,7 @@ fn a_gpt_oss_call_is_held_to_where_a_continued_reply_stands() {
         let prompt = theirs["prompt"].as_str().unwrap();
         match sampled_under(&request, &template, prompt) {
             Outcome::Grammar(ours) => {
-                compare(&ours, theirs).unwrap_or_else(|e| panic!("{case}: {e}"));
+                compare(&ours, theirs, false).unwrap_or_else(|e| panic!("{case}: {e}"));
                 alike += 1;
             }
             Outcome::Refused => {
@@ -943,10 +628,12 @@ fn census() {
                     wrong.push(format!("{name}/{case}: {status}, {error}"))
                 }
                 (Outcome::Refused, _) => wrong.push(format!("{name}/{case}: a 400")),
-                (Outcome::Grammar(g), _) => match compare(&g, theirs) {
-                    Ok(()) => same += 1,
-                    Err(line) => wrong.push(format!("{name}/{case}: {line}")),
-                },
+                (Outcome::Grammar(g), _) => {
+                    match compare(&g, theirs, request["parallel_tool_calls"] == json!(true)) {
+                        Ok(()) => same += 1,
+                        Err(line) => wrong.push(format!("{name}/{case}: {line}")),
+                    }
+                }
             }
         }
     }

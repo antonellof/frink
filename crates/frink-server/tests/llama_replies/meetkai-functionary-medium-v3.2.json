@@ -1,0 +1,384 @@
+{
+  "text": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "one": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ]
+    }
+  },
+  "text and call": {
+    "whole": {
+      "reasoning": "",
+      "content": "Ok.\n>>>get_weather\n{\"city\": \"Rome\"}",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.\n>>>get_weather\n{\"city\": \"Rome\"}",
+      "calls": []
+    }
+  },
+  "two": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "two, no newline": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "two, bare": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        },
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Oslo\", \"days\": 3}"
+        }
+      ]
+    }
+  },
+  "text, two calls": {
+    "whole": {
+      "reasoning": "",
+      "content": "Ok.\n>>>get_weather\n{\"city\": \"Rome\"}\n>>>get_weather\n{\"city\": \"Oslo\", \"days\": 3}",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Ok.\n>>>get_weather\n{\"city\": \"Rome\"}\n>>>get_weather\n{\"city\": \"Oslo\", \"days\": 3}",
+      "calls": []
+    }
+  },
+  "call, then text": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "space after": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "text after": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Rome\"}"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "marker in the text": {
+    "whole": {
+      "reasoning": "",
+      "content": "a >>> b",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "a >>> b",
+      "calls": []
+    }
+  },
+  "spaces in the text": {
+    "whole": {
+      "reasoning": "",
+      "content": "\n Hello. \n",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "\n Hello. \n",
+      "calls": []
+    }
+  },
+  "no recipient": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "empty": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    }
+  },
+  "empty text": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    }
+  },
+  "no arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "ping",
+          "arguments": "{}"
+        }
+      ]
+    }
+  },
+  "not offered": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "not json": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "marker in a string": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\": \">>>all\\nx\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "put",
+          "arguments": "{\"text\": \">>>all\\nx\"}"
+        }
+      ]
+    }
+  },
+  "spaced arguments": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{"
+        }
+      ],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "cut in arguments": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Ro"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": "{\"city\": \"Ro"
+        }
+      ]
+    }
+  },
+  "python": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  },
+  "no tools": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hello.",
+      "calls": []
+    }
+  },
+  "no tools, marker": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hello.>>>get_weather\n{\"city\": \"Rome\"}",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hello.>>>get_weather\n{\"city\": \"Rome\"}",
+      "calls": []
+    }
+  },
+  "no tools, a call": {
+    "whole": {
+      "error": "The model produced output that does not match the expected peg-native format"
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [],
+      "error": "The model produced output that does not match the expected peg-native format"
+    }
+  }
+}

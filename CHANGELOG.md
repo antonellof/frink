@@ -19,6 +19,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **Tool calls of Functionary v3.2** (#898): read back from the reply, and held
+  to their schema, also under a forced `tool_choice`. llama.cpp at the pin
+  returns a call after text as text and fails a reply with two calls; frink
+  reads both. The `all` line that begins a text is no longer in `content`.
+
 ## [0.85.0] - 2026-12-29
 
 ### Added

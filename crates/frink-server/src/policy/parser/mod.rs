@@ -15,6 +15,7 @@
 //!   inside the other two.
 //! - [`gemma`] holds Gemma 4's markers and how a call is spelled.
 //! - [`olala`] splits Olala's channels and says how its calls begin.
+//! - [`recipient`] reads Functionary v3.2's parts, text and calls.
 //! - [`harmony`] holds gpt-oss's message headers and reads its calls,
 //!   for the other two.
 //! - [`ministral3`] reads Ministral 3's `[TOOL_CALLS]name[ARGS]{...}`
@@ -42,6 +43,7 @@ pub(crate) mod olala;
 pub mod reasoning;
 #[cfg(test)]
 mod reasoning_agreement;
+pub(crate) mod recipient;
 pub(crate) mod solar;
 pub mod tool_call;
 pub(crate) mod value_types;

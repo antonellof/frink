@@ -223,6 +223,12 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<|tool_calls|><|tool_call:begin|>abc<|tool_call:name|>get_weather\
                         <|tool_call:args|>{\"days\"",
         }),
+        ToolCallFormat::FunctionaryV32 => Some(Sample {
+            model: "Functionary-v3.2",
+            prose: "all\nLet me look.",
+            call: ">>>get_weather\n{\"city\":\"Rome\",\"days\":3}",
+            near_miss: "all\nLet me look.>>>get_weather\n{\"days\"",
+        }),
         ToolCallFormat::Olala => Some(Sample {
             model: "Olala",
             prose: "Hm.<|channel_end|>",

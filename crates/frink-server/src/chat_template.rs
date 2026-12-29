@@ -346,6 +346,11 @@ impl PromptTemplate {
             )
         } else if crate::policy::parser::solar::is_solar_template(source) {
             (None, Some(crate::policy::parser::ToolCallFormat::Solar))
+        } else if crate::policy::parser::recipient::is_recipient_template(source) {
+            (
+                None,
+                Some(crate::policy::parser::ToolCallFormat::FunctionaryV32),
+            )
         } else if olala {
             (
                 Some(crate::policy::parser::ReasoningFormat::Olala),

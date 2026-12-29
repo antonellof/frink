@@ -1,0 +1,176 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "all\nHello."
+    },
+    {
+      "name": "one",
+      "output": "get_weather\n{\"city\": \"Rome\"}"
+    },
+    {
+      "name": "text and call",
+      "output": "all\nOk.\n>>>get_weather\n{\"city\": \"Rome\"}"
+    },
+    {
+      "name": "two",
+      "output": "get_weather\n{\"city\": \"Rome\"}\n>>>get_weather\n{\"city\": \"Oslo\", \"days\": 3}"
+    },
+    {
+      "name": "two, no newline",
+      "output": "get_weather\n{\"city\": \"Rome\"}>>>get_weather\n{\"city\": \"Oslo\", \"days\": 3}"
+    },
+    {
+      "name": "two, bare",
+      "output": "get_weather\n{\"city\": \"Rome\"}get_weather\n{\"city\": \"Oslo\", \"days\": 3}"
+    },
+    {
+      "name": "text, two calls",
+      "output": "all\nOk.\n>>>get_weather\n{\"city\": \"Rome\"}\n>>>get_weather\n{\"city\": \"Oslo\", \"days\": 3}"
+    },
+    {
+      "name": "call, then text",
+      "output": "get_weather\n{\"city\": \"Rome\"}\n>>>all\nDone."
+    },
+    {
+      "name": "space after",
+      "output": "get_weather\n{\"city\": \"Rome\"}\n"
+    },
+    {
+      "name": "text after",
+      "output": "get_weather\n{\"city\": \"Rome\"}Done."
+    },
+    {
+      "name": "marker in the text",
+      "output": "all\na >>> b"
+    },
+    {
+      "name": "spaces in the text",
+      "output": "all\n\n Hello. \n"
+    },
+    {
+      "name": "no recipient",
+      "output": "Hello."
+    },
+    {
+      "name": "empty",
+      "output": ""
+    },
+    {
+      "name": "empty text",
+      "output": "all\n"
+    },
+    {
+      "name": "no arguments",
+      "output": "ping\n{}"
+    },
+    {
+      "name": "not offered",
+      "output": "nope\n{\"a\": 1}"
+    },
+    {
+      "name": "not json",
+      "output": "get_weather\nRome"
+    },
+    {
+      "name": "marker in a string",
+      "output": "put\n{\"text\": \">>>all\\nx\"}"
+    },
+    {
+      "name": "spaced arguments",
+      "output": "get_weather\n {\n \"city\" : \"Rome\" }"
+    },
+    {
+      "name": "cut in arguments",
+      "output": "get_weather\n{\"city\": \"Ro"
+    },
+    {
+      "name": "python",
+      "output": "python\nprint(1)"
+    },
+    {
+      "name": "no tools",
+      "output": "all\nHello.",
+      "tools": false
+    },
+    {
+      "name": "no tools, marker",
+      "output": "all\nHello.>>>get_weather\n{\"city\": \"Rome\"}",
+      "tools": false
+    },
+    {
+      "name": "no tools, a call",
+      "output": "get_weather\n{\"city\": \"Rome\"}",
+      "tools": false
+    }
+  ]
+}
