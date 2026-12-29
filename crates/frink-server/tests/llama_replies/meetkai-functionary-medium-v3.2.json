@@ -380,5 +380,17 @@
       "calls": [],
       "error": "The model produced output that does not match the expected peg-native format"
     }
+  },
+  "marker in the text, then a call": {
+    "whole": {
+      "reasoning": "",
+      "content": "a >>> b>>>>get_weather\n{\"city\": \"Rome\"}",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "a >>> b>>>>get_weather\n{\"city\": \"Rome\"}",
+      "calls": []
+    }
   }
 }

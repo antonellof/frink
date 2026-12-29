@@ -171,6 +171,10 @@
       "name": "no tools, a call",
       "output": "get_weather\n{\"city\": \"Rome\"}",
       "tools": false
+    },
+    {
+      "name": "marker in the text, then a call",
+      "output": "all\na >>> b>>>>get_weather\n{\"city\": \"Rome\"}"
     }
   ]
 }

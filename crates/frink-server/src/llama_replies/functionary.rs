@@ -41,7 +41,7 @@ fn a_functionary_reply_reads_as_llama_cpp_reads_it() {
 /// writes: a call after text, and every call after the first.
 ///
 /// Sabotage, each red: in `recipient::Parts::step`, read no call in text,
-/// take any `>>>` in it for one, or read no text after a call; in
+/// hold the text from any `>>>` in it, or read no text after a call; in
 /// `ToolCallFormat::heads_text`, say `false`.
 #[test]
 fn a_functionary_v32_reply_reads_as_its_template_writes_it() {
@@ -68,6 +68,7 @@ fn a_functionary_v32_reply_reads_as_its_template_writes_it() {
             ("text and call", read("Ok.", &[ROME])),
             ("text, two calls", read("Ok.", &[ROME, OSLO])),
             ("two", read("", &[ROME, OSLO])),
+            ("marker in the text, then a call", read("a >>> b>", &[ROME])),
             ("two, no newline", read("", &[ROME, OSLO])),
             ("call, then text", read("Done.", &[ROME])),
             ("space after", read("", &[ROME])),
