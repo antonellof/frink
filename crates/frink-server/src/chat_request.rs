@@ -357,6 +357,10 @@ pub(crate) struct ChatCompletionRequest {
     /// value is a 400 naming the field. See [`crate::reasoning_budget`].
     #[serde(default, alias = "thinking_budget_tokens")]
     pub(crate) reasoning_budget_tokens: Option<reasoning_budget::BudgetTokens>,
+    /// llama.cpp's `reasoning_control`: lets
+    /// `POST /v1/chat/completions/control` end the thought of this stream.
+    #[serde(default)]
+    pub(crate) reasoning_control: Option<bool>,
     /// llama.cpp's `reasoning_budget_message`: text forced before the
     /// closer when the budget runs out (`server-schema.cpp:386-398`).
     /// Vacuous without a budget, as there.

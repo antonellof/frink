@@ -558,6 +558,50 @@ async fn cancelling_a_live_generation_signals_its_token_and_answers_200() {
     );
 }
 
+/// llama.cpp's control route: what is wrong with the request is a 400, and
+/// a completion it cannot act on is a 200 that says why.
+#[tokio::test]
+async fn a_thought_is_ended_through_the_control_route() {
+    let state = Arc::new(test_state(
+        test_model_full_byte_vocab(),
+        ResponseCache::new(1000, Duration::from_secs(3600)),
+    ));
+    let app = test_app_with_state(Arc::clone(&state));
+    let (token, _guard) = state.cancels.register("chatcmpl-live");
+    let ask = |id: &str, action: &str| {
+        let body = serde_json::json!({ "id": id, "action": action });
+        let app = app.clone();
+        async move { post_json_uri(&app, frink_api::routes::V1_CHAT_COMPLETIONS_CONTROL, body).await }
+    };
+    for (id, action, param) in [
+        ("", "reasoning_end", "id"),
+        ("chatcmpl-live", "stop", "action"),
+    ] {
+        let (status, body) = ask(id, action).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["param"], param, "{body}");
+    }
+    for (id, why) in [
+        ("chatcmpl-gone", "no active completion for this id"),
+        (
+            "chatcmpl-live",
+            "reasoning control not enabled for this completion",
+        ),
+    ] {
+        let (status, body) = ask(id, "reasoning_end").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({ "success": false, "message": why })
+        );
+    }
+    token.allow_thought_control();
+    let (status, body) = ask("chatcmpl-live", "reasoning_end").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "success": true }));
+    assert!(token.take_end_thought());
+}
+
 #[tokio::test]
 async fn tokenize_detokenize_roundtrip_and_embeddings_mean() {
     let app = test_app();

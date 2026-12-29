@@ -9,6 +9,7 @@ import { FrinkWordmark } from "@/components/logo";
 import { ShortcutsDialog } from "@/components/shortcuts";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { useHealth } from "@/lib/use-health";
+import { useSwipe } from "@/lib/use-swipe";
 import { cn } from "@/lib/utils";
 
 /** The management screens; Chat is the sidebar's main body, not a row. */
@@ -95,6 +96,10 @@ export function AppShell() {
   const [hidden, setHidden] = useState(sidebarHidden);
   const [shortcuts, setShortcuts] = useState(false);
 
+  useSwipe((direction) => {
+    if (!isDesktop()) setDrawer(direction === "right");
+  });
+
   const toggleSidebar = () => {
     setHidden(!hidden);
     rememberSidebar(!hidden);
@@ -180,7 +185,7 @@ export function AppShell() {
   );
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-bg">
+    <div className="flex h-dvh w-full overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-raised focus:px-3 focus:py-2 focus:text-sm focus:shadow-pop"
@@ -225,7 +230,7 @@ export function AppShell() {
             className="absolute inset-0 bg-black/40"
             onClick={() => setDrawer(false)}
           />
-          <aside className="animate-in slide-in-from-left absolute inset-y-0 left-0 w-72 border-r border-line bg-sunken shadow-pop">
+          <aside className="animate-in slide-in-from-left absolute inset-y-0 left-0 w-72 border-r border-line bg-sunken pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-pop">
             {sidebar}
           </aside>
         </div>

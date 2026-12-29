@@ -13,6 +13,10 @@ test("the context holds the last measured prompt and its answer", () => {
   // Stopped, so never measured: the one before still says how full it is.
   assert.equal(contextTokens([measured(10, 5), answer({}), { role: "user" }]), 15);
   assert.equal(contextTokens([measured(10)]), 10);
+  // A summary was written from what it replaced.
+  const summary = answer({ compacted: 0, stats: { usage: { prompt_tokens: 90 } } });
+  assert.equal(contextTokens([measured(80, 5), summary]), null);
+  assert.equal(contextTokens([measured(80, 5), summary, measured(20, 1)]), 21);
 });
 
 test("the last answer that recorded a system prompt decides, empty included", () => {
@@ -23,7 +27,7 @@ test("the last answer that recorded a system prompt decides, empty included", ()
 
 test("a slash offers the commands it is the start of, and no message is one", () => {
   const names = (text: string) => commandsFor(text).map((command) => command.name);
-  assert.equal(names("/").length, 5);
+  assert.equal(names("/").length, 6);
   assert.deepEqual(names("/S"), ["settings", "system"]);
   assert.deepEqual(names("/image"), ["image"]);
   for (const text of ["", "a /", "/image a tree", "/etc/hosts", "/x"]) assert.deepEqual(names(text), []);

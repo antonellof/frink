@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Link } from "react-router";
 import {
@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { fmtBytes } from "@/lib/format";
 import { imageServerInfo, type ImageServer } from "@/lib/image-server";
 import { fileKindOf, projectorFor } from "@/lib/model-files";
+import { marks, menuSections, onMarksChange } from "@/lib/model-marks";
 import { cn } from "@/lib/utils";
 import { useModelsContext } from "@/screens/chat/use-models";
 
@@ -61,16 +62,10 @@ export function ModelSwitcher({
       live = false;
     };
   }, [images, open, imageOn]);
-  const needle = query.trim().toLowerCase();
+  const kept = useSyncExternalStore(onMarksChange, marks);
   const files = inventory?.models ?? [];
   const models = files.filter((m) => fileKindOf(m) === "model");
-  const visible = models.filter(
-    (m) =>
-      !needle ||
-      m.id.toLowerCase().includes(needle) ||
-      (m.quant ?? "").toLowerCase().includes(needle) ||
-      (m.arch ?? "").toLowerCase().includes(needle),
-  );
+  const sections = menuSections(models, kept, inventory?.active, query);
 
   const pick = (id: string) => {
     onImage(false);
@@ -136,11 +131,17 @@ export function ModelSwitcher({
                   className="h-8 w-full rounded-lg border border-line bg-inset pr-2 pl-8 text-xs text-fg placeholder:text-faint focus:border-fg/30 focus:outline-none"
                 />
               </div>
-              {!visible.length ? (
-                <p className="p-2 text-xs text-faint">Nothing matches “{query}”.</p>
+              {!sections.length ? (
+                <p className="p-2 text-xs text-faint">
+                  {query.trim() ? `Nothing matches “${query}”.` : "Every model is hidden."}
+                </p>
               ) : null}
-              <ul className="max-h-72 space-y-0.5 overflow-y-auto">
-              {visible.map((entry) => {
+              <div className="max-h-72 overflow-y-auto">
+              {sections.map(({ label, models: listed }) => (
+              <div key={label}>
+              {label ? <p className="px-2 pt-1.5 pb-0.5 text-2xs text-faint">{label}</p> : null}
+              <ul className="space-y-0.5">
+              {listed.map((entry) => {
                 const isActive = entry.id === inventory.active && !imageOn;
                 // The server's own view, so a load started by another
                 // client shows here too, not only one this menu began.
@@ -188,7 +189,10 @@ export function ModelSwitcher({
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+              </div>
+              ))}
+              </div>
             </>
           )}
           <div className="mt-1 border-t border-line pt-1">

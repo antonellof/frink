@@ -12,9 +12,11 @@ import {
   mathRemarkPlugins,
   normaliseMath,
 } from "@/screens/chat/math";
+import { drawingKind } from "@/lib/drawing";
 import { runnableLanguage } from "@/lib/run-code";
 import { lineBreaks } from "@/lib/line-breaks";
 import { HighlightedCode } from "./code";
+import { DrawingBlock } from "./drawing-block";
 import { RunCodeBlock } from "./run-code-block";
 
 // Rendering untrusted model output.
@@ -40,9 +42,12 @@ import { RunCodeBlock } from "./run-code-block";
 // header included, so it can put a run bar right under the code and
 // the output right under the bar. Running is an explicit click, in a browser sandbox;
 // see `lib/run-code.ts`.
+//
+// A Mermaid or SVG fence is drawn by `DrawingBlock` as an `<img>`, which
+// runs no script and is no HTML path either: see `lib/drawing.ts`.
 
 function CodeHeader({ language, code }: CodeHeaderProps) {
-  if (runnableLanguage(language)) return null;
+  if (runnableLanguage(language) || drawingKind(language, code)) return null;
   return (
     <div className="aui-code-header flex items-center gap-2 bg-inset px-3 py-1.5">
       <span className="font-mono text-2xs tracking-wide text-faint uppercase">
@@ -57,6 +62,8 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
 function SyntaxHighlighter(props: SyntaxHighlighterProps) {
   const run = runnableLanguage(props.language);
   if (run) return <RunCodeBlock {...props} run={run} />;
+  const drawing = drawingKind(props.language, props.code);
+  if (drawing) return <DrawingBlock {...props} kind={drawing} />;
   const { Pre, Code } = props.components;
   return (
     <Pre>

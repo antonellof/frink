@@ -315,12 +315,15 @@ shipped bundle:
 | `hast-util-from-dom` (under `rehype-katex`) | ISC |
 | `katex`, including the KaTeX fonts and stylesheet bundled from it | MIT |
 | `lowlight`, `hast-util-to-jsx-runtime` | MIT |
+| `fflate` | MIT |
+| `mermaid`, `@mermaid-js/*` | MIT |
 | `highlight.js` (under `lowlight`) | BSD-3-Clause |
 | `@radix-ui/react-*` (dialog, label, popover, separator, slider, slot, tabs, tooltip) | MIT |
 | `@tanstack/react-table` | MIT |
 | `tailwindcss`, `@tailwindcss/vite`, `tw-animate-css` | MIT |
 | `clsx`, `tailwind-merge` | MIT |
 | `class-variance-authority` | Apache-2.0 |
+| `pdfjs-dist` | Apache-2.0 |
 | `lucide-react` | ISC |
 
 Fetched at runtime, not distributed: running a Python code block from

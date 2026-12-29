@@ -117,6 +117,21 @@ impl ReasoningBudget {
         }
     }
 
+    /// The machine a request with llama.cpp's `reasoning_control` needs so
+    /// that its thought can be ended on demand
+    /// (`common/sampling.cpp:330`): the budget it has, or one no generation
+    /// spends. A family with no marker pair gets none, so there is nothing
+    /// to end in it.
+    pub(crate) fn controllable(self, format: Option<ReasoningFormat>) -> Self {
+        let has_markers = format.is_some_and(|f| f.continuation_markers().is_some());
+        match self {
+            ReasoningBudget::Unrestricted if has_markers => {
+                ReasoningBudget::Requested(UNRESTRICTED_TRACKER, None)
+            }
+            kept => kept,
+        }
+    }
+
     /// The number and message the caller asked for, for the response
     /// cache key: the plan is derived from them and the (already keyed)
     /// model and prompt, so this is the whole of what can differ.
@@ -317,6 +332,25 @@ mod tests {
             BudgetTokens::from_env(Some("nonsense")),
             BudgetTokens::Unrestricted
         );
+    }
+
+    /// `reasoning_control` arms a machine where there is a closer to force,
+    /// and keeps a budget the request already has.
+    #[test]
+    fn control_arms_an_unbounded_machine_only_for_a_marker_pair() {
+        let control = |budget: ReasoningBudget, format| budget.controllable(format).key();
+        let think = Some(ReasoningFormat::Think);
+        assert_eq!(
+            control(ReasoningBudget::Unrestricted, think),
+            Some((UNRESTRICTED_TRACKER, None))
+        );
+        assert_eq!(
+            control(ReasoningBudget::Requested(7, None), think),
+            Some((7, None))
+        );
+        for none in [None, Some(ReasoningFormat::GptOss)] {
+            assert_eq!(control(ReasoningBudget::Unrestricted, none), None);
+        }
     }
 
     fn encode(text: &str) -> Vec<usize> {

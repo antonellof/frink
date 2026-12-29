@@ -7,6 +7,7 @@
 
 import type { ChatMessage, ContentPart } from "./api.ts";
 import { fileText, type Attached } from "./attachments.ts";
+import { liveTurns, withSummary } from "./compact.ts";
 
 export type HistoryTurn = {
   role: string;
@@ -20,18 +21,22 @@ export type HistoryTurn = {
   files?: readonly Attached[];
   /** A user turn that asked the image server, not the model. */
   imageRequest?: boolean;
+  /** Set on a summary (`lib/compact.ts`): how many turns above it are
+   * still sent. */
+  summaryKeeps?: number;
 };
 
 /**
  * A user turn's content: the plain string it always was, unless it holds
  * an image. Files go above the question, images first.
  */
-function userContent(turn: HistoryTurn): string | ContentPart[] {
+function userContent(turn: HistoryTurn, summary: string | null): string | ContentPart[] {
   const files = turn.files ?? [];
-  const text = [
+  const said = [
     ...files.filter((f) => f.kind === "text").map((f) => fileText(f.name, f.data)),
     ...(turn.text ? [turn.text] : []),
   ].join("\n\n");
+  const text = summary === null ? said : withSummary(summary, said);
   const images = files.filter((f) => f.kind === "image");
   if (!images.length) return text;
   return [
@@ -53,19 +58,26 @@ function userContent(turn: HistoryTurn): string | ContentPart[] {
  * A request for an image and the image that answered it are both left
  * out: the model saw neither, and replaying the request alone would ask
  * it to draw.
+ *
+ * A summary goes in front of the first question after it, not in a turn of
+ * its own: two user turns in a row are refused by some templates, and not
+ * every template has a system turn.
  */
 export function historyToWire(turns: readonly HistoryTurn[]): ChatMessage[] {
   const wire: ChatMessage[] = [];
   let imageTurn = false;
-  for (const turn of turns) {
+  let { summary } = liveTurns(turns);
+  for (const turn of liveTurns(turns).live) {
     if (turn.role !== "user" && turn.role !== "assistant") continue;
     if (turn.role === "user") imageTurn = !!turn.imageRequest;
     if (imageTurn || turn.failed) continue;
-    const content = turn.role === "user" ? userContent(turn) : turn.text;
+    const content = turn.role === "user" ? userContent(turn, summary) : turn.text;
     if (!content.length && turn.role !== "assistant") continue;
+    if (turn.role === "user") summary = null;
     const thought = turn.role === "assistant" && turn.thought;
     wire.push({ role: turn.role, content, ...(thought ? { reasoning_content: thought } : {}) });
   }
+  if (summary !== null) wire.push({ role: "user", content: withSummary(summary, "") });
   return wire;
 }
 

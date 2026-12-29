@@ -38,7 +38,9 @@ pub use admin::{
     ProgressState, RecentRequest, StatsResponse, TaskAccepted, TaskKind, TaskProgress, TaskStatus,
     TaskView, TasksResponse, UnloadResponse,
 };
-pub use cancel::{CancelGenerationRequest, CancelGenerationResponse};
+pub use cancel::{
+    CancelGenerationRequest, CancelGenerationResponse, ChatControlRequest, ChatControlResponse,
+};
 pub use health::{Capability, HealthResponse, HealthState};
 pub use lifecycle::{ServerReady, READY_EVENT};
 pub use lora::{LoraAdapterInfo, LoraApplyResponse, LoraScaleRequest};

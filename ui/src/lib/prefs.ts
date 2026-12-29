@@ -11,6 +11,10 @@ export type Prefs = {
   sendThoughts: boolean;
   /** A pasted text longer than this becomes a file. 0 never does it. */
   pasteAsFileChars: number;
+  /** Send a PDF as pictures of its pages, to a model that reads images. */
+  pdfAsImages: boolean;
+  /** Have the model name a new chat, instead of using its first line. */
+  modelTitles: boolean;
   /** Fields added to every request, as a JSON object. */
   customJson: string;
   customCss: string;
@@ -22,6 +26,8 @@ export const DEFAULT_PREFS: Prefs = {
   showStats: true,
   sendThoughts: false,
   pasteAsFileChars: 3000,
+  pdfAsImages: false,
+  modelTitles: false,
   customJson: "",
   customCss: "",
 };

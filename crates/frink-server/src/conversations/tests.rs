@@ -95,7 +95,7 @@ fn the_store_survives_a_restart() {
     let reopened = store(&dir);
     let conversation = reopened.get(&id).unwrap();
     assert_eq!(conversation.messages[0].content, "remember me");
-    assert_eq!(reopened.list().len(), 1);
+    assert_eq!(reopened.list("").len(), 1);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn a_long_title_is_cut_on_a_character_boundary() {
     // Byte slicing here would panic rather than truncate, and a
     // title is where a multi-byte character is most likely.
     let long = "é".repeat(DERIVED_TITLE_CHARS + 10);
-    let cut = truncate_chars(&long, DERIVED_TITLE_CHARS);
+    let cut = messages::truncate_chars(&long, DERIVED_TITLE_CHARS);
     assert_eq!(cut.chars().count(), DERIVED_TITLE_CHARS + 1);
     assert!(cut.ends_with('…'));
 }
@@ -325,7 +325,7 @@ fn delete_removes_the_file_as_well_as_the_entry() {
         store.get(&conversation.id),
         Err(StoreError::NotFound)
     ));
-    assert!(store.list().is_empty());
+    assert!(store.list("").is_empty());
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn nothing_is_evicted_when_the_store_is_full() {
     // The refusal is the point: a store that made room by dropping
     // the oldest conversation is the bug this module exists to
     // avoid, and it would be invisible from here.
-    assert_eq!(store.list().len(), MAX_CONVERSATIONS);
+    assert_eq!(store.list("").len(), MAX_CONVERSATIONS);
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn a_failed_write_is_not_reported_as_a_stored_conversation() {
         .unwrap_err();
     assert!(matches!(err, StoreError::Io(_)), "{err:?}");
     assert!(
-        store.list().is_empty(),
+        store.list("").is_empty(),
         "memory must not hold a conversation that never reached disk"
     );
 }
@@ -513,7 +513,7 @@ fn an_unreadable_file_is_skipped_and_left_alone() {
     let path = dir.0.join("conv_deadbeef.json");
     std::fs::write(&path, b"{ not json").unwrap();
     let store = store(&dir);
-    assert!(store.list().is_empty());
+    assert!(store.list("").is_empty());
     assert!(
         path.exists(),
         "the bytes stay on disk for a human; nothing here deletes a transcript it could \
@@ -534,12 +534,13 @@ fn a_file_whose_inner_id_disagrees_with_its_name_is_skipped() {
             created_at: 1,
             updated_at: 1,
             head_id: None,
+            filing: Filing::default(),
             messages: vec![],
         })
         .unwrap(),
     )
     .unwrap();
-    assert!(store(&dir).list().is_empty());
+    assert!(store(&dir).list("").is_empty());
 }
 
 #[test]
@@ -557,7 +558,7 @@ fn the_list_is_newest_first() {
     let store = store(&dir);
     let a = store.create(CreateRequest::default()).unwrap();
     let b = store.create(CreateRequest::default()).unwrap();
-    let ids: Vec<String> = store.list().into_iter().map(|s| s.id).collect();
+    let ids: Vec<String> = store.list("").into_iter().map(|s| s.id).collect();
     // Same second in a fast test, so the tie-break on id decides --
     // and it must be deterministic rather than map order.
     assert_eq!(ids, vec![b.id, a.id]);
@@ -570,7 +571,7 @@ fn a_summary_is_not_mistakable_for_a_conversation() {
     store
         .create(created(vec![msg("m1", None, "user", "hi")]))
         .unwrap();
-    let summary = &store.list()[0];
+    let summary = &store.list("")[0];
     assert_eq!(summary.object, "conversation.summary");
     assert_eq!(summary.message_count, 1);
     let json = serde_json::to_value(summary).unwrap();
@@ -775,4 +776,128 @@ async fn a_refused_append_says_which_rule_it_broke() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "unknown_parent");
     assert!(body["error"]["message"].as_str().unwrap().contains("ghost"));
+}
+
+// ---------------------------------------------------------------------
+// Filing, search, and deleting a message
+// ---------------------------------------------------------------------
+
+fn update_with(json: Value) -> UpdateRequest {
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn filing_a_chat_survives_a_reopen_and_is_no_use_of_it() {
+    let dir = TempDir::new("filing");
+    let id = {
+        let store = store(&dir);
+        let mut chat = store
+            .create(created(vec![msg("u", None, "user", "hi")]))
+            .unwrap();
+        // As if it had been written yesterday.
+        chat.updated_at = 5;
+        store.lock().insert(chat.id.clone(), chat.clone());
+        let filed = store
+            .update(
+                &chat.id,
+                update_with(json!({"pinned": true, "group": " Work "})),
+            )
+            .unwrap();
+        assert_eq!(filed.updated_at, 5);
+        chat.id
+    };
+    let store = store(&dir);
+    let summary = serde_json::to_value(&store.list("")[0]).unwrap();
+    assert_eq!(summary["pinned"], true);
+    assert_eq!(summary["group"], "Work");
+    assert_eq!(summary.get("archived"), None);
+
+    let out = store
+        .update(
+            &id,
+            update_with(json!({"pinned": false, "archived": true, "group": ""})),
+        )
+        .unwrap();
+    assert_eq!(
+        out.filing,
+        Filing {
+            pinned: false,
+            archived: true,
+            group: None
+        }
+    );
+    let long = update_with(json!({"group": "x".repeat(61)}));
+    assert!(matches!(
+        store.update(&id, long),
+        Err(StoreError::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn a_search_reads_titles_and_messages() {
+    let dir = TempDir::new("search");
+    let store = store(&dir);
+    let text = format!(
+        "{} İstanbul is a\ncity {}",
+        "before ".repeat(10),
+        "after ".repeat(30)
+    );
+    let mut request = created(vec![
+        msg("u", None, "user", "x"),
+        msg("a", Some("u"), "assistant", &text),
+    ]);
+    request.title = Some("Rome in May".into());
+    store.create(request).unwrap();
+    let find = |words: &str| {
+        let found = store.list(words);
+        found.first().map(|s| s.snippet.clone())
+    };
+    assert_eq!(find("may ROME"), Some(None));
+    let snippet = find("a CITY").unwrap().unwrap();
+    assert!(snippet.contains("İstanbul is a city after"), "{snippet}");
+    assert!(snippet.starts_with('…') && snippet.ends_with('…'));
+    assert_eq!(snippet.chars().count(), 122);
+    // Half in the title and half in a message is not a match.
+    assert_eq!(find("rome city"), None);
+}
+
+#[test]
+fn deleting_a_message_takes_what_is_below_it() {
+    let dir = TempDir::new("delete_message");
+    let store = store(&dir);
+    let mut request = created(vec![
+        msg("u1", None, "user", "1"),
+        msg("a1", Some("u1"), "assistant", "2"),
+        msg("a2", Some("u1"), "assistant", "3"),
+        msg("u2", Some("a1"), "user", "4"),
+        msg("u3", Some("a2"), "user", "5"),
+    ]);
+    request.head_id = Some("u3".into());
+    let id = store.create(request).unwrap().id;
+    let ids = |c: &Conversation| c.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+
+    // The other answer's branch is shown instead, to its end.
+    let left = store.delete_message(&id, "a2").unwrap();
+    assert_eq!(ids(&left), ["u1", "a1", "u2"]);
+    assert_eq!(left.head_id.as_deref(), Some("u2"));
+    // No branch beside it: the parent.
+    let left = store.delete_message(&id, "u2").unwrap();
+    assert_eq!(left.head_id.as_deref(), Some("a1"));
+    assert_eq!(store.delete_message(&id, "u2"), Err(StoreError::NoMessage));
+    let left = ConversationStore::open(dir.0.clone())
+        .delete_message(&id, "u1")
+        .unwrap();
+    assert_eq!((ids(&left).len(), left.head_id), (0, None));
+
+    // A newer branch higher up is not what was being read.
+    let mut request = created(vec![
+        msg("u1", None, "user", "1"),
+        msg("a1", Some("u1"), "assistant", "2"),
+        msg("u2", Some("a1"), "user", "3"),
+        msg("a2", Some("u1"), "assistant", "4"),
+    ]);
+    request.head_id = Some("u2".into());
+    let id = store.create(request).unwrap().id;
+    let left = store.delete_message(&id, "u2").unwrap();
+    assert_eq!(left.head_id.as_deref(), Some("a1"));
 }

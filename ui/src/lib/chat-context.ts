@@ -2,6 +2,7 @@
 // the system prompt the chat has of its own.
 
 import type { AnswerStats } from "./answer-stats.ts";
+import { summaryKeeps } from "./compact.ts";
 
 /** Which model wrote an answer, in the message's `metadata.custom`. */
 export const MODEL_KEY = "model";
@@ -21,11 +22,16 @@ function lastOf<T>(messages: readonly Message[], read: (message: Message) => T |
 /** The tokens the last measured answer left in the context: its prompt,
  * which is the whole chat, and itself. */
 export function contextTokens(messages: readonly Message[]): number | null {
-  return lastOf(messages, ({ metadata }) => {
-    const usage = (metadata?.custom?.stats as AnswerStats | undefined)?.usage;
+  const tokens = lastOf(messages, ({ metadata }) => {
+    const custom = metadata?.custom;
+    // What a summary was written from is no longer in the context, and what
+    // it left there is known with the next answer.
+    if (typeof summaryKeeps(custom) === "number" && custom?.stats) return NaN;
+    const usage = (custom?.stats as AnswerStats | undefined)?.usage;
     if (typeof usage?.prompt_tokens !== "number") return null;
     return usage.prompt_tokens + (usage.completion_tokens ?? 0);
   });
+  return Number.isNaN(tokens) ? null : tokens;
 }
 
 /**

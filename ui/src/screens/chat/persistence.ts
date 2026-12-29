@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ExportedMessageRepository,
   type AssistantRuntime,
 } from "@assistant-ui/react";
 import { ApiError } from "@/lib/api";
+import { forkOf } from "@/lib/chat-file";
+import { storeChat } from "@/lib/chat-import";
 import {
   CONVERSATIONS_CHANGED,
   createConversation,
   deleteConversation,
+  deleteMessage,
   getConversation,
   hasWork,
   initialTitle,
@@ -27,6 +30,8 @@ import {
   type EntryDecision,
 } from "@/lib/entry-state";
 import { useLatest } from "@/lib/use-latest";
+import { background, leave, show } from "@/screens/chat/runs";
+import type { TurnActions } from "@/screens/chat/turn-context";
 
 // Where the transcript lives.
 //
@@ -158,6 +163,9 @@ export type Transcript = {
   open: (id: string) => void;
   newChat: () => void;
   remove: (id: string) => void;
+  /** What can be done with the open chat's turns. `null` while the chat is
+   * not one the server has. */
+  turns: TurnActions | null;
   /** Take up the declined conversation after all. */
   resumeStale: () => void;
   /** Drop the offer without taking it. */
@@ -370,6 +378,7 @@ export function useTranscript(
     const s = sync.current;
     s.suspended = true;
     s.epoch += 1;
+    leave(s.conversationId, runtime.thread.getState().messages, s.stored);
     runtime.thread.cancelRun();
     runtime.thread.reset();
     s.conversationId = null;
@@ -390,10 +399,14 @@ export function useTranscript(
       s.suspended = true;
       const epoch = ++s.epoch;
       setError(null);
+      // Taken before the chat is read: once it ends, it is in the chat.
+      const left = await background.take(id);
+      let resumed = false;
       try {
         const conversation = await getConversation(id);
         // Two quick clicks: the first answer must not replace the second.
         if (s.epoch !== epoch) return;
+        leave(s.conversationId, runtime.thread.getState().messages, s.stored);
         runtime.thread.cancelRun();
         const { items, headId } = toBranchable(conversation);
         runtime.thread.import(
@@ -403,9 +416,19 @@ export function useTranscript(
         s.stored = storedIds(conversation);
         s.storedHead = conversation.head_id;
         setCurrent({ id: conversation.id, title: conversation.title });
+        if (left && s.stored.has(left.parentId)) {
+          resumed = true;
+          runtime.thread.resumeRun({
+            parentId: left.parentId,
+            sourceId: null,
+            runConfig: {},
+            stream: ({ abortSignal }) => show(left.run, abortSignal),
+          });
+        }
       } catch (cause) {
         if (s.epoch === epoch) setError(sentence(cause));
       } finally {
+        if (left && !resumed) background.keep(id, left);
         if (s.epoch === epoch) s.suspended = false;
       }
     },
@@ -433,6 +456,33 @@ export function useTranscript(
     },
     [newChat, refresh],
   );
+
+  const fork = useCallback(
+    async (messageId: string) => {
+      const id = sync.current.conversationId;
+      if (!id) return;
+      const copy = forkOf(await getConversation(id), messageId);
+      if (!copy) throw new Error("That message is not saved, so the chat cannot be forked there.");
+      const { id: copied } = await storeChat(copy);
+      // Another chat was opened meanwhile: the copy is in the list.
+      if (sync.current.conversationId === id) depsRef.current.onRoute(copied);
+    },
+    [depsRef],
+  );
+
+  const removeTurn = useCallback(
+    async (messageId: string) => {
+      const s = sync.current;
+      const id = s.conversationId;
+      if (!id) return;
+      if (!s.stored.has(messageId)) throw new Error("That message is not saved yet. Try again.");
+      await deleteMessage(id, messageId);
+      // The server says which branch is left open.
+      if (s.conversationId === id) await load(id);
+    },
+    [load],
+  );
+  const turns = useMemo<TurnActions>(() => ({ fork, remove: removeTurn }), [fork, removeTurn]);
 
   /**
    * Apply an entry decision.
@@ -631,11 +681,27 @@ export function useTranscript(
     return () => window.removeEventListener(CONVERSATIONS_CHANGED, onChange);
   }, []);
 
+  // Another screen was opened: the answer goes on without this one.
+  useEffect(
+    () => () => {
+      const s = sync.current;
+      leave(s.conversationId, runtime.thread.getState().messages, s.stored);
+      runtime.thread.cancelRun();
+    },
+    [runtime],
+  );
+
   // Coalesced writes. The thread notifies once per decoded token, and a
   // request per token would stutter the stream it is recording.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let wasRunning = false;
     const unsubscribe = runtime.thread.subscribe(() => {
+      const { isRunning } = runtime.thread.getState();
+      // The question is saved as it is asked, so that the reader can leave
+      // and find the answer under it.
+      if (isRunning && !wasRunning) void flush();
+      wasRunning = isRunning;
       clearTimeout(timer);
       timer = setTimeout(() => void flush(), DEBOUNCE_MS);
     });
@@ -657,6 +723,7 @@ export function useTranscript(
     open: (id) => depsRef.current.onRoute(id),
     newChat,
     remove: (id) => void remove(id),
+    turns: mode === "server" && current ? turns : null,
     resumeStale,
     dismissStale,
     onReturnedAfterAway,
