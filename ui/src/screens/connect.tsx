@@ -22,11 +22,11 @@ import {
 } from "@/components/ui/card";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Field, Input } from "@/components/ui/field";
-import { Page, PageHeader } from "@/components/page";
+import { Page, PageHeader, SectionTitle } from "@/components/page";
+import { AgentsCard } from "@/screens/connect/agents-card";
 import {
   apiBase,
   apiKey,
-  DEFAULT_SERVER_ORIGIN,
   getJson,
   routes,
   setApiBase,
@@ -200,8 +200,8 @@ export function ConnectScreen() {
 
     return [
       {
-        heading: "curl — streaming chat completion",
-        note: "The same endpoint this Studio's Chat screen uses.",
+        heading: "curl",
+        note: "A streamed answer, from the route that Chat uses.",
         code: `curl ${base}${routes.chatCompletions} \\
   -H "Content-Type: application/json"${authHeaderCurl} \\
   -d '{
@@ -212,7 +212,7 @@ export function ConnectScreen() {
   }'`,
       },
       {
-        heading: "Python — the official OpenAI SDK",
+        heading: "Python, with the OpenAI SDK",
         note: "Point base_url at /v1; nothing else changes.",
         code: `import os
 from openai import OpenAI
@@ -234,15 +234,6 @@ for chunk in stream:
         print(delta, end="", flush=True)`,
       },
       {
-        heading: "Environment — editors and agents",
-        note: "See docs/AGENTS_COOKBOOK.md for per-tool configuration.",
-        code: `# Any OpenAI-compatible tool (editors, agents, SDKs)
-OPENAI_BASE_URL=${base}/v1
-OPENAI_API_KEY=${savedKey || "not-needed"}
-# The model id this server is serving right now:
-#   ${model}`,
-      },
-      {
         heading: "Probes",
         note: "Liveness, what is loaded, and the most recent request.",
         code: `curl -s ${base}${routes.health} | jq
@@ -256,7 +247,7 @@ curl -s ${base}${routes.adminStats} | jq '.recent[-1]'`,
     <Page>
       <PageHeader
         title="Connect"
-        description="Copy-pasteable snippets, filled from the base URL below and the model id this server reports right now."
+        description="Point an app, an agent or your own code at this server. Everything below is filled in with its address and its model."
       />
 
       <Card>
@@ -310,7 +301,7 @@ curl -s ${base}${routes.adminStats} | jq '.recent[-1]'`,
                   autoComplete="off"
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
-                  placeholder="unset — this server may not require one"
+                  placeholder="empty if the server has none"
                 />
               </Field>
               <Button type="submit" variant="primary">
@@ -320,37 +311,25 @@ curl -s ${base}${routes.adminStats} | jq '.recent[-1]'`,
             </div>
             <p className="text-2xs text-faint">
               {origin
-                ? "Cross-origin: the server needs FRINK_CORS_ORIGINS set to this app's origin."
-                : `Empty — this app's own requests go to ${window.location.origin} and the dev server proxies them. Snippets below assume the server is at its default ${DEFAULT_SERVER_ORIGIN}.`}
+                ? `The server must be started with FRINK_CORS_ORIGINS=${window.location.origin}.`
+                : `Empty: Studio talks to the server that hosts it. The settings below use ${base}.`}
             </p>
           </form>
         </CardBody>
-        <CardFooter className="space-y-1">
-          <p>
-            The key is stored in this browser's localStorage and sent as an
-            Authorization header, exactly as any other client would. Leave it
-            empty when the server was started without{" "}
-            <code className="font-mono">FRINK_API_KEY</code>. It is never put
-            in a URL.
-          </p>
-          <p>
-            Studio is a separate app from the server it talks to. Pointing it
-            at another origin means the operator must start that server with{" "}
-            <code className="font-mono">
-              FRINK_CORS_ORIGINS={window.location.origin}
-            </code>
-            . The <code className="font-mono">*</code> wildcard is refused by
-            design — a wildcard beside a bearer token is a credential-leak
-            shape.
-          </p>
+        <CardFooter>
+          The key stays in this browser and is sent only to that address, as a header.
         </CardFooter>
       </Card>
 
-      <ImageServerCard />
+      <AgentsCard base={base} model={modelId || "frink"} apiKey={savedKey} />
 
+      <SectionTitle>From your own code</SectionTitle>
       {snippets.map((snippet) => (
         <Snippet key={snippet.heading} {...snippet} />
       ))}
+
+      <SectionTitle>Pictures</SectionTitle>
+      <ImageServerCard />
     </Page>
   );
 }

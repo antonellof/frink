@@ -238,8 +238,8 @@ function ChatInner({
           {disabledReason ? (
             <Notice tone="warn">
               {disabledReason}{" "}
-              <Link to="/ui/models" className="underline underline-offset-2">
-                Or download one
+              <Link to="/ui/models?view=explore" className="underline underline-offset-2">
+                Or find one to download
               </Link>
             </Notice>
           ) : null}

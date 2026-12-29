@@ -12,14 +12,13 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // Ink. With no brand hue this is the loudest thing the app can
-        // draw, so it is spent on ONE action per view and nothing else.
+        // The loudest thing the app can draw, so it is spent on ONE
+        // action per view and nothing else.
         primary: "bg-ink text-on-ink hover:bg-ink-hover",
         default:
           "border border-line bg-raised text-fg hover:bg-inset hover:border-line-strong",
         ghost: "text-muted hover:bg-inset hover:text-fg",
         danger: "border border-err/40 bg-err-soft text-err hover:border-err/70",
-        // A link has no hue either; the underline is what marks it.
         link: "text-fg underline decoration-line-strong underline-offset-4 hover:decoration-fg",
       },
       size: {

@@ -1,5 +1,7 @@
 import { Activity, Boxes, MessagesSquare, Plug, Settings } from "lucide-react";
 
+export const DOCS_URL = "https://antonellof.github.io/frink/";
+
 /**
  * The screens, in the order the sidebar lists them.
  *

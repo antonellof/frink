@@ -49,6 +49,7 @@ export const routes = {
   adminModelsUnload: "/admin/models/unload",
   adminDownload: "/admin/download",
   adminTasks: "/admin/tasks",
+  adminHost: "/admin/host",
   adminStats: "/admin/stats",
   adminTaskCancel: (taskId: string) =>
     `/admin/tasks/${encodeURIComponent(taskId)}/cancel`,
