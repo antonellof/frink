@@ -256,6 +256,10 @@
    "name": "thinking off: call",
    "output": "<|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>",
    "enable_thinking": false
+  },
+  {
+   "name": "a comma for the id",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[{, \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}]<|END_ACTION|>"
   }
  ]
 }
