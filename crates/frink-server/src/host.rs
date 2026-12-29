@@ -19,7 +19,6 @@ fn architectures() -> Vec<String> {
         .map(str::to_string)
         .collect();
     all.sort_unstable();
-    all.dedup();
     all
 }
 
