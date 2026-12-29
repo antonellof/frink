@@ -50,13 +50,17 @@ tokens in order and has no prefix reuse.
 - The oracle's `frink parity` on the five fixtures, and on four of them at
   100 tokens over f16 and f32 caches with flash attention.
 
-**Roundings.** With the F32 product of the oracle's baseline build, every
-logit of the F32 fixtures, over both prompts and all 32 steps, is
-libllama's to the bit (measured on an M5 Max with
-`ggml_f32::has_sgemm` made to answer as on a host without i8mm). An i8mm
-host takes another summation order for a prompt batch, as ggml built for
-that host does (ADR 0009); the fixtures then differ by 2e-5 to 6e-4 on
-logits of up to 12, most on the merged one, whose test has a wider limit.
+**Roundings.** The goldens are the oracle's: x86 with AVX2, Ubuntu 24.04.
+There every logit of the F32 fixtures, over both prompts and all 32 steps,
+is libllama's to the bit, and `scripts/oracle.sh` holds that. Elsewhere
+libllama moves too, for two reasons (ADR 0009):
+
+- `log1pf`, in the softplus of the delta net's gate, is not the same in
+  glibc 2.39 and 2.43. With 2.43 on the same CPU the fixtures are 1e-5 to
+  1.5e-4 off.
+- An ARM host sums an F32 product in another order. An i8mm Mac is 3e-5 to
+  7e-4 off, and the pin's own build there 2e-5 to 3.5e-4, on logits of up
+  to 12.
 
 Positions with equal block scores are ordered by position here and by
 `std::partial_sort` upstream (ADR 0009). The fixtures have sixteen indexer

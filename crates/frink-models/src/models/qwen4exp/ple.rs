@@ -8,7 +8,7 @@
 //! places are dead, here an end-of-sequence token does, and a token that
 //! is one itself still reads what came before it.
 
-use frink_core::ggml_f32::{running_sum, silu_row, vec_sum};
+use frink_core::ggml_f32::{contracted, silu_row, vec_sum};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -97,6 +97,10 @@ fn gate(s: f32) -> f32 {
 /// `w[c][k] * x[t + k * dilation][c]`: `ggml_conv_2d_dw_direct` over one
 /// row per channel. `x` starts with the history, so the last tap reads
 /// token `t` itself.
+///
+/// Each step is one rounding, on x86 too: GCC fuses that loop, whose body
+/// skips the taps outside the row, where it leaves `ggml_dsv4_hc_pre`'s
+/// unfused (`ggml_f32::running_sum`).
 fn convolve(x: &[f32], w: &[f32], width: usize, dilation: usize) -> Vec<f32> {
     let kernel = w.len() / width;
     let n = x.len() / width - (kernel - 1) * dilation;
@@ -105,7 +109,7 @@ fn convolve(x: &[f32], w: &[f32], width: usize, dilation: usize) -> Vec<f32> {
         for k in 0..kernel {
             let row = &x[(t + k * dilation) * width..][..width];
             for (c, (o, x)) in out.iter_mut().zip(row).enumerate() {
-                *o = running_sum(*o, w[c * kernel + k], *x);
+                *o = contracted(w[c * kernel + k], *x, *o);
             }
         }
     }
@@ -248,6 +252,18 @@ mod tests {
         assert_eq!(gate(4.0), sigmoid(2.0));
         assert_eq!(gate(-4.0), sigmoid(-2.0));
         assert_eq!(gate(1e-12), sigmoid(1e-3));
+    }
+
+    /// Rounded twice the second step is 0: `(1 + e)^2` loses its `e^2`.
+    #[test]
+    fn a_convolution_rounds_each_step_as_the_hosts_ggml_does() {
+        let a = 1.0 + f32::EPSILON;
+        let want = contracted(a, a, -(a * a));
+        assert_eq!(convolve(&[-(a * a), a], &[1.0, a], 1, 1), [want]);
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(want, f32::EPSILON * f32::EPSILON);
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(want != 0.0, std::is_x86_feature_detected!("fma"));
     }
 
     /// Two channels, three taps two tokens apart: token `t` sees `t - 4`,

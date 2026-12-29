@@ -27,16 +27,34 @@ use frink_models::Engine;
 /// which F32 product ggml runs, so the last bits move on every host.
 const BATCH_TOL: f32 = 2e-4;
 
+/// Whether the C library's `log1pf` is the oracle's (glibc 2.39, Ubuntu
+/// 24.04), by one of the inputs it does not round correctly. glibc 2.43
+/// (26.04) does.
+#[cfg(target_arch = "x86_64")]
+fn log1pf_is_the_oracles() -> bool {
+    let x = std::hint::black_box(f32::from_bits(0x3f5b_a876));
+    x.ln_1p().to_bits() == 0x3f1e_98fa
+}
+
 /// How far golden `name` is allowed to be on this host.
 ///
-/// The goldens are the oracle's on x86 with AVX2, and there frink's logits
-/// are libllama's to the bit. An ARM host sums an F32 product in another
-/// order, as libllama built for it does: on the same prompts the pin's own
-/// arm64 build is 1.01e-4 (plain), 3.5e-4 (merged) and 1.86e-4 (dense) from
-/// the goldens, and frink on an i8mm Mac 9.97e-5, 6.7e-4 and 1.84e-4.
+/// The goldens are the oracle's, on x86 with AVX2 and glibc 2.39. On such
+/// a host frink's logits are libllama's to the bit, which `scripts/oracle.sh`
+/// runs this file for. Two things move them elsewhere, and move libllama's
+/// there as well:
+///
+/// - `log1pf`, in the softplus of the delta net's gate. With glibc 2.43 on
+///   the same CPU: 4.0e-5 (plain), 1.5e-4 (merged), 8.9e-5 (dense). Rounding
+///   `log1pf` correctly on the oracle's image gives those same numbers.
+/// - The F32 product's summation order on ARM. The pin's own arm64 build is
+///   1.01e-4, 3.5e-4 and 1.86e-4 from the goldens, and frink on an i8mm Mac
+///   9.97e-5, 6.7e-4 and 1.84e-4.
 fn tol(name: &str) -> f32 {
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+    if std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+        && log1pf_is_the_oracles()
+    {
         // The comparison is strict.
         return f32::MIN_POSITIVE;
     }

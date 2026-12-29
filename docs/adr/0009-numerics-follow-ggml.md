@@ -205,7 +205,10 @@ frink uses.
   releases: between glibc 2.39 (Ubuntu 24.04) and 2.43 (26.04) it moves
   14 of the 156 softplus values in libggml's answers, and through them 49
   of the 1884 decays, by up to 3 ulp. `expf` is the same in both, at every
-  float from -104 to 89.
+  float from -104 to 89. The gated delta net's gate has the same softplus:
+  Qwen4's fixtures, bit exact against the oracle on 24.04, are up to
+  1.5e-4 off on 26.04 with the same CPU, and rounding `log1pf` correctly on
+  24.04 gives those same distances (#1086).
   So the answers (`frink-quant/src/ggml_vectors/`) hold both as that
   build's library gave them, and the test feeds them to the scan: it pins
   the scan's rounding on any host of the ISA.
@@ -444,6 +447,10 @@ fused by Apple clang on arm64 and not by GCC 13 on x86, FMA or no FMA:
 over the heads go through `frink_core::ggml_f32::running_sum`. Fusing on
 x86 too made `deepseek41_mxfp4_tiny` WRONG there (2.3e-2 nats) while every
 F32 fixture matched (#538).
+GCC does fuse the sum of `ggml_conv_2d_dw_whcn`, whose loop skips taps
+outside the row, so Qwen4's n-gram convolution takes `contracted`. With the
+product rounded first its fixtures were up to 7.5e-5 off on the oracle's
+image, and with it they are bit exact there (#1086).
 
 DeepSeek-V4.1's layers past the last owner of compressed rows run only the
 end of a `llama_decode`, so its logits depend on `-b`. frink follows the
