@@ -11,6 +11,17 @@ use frink_models::mmproj::preprocess::{preprocess, NormalizedImage, RgbImage};
 /// Max |frink - libmtmd| over every embedding value, values of order 10.
 pub const TOL: f32 = 5e-3;
 
+/// The bound for a tower whose activations are rounded to Q8_0, Q8_1 and
+/// BF16 on the way: a last bit that falls the other side of a rounding
+/// is a step of the coarse type, through six blocks. The goldens are a
+/// baseline x86 build's answer (`tools/oracle/llama_build.sh`) and frink
+/// follows the host's instruction set. libmtmd's own builds part by as
+/// much: from that golden, its baseline build on a Mac is 3.13e-2 away and
+/// its native one 3.51e-2, and frink equals the native one on every value
+/// (Apple M5 Max, 2026-12-29).
+#[allow(dead_code)]
+pub const QUANTIZED_TOL: f32 = 4e-2;
+
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")

@@ -336,6 +336,12 @@ common/mmproj_minicpmv_goldens.rs:MINICPMV_GRID_GOLDEN mtmd $F/minicpmv26_mmproj
 common/mmproj_minicpmv_goldens.rs:MINICPMV_SQUARE_GOLDEN mtmd $F/minicpmv26_mmproj_tiny.gguf $F/minicpmv_text_tiny.gguf $F/mmproj_images/square.ppm
 common/mmproj_minicpmv_goldens.rs:MINICPMV_THREAD_GOLDEN mtmd $F/minicpmv26_mmproj_tiny.gguf $F/minicpmv_text_tiny.gguf $F/mmproj_images/thread.ppm
 common/mmproj_minicpmv_goldens.rs:MINICPMV_SMALL_GOLDEN mtmd $F/minicpmv26_mmproj_tiny.gguf $F/minicpmv_text_tiny.gguf $F/mmproj_images/small.ppm
+common/mmproj_muse_glimmer_goldens.rs:MUSE15_SMALL_GOLDEN mtmd $F/muse_glimmer15_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/small.ppm
+common/mmproj_muse_glimmer_goldens.rs:MUSE15_LARGE_GOLDEN mtmd $F/muse_glimmer15_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/large.ppm
+common/mmproj_muse_glimmer_goldens.rs:MUSE15_TALL_GOLDEN mtmd $F/muse_glimmer15_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/tall.ppm
+common/mmproj_muse_glimmer_goldens.rs:MUSE15_Q4_1_GOLDEN mtmd $F/muse_glimmer15_mmproj_q4_1_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/large.ppm
+common/mmproj_muse_glimmer_goldens.rs:MUSE10_SMALL_GOLDEN mtmd $F/muse_glimmer_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/small.ppm
+common/mmproj_muse_glimmer_goldens.rs:MUSE10_TALL_GOLDEN mtmd $F/muse_glimmer_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/tall.ppm
 qwen2vl_graphs.rs:QWEN2VL_TEXT_GOLDEN logits $F/qwen2vl_text_tiny.gguf @GRAPH
 qwen2vl_graphs.rs:QWEN2VL_SECTIONS_GOLDEN logits $F/qwen2vl_sections_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen2vl_text.txt decode REF_DECODE_STEPS=32 $F/qwen2vl_text_tiny.gguf @GRAPH
@@ -387,6 +393,10 @@ fixtures/mtmd_decode/minicpmv25_tall.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_
 fixtures/mtmd_decode/minicpmv40_two.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 MTMD_N_CTX=512 $F/minicpmv40_mmproj_tiny.gguf $F/minicpmv_text_tiny.gguf $F/mmproj_images/tall.ppm $F/mmproj_images/small.ppm '<|im_end|><__media__><|im_end|><|im_end|><__media__><|im_start|><|im_start|><|im_start|>'
 fixtures/mtmd_decode/minicpmv26_qwen2_grid.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 MTMD_N_CTX=512 $F/minicpmv26_mmproj_tiny.gguf $F/minicpmv_text_qwen2_tiny.gguf $F/mmproj_images/grid.ppm '<|im_start|><__media__><|im_end|>'
 fixtures/mtmd_decode/minicpmv26_qwen3_grid.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 MTMD_N_CTX=512 $F/minicpmv26_mmproj_tiny.gguf $F/minicpmv_text_qwen3_tiny.gguf $F/mmproj_images/grid.ppm '<|im_start|><|im_start|><__media__><|im_end|>'
+fixtures/mtmd_decode/muse15_small.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/muse_glimmer15_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/small.ppm '<|start|><__media__><|message|><|eom|>'
+fixtures/mtmd_decode/muse15_large_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/muse_glimmer15_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/large.ppm '<|start|><__media__><|message|><|eom|>'
+fixtures/mtmd_decode/muse15_two_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/muse_glimmer15_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/tall.ppm $F/mmproj_images/small.ppm '<|start|><__media__><|message|><__media__><|eom|>'
+fixtures/mtmd_decode/muse10_tall.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/muse_glimmer_mmproj_tiny.gguf $F/muse_glimmer_vision_text_tiny.gguf $F/mmproj_images/tall.ppm '<|start|><__media__><|message|><|eom|>'
 fixtures/images/wuffs/baseline_420.jpg.ppm rgb $F/images/baseline_420.jpg
 fixtures/images/wuffs/baseline_422.jpg.ppm rgb $F/images/baseline_422.jpg
 fixtures/images/wuffs/baseline_444.jpg.ppm rgb $F/images/baseline_444.jpg

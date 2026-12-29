@@ -50,6 +50,7 @@
 //! (`crate::mmproj::decode::image_backend_refusal`).
 
 use super::Decoder;
+use crate::norm::NormOp;
 
 /// The position of one row of a batch, as its RoPE reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,8 +326,8 @@ impl Decoder {
         }
         Err(format!(
             "model `{}` decodes no embedding rows: image input is held to libmtmd for the \
-             Qwen-VL text towers (qwen2vl, qwen3vl), gemma3, mistral3, llama, qwen2 and qwen3 \
-             only (docs/plans/multimodal.md)",
+             Qwen-VL text towers (qwen2vl, qwen3vl), gemma3, mistral3, llama, qwen2, qwen3 and \
+             muse-glimmer only (docs/plans/multimodal.md)",
             c.name
         ))
     }
@@ -388,6 +389,10 @@ impl Decoder {
         start_pos: usize,
     ) -> Result<EmbdRows<'a>, String> {
         self.refuse_rows(RowLayout::Text, RowAttention::Causal)?;
+        // An MTP head's rows skip the graph's embedding, and its norm.
+        if !matches!(self.embedding_norm, NormOp::None) {
+            return Err("token rows through a model with an embedding norm".into());
+        }
         let width = self.config.hidden_dim;
         debug_assert_eq!(data.len() % width, 0);
         Ok(EmbdRows {
@@ -399,6 +404,18 @@ impl Decoder {
             n_deepstack_layers: 0,
             band_stream: &[],
         })
+    }
+
+    /// Rows as layer 0 takes them: a graph that norms `build_inp_embd`'s
+    /// output (`muse-glimmer.cpp:69`) norms an image's rows with the
+    /// tokens', since both come out of it.
+    pub(crate) fn normed_rows(&self, rows: Vec<f32>) -> Vec<f32> {
+        if matches!(self.embedding_norm, NormOp::None) {
+            return rows;
+        }
+        rows.chunks_exact(self.config.hidden_dim)
+            .flat_map(|row| self.embedding_norm.apply(row, self.config.rms_norm_eps))
+            .collect()
     }
 
     /// What the token path does to a row and no embedding row gets.
@@ -413,7 +430,7 @@ impl Decoder {
             (mrope && c.embedding_scale.is_some(), "an embedding scale"),
             (self.position_embd.is_some(), "a learned position table"),
             (
-                !matches!(self.embedding_norm, crate::norm::NormOp::None),
+                mrope && !matches!(self.embedding_norm, NormOp::None),
                 "an embedding norm",
             ),
             (c.skip_stream, "a skip stream"),

@@ -53,6 +53,10 @@ fn weight_rows(m: &Matrix, r0: usize, rows: usize) -> VisionWeight<'_> {
             let row_bytes = cols / frink_quant::Q8_0_BLOCK_ELEMS * frink_quant::Q8_0_BLOCK_BYTES;
             VisionWeight::Q8_0(&data[r0 * row_bytes..(r0 + rows) * row_bytes])
         }
+        Matrix::Q4_1 { data, .. } => {
+            let row_bytes = cols / frink_quant::Q4_1_BLOCK_ELEMS * frink_quant::Q4_1_BLOCK_BYTES;
+            VisionWeight::Q4_1(&data[r0 * row_bytes..(r0 + rows) * row_bytes])
+        }
     }
 }
 
@@ -176,7 +180,8 @@ impl VisionOps for MetalOps {
     ) -> Result<VisionRopeTable, MmprojError> {
         let layout = match rope.pairs() {
             RopePairs::SplitHalf => VisionRopeLayout::Mrope,
-            RopePairs::Adjacent => VisionRopeLayout::TwoD,
+            RopePairs::Adjacent if rope.interleaves() => VisionRopeLayout::TwoD,
+            RopePairs::Adjacent => VisionRopeLayout::TwoDSame,
         };
         self.s
             .rope_table(positions, rope.d_head(), layout)
@@ -222,6 +227,10 @@ impl VisionOps for MetalOps {
 
     fn gelu(&mut self, x: &mut VisionBuf) -> Result<(), MmprojError> {
         self.s.gelu(x).map_err(device)
+    }
+
+    fn gelu_erf(&mut self, x: &mut VisionBuf) -> Result<(), MmprojError> {
+        self.s.gelu_erf(x).map_err(device)
     }
 
     fn gelu_quick(&mut self, x: &mut VisionBuf, _width: usize) -> Result<(), MmprojError> {

@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, TOL};
+use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, QUANTIZED_TOL, TOL};
 use frink_models::mmproj::backend::{Host, Tap, VisionOps};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::TileMarkers;
@@ -24,6 +24,7 @@ include!("common/mmproj_qwen3vl_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
 include!("common/mmproj_llava_goldens.rs");
+include!("common/mmproj_muse_glimmer_goldens.rs");
 include!("common/mmproj_llava16_goldens.rs");
 include!("common/mmproj_idefics3_goldens.rs");
 include!("common/mmproj_internvl_goldens.rs");
@@ -103,12 +104,13 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 }
 
 /// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
-/// Gemma 3 ones, its six Pixtral ones, its six LLaVA ones, its six
+/// Gemma 3 ones, its six Pixtral ones, its six Muse Glimmer ones,
+/// its six LLaVA ones, its six
 /// Idefics3 ones, its six InternVL ones and its four LLaVA 1.6 ones
 /// (every tile and the overview): name, mmproj, image,
 /// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 45] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 51] {
     [
         (
             "qwen2vl_small",
@@ -223,6 +225,42 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 45]
             "pixtral12b_mmproj_tiny.gguf",
             "tall.ppm",
             &PIXTRAL12B_TALL_GOLDEN,
+        ),
+        (
+            "muse15_small",
+            "muse_glimmer15_mmproj_tiny.gguf",
+            "small.ppm",
+            &MUSE15_SMALL_GOLDEN,
+        ),
+        (
+            "muse15_large",
+            "muse_glimmer15_mmproj_tiny.gguf",
+            "large.ppm",
+            &MUSE15_LARGE_GOLDEN,
+        ),
+        (
+            "muse15_tall",
+            "muse_glimmer15_mmproj_tiny.gguf",
+            "tall.ppm",
+            &MUSE15_TALL_GOLDEN,
+        ),
+        (
+            "muse15_q4_1",
+            "muse_glimmer15_mmproj_q4_1_tiny.gguf",
+            "large.ppm",
+            &MUSE15_Q4_1_GOLDEN,
+        ),
+        (
+            "muse10_small",
+            "muse_glimmer_mmproj_tiny.gguf",
+            "small.ppm",
+            &MUSE10_SMALL_GOLDEN,
+        ),
+        (
+            "muse10_tall",
+            "muse_glimmer_mmproj_tiny.gguf",
+            "tall.ppm",
+            &MUSE10_TALL_GOLDEN,
         ),
         (
             "llava_small",
@@ -430,6 +468,11 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         } else {
             (METAL_TOL, METAL_MEAN_TOL)
         };
+        let cpu_tol = if mmproj.contains("q4_1") {
+            QUANTIZED_TOL
+        } else {
+            TOL
+        };
         let gpu = encode(&mut ops, mmproj, image);
         let cpu = encode(&mut Host, mmproj, image);
         let (vs_golden, vs_cpu) = (worst(&gpu, golden), worst(&gpu, &cpu));
@@ -438,7 +481,7 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
             "{name}: |metal - libmtmd| max {vs_golden:.3e} mean {mean:.3e}, |metal - cpu| max {vs_cpu:.3e}"
         );
         assert!(
-            worst(&cpu, golden) <= TOL,
+            worst(&cpu, golden) <= cpu_tol,
             "{name}: the CPU encoder left libmtmd"
         );
         assert!(

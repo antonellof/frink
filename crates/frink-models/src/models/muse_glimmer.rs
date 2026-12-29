@@ -25,7 +25,9 @@
 //! post-norm epsilon that is a literal in the graph rather than the
 //! model's key -- on top of four tables that each gained one name.
 
-use super::facts::{ArchFacts, HparamRules, NormFacts, ScalingFacts, SwaFacts, TensorFacts};
+use super::facts::{
+    ArchFacts, HparamRules, NormFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
+};
 use super::ModelDef;
 use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::capability::SwaPattern;
@@ -64,6 +66,15 @@ pub const FACTS: ArchFacts = ArchFacts {
         attn_gate: Some(crate::attn_gate::MUSE_GLIMMER),
         weightless_embedding_norm: true,
         ..ArchFacts::DEFAULT.tensors
+    },
+    topology: TopologyFacts {
+        // An image's rows (`muse-glimmer`, `muse-glimmer-1.5`) come out of
+        // `build_inp_embd` as the tokens do, and the weightless RMS at
+        // `:69` norms both (`Decoder::normed_rows`).
+        text_position_embedding_rows: Some(
+            "src/models/muse-glimmer.cpp:68-69; llama-graph.cpp:3021-3045; tools/mtmd/mtmd.cpp:917-933",
+        ),
+        ..ArchFacts::DEFAULT.topology
     },
     rules: HparamRules {
         rope_layers,

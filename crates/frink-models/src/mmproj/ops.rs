@@ -42,6 +42,12 @@ pub enum Matrix {
         cols: usize,
         data: Vec<u8>,
     },
+    /// Q4_1 blocks as the file stores them, `cols / 32` blocks a row.
+    Q4_1 {
+        rows: usize,
+        cols: usize,
+        data: Vec<u8>,
+    },
 }
 
 impl Matrix {
@@ -50,7 +56,8 @@ impl Matrix {
             Self::F32 { rows, .. }
             | Self::F16 { rows, .. }
             | Self::Bf16 { rows, .. }
-            | Self::Q8_0 { rows, .. } => *rows,
+            | Self::Q8_0 { rows, .. }
+            | Self::Q4_1 { rows, .. } => *rows,
         }
     }
 
@@ -59,7 +66,8 @@ impl Matrix {
             Self::F32 { cols, .. }
             | Self::F16 { cols, .. }
             | Self::Bf16 { cols, .. }
-            | Self::Q8_0 { cols, .. } => *cols,
+            | Self::Q8_0 { cols, .. }
+            | Self::Q4_1 { cols, .. } => *cols,
         }
     }
 
@@ -70,6 +78,7 @@ impl Matrix {
             Self::F16 { .. } => "F16",
             Self::Bf16 { .. } => "BF16",
             Self::Q8_0 { .. } => "Q8_0",
+            Self::Q4_1 { .. } => "Q4_1",
         }
     }
 
@@ -86,7 +95,9 @@ impl Matrix {
     ///   ([`frink_core::ggml_bf16::mul_mat_col`]);
     /// - Q8_0: each column quantized to Q8_0 (`vec_dot_type` Q8_0), then
     ///   `tinyBLAS_Q0` from two columns or `ggml_vec_dot_q8_0_q8_0`
-    ///   ([`frink_quant::ggml_q8_0_mul_mat::mul_mat_col`]).
+    ///   ([`frink_quant::ggml_q8_0_mul_mat::mul_mat_col`]);
+    /// - Q4_1: each column quantized to Q8_1 (`vec_dot_type` Q8_1), then
+    ///   `ggml_vec_dot_q4_1_q8_1` ([`frink_quant::q4_1_q8_1::mul_mat_col`]).
     pub fn mul(&self, x: &[f32], n: usize) -> Vec<f32> {
         let k = self.cols();
         assert_eq!(x.len(), n * k, "mul_mat: input is not n columns of k");
@@ -105,6 +116,9 @@ impl Matrix {
             }
             Self::Q8_0 { data, .. } => {
                 per_column(&|col| frink_quant::ggml_q8_0_mul_mat::mul_mat_col(data, k, col, n))
+            }
+            Self::Q4_1 { data, .. } => {
+                per_column(&|col| frink_quant::q4_1_q8_1::mul_mat_col(data, k, col, n))
             }
         }
     }
@@ -319,8 +333,8 @@ pub enum RopePairs {
     /// mode (Qwen-VL).
     SplitHalf,
     /// Band `i` turns `(v[2i], v[2i + 1])`: two `GGML_ROPE_TYPE_NORMAL`
-    /// ropes of `d/2` dims each, the second at offset `d/2` (Pixtral's
-    /// `build_rope_2d`).
+    /// ropes of `d/2` dims each, the second at offset `d/2`
+    /// (`build_rope_2d`: Pixtral's and Muse Glimmer's).
     Adjacent,
 }
 
@@ -329,7 +343,7 @@ pub enum RopePairs {
 /// `d/4..d/2` by the column `x`, each half's angle starting again at its
 /// position and multiplied by `10000^(-2/(d/2))` (computed in f32,
 /// `powf`) once per band, then the column's angle times `freq_scale_x`.
-/// Two upstream forms, one table:
+/// Three upstream forms, one table:
 ///
 /// - [`Self::new`], Qwen-VL: `ggml_rope_multi(x, pos, NULL, d/2,
 ///   {d/4; 4}, GGML_ROPE_TYPE_VISION, base 10000, freq_scale 1)`, the
@@ -342,6 +356,8 @@ pub enum RopePairs {
 ///   powf(10000, -2/d)`; each is `ggml_rope_cache_init` (`theta *=
 ///   theta_scale` per pair) and `rope_yarn`'s `freq_scale * theta`
 ///   ([`RopePairs::Adjacent`]).
+/// - [`Self::two_d_same_frequencies`], Muse Glimmer: the same call with
+///   `interleave_freq = false`, both halves at `freq_scale = 1`.
 #[derive(Debug, Clone)]
 pub struct VisionRope {
     d: usize,
@@ -371,6 +387,22 @@ impl VisionRope {
             pairs: RopePairs::Adjacent,
             ..Self::new(d_head)
         }
+    }
+
+    /// `build_rope_2d` with `interleave_freq = false` (Muse Glimmer): both
+    /// halves of the head at the same frequencies. The caller says which
+    /// axis is first: Muse Glimmer's first half takes the column.
+    pub fn two_d_same_frequencies(d_head: usize) -> Self {
+        Self {
+            pairs: RopePairs::Adjacent,
+            ..Self::new(d_head)
+        }
+    }
+
+    /// Whether the second half's frequencies fall between the first's
+    /// ([`Self::two_d`]).
+    pub fn interleaves(&self) -> bool {
+        self.freq_scale_x != 1.0
     }
 
     /// The head width it turns.
@@ -424,38 +456,54 @@ impl VisionRope {
     }
 }
 
-/// `ggml_interpolate(x, w_out, h_out, c, 1, GGML_SCALE_MODE_BILINEAR |
-/// GGML_SCALE_FLAG_ALIGN_CORNERS)` on the CPU
+/// Where a resized grid's samples sit on the source
+/// (`ggml_interpolate`'s flag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridAlign {
+    /// `GGML_SCALE_FLAG_ALIGN_CORNERS`: the step is `(out - 1) / (in -
+    /// 1)` in f32 (the plain ratio `out / in` when either side is 1) and
+    /// sample `i` is at `i / step`.
+    Corners,
+    /// No flag: the step is `out / in` and sample `i` is at `(i + 0.5) /
+    /// step - 0.5`.
+    PixelCentres,
+}
+
+/// `ggml_interpolate(x, w_out, h_out, c, 1, GGML_SCALE_MODE_BILINEAR)`
+/// with or without `GGML_SCALE_FLAG_ALIGN_CORNERS` on the CPU
 /// (`ggml_compute_forward_upscale_f32` at the pin), for `c` channels of
 /// a `w_in` by `h_in` grid held as `src[(y * w_in + x) * c + ch]`, the
 /// layout `resize_position_embeddings` permutes from and back to.
 /// Returns the same layout at `w_out` by `h_out`.
 ///
-/// With aligned corners the step is `(out - 1) / (in - 1)` in f32 (the
-/// plain ratio `out / in` when either side is 1), the source coordinate
-/// `i / step` with no half-pixel offset, its floor and the next sample
-/// clamped to the grid, the weight clamped to `[0, 1]`. The four taps
+/// The source coordinate's floor and the next sample are clamped to the
+/// grid, the weight clamped to `[0, 1]`. The four taps
 /// are summed as clang contracts `a*(1-dx)*(1-dy) + b*dx*(1-dy) +
 /// c*(1-dx)*dy + d*dx*dy` (`-ffp-contract=on`: each `+` fuses the
 /// product on its left when there is one, else the one on its right).
-pub fn interpolate_bilinear_align_corners(
+pub fn interpolate_bilinear(
     src: &[f32],
     (w_in, h_in): (usize, usize),
     (w_out, h_out): (usize, usize),
     c: usize,
+    align: GridAlign,
 ) -> Vec<f32> {
     assert_eq!(src.len(), w_in * h_in * c, "interpolate: source shape");
     let step = |out: usize, inp: usize| {
-        if out > 1 && inp > 1 {
+        if align == GridAlign::Corners && out > 1 && inp > 1 {
             (out - 1) as f32 / (inp - 1) as f32
         } else {
             out as f32 / inp as f32
         }
     };
+    let offset = match align {
+        GridAlign::Corners => 0.0f32,
+        GridAlign::PixelCentres => 0.5,
+    };
     let (sf0, sf1) = (step(w_out, w_in), step(h_out, h_in));
     // `floorf`, the neighbour, both clamped to the grid, and the weight.
     let taps = |i: usize, sf: f32, n: usize| {
-        let s = i as f32 / sf;
+        let s = (i as f32 + offset) / sf - offset;
         let lo = s.floor() as i64;
         let clamp = |v: i64| v.clamp(0, n as i64 - 1) as usize;
         let (i0, i1) = (clamp(lo), clamp(lo + 1));
@@ -491,7 +539,7 @@ mod tests {
     #[test]
     fn bilinear_with_aligned_corners_keeps_the_corners_and_steps_evenly() {
         let src = [0.0f32, 4.0, 8.0, 12.0]; // (x, y): (0,0)=0 (1,0)=4 (0,1)=8 (1,1)=12
-        let out = interpolate_bilinear_align_corners(&src, (2, 2), (3, 5), 1);
+        let out = interpolate_bilinear(&src, (2, 2), (3, 5), 1, GridAlign::Corners);
         let row = |y: usize| &out[y * 3..y * 3 + 3];
         assert_eq!(row(0), &[0.0, 2.0, 4.0]);
         assert_eq!(row(2), &[4.0, 6.0, 8.0]);
@@ -499,14 +547,37 @@ mod tests {
         assert_eq!(row(1), &[2.0, 4.0, 6.0]);
         // Shrinking a 5-wide ramp to 3 samples its ends and its middle.
         let ramp: Vec<f32> = (0..5).map(|v| v as f32).collect();
-        let small = interpolate_bilinear_align_corners(&ramp, (5, 1), (3, 1), 1);
+        let small = interpolate_bilinear(&ramp, (5, 1), (3, 1), 1, GridAlign::Corners);
         assert_eq!(small, [0.0, 2.0, 4.0]);
         // Channels interleave and stay apart.
         let two = [1.0f32, -1.0, 3.0, -3.0];
-        let wide = interpolate_bilinear_align_corners(&two, (2, 1), (3, 1), 2);
+        let wide = interpolate_bilinear(&two, (2, 1), (3, 1), 2, GridAlign::Corners);
         assert_eq!(wide, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
-        let same = interpolate_bilinear_align_corners(&src, (2, 2), (2, 2), 1);
+        let same = interpolate_bilinear(&src, (2, 2), (2, 2), 1, GridAlign::Corners);
         assert_eq!(same, src);
+    }
+
+    /// Without the flag the samples are pixel centres: a 2-wide row
+    /// stretched to 4 sits at -0.25, 0.25, 0.75, 1.25, the ends clamped,
+    /// where aligned corners give even thirds.
+    #[test]
+    fn bilinear_at_pixel_centres_samples_between_the_centres() {
+        let up = |w, align| interpolate_bilinear(&[0.0, 4.0], (2, 1), (w, 1), 1, align);
+        assert_eq!(up(4, GridAlign::PixelCentres), [0.0, 1.0, 3.0, 4.0]);
+        assert_ne!(up(4, GridAlign::Corners), up(4, GridAlign::PixelCentres));
+        assert_eq!(up(2, GridAlign::PixelCentres), [0.0, 4.0]);
+    }
+
+    /// Muse Glimmer's rope: both halves of a head at the same
+    /// frequencies, on adjacent pairs. Pixtral's puts the second half
+    /// between the first's.
+    #[test]
+    fn the_plain_two_d_rope_gives_both_halves_the_same_frequencies() {
+        let c = VisionRope::two_d_same_frequencies(16).cache(3, 3);
+        assert_eq!(c[..4], c[4..]);
+        let p = VisionRope::two_d(16).cache(3, 3);
+        assert_eq!(p[..4], c[..4]);
+        assert_ne!(p[4..], c[4..]);
     }
 
     /// Quick GELU is `x * sigmoid(1.702 x)` in both its vector body and

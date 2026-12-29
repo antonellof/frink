@@ -1634,7 +1634,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 
 `frink-server -m qwen2-vl.gguf --mmproj mmproj.gguf` decodes an image
 in a chat request through the Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma 3,
-Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL or MiniCPM-V projector, as llama-server does
+Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL, MiniCPM-V or
+Muse Glimmer (1.0 and 1.5) projector, as llama-server does
 ([`plans/multimodal.md`](plans/multimodal.md), step 5b):
 
 ```json
@@ -1686,7 +1687,8 @@ Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL or MiniCPM-V projecto
   no limit on the count, as llama-server takes them (one marker per
   request, every part's file in one list). Each is encoded on its own
   and decoded at the running position, which it advances by its longer
-  side (Qwen) or by its row count (Gemma 3, Pixtral, LLaVA).
+  side (Qwen) or by its row count (Gemma 3, Pixtral, LLaVA,
+  Muse Glimmer).
 - Through SmolVLM's, InternVL's, LLaVA 1.6's or MiniCPM-V's projector one image is several: a grid of tiles and
   an overview, each with its own rows and markers, so a small picture can
   fill more than a thousand positions. A prompt whose images do not fit

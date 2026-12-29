@@ -8,7 +8,7 @@
 //!
 //! | op | kernel |
 //! |---|---|
-//! | a weight times a batch | `*_mul_mm_sg_f16` (`kernel_mul_mm`'s staging: both sides rounded to half, f32 accumulation): `f32_`, `f16_` (the half rows resident as the file holds them), `q8_0_` and `bf16_`, any width ([`VisionSession::matmul`]) |
+//! | a weight times a batch | `*_mul_mm_sg_f16` (`kernel_mul_mm`'s staging: both sides rounded to half, f32 accumulation): `f32_`, `f16_` (the half rows resident as the file holds them), `q8_0_`, `q4_1_` and `bf16_`, any width ([`VisionSession::matmul`]) |
 //! | a bias, a residual | `vec_add_f32` |
 //! | RMS norm | `rms_norm_f32` |
 //! | SwiGLU | `silu_mul_f32` |
@@ -16,9 +16,9 @@
 //! | the vision M-RoPE (Qwen-VL), Pixtral's 2D RoPE | `rope_neox_pairs` or `rope_norm_pairs` over four position streams, a per-band divisor setting each band's exponent ([`VisionSession::rope_table`], [`VisionRopeLayout`]) |
 //! | attention, whole or block-diagonal | `gqa_prefill`, its keys per query from `AttnMask::visible` |
 //!
-//! and four small kernels where none fits: LayerNorm, GELU and quick
-//! GELU, each ggml-metal's at the pin (`kernel_norm_f32`,
-//! `unary.metal`'s `OP_UNARY_NUM_GELU` and `_GELU_QUICK`), and the GEMM
+//! and five small kernels where none fits: LayerNorm, GELU, erf GELU and
+//! quick GELU, each ggml-metal's at the pin (`kernel_norm_f32`,
+//! `unary.metal`'s `OP_UNARY_NUM_GELU`, `_GELU_ERF` and `_GELU_QUICK`), and the GEMM
 //! input's conversion to half rows padded to the GEMM's 32-wide blocks.
 //!
 //! # Widths the GEMM does not tile
@@ -138,6 +138,29 @@ kernel void vision_gelu_f32(
     }
 }
 
+// `erf_approx` (common.h at the pin): Abramowitz and Stegun 7.1.26,
+// within 1.5e-7 of erf.
+inline float erf_approx(float x) {
+    const float s = sign(x);
+    x = fabs(x);
+    const float t = 1.0f / (1.0f + 0.3275911f * x);
+    const float y = 1.0f - (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t
+        - 0.284496736f) * t + 0.254829592f) * t * exp(-x * x);
+    return s * y;
+}
+
+// `OP_UNARY_NUM_GELU_ERF` (unary.metal at the pin), in place.
+kernel void vision_gelu_erf_f32(
+    device float* x [[buffer(0)]],
+    constant uint& n [[buffer(1)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        const float v = x[i];
+        x[i] = 0.5f * v * (1.0f + erf_approx(0.70710678118654752440084436210484f * v));
+    }
+}
+
 // `OP_UNARY_NUM_GELU_QUICK` (unary.metal at the pin), in place.
 kernel void vision_gelu_quick_f32(
     device float* x [[buffer(0)]],
@@ -217,6 +240,8 @@ pub enum VisionWeight<'a> {
     Bf16(&'a [f32]),
     /// Q8_0 blocks as the file stores them, `cols / 32` a row.
     Q8_0(&'a [u8]),
+    /// Q4_1 blocks as the file stores them, `cols / 32` a row.
+    Q4_1(&'a [u8]),
 }
 
 /// The largest finite half: a BF16 weight past it would stage as an
@@ -230,6 +255,7 @@ impl VisionWeight<'_> {
             Self::F32(w) | Self::Bf16(w) => w.len(),
             Self::F16(w) => w.len(),
             Self::Q8_0(b) => b.len() / frink_quant::Q8_0_BLOCK_BYTES * K_BLOCK,
+            Self::Q4_1(b) => b.len() / frink_quant::Q4_1_BLOCK_BYTES * K_BLOCK,
         }
     }
 
@@ -241,18 +267,19 @@ impl VisionWeight<'_> {
             // requirement; the view borrows the slice.
             Self::F32(w) | Self::Bf16(w) => crate::host_copy::bytes_of(w),
             Self::F16(w) => crate::host_copy::bytes_of(w),
-            Self::Q8_0(b) => b,
+            Self::Q8_0(b) | Self::Q4_1(b) => b,
         }
     }
 
     /// The GEMM entry and the bytes of one element of a packed row (a
-    /// Q8_0 row is never packed: it is whole 32-value blocks).
+    /// Q8_0 or Q4_1 row is never packed: it is whole 32-value blocks).
     fn gemm(&self) -> (&'static str, usize) {
         match self {
             Self::F32(_) => ("f32_mul_mm_sg", 4),
             Self::F16(_) => ("f16_mul_mm_sg", 2),
             Self::Bf16(_) => ("bf16_mul_mm_sg", 2),
             Self::Q8_0(_) => ("q8_0_mul_mm_sg", 0),
+            Self::Q4_1(_) => ("q4_1_mul_mm_sg", 0),
         }
     }
 
@@ -287,7 +314,7 @@ impl VisionWeight<'_> {
                     }
                     pad(&mut out, 2);
                 }
-                Self::Q8_0(_) => unreachable!("a Q8_0 row is whole blocks"),
+                Self::Q8_0(_) | Self::Q4_1(_) => unreachable!("a quantized row is whole blocks"),
             }
         }
         Ok(out)
@@ -318,7 +345,7 @@ pub struct VisionRopeTable {
 /// `GGML_ROPE_TYPE_VISION`, and Pixtral's `build_rope_2d`: base 10000).
 const VISION_ROPE_BASE: f32 = 10000.0;
 
-/// Which 2D rotation a vision tower applies. Both turn bands `0..d/4`
+/// Which 2D rotation a vision tower applies. Each turns bands `0..d/4`
 /// by the patch row and bands `d/4..d/2` by the column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisionRopeLayout {
@@ -331,13 +358,16 @@ pub enum VisionRopeLayout {
     /// exponents `4i / d` and the column's at the odd `(4 (i - d/4) + 2)
     /// / d`.
     TwoD,
+    /// Muse Glimmer's (`build_rope_2d` without `interleave_freq`): the
+    /// pairs of [`Self::TwoD`], both halves at the even exponents.
+    TwoDSame,
 }
 
 impl VisionRopeLayout {
     fn kernel(self) -> MetalRopeLayout {
         match self {
             Self::Mrope => MetalRopeLayout::Neox,
-            Self::TwoD => MetalRopeLayout::Norm,
+            Self::TwoD | Self::TwoDSame => MetalRopeLayout::Norm,
         }
     }
 
@@ -346,7 +376,7 @@ impl VisionRopeLayout {
     fn exponent(self, i: usize, d_head: usize) -> usize {
         let quarter = d_head / 4;
         match self {
-            Self::Mrope => 4 * (i % quarter),
+            Self::Mrope | Self::TwoDSame => 4 * (i % quarter),
             Self::TwoD => 4 * (i % quarter) + if i < quarter { 0 } else { 2 },
         }
     }
@@ -449,7 +479,8 @@ impl VisionSession {
     ///   half rows resident as the file holds them.
     /// - Q8_0: `kernel_mul_mm_q8_0_f32` (`q8_0_mul_mm_sg`), each weight
     ///   `half(q * d)`. The activation is NOT quantized to Q8_0, as it
-    ///   is on the CPU: ggml-metal's GEMM never does.
+    ///   is on the CPU: ggml-metal's GEMM never does. Q4_1 likewise
+    ///   (`kernel_mul_mm_q4_1_f32`), each weight `half(q * d + m)`.
     /// - BF16: `kernel_mul_mm_bf16_f32` stages both sides as bfloat.
     ///   Here `x` is rounded to bf16 first and then to half, and the
     ///   weight's bf16 to half, both exact inside half's normal range,
@@ -485,13 +516,19 @@ impl VisionSession {
         let device = self.device().clone();
         let (fn_name, elem) = w.gemm();
         let (resident, row_bytes, block_bytes) = match w {
-            VisionWeight::Q8_0(b) => {
-                assert_eq!(padded, cols, "vision matmul: Q8_0 rows are whole blocks");
-                let row_bytes = cols / K_BLOCK * frink_quant::Q8_0_BLOCK_BYTES;
+            VisionWeight::Q8_0(b) | VisionWeight::Q4_1(b) => {
+                assert_eq!(
+                    padded, cols,
+                    "vision matmul: quantized rows are whole blocks"
+                );
+                let block = match w {
+                    VisionWeight::Q4_1(_) => frink_quant::Q4_1_BLOCK_BYTES,
+                    _ => frink_quant::Q8_0_BLOCK_BYTES,
+                };
                 (
                     resident_weight_buffer(&device, b)?,
-                    row_bytes,
-                    frink_quant::Q8_0_BLOCK_BYTES,
+                    cols / K_BLOCK * block,
+                    block,
                 )
             }
             VisionWeight::F32(_) | VisionWeight::F16(_) if padded == cols => (
@@ -767,6 +804,11 @@ impl VisionSession {
     /// `ggml_gelu`, in place.
     pub fn gelu(&mut self, x: &VisionBuf) -> Result<(), MetalError> {
         self.in_place("vision_gelu_f32", x, None)
+    }
+
+    /// `ggml_gelu_erf`, in place.
+    pub fn gelu_erf(&mut self, x: &VisionBuf) -> Result<(), MetalError> {
+        self.in_place("vision_gelu_erf_f32", x, None)
     }
 
     /// `ggml_gelu_quick`, in place.

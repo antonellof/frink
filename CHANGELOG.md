@@ -21,6 +21,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **Muse Glimmer images** (#407, multimodal step 7): the `muse-glimmer` and
+  `muse-glimmer-1.5` mmprojs are served on the CPU and on Metal, from
+  `--image` and from the server, held to libmtmd on synthetic files. The
+  mmproj may be in Q4_1. Muse Glimmer's text model still runs its attention
+  on the CPU. Video is not taken.
 - **Muse Glimmer 1.5's chat format** (#898), which Muse Glimmer 1.0 and Muse
   Spark share: thoughts, text before a call, calls and answers are read as
   llama.cpp reads them, calls run under its grammar, `tool_choice` can force

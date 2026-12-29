@@ -142,11 +142,29 @@ fn a_product_of_any_width_is_the_half_staged_sum() {
     }
 }
 
-/// A BF16 or Q8_0 weight in the half-staged GEMM, at whole and ragged
+/// Q4_1 blocks over `w`: `d` and `m` as halves, then the codes, the
+/// block's first sixteen in the low nibbles.
+fn q4_1(w: &[f32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for b in w.chunks_exact(32) {
+        let (lo, hi) = b
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+        let d = (hi - lo) / 15.0;
+        out.extend(half::f16::from_f32(d).to_le_bytes());
+        out.extend(half::f16::from_f32(lo).to_le_bytes());
+        let code = |v: f32| (((v - lo) / d).round() as u8).min(15);
+        out.extend((0..16).map(|i| code(b[i]) | code(b[i + 16]) << 4));
+    }
+    out
+}
+
+/// A BF16, Q8_0 or Q4_1 weight in the half-staged GEMM, at whole and ragged
 /// widths, against ggml-metal's tile in f64:
 ///
 /// - Q8_0 (`kernel_mul_mm_q8_0_f32`): each weight `half(q * d)`, the
 ///   activation half, NOT quantized to Q8_0 as the CPU's is;
+/// - Q4_1 (`kernel_mul_mm_q4_1_f32`): the same with `half(q * d + m)`;
 /// - BF16 (`kernel_mul_mm_bf16_f32`, bfloat tiles): the weight's bf16
 ///   and the activation rounded to bf16 (to nearest even), here staged
 ///   through half, which holds both exactly.
@@ -156,7 +174,7 @@ fn a_product_of_any_width_is_the_half_staged_sum() {
 /// range is refused, not staged as infinity.
 #[test]
 #[ignore = "needs a real Metal GPU"]
-fn a_bf16_or_q8_0_product_is_ggml_metals_tile() {
+fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
     let Some(mut s) = session() else {
         return;
     };
@@ -195,6 +213,15 @@ fn a_bf16_or_q8_0_product_is_ggml_metals_tile() {
             let want = reference(&|i| half(wq[i]), &half);
             let d = max_diff(&s.read(&got).unwrap(), &want);
             assert!(d <= 2e-3, "Q8_0 {rows}x{cols} by {n}: max diff {d}");
+
+            let q = q4_1(&w);
+            let wq = frink_quant::dequant_q4_1(&q).unwrap();
+            let got = s
+                .matmul(VisionWeight::Q4_1(&q), rows, cols, None, &xb, n)
+                .unwrap();
+            let want = reference(&|i| half(wq[i]), &half);
+            let d = max_diff(&s.read(&got).unwrap(), &want);
+            assert!(d <= 2e-3, "Q4_1 {rows}x{cols} by {n}: max diff {d}");
         }
     }
 
@@ -318,6 +345,45 @@ fn gelu_and_quick_gelu_are_ggml_metals_formulas() {
     );
 }
 
+/// ggml-metal's erf GELU against `0.5 x erfc(-x / sqrt 2)`: its `erf` is
+/// a polynomial within 1.5e-7, times half of an `x` up to 8.
+///
+/// Sabotage: run `vision_gelu_f32` in its place.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn the_erf_gelu_is_ggml_metals_formula() {
+    let Some(mut s) = session() else {
+        return;
+    };
+    let x = values(1000, 11, 8.0);
+    let a = s.upload(&x).unwrap();
+    s.gelu_erf(&a).unwrap();
+    // erf by its Maclaurin series, whose terms f64 holds to 1e-9 here.
+    let erf = |v: f64| {
+        let (mut term, mut sum) = (v, v);
+        for n in 1..200 {
+            term *= -v * v / f64::from(n);
+            sum += term / f64::from(2 * n + 1);
+        }
+        sum * std::f64::consts::FRAC_2_SQRT_PI
+    };
+    let want: Vec<f64> = x
+        .iter()
+        .map(|v| {
+            let v = f64::from(*v);
+            // Past 5.5 the series cancels badly, and erf is 1 within 4e-8.
+            let e = if v.abs() > 5.5 {
+                v.signum()
+            } else {
+                erf(v * std::f64::consts::FRAC_1_SQRT_2)
+            };
+            0.5 * v * (1.0 + e)
+        })
+        .collect();
+    let d = max_diff(&s.read(&a).unwrap(), &want);
+    assert!(d <= 3e-6, "gelu_erf: max diff {d}");
+}
+
 /// The vision M-RoPE: in a head of `d`, band `i < d/4` turns by the
 /// patch row and the rest by the column, each section's exponent from
 /// 0, pairs `(i, i + d/2)`; and Pixtral's 2D RoPE, the same split over
@@ -333,7 +399,11 @@ fn the_vision_rope_turns_rows_then_columns() {
         let n_head = 3;
         let pos = [(0usize, 0usize), (1, 4), (5, 2), (7, 9), (12, 3)];
         let x = values(pos.len() * n_head * d, d as u32, 2.0);
-        for layout in [VisionRopeLayout::Mrope, VisionRopeLayout::TwoD] {
+        for layout in [
+            VisionRopeLayout::Mrope,
+            VisionRopeLayout::TwoD,
+            VisionRopeLayout::TwoDSame,
+        ] {
             let table = s.rope_table(&pos, d, layout).unwrap();
             let xb = s.upload(&x).unwrap();
             s.rope(&xb, n_head, &table).unwrap();
@@ -350,6 +420,7 @@ fn the_vision_rope_turns_rows_then_columns() {
                             VisionRopeLayout::TwoD => {
                                 (4 * (i % q) + 2 * usize::from(i >= q), 2 * i, 2 * i + 1)
                             }
+                            VisionRopeLayout::TwoDSame => (4 * (i % q), 2 * i, 2 * i + 1),
                         };
                         let a = p * 10000f64.powf(-(e as f64) / d as f64);
                         let (x0, x1) = (want[at + ia], want[at + ib]);

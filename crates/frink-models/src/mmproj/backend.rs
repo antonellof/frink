@@ -108,6 +108,8 @@ pub trait VisionOps {
     fn mul_rows(&mut self, x: &mut Self::Act, scale: &[f32]) -> Result<(), MmprojError>;
     /// `ggml_gelu`, in place.
     fn gelu(&mut self, x: &mut Self::Act) -> Result<(), MmprojError>;
+    /// `ggml_gelu_erf`, in place.
+    fn gelu_erf(&mut self, x: &mut Self::Act) -> Result<(), MmprojError>;
     /// `ggml_gelu_quick` over rows of `width`, in place.
     fn gelu_quick(&mut self, x: &mut Self::Act, width: usize) -> Result<(), MmprojError>;
     /// `ggml_swiglu_split(gate, up)`.
@@ -187,9 +189,9 @@ impl VisionOps for Host {
             Matrix::F32 { data, .. } => Ok(mul_mat_f16(cols, k, Cols::F32(data), e)),
             Matrix::F16 { data, .. } => Ok(mul_mat_f16(cols, k, Cols::F16(data), e)),
             // The loader refuses these (`Reader::patch_kernel`).
-            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } => {
-                Err(MmprojError::Refused("a BF16 or Q8_0 patch kernel".into()))
-            }
+            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } | Matrix::Q4_1 { .. } => Err(
+                MmprojError::Refused(format!("a {} patch kernel", m.type_name())),
+            ),
         };
         let mut sum = conv(first)?;
         for m in &kernels[1..] {
@@ -304,6 +306,14 @@ impl VisionOps for Host {
 
     fn gelu(&mut self, x: &mut Vec<f32>) -> Result<(), MmprojError> {
         frink_core::ggml_gelu::vec_gelu(x);
+        Ok(())
+    }
+
+    /// `ggml_vec_gelu_erf_f32`: scalar `erff` on every ISA.
+    fn gelu_erf(&mut self, x: &mut Vec<f32>) -> Result<(), MmprojError> {
+        for v in x.iter_mut() {
+            *v = frink_core::erf::gelu_erf(*v);
+        }
         Ok(())
     }
 

@@ -14,7 +14,7 @@ An image reaches the text model in four stages, each a step below.
 1. **Load an mmproj.** A separate GGUF of architecture `clip`
    (`general.type = mmproj`). `clip.projector_type` (or, in files
    that also carry audio, `clip.vision.projector_type`) names one of
-   103 projector types (`PROJECTOR_TYPE_NAMES` in `mtmd-impl.h`);
+   105 projector types (`PROJECTOR_TYPE_NAMES` in `mtmd-impl.h`);
    `clip.vision.*` holds the tower's shape, `v.*` its tensors and
    `mm.*` the projector into the text model's width. The text model
    is a normal GGUF; the mmproj's `clip.vision.projection_dim` must be
@@ -98,6 +98,9 @@ most used community ones), and by what each adds:
    `qwen2` and `qwen3`): SigLIP over slices that are not square, and
    learned queries that make every slice the same number of rows. Landed
    (below).
+7. **`muse-glimmer`** and **`muse-glimmer-1.5`** (Muse Glimmer; text
+   `muse-glimmer`): a ViT whose blocks look within windows but for every
+   fourth. Landed (below).
 
 ## Steps
 
@@ -127,7 +130,7 @@ most used community ones), and by what each adds:
 7. **The other projectors**, ranked by the models that use them
    ("After Qwen" above): Gemma 3 first, then Pixtral, LLaVA 1.5 and,
    with images cut into tiles, Idefics3, InternVL, LLaVA 1.6 and
-   MiniCPM-V (all landed, below).
+   MiniCPM-V, then Muse Glimmer (all landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -136,7 +139,8 @@ most used community ones), and by what each adds:
 
 Every projector string the pin names, other than `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`,
-`idefics3`, `internvl` and `resampler`, is refused with that string and this file named
+`idefics3`, `internvl`, `resampler`, `muse-glimmer` and `muse-glimmer-1.5`,
+is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
@@ -161,7 +165,7 @@ string. A string the pin does not name is refused as unknown.
 `kokoro`, `tiny_voca`, `lfm3a_gen`, `drama3_gen`, `zonos3_gen`,
 `zonos3_spkenc`, `yue2_gen`, `voxcpm2_gen`, `voxcpm2_spkenc`,
 `reverb_gen`, `reverb_spkenc`, `minimax_music3_gen`, `fish_s2_gen`,
-`fish_s2_spkenc`, `muse-glimmer`, `sensenova_u1`, `cohere2v`,
+`fish_s2_spkenc`, `sensenova_u1`, `cohere2v`,
 `muse-spark-audio`, `chatterbox`, `chatterbox_spkenc`, `inkling2v`.
 
 Within a `qwen2vl_merger` file, what upstream's Qwen2-VL graph never
@@ -250,11 +254,12 @@ invalid.
 
 Within an `idefics3` file: see "Step 7 as landed: Idefics3". Within an
 `internvl` file: see "Step 7 as landed: InternVL", and within a
-`resampler` one "Step 7 as landed: MiniCPM-V".
+`resampler` one "Step 7 as landed: MiniCPM-V". Within a Muse Glimmer
+file: see "Step 7 as landed: Muse Glimmer".
 
 ## Step 1 as landed
 
-- `crates/frink-models/src/mmproj/`: `projector.rs` (the 103 names),
+- `crates/frink-models/src/mmproj/`: `projector.rs` (the 105 names),
   `config.rs` (the loader and its refusals; upstream's legacy swap of
   `ffn_up` and `ffn_down` when `ffn_down`'s input is the embedding
   width), `preprocess.rs` (`smart_resize`, Pillow's bicubic in its
@@ -2346,6 +2351,44 @@ them.
 - `frink-cli`'s `minicpmv_through_the_cli` (the six decode goldens) and
   `frink-server`'s MiniCPM-V case through every chat route, each also on
   Metal.
+
+## Step 7 as landed: Muse Glimmer
+
+`muse-glimmer` (1.0) and `muse-glimmer-1.5` are one graph upstream
+(`tools/mtmd/models/muse-glimmer.cpp`) and one file here
+(`crates/frink-models/src/mmproj/muse_glimmer.rs`). The text model is
+`muse-glimmer`, unchanged between the two versions.
+
+| libmtmd | frink |
+|---|---|
+| sizing: the aspect kept, each side a whole number of `patch_size * n_merge` cells, at most 1024 cells | `Resize::Cells` (`mmproj/preprocess.rs`) |
+| `v.patch_embd.weight` and `.weight.1` summed (a still image is two equal frames); a file with one kernel holds their sum | `conv_patches` over one or two kernels |
+| the learned position table resized bilinearly at pixel centres; 1.0 exchanges the grid's width and height first (`swap_pos_wh`) | `interpolate_bilinear(.., GridAlign::PixelCentres)`, `position_rows` |
+| patches in window order, windows as wide as the position table's side; every fourth block and the last see the whole image | `windows`, `BlockInputs::window_ends` |
+| `build_rope_2d` without interleaving: column on the first half of a head, row on the second, both from 1 and at the same frequencies | `VisionRope::two_d_same_frequencies` |
+| `ggml_gelu_erf` in the blocks and between `mm.0`, `mm.1` and `mm.2` | `VisionOps::gelu_erf` (`vision_gelu_erf_f32` on Metal) |
+| the released 1.5 file: Q4_1 and Q8_0 blocks, a BF16 projector | `Matrix::Q4_1` (`mul_mat_col` on the CPU, `q4_1_mul_mm_sg` on Metal) |
+| `<\|image_start\|>`, the rows, `<\|image_end\|>`; causal, one text position a row | `mmproj/markers.rs` |
+| `muse-glimmer.cpp:69`: the weightless RMS norm runs on an image's rows as on tokens | `Decoder::normed_rows` |
+
+**Evidence.** `tests/mmproj_muse_glimmer_graphs.rs` holds six encoder
+goldens: the F32 towers of both versions are within 6e-4 of libmtmd. The
+file in the released types is equal on every value to a libmtmd built for
+the same host (Apple M5 Max), and 3.5e-2 from CI's baseline x86 build, as
+that libmtmd is: Q8 activations turn a last bit into a step, and each
+instruction set rounds its own way. `tests/mtmd_decode_graphs.rs` decodes 32 tokens through one
+image, two images and batches of five, with every token libmtmd's.
+
+**On Metal** the encoder runs on the device (worst 6.5e-3 in F32, 8.4e-2
+in the released types). The text model's attention does not: its output
+gate and its post-norm epsilon have no kernel yet, so it decodes on the
+CPU, and the load says so.
+
+**Refused:** video (upstream pools two frames' patches 2 by 2; no front
+end here takes a video), two patch kernels with an odd merge, a position
+table that is not square, and any tensor the tower does not read.
+
+No released file has been run: the evidence is synthetic files.
 
 ## Images on the batch scheduler as landed
 

@@ -15,7 +15,7 @@ use half::f16;
 
 use super::backend::{Tap, VisionOps};
 use super::config::{BlockFfn, MergerMlp, MmprojError, PositionTable, VisionHparams, VisionLayer};
-use super::ops::{interpolate_bilinear_align_corners, Matrix, VisionRope};
+use super::ops::{interpolate_bilinear, GridAlign, Matrix, VisionRope};
 use super::preprocess::NormalizedImage;
 
 #[cfg(doc)]
@@ -140,14 +140,20 @@ pub fn conv_patches<B: VisionOps>(
 /// `resize_position_embeddings(GGML_SCALE_MODE_BILINEAR |
 /// GGML_SCALE_FLAG_ALIGN_CORNERS)` (`mtmd-graph.cpp`): the table as is
 /// when the image's patch grid is the table's square, else resized to
-/// `nx` by `ny` patches ([`interpolate_bilinear_align_corners`]). Rows
+/// `nx` by `ny` patches ([`interpolate_bilinear`]). Rows
 /// in raster order, `y * nx + x`.
 pub fn resize_position_embeddings(table: &PositionTable, grid: &PatchGrid, e: usize) -> Vec<f32> {
     let s = table.side;
     if grid.nx == s && grid.ny == s {
         return table.data.clone();
     }
-    interpolate_bilinear_align_corners(&table.data, (s, s), (grid.nx, grid.ny), e)
+    interpolate_bilinear(
+        &table.data,
+        (s, s),
+        (grid.nx, grid.ny),
+        e,
+        GridAlign::Corners,
+    )
 }
 
 /// Each encoder token's patch `(row, column)`, the vision M-RoPE's
@@ -231,6 +237,7 @@ impl VisionLayer {
         match &self.ffn {
             BlockFfn::GeluQuick => b.gelu_quick(&mut ff, self.up.w.rows())?,
             BlockFfn::Gelu => b.gelu(&mut ff)?,
+            BlockFfn::GeluErf => b.gelu_erf(&mut ff)?,
             // `ggml_swiglu_split(gate, up)`: `silu(gate) * up`.
             BlockFfn::SwiGlu { gate } => {
                 let g = b.linear(gate, &normed, n)?;
