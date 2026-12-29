@@ -3,10 +3,12 @@ import { ApiError } from "./api.ts";
 import {
   CONVERSATIONS_CHANGED,
   deleteConversation,
+  fileConversation,
   getConversation,
   listConversations,
   updateConversation,
   type ConversationSummary,
+  type Filing,
 } from "./conversations.ts";
 import { chatToLines, type ChatFromFile } from "./chat-file.ts";
 import { readChats, storeChat } from "./chat-import.ts";
@@ -27,6 +29,8 @@ export type ConversationList = {
   /** Whether it was removed; `error` says why not. */
   remove: (id: string) => Promise<boolean>;
   rename: (id: string, title: string) => Promise<boolean>;
+  /** Pin, archive or group a chat. */
+  file: (id: string, filing: Filing) => Promise<boolean>;
   /** Save the conversation as a Markdown file. */
   download: (id: string) => Promise<boolean>;
   /** Save conversations as one file that `importFile` reads. */
@@ -112,6 +116,7 @@ export function useConversationList(): ConversationList {
     refresh,
     remove: (id) => attempt(() => deleteConversation(id)),
     rename: (id, title) => attempt(() => updateConversation(id, { title })),
+    file: (id, filing) => attempt(() => fileConversation(id, filing)),
     download: (id) =>
       attempt(async () => {
         const conversation = await getConversation(id);
@@ -134,21 +139,30 @@ export function useConversationList(): ConversationList {
   };
 }
 
-/** Sidebar groups, in display order. */
-export type RecencyBucket = "Today" | "Yesterday" | "Previous 7 days" | "Older";
+/** Wait this long after a key: a search reads every chat on the server. */
+const SEARCH_MS = 250;
 
-/**
- * Which bucket a conversation falls in by its `updated_at` (seconds),
- * against `now` (milliseconds). Local-midnight boundaries, as every
- * chat client draws them.
- */
-export function recencyBucket(updatedAtSeconds: number, now: number): RecencyBucket {
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const day = 24 * 60 * 60 * 1000;
-  const at = updatedAtSeconds * 1000;
-  if (at >= startOfToday.getTime()) return "Today";
-  if (at >= startOfToday.getTime() - day) return "Yesterday";
-  if (at >= startOfToday.getTime() - 7 * day) return "Previous 7 days";
-  return "Older";
+/** What the server finds for `query`, once it has. */
+export function useFoundConversations(query: string): ConversationSummary[] {
+  const [found, setFound] = useState<{ query: string; list: ConversationSummary[] } | null>(null);
+  const words = query.trim();
+  useEffect(() => {
+    if (!words) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      listConversations(words).then(
+        (list) => live && setFound({ query: words, list }),
+        () => {
+          /* the names are still searched */
+        },
+      );
+    }, SEARCH_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [words]);
+  return found?.query === words ? found.list : NONE;
 }
+
+const NONE: ConversationSummary[] = [];

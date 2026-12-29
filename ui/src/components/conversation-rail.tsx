@@ -1,21 +1,14 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { Search } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { ConversationRow } from "@/components/conversation-row";
 import { LibraryMenu, SelectionBar } from "@/components/library-menu";
-import { conversationLabel } from "@/lib/conversations";
-import {
-  recencyBucket,
-  useConversationList,
-  type RecencyBucket,
-} from "@/lib/use-conversations";
-
-const BUCKETS: RecencyBucket[] = ["Today", "Yesterday", "Previous 7 days", "Older"];
+import { foundChats, librarySections, type Section } from "@/lib/library";
+import { useConversationList, useFoundConversations } from "@/lib/use-conversations";
 
 /**
- * The chat library: a search box and every saved
- * conversation grouped by when it was last touched, the way every
- * chat client lays its left rail out. Lives in the shell rather than
+ * The chat library: a search box and every saved conversation, laid out
+ * by `librarySections`. Lives in the shell rather than
  * the chat header so it is there on every screen and never competes
  * with the model picker for the header.
  *
@@ -43,21 +36,13 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
     if (conversationId && ids.slice(0, gone).includes(conversationId)) navigate("/ui/chat");
   };
 
-  const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const by = new Map<RecencyBucket, typeof summaries>();
-    for (const entry of summaries) {
-      if (needle && !conversationLabel(entry).toLowerCase().includes(needle)) {
-        continue;
-      }
-      const bucket = recencyBucket(entry.updated_at, now);
-      by.set(bucket, [...(by.get(bucket) ?? []), entry]);
-    }
-    return BUCKETS.filter((b) => by.has(b)).map((b) => ({
-      bucket: b,
-      entries: by.get(b)!,
-    }));
-  }, [summaries, query, now]);
+  const found = useFoundConversations(query);
+  const sections = useMemo<Section[]>(() => {
+    if (!query.trim()) return librarySections(summaries, now);
+    const entries = foundChats(summaries, found, query);
+    return entries.length ? [{ kind: "found", label: "Found", entries }] : [];
+  }, [summaries, found, query, now]);
+  const groups = [...new Set(summaries.flatMap((entry) => entry.group ?? []))].sort();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -94,16 +79,18 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
                 No saved chats yet. One is created the first time you send a
                 message.
               </p>
-            ) : !groups.length ? (
+            ) : !sections.length ? (
               <p className="px-2.5 py-2 text-2xs text-faint">
                 Nothing matches “{query}”.
               </p>
             ) : (
-              groups.map(({ bucket, entries }) => (
-                <div key={bucket} className="mb-2">
-                  <p className="px-2.5 pt-2 pb-1 text-2xs font-medium text-faint">
-                    {bucket}
-                  </p>
+              sections.map(({ kind, label, entries }) => (
+                // Only the archive starts closed.
+                <details key={`${kind}:${label}`} open={kind !== "archived"} className="group/section mb-2">
+                  <summary className="flex cursor-pointer list-none items-center gap-1 px-2.5 pt-2 pb-1 text-2xs font-medium text-faint hover:text-fg">
+                    <span className="truncate">{label}</span>
+                    <ChevronRight className="size-3 shrink-0 opacity-0 transition group-open/section:rotate-90 group-hover/section:opacity-100 group-not-open/section:opacity-100" />
+                  </summary>
                   <ul className="space-y-px">
                     {entries.map((entry) => {
                       const isActive = entry.id === conversationId;
@@ -120,6 +107,8 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
                           isActive={isActive}
                           onNavigate={onNavigate}
                           onRename={(title) => void list.rename(entry.id, title)}
+                          groups={groups}
+                          onFile={(filing) => void list.file(entry.id, filing)}
                           onExport={() => void list.download(entry.id)}
                           onDelete={async () => {
                             const gone = await list.remove(entry.id);
@@ -129,7 +118,7 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
                       );
                     })}
                   </ul>
-                </div>
+                </details>
               ))
             )}
           </div>

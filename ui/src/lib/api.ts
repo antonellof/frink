@@ -41,6 +41,8 @@ export const routes = {
   // on any other origin. See `conversations.rs`.
   conversationDelete: (id: string) =>
     `/v1/conversations/${encodeURIComponent(id)}/delete`,
+  messageDelete: (id: string, messageId: string) =>
+    `/v1/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/delete`,
   adminModels: "/admin/models",
   adminModelsLoad: "/admin/models/load",
   adminModelsUnload: "/admin/models/unload",

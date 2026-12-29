@@ -40,6 +40,10 @@ JSON lines, imports such a file, and deletes. The lines are the ones llama-serve
 web UI writes, so chats move either way; its ZIP and older JSON files are read
 too. Sound, video and tool calls are left out. A chat can be forked at any answer.
 
+A chat can be pinned, archived or put in a group from its menu. The search box
+looks in names and in messages. A message can be deleted, with everything after
+it. These need a `frink-server` of the same version or later.
+
 Both sides of a chat can be edited. **Save** keeps what was said after the edited
 turn and does not ask the model; **Send**, on a question, asks again. Either way
 the old wording stays as the version before. **Continue** makes the model write on

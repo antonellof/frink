@@ -58,6 +58,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   goes from one image of a chat to the next.
 - **Studio draws Mermaid diagrams and SVG** (#1068) that an answer contains. No
   script in one runs.
+- **Chats can be pinned, archived, grouped and searched** (#1068), and a message
+  deleted, in Studio and through `/v1/conversations`: `pinned`, `archived`,
+  `group`, `?q=` and `/messages/{message_id}/delete`.
 
 ### Fixed
 

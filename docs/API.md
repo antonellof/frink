@@ -32,9 +32,10 @@ implement it), with a message that names the field or the problem.
 | `POST /v1/cancel` | Stop a streamed generation by `request_id` (see [Cancellation](#cancellation)) |
 | `GET /v1/stream/{request_id}` · `GET /v1/stream/{request_id}/poll` | Reconnect into a resumable stream, over SSE or JSON (see [Resumable streams](#resumable-streams)) |
 | `GET /v1/cache/status` · `POST /v1/cache/rebuild` | KV pool geometry and re-split (see [Cache pools and a clean stop](#cache-pools-and-a-clean-stop)) |
-| `GET /v1/conversations` · `POST /v1/conversations` | Server-side transcripts: list newest first, or create |
-| `GET /v1/conversations/{conversation_id}` · `POST /v1/conversations/{conversation_id}` | Read one with its messages, or rename, retarget and append |
+| `GET /v1/conversations` · `POST /v1/conversations` | Server-side transcripts: list newest first (`?q=` lists those that contain the words), or create |
+| `GET /v1/conversations/{conversation_id}` · `POST /v1/conversations/{conversation_id}` | Read one with its messages, or rename, retarget, append, pin, archive and group |
 | `POST /v1/conversations/{conversation_id}/delete` | Delete. A POST suffix, because the CORS allow-list is `GET, POST` |
+| `POST /v1/conversations/{conversation_id}/messages/{message_id}/delete` | Delete a message and every message below it; answers the conversation that is left |
 | `POST /v1/admin/prepare-stop` | Close admission, seal the accounting, write the receipt |
 | `POST /slots/{id_slot}?action=save\|restore\|erase` | llama.cpp's slot save/restore. Needs `--slot-save-path` and `FRINK_PREFIX_CACHE_ENTRIES` (see [Slot save and restore](#slot-save-and-restore)) |
 | `GET /slots` | llama.cpp's live slot listing, one entry per continuous-batcher seat under `-np N`. Refused without seats, and under `--no-slots` |
@@ -2290,6 +2291,8 @@ Fields the sections above do not cover.
 | `/v1/score` | `text_1`, `text_2` | The two sides, each a string or a list of strings |
 | `GET /v1/stream/{request_id}` | `?last_event_id=` | The `Last-Event-ID` header for a client that cannot set one; the header wins |
 | `/v1/conversations`, `/v1/conversations/{conversation_id}` | `title`, `model`, `head_id` | `head_id` is the message the client has selected, which must be in the conversation; `""` clears it. In an update, a field left out keeps its value |
+| `/v1/conversations`, `/v1/conversations/{conversation_id}` | `pinned`, `archived`, `group` | Where the conversation is kept. `group` is a name of at most 60 characters, and `""` takes it out of one. They do not change `updated_at`, and are left out of an answer when off |
+| `GET /v1/conversations` | `q` (in the query) | Words, in any case: the title, or one message, has to contain all of them. A match in a message comes with a `snippet` of it |
 | `/v1/conversations` | `messages` | The first messages, in the shape `append` takes |
 | `/v1/conversations/{conversation_id}` | `append` | Messages to add. Each has an `id` new to the conversation and a `role`, and may have `parent_id` (the message it follows), `content`, `reasoning_content`, `reasoning_ms` and `metadata` |
 

@@ -72,6 +72,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | [`GET /v1/conversations`](managing.md#conversations), `POST /v1/conversations` | Conversations kept by the server |
 | `GET /v1/conversations/{conversation_id}`, `POST /v1/conversations/{conversation_id}` | One of them |
 | `POST /v1/conversations/{conversation_id}/delete` | Deletes one |
+| `POST /v1/conversations/{conversation_id}/messages/{message_id}/delete` | Deletes a message and what is below it |
 | [`GET /v1/cache/status`](managing.md#before-stopping), `POST /v1/cache/rebuild` | The memory shared by requests |
 | [`POST /v1/admin/prepare-stop`](managing.md#before-stopping) | Lets answers finish before a stop |
 

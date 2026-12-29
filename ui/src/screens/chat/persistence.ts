@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ExportedMessageRepository,
   type AssistantRuntime,
@@ -10,6 +10,7 @@ import {
   CONVERSATIONS_CHANGED,
   createConversation,
   deleteConversation,
+  deleteMessage,
   getConversation,
   hasWork,
   initialTitle,
@@ -29,6 +30,7 @@ import {
   type EntryDecision,
 } from "@/lib/entry-state";
 import { useLatest } from "@/lib/use-latest";
+import type { TurnActions } from "@/screens/chat/turn-context";
 
 // Where the transcript lives.
 //
@@ -160,9 +162,9 @@ export type Transcript = {
   open: (id: string) => void;
   newChat: () => void;
   remove: (id: string) => void;
-  /** Copy the open chat up to a message, and open the copy. `null` while
-   * the chat is not one the server has. */
-  fork: ((messageId: string) => Promise<void>) | null;
+  /** What can be done with the open chat's turns. `null` while the chat is
+   * not one the server has. */
+  turns: TurnActions | null;
   /** Take up the declined conversation after all. */
   resumeStale: () => void;
   /** Drop the offer without taking it. */
@@ -452,6 +454,20 @@ export function useTranscript(
     [depsRef],
   );
 
+  const removeTurn = useCallback(
+    async (messageId: string) => {
+      const s = sync.current;
+      const id = s.conversationId;
+      if (!id) return;
+      if (!s.stored.has(messageId)) throw new Error("That message is not saved yet. Try again.");
+      await deleteMessage(id, messageId);
+      // The server says which branch is left open.
+      if (s.conversationId === id) await load(id);
+    },
+    [load],
+  );
+  const turns = useMemo<TurnActions>(() => ({ fork, remove: removeTurn }), [fork, removeTurn]);
+
   /**
    * Apply an entry decision.
    *
@@ -675,7 +691,7 @@ export function useTranscript(
     open: (id) => depsRef.current.onRoute(id),
     newChat,
     remove: (id) => void remove(id),
-    fork: mode === "server" && current ? fork : null,
+    turns: mode === "server" && current ? turns : null,
     resumeStale,
     dismissStale,
     onReturnedAfterAway,

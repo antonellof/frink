@@ -130,10 +130,13 @@ The server can keep conversations, one file each, in
 | Route | Body | What it does |
 |---|---|---|
 | `GET /v1/conversations` | | Lists them, newest first |
+| `GET /v1/conversations?q=rome+hotel` | | Lists those that contain both words, with a `snippet` |
 | `POST /v1/conversations` | `{"title": "Trip"}` | Makes one |
 | `GET /v1/conversations/{conversation_id}` | | Reads one, with its messages |
 | `POST /v1/conversations/{conversation_id}` | `{"title": "…", "append": […]}` | Renames it, or adds messages |
 | `POST /v1/conversations/{conversation_id}/delete` | | Deletes it |
+| `POST /v1/conversations/{conversation_id}` | `{"pinned": true, "group": "Trips"}` | Files it; `archived` too |
+| `POST /v1/conversations/{conversation_id}/messages/{message_id}/delete` | | Deletes a message and what is below it |
 
 A chat request with that id in `session_id` adds its answer to it.
 

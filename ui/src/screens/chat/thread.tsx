@@ -35,11 +35,11 @@ import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, type ComposerProps } from "@/screens/chat/composer";
 import { EditComposer } from "@/screens/chat/edit-composer";
-import { ForkButton } from "@/screens/chat/fork";
 import { GalleryContext } from "@/screens/chat/gallery-context";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
+import { TurnButtons } from "@/screens/chat/turn-actions";
 import {
   canContinue,
   continuationRun,
@@ -298,6 +298,7 @@ const UserMessage: FC = () => (
           </Button>
         </ActionBarPrimitive.Edit>
       </ActionBarPrimitive.Root>
+      <TurnButtons />
     </div>
   </MessagePrimitive.Root>
 );
@@ -355,7 +356,7 @@ const AssistantMessage: FC = () => {
             </ActionBarPrimitive.Reload>
             <RegenerateWith />
             <TextActions />
-            <ForkButton />
+            <TurnButtons canFork />
             <Button
               variant="ghost"
               size="iconSm"
