@@ -34,9 +34,9 @@ pub mod routes;
 pub mod usage;
 
 pub use admin::{
-    CancelResponse, DownloadRequest, LoadModelRequest, ModelEntry, ModelState, ModelsResponse,
-    ProgressState, RecentRequest, StatsResponse, TaskAccepted, TaskKind, TaskProgress, TaskStatus,
-    TaskView, TasksResponse, UnloadResponse,
+    CancelResponse, DownloadRequest, HostResponse, LoadModelRequest, ModelEntry, ModelState,
+    ModelsResponse, ProgressState, RecentRequest, StatsResponse, TaskAccepted, TaskKind,
+    TaskProgress, TaskStatus, TaskView, TasksResponse, UnloadResponse,
 };
 pub use cancel::{
     CancelGenerationRequest, CancelGenerationResponse, ChatControlRequest, ChatControlResponse,
@@ -46,4 +46,4 @@ pub use lifecycle::{ServerReady, READY_EVENT};
 pub use lora::{LoraAdapterInfo, LoraApplyResponse, LoraScaleRequest};
 pub use progress::{RateEstimator, RateReport};
 pub use request_id::next_request_id;
-pub use usage::{CompletionTokensDetails, Usage};
+pub use usage::{CompletionTokensDetails, PromptProgress, Usage};

@@ -15,6 +15,12 @@ export function fmtInt(v: unknown): string {
   return isNum(v) ? Math.round(v).toLocaleString() : UNKNOWN;
 }
 
+/** `1.2M`, `35K`: for a count nobody needs to the last digit. */
+export function fmtCount(v: unknown): string {
+  if (!isNum(v)) return UNKNOWN;
+  return v.toLocaleString("en", { notation: "compact", maximumFractionDigits: v < 1e6 ? 0 : 1 });
+}
+
 export function fmtNum(v: unknown, digits = 1): string {
   return isNum(v) ? v.toFixed(digits) : UNKNOWN;
 }

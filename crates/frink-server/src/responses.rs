@@ -770,6 +770,9 @@ fn to_chat_request(
         reasoning_budget_message: req.reasoning_budget_message.clone(),
         // The route takes a chat completion's id, which this wire never says.
         reasoning_control: None,
+        // This wire has no chunk to carry them.
+        return_progress: None,
+        timings_per_token: None,
         reasoning_format: req.reasoning_format,
         logprobs: None,
         top_logprobs: None,

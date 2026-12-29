@@ -185,6 +185,7 @@ fn base(temperature: f32, seed: u64) -> GenerationParams {
         grammar_type: GrammarType::User,
         cancel: None,
         serving: None,
+        live: None,
         ignore_eos: false,
         reasoning_budget: crate::reasoning_budget::ReasoningBudget::Unrestricted,
         lora: None,

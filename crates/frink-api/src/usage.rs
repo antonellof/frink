@@ -191,6 +191,19 @@ impl Usage {
     }
 }
 
+/// How far a prompt has got: llama.cpp's `prompt_progress`, on the chunks
+/// of a stream sent with `return_progress: true`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptProgress {
+    /// Tokens in the prompt.
+    pub total: usize,
+    /// Those an earlier request had computed.
+    pub cache: usize,
+    /// Those done so far, the cached ones included.
+    pub processed: usize,
+    pub time_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

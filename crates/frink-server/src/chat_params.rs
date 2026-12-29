@@ -177,6 +177,7 @@ impl ChatCompletionRequest {
             // the request body cannot name its own cancel token.
             cancel: None,
             serving: None,
+            live: None,
             ignore_eos: model.request.ignore_eos(self.ignore_eos),
             // The number only; it is tokenized against the checkpoint
             // at `run_generation_emit`, beside `stop_token_ids`.

@@ -1,4 +1,4 @@
-//! How much memory the host actually has free, and whether a model fits.
+//! What the host is, how much memory it has free, and whether a model fits.
 //!
 //! Lives here rather than in a binary because both `frink-cli` and
 //! `frink-server` need the same answer, and two copies of a
@@ -33,6 +33,64 @@ pub fn available_bytes() -> Option<u64> {
     {
         None
     }
+}
+
+/// One `sysctl` value as text, or `None` where there is none.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &str) -> Option<String> {
+    let out = std::process::Command::new("sysctl")
+        .args(["-n", name])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// The memory this machine has, used or not.
+pub fn total_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    return sysctl("hw.memsize")?.parse().ok();
+    #[cfg(not(target_os = "macos"))]
+    crate::residency::host_phys_ram_bytes()
+}
+
+/// The processor's own name, as its maker writes it.
+pub fn processor_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return sysctl("machdep.cpu.brand_string");
+    #[cfg(not(target_os = "macos"))]
+    parse_cpuinfo_name(&std::fs::read_to_string("/proc/cpuinfo").ok()?)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn parse_cpuinfo_name(cpuinfo: &str) -> Option<String> {
+    let line = cpuinfo.lines().find(|l| l.starts_with("model name"))?;
+    let name = line.split_once(':')?.1.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Bytes this user may still write to the disk that holds `path`.
+#[cfg(unix)]
+pub fn free_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stat` is writable room for the
+    // one struct the call fills. It is read only when the call says it did.
+    let stat = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    // The two fields are 32 bits wide on some systems.
+    #[allow(clippy::unnecessary_cast)]
+    (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+pub fn free_disk_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
 }
 
 /// Free plus inactive pages from `vm_stat` output, in bytes.
@@ -122,6 +180,32 @@ pub fn derived_copy_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_processor_is_named_by_its_first_core() {
+        let two =
+            "processor\t: 0\nmodel name\t: Some CPU @ 3 GHz\nprocessor\t: 1\nmodel name\t: other\n";
+        assert_eq!(parse_cpuinfo_name(two).as_deref(), Some("Some CPU @ 3 GHz"));
+        assert_eq!(parse_cpuinfo_name("processor\t: 0\nmodel name\t:\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_is_measured_and_a_path_that_is_not_there_is_not() {
+        let here = free_disk_bytes(std::path::Path::new(".")).expect("the build's own disk");
+        assert!(here > 1 << 20, "{here}");
+        assert_eq!(
+            free_disk_bytes(std::path::Path::new("/no/such/place")),
+            None
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_is_available_is_part_of_what_there_is() {
+        let total = total_bytes().expect("a size");
+        assert!(total >= available_bytes().expect("a share of it"));
+    }
 
     const GB: u64 = 1024 * 1024 * 1024;
 

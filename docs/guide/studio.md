@@ -23,19 +23,27 @@ elsewhere, start it with `FRINK_BACKEND=http://host:port npm run dev`.
 
 ## Chat
 
-Answers show their speed. `+`, a paste or a drop attaches text files, and pictures
+Answers show their speed, and a long prompt how far it has been read. `+`, a paste or a drop attaches text files, and pictures
 when the model reads them. Conversations are kept by the server.
 
 ## Models
 
 ![The Models screen](../assets/studio-models.webp)
 
-The models in the server's folder: load, unload, download and remove them.
+**Your models** are the ones in the server's folder. Load one, or unload it to give
+the memory back.
+
+**Explore** searches Hugging Face, or takes a link to a model there. Each model shows
+its size, whether it fits in the server's memory, and the best build for it. *Est.
+tok/s* appears once a model has answered on this machine: it is judged by that speed
+and the size of the file, so it is a rough guide. The search goes from your browser to
+Hugging Face, which sees the words and nothing of your chats.
 
 ## Activity and Connect
 
 Activity lists the requests this server has answered, from any client. Connect has
-the address and ready-made code for the model that is loaded.
+the settings for Claude Code, Codex, OpenCode and other tools, and ready-made code,
+filled in with this server's address and model.
 
 ![The Activity screen](../assets/studio-activity.webp)
 

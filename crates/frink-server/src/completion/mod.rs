@@ -63,7 +63,7 @@ pub(crate) mod infill;
 mod schema_tests;
 mod serve;
 mod unsupported;
-mod wire;
+pub(crate) mod wire;
 
 use serve::{serve, Arrival, CompletionPrompt};
 use unsupported::UNSUPPORTED;

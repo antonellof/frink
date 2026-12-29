@@ -646,7 +646,7 @@ fn prefill_slot(decoder: &Decoder, tokens: Vec<usize>) -> SlotPayload {
         layer.forbid_eviction();
     }
     let pending_logits =
-        crate::generate::forward_prompt_batch(decoder, &tokens, 0, &mut layers, true);
+        crate::generate::forward_prompt_batch(decoder, &tokens, 0, &mut layers, true, &|_| ());
     #[cfg(feature = "metal")]
     decoder.sync_metal_attn_kv_to_host(&mut layers);
     SlotPayload {

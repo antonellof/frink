@@ -223,9 +223,12 @@ impl Kv {
         decoder: &Decoder,
         tokens: &[usize],
         host_kv: bool,
+        done: &dyn Fn(usize),
     ) -> Vec<f32> {
         match self {
-            Kv::Contiguous(caches) => forward_prompt_batch(decoder, tokens, 0, caches, host_kv),
+            Kv::Contiguous(caches) => {
+                forward_prompt_batch(decoder, tokens, 0, caches, host_kv, done)
+            }
             Kv::Paged(lease) => {
                 // Skip whatever the radix tree already computed. Those
                 // positions are already in the block table with their

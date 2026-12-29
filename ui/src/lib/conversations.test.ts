@@ -423,7 +423,7 @@ test("the thought's duration is stored once, as a column, and comes back where i
           role: "assistant",
           content: [{ type: "reasoning", text: "Hmm" }],
           status: { type: "incomplete", reason: "cancelled" },
-          metadata: { custom: { thought: { state: "thinking", startedAt: 5 } } },
+          metadata: { custom: { live: { rate: 4 }, thought: { state: "thinking", startedAt: 5 } } },
         },
       },
       {

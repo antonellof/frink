@@ -13,7 +13,7 @@ breaking first and showing you.
 ## Screens
 
 Captured in the dark theme at 2160 by 1350 from a real `frink-server` on Apple Metal,
-serving Gemma 4 E2B Q4_0 and then Qwen2.5-VL-3B Q4_K_M. Nothing is mocked; the timings
+serving Gemma 4 E2B Q4_0. Nothing is mocked; the timings
 under each answer are the server's own usage numbers.
 
 **Chat.** One model selector, conversations addressed by URL, and the
@@ -34,6 +34,10 @@ loads another model and answers again. The ring in the header is how much of the
 context the chat fills. A chat can have a system prompt of its own, which is kept
 with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
 and sends nothing.
+
+Before the first word of an answer, a prompt of 1,000 tokens or more shows how many
+are being read, and how far it is where the server reports steps. While the answer
+is written its speed is under it.
 
 While a model thinks, **Answer now** ends the thought and has it answer.
 
@@ -73,10 +77,17 @@ the model changes; the system prompt stays.
 
 <img src="../docs/assets/studio-chat.webp" alt="Chat" width="100%" />
 
-**Models.** The inventory the server can see, with the loaded checkpoint
-marked and those that read images named. It loads, unloads, installs and
-removes. Press a name for its details. A star puts a model first in the chat's
-menu and the eye takes it out; both are kept in this browser.
+**Models.** *Your models* are the ones the server can see, the loaded one first and
+those that read images named. Press a name for its details. A star puts a model
+first in the chat's menu and the eye takes it out; both are kept in this browser.
+
+*Explore* lists models on Hugging Face, asked for by the browser and only while the
+page is open. The picks are the largest of the popular ones that this server has an
+engine for and room for (`GET /admin/host`). The best build is the finest that fits,
+up to 8 bits. A speed is an estimate from the fastest answers this machine has given:
+the bytes read per second on the model nearest in size, over the bytes a token reads.
+Without an answer there is none. Files inside a folder of a repo cannot be
+downloaded, since the server saves by bare name.
 
 <img src="../docs/assets/studio-models.webp" alt="Models" width="100%" />
 
@@ -85,8 +96,9 @@ id the response carried, with the counters and sparklines above it.
 
 <img src="../docs/assets/studio-activity.webp" alt="Activity" width="100%" />
 
-**Connect.** The base URL and key this app uses, and snippets for curl
-and the OpenAI SDK filled in from the model the server reports right
+**Connect.** The base URL and key this app uses, the settings that point
+Claude Code, Codex, OpenCode and other tools at this server, and snippets for
+curl and the OpenAI SDK, all filled in from the model the server reports right
 now. The image server's address is set here too.
 
 <img src="../docs/assets/studio-connect.webp" alt="Connect" width="100%" />

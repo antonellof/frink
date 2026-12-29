@@ -9,7 +9,7 @@
  * choice or the system's. No component below hard-codes a colour, so the two themes
  * cannot drift apart. `lib/theme.test.ts` asserts that: the two blocks
  * must define the same key set, every `--color-*` must point at a token
- * that exists, and the neutral ramp must be provably hueless.
+ * that exists, and the neutral ramp must stay close to grey.
  *
  * No web fonts: the binary carries the UI, and a font file is 40-100 KB
  * of it. The system stack is also the only stack that needs no network at
@@ -18,26 +18,22 @@
  * Four rules the rest of the app is built on. They are written down
  * because a rule nobody can quote is a rule that drifts:
  *
- *   COLOUR. There is no brand hue. The neutral ramp is zero-chroma and
- *     the ONLY chromatic tokens in the file are `ok`, `warn` and `err`.
- *     That is deliberate: chroma now means one thing, "something is
- *     wrong or something finished", so a red badge cannot be mistaken
- *     for decoration. Nothing may add a fourth hue without answering
- *     what state it names.
+ *   COLOUR. One brand hue, the blue of the logo, and three states. The
+ *     neutral ramp leans towards that blue and stays quiet; `--ink` is the
+ *     blue itself. `ok`, `warn` and `err` each name a STATE and are never
+ *     decoration, so nothing else may be green, amber or red.
  *
- *   EMPHASIS, since no hue carries it. Four levers, in order of volume:
- *     INK (`--ink`, a solid near-black fill in light and near-white in
- *     dark) for the one primary action in a view; WEIGHT (500 for a
- *     selected row or a label, 600 for a title, never bold) for "you are
- *     here"; SURFACE (raised / inset / sunken behind a hairline) for
- *     grouping and selection; CONTRAST (`fg` / `muted` / `faint`) for
- *     rank inside a block. `--ink` IS `--fg`; the separate name exists so
- *     that "this is the loudest thing on the screen" is a decision a
- *     component states rather than one it borrows from a text colour.
+ *   EMPHASIS. Four levers, in order of volume: INK (a solid fill for the
+ *     one primary action in a view, and the text of the row you are on);
+ *     WEIGHT (500 for a selected row or a label, 600 for a title, never
+ *     bold); SURFACE (raised / inset / sunken behind a hairline) for
+ *     grouping and selection; CONTRAST (`fg` / `muted` / `faint`) for rank
+ *     inside a block.
  *
- *   TYPE. One scale, six steps, no arbitrary sizes in components.
+ *   TYPE. One scale, seven steps, no arbitrary sizes in components.
  *     2xs 11 · xs 12 · sm 14 (the UI default) · base 15 (prose) ·
- *     lg 17 (titles) · xl 20. Plus `code` 13 for monospace blocks.
+ *     lg 17 (section titles, in monospace) · xl 20 · 2xl 28 (the page's
+ *     own title, in monospace). Plus `code` 13 for monospace blocks.
  *     Before this, `text-[0.6875rem]` appeared 23 times in the app — one
  *     magic number restated 23 times, which is this repo's dominant
  *     defect shape wearing a stylesheet.
@@ -50,26 +46,26 @@
  */
 
 :root {
-  /* The neutral ramp. Zero chroma, by rule and by test. */
-  --bg: oklch(0.985 0 0);
+  /* The neutral ramp: near grey, by rule and by test. */
+  --bg: oklch(0.985 0.004 230);
   --bg-raised: oklch(1 0 0);
-  --bg-sunken: oklch(0.971 0 0);
-  --bg-inset: oklch(0.949 0 0);
-  --border: oklch(0.909 0 0);
-  --border-strong: oklch(0.833 0 0);
-  --fg: oklch(0.205 0 0);
-  --fg-muted: oklch(0.478 0 0);
-  --fg-faint: oklch(0.598 0 0);
+  --bg-sunken: oklch(0.968 0.007 230);
+  --bg-inset: oklch(0.944 0.011 230);
+  --border: oklch(0.9 0.013 230);
+  --border-strong: oklch(0.82 0.02 230);
+  --fg: oklch(0.22 0.03 238);
+  --fg-muted: oklch(0.46 0.032 238);
+  --fg-faint: oklch(0.56 0.03 238);
 
-  /* Ink — emphasis as a fill rather than as a hue. */
-  --ink: oklch(0.205 0 0);
-  --ink-hover: oklch(0.318 0 0);
+  /* Ink: the logo's blue, the loudest thing on a page. */
+  --ink: oklch(0.47 0.088 228);
+  --ink-hover: oklch(0.41 0.08 230);
   --on-ink: oklch(1 0 0);
 
-  /* Selection, and the one soft neutral a "chosen" row sits on. */
-  --select: oklch(0.884 0 0);
+  /* Selection, and the one soft fill a "chosen" row sits on. */
+  --select: oklch(0.885 0.04 215);
 
-  /* The only chroma in this file. Each one names a STATE. */
+  /* Each one names a STATE. */
   --ok: oklch(0.546 0.124 154);
   --ok-soft: oklch(0.955 0.03 154);
   --warn: oklch(0.566 0.124 74);
@@ -82,23 +78,21 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: oklch(0.178 0 0);
-  --bg-raised: oklch(0.216 0 0);
-  --bg-sunken: oklch(0.152 0 0);
-  --bg-inset: oklch(0.262 0 0);
-  --border: oklch(0.301 0 0);
-  --border-strong: oklch(0.408 0 0);
-  --fg: oklch(0.962 0 0);
-  --fg-muted: oklch(0.719 0 0);
-  --fg-faint: oklch(0.586 0 0);
+  --bg: oklch(0.185 0.028 235);
+  --bg-raised: oklch(0.23 0.032 240);
+  --bg-sunken: oklch(0.163 0.026 238);
+  --bg-inset: oklch(0.283 0.036 241);
+  --border: oklch(0.325 0.035 240);
+  --border-strong: oklch(0.43 0.04 238);
+  --fg: oklch(0.962 0.008 230);
+  --fg-muted: oklch(0.755 0.026 235);
+  --fg-faint: oklch(0.64 0.032 237);
 
-  /* Ink inverts with the page: the loudest fill is always the one
-   * furthest from the background, which in the dark is white. */
-  --ink: oklch(0.962 0 0);
-  --ink-hover: oklch(0.865 0 0);
-  --on-ink: oklch(0.178 0 0);
+  --ink: oklch(0.79 0.1 215);
+  --ink-hover: oklch(0.86 0.075 213);
+  --on-ink: oklch(0.185 0.028 235);
 
-  --select: oklch(0.345 0 0);
+  --select: oklch(0.36 0.055 225);
 
   --ok: oklch(0.762 0.143 158);
   --ok-soft: oklch(0.276 0.045 158);
@@ -156,6 +150,8 @@
   --text-lg--line-height: 1.4;
   --text-xl: 1.25rem;
   --text-xl--line-height: 1.35;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 1.25;
 
   /* One radius, four derived steps, so "rounded like the rest of it" is
    * a decision made once. sm 6 · md 8 · lg 10 · xl 14 · 2xl 20. */
@@ -194,8 +190,7 @@
     line-height: 1.5;
   }
 
-  /* Keyboard focus stays visible everywhere. With no accent hue the ring
-   * is ink, which is the highest-contrast outline either theme has. */
+  /* Keyboard focus stays visible everywhere. */
   :focus-visible {
     outline: 2px solid var(--ink);
     outline-offset: 2px;
@@ -258,14 +253,11 @@
   .aui-md li > ol {
     @apply mt-1;
   }
-  /* A link has no hue to be recognised by, so the underline carries it:
-   * always present, thickened on hover rather than switched on. One rule
-   * for prose links and for the inline links in the chrome — the two used
-   * to be an accent colour each and would now be two copies of a
-   * five-utility string that has to stay in step. */
+  /* A link is underlined always, so it is told by more than its hue. One rule
+   * for prose links and for the inline links in the chrome. */
   .link,
   .aui-md a {
-    @apply font-medium text-fg underline decoration-line-strong decoration-2 underline-offset-2 hover:decoration-fg;
+    @apply font-medium text-ink underline decoration-ink/40 decoration-2 underline-offset-2 hover:decoration-ink;
   }
   .aui-md blockquote {
     @apply border-l-2 border-line-strong pl-3 text-muted italic;
@@ -312,7 +304,7 @@
   .aui-md .aui-code-run pre {
     @apply m-0 rounded-none border-0;
   }
-  /* Code by weight and contrast: chroma is kept for states. */
+  /* Code by weight and contrast: the green and red are kept for states. */
   .aui-md .hljs-comment,
   .aui-md .hljs-quote {
     @apply text-faint italic;

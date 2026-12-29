@@ -357,7 +357,7 @@ fn a_fork_predicts_exactly_what_the_original_predicts() {
         )
         .expect("the store is large enough"),
     );
-    let _ = kv.prefill(&decoder, &tokens, false);
+    let _ = kv.prefill(&decoder, &tokens, false, &|_| ());
     let Kv::Paged(lease) = kv else { unreachable!() };
 
     let mut fork = Kv::Paged(lease.fork().expect("the store has room"));
@@ -409,7 +409,7 @@ fn a_fork_shares_the_full_pages_and_copies_only_the_ragged_tail() {
         )
         .expect("the store is large enough"),
     );
-    let _ = kv.prefill(&decoder, &tokens, false);
+    let _ = kv.prefill(&decoder, &tokens, false, &|_| ());
     let Kv::Paged(lease) = kv else { unreachable!() };
     assert_eq!(
         lease.caches[0].seq_len(),
@@ -476,7 +476,7 @@ fn the_copied_tail_page_holds_the_same_keys_as_the_original() {
         )
         .expect("the store is large enough"),
     );
-    let _ = kv.prefill(&decoder, &tokens, false);
+    let _ = kv.prefill(&decoder, &tokens, false, &|_| ());
     let Kv::Paged(lease) = kv else { unreachable!() };
 
     let fork = lease.fork().expect("the store has room");
@@ -537,7 +537,7 @@ fn forks_return_every_page_they_took_and_no_more() {
             )
             .unwrap(),
         );
-        let _ = kv.prefill(&decoder, &tokens, false);
+        let _ = kv.prefill(&decoder, &tokens, false, &|_| ());
         let Kv::Paged(lease) = kv else { unreachable!() };
         let forks: Vec<PagedLease> = (0..3).map(|_| lease.fork().expect("room")).collect();
         assert_eq!(forks.len(), 3);
@@ -614,7 +614,7 @@ fn a_fork_that_cannot_be_taken_returns_the_pages_it_took() {
         )
         .expect("sized to exactly one request"),
     );
-    let _ = kv.prefill(&decoder, &tokens, false);
+    let _ = kv.prefill(&decoder, &tokens, false, &|_| ());
     let Kv::Paged(lease) = kv else { unreachable!() };
 
     assert_eq!(config.store.free_groups(), 0, "the store should be full");

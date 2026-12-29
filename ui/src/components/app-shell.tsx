@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router";
-import { Keyboard, PanelLeft, SquarePen, X } from "lucide-react";
-import { SCREENS } from "@/lib/screens";
+import { BookOpen, Keyboard, PanelLeft, Settings, SquarePen, X } from "lucide-react";
+import { DOCS_URL, SCREENS } from "@/lib/screens";
 import { HealthPill } from "@/components/health-pill";
 import { ConversationRail } from "@/components/conversation-rail";
 import { FrinkWordmark } from "@/components/logo";
@@ -12,20 +12,21 @@ import { useHealth } from "@/lib/use-health";
 import { useSwipe } from "@/lib/use-swipe";
 import { cn } from "@/lib/utils";
 
-/** The management screens; Chat is the sidebar's main body, not a row. */
+/** The management screens. Chat is the sidebar's main body, and Settings
+ * the gear at its foot. */
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <nav aria-label="Screens" className="flex flex-col gap-0.5">
-      {SCREENS.filter((s) => s.to !== "/ui/chat").map(({ to, label, icon: Icon }) => (
+      {SCREENS.filter((s) => s.to !== "/ui/chat" && s.to !== "/ui/settings").map(({ to, label, icon: Icon }) => (
         <NavLink
           key={to}
           to={to}
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
-              "group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors",
+              "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
               isActive
-                ? "bg-inset font-medium text-fg"
+                ? "bg-inset font-medium text-ink"
                 : "text-muted hover:bg-inset/60 hover:text-fg",
             )
           }
@@ -35,7 +36,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
               <Icon
                 className={cn(
                   "size-4 shrink-0",
-                  isActive ? "text-fg" : "text-faint group-hover:text-muted",
+                  isActive ? "text-ink" : "text-faint group-hover:text-muted",
                 )}
               />
               <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -57,8 +58,8 @@ function NewChatLink({ onNavigate }: { onNavigate?: () => void }) {
       to="/ui/chat"
       onClick={onNavigate}
       className={cn(
-        "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
-        onNewChat ? "bg-inset font-medium text-fg" : "text-fg hover:bg-inset/60",
+        "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
+        onNewChat ? "bg-inset font-medium text-ink" : "text-fg hover:bg-inset/60",
       )}
     >
       <SquarePen className="size-4 shrink-0" />
@@ -66,6 +67,8 @@ function NewChatLink({ onNavigate }: { onNavigate?: () => void }) {
     </NavLink>
   );
 }
+
+const footLink = "rounded-md p-1.5 text-faint hover:bg-inset hover:text-fg";
 
 const SIDEBAR_KEY = "frink.studio.sidebar";
 
@@ -168,8 +171,28 @@ export function AppShell() {
       <ConversationRail onNavigate={() => setDrawer(false)} />
       <div className="mt-auto space-y-2 border-t border-line pt-3">
         <HealthPill state={health} />
-        <div className="flex items-center justify-between">
+        <div className="flex items-center gap-0.5">
           <ThemeSwitch />
+          <span className="flex-1" />
+          <a
+            href={DOCS_URL}
+            target="_blank"
+            rel="noreferrer"
+            className={footLink}
+            aria-label="Documentation"
+            title="Documentation"
+          >
+            <BookOpen className="size-4" />
+          </a>
+          <NavLink
+            to="/ui/settings"
+            onClick={() => setDrawer(false)}
+            className={({ isActive }) => cn(footLink, isActive && "bg-inset text-ink")}
+            aria-label="Settings"
+            title="Settings"
+          >
+            <Settings className="size-4" />
+          </NavLink>
           <button
             type="button"
             onClick={() => setShortcuts(true)}

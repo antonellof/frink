@@ -121,6 +121,26 @@ test("a resumable request asks the server for a replay buffer and names itself",
   assert.equal(calls.length, 1, "a completed stream needs no recovery");
 });
 
+test("progress and speed are told apart from the answer", async () => {
+  const progress = { total: 4000, cache: 0, processed: 1000, time_ms: 5 };
+  responders = [
+    async () =>
+      sse(
+        chunk(0, "", { request_id: "chatcmpl-1", prompt_progress: progress }),
+        chunk(1, "hello", { timings: { predicted_n: 9, predicted_per_second: 30 } }),
+        finalChunk(2),
+      ),
+  ];
+  const sink = collect();
+  const seen: unknown[] = [];
+  await streamChat(
+    { model: "m", messages: [{ role: "user", content: "hi" }] },
+    { onToken: sink.onToken, onProgress: (p) => seen.push(p), onRate: (r) => seen.push(r) },
+  );
+  assert.deepEqual(seen, [progress, 30]);
+  assert.equal(sink.text(), "hello");
+});
+
 test("a reasoning model's thinking arrives on its own channel, not as answer text", async () => {
   // The bug this covers: the client typed the delta as `{ content }`
   // only, so every `reasoning_content` frame was dropped. On an R1
