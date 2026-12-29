@@ -209,6 +209,13 @@ async fn every_choice_of_one_request_continues_the_prompt() {
 /// private loop answers each: rows of different lengths, joining and
 /// leaving, forked choices, and drafts taken back.
 ///
+/// Two requests at a time, so that no step is wider than the few-row
+/// kernels take (`frink_metal::few_row::ROWS_MAX`, 16: two requests, two
+/// choices, a token and three drafts). The GEMM that wider steps run
+/// rounds to `half`, which moved these logits by 0.0015 where the two best
+/// tokens were 0.0010 apart. `tests/metal_multi_seq.rs` holds logits to a
+/// tolerance instead.
+///
 /// Sabotage: in `speculate::truncate`, shorten the host's caches without
 /// the device's; red.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -243,19 +250,21 @@ async fn the_batch_decodes_on_the_device_and_answers_as_the_private_loop() {
                 },
             );
             let app = app_with(&decoder, false, Some(batcher));
-            let running: Vec<_> = prompts
-                .iter()
-                .map(|&p| {
+            for first in [0, 2] {
+                let running = [first, first + 1].map(|i| {
                     let app = app.clone();
-                    tokio::spawn(async move { choices(&app, p, 2).await })
-                })
-                .collect();
-            for (i, r) in running.into_iter().enumerate() {
-                for (c, text) in r.await.unwrap().iter().enumerate() {
-                    assert_eq!(
-                        *text, alone[i],
-                        "speculate {speculate}, round {round}, request {i}, choice {c}"
-                    );
+                    (
+                        i,
+                        tokio::spawn(async move { choices(&app, prompts[i], 2).await }),
+                    )
+                });
+                for (i, r) in running {
+                    for (c, text) in r.await.unwrap().iter().enumerate() {
+                        assert_eq!(
+                            *text, alone[i],
+                            "speculate {speculate}, round {round}, request {i}, choice {c}"
+                        );
+                    }
                 }
             }
         }
