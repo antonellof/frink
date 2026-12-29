@@ -35,7 +35,7 @@ Both must have the same vocabulary. `--draft-max` is how many tokens are propose
 in one step, 3 by default.
 
 A DFlash or DSpark draft is a model made to draft for one other model. It is used
-the same way, and recognised from its file.
+the same way, and recognised from its file. Muse Glimmer has one, for example.
 
 An EAGLE-3 draft is made for one model too, and much smaller. Name its type:
 

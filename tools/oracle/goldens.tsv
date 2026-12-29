@@ -266,6 +266,7 @@ fixtures/decode_steps/deepseek41_long_227_3.txt decode REF_DECODE_STEPS=32 REF_L
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 4 @GRAPH
+fixtures/dflash/muse_glimmer_draft.txt dflash $F/muse_glimmer_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 6 @GRAPH
 fixtures/dflash/dflash1_biased_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_biased_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_gated_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_gated_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_softcap_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_softcap_draft_tiny.gguf 4 4 @GRAPH
