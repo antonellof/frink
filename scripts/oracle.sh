@@ -84,14 +84,6 @@ fi
 note ""
 
 bash tools/oracle/llama_build.sh "$REF" "$WORK"
-# TEMPORARY (#1086): every intermediate of two prefills against libllama's.
-c++ -std=c++17 -O2 tools/oracle/zz_dump.cpp -I"$WORK/src/include" -I"$WORK/src/ggml/include" \
-  -L"$WORK/build/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$WORK/build/bin" -o "$WORK/zz_dump"
-for l in "" 1; do
-  echo "DIAG == rounded log1pf: ${l:-no}"
-  env ${l:+ZZ_LOG1P=1} cargo test -p frink-models --test qwen4exp_graphs zz_diag 2>&1 | grep DIAG || true
-done
-exit 1
 PYTHONPATH="$WORK/src/gguf-py" python3 tools/oracle/check_quant.py
 cargo build --release -p frink-cli
 

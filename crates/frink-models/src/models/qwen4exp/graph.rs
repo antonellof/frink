@@ -48,7 +48,6 @@ pub(super) fn forward(
             }
             _ => unreachable!("new_state builds each layer's own kind"),
         };
-        frink_core::ggml_f32::zz_dump("mixer_out", &out);
         if il + 1 == hp.n_layer {
             // The rest is per token, so upstream runs it for the rows that
             // give an answer alone (`crop_before_nextn`).
@@ -62,12 +61,9 @@ pub(super) fn forward(
             n = 1;
         }
         hc::write(&mut streams, &out, &inject, d);
-        frink_core::ggml_f32::zz_dump("streams", &streams);
         let hc::Reduced { cur, inject } = layer.hc_ffn.read(&streams, n, d, eps);
         let out = layer.ffn.forward(hp, &cur, n);
-        frink_core::ggml_f32::zz_dump("ffn_out", &out);
         hc::write(&mut streams, &out, &inject, d);
-        frink_core::ggml_f32::zz_dump("streams", &streams);
     }
     mul_mat(engine.output(), &w.head.collapse(&streams, n, d, eps), n)
 }

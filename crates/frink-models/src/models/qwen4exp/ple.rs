@@ -8,7 +8,7 @@
 //! places are dead, here an end-of-sequence token does, and a token that
 //! is one itself still reads what came before it.
 
-use frink_core::ggml_f32::{silu_row, vec_sum};
+use frink_core::ggml_f32::{running_sum, silu_row, vec_sum};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -105,7 +105,7 @@ fn convolve(x: &[f32], w: &[f32], width: usize, dilation: usize) -> Vec<f32> {
         for k in 0..kernel {
             let row = &x[(t + k * dilation) * width..][..width];
             for (c, (o, x)) in out.iter_mut().zip(row).enumerate() {
-                *o = super::step(4, *o, w[c * kernel + k], *x);
+                *o = running_sum(*o, w[c * kernel + k], *x);
             }
         }
     }
@@ -161,8 +161,6 @@ impl Ple {
         let keys = mul_mat(&self.key, found, n);
         let values = mul_mat(&self.value, found, n);
         let scale = 1.0 / (d as f32).sqrt();
-        frink_core::ggml_f32::zz_dump("ple_keys", &keys);
-        frink_core::ggml_f32::zz_dump("ple_values", &values);
         let mut gated = Vec::with_capacity(n * width);
         for (t, (x, key)) in streams
             .chunks_exact(d)
@@ -182,13 +180,7 @@ impl Ple {
         {
             state.history.extend(rms_norm(x, norm, eps));
         }
-        frink_core::ggml_f32::zz_dump("ple_gated", &gated);
-        frink_core::ggml_f32::zz_dump(
-            "ple_hist",
-            &state.history[state.history.len() - n * width..],
-        );
         let out = convolve(&state.history, &self.conv, width, self.hash.n_gram);
-        frink_core::ggml_f32::zz_dump("ple_conv", &out);
         state.history.drain(..n * width);
         for ((streams, gated), out) in streams
             .chunks_exact_mut(width)

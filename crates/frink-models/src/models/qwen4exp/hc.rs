@@ -12,7 +12,7 @@
 //! which upstream runs by default; the output's reduction has no layer
 //! number and is plain ggml ops ([`Reduce::collapse`]).
 
-use frink_core::ggml_f32::silu_row;
+use frink_core::ggml_f32::{running_sum, silu_row};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -72,7 +72,6 @@ impl Reduce {
     fn gate(&self, normed: &[f32], n: usize, n_streams: usize) -> (Vec<f32>, Vec<f32>) {
         let mean = 1.0 / n_streams as f32;
         let mut low = mul_mat(&self.down, normed, n);
-        frink_core::ggml_f32::zz_dump("hc_low", &low);
         low.iter_mut().for_each(|v| *v *= mean);
         let rank = self.up.cols();
         let (mut mid, mut rest) = (Vec::with_capacity(n * rank), Vec::new());
@@ -80,7 +79,6 @@ impl Reduce {
             mid.extend(silu_row(&row[..rank]));
             rest.extend_from_slice(&row[rank..]);
         }
-        frink_core::ggml_f32::zz_dump("hc_mid", &mid);
         (mul_mat(&self.up, &mid, n), rest)
     }
 
@@ -118,9 +116,7 @@ impl Site {
         let n_streams = self.reduce.norm.len() / d;
         let mean = 1.0 / n_streams as f32;
         let x = self.reduce.normed(streams, d, eps);
-        frink_core::ggml_f32::zz_dump("hc_norm", &x);
         let (gate, joined) = self.reduce.gate(&x, n, n_streams);
-        frink_core::ggml_f32::zz_dump("hc_gate", &gate);
         let inject = match &self.inject {
             Inject::Joined => joined,
             Inject::Separate(w) => {
@@ -135,13 +131,11 @@ impl Site {
             let mut sum = vec![0f32; d];
             for (x, gate) in x.chunks_exact(d).zip(gate.chunks_exact(d)) {
                 for ((s, &x), &g) in sum.iter_mut().zip(x).zip(gate) {
-                    *s = super::step(1, *s, x, sigmoid(g));
+                    *s = running_sum(*s, x, sigmoid(g));
                 }
             }
             cur.extend(sum.iter().map(|s| mean * s));
         }
-        frink_core::ggml_f32::zz_dump("hc_mixed", &cur);
-        frink_core::ggml_f32::zz_dump("hc_inject", &inject);
         Reduced { cur, inject }
     }
 }
@@ -159,7 +153,7 @@ pub fn write(streams: &mut [f32], out: &[f32], inject: &[f32], d: usize) {
             let w = sigmoid(w) * 2.0;
             for (s, x) in stream.iter_mut().zip(out) {
                 // Two statements in `ggml_dsv4_hc_post`, so two roundings.
-                *s = super::step(2, *s, *x, w);
+                *s += x * w;
             }
         }
     }
