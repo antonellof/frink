@@ -78,7 +78,9 @@ fn frink_prompt_as(name: &str, source: &str, spec: &Spec, shape: &Shape) -> Resu
     send_images(&mut body);
     let request: ChatCompletionRequest =
         serde_json::from_value(body).map_err(|e| format!("body: {e}"))?;
-    let kwargs = request.resolve_template_kwargs(&template);
+    let kwargs = request
+        .resolve_template_kwargs(&template)
+        .map_err(|e| format!("{e:?}"))?;
     request
         .render_prompt(&request.messages, &template, &request.tools, kwargs, name)
         .map(|prompt| {
@@ -486,7 +488,7 @@ fn the_advertised_gears_are_what_the_template_renders() {
         ("MiniMax-M3", &["off", "adaptive", "on"], Some("adaptive")),
         (
             "openai-gpt-oss-120b",
-            &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+            &["low", "medium", "high"],
             Some("medium"),
         ),
     ];

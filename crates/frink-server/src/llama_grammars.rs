@@ -61,7 +61,9 @@ fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
         body["messages"].as_array_mut().unwrap().push(message);
     }
     let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
-    let kwargs = request.resolve_template_kwargs(&template);
+    let kwargs = request
+        .resolve_template_kwargs(&template)
+        .expect("the effort is one the template takes");
     let prompt = match request.render_prompt(
         &request.messages,
         &template,

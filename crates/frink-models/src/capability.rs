@@ -394,16 +394,14 @@ pub(crate) fn uses_relu_sqr_from_table(arch: &str) -> bool {
 /// LLM_FFN_SEQ)`, i.e. `down(gelu(up(x) + up_b)) + down_b`
 /// (`starcoder2.cpp:125-131`, `codeshell.cpp:120-126`).
 ///
-/// Eleven graphs pass `LLM_FFN_GELU` under `LLM_FFN_SEQ` upstream --
+/// Twelve graphs pass `LLM_FFN_GELU` under `LLM_FFN_SEQ` upstream --
 /// measured, `grep -l 'LLM_FFN_GELU, *LLM_FFN_SEQ' src/models/*.cpp`:
-/// `bert`, `bloom`, `codeshell`, `falcon`, `gptneox`, `gpt2`, `mpt`,
-/// `phi2`, `starcoder`, `starcoder2`, `wavtokenizer-dec`. The two
-/// listed reach the generic path with nothing else in the way once the
-/// projection biases are served (`crate::proj_bias`); `bert` and
-/// `wavtokenizer-dec` are not decoders, `bloom` / `gpt2` / `mpt` /
-/// `starcoder` has no RoPE; `gptneox`, `falcon` and `phi2` joined once
-/// the parallel residual was served (`crate::parallel_residual`). The
-/// five here map to `FfnActivation::GeluUngated`.
+/// `bert`, `bloom`, `codeshell`, `falcon`, `gpt2`, `kokoro`, `mpt`,
+/// `phi2`, `pockettts`, `starcoder`, `starcoder2`, `wavtokenizer-dec`.
+/// `gptneox` reads its kind from the file (`crate::models::gptneox::ffn_activation`).
+/// `bert`, `kokoro`, `pockettts` and `wavtokenizer-dec` are not served as
+/// decoders, and `bloom`, `gpt2`,
+/// `mpt` and `starcoder` have no RoPE.
 pub fn uses_gelu_ungated(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch).ffn.gelu_ungated
 }

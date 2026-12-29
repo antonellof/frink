@@ -29,7 +29,9 @@ fn a_request_can_turn_thinking_off() {
             "messages": [{"role": "user", "content": "hi"}],
         });
         body[field] = value;
-        let kwargs = chat_request(body).resolve_template_kwargs(&template);
+        let kwargs = chat_request(body)
+            .resolve_template_kwargs(&template)
+            .unwrap();
         assert_eq!(kwargs["enable_thinking"], serde_json::json!(false));
         assert_eq!(
             kwargs.get("thinking_mode").and_then(|v| v.as_str()),
@@ -53,7 +55,8 @@ fn a_disabled_switch_beats_an_effort_in_the_same_request() {
         "reasoning_effort": "high",
         "thinking": {"type": "disabled"},
     }))
-    .resolve_template_kwargs(&template);
+    .resolve_template_kwargs(&template)
+    .unwrap();
     assert_eq!(kwargs["enable_thinking"], serde_json::json!(false));
     assert!(!kwargs.contains_key("reasoning_effort"));
 }
@@ -84,7 +87,8 @@ fn an_explicit_template_kwarg_stands_the_protocol_knobs_down() {
         "reasoning_effort": "none",
         "chat_template_kwargs": {"enable_thinking": true},
     }))
-    .resolve_template_kwargs(&template);
+    .resolve_template_kwargs(&template)
+    .unwrap();
     assert_eq!(kwargs["enable_thinking"], serde_json::json!(true));
 }
 
@@ -107,7 +111,7 @@ fn an_effort_reaches_the_template_as_sent() {
         "chat_template_kwargs": {"reasoning_effort": "none"},
     }));
     for (req, sent) in [(top_level, "minimal"), (kwarg, "none")] {
-        let kwargs = req.resolve_template_kwargs(&template);
+        let kwargs = req.resolve_template_kwargs(&template).unwrap();
         assert_eq!(kwargs["reasoning_effort"], serde_json::json!(sent));
         assert!(prompt_from_messages(&req.messages, &template, &[], kwargs).is_err());
     }
@@ -120,6 +124,7 @@ fn an_effort_reaches_the_template_as_sent() {
     }));
     assert!(!req
         .resolve_template_kwargs(&template)
+        .unwrap()
         .contains_key("reasoning_effort"));
 }
 
@@ -434,7 +439,11 @@ fn reasoning_format_none_on_a_channel_grammar_is_refused() {
 #[test]
 fn offering_tools_leaves_thinking_as_llama_cpp_leaves_it() {
     let template = graded_template();
-    let kwargs = |body: serde_json::Value| chat_request(body).resolve_template_kwargs(&template);
+    let kwargs = |body: serde_json::Value| {
+        chat_request(body)
+            .resolve_template_kwargs(&template)
+            .unwrap()
+    };
     let quiet = kwargs(serde_json::json!({
         "model": "m",
         "messages": [{"role": "user", "content": "hi"}],
@@ -478,7 +487,7 @@ fn a_prompt_that_opens_the_reasoning_block_makes_the_first_token_reasoning() {
         "messages": [{"role": "user", "content": "hi"}],
         "chat_template_kwargs": {"enable_thinking": true},
     }));
-    let kwargs = req.resolve_template_kwargs(&opener);
+    let kwargs = req.resolve_template_kwargs(&opener).unwrap();
     let rendered = prompt_from_messages(&req.messages, &opener, &[], kwargs).expect("renders");
     let prompt = rendered.text();
     assert!(prompt.ends_with("<think>"), "{prompt}");

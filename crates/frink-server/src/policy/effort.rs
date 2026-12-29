@@ -26,6 +26,11 @@
 //! (`caps.cpp:634-637`); frink has no rejected list, so that exception
 //! has nothing to apply to here.
 //!
+//! Four families interpolate the level without checking it, so a probe
+//! would call every candidate a level. llama.cpp states theirs instead
+//! ([`FixedLevels`]) and answers a request for another one with an error,
+//! and so does this.
+//!
 //! The thinking toggle (`off` / `on` / `adaptive`) is probed the same
 //! way, by rendering the broadcast kwargs and comparing. That half, and
 //! the gear list built from both, is ported from FreeToken's
@@ -90,6 +95,30 @@ impl Effort {
 pub struct EffortProfile {
     pub levels: Vec<Effort>,
     pub default: Option<Effort>,
+    /// The levels are the family's ([`FixedLevels`]), so another
+    /// candidate is refused rather than rendered.
+    pub fixed: bool,
+}
+
+/// The levels llama.cpp states for a family whose template prints any
+/// value it is given (`caps_set_reasoning_effort_levels`,
+/// `common/parsers/{gpt-oss,llm-jp-harmony,olala,muse}.cpp`).
+struct FixedLevels;
+
+impl FixedLevels {
+    fn of(source: &str) -> Option<&'static [Effort]> {
+        use Effort::{High, Low, Medium, None as Off, XHigh};
+        let has = |needle: &str| source.contains(needle);
+        if has("<|channel_start|>") && has("<toolcalls>") {
+            return Some(&[Off, Low, Medium, High]);
+        }
+        if has("<atem:function_calls>") && has("<|eom|>") {
+            // Muse Spark and Muse Glimmer 1.5 map their levels themselves.
+            return (has("reasoning_strength") && !has("reasoning_effort_map"))
+                .then_some(&[Low, Medium, High, XHigh]);
+        }
+        (has("<|channel|>") || has("chat_format=llm-jp-harmony-v1")).then_some(&[Low, Medium, High])
+    }
 }
 
 impl EffortProfile {
@@ -98,12 +127,30 @@ impl EffortProfile {
         self.levels.contains(&level)
     }
 
+    /// Why llama-server refuses `effort` here (`server-common.cpp:1721-1725`):
+    /// one of the candidates, and not one of the family's stated levels.
+    /// `none` turns thinking off instead, and any other string is rendered
+    /// as sent.
+    pub fn refusal(&self, effort: &str) -> Option<String> {
+        let level = EFFORT_CANDIDATES.iter().find(|e| e.as_str() == effort)?;
+        if !self.fixed || *level == Effort::None || self.lists(*level) {
+            return None;
+        }
+        let levels: Vec<&str> = self.levels.iter().map(|e| e.as_str()).collect();
+        Some(format!(
+            "reasoning_effort \"{effort}\" is not supported by the chat template, supported \
+             levels: {}",
+            levels.join(", ")
+        ))
+    }
+
     /// A template that renders no level distinctly.
     #[cfg(test)]
     pub fn inert() -> Self {
         EffortProfile {
             levels: Vec::new(),
             default: None,
+            fixed: false,
         }
     }
 }
@@ -116,9 +163,25 @@ impl EffortProfile {
 /// rule is `common/jinja/caps.cpp`'s: a level that raises, or renders
 /// what an unknown level renders, is not honoured, and of levels that
 /// render alike the highest is kept.
+///
+/// `source` is the template's text: a family with [`FixedLevels`] has
+/// those, and only its default is probed.
 pub fn probe_effort_profile<E>(
+    source: &str,
     mut render: impl FnMut(Option<&str>) -> Result<String, E>,
 ) -> EffortProfile {
+    if let Some(levels) = FixedLevels::of(source) {
+        let bare = render(None).ok();
+        let default = levels.iter().copied().find(|level| {
+            let rendered = render(Some(level.as_str())).ok();
+            rendered.is_some() && rendered == bare
+        });
+        return EffortProfile {
+            levels: levels.to_vec(),
+            default,
+            fixed: true,
+        };
+    }
     let unknown = render(Some(UNKNOWN_EFFORT)).ok();
     let mut levels: Vec<Effort> = Vec::new();
     let mut renders: Vec<String> = Vec::new();
@@ -141,7 +204,11 @@ pub fn probe_effort_profile<E>(
         .ok()
         .and_then(|bare| renders.iter().position(|r| *r == bare))
         .map(|i| levels[i]);
-    EffortProfile { levels, default }
+    EffortProfile {
+        levels,
+        default,
+        fixed: false,
+    }
 }
 
 /// A checkpoint's thinking controls, learned by probing its template.
@@ -452,6 +519,7 @@ mod tests {
         EffortProfile {
             levels: levels.to_vec(),
             default,
+            fixed: false,
         }
     }
 
@@ -474,11 +542,46 @@ mod tests {
     /// its own default is the level whose prompt it prints bare.
     #[test]
     fn an_interpolating_template_keeps_every_level() {
-        let p = probe_effort_profile(|effort| {
+        let p = probe_effort_profile("", |effort| {
             Ok::<_, ()>(format!("Reasoning: {}", effort.unwrap_or("medium")))
         });
         assert_eq!(p.levels, EFFORT_CANDIDATES);
         assert_eq!(p.default, Some(Effort::Medium));
+    }
+
+    /// The families llama.cpp states levels for print any value, so the
+    /// probe would keep all seven. A candidate outside the list is
+    /// refused, `none` is a switch, and a string that is no candidate
+    /// reaches the template.
+    #[test]
+    fn a_stated_family_has_its_levels_and_refuses_the_others() {
+        use Effort::{High, Low, Medium, None as Off, XHigh};
+        let rows: [(&str, &[Effort]); 4] = [
+            ("<|channel|>", &[Low, Medium, High]),
+            ("chat_format=llm-jp-harmony-v1", &[Low, Medium, High]),
+            ("<|channel_start|><toolcalls>", &[Off, Low, Medium, High]),
+            (
+                "<atem:function_calls><|eom|>reasoning_strength",
+                &[Low, Medium, High, XHigh],
+            ),
+        ];
+        let print = |effort: Option<&str>| Ok::<_, ()>(effort.unwrap_or("medium").to_string());
+        for (source, levels) in rows {
+            let p = probe_effort_profile(source, print);
+            assert_eq!(p.levels, levels, "{source}");
+            assert_eq!(p.default, Some(Medium), "{source}");
+            assert!(p
+                .refusal("max")
+                .is_some_and(|m| m.contains("low, medium, high")));
+            assert!(p.refusal("minimal").is_some(), "{source}");
+            for sent in ["none", "low", "no_think"] {
+                assert_eq!(p.refusal(sent), Option::None, "{source} {sent}");
+            }
+        }
+        let mapped = "<atem:function_calls><|eom|>reasoning_strength reasoning_effort_map";
+        let p = probe_effort_profile(mapped, print);
+        assert_eq!(p.levels, EFFORT_CANDIDATES);
+        assert_eq!(p.refusal("max"), Option::None);
     }
 
     /// llama.cpp's rule: a level that renders what an unknown level
@@ -487,7 +590,7 @@ mod tests {
     /// block) is no level's.
     #[test]
     fn a_level_rendering_like_an_unknown_one_is_dropped() {
-        let p = probe_effort_profile(|effort| {
+        let p = probe_effort_profile("", |effort| {
             Ok::<_, ()>(
                 if effort == Some("max") {
                     "MAX"
@@ -506,7 +609,7 @@ mod tests {
     /// open an empty think block.
     #[test]
     fn aliases_keep_the_highest_level() {
-        let p = probe_effort_profile(|effort| {
+        let p = probe_effort_profile("", |effort| {
             Ok::<_, ()>(
                 match effort {
                     Some("minimal" | "low") => "short",
@@ -524,11 +627,14 @@ mod tests {
     /// (`no_think`) is none of them, so it has no default level.
     #[test]
     fn a_validating_template_keeps_what_it_renders() {
-        let p = probe_effort_profile(table(&[
-            (None, "no_think"),
-            (Some("low"), "low"),
-            (Some("high"), "high"),
-        ]));
+        let p = probe_effort_profile(
+            "",
+            table(&[
+                (None, "no_think"),
+                (Some("low"), "low"),
+                (Some("high"), "high"),
+            ]),
+        );
         assert_eq!(p.levels, [Effort::Low, Effort::High]);
         assert_eq!(p.default, None);
     }
@@ -538,9 +644,9 @@ mod tests {
     /// renders none: both have no levels.
     #[test]
     fn a_template_that_ignores_or_refuses_effort_has_no_levels() {
-        let same = probe_effort_profile(|_| Ok::<_, ()>("same".to_string()));
+        let same = probe_effort_profile("", |_| Ok::<_, ()>("same".to_string()));
         assert_eq!(same, EffortProfile::inert());
-        let refuses = probe_effort_profile(|_| Err::<String, _>(()));
+        let refuses = probe_effort_profile("", |_| Err::<String, _>(()));
         assert_eq!(refuses, EffortProfile::inert());
     }
 
@@ -746,11 +852,14 @@ mod tests {
     #[test]
     fn a_none_level_is_probed_and_its_gear_turns_thinking_off() {
         assert_eq!(EFFORT_CANDIDATES[0], Effort::None);
-        let p = probe_effort_profile(table(&[
-            (Some("REASONING_EFFORT_UNKNOWN"), "fallback"),
-            (Some("none"), "none"),
-            (Some("low"), "low"),
-        ]));
+        let p = probe_effort_profile(
+            "",
+            table(&[
+                (Some("REASONING_EFFORT_UNKNOWN"), "fallback"),
+                (Some("none"), "none"),
+                (Some("low"), "low"),
+            ]),
+        );
         assert_eq!(p.levels, [Effort::None, Effort::Low]);
         for toggleable in [false, true] {
             let mut profile = thinking_profile(toggleable, false, ThinkingState::On, p.clone());
@@ -785,7 +894,7 @@ mod tests {
             };
             Ok::<_, ()>(format!("Thinking effort level: {level}"))
         };
-        let efforts = probe_effort_profile(|effort| {
+        let efforts = probe_effort_profile("", |effort| {
             let mut kwargs = Map::new();
             if let Some(effort) = effort {
                 kwargs.insert("reasoning_effort".into(), json!(effort));

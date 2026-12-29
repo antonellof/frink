@@ -229,7 +229,12 @@ default, then the effort levels the template renders distinctly:
 llama.cpp's `reasoning_effort_levels` rule (`common/jinja/caps.cpp`),
 which tries `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and
 `max`, keeps a level only when its prompt differs from an unknown
-level's, and of levels that render alike the highest. A `none` gear's
+level's, and of levels that render alike the highest. gpt-oss, LLM-jp,
+Olala and Muse Glimmer 1.0 print any value they are given, so their levels
+are the ones llama.cpp states: `low`, `medium` and `high`, with `none` for
+Olala and `xhigh` for Muse Glimmer. Another of the seven sent as
+`reasoning_effort` to one of them is a 400, as in llama.cpp, and `none`
+turns thinking off without reaching the template. A `none` gear's
 kwargs are `enable_thinking: false` and `reasoning_effort: "none"`,
 what a request sending that effort resolves to. No gear lists an
 `enable_thinking` the template does not read (setting it false and

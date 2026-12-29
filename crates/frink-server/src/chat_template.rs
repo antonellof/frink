@@ -269,7 +269,7 @@ impl PromptTemplate {
         let supports_thinking = template.supports_thinking(bos, eos);
         let thinking = probe_thinking_profile(
             probe_render(&template, bos, eos, supports_thinking),
-            probe_effort_profile(effort_render(&template)),
+            probe_effort_profile(template.source().unwrap_or(""), effort_render(&template)),
         );
         let handles_tools = probe_tools_consumed(&template, bos, eos);
         // Inkling is chosen by the template's TEXT, as llama.cpp chooses
@@ -642,6 +642,12 @@ impl PromptTemplate {
     /// as probed at load.
     pub(crate) fn lists_effort(&self, level: Effort) -> bool {
         self.inner.thinking.efforts.lists(level)
+    }
+
+    /// Why this checkpoint refuses `effort`, when it does
+    /// ([`EffortProfile::refusal`]).
+    pub(crate) fn effort_refusal(&self, effort: &str) -> Option<String> {
+        self.inner.thinking.efforts.refusal(effort)
     }
 
     /// The effort levels this checkpoint's template renders distinctly,

@@ -21,7 +21,7 @@
 //! Every `pre` string the chain knows is either an arm here or refused
 //! by name in [`UNSERVED_PRE`]; a string it does not know is refused
 //! too, because upstream throws `unknown pre-tokenizer type` for it
-//! (`llama-vocab.cpp:2824`). There is no fallback arm: serving an
+//! (`llama-vocab.cpp:3118`). There is no fallback arm: serving an
 //! unknown `pre` with the GPT-2 pattern would tokenize fluently and
 //! wrongly. A file with no `pre` at all gets upstream's `DEFAULT` list,
 //! which is not the GPT-2 pattern either.
@@ -133,7 +133,7 @@ pub(super) fn pre_split(pre: &str) -> Result<PreSplit, &'static str> {
 
 /// The refusal for a `pre` upstream's chain does not know.
 const UNKNOWN_PRE: &str = "llama.cpp does not know this value either and refuses the file \
-     (`unknown pre-tokenizer type`, llama-vocab.cpp:2824)";
+     (`unknown pre-tokenizer type`, llama-vocab.cpp:3118)";
 
 /// `tokenizer.ggml.pre` values upstream serves that frink refuses, with
 /// the line that says why. None is a regex list alone.
