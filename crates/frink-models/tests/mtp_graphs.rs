@@ -220,3 +220,31 @@ fn a_head_that_cannot_draft_is_refused_by_name() {
         .to_string();
     assert!(err.contains("wide"), "{err}");
 }
+
+/// A position shown again replaces what was held from it on
+/// (`Drafter::observe_target`).
+#[test]
+fn a_position_shown_again_replaces_the_one_before() {
+    for name in FAMILIES {
+        let target = load_graph_fixture(name);
+        let shown = |tokens: &[usize]| {
+            let mut kv = graph_caches(&target);
+            let taps = drafter(name, &target).target_layers().to_vec();
+            let seen = target.forward_batch_with_taps(tokens, 0, &mut kv, &taps);
+            seen.unwrap().features
+        };
+        let wrong = [&GRAPH_PROMPT[..3], &[9, 8, 7, 6]].concat();
+        let mut again = drafter(name, &target);
+        again.observe_target(0, &wrong, &shown(&wrong));
+        let features = shown(&GRAPH_PROMPT);
+        again.observe_target(3, &GRAPH_PROMPT[3..], &features[3..]);
+        let mut once = drafter(name, &target);
+        once.observe_target(0, &GRAPH_PROMPT, &features);
+        let pos = GRAPH_PROMPT.len();
+        assert_eq!(
+            again.draft_after(5, pos, 3),
+            once.draft_after(5, pos, 3),
+            "{name}"
+        );
+    }
+}
