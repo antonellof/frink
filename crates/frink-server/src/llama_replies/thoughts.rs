@@ -129,12 +129,11 @@ fn the_template_says_which_family_thinks() {
                   {{ m.content }}{% endfor %}";
     assert_eq!(family(closes), Some(ReasoningFormat::Think));
 
-    // Muse Glimmer, and not Muse Spark, whose template upstream knows by
-    // `to=commentary`.
-    let glimmer = format!("{{# <atem:function_calls> <|eom|> #}}{turns}");
-    assert_eq!(family(&glimmer), Some(ReasoningFormat::MuseGlimmer));
-    let spark = format!("{{# to=commentary #}}{glimmer}");
-    assert_eq!(family(&spark), None);
+    // Muse's templates name their markup and never write a tag.
+    let muse = format!("{{# <atem:function_calls> <|eom|> #}}{turns}");
+    assert_eq!(family(&muse), Some(ReasoningFormat::MuseGlimmer));
+    let unended = format!("{{# <atem:function_calls> #}}{turns}");
+    assert_eq!(family(&unended), None);
 
     for deepseek in [
         include_str!("../../tests/llama_renders/deepseek-ai-DeepSeek-V3.2.jinja"),

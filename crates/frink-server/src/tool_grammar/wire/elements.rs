@@ -48,15 +48,11 @@ pub(super) fn elements_root(
         close,
         invoke,
         param,
-        // Both of these are about a value this grammar does not write.
+        // About a value this grammar does not write.
         // `trim_newlines` strips whitespace from around a value, and the
         // only values here that may carry any are the JSON ones, which
         // `convert_declared` trims before it parses whatever this leaves.
-        // `undeclared` decides what an argument the schema never
-        // mentioned is worth, and this grammar can only write arguments
-        // the schema declares.
         trim_newlines: _,
-        undeclared: _,
         value_close: _,
     } = format.markers();
 

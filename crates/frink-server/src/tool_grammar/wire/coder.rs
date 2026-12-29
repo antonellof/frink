@@ -59,7 +59,6 @@ pub(super) fn coder_root(
         value_close: Some(value_close),
         // About reading a value this grammar writes in one layout.
         trim_newlines: _,
-        undeclared: _,
     } = ToolCallFormat::Qwen3Coder.markers()
     else {
         return Err(internal(

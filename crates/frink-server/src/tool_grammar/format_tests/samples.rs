@@ -323,7 +323,17 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
                         {\"days\"",
         }),
 
-        // The one that refuses. See `wire::shape` for the reason.
-        ToolCallFormat::MuseGlimmer => None,
+        ToolCallFormat::MuseGlimmer => Some(Sample {
+            model: "Muse-Glimmer-1.5",
+            prose: " to=self<|message|>Hm.<|eom|>",
+            call: "<|start|>assistant to=get_weather<|message|><atem:function_calls>\n\
+                   <atem:invoke name=\"get_weather\">\n\
+                   <atem:parameter name=\"city\">Rome</atem:parameter>\n\
+                   <atem:parameter name=\"days\">3</atem:parameter>\n\
+                   </atem:invoke>\n</atem:function_calls>",
+            near_miss: " to=self<|message|>Hm.<|eom|><|start|>assistant to=get_weather<|message|>\
+                        <atem:function_calls>\n<atem:invoke name=\"get_weather\">\n\
+                        <atem:parameter name=\"days\">x",
+        }),
     }
 }

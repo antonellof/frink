@@ -21,6 +21,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **Muse Glimmer 1.5's chat format** (#898), which Muse Glimmer 1.0 and Muse
+  Spark share: thoughts, text before a call, calls and answers are read as
+  llama.cpp reads them, calls run under its grammar, `tool_choice` can force
+  one, and an assistant turn can be continued. Muse Spark's calls came back as
+  text, and forcing a call was a 501.
 - K2 Horizon's tokenizer (`k2-horizon`) is served; llama.cpp has its patterns
   now.
 - **Studio's chat reads better** (#1068): highlighted code, line breaks where the
