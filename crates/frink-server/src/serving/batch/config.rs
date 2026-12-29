@@ -113,6 +113,10 @@ pub struct BatcherConfig {
     /// in production; off for the scheduling tests that count one
     /// token per decode step.
     pub speculate: bool,
+    /// Whether a token's text is decoded, held to the stop strings and sent
+    /// beside the forward that feeds it (`super::overlap`), or before it.
+    /// The answers are the same.
+    pub overlap: bool,
 }
 
 impl Default for BatcherConfig {
@@ -127,6 +131,7 @@ impl Default for BatcherConfig {
             max_context: None,
             preempt_after_ticks: None,
             speculate: true,
+            overlap: true,
         }
     }
 }
@@ -147,6 +152,7 @@ impl BatcherConfig {
             max_context: env_positive("FRINK_CB_MAX_CONTEXT"),
             preempt_after_ticks: env_ticks("FRINK_CB_PREEMPT_AFTER_TICKS"),
             speculate: true,
+            overlap: std::env::var("FRINK_CB_OVERLAP").as_deref() != Ok("0"),
         }
     }
 }

@@ -31,8 +31,8 @@ use crate::sampling_loop::{DEFAULT_DRAFT_MAX, DRAFT_NGRAM};
 use crate::server_draft::ServerDraft;
 
 use super::config::DecodeFn;
+use super::overlap::draw;
 use super::row::{RowKv, Slot};
-use super::worker::draw;
 
 /// What drafts for one row: `--spec-type`'s n-gram drafters, then the
 /// other in the rounds they have nothing for.
@@ -281,6 +281,17 @@ pub(super) fn settle(
         }
         (Some(_), _) => {}
         (None, kv) => truncate(kv, decoder, slot.at.rows),
+    }
+}
+
+/// Settles a row whose answer ended on its newest token while the forward
+/// that fed it and `draft` ran: nothing after that token happened. Its pages
+/// may be published; contiguous KV leaves with the row.
+pub(super) fn discard(slot: &mut Slot, decoder: &Decoder, draft: &[usize]) {
+    slot.at.advance_tokens(1);
+    slot.answer.rounds.forwards += 1;
+    if !draft.is_empty() && matches!(slot.kv, RowKv::Paged(_)) {
+        truncate(&mut slot.kv, decoder, slot.at.rows);
     }
 }
 

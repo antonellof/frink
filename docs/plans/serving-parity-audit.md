@@ -21,7 +21,7 @@ request that arrives mid-generation is admitted on the next tick and
 joins the same decode step as the rows already running; it does not
 wait for them to finish.
 
-- Admission: `worker.rs:70` (`admit`), capped by both a sequence count
+- Admission: `worker.rs:69` (`admit`), capped by both a sequence count
   and a block budget (`block_budget.rs`). A head job that does not fit
   stops the line rather than being skipped, because skipping on SIZE
   is a starvation bug. Among the first eight waiting jobs, request

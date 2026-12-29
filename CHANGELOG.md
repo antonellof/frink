@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- **The continuous batch sends text while the model runs** (#1083). Decoding a
+  token's text, matching stop strings and sending it used to happen before each
+  step, with the device idle. The answers are the same; `FRINK_CB_OVERLAP=0`
+  puts it back.
 - **The continuous batch decodes on the GPU on a Mac** (#1081). With `-np` or
   `-cb`, a step is one Metal command buffer for all the requests in it, each
   over its own KV on the device. It used to bring every request's KV to the
