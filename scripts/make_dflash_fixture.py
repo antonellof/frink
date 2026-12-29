@@ -239,7 +239,8 @@ def draft(out, dflash1, window, biased, gated, softcap_after, dspark):
         w.add_tensor("conf_proj.weight", rnd(1, N_EMBD + MARKOV_RANK) * 0.4)
         w.add_tensor("conf_proj.bias", np.array([0.5], dtype=np.float32))
     if dspark == "bonus":
-        w.add_tensor("markov_w2.bias", rnd(DRAFT_VOCAB) * 4)
+        # Below zero, so that a token the draft leaves out would win at 0.
+        w.add_tensor("markov_w2.bias", (rnd(DRAFT_VOCAB) * 4 - 20).astype(np.float32))
         w.add_tensor("output.weight", rnd(DRAFT_VOCAB, N_EMBD))
         w.add_tensor("d2t", rng.permutation(N_VOCAB)[:DRAFT_VOCAB].astype(np.int64))
     if dspark == "masks":
