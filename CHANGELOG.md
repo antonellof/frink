@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-12-29
+
 ### Added
 
 - **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
