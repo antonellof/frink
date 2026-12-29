@@ -140,7 +140,7 @@ export function SettingsScreen() {
   };
 
   const toggle = (
-    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles",
+    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles" | "autoCompact",
     section: Row["section"],
     label: string,
     hint: string,
@@ -242,6 +242,7 @@ export function SettingsScreen() {
     toggle("sendOnEnter", "Chat", "Enter sends", "Off, Enter starts a new line and Ctrl or ⌘ with Enter sends."),
     toggle("followAnswer", "Chat", "Scroll with the answer", "Off, your question stays at the top and the answer grows under it."),
     toggle("modelTitles", "Chat", "Titles written by the model", "One more short request after the first answer. Off, a chat is named by its first line."),
+    toggle("autoCompact", "Chat", "Summarise a full chat", "When an answer leaves the context four fifths full, the older messages are summarised before you go on."),
     {
       id: "pasteAsFileChars",
       section: "Chat",

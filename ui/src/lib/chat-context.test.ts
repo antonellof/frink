@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contextTokens, recordedSystem } from "./chat-context.ts";
+import { contextTokens, nearlyFull, recordedSystem } from "./chat-context.ts";
 import { commandsFor } from "./commands.ts";
 
 const answer = (custom: Record<string, unknown>) => ({ role: "assistant", metadata: { custom } });
@@ -17,6 +17,11 @@ test("the context holds the last measured prompt and its answer", () => {
   const summary = answer({ compacted: 0, stats: { usage: { prompt_tokens: 90 } } });
   assert.equal(contextTokens([measured(80, 5), summary]), null);
   assert.equal(contextTokens([measured(80, 5), summary, measured(20, 1)]), 21);
+});
+
+test("a chat is nearly full at four fifths, and never where that is unknown", () => {
+  assert.deepEqual([nearlyFull(799, 1000), nearlyFull(800, 1000)], [false, true]);
+  assert.deepEqual([nearlyFull(null, 1000), nearlyFull(800, null), nearlyFull(800, 0)], [false, false, false]);
 });
 
 test("the last answer that recorded a system prompt decides, empty included", () => {

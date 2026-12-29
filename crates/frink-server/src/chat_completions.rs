@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures_util::StreamExt;
+
 use super::*;
 
 pub(crate) async fn chat_completions(
@@ -365,7 +367,8 @@ pub(crate) async fn chat_completions_stream(
         .then(|| state.streams.register(&request_id));
     let emitter = Arc::new(resume::Emitter::new(slot));
 
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    let (refuse, refused) = tokio::sync::oneshot::channel();
     // Whether the request id has gone out yet. It names the REQUEST, so it
     // rides the first chunk of the whole stream rather than the first chunk
     // of each choice.
@@ -664,41 +667,27 @@ pub(crate) async fn chat_completions_stream(
             }
             Err(e) => {
                 tracing::warn!("decode error on streamed request {request_id}: {e}");
-                // The socket carried 200 -- SSE headers precede the
-                // first token -- but the request produced no completion.
-                // The monitor records outcomes, and a 200 row with zero
-                // tokens would read as a successful empty answer, so the
-                // failure is stated as 500 here and only here.
+                let error = decode_error_response(e);
                 stats_state.record_request(stats::Record {
                     request_id: &request_id,
                     route: frink_api::routes::V1_CHAT_COMPLETIONS,
                     model: Some(served_model.clone()),
-                    status: 500,
+                    status: error.0.as_u16(),
                     stream: true,
                     duration_ms: started.elapsed().as_millis() as u64,
                     usage: None,
                     attribution: &attribution,
                 });
-                let payload = ChatCompletionChunk {
-                    id: request_id.clone(),
-                    request_id: pending_request_id.take(),
-                    object: "chat.completion.chunk",
-                    model: model_name,
-                    choices: vec![ChatCompletionChunkChoice {
-                        index: 0,
-                        delta: ChatCompletionChunkDelta {
-                            role: Some("assistant"),
-                            content: Some(format!("[error: {e}]")),
-                            reasoning_content: None,
-                            tool_calls: None,
-                        },
-                        finish_reason: Some("stop"),
-                    }],
-                    usage: None,
-                    live: ChunkLive::default(),
+                // Nothing sent yet: the answer can still be the refusal.
+                let late = if pending_request_id.is_some() {
+                    refuse.send(error).err()
+                } else {
+                    Some(error)
                 };
-                let _ = sse::send_or_orphan(&tx, Ok(emitter.event(&payload)), orphan_timeout);
-                let _ = sse::send_or_orphan(&tx, Ok(emitter.done()), orphan_timeout);
+                if let Some(error) = late {
+                    let event = emitter.event(&sse::failure_frame(&error));
+                    let _ = sse::send_or_orphan(&tx, Ok(event), orphan_timeout);
+                }
             }
         }
         // The buffer is closed by dropping `emitter` here -- including
@@ -707,7 +696,12 @@ pub(crate) async fn chat_completions_stream(
         drop(emitter);
     });
 
-    let stream = sse::with_keepalive(rx, keepalive, sse::KEEPALIVE_INTERVAL);
+    let first = sse::first_event(&mut rx, refused, sse::KEEPALIVE_INTERVAL).await?;
+    let stream = futures_util::stream::iter(first).chain(sse::with_keepalive(
+        rx,
+        keepalive,
+        sse::KEEPALIVE_INTERVAL,
+    ));
     // `X-Accel-Buffering: no` is the one header that actually reaches
     // the problem the plan names: nginx (and the proxies that copied
     // its convention) buffer `text/event-stream` by default, which

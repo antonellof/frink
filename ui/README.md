@@ -45,7 +45,9 @@ A message written while an answer is running waits above the box and goes out wh
 the answer is done; Stop holds it until you press Send. An answer goes on while you
 are in another chat or on another screen, and stops when the page is closed.
 `/compact` has the model summarise the chat: from then on it is sent the summary, the
-last two exchanges and what follows. Nothing is deleted, and deleting the summary
+last two exchanges and what follows. Settings can have it done by itself when an
+answer leaves the context four fifths full. With too little room left, the
+middle of the longest messages is left out of what the summary is written from. Nothing is deleted, and deleting the summary
 sends the whole chat again.
 
 The menu beside "Chats" exports all of them or the ones you tick, as one file of
@@ -285,13 +287,12 @@ They are written at the top of `src/index.css`, because a rule nobody can
 quote is a rule that drifts. Three of them are asserted by
 `lib/theme.test.ts` rather than promised.
 
-- **Colour.** There is **no brand hue**. The neutral ramp is zero-chroma
-  and the only chromatic tokens in the app are `ok`, `warn` and `err`, so
-  chroma means exactly one thing: a state. The test fails if any other
-  token grows chroma, or if a semantic one loses it.
-- **Emphasis**, since no hue carries it. Four levers, loudest first: a
-  solid **ink** fill (`--ink`, near-black in light and near-white in
-  dark) for the one primary action in a view; **weight** for a selected
+- **Colour.** The light theme leans to the logo's blue: a quiet neutral ramp,
+  and the blue itself for `--ink`. The dark theme is plain greys. `ok`, `warn`
+  and `err` name states and nothing else is green, amber or red. The test fails
+  if the dark theme grows a hue, or the light one a second.
+- **Emphasis.** Four levers, loudest first: a solid **ink** fill (`--ink`, the
+  blue in light and near-white in dark) for the one primary action in a view; **weight** for a selected
   row or a label; **surface** behind a hairline for grouping; and the
   **contrast** ramp `fg` / `muted` / `faint` for rank inside a block.
 - **Type.** One six-step scale — `2xs` 11, `xs` 12, `sm` 14, `base` 15,

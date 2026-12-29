@@ -34,8 +34,8 @@ import {
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
 import type { AnswerStats } from "@/lib/answer-stats";
 import { attachedTo } from "@/lib/attachments";
-import { MODEL_KEY, SYSTEM_KEY } from "@/lib/chat-context";
-import { COMPACTED_KEY, cutForSummary, SUMMARY_REQUEST, summaryKeeps } from "@/lib/compact";
+import { contextTokens, MODEL_KEY, SYSTEM_KEY } from "@/lib/chat-context";
+import { COMPACTED_KEY, cutForSummary, SUMMARY_REQUEST, summaryKeeps, shorten, summaryShare } from "@/lib/compact";
 import { SharedRun } from "@/lib/background";
 import { historyToWire, type HistoryTurn } from "@/lib/history-wire";
 import { generateImage, imageRequestIn, imageServer, type ImageRequest } from "@/lib/image-server";
@@ -284,6 +284,8 @@ export type ChatDeps = {
   modelId: () => string | null;
   /** What the person is shown for it. */
   modelLabel: () => string | null;
+  /** Tokens the served model has room for. */
+  context: () => number | null;
   /** The chat's own system prompt; `null` is none. */
   system: () => string | null;
   sampling: () => Sampling;
@@ -346,11 +348,15 @@ function answers(deps: RunDeps) {
       const ownSystem = deps.system();
       const system = (ownSystem || sampling.system).trim();
       if (system) wire.push({ role: "system", content: system });
-      wire.push(...historyToWire(cut ? cut.older : toTurns(messages)));
+      const whole = historyToWire(toTurns(messages));
       if (cut) {
+        const older = historyToWire(cut.older);
+        wire.push(...shorten(older, summaryShare(older, whole, contextTokens(messages), deps.context())));
         wire.push({ role: "user", content: SUMMARY_REQUEST });
         // Marked before the first token, so it never looks like an answer.
         yield { content: [], metadata: { custom: { [COMPACTED_KEY]: cut.keeps } } };
+      } else {
+        wire.push(...whole);
       }
 
       // A continuation: the cut-off turn goes back as the trailing
@@ -612,6 +618,7 @@ export function useFrinkRuntime(deps: ChatDeps) {
     makeAdapter({
       modelId: () => ref.current.modelId(),
       modelLabel: () => ref.current.modelLabel(),
+      context: () => ref.current.context(),
       system: () => ref.current.system(),
       sampling: () => ref.current.sampling(),
       think: () => ref.current.think(),

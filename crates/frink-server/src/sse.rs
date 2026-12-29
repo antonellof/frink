@@ -54,6 +54,8 @@ use futures_util::Stream;
 use serde::Serialize;
 use tokio::sync::mpsc::{Receiver, Sender};
 
+use crate::ApiError;
+
 /// Silence after which a keepalive goes out.
 ///
 /// 15s, the same interval axum's own default uses and the same one the
@@ -114,6 +116,35 @@ pub(crate) fn with_keepalive(
             }
         },
     )
+}
+
+/// Waits for the first event, so that a request refused before it is
+/// answered with its HTTP status, as llama.cpp does: headers sent earlier
+/// would have said 200.
+///
+/// After `wait` the stream starts without one, because a queue and a long
+/// prompt need the keepalives. A failure from then on is an event
+/// ([`failure_frame`]), and `refused` closes, which tells the sender so.
+pub(crate) async fn first_event(
+    events: &mut Receiver<Result<Event, Infallible>>,
+    mut refused: tokio::sync::oneshot::Receiver<ApiError>,
+    wait: Duration,
+) -> Result<Option<Result<Event, Infallible>>, ApiError> {
+    // A refused request sends no event, and its channel ends.
+    let first = tokio::time::timeout(wait, events.recv())
+        .await
+        .unwrap_or_default();
+    refused.close();
+    match refused.try_recv() {
+        Ok(error) => Err(error),
+        Err(_) => Ok(first),
+    }
+}
+
+/// A failure after the headers: `{"error": …}`, the last frame of its
+/// stream, with no `[DONE]` after it.
+pub(crate) fn failure_frame(error: &ApiError) -> serde_json::Value {
+    serde_json::json!({ "error": error.1["error"] })
 }
 
 /// How long a blocking send waits for room before the stream is
@@ -303,6 +334,43 @@ mod tests {
         // Not `set_var`: tests share a process, and this asserts the
         // parse rules rather than the environment.
         assert_eq!(DEFAULT_ORPHAN_TIMEOUT, Duration::from_secs(30));
+    }
+
+    fn refusal() -> ApiError {
+        crate::invalid_request("no", "messages")
+    }
+
+    /// A refusal is the answer while nothing was sent, even one that comes
+    /// with the end of the channel or as the wait runs out.
+    #[tokio::test]
+    async fn a_refusal_before_the_first_event_is_an_error() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let (refuse, refused) = tokio::sync::oneshot::channel();
+        refuse.send(refusal()).unwrap();
+        drop(tx);
+        let error = first_event(&mut rx, refused, Duration::from_secs(9))
+            .await
+            .expect_err("refused");
+        assert_eq!(error.0, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(failure_frame(&error)["error"]["message"], "no");
+    }
+
+    /// Once the stream has begun, the sender learns that a refusal has to be
+    /// an event.
+    #[tokio::test]
+    async fn a_begun_stream_takes_no_refusal() {
+        for sent in [true, false] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let (refuse, refused) = tokio::sync::oneshot::channel();
+            if sent {
+                tx.send(Ok(Event::default().data("a"))).await.unwrap();
+            }
+            let first = first_event(&mut rx, refused, Duration::from_millis(20))
+                .await
+                .expect("no refusal");
+            assert_eq!(first.is_some(), sent);
+            assert!(refuse.send(refusal()).is_err(), "sent: {sent}");
+        }
     }
 
     /// The rule the whole thing exists for: silence BEFORE the first

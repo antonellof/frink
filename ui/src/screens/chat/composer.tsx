@@ -233,6 +233,8 @@ export type ComposerProps = {
   onImageMode: (next: ImageRequest | null) => void;
   /** A `/` command other than `/image`, which is the composer's own. */
   onCommand: (name: Exclude<Command["name"], "image">) => void;
+  /** An answer has ended. `true` when that started another run. */
+  onAnswer: () => boolean;
 };
 
 export function Composer({
@@ -244,6 +246,7 @@ export function Composer({
   imageMode,
   onImageMode,
   onCommand,
+  onAnswer,
 }: ComposerProps) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -303,7 +306,7 @@ export function Composer({
 
   // The image server answers whether or not a model is loaded here.
   const blocked = imageMode ? null : disabledReason;
-  const waiting = useSendQueue(conversationId, !!blocked);
+  const waiting = useSendQueue(conversationId, !!blocked, onAnswer);
 
   /** Enter while an answer is being written. */
   const enqueue = () => {

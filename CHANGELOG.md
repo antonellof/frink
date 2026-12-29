@@ -54,6 +54,7 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   the box and goes out when the answer is done. Stop holds what waits.
 - **`/compact` summarises a chat** (#1068) to free its context: the model goes on
   from the summary and the last exchanges, and deleting the summary undoes it.
+  A setting does it by itself when the context is nearly full.
 - **Titles written by the model** (#1068), off by default, in Settings.
 - **An answer goes on when you open another chat or screen** (#1068). It is
   saved in its chat, or picked up where it is when you come back.
@@ -64,7 +65,7 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   Python in the browser's sandbox, and tools you describe yourself and answer by
   hand. They are off until you turn them on, and code is shown to you before it
   runs.
-- **Studio has a new look** (#1068), in the logo's blue, and Connect has the
+- **Studio has a new look** (#1068), blue in the light theme, and Connect has the
   settings for Claude Code, Codex, OpenCode and other tools.
 - **`GET /admin/host`** (#1068): the machine's processor, memory and free disk, and
   the model families the build serves.
@@ -94,6 +95,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **A streaming request that is refused says so**: `/v1/chat/completions` and
+  `/completion` answer with the HTTP status while nothing was generated yet, as
+  llama.cpp does, and a later failure is an `{"error": …}` event. The chat stream
+  wrote the error into the answer's text under a 200, where it read as an answer.
 - A quantized PLaMo 2 file could overflow in its state-space output. The product
   is scaled per token, as in llama.cpp.
 - A Unigram vocabulary with byte pieces spells a character it does not know in

@@ -406,6 +406,7 @@ export type ChatRequest = {
 
 /** One SSE frame's payload, as far as this client reads it. */
 type StreamChunk = {
+  error?: { message?: string };
   request_id?: string;
   usage?: Usage;
   prompt_progress?: PromptProgress;
@@ -537,6 +538,8 @@ function applyEvent(
   } catch {
     return; // a keep-alive comment or a partial frame; not fatal
   }
+  // The server gave up on an answer it had begun. Nothing comes after it.
+  if (chunk.error) throw new ApiError(500, chunk.error.message ?? "the server failed", chunk);
   if (chunk.request_id && !state.requestId) {
     state.requestId = chunk.request_id;
     handlers.onRequestId?.(chunk.request_id);
