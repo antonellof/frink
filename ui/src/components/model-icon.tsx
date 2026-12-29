@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
-import { iconOf, makerOf } from "@/lib/model-maker";
+import { iconOf, isWide, makerOf } from "@/lib/model-maker";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 
@@ -33,7 +33,7 @@ export function ModelIcon({
         missing.add(maker);
         setFailed(maker);
       }}
-      className={cn("shrink-0 bg-white object-cover", className)}
+      className={cn("shrink-0 bg-white object-cover", isWide(maker) && "p-0.5", className)}
     />
   );
 }

@@ -1,10 +1,12 @@
 // Who made a model, told from its name: few files say it themselves.
 
+// Meta has two accounts, and the logo of `meta-llama` is not in the middle of
+// its picture.
 /** The start of a name, and its maker's account on Hugging Face. The first
  * that fits is taken, so a longer start goes before a shorter one. */
 const MAKERS: readonly [string, string][] = [
-  ["llama", "meta-llama"],
-  ["meta-llama", "meta-llama"],
+  ["llama", "meta-models"],
+  ["meta-llama", "meta-models"],
   ["codellama", "codellama"],
   ["muse", "meta-models"],
   ["gemma", "google"],
@@ -74,6 +76,10 @@ export function makerOf(model: string): string | null {
   const fits = (start: string) => name.startsWith(start) && !/[a-z]/.test(name.charAt(start.length));
   return MAKERS.find(([start]) => fits(start))?.[1] ?? null;
 }
+
+/** Logos as wide as their picture, which a round corner would cut. */
+const WIDE: ReadonlySet<string> = new Set(["BAAI", "01-ai", "jinaai", "pfnet"]);
+export const isWide = (maker: string) => WIDE.has(maker);
 
 /** The picture of an account. The request says which maker, not which model. */
 export const iconOf = (maker: string) => `https://huggingface.co/api/avatars/${encodeURIComponent(maker)}`;
