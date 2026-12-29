@@ -1,14 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { matchPath, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { PanelLeftClose, Settings, SquarePen } from "lucide-react";
 import { ThemeButton } from "@/components/theme-controls";
 import { MOD, SCREENS } from "@/lib/screens";
 import { HealthPill } from "@/components/health-pill";
+import { ChatTabs } from "@/components/chat-tabs";
 import { ConversationRail } from "@/components/conversation-rail";
 import { FrinkMark } from "@/components/logo";
 import { SettingsWindow } from "@/components/settings-window";
 import { ShortcutsDialog } from "@/components/shortcuts";
+import { chatPath, chatTabs, closeTabs, followRoute, hasTabs, openTab, stepped } from "@/lib/chat-tabs";
+import { NEW_CHAT } from "@/lib/drafts";
 import { sendChatCommand, type ChatCommand } from "@/lib/chat-commands";
 import { Tooltips } from "@/components/ui/tooltips";
 import { useHealth } from "@/lib/use-health";
@@ -27,10 +30,30 @@ function Keys({ children }: { children: string }) {
   );
 }
 
+/** Beside the others, once there is a row of tabs. */
+const inItsTab = () => {
+  if (hasTabs()) openTab(NEW_CHAT);
+};
+
 /** The one action that is not a screen: start over. Lit only on a NEW chat. */
 function NewChatLink({ onNavigate }: { onNavigate: () => void }) {
+  const navigate = useNavigate();
+  const start = (event: MouseEvent, asTab: boolean) => {
+    if (asTab) {
+      event.preventDefault();
+      openTab(NEW_CHAT);
+      navigate(chatPath(NEW_CHAT));
+    } else inItsTab();
+    onNavigate();
+  };
   return (
-    <NavLink to="/ui/chat" end onClick={onNavigate} className={ROW}>
+    <NavLink
+      to={chatPath(NEW_CHAT)}
+      end
+      onClick={(e) => start(e, e.metaKey || e.ctrlKey)}
+      onAuxClick={(e) => e.button === 1 && start(e, true)}
+      className={ROW}
+    >
       <SquarePen />
       New chat
       <Keys>{`${MOD} ⇧ O`}</Keys>
@@ -72,6 +95,13 @@ export function AppShell() {
   const showSettings = (hash: string, replace = false) =>
     navigate({ pathname: location.pathname, search: location.search, hash }, { replace });
 
+  /** The tab the address names; null on a screen that is not a chat. */
+  const chat = matchPath("/ui/chat/:id?", location.pathname);
+  const tab = chat && (chat.params.id ?? NEW_CHAT);
+  useEffect(() => {
+    if (tab) followRoute(tab);
+  }, [tab]);
+
   useSwipe((direction) => {
     if (!isDesktop()) setDrawer(direction === "right");
   });
@@ -95,12 +125,25 @@ export function AppShell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.altKey) {
+        // By place: with Alt these keys write something else.
+        const by = ({ BracketLeft: -1, BracketRight: 1 } as const)[event.code];
+        const next = by && event.shiftKey && hasTabs() ? stepped(chatTabs(), by) : null;
+        if (!next) return;
+        event.preventDefault();
+        return navigate(chatPath(next));
+      }
       const key = `${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
       const run = {
         "shift+o": () => {
           setDrawer(false);
-          navigate("/ui/chat");
+          inItsTab();
+          navigate(chatPath(NEW_CHAT));
+        },
+        "shift+x": () => {
+          // A new chat by itself has nothing to close.
+          if (tab && (tab !== NEW_CHAT || hasTabs())) navigate(closeTabs([tab]));
         },
         "shift+s": toggleSidebar,
         "shift+e": () => onRow("rename"),
@@ -235,8 +278,9 @@ export function AppShell() {
         <header className="flex shrink-0 items-center justify-between px-2 pt-2 md:hidden">
           {logo("Open the sidebar", () => setDrawer(true))}
           <NavLink
-            to="/ui/chat"
+            to={chatPath(NEW_CHAT)}
             end
+            onClick={inItsTab}
             className="grid size-9 place-items-center rounded-full hover:bg-inset"
             aria-label="New chat"
           >
@@ -244,6 +288,7 @@ export function AppShell() {
           </NavLink>
         </header>
 
+        {tab ? <ChatTabs active={tab} /> : null}
         <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-hidden outline-none">
           <Outlet context={health} />
         </main>

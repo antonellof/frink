@@ -10,11 +10,14 @@ export function Window({
   title,
   actions,
   className,
+  onClosed,
   children,
 }: {
   title: string;
   actions?: ReactNode;
   className?: string;
+  /** Takes the focus, when nothing on the page opened it. */
+  onClosed?: () => void;
   children: ReactNode;
 }) {
   return (
@@ -22,6 +25,11 @@ export function Window({
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in-0" />
       <Dialog.Content
         aria-describedby={undefined}
+        onCloseAutoFocus={(e) => {
+          if (!onClosed) return;
+          e.preventDefault();
+          onClosed();
+        }}
         className={cn(
           "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-pop outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0",
           className,

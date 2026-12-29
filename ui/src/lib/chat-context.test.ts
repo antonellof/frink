@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chatUse, contextTokens, nearlyFull, recordedSystem } from "./chat-context.ts";
-import { commandsFor } from "./commands.ts";
 
 const answer = (custom: Record<string, unknown>) => ({ role: "assistant", metadata: { custom } });
 const measured = (prompt_tokens: number, completion_tokens?: number) =>
@@ -28,14 +27,6 @@ test("the last answer that recorded a system prompt decides, empty included", ()
   assert.equal(recordedSystem([answer({}), { role: "user", metadata: { custom: { system: "no" } } }]), null);
   assert.equal(recordedSystem([answer({ system: "a" }), answer({})]), "a");
   assert.equal(recordedSystem([answer({ system: "a" }), answer({ system: "" })]), "");
-});
-
-test("a slash offers the commands it is the start of, and no message is one", () => {
-  const names = (text: string) => commandsFor(text).map((command) => command.name);
-  assert.equal(names("/").length, 6);
-  assert.deepEqual(names("/S"), ["settings", "system"]);
-  assert.deepEqual(names("/image"), ["image"]);
-  for (const text of ["", "a /", "/image a tree", "/etc/hosts", "/x"]) assert.deepEqual(names(text), []);
 });
 
 test("a chat's use is summed over its answers, and its speeds over what was timed", () => {

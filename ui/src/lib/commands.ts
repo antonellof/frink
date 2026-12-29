@@ -11,10 +11,10 @@ export const COMMANDS = [
 
 export type Command = (typeof COMMANDS)[number];
 
-/** The commands `text` is the start of. Anything after the name is a
+/** Those of `names` that `text` is the start of. Anything after the name is a
  * message, and so is a slash with no command behind it. */
-export function commandsFor(text: string): readonly Command[] {
-  const typed = /^\/([a-z]*)$/i.exec(text)?.[1].toLowerCase();
+export function commandsFor<T extends { name: string }>(text: string, names: readonly T[]): readonly T[] {
+  const typed = /^\/(\S*)$/.exec(text)?.[1].toLowerCase();
   if (typed === undefined) return [];
-  return COMMANDS.filter((command) => command.name.startsWith(typed));
+  return names.filter(({ name }) => name.toLowerCase().startsWith(typed));
 }

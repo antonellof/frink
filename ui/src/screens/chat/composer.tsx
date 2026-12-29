@@ -4,6 +4,7 @@ import {
   ArrowUp,
   CircleAlert,
   ImagePlus,
+  Loader2,
   Square,
   ListPlus,
 } from "lucide-react";
@@ -11,11 +12,16 @@ import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { IMAGE_REQUEST_KEY, pastedName } from "@/lib/attachments";
-import type { Command } from "@/lib/commands";
+import { COMMANDS, commandsFor, type Command } from "@/lib/commands";
+import { mcp, offers, onMcpChange } from "@/lib/mcp-servers";
+import { plainName } from "@/lib/mcp-files";
+import { found, mentionAt, withMention } from "@/lib/mention";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { AddMenu } from "@/screens/chat/add-menu";
-import { SlashMenu } from "@/screens/chat/slash-menu";
-import { useSlashMenu } from "@/screens/chat/use-slash-menu";
+import { McpForm } from "@/screens/chat/mcp-form";
+import { Picker } from "@/screens/chat/picker";
+import { useMcpPick } from "@/screens/chat/use-mcp-pick";
+import { usePicker } from "@/screens/chat/use-picker";
 import {
   asksForImage,
   imageCommand,
@@ -255,11 +261,67 @@ export function Composer({
   if (wrapped && !text) setWrapped(false);
   const tall = wrapped || !!imageMode;
 
-  const menu = useSlashMenu(text, (name) => {
-    aui.composer.setText("");
-    if (name === "image") startImage();
-    else onCommand(name);
-  });
+  const servers = useSyncExternalStore(onMcpChange, mcp);
+  const mcpPick = useMcpPick(conversationId);
+
+  // A `/`: Studio's commands, then the prompts of the servers.
+  const commands = [
+    ...COMMANDS.map(({ name, what }) => ({
+      name: name as string,
+      what: what as string,
+      from: undefined as string | undefined,
+      run: () => (name === "image" ? startImage() : onCommand(name)),
+    })),
+    ...offers(servers, "prompts").flatMap((offer) =>
+      offer.listed.items.map((prompt) => ({
+        name: plainName(prompt.name).replaceAll(" ", "-"),
+        what: prompt.description ?? prompt.title ?? "",
+        from: offer.server.name,
+        run: () => mcpPick.prompt(offer, prompt),
+      })),
+    ),
+  ];
+  const slash = usePicker(
+    text,
+    commandsFor(text, commands).map((one, i) => ({ ...one, id: `${i}`, label: `/${one.name}` })),
+    ({ run }) => {
+      aui.composer.setText("");
+      run();
+    },
+  );
+
+  // An `@`: what the servers can be asked to read.
+  const [caret, setCaret] = useState(0);
+  const mention = imageMode ? null : mentionAt(text, caret);
+  const readable = offers(servers, "resources").flatMap((offer) =>
+    offer.listed.items.map((resource) => ({
+      offer,
+      resource,
+      name: plainName(resource.title ?? resource.name),
+      also: `${resource.name} ${resource.uri} ${offer.server.name}`,
+    })),
+  );
+  const at = usePicker(
+    mention ? `${mention.start}@${mention.query}` : "",
+    (mention ? found(readable, mention.query) : []).map((one, i) => ({
+      ...one,
+      id: `${i}`,
+      label: one.name,
+      what: one.resource.description ?? one.resource.uri,
+      from: one.offer.server.name,
+    })),
+    ({ offer, resource, name }) =>
+      mcpPick.resource(offer, resource, () => {
+        if (!mention) return;
+        const next = withMention(text, mention, name);
+        aui.composer.setText(next.text);
+        setCaret(next.caret);
+        requestAnimationFrame(() => {
+          focusInput();
+          form.current?.querySelector("textarea")?.setSelectionRange(next.caret, next.caret);
+        });
+      }),
+  );
 
   // `/image a tree` is the switch and the prompt in one line.
   const command = imageServerSet ? imageCommand(text) : null;
@@ -330,12 +392,14 @@ export function Composer({
           <ComposerPrimitive.Attachments components={{ Attachment: ComposerAttachment }} />
         </div>
       ) : null}
-      {error ? (
-        <p role="alert" className="flex items-start gap-1.5 px-2 pt-1 text-xs text-err">
-          <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-          {error}
-        </p>
-      ) : null}
+      {[error, mcpPick.error].map((why, i) =>
+        why ? (
+          <p key={i} role="alert" className="flex items-start gap-1.5 px-2 pt-1 text-xs text-err">
+            <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 break-words">{why}</span>
+          </p>
+        ) : null,
+      )}
       {wantsImage && !imageMode ? (
         <ImageOffer ready={imageServerSet} onAccept={startImage} />
       ) : null}
@@ -350,7 +414,19 @@ export function Composer({
         }}
         onRemove={waiting.remove}
       />
-      <SlashMenu {...menu} />
+      {mcpPick.asked ? <McpForm asked={mcpPick.asked} onClose={mcpPick.closeForm} onClosed={focusInput} /> : null}
+      {mcpPick.busy ? (
+        <p className="flex items-center gap-1.5 px-2 pt-1 text-xs text-muted">
+          <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+          <span className="truncate">Getting {mcpPick.busy}</span>
+          <button type="button" className="link" onClick={mcpPick.stop}>
+            Stop
+          </button>
+        </p>
+      ) : null}
+      {mcpPick.note ? <p className="px-2 pt-1 text-xs text-muted">{mcpPick.note}</p> : null}
+      <Picker name="Commands" {...slash} />
+      <Picker name="Resources" {...at} />
       {/* The same elements in one row or two: another tree would take the
           focus out of the box while it is typed in. */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -364,8 +440,10 @@ export function Composer({
           dir="auto"
           submitMode={sendOnEnter ? "enter" : "ctrlEnter"}
           onPaste={pasteAsFile}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onKeyDown={(event) => {
-            menu.onKeyDown(event);
+            slash.onKeyDown(event);
+            at.onKeyDown(event);
             // The box itself sends nothing while an answer is being written.
             if (!isRunning || event.defaultPrevented || event.nativeEvent.isComposing) return;
             const sends = event.key === "Enter" && !event.shiftKey && (sendOnEnter || event.ctrlKey || event.metaKey);
@@ -386,6 +464,7 @@ export function Composer({
           samplingChanged={samplingChanged}
           onImage={startImage}
           onSystem={() => onCommand("system")}
+          mcpPick={mcpPick}
           onClosed={focusInput}
         />
         <div className={cn("order-2 ml-auto flex min-w-0 items-center gap-1.5", !tall && "sm:max-w-[70%]")}>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { NavLink } from "react-router";
 import {
+  AppWindow,
   Archive,
   ArchiveRestore,
   Download,
@@ -15,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { GroupInput } from "@/components/group-input";
+import { chatPath, openTab } from "@/lib/chat-tabs";
 import { onChatCommand } from "@/lib/chat-commands";
 import { conversationLabel, type ConversationSummary, type Filing } from "@/lib/conversations";
 import { cn } from "@/lib/utils";
@@ -141,8 +143,17 @@ export function ConversationRow({
       }}
     >
       <NavLink
-        to={`/ui/chat/${encodeURIComponent(entry.id)}`}
-        onClick={onNavigate}
+        to={chatPath(entry.id)}
+        onClick={(e) => {
+          if (!e.metaKey && !e.ctrlKey) return onNavigate?.();
+          e.preventDefault();
+          openTab(entry.id);
+        }}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return;
+          e.preventDefault();
+          openTab(entry.id);
+        }}
         title={label}
         className={cn(
           "block truncate rounded-lg border border-transparent py-1.5 pr-8 pl-2 text-sm",
@@ -196,6 +207,12 @@ export function ConversationRow({
                 Stop the answer
               </button>
             ) : null}
+            {isActive ? null : (
+              <button type="button" className={ITEM} onClick={act(() => openTab(entry.id))}>
+                <AppWindow />
+                Open in a new tab
+              </button>
+            )}
             <button type="button" className={ITEM} onClick={act(() => setEditing("name"))}>
               <Pencil />
               Rename
