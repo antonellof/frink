@@ -50,7 +50,8 @@ import {
   type Transcript,
 } from "@/screens/chat/persistence";
 import { conversationLabel } from "@/lib/conversations";
-import { effectiveGear, rememberGear, thinkToWire } from "@/lib/think-gears";
+import { onChatCommand } from "@/lib/chat-commands";
+import { currentLevel, rememberLevel, thinkLevels, type ThinkLevel } from "@/lib/think-gears";
 import { describeAway, RESUME_WINDOW_MS } from "@/lib/entry-state";
 import { useTabActivity } from "@/lib/use-tab-activity";
 
@@ -73,8 +74,8 @@ function changedSampling(now: Sampling): boolean {
 
 function ChatInner({
   sampling,
-  gear,
-  setGear,
+  level,
+  setLevel,
   serving,
   refreshServing,
   systemRef,
@@ -85,8 +86,8 @@ function ChatInner({
   conversationId,
 }: {
   sampling: Sampling;
-  gear: string | null;
-  setGear: (gear: string) => void;
+  level: ThinkLevel | null;
+  setLevel: (id: string) => void;
   serving: Serving;
   refreshServing: () => Promise<void>;
   /** Where the runtime reads the chat's own system prompt. */
@@ -123,6 +124,7 @@ function ChatInner({
   }, [system, systemRef]);
   const [editSystem, setEditSystem] = useState(false);
   const [modelMenu, setModelMenu] = useState(false);
+  useEffect(() => onChatCommand((command) => command === "models" && setModelMenu(true)), []);
   const navigate = useNavigate();
   const images = useSyncExternalStore(onImageServerChange, imageServer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
@@ -256,8 +258,12 @@ function ChatInner({
                   onImage={(on) => setImageMode(on ? (imageMode ?? lastImageRequest()) : null)}
                 />
                 {/* It says nothing to the image server. */}
-                {serving.gears && !imageMode ? (
-                  <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
+                {serving.modelId && !imageMode ? (
+                  <ThinkControl
+                    levels={serving.gears ? thinkLevels(serving.gears) : null}
+                    current={level}
+                    onChange={setLevel}
+                  />
                 ) : null}
               </>
             ),
@@ -311,22 +317,19 @@ export function ChatScreen() {
   const [fileError, setFileError] = useState<string | null>(null);
 
   const [think, setThinkState] = useState<Record<string, string>>(loadThink);
-  const gear = effectiveGear(
-    serving.gears,
-    serving.modelId ? think[serving.modelId] : null,
-  );
+  const level = currentLevel(serving.gears, serving.modelId ? think[serving.modelId] : null);
 
   const samplingRef = useLatest(sampling);
   const systemRef = useRef<string | null>(null);
   const servingRef = useLatest(serving);
-  const gearRef = useLatest(gear);
+  const levelRef = useLatest(level);
 
-  const setGear = useCallback(
+  const setLevel = useCallback(
     (next: string) => {
-      const { modelId, gears } = servingRef.current;
-      if (!modelId || !gears) return;
+      const { modelId } = servingRef.current;
+      if (!modelId) return;
       setThinkState((saved) => {
-        const updated = rememberGear(saved, modelId, next, gears);
+        const updated = rememberLevel(saved, modelId, next);
         saveThink(updated);
         return updated;
       });
@@ -342,7 +345,7 @@ export function ChatScreen() {
     sampling: () => samplingRef.current,
     imageRefusal: () => imageRefusalOf(servingRef.current),
     onFileError: setFileError,
-    think: () => thinkToWire(servingRef.current.gears, gearRef.current),
+    think: () => levelRef.current?.wire ?? {},
     thinks: () => !!servingRef.current.gears,
     // A stream that has gone quiet is not the same as a slow model — the
     // server sends a keep-alive comment every 15 s, so silence on the
@@ -415,8 +418,8 @@ export function ChatScreen() {
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatInner
         sampling={sampling}
-        gear={gear}
-        setGear={setGear}
+        level={level}
+        setLevel={setLevel}
         serving={serving}
         refreshServing={refreshServing}
         systemRef={systemRef}

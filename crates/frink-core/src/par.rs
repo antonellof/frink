@@ -253,13 +253,7 @@ where
     F: FnOnce() -> R + Send,
     R: Send,
 {
-    if !carry::promotable(crate::weight_matrix::active_backend()) {
-        return f();
-    }
-    if policy::pinned() == Some(Backend::Spin) {
-        return f();
-    }
-    if rayon::current_thread_index().is_some() {
+    if !promotes() {
         return f();
     }
     // Captured HERE, on the thread whose caller made the decision, and
@@ -274,6 +268,38 @@ where
         let _adopted = carried.adopt();
         f()
     })
+}
+
+/// [`on_workers`]`(forward)`, with `meanwhile` run on this thread at the
+/// same time: work the CPU is free to do while a device computes. Where
+/// `on_workers` would not promote, `meanwhile` runs first and `forward`
+/// after it, both here.
+pub fn on_workers_beside<R: Send>(
+    forward: impl FnOnce() -> R + Send,
+    meanwhile: impl FnOnce(),
+) -> R {
+    if !promotes() {
+        meanwhile();
+        return forward();
+    }
+    let carried = carry::Carry::capture();
+    note_cold_entry();
+    let mut out = None;
+    rayon::in_place_scope(|s| {
+        s.spawn(|_| {
+            let _adopted = carried.adopt();
+            out = Some(forward());
+        });
+        meanwhile();
+    });
+    out.expect("the scope waited for it")
+}
+
+/// Whether [`on_workers`] moves a job from this thread to a worker.
+fn promotes() -> bool {
+    carry::promotable(crate::weight_matrix::active_backend())
+        && policy::pinned() != Some(Backend::Spin)
+        && rayon::current_thread_index().is_none()
 }
 
 /// Run one single-token decode step `f` whose widest per-layer matvec is
@@ -814,5 +840,18 @@ mod tests {
     #[test]
     fn on_workers_hands_back_the_closures_value() {
         assert_eq!(on_workers(|| 41usize + 1), 42);
+    }
+
+    /// The forward ends only once the other work has run, so this hangs
+    /// (and says so) if the two are one after the other.
+    #[test]
+    fn work_beside_a_forward_runs_while_it_does() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wait = std::time::Duration::from_secs(20);
+        let got = on_workers_beside(
+            move || rx.recv_timeout(wait).expect("nothing ran beside it"),
+            || tx.send(7).unwrap(),
+        );
+        assert_eq!(got, 7);
     }
 }

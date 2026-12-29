@@ -129,10 +129,10 @@ pub(crate) fn warm(
 pub(crate) fn encode(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: &ProtocolObject<dyn MTLBuffer>,
+    q: crate::attn::RowsAt<'_>,
     k: &ProtocolObject<dyn MTLBuffer>,
     v: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
+    out: crate::attn::RowsAt<'_>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
@@ -159,10 +159,10 @@ pub(crate) fn encode(
     // hold them across commit/wait or in the stack scratch), and the
     // `setBytes` sources are locals copied by Metal before the call returns.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(q.buf), q.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
         encoder.setBuffer_offset_atIndex(Some(v), 0, 2);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 3);
+        encoder.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 3);
         encoder.setBytes_length_atIndex(
             NonNull::new(args.as_mut_ptr() as *mut _).unwrap(),
             std::mem::size_of_val(&args),
@@ -175,7 +175,7 @@ pub(crate) fn encode(
         );
         encoder.setThreadgroupMemoryLength_atIndex(smem(head_dim), 0);
     }
-    mask.bind(encoder, q);
+    mask.bind(encoder, q.buf);
     dispatch_counted(
         encoder,
         MTLSize {
@@ -655,10 +655,10 @@ mod tests {
         let res = encode(
             &enc,
             device,
-            &qb,
+            (&qb).into(),
             &kb,
             &vb,
-            &ob,
+            (&ob).into(),
             t.n_heads as u32,
             t.n_kv_heads as u32,
             t.d as u32,

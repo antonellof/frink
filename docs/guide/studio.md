@@ -24,10 +24,19 @@ elsewhere, start it with `FRINK_BACKEND=http://host:port npm run dev`.
 ## Chat
 
 The model that answers is chosen in the message box, and the ring beside it shows how
-full its context is. `+` adds text files, and pictures when the model reads them; so
-does a paste or a drop. A light bulb appears for a model that can think more or less.
-Answers show their speed, and a long prompt how far it has been read. Conversations are kept by the server. The logo opens the list of them, and the icon at its
+full its context is. Press the ring for the token counts and average speeds. `+` adds text files, and pictures when the model reads them; so
+does a paste or a drop. The light bulb sets how long a model may
+think first, and is grey for one that does not.
+Answers show their speed, and your message how fast it was read; a long prompt shows how
+far it has been read. Conversations are kept by the server. The logo opens the list of them, and the icon at its
 top right closes it.
+
+Press an image, a diagram or an attached text file to open it: the wheel zooms and
+dragging moves it. Drop a file of chats on the sidebar to import it; Studio lists
+the chats in it first, to choose from.
+
+Models carry their maker's icon. Hugging Face serves it, so it learns which makers'
+models you have; "Icons of model makers" in Settings turns that off.
 
 **Settings**, at the bottom of the sidebar, has the theme, the system prompt, the
 samplers, and a file to move all of it to another browser. The sun or moon beside it

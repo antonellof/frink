@@ -10,7 +10,7 @@
 // offer gears a Qwen3 does not grade and hide the `off` it does have.
 // The CLI's `/think` reads the same three fields (`frink-cli/src/chat.rs`).
 //
-// The wire form is the advertised kwargs object, sent verbatim as
+// The wire form of a gear is the advertised kwargs object, sent verbatim as
 // `chat_template_kwargs`. That is the server's client contract: it is
 // what the `/v1/models` entry hands out, and no top-level knob is sent
 // beside it (a top-level `reasoning_effort` would win over an effort in
@@ -74,76 +74,96 @@ export function parseThinkGears(entry: unknown): ThinkGears | null {
   return { supported, defaultGear, kwargs, offSwitch };
 }
 
-/**
- * The tooltip for one gear. A `none` on a template with no off switch
- * says what it is, the lowest effort, so it is not read as "thinking
- * off" when the model still thinks at it.
- */
-export function gearTitle(gears: ThinkGears, gear: string): string {
-  const name =
-    gear === "none" && gears.offSwitch === false
-      ? "none: lowest effort (model may still think)"
-      : gear;
-  return gear === gears.defaultGear ? `${name} (server default)` : name;
-}
+/** The level that says nothing about thinking. */
+export const DEFAULT_LEVEL = "default";
 
-/**
- * The gear the control shows: the saved choice while this model still
- * offers it, else the server's default. A saved gear the model no
- * longer has (another checkpoint loaded under the same id) falls back
- * rather than being sent into a template that does not know it.
- */
-export function effectiveGear(
-  gears: ThinkGears | null,
-  saved: string | null | undefined,
-): string | null {
-  if (!gears) return null;
-  if (saved && gears.supported.includes(saved)) return saved;
-  return gears.defaultGear;
-}
+/** One line of the think menu. */
+export type ThinkLevel = {
+  id: string;
+  label: string;
+  /** What it amounts to, where that is known. */
+  note?: string;
+  wire: ThinkWire;
+};
 
 /** The request fields a think level contributes. */
 export type ThinkWire = {
   chat_template_kwargs?: Record<string, unknown>;
+  reasoning_budget_tokens?: number;
 };
 
 /**
- * What goes on the request for the chosen gear.
- *
- * Nothing at all when no gear is chosen, when the model has no gears,
- * or when the choice IS the server's default. The default is not sent
- * explicitly, so a request from a user who never touched the control is
- * byte-for-byte the request this app sent before it had one, and the
- * server's own default (which an operator sets with `-rea` or
- * `--chat-template-kwargs`) stays the one that applies. A gear the
- * model does not offer is never sent.
+ * The levels of a template that only knows thinking on: the same tokens of
+ * thought llama.cpp's web UI allows under these names. The server ends the
+ * thought when they run out.
  */
-export function thinkToWire(
-  gears: ThinkGears | null,
-  chosen: string | null | undefined,
-): ThinkWire {
-  if (!gears || !chosen || chosen === gears.defaultGear) return {};
-  const kwargs = gears.kwargs[chosen];
-  if (!kwargs) return {};
-  return { chat_template_kwargs: { ...kwargs } };
+const BUDGETS = { low: 512, medium: 2048, high: 8192, max: -1 } as const;
+
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
+/**
+ * What the think menu offers, least thinking first after the default.
+ *
+ * A template that grades effort has its own levels. One that can only be
+ * told to think has levels by budget in place of its `on`.
+ */
+export function thinkLevels(gears: ThinkGears): ThinkLevel[] {
+  const { supported, defaultGear, kwargs, offSwitch } = gears;
+  // A copy: the request is edited on its way out.
+  const select = (gear: string) =>
+    Object.keys(kwargs[gear]).length ? { chat_template_kwargs: { ...kwargs[gear] } } : {};
+  const isGraded = supported.some((gear) => !["on", "off", "none"].includes(gear));
+  return [
+    {
+      id: DEFAULT_LEVEL,
+      label: "Default",
+      note: isGraded && defaultGear ? capital(defaultGear) : "Model default",
+      wire: {},
+    },
+    ...supported.flatMap((gear): ThinkLevel[] =>
+      gear === "on" && !isGraded
+        ? Object.entries(BUDGETS).map(([id, tokens]) => ({
+            id,
+            label: capital(id),
+            note: tokens < 0 ? "Unlimited" : `Max ${tokens.toLocaleString("en")} tokens`,
+            wire: { ...select(gear), reasoning_budget_tokens: tokens },
+          }))
+        : [
+            {
+              id: gear,
+              label: capital(gear),
+              // Inkling's lowest effort is called none, and it still thinks.
+              ...(gear === "none" && offSwitch === false ? { note: "May still think" } : {}),
+              wire: select(gear),
+            },
+          ],
+    ),
+  ];
 }
 
 /**
- * The saved per-model choices after the user picks `gear` for `model`.
- * Picking the default forgets the choice instead of pinning it, so the
- * model follows the server's default again from then on.
+ * The level in force: the saved one while this model still offers it, else
+ * the default. A level another checkpoint had under the same id is not sent
+ * into a template that does not know it.
  */
-export function rememberGear(
+export function currentLevel(
+  gears: ThinkGears | null,
+  saved: string | null | undefined,
+): ThinkLevel | null {
+  if (!gears) return null;
+  const levels = thinkLevels(gears);
+  // `on` was a level of its own before there were budgets.
+  const id = saved === "on" && !levels.some((level) => level.id === "on") ? "max" : saved;
+  return levels.find((level) => level.id === id) ?? levels[0];
+}
+
+/** The saved levels by model after `level` is picked for `model`. The
+ * default is not saved, so the model follows its server again. */
+export function rememberLevel(
   saved: Record<string, string>,
   model: string,
-  gear: string,
-  gears: ThinkGears,
+  level: string,
 ): Record<string, string> {
-  const next = { ...saved };
-  if (gear === gears.defaultGear || !gears.supported.includes(gear)) {
-    delete next[model];
-  } else {
-    next[model] = gear;
-  }
-  return next;
+  const { [model]: _, ...others } = saved;
+  return level === DEFAULT_LEVEL ? others : { ...others, [model]: level };
 }

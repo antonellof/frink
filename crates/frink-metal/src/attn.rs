@@ -120,9 +120,10 @@ pub fn metal_attn_enabled() -> bool {
 // landed. Re-exported here because `frink-models`, the bench guard and
 // the tests all read these at `frink_metal::attn::`, and a wire format
 // is not worth a rename across nine call sites.
+pub(crate) use crate::kv_wire::encode_kv_store_append;
 pub use crate::kv_wire::{
-    effective_metal_kv_dtype, encode_kv_dequant_to_f16, encode_kv_store_append, metal_kv_dtype,
-    metal_kv_q4_viable, metal_kv_q8_0_viable, parse_metal_kv_dtype, MetalKvDtype,
+    effective_metal_kv_dtype, encode_kv_dequant_to_f16, metal_kv_dtype, metal_kv_q4_viable,
+    metal_kv_q8_0_viable, parse_metal_kv_dtype, MetalKvDtype,
 };
 
 pub use crate::greedy_fold::{

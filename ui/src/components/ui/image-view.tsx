@@ -2,6 +2,7 @@ import { useContext, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ZoomPane } from "@/components/ui/zoom-pane";
 import { saveFile } from "@/lib/download";
 import { cn } from "@/lib/utils";
 import { GalleryContext } from "@/screens/chat/gallery-context";
@@ -30,12 +31,15 @@ export function ImageView({
   const gallery = useContext(GalleryContext);
   const [shown, setShown] = useState([{ name, data: src }]);
   const [at, setAt] = useState(0);
+  const [open, setOpen] = useState(false);
   const here = shown[at];
   const several = shown.length > 1;
   const step = (by: number) => setAt((at + by + shown.length) % shown.length);
   return (
     <Dialog.Root
+      open={open}
       onOpenChange={(open) => {
+        setOpen(open);
         if (!open) return;
         const all = gallery();
         const own = all.findIndex((image) => image.data === src);
@@ -98,17 +102,8 @@ export function ImageView({
               </Button>
             </Dialog.Close>
           </div>
-          <Dialog.Close className="flex min-h-0 flex-1 items-center justify-center" tabIndex={-1}>
-            {/* A drawing is dark lines on nothing. */}
-            <img
-              src={here.data}
-              alt={here.name}
-              className={cn(
-                "max-h-full max-w-full rounded-lg object-contain",
-                here.data.startsWith("data:image/svg") && "h-full bg-white p-3",
-              )}
-            />
-          </Dialog.Close>
+          {/* The next image starts whole. */}
+          <ZoomPane key={at} src={here.data} name={here.name} onClose={() => setOpen(false)} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

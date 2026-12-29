@@ -3,6 +3,8 @@
 //! layers a run may cover, and the launch that encodes it.
 
 use frink_core::cache::KvCache;
+#[cfg(feature = "metal")]
+use frink_metal::attn::{RopePositions, StackLane};
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
@@ -130,6 +132,35 @@ impl Decoder {
         })
     }
 
+    /// Whether the stack has a kernel for every matrix of layer `li`,
+    /// whatever batch comes.
+    #[cfg(feature = "metal")]
+    fn stack_layer_launches(&self, li: usize) -> bool {
+        let layer = &self.layers[li];
+        layer.attn.q_proj.mul_mm_sg_launch().is_some()
+            && layer.attn.k_proj.mul_mm_sg_launch().is_some()
+            && layer.attn.v_proj.mul_mm_sg_launch().is_some()
+            && layer.attn.o_proj.mul_mm_sg_launch().is_some()
+            && match &layer.moe.experts {
+                ExpertBacking::Stored { .. } if !Self::is_dense_layer(layer) => {
+                    self.stack_can_stream(li, layer)
+                }
+                _ => self
+                    .metal_prefill_ffn(li, layer, &self.config, self.lora_attached(), None)
+                    .is_some(),
+            }
+    }
+
+    /// Whether every layer of the model runs on the stack, asked before a
+    /// sequence's rows are put on the device for it.
+    #[cfg(feature = "metal")]
+    pub(super) fn stack_serves_every_layer(&self) -> bool {
+        let n = self.layers.len();
+        n >= 2
+            && (0..n).all(|li| self.stack_layer_launches(li))
+            && self.stack_run_fitting_slab(0, n) == n
+    }
+
     /// Length of a consecutive run of Metal prefill-stack layers from
     /// `start`, or `None` when fewer than two layers qualify.
     #[cfg(feature = "metal")]
@@ -149,7 +180,6 @@ impl Decoder {
         let start_pos = rows.start_pos();
         let mut run = 0usize;
         for li in start..self.layers.len() {
-            let layer = &self.layers[li];
             let cache = &kv_caches[li];
             if self
                 .metal_prefill_window(li, start_pos, batch_size)
@@ -162,19 +192,7 @@ impl Decoder {
             if metal_kvs[li].seq_len != cache.positions() || !rows.continues(cache) {
                 break;
             }
-            let ok = layer.attn.q_proj.mul_mm_sg_launch().is_some()
-                && layer.attn.k_proj.mul_mm_sg_launch().is_some()
-                && layer.attn.v_proj.mul_mm_sg_launch().is_some()
-                && layer.attn.o_proj.mul_mm_sg_launch().is_some()
-                && match &layer.moe.experts {
-                    ExpertBacking::Stored { .. } if !Self::is_dense_layer(layer) => {
-                        self.stack_can_stream(li, layer)
-                    }
-                    _ => self
-                        .metal_prefill_ffn(li, layer, &self.config, self.lora_attached(), None)
-                        .is_some(),
-                };
-            if !ok {
+            if !self.stack_layer_launches(li) {
                 break;
             }
             run += 1;
@@ -198,10 +216,51 @@ impl Decoder {
         hidden_batch: &[f32],
         rows: &BatchRows<'_>,
         batch_size: usize,
-        n_heads: usize,
         metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
         kv_caches: &mut [KvCache],
         host_kv_authoritative: bool,
+    ) -> Option<Vec<f32>> {
+        // The run-length check saw a uniform window on every layer.
+        let windows: Vec<Option<usize>> = (start..start + run_len)
+            .map(|l| {
+                self.metal_prefill_window(l, rows.start_pos(), batch_size)
+                    .flatten()
+            })
+            .collect();
+        let h_out = self.launch_stack_run(
+            start,
+            hidden_batch,
+            rows.metal_positions(),
+            &windows,
+            &mut [StackLane {
+                kvs: &mut metal_kvs[start..start + run_len],
+                rows: batch_size,
+            }],
+        )?;
+        let kvs = &mut metal_kvs[start..start + run_len];
+        for (mkv, cache) in kvs.iter_mut().zip(&mut kv_caches[start..start + run_len]) {
+            Self::advance_host_kv_after_metal_prefill(
+                mkv,
+                cache,
+                batch_size,
+                host_kv_authoritative,
+            );
+        }
+        Some(h_out)
+    }
+
+    /// The run of `windows.len()` layers from `start` in one command
+    /// buffer, over one sequence's rows or several's. The lanes' device
+    /// KV has their rows afterwards; the host's is the caller's to bring
+    /// in step. `None` when it did not launch.
+    #[cfg(feature = "metal")]
+    pub(super) fn launch_stack_run(
+        &self,
+        start: usize,
+        hidden_batch: &[f32],
+        positions: RopePositions<'_>,
+        windows: &[Option<usize>],
+        lanes: &mut [StackLane<'_>],
     ) -> Option<Vec<f32>> {
         // `None` for an activation no fused kernel implements: the
         // stack does not launch, rather than running it as GELU.
@@ -213,16 +272,14 @@ impl Decoder {
         // anything is encoded and held until the command buffer has
         // completed: the GPU routes inside it, so which experts it reads
         // is unknown until then.
-        let pins = self.pin_stack_run(start, run_len)?;
+        let pins = self.pin_stack_run(start, windows.len())?;
         let mut launch = |view: Option<&frink_core::expert_store::SlabView<'_>>| {
             self.launch_prefill_stack(
                 start,
-                run_len,
                 hidden_batch,
-                rows,
-                batch_size,
-                n_heads,
-                metal_kvs,
+                positions,
+                windows,
+                lanes,
                 gelu,
                 view,
                 &pins,
@@ -236,31 +293,20 @@ impl Decoder {
             _ => launch(None)?,
         };
         self.note_stack_streamed(&pins);
-        let kvs = &mut metal_kvs[start..start + run_len];
-        for (mkv, cache) in kvs.iter_mut().zip(&mut kv_caches[start..start + run_len]) {
-            Self::advance_host_kv_after_metal_prefill(
-                mkv,
-                cache,
-                batch_size,
-                host_kv_authoritative,
-            );
-        }
         Some(h_out)
     }
 
-    /// The encode-and-wait half of [`Self::try_metal_prefill_dense_stack`],
+    /// The encode-and-wait half of [`Self::launch_stack_run`],
     /// with streamed layers read through `view` at the slots `pins` hold.
     #[cfg(feature = "metal")]
     #[allow(clippy::too_many_arguments)]
     fn launch_prefill_stack(
         &self,
         start: usize,
-        run_len: usize,
         hidden_batch: &[f32],
-        rows: &BatchRows<'_>,
-        batch_size: usize,
-        n_heads: usize,
-        metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
+        positions: RopePositions<'_>,
+        windows: &[Option<usize>],
+        lanes: &mut [StackLane<'_>],
         gelu: bool,
         view: Option<&frink_core::expert_store::SlabView<'_>>,
         pins: &[Option<LayerPins>],
@@ -272,8 +318,8 @@ impl Decoder {
                 _ => None,
             })
             .collect();
-        let mut prefill_layers = Vec::with_capacity(run_len);
-        for li in start..start + run_len {
+        let mut prefill_layers = Vec::with_capacity(windows.len());
+        for (li, &window) in (start..).zip(windows) {
             let layer = &self.layers[li];
             let ffn = self.metal_prefill_ffn(
                 li,
@@ -311,24 +357,21 @@ impl Decoder {
                 post_ffn_norm: layer.attn.post_ffn_norm.as_ref(),
                 extras: self.metal_attn_extras(layer),
                 rope: self.metal_layer_rope(li),
-                // The run-length check above saw a uniform window.
-                window: self
-                    .metal_prefill_window(li, rows.start_pos(), batch_size)
-                    .flatten(),
+                window,
                 layer_idx: li as u32,
                 per_layer: None,
                 out_scale: None,
             });
         }
-        let kvs = &mut metal_kvs[start..start + run_len];
+        let batch_size = lanes.iter().map(|l| l.rows).sum();
         frink_metal::attn::launch_prefill_dense_stack(
             hidden_batch,
             &prefill_layers,
-            kvs,
-            n_heads,
+            lanes,
+            self.config.n_heads,
             batch_size,
             self.metal_rope(),
-            rows.metal_positions(),
+            positions,
             self.config.rms_norm_eps,
             gelu,
             self.config.attn_logit_softcap,

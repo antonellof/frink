@@ -28,7 +28,7 @@ import { bestQuant, picksFor, runsHere } from "@/lib/machine";
 import { useRepoFiles, useHubSearch } from "@/lib/use-hub";
 import type { Library } from "@/lib/use-library";
 import { cn } from "@/lib/utils";
-import { FitBar, Monogram, Picker, Speed } from "@/screens/models/parts";
+import { FitBar, ModelTile, Picker, Speed } from "@/screens/models/parts";
 
 const FIRST = 12;
 
@@ -122,7 +122,7 @@ function PickCard({
   return (
     <Card className="flex flex-col gap-3 p-4">
       <div className="flex items-start gap-3">
-        <Monogram name={repo.name} />
+        <ModelTile name={repo.name} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold" title={repo.name}>
             {repo.name}
@@ -167,8 +167,15 @@ function RepoRow({
   ].filter(Boolean);
   return (
     <li className="rounded-xl border border-line bg-raised">
-      <div className="flex items-center gap-4 px-4 py-3">
-        <Monogram name={repo.name} />
+      {/* The arrow is the control, for keys and screen readers; the row is a
+          larger place to press it. */}
+      <div
+        className="flex cursor-pointer items-center gap-4 rounded-xl px-4 py-3 hover:bg-inset/50"
+        onClick={(event) => {
+          if (!(event.target as Element).closest("a, button")) setOpen(!open);
+        }}
+      >
+        <ModelTile name={repo.name} />
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
           <div className="min-w-48 flex-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -238,6 +245,11 @@ function RepoRow({
               ))}
             </ul>
           )}
+          {files?.unread.length ? (
+            <p className="py-1 text-xs text-faint">
+              Left out, in a format Frink cannot run: {files.unread.join(", ")}.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </li>

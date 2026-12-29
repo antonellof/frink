@@ -590,7 +590,10 @@ impl Gemma4Engine {
         let result = frink_metal::attn::launch_prefill_dense_stack(
             &hidden,
             layers,
-            &mut dev.kvs,
+            &mut [frink_metal::attn::StackLane {
+                kvs: &mut dev.kvs,
+                rows: chunk.len(),
+            }],
             hp.n_heads,
             chunk.len(),
             rope,

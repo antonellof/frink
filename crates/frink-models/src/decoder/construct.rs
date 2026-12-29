@@ -3,7 +3,7 @@
 //! will dispatch.
 
 use frink_core::tensor::Tensor;
-use frink_core::weight_matrix::WeightMatrix;
+use frink_core::weight_matrix::{QuantKind, WeightBytes, WeightMatrix};
 use frink_moe::ExpertWeights;
 
 use crate::config::ModelConfig;
@@ -99,6 +99,31 @@ impl Decoder {
     /// plumbing only, never to draw conclusions about real model
     /// quality.
     pub fn new_random_small(config: ModelConfig, n_layers: usize, vocab_size: usize) -> Self {
+        Self::random_small(config, n_layers, vocab_size, WeightMatrix::F32)
+    }
+
+    /// [`Self::new_random_small`] with every projection and the head
+    /// stored as Q8_0, for a test of a device path, which has no kernel
+    /// for F32 rows. Widths must be whole blocks of 32.
+    pub fn new_random_small_q8_0(config: ModelConfig, n_layers: usize, vocab_size: usize) -> Self {
+        Self::random_small(config, n_layers, vocab_size, |t| {
+            let (rows, cols) = (t.shape[0], t.shape[1]);
+            let data = t.data.chunks(cols).flat_map(frink_quant::quantize_q8_0);
+            WeightMatrix::Quantized {
+                data: WeightBytes::Owned(data.collect()),
+                rows,
+                cols,
+                kind: QuantKind::Q8_0,
+            }
+        })
+    }
+
+    fn random_small(
+        config: ModelConfig,
+        n_layers: usize,
+        vocab_size: usize,
+        store: fn(Tensor) -> WeightMatrix,
+    ) -> Self {
         let mut rng = Lcg::new(42);
         let mut config = config;
         config.n_layers = n_layers;
@@ -113,7 +138,7 @@ impl Decoder {
             vec![vocab_size, hidden],
         ));
 
-        let wm = |data: Vec<f32>, shape: Vec<usize>| WeightMatrix::F32(Tensor::new(data, shape));
+        let wm = |data: Vec<f32>, shape: Vec<usize>| store(Tensor::new(data, shape));
 
         let mut layers = Vec::with_capacity(n_layers);
         for layer_idx in 0..n_layers {
@@ -175,18 +200,9 @@ impl Decoder {
             };
             let ffn_dim = config.moe.expert_ffn_dim;
             let make_expert = |rng: &mut Lcg| ExpertWeights {
-                gate: WeightMatrix::F32(Tensor::new(
-                    rng.vec(ffn_dim * hidden),
-                    vec![ffn_dim, hidden],
-                )),
-                up: WeightMatrix::F32(Tensor::new(
-                    rng.vec(ffn_dim * hidden),
-                    vec![ffn_dim, hidden],
-                )),
-                down: WeightMatrix::F32(Tensor::new(
-                    rng.vec(hidden * ffn_dim),
-                    vec![hidden, ffn_dim],
-                )),
+                gate: wm(rng.vec(ffn_dim * hidden), vec![ffn_dim, hidden]),
+                up: wm(rng.vec(ffn_dim * hidden), vec![ffn_dim, hidden]),
+                down: wm(rng.vec(hidden * ffn_dim), vec![hidden, ffn_dim]),
             };
             let experts: Vec<ExpertWeights> =
                 (0..n_experts).map(|_| make_expert(&mut rng)).collect();
@@ -204,7 +220,11 @@ impl Decoder {
                 parallel_sum_scale: None,
                 parallel: None,
                 dense_bias: None,
-                router: wm(rng.vec(n_experts * hidden), vec![n_experts, hidden]),
+                // F32 in every file: a router is never quantized.
+                router: WeightMatrix::F32(Tensor::new(
+                    rng.vec(n_experts * hidden),
+                    vec![n_experts, hidden],
+                )),
                 experts: ExpertBacking::Resident(experts),
                 shared_experts,
                 shared_expert_gate: None,

@@ -46,6 +46,10 @@ export class SharedRun<U extends object> {
     this.abort.abort();
   }
 
+  get stopped(): boolean {
+    return this.abort.signal.aborted;
+  }
+
   /** Everything so far and what comes, until `signal`. */
   async *follow(signal: AbortSignal): AsyncGenerator<U, void> {
     this.watched = true;
@@ -128,6 +132,11 @@ export class Background<U extends object> {
     this.left.delete(chat);
     entry.run.stop();
     this.tell();
+  }
+
+  /** Ends the answer of `chat` where it is; what there is of it is saved. */
+  stop(chat: string) {
+    this.left.get(chat)?.run.stop();
   }
 
   /** The chats with an answer on its way. The same set until it changes. */

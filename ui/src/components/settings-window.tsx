@@ -242,7 +242,7 @@ function SettingsBody({
   const setSampling = (next: Partial<Sampling>) => storeSampling({ ...sampling, ...next });
 
   const toggle = (
-    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles" | "autoCompact",
+    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles" | "autoCompact" | "makerIcons",
     section: Row["section"],
     label: string,
     hint: string,
@@ -390,6 +390,7 @@ function SettingsBody({
           : () => setPrefs({ pasteAsFileChars: DEFAULT_PREFS.pasteAsFileChars }),
     },
     toggle("showStats", "display", "Timings under an answer", "The server's own numbers: tokens, time to the first one, speed."),
+    toggle("makerIcons", "display", "Icons of model makers", "Hugging Face serves them, and is told which makers' models you have, not which models. Off, a model has its first letters."),
     text("customCss", "display", "Your own CSS", "Added to this page, in this browser.", ".aui-md { font-size: 17px; }"),
     number("maxTokens", "general", "max_tokens", "The longest answer, its thinking included. Empty, the context is the limit.", { min: 1, step: 1, placeholder: "no cap" }),
     number("reasoningBudget", "general", "reasoning_budget_tokens", "Thinking allowed before the answer has to begin. 0 skips it.", { min: 0, step: 1, placeholder: "unrestricted" }),

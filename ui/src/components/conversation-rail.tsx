@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ChevronRight, Search } from "lucide-react";
 import { ConversationRow } from "@/components/conversation-row";
+import { ImportWindow, type Offered } from "@/components/import-window";
 import { LibraryMenu, SelectionBar } from "@/components/library-menu";
 import { MOD } from "@/lib/screens";
 import { foundChats, librarySections, type Section } from "@/lib/library";
@@ -37,6 +38,14 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
     if (conversationId && ids.slice(0, gone).includes(conversationId)) navigate("/ui/chat");
   };
 
+  /** What a file holds, while it is being looked through. */
+  const [offered, setOffered] = useState<Offered | null>(null);
+  const [fileOver, setFileOver] = useState(false);
+  const offer = async (file: File) => {
+    const chats = await list.readFile(file);
+    if (chats) setOffered({ file: file.name, chats });
+  };
+
   const found = useFoundConversations(query);
   const sections = useMemo<Section[]>(() => {
     if (!query.trim()) return librarySections(summaries, now);
@@ -46,7 +55,39 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
   const groups = [...new Set(summaries.flatMap((entry) => entry.group ?? []))].sort();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-2">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col px-2"
+      onDragOver={(event) => {
+        if (list.mode === "unsupported" || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setFileOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileOver(false);
+      }}
+      onDrop={(event) => {
+        setFileOver(false);
+        const file = event.dataTransfer.files[0];
+        if (list.mode === "unsupported" || !file) return;
+        event.preventDefault();
+        void offer(file);
+      }}
+    >
+      {fileOver ? (
+        <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-xl border-2 border-dashed border-line-strong bg-bg/90 p-4 text-center text-sm font-medium">
+          Drop a file of chats to import it
+        </div>
+      ) : null}
+      {offered ? (
+        <ImportWindow
+          offered={offered}
+          onClose={() => setOffered(null)}
+          onImport={(chats) => {
+            setOffered(null);
+            void list.importChats(chats);
+          }}
+        />
+      ) : null}
       {list.mode !== "unsupported" ? (
         <>
           {/* A row like New chat above it, that is the box itself. */}
@@ -71,7 +112,7 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
               count={summaries.length}
               onSelect={() => setPicked(new Set())}
               onExport={() => void list.downloadAll(summaries.map((entry) => entry.id))}
-              onImport={(file) => void list.importFile(file)}
+              onImport={(file) => void offer(file)}
               onDelete={() => void removeAll(summaries.map((entry) => entry.id))}
             />
           </div>
@@ -127,6 +168,10 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
           {picked ? (
             <SelectionBar
               ids={chosen}
+              allPinned={summaries.every((entry) => !picked.has(entry.id) || !!entry.pinned)}
+              allArchived={summaries.every((entry) => !picked.has(entry.id) || !!entry.archived)}
+              groups={groups}
+              onFile={(filing) => void list.fileAll(chosen, filing)}
               onExport={() => void list.downloadAll(chosen)}
               onDelete={() => void removeAll(chosen).then(() => setPicked(null))}
               onDone={() => setPicked(null)}

@@ -1,6 +1,7 @@
 // How an answer ended, and what the server measured about it.
 
 import type { Usage } from "./api.ts";
+import { isNum } from "./format.ts";
 
 /**
  * What the UI prints under an answer.
@@ -42,4 +43,27 @@ export function statsOf(message: {
   if (custom?.stats) return custom.stats;
   const { type, reason } = message.status ?? {};
   return type === "incomplete" && reason === "cancelled" ? STOPPED : undefined;
+}
+
+/** Tokens the model went through, and how long it took by the server's clock. */
+export type Phase = { tokens: number; ms: number | null; rate: number | null };
+
+/**
+ * What reading the prompt took. Tokens the server still held from an earlier
+ * turn were not read again, so they count neither here nor in the speed.
+ */
+export function promptPhase(usage: Usage | null | undefined): Phase | null {
+  if (!isNum(usage?.prompt_tokens)) return null;
+  const cached = isNum(usage.cached_tokens) ? usage.cached_tokens : 0;
+  const tokens = usage.prompt_tokens - cached;
+  if (tokens <= 0) return null;
+  const ms = isNum(usage.prompt_eval_duration_ms) ? usage.prompt_eval_duration_ms : null;
+  return { tokens, ms, rate: ms ? (tokens / ms) * 1000 : null };
+}
+
+/** What writing the answer took. */
+export function answerPhase(usage: Usage | null | undefined): Phase | null {
+  if (!isNum(usage?.completion_tokens)) return null;
+  const { completion_tokens: tokens, generation_duration_ms: ms, predicted_per_second: rate } = usage;
+  return { tokens, ms: isNum(ms) ? ms : null, rate: isNum(rate) ? rate : null };
 }

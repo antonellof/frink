@@ -77,6 +77,18 @@ impl MultiSeqKv<'_> {
 }
 
 impl Decoder {
+    /// Whether a batch of sequences over contiguous KV decodes on the
+    /// device ([`Self::forward_multi_seq_lanes`]), so that a prompt's rows
+    /// may stay there. When it does not, its caller prefills with
+    /// [`Self::forward_batch_last_host_kv`]. A batch that turns out not to
+    /// fit still runs on the host, which fetches the rows itself.
+    pub fn batch_decodes_on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.metal_serves_batches();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
+
     /// Appends one position to sequence `b`'s layer-`l` KV, then
     /// attends over everything that sequence holds.
     ///
@@ -142,13 +154,29 @@ impl Decoder {
         for seq in 0..kv.len() {
             assert_eq!(kv.layers_per_seq(seq), self.config.kv_layer_count());
         }
-        // This body attends on the host, so a sequence that arrives with
-        // rows only the device holds (a fused prefill's) gets them here,
-        // once, and stops holding a device copy nothing will read.
+        let hidden_dim = self.config.hidden_dim;
+
+        // [batch, hidden], flattened row-major.
+        let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| positions[b]);
+
+        // Every layer on the device, or every layer below.
+        #[cfg_attr(not(feature = "metal"), allow(unused_mut))]
+        let mut host_layers = 0..self.config.n_layers;
         #[cfg(feature = "metal")]
         if let MultiSeqKv::Contiguous(caches) = &mut *kv {
-            for caches in caches.iter_mut() {
-                self.retire_metal_attn_kv(caches);
+            if let Some(out) =
+                self.try_metal_multi_seq(&hidden_batch, tokens, positions, lanes, caches, taps)
+            {
+                hidden_batch = out;
+                host_layers.start = host_layers.end;
+            } else {
+                // The host attends, so a sequence that arrives with rows
+                // only the device holds (a fused prefill's) gets them
+                // here, once, and stops holding a device copy nothing
+                // will read.
+                for caches in caches.iter_mut() {
+                    self.retire_metal_attn_kv(caches);
+                }
             }
         }
         // Every row's adapter slot, on its own sequence's router cache
@@ -160,10 +188,6 @@ impl Decoder {
         });
         let slots = slots.as_deref();
 
-        let hidden_dim = self.config.hidden_dim;
-
-        // [batch, hidden], flattened row-major.
-        let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| positions[b]);
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
         let vin = self.value_inputs(&hidden_batch, tokens);
         let mut mudd_hist = self.mudd_history();
@@ -171,7 +195,7 @@ impl Decoder {
 
         let residency = self.gpu_vram_budget_bytes.map(|b| self.residency_plan(b));
 
-        for l in 0..self.config.n_layers {
+        for l in host_layers {
             taps.capture(l, &hidden_batch);
             self.hrm_stack_input(hrm.as_ref(), l, &mut hidden_batch);
             let layer = self.layer_for(l);

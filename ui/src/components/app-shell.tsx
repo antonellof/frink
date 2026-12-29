@@ -9,6 +9,8 @@ import { ConversationRail } from "@/components/conversation-rail";
 import { FrinkMark } from "@/components/logo";
 import { SettingsWindow } from "@/components/settings-window";
 import { ShortcutsDialog } from "@/components/shortcuts";
+import { sendChatCommand, type ChatCommand } from "@/lib/chat-commands";
+import { Tooltips } from "@/components/ui/tooltips";
 import { useHealth } from "@/lib/use-health";
 import { useSwipe } from "@/lib/use-swipe";
 import { cn } from "@/lib/utils";
@@ -79,6 +81,18 @@ export function AppShell() {
     rememberSidebar(!hidden);
   };
 
+  /** At once: what is asked of it next has to find it on the screen. */
+  const showSidebar = () =>
+    flushSync(() => {
+      setHidden(false);
+      rememberSidebar(false);
+      if (!isDesktop()) setDrawer(true);
+    });
+  const onRow = (command: ChatCommand) => {
+    showSidebar();
+    sendChatCommand(command);
+  };
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
@@ -89,18 +103,17 @@ export function AppShell() {
           navigate("/ui/chat");
         },
         "shift+s": toggleSidebar,
+        "shift+e": () => onRow("rename"),
+        "shift+d": () => onRow("delete"),
+        "shift+m": () =>
+          location.pathname.startsWith("/ui/chat") ? sendChatCommand("models") : navigate("/ui/models"),
         "/": () => setShortcuts((open) => !open),
         ",": () => {
           setDrawer(false);
           if (!open) showSettings("settings");
         },
         k: () => {
-          // The box has to be on screen before it can take the focus.
-          flushSync(() => {
-            setHidden(false);
-            rememberSidebar(false);
-            if (!isDesktop()) setDrawer(true);
-          });
+          showSidebar();
           [...document.querySelectorAll<HTMLInputElement>("[data-search-chats]")]
             .find((box) => box.offsetParent)
             ?.focus();
@@ -243,6 +256,7 @@ export function AppShell() {
         onShortcuts={() => setShortcuts(true)}
       />
       <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
+      <Tooltips />
     </div>
   );
 }

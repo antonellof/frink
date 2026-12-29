@@ -14,7 +14,7 @@ use frink_models::tokenizer::StopTokens;
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
 use crate::sample_step::{sample_next, SampleState, Step};
 use crate::stop::{StopMatcher, StopStep};
-use crate::token_probs::PerTokenProbs;
+use crate::token_probs::{PerTokenProbs, TokenProbs};
 use crate::utf8_stream::Utf8Stream;
 
 /// The request-wide facts every step reads and none of them changes.
@@ -38,6 +38,23 @@ pub(crate) enum Took {
     /// The answer is finished: on this token, or with none because the
     /// grammar's parse is complete.
     Ended(Option<usize>, FinishReason),
+}
+
+/// What [`AnswerTokens::choose`] did to the answer.
+pub(crate) enum Chosen {
+    /// This token is part of the answer, and its text is still to come.
+    Token(Untold),
+    /// The answer is finished: on this token, or with none because the
+    /// grammar's parse is complete.
+    Ended(Option<usize>, FinishReason),
+}
+
+/// A token of the answer whose text no stop string has been held to and no
+/// client has seen: [`AnswerTokens::tell`] does both.
+#[must_use]
+pub(crate) struct Untold {
+    pub(crate) id: usize,
+    probs: Option<TokenProbs>,
 }
 
 pub(crate) struct AnswerTokens {
@@ -95,6 +112,29 @@ impl AnswerTokens {
         decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
         emit: &mut impl FnMut(&str),
     ) -> Result<Took, DecodeError> {
+        Ok(match self.choose(row, ctx, decode_one, emit)? {
+            Chosen::Ended(next, reason) => Took::Ended(next, reason),
+            Chosen::Token(token) => {
+                let next = token.id;
+                match self.tell(token, decode_one, emit) {
+                    None => Took::Live(next),
+                    Some(reason) => Took::Ended(Some(next), reason),
+                }
+            }
+        })
+    }
+
+    /// The first half of [`Self::draw`]: the token, and every rule that
+    /// reads its id. The model may be fed it before [`Self::tell`] has
+    /// run, which is what the batch does beside the forward; nothing more
+    /// may be drawn before then.
+    pub(crate) fn choose(
+        &mut self,
+        row: &[f32],
+        ctx: &StepContext<'_>,
+        decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
+        emit: &mut impl FnMut(&str),
+    ) -> Result<Chosen, DecodeError> {
         let (next, probs) = match sample_next(
             &mut self.state,
             row,
@@ -110,29 +150,8 @@ impl AnswerTokens {
             // model's own end-of-generation token gives, since it is
             // the same statement made by the constraint instead of by
             // the model.
-            Step::GrammarComplete => return Ok(Took::Ended(None, FinishReason::Stop)),
+            Step::GrammarComplete => return Ok(Chosen::Ended(None, FinishReason::Stop)),
         };
-        Ok(match self.commit(next, ctx, decode_one, emit) {
-            None => {
-                // Recorded only for tokens that did not end the answer: a
-                // stop token is not part of it, so a logprob for one
-                // would describe a position no `choices[]` entry has.
-                self.probs.extend(probs);
-                Took::Live(next)
-            }
-            Some(reason) => Took::Ended(Some(next), reason),
-        })
-    }
-
-    /// The two stop layers, the id, and the text. Why the answer ended on
-    /// this token, or `None` when it goes on.
-    fn commit(
-        &mut self,
-        next: usize,
-        ctx: &StepContext<'_>,
-        decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
-        emit: &mut impl FnMut(&str),
-    ) -> Option<FinishReason> {
         // `ignore_eos` suppresses the MODEL's end-of-generation set and
         // only that: a benchmark asking to run past EOS is not
         // withdrawing its own fence.
@@ -147,34 +166,45 @@ impl AnswerTokens {
                     emit(&text);
                 }
             }
-            return Some(FinishReason::Stop);
+            return Ok(Chosen::Ended(Some(next), FinishReason::Stop));
         }
         // Layer 1: before the token is detokenized or counted. A
         // control token the client asked to stop on is not part of the
         // answer, so it contributes neither an id nor a character --
         // exactly how the model's own is treated above.
         if self.stops.is_stop_token(next) {
-            return Some(FinishReason::Stop);
+            return Ok(Chosen::Ended(Some(next), FinishReason::Stop));
         }
         self.keep(next, ctx);
+        Ok(Chosen::Token(Untold { id: next, probs }))
+    }
 
+    /// The second half of [`Self::draw`]: the token's text, held to the
+    /// stop strings and sent. Why the answer ended on it, or `None` when it
+    /// goes on.
+    pub(crate) fn tell(
+        &mut self,
+        token: Untold,
+        decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
+        emit: &mut impl FnMut(&str),
+    ) -> Option<FinishReason> {
+        let (text, ended) = match self.stops.push(&self.utf8.push(&decode_one(&[token.id]))) {
+            StopStep::Emit(text) => (text, None),
+            StopStep::Matched { text, stop } => (text, Some(FinishReason::StopSequence(stop))),
+        };
         // Layer 2: only text that can no longer become part of a stop
         // string leaves here. An empty piece is the middle of a
         // character: nothing to show, and nothing a stop could match yet.
-        match self.stops.push(&self.utf8.push(&decode_one(&[next]))) {
-            StopStep::Emit(text) => {
-                if !text.is_empty() {
-                    emit(&text);
-                }
-                None
-            }
-            StopStep::Matched { text, stop } => {
-                if !text.is_empty() {
-                    emit(&text);
-                }
-                Some(FinishReason::StopSequence(stop))
-            }
+        if !text.is_empty() {
+            emit(&text);
         }
+        if ended.is_none() {
+            // Recorded only for tokens that did not end the answer: a
+            // stop token is not part of it, so a logprob for one
+            // would describe a position no `choices[]` entry has.
+            self.probs.extend(token.probs);
+        }
+        ended
     }
 
     /// Appends `next` to the answer, and counts it toward `/v1/stats`'

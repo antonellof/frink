@@ -28,6 +28,9 @@ pub(crate) fn rope_bands(rope: crate::rope::MetalRope, head_dim: usize) -> usize
 pub enum RopePositions<'a> {
     /// Row `b` at `start + b`, on every rotary band: a batch of tokens.
     Run(usize),
+    /// Row `b` at `rows[b]`, on every rotary band: tokens of several
+    /// sequences (`crate::attn::StackLane`).
+    Rows(&'a [usize]),
     /// Row `b` at its own four M-RoPE streams `pos[b]`, rotary band `i`
     /// turned by stream `band_stream[i]` (`ggml_rope_multi`; the table
     /// is `frink_models::mrope`'s `band_stream`, one entry per band of
@@ -53,23 +56,37 @@ impl RopePositions<'_> {
     ) -> Result<ResidentPositions, MetalError> {
         Ok(match *self {
             Self::Run(start) => ResidentPositions::Run(u32_pos(start)?),
+            Self::Rows(rows) => {
+                let pos: Vec<[usize; 4]> = rows.iter().map(|&p| [p; 4]).collect();
+                upload_streams(device, n_tokens, &pos, n_bands, &vec![0; n_bands])?
+            }
             Self::Streams { pos, band_stream } => {
-                assert_eq!(pos.len(), n_tokens, "one position row per batch row");
-                assert_eq!(band_stream.len(), n_bands, "one stream per rotary band");
-                assert!(band_stream.iter().all(|&s| s < 4), "four position streams");
-                let flat: Vec<u32> = pos
-                    .iter()
-                    .flatten()
-                    .map(|&p| u32_pos(p))
-                    .collect::<Result<_, _>>()?;
-                let bands: Vec<u32> = band_stream.iter().map(|&s| u32::from(s)).collect();
-                ResidentPositions::Streams {
-                    pos: upload_u32(device, &flat)?,
-                    band_stream: upload_u32(device, &bands)?,
-                }
+                upload_streams(device, n_tokens, pos, n_bands, band_stream)?
             }
         })
     }
+}
+
+fn upload_streams(
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    n_tokens: usize,
+    pos: &[[usize; 4]],
+    n_bands: usize,
+    band_stream: &[u8],
+) -> Result<ResidentPositions, MetalError> {
+    assert_eq!(pos.len(), n_tokens, "one position row per batch row");
+    assert_eq!(band_stream.len(), n_bands, "one stream per rotary band");
+    assert!(band_stream.iter().all(|&s| s < 4), "four position streams");
+    let flat: Vec<u32> = pos
+        .iter()
+        .flatten()
+        .map(|&p| u32_pos(p))
+        .collect::<Result<_, _>>()?;
+    let bands: Vec<u32> = band_stream.iter().map(|&s| u32::from(s)).collect();
+    Ok(ResidentPositions::Streams {
+        pos: upload_u32(device, &flat)?,
+        band_stream: upload_u32(device, &bands)?,
+    })
 }
 
 /// A position as the kernels' `uint`: a sequence past `u32::MAX` is not

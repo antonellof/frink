@@ -36,19 +36,32 @@ with its KV in host memory.
 
 ## 2. Overlapped scheduling
 
-The batch worker prepares the next step (admission, the token budget, block
-growth, masks) while the device runs the current one, and reads the sampled
-tokens one step late. A row that stopped in the meantime has one step thrown
-away. The switch must be testable both ways, with the same tokens.
+It needs a device step for the whole batch, so that came first: on Metal the
+batch decodes in one command buffer, each sequence a lane of the prefill stack
+over its own KV (`decoder/metal_multi_seq.rs`, #1081). A model the stack does
+not serve whole, and paged KV, still attend on the host there.
+
+Then the overlap, in two parts. The switch is `FRINK_CB_OVERLAP`, and the
+answers are the same both ways.
+
+1. Done: a token's text is decoded, held to the stop strings and sent beside
+   the forward that feeds it (`serving/batch/overlap.rs`). A row that a stop
+   string ends has one step thrown away. The tokens a speculative block settles
+   are still told at once, since the next draft is held to them.
+2. Not done: launching a step before the last one's tokens are read. The device
+   then has to choose the token, so it is for greedy rows with no grammar,
+   penalty or probabilities, after the head and the argmax run in the batch's
+   own command buffer (section 3).
 
 ## 3. Kernels
 
-Check [`KERNELS.md`](../KERNELS.md) first
-([ADR 0010](../adr/0010-coverage-before-speed.md)). Candidates, on Metal and
-the CPU: attention over paged KV without a copy, latent (MLA) attention,
-grouped expert matrix products, top-k and sampling on the device, batched
-dense layers (#928), one CPU worker pool (#27), and command buffers recorded
-once and replayed, which is what CUDA graphs (#537) are on NVIDIA.
+Check [`KERNELS.md`](../KERNELS.md) first ([ADR
+0010](../adr/0010-coverage-before-speed.md)). Candidates, on Metal and the CPU:
+attention over paged KV without a copy, latent (MLA) attention, grouped expert
+matrix products, the gated attention of Muse Glimmer, top-k and sampling on the
+device, batched dense layers (#928), one CPU worker pool (#27), and command
+buffers recorded once and replayed, which is what CUDA graphs (#537) are on
+NVIDIA.
 
 ## 4. Models
 

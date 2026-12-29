@@ -176,6 +176,7 @@ mod config;
 mod counters;
 mod fork;
 mod growth;
+mod overlap;
 mod preempt;
 mod prefill;
 mod prompt;

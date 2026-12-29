@@ -16,9 +16,9 @@ export function fmtInt(v: unknown): string {
 }
 
 /** `1.2M`, `35K`: for a count nobody needs to the last digit. */
-export function fmtCount(v: unknown): string {
+export function fmtCount(v: unknown, digits = isNum(v) && v >= 1e6 ? 1 : 0): string {
   if (!isNum(v)) return UNKNOWN;
-  return v.toLocaleString("en", { notation: "compact", maximumFractionDigits: v < 1e6 ? 0 : 1 });
+  return v.toLocaleString("en", { notation: "compact", maximumFractionDigits: digits });
 }
 
 export function fmtNum(v: unknown, digits = 1): string {

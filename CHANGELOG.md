@@ -30,14 +30,48 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- **The continuous batch sends text while the model runs** (#1083). Decoding a
+  token's text, matching stop strings and sending it used to happen before each
+  step, with the device idle. The answers are the same; `FRINK_CB_OVERLAP=0`
+  puts it back.
+- **The continuous batch decodes on the GPU on a Mac** (#1081). With `-np` or
+  `-cb`, a step is one Metal command buffer for all the requests in it, each
+  over its own KV on the device. It used to bring every request's KV to the
+  host and attend there. This holds for a model whose every layer runs on the
+  Metal prefill stack; others, and paged KV, attend on the host as before.
+  Speed is not measured yet and batching stays off unless asked for.
 - Studio has the layout of llama.cpp's web UI: a floating sidebar that closes
   to the logo, a greeting over the message box, and the model, the context, the
   think level and the `+` menu inside that box. The model is chosen in a window.
   Settings is one too (`/ui/settings` still opens it), and a change there
   applies to the open chat at once. Both themes are plain greys, and code is coloured (#1068).
+- Studio shows how fast the prompt was read, under the message that sent it:
+  tokens, time and speed, without the tokens the server still held (#1068).
+- In Studio, the ring beside the model opens what fills the context: tokens read,
+  reused and written, over the chat and in the last answer, and the average speeds.
+  A model that thinks has levels by token limit where its template only knows on
+  and off, and the light bulb is greyed for one that does not think. Every icon
+  has a label under the pointer (#1068).
+- In Studio, the right mouse button opens the commands of a message or a chat,
+  ticked chats can be pinned, archived and grouped together, an answer being
+  written in another chat can be stopped from the sidebar, and keys rename or
+  delete the open chat and open the models (#1068).
+- In Studio's Explore, a press anywhere on a model shows its builds (#1068).
+- Studio shows the icon of a model's maker, from Hugging Face, which is told the
+  maker and not the model. "Icons of model makers" in Settings turns it off (#1068).
+- In Studio, images and diagrams can be zoomed and moved, an attached text file
+  opens to be read, and a file of chats can be dropped on the sidebar, which
+  shows what is in it before anything is added (#1068).
+- Studio's Explore no longer calls a model unsupported because its repo has a
+  DFlash draft beside it, does not offer the draft as a build, and names the
+  builds in formats Frink cannot run instead of offering them (#1068).
 
 ### Fixed
 
+- **`-ctk q4_0` on Metal gave wrong answers for some models.** With attention
+  heads that are not a multiple of 32 wide, the 4-bit KV was packed from memory
+  nobody had written, so the same prompt could answer differently each time
+  (#1081).
 - Studio's chat menus no longer offer a model that only makes embeddings, and
   Models shows no writing speed for one (#1068).
 
