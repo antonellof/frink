@@ -322,6 +322,7 @@ shipped bundle:
 | `tailwindcss`, `@tailwindcss/vite`, `tw-animate-css` | MIT |
 | `clsx`, `tailwind-merge` | MIT |
 | `class-variance-authority` | Apache-2.0 |
+| `pdfjs-dist` | Apache-2.0 |
 | `lucide-react` | ISC |
 
 Fetched at runtime, not distributed: running a Python code block from

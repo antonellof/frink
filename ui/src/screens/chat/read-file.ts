@@ -8,6 +8,7 @@
 
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
 import { fmtBytes } from "@/lib/format";
+import { prefs } from "@/lib/prefs";
 import {
   fileKind,
   fitWithin,
@@ -20,8 +21,8 @@ import {
 /** What the file picker offers. An image is offered to every model: one
  * that cannot see says so, and says which can. */
 export const ACCEPT =
-  "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.heic,.heif," +
-  "text/*,application/json,.md,.rs,.py,.ts,.tsx,.js,.go,.c,.h,.cpp,.java,.toml,.yaml,.yml,.csv,.log,.sh,.sql,.svg";
+  "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,image/svg+xml,application/pdf,.heic,.heif," +
+  "text/*,application/json,.md,.rs,.py,.ts,.tsx,.js,.go,.c,.h,.cpp,.java,.toml,.yaml,.yml,.csv,.log,.sh,.sql";
 
 /** A PNG this small is sent as it is: screenshots and line art keep their
  * sharp edges, which JPEG blurs. */
@@ -68,25 +69,81 @@ export async function readImage(blob: Blob, name: string): Promise<string> {
   }
 }
 
-async function readText(file: File): Promise<string> {
-  if (file.size > MAX_TEXT_BYTES)
+/** Drawn by an `<img>`, where an SVG runs no script and fetches nothing. */
+async function readSvg(file: File): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode().catch(() => {
+      throw new Error(`${file.name} could not be read as an image by this browser.`);
+    });
+    // One that states no size is drawn at one worth looking at.
+    const width = image.naturalWidth || 1024;
+    const height = image.naturalHeight || 1024;
+    const scale = Math.max(1, 1024 / Math.max(width, height));
+    const size = fitWithin(width * scale, height * scale, MAX_IMAGE_SIDE);
+    const canvas = document.createElement("canvas");
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error(`${file.name}: this browser gave no canvas to draw it on.`);
+    context.fillStyle = "white";
+    context.fillRect(0, 0, size.width, size.height);
+    context.drawImage(image, 0, 0, size.width, size.height);
+    return canvas.toDataURL("image/png");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** The PDF's words; or its pages as images, where that is asked for or it
+ * has no words, as a scan has none. */
+async function readPdf(file: File, imageRefusal: string | null): Promise<Attached[]> {
+  const pdf = await (await import("@/screens/chat/read-pdf")).openPdf(file);
+  try {
+    const text = prefs().pdfAsImages && !imageRefusal ? "" : await pdf.text();
+    if (text) {
+      checkTextSize(file.name, new Blob([text]).size);
+      return [{ kind: "text", name: file.name, data: text }];
+    }
+    if (imageRefusal)
+      throw new Error(`${file.name} has no text in it, only images. ${imageRefusal}`);
+    const pages = await pdf.pages();
+    return pages.map((data) => ({ kind: "image", name: file.name, data }));
+  } finally {
+    pdf.close();
+  }
+}
+
+function checkTextSize(name: string, bytes: number) {
+  if (bytes > MAX_TEXT_BYTES)
     throw new Error(
-      `${file.name} is ${fmtBytes(file.size)}. A text file can be at most ${fmtBytes(MAX_TEXT_BYTES)}, or it would fill the model's context.`,
+      `${name} is ${fmtBytes(bytes)}. A text file can be at most ${fmtBytes(MAX_TEXT_BYTES)}, or it would fill the model's context.`,
     );
+}
+
+async function readText(file: File): Promise<string> {
+  checkTextSize(file.name, file.size);
   const text = await file.text();
   if (text.includes("\0")) throw new Error(`${file.name} is not a text file.`);
   return text;
 }
 
-async function read(file: File, imageRefusal: string | null): Promise<Attached> {
+async function read(file: File, imageRefusal: string | null): Promise<Attached[]> {
   const kind = fileKind(file);
   if (kind === "image") {
     if (imageRefusal) throw new Error(imageRefusal);
-    return { kind, name: file.name || "image", data: await readImage(file, file.name || "image") };
+    const name = file.name || "image";
+    return [{ kind, name, data: await readImage(file, name) }];
   }
-  if (kind === "text") return { kind, name: file.name, data: await readText(file) };
+  if (kind === "pdf") return readPdf(file, imageRefusal);
+  if (kind === "svg" && !imageRefusal)
+    return [{ kind: "image", name: file.name, data: await readSvg(file) }];
+  // To a model that cannot see, a drawing is the text it is written in.
+  if (kind) return [{ kind: "text", name: file.name, data: await readText(file) }];
   throw new Error(
-    `${file.name} cannot be added. Images and text files can; PDF, audio and video cannot.`,
+    `${file.name} cannot be added. Images, PDF and text files can; audio and video cannot.`,
   );
 }
 
@@ -111,11 +168,11 @@ export function attachmentAdapter(deps: {
         deps.onError(null);
         return {
           id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
-          type: attached.kind === "image" ? "image" : "document",
-          name: attached.name,
+          type: attached[0].kind === "image" ? "image" : "document",
+          name: attached[0].name,
           contentType: file.type,
           file,
-          content: [toPart(attached)],
+          content: attached.map(toPart),
           status: { type: "requires-action", reason: "composer-send" },
         } satisfies PendingAttachment;
       } catch (cause) {

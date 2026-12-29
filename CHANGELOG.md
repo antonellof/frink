@@ -54,6 +54,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   several can be deleted at once.
 - **Studio edits answers** (#1068), saves an edit without asking the model again,
   and continues any last answer, not only one that was cut off.
+- **Studio reads PDF and SVG files** (#1068), takes photos with the camera, and
+  goes from one image of a chat to the next.
 
 ### Fixed
 

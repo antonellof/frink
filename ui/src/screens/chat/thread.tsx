@@ -24,6 +24,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { FrinkMark } from "@/components/logo";
 import { ImageView } from "@/components/ui/image-view";
+import { attachedTo, type Carrier } from "@/lib/attachments";
 import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
 import { onPrefsChange, prefs } from "@/lib/prefs";
@@ -35,6 +36,7 @@ import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, type ComposerProps } from "@/screens/chat/composer";
 import { EditComposer } from "@/screens/chat/edit-composer";
 import { ForkButton } from "@/screens/chat/fork";
+import { GalleryContext } from "@/screens/chat/gallery-context";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
@@ -427,7 +429,16 @@ export function Thread({
   footer?: React.ReactNode;
 }) {
   const { followAnswer } = usePrefs();
+  const aui = useAui();
+  const [images] = useState(
+    () => () =>
+      aui.thread
+        .getState()
+        .messages.flatMap((message) => attachedTo(message as Carrier))
+        .filter((file) => file.kind === "image"),
+  );
   return (
+    <GalleryContext value={images}>
     <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col bg-bg">
       {/* A file can be dropped anywhere on the chat, not only on the box. */}
       <ComposerPrimitive.AttachmentDropzone className="group/drop relative flex min-h-0 flex-1 flex-col">
@@ -473,5 +484,6 @@ export function Thread({
         </ThreadPrimitive.Viewport>
       </ComposerPrimitive.AttachmentDropzone>
     </ThreadPrimitive.Root>
+    </GalleryContext>
   );
 }

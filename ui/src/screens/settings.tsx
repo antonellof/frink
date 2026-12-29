@@ -138,7 +138,7 @@ export function SettingsScreen() {
   };
 
   const toggle = (
-    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts",
+    key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages",
     section: Row["section"],
     label: string,
     hint: string,
@@ -286,6 +286,7 @@ export function SettingsScreen() {
     },
     number("maxTokens", "Answers", "max_tokens", "The longest answer, its thinking included. Empty, the context is the limit.", { min: 1, step: 1, placeholder: "no cap" }),
     number("reasoningBudget", "Answers", "reasoning_budget_tokens", "Thinking allowed before the answer has to begin. 0 skips it.", { min: 0, step: 1, placeholder: "unrestricted" }),
+    toggle("pdfAsImages", "Answers", "PDF pages as images", "For models that read images: tables and drawings are seen, and each page fills more of the context. A scanned PDF is always sent this way."),
     toggle("sendThoughts", "Answers", "Send earlier thoughts back", "The model then sees how it reached its answers, and the context fills faster."),
     number("temperature", "Samplers", "temperature", "Higher is more varied. 0 always takes the likeliest token.", { min: 0, max: 2, step: 0.05 }),
     number("topK", "Samplers", "top_k", "Keeps the k likeliest tokens. 0 keeps all.", { min: 0, step: 1 }),

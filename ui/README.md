@@ -18,7 +18,7 @@ under each answer are the server's own usage numbers.
 
 **Chat.** One model selector, conversations addressed by URL, and the
 server's timings under every answer. `+`, a paste or a drop attaches images
-(for a model that reads them) and text files. **Image** asks the image server
+(for a model that reads them), PDFs and text files. **Image** asks the image server
 for a picture instead, and so does `/image` before the prompt. Beside it are
 the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
 `quality` for any other server, and nothing where the server has a fixed
@@ -44,6 +44,11 @@ Both sides of a chat can be edited. **Save** keeps what was said after the edite
 turn and does not ask the model; **Send**, on a question, asks again. Either way
 the old wording stays as the version before. **Continue** makes the model write on
 from the end of the last answer, an edited one too.
+
+A PDF is sent as its text. A scan has none, so its pages go as images, at most
+10; Settings sends every PDF that way. An SVG goes as an image to a model that
+reads them, and as its source to one that does not. The camera button takes a
+photo. An opened image has arrows to the chat's other ones.
 
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high

@@ -29,6 +29,7 @@ import {
   type ImageSize,
 } from "@/lib/image-server";
 import { cn } from "@/lib/utils";
+import { CameraButton } from "@/screens/chat/camera";
 import { ComposerAttachment } from "@/screens/chat/attachments";
 import { ACCEPT } from "@/screens/chat/read-file";
 
@@ -76,6 +77,7 @@ function AddFiles({
         accept={ACCEPT}
         onChange={(e) => void add(e.currentTarget)}
       />
+      {imageRefusal ? null : <CameraButton disabled={disabled} onClosed={onClosed} />}
     </>
   );
 }
