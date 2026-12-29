@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ChevronRight, Search } from "lucide-react";
 import { ConversationRow } from "@/components/conversation-row";
+import { chatPath, chatTabs } from "@/lib/chat-tabs";
 import { ImportWindow, type Offered } from "@/components/import-window";
 import { LibraryMenu, SelectionBar } from "@/components/library-menu";
 import { MOD } from "@/lib/screens";
@@ -14,8 +15,8 @@ import { useConversationList, useFoundConversations } from "@/lib/use-conversati
  * the chat header so it is there on every screen and never competes
  * with the model picker for the header.
  *
- * Deleting the conversation that is open sends the chat back to a new
- * one: the URL is the only thing that says which conversation is open,
+ * Deleting the conversation that is open goes to the next tab, or to a new
+ * chat: the URL is the only thing that says which conversation is open,
  * so that is one navigation, not a second piece of state.
  */
 export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
@@ -33,9 +34,12 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
   // One deleted meanwhile, here or by another client, is no longer meant.
   const chosen = summaries.map((entry) => entry.id).filter((id) => picked?.has(id));
 
+  /** Out of a chat that is deleted: its tab has closed. */
+  const leave = () => navigate(chatPath(chatTabs().current));
+
   const removeAll = async (ids: string[]) => {
     const gone = await list.removeAll(ids);
-    if (conversationId && ids.slice(0, gone).includes(conversationId)) navigate("/ui/chat");
+    if (conversationId && ids.slice(0, gone).includes(conversationId)) leave();
   };
 
   /** What a file holds, while it is being looked through. */
@@ -155,7 +159,7 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
                           onExport={() => void list.download(entry.id)}
                           onDelete={async () => {
                             const gone = await list.remove(entry.id);
-                            if (gone && isActive) navigate("/ui/chat");
+                            if (gone && isActive) leave();
                           }}
                         />
                       );

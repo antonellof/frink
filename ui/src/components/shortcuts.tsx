@@ -8,6 +8,8 @@ import { MOD } from "@/lib/screens";
 const SHORTCUTS: [string, string[]][] = [
   ["New chat", [MOD, "Shift", "O"]],
   ["Search chats", [MOD, "K"]],
+  ["Close the tab", [MOD, "Shift", "X"]],
+  ["The tab before, or the next", [MOD, "Alt", "Shift", "[ or ]"]],
   ["Rename the open chat", [MOD, "Shift", "E"]],
   ["Delete the open chat", [MOD, "Shift", "D"]],
   ["Choose a model", [MOD, "Shift", "M"]],
