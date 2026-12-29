@@ -11,7 +11,7 @@ import { ThemeSwitch } from "@/components/theme-switch";
 import { useHealth } from "@/lib/use-health";
 import { cn } from "@/lib/utils";
 
-/** The three management screens; Chat is the sidebar's main body, not a row. */
+/** The management screens; Chat is the sidebar's main body, not a row. */
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <nav aria-label="Screens" className="flex flex-col gap-0.5">
@@ -111,6 +111,10 @@ export function AppShell() {
         },
         "shift+s": toggleSidebar,
         "/": () => setShortcuts((open) => !open),
+        ",": () => {
+          setDrawer(false);
+          navigate("/ui/settings");
+        },
         k: () => {
           // The box has to be on screen before it can take the focus.
           flushSync(() => {

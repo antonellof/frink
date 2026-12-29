@@ -1,4 +1,4 @@
-import type { FC } from "react";
+import { useState, useSyncExternalStore, type FC } from "react";
 import {
   ActionBarPrimitive,
   BranchPickerPrimitive,
@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  CodeXml,
   Copy,
   ImageUp,
   Pencil,
@@ -25,11 +26,14 @@ import { FrinkMark } from "@/components/logo";
 import { ImageView } from "@/components/ui/image-view";
 import { statsOf, type AnswerStats } from "@/lib/answer-stats";
 import { fmtInt } from "@/lib/format";
+import { onPrefsChange, prefs } from "@/lib/prefs";
+import { MODEL_KEY } from "@/lib/chat-context";
 import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, EditComposer, type ComposerProps } from "@/screens/chat/composer";
 import { MarkdownText } from "@/screens/chat/markdown";
+import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
 import {
   canContinue,
@@ -50,6 +54,8 @@ import {
 // a client clock, by construction. The one client clock there is
 // measures something `usage` cannot: how long the model THOUGHT, which
 // is the gap between two deltas of the stream (`lib/thought.ts`).
+
+const usePrefs = () => useSyncExternalStore(onPrefsChange, prefs);
 
 function useStats(): AnswerStats | undefined {
   return useAuiState((s) => statsOf(s.message));
@@ -136,8 +142,13 @@ function CutOff() {
 function StatLine() {
   const stats = useStats();
   const drawing = useDrawing();
+  const { showStats } = usePrefs();
+  const model = useAuiState((s) => s.message.metadata.custom?.[MODEL_KEY]);
   if (!stats || drawing) return null;
-  const pieces = [OUTCOME_LABEL[stats.outcome], stats.line].filter(Boolean);
+  const pieces = [
+    typeof model === "string" ? model : null,
+    OUTCOME_LABEL[stats.outcome], showStats && stats.line,
+  ].filter(Boolean);
   if (!pieces.length) return null;
   return (
     <p
@@ -210,7 +221,10 @@ function Bubble() {
   const empty = useAuiState((s) => !partsText(s.message.content).text.trim());
   if (empty) return null;
   return (
-    <div className="max-w-[min(44rem,88%)] rounded-2xl rounded-br-md border border-line bg-inset px-3.5 py-2 text-fg">
+    <div
+      dir="auto"
+      className="max-w-[min(44rem,88%)] rounded-2xl rounded-br-md border border-line bg-inset px-3.5 py-2 text-fg"
+    >
       <MessagePrimitive.Parts />
     </div>
   );
@@ -228,6 +242,11 @@ const UserMessage: FC = () => (
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
       <BranchPicker />
       <ActionBarPrimitive.Root>
+        <ActionBarPrimitive.Copy asChild>
+          <Button variant="ghost" size="iconSm" aria-label="Copy message">
+            <Copy />
+          </Button>
+        </ActionBarPrimitive.Copy>
         <ActionBarPrimitive.Edit asChild>
           <Button variant="ghost" size="iconSm" aria-label="Edit and resend">
             <Pencil />
@@ -238,7 +257,14 @@ const UserMessage: FC = () => (
   </MessagePrimitive.Root>
 );
 
-const AssistantMessage: FC = () => (
+/** An answer as the model wrote it, its Markdown not drawn. */
+const RawText: FC<{ text: string }> = ({ text }) => (
+  <pre className="font-mono text-code whitespace-pre-wrap break-words">{text}</pre>
+);
+
+const AssistantMessage: FC = () => {
+  const [raw, setRaw] = useState(false);
+  return (
   <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
     <div className="flex gap-3">
       <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md border border-line bg-inset text-muted">
@@ -248,7 +274,7 @@ const AssistantMessage: FC = () => (
         <div className="min-w-0">
           <MessagePrimitive.Parts
             components={{
-              Text: MarkdownText,
+              Text: raw ? RawText : MarkdownText,
               Reasoning: ReasoningPart,
               Image: AnswerImage,
             }}
@@ -282,13 +308,25 @@ const AssistantMessage: FC = () => (
                 <RefreshCw />
               </Button>
             </ActionBarPrimitive.Reload>
+            <RegenerateWith />
+            <Button
+              variant="ghost"
+              size="iconSm"
+              aria-pressed={raw}
+              aria-label="Show the text as written"
+              title="Show the text as written"
+              onClick={() => setRaw(!raw)}
+            >
+              <CodeXml />
+            </Button>
           </ActionBarPrimitive.Root>
           <BranchPicker />
         </div>
       </div>
     </div>
   </MessagePrimitive.Root>
-);
+  );
+};
 
 const STARTERS = [
   "Explain KV caching in three sentences",
@@ -335,11 +373,15 @@ function Empty({ composer }: { composer: ComposerProps }) {
 
 export function Thread({
   composer,
+  note,
   footer,
 }: {
   composer: ComposerProps;
+  /** Said above the messages. */
+  note?: React.ReactNode;
   footer?: React.ReactNode;
 }) {
+  const { followAnswer } = usePrefs();
   return (
     <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col bg-bg">
       {/* A file can be dropped anywhere on the chat, not only on the box. */}
@@ -350,10 +392,11 @@ export function Thread({
         {/* A question goes to the top and its answer grows below it, so a
             long answer never pushes the question out of sight. */}
         <ThreadPrimitive.Viewport
-          turnAnchor="top"
+          turnAnchor={followAnswer ? "bottom" : "top"}
           className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
         >
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pb-6">
+            {note}
             <Empty composer={composer} />
             <ThreadPrimitive.Messages
               components={{

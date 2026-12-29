@@ -78,6 +78,12 @@ const MIN_SERVED: usize = 49;
 ///   7.9e-2, 2.4e-4 of 1.2e-1, 3.9e-5 of 1.0e-1, 1.3e-3 of 5.9e-2,
 ///   2.7e-4 of 3.9e-2, 6.3e-5 of 5.5e-2 and 4.8e-5 of 4.1e-2, in that
 ///   order.
+/// - `plamo2_q8_out`: the stack does not take PLaMo 2's layers. The one
+///   device op is the Q8_0 `ssm_out` of its two state-space layers, a
+///   submission each. Within rounding on lavapipe (2026-12-29): worst
+///   2.9e-6 against a bound of 5.3e-3. Its split prefill is 8.9e-7 from
+///   the whole one because the state-space scan stays on the host, where
+///   the CPU alone is 1.1e-6 apart (`SCAN_GAPS`).
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
     "llama_q2k",
@@ -87,6 +93,7 @@ pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "llama_q51",
     "llama_q5k",
     "llama_q6k",
+    "plamo2_q8_out",
     "qwen3_kv_q8",
 ];
 

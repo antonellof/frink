@@ -14,6 +14,8 @@ export type HistoryTurn = {
   text: string;
   /** The run ended in an error rather than an answer. */
   failed: boolean;
+  /** An assistant turn's thought, where the reader wants it sent back. */
+  thought?: string;
   /** Images and text files added to a user turn. */
   files?: readonly Attached[];
   /** A user turn that asked the image server, not the model. */
@@ -45,8 +47,8 @@ function userContent(turn: HistoryTurn): string | ContentPart[] {
  * assistant turn cut off inside its thought has no answer either, but
  * it is still a turn: it goes back with empty content, so the history
  * keeps alternating. Dropping it left two user turns in a row, which a
- * template that enforces alternation refuses. Its thought is not sent;
- * `Continue` on that turn is the path that sends it back.
+ * template that enforces alternation refuses. Its thought is sent only
+ * where the settings ask for thoughts, or by `Continue` on that turn.
  *
  * A request for an image and the image that answered it are both left
  * out: the model saw neither, and replaying the request alone would ask
@@ -61,7 +63,8 @@ export function historyToWire(turns: readonly HistoryTurn[]): ChatMessage[] {
     if (imageTurn || turn.failed) continue;
     const content = turn.role === "user" ? userContent(turn) : turn.text;
     if (!content.length && turn.role !== "assistant") continue;
-    wire.push({ role: turn.role, content });
+    const thought = turn.role === "assistant" && turn.thought;
+    wire.push({ role: turn.role, content, ...(thought ? { reasoning_content: thought } : {}) });
   }
   return wire;
 }

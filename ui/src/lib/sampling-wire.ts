@@ -8,6 +8,8 @@
 // `-1`, and a panel that sent `0` for an empty box would be asking the
 // model to close its thought the moment it opened it.
 
+import type { Extra } from "./samplers.ts";
+
 /** The per-request knobs the panel holds; `null` is "let the server decide". */
 export type WireKnobs = {
   temperature: number;
@@ -27,6 +29,10 @@ export type WireKnobs = {
    * value -- end the thought the moment it opens.
    */
   reasoningBudget: number | null;
+  /** The samplers beyond these (`lib/samplers.ts`), under their wire names. */
+  extra: Extra;
+  /** The order the samplers run in, llama.cpp's `a;b;c`. Empty is the server's. */
+  samplers: string;
 };
 
 /** The request fields these knobs contribute. */
@@ -37,6 +43,7 @@ export type WireFields = {
   min_p: number;
   max_tokens?: number;
   reasoning_budget_tokens?: number;
+  samplers?: string;
 };
 
 export function samplingToWire(knobs: WireKnobs): WireFields {
@@ -49,6 +56,8 @@ export function samplingToWire(knobs: WireKnobs): WireFields {
     ...(knobs.reasoningBudget !== null
       ? { reasoning_budget_tokens: knobs.reasoningBudget }
       : {}),
+    ...knobs.extra,
+    ...(knobs.samplers.trim() ? { samplers: knobs.samplers.trim() } : {}),
   };
 }
 

@@ -6,8 +6,8 @@ export function saveFile(name: string, href: string) {
   link.click();
 }
 
-export function saveText(name: string, text: string) {
-  const href = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+export function saveText(name: string, text: string, type = "text/markdown") {
+  const href = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
   saveFile(name, href);
   setTimeout(() => URL.revokeObjectURL(href), 10_000);
 }
