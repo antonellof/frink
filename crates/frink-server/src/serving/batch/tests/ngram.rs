@@ -10,7 +10,7 @@ fn drafters(decoder: &Decoder, types: &str, sizes: &str) -> ServerDraft {
         sizes: (!sizes.is_empty()).then(|| sizes.into()),
         ..Asked::default()
     };
-    configure(asked, Some(decoder), Deployment::default())
+    configure(asked, None, Some(decoder), Deployment::default())
         .expect("configures")
         .expect("asked for")
 }

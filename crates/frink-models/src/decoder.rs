@@ -83,7 +83,7 @@ use crate::norm::NormOp;
 pub(crate) use attn_block::KvStep;
 pub use embd_rows::{EmbdPositions, EmbeddingRowSpec, RowAttention, RowLayout};
 pub use kv_window::{KvWindowPolicy, KV_WINDOW_ENV};
-pub use layer_taps::{LayerTapError, TappedBatch};
+pub use layer_taps::{LayerTapError, TappedBatch, FINAL_NORM_TAP};
 pub use multi_seq::{LaneRows, MultiSeqKv};
 #[cfg(feature = "metal")]
 pub use weights::MoePackedQ4Planes;

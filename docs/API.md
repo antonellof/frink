@@ -408,8 +408,9 @@ and to Metal
 The four speculation fields are present when a request drafted at least
 one token, absent otherwise. A request does not draft when:
 
-- its target is recurrent and it runs in the continuous batch or on the
-  paged store (on the private loop's contiguous store it drafts);
+- its target is recurrent and it runs on the paged store, or in the
+  continuous batch of a server that was not told what to draft with (a
+  rejected draft costs a recurrent model a second forward);
 - it holds a paged lease under a sliding window;
 - its KV lives on the Metal device and the host rows stop at the prompt
   (the private loop with Metal attention);

@@ -8,6 +8,7 @@ pub struct SpecArgs {
     /// Types of speculative decoding to use, comma-separated, llama.cpp's
     /// `--spec-type`: `ngram-simple`, `ngram-map-k`, `ngram-map-k4v`,
     /// `ngram-mod` and `ngram-cache` draft from the prompt and the answer;
+    /// `draft-mtp` drafts with the MTP head in the model's own file;
     /// `draft-simple` and `draft-dflash` draft with the `-md` model, and are
     /// read from its file when no type is given; `none` drafts nothing.
     /// Given several, the first with a draft wins, n-gram types first.
@@ -18,6 +19,10 @@ pub struct SpecArgs {
     /// `--spec-default`.
     #[arg(long = "spec-default")]
     pub spec_default: bool,
+
+    /// `--spec-type draft-mtp`, llama.cpp's `--mtp`.
+    #[arg(long = "mtp")]
+    pub mtp: bool,
 
     /// Tokens `ngram-simple` looks up (default 12).
     #[arg(long = "spec-ngram-simple-size-n", value_name = "N")]
@@ -68,6 +73,9 @@ impl SpecArgs {
         let mut types = self.spec_type.clone();
         if self.spec_default {
             types.push("ngram-mod".to_string());
+        }
+        if self.mtp {
+            types.push("draft-mtp".to_string());
         }
         (!types.is_empty()).then(|| types.join(","))
     }

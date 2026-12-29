@@ -364,6 +364,45 @@ impl Decoder {
                 data.len(),
             ));
         }
+        self.refuse_rows(layout, attention)?;
+        let c = &self.config;
+        let n_deepstack_layers = width / c.hidden_dim - 1;
+        let band_stream: &[u8] = c.mrope.as_ref().map_or(&[], |m| &m.band_stream);
+        Ok(EmbdRows {
+            data,
+            pos,
+            n_rows,
+            attention,
+            width,
+            n_deepstack_layers,
+            band_stream,
+        })
+    }
+
+    /// Rows that stand for tokens, `hidden_dim` wide and at token
+    /// positions from `start_pos`: an MTP head's input (`crate::mtp`).
+    /// Under M-RoPE too, whose text positions the folded divisors rotate.
+    pub(crate) fn token_rows<'a>(
+        &'a self,
+        data: &'a [f32],
+        start_pos: usize,
+    ) -> Result<EmbdRows<'a>, String> {
+        self.refuse_rows(RowLayout::Text, RowAttention::Causal)?;
+        let width = self.config.hidden_dim;
+        debug_assert_eq!(data.len() % width, 0);
+        Ok(EmbdRows {
+            data,
+            pos: EmbdPositions::Run(start_pos),
+            n_rows: data.len() / width,
+            attention: RowAttention::Causal,
+            width,
+            n_deepstack_layers: 0,
+            band_stream: &[],
+        })
+    }
+
+    /// What the token path does to a row and no embedding row gets.
+    fn refuse_rows(&self, layout: RowLayout, attention: RowAttention) -> Result<(), String> {
         let c = &self.config;
         let mrope = layout == RowLayout::Mrope;
         let non_causal = attention == RowAttention::NonCausal;
@@ -397,17 +436,7 @@ impl Decoder {
                 "embedding rows through a model with {what} are not held to libmtmd"
             ));
         }
-        let n_deepstack_layers = width / c.hidden_dim - 1;
-        let band_stream: &[u8] = c.mrope.as_ref().map_or(&[], |m| &m.band_stream);
-        Ok(EmbdRows {
-            data,
-            pos,
-            n_rows,
-            attention,
-            width,
-            n_deepstack_layers,
-            band_stream,
-        })
+        Ok(())
     }
 }
 

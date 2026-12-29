@@ -114,6 +114,7 @@ See the [guide](../guide/speculative-decoding.md).
 | Option | What it does | Default |
 |---|---|---|
 | `-md`, `--model-draft` FILE | A small model that proposes tokens | |
+| `--mtp` | Proposes tokens with the prediction head in the model's own file. The same as `--spec-type draft-mtp` | off |
 | `--draft-max` N | The most tokens proposed in a step | 3 |
 | `--draft-p-min` N | Stops proposing below this probability | 0 |
 

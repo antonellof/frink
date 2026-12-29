@@ -512,12 +512,6 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
             args.offline,
         )?);
     }
-    if args.mtp {
-        anyhow::bail!(
-            "--mtp: MTP draft heads not yet loaded from GGUF (num_nextn_predict_layers); \
-             prompt-lookup speculative decoding remains available via `frink speculative`"
-        );
-    }
 
     let model = args
         .model
@@ -759,11 +753,13 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     // the speculative branch, so `--warmup` means the same on it.
     crate::cli_output::warm_up(&decoder, args.warmup_enabled());
 
-    // Speculative decoding, when `-md` or `--spec-type` names a drafter. The loop is `frink_models::speculative`'s and every token is
-    // a draw of `step`, as below; this is only the wiring.
+    // Speculative decoding, when `-md`, `--mtp` or `--spec-type` names a
+    // drafter. The loop is `frink_models::speculative`'s and every token is a
+    // draw of `step`, as below; this is only the wiring.
     if let Some(choice) = &speculation::drafters(&args)? {
         return speculation::run_infer_speculative(
             &args,
+            &model,
             &decoder,
             choice,
             &tokenizer,

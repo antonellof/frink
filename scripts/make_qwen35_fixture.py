@@ -66,10 +66,21 @@ Variants:
                      cut by byte range (and run on the quantized Metal
                      path) rather than copied as f32. Combines with
                      `--fused`
+  * `--mtp`          one MTP block after the four layers, counted in
+                     `block_count` (`qwen35.cpp:101-122`): a full
+                     attention layer whatever the interval says, plus
+                     `nextn.eh_proj`, `nextn.enorm` and `nextn.hnorm`.
+                     Without `--output` it reads the model's own norm and
+                     head; with it, `nextn.shared_head_norm` and
+                     `nextn.shared_head_head` stand in for them. With
+                     `--moe` it also has a token table of its own, beside
+                     a head still tied to the model's
+  * `--mtp-alone`    the `--mtp` file without its four layers, as
+    llama.cpp's converter writes a head for `-md`.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8] [--wide]
+        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8] [--wide] [--mtp | --mtp-alone]
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 The golden logits that go with them are produced by llama.cpp itself
@@ -116,7 +127,7 @@ N_FF_EXP = 16
 N_FF_SHEXP = 12
 
 
-def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: bool, fused: bool, q8: bool) -> None:
+def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: bool, fused: bool, q8: bool, mtp: bool = False, alone: bool = False) -> None:
     rng = np.random.default_rng(0x9335)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -126,7 +137,9 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
     moe = moe or nxt
     w = gguf.GGUFWriter(out_path, arch)
     w.add_name(f"frink-{arch}-fixture")
-    w.add_block_count(N_LAYER)
+    w.add_block_count(N_LAYER + int(mtp))
+    if mtp:
+        w.add_nextn_predict_layers(1)
     w.add_context_length(CTX)
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF_EXP if moe else N_FF)
@@ -153,12 +166,14 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
     w.add_ssm_time_step_rank(N_V_HEADS)
     w.add_ssm_inner_size(VALUE_DIM)
     if as_array:
-        w.add_array(f"{arch}.attention.recurrent_layers", RECURRENT)
+        w.add_array(f"{arch}.attention.recurrent_layers", RECURRENT + [False] * int(mtp))
     else:
         w.add_full_attention_interval(4)
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
 
     def put(name: str, data: np.ndarray) -> None:
+        if alone and not name.startswith(f"blk.{N_LAYER}."):
+            return
         # `--q8`: a layer's matmul weights whose rows are whole blocks.
         if q8 and data.ndim == 2 and data.shape[1] % 32 == 0 and "norm" not in name:
             q = gguf.GGMLQuantizationType.Q8_0
@@ -180,11 +195,11 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
 
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
 
-    for il in range(N_LAYER):
+    def block(il: int, recurrent: bool) -> None:
         p = f"blk.{il}."
         put(p + "attn_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
         put(p + "post_attention_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-        if RECURRENT[il]:
+        if recurrent:
             # qwen35.cpp:66-74.
             qkv = rnd(CONV_DIM, N_EMBD) * 2.0
             gate = rnd(VALUE_DIM, N_EMBD) * 2.0
@@ -236,9 +251,25 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
             put(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
             put(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
 
+    for il in range(N_LAYER):
+        block(il, RECURRENT[il])
+
     w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
     if separate_output:
         w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+
+    if mtp:
+        block(N_LAYER, False)
+        p = f"blk.{N_LAYER}.nextn."
+        put(p + "eh_proj.weight", rnd(N_EMBD, 2 * N_EMBD) * 2.0)
+        put(p + "enorm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+        put(p + "hnorm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+        if separate_output:
+            put(p + "shared_head_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+            put(p + "shared_head_head.weight", rnd(N_VOCAB, N_EMBD))
+        if moe and not nxt:
+            # Beside a head tied to the MODEL's table.
+            put(p + "embed_tokens.weight", rnd(N_VOCAB, N_EMBD))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -274,4 +305,6 @@ if __name__ == "__main__":
         "--next" in sys.argv[1:],
         "--fused" in sys.argv[1:],
         "--q8" in sys.argv[1:],
+        "--mtp" in sys.argv[1:] or "--mtp-alone" in sys.argv[1:],
+        "--mtp-alone" in sys.argv[1:],
     )

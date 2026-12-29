@@ -1,6 +1,8 @@
 //! The decoder as the decode loop drives it.
 
 use super::*;
+use frink_models::speculative::Drafter;
+use frink_models::tapped_drafter::TappedDrafter;
 
 /// Batched prompt prefill, optionally split into `FRINK_CHUNKED_PREFILL`-sized
 /// chunks that append into the same KV caches.
@@ -57,9 +59,9 @@ pub(super) enum ServerDrafter<'t> {
     Lookup(frink_models::speculative::PromptLookupSpeculator),
     /// The server's `--model-draft`, with KV of this request's own.
     Model(Box<frink_models::DraftModelSpeculator>),
-    /// A DFlash `--model-draft`, fed the target's layer inputs at every
-    /// position the engine writes.
-    DFlash(Box<frink_models::dflash::DFlashDrafter<&'t Decoder>>),
+    /// A DFlash `--model-draft` or an MTP head, shown the target's stream
+    /// at every position the engine writes.
+    Tapped(Box<TappedDrafter<&'t Decoder>>),
 }
 
 pub(super) struct ServerEngine<'a> {
@@ -91,17 +93,16 @@ pub(super) struct ServerEngine<'a> {
 }
 
 impl ServerEngine<'_> {
-    /// The verify forward, tapped for a DFlash draft.
+    /// The verify forward, tapped for a drafter that reads the stream.
     pub(super) fn batch_forward(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
-        if let Some(ServerDrafter::DFlash(d)) = self.drafter.as_mut() {
-            use frink_models::speculative::Drafter;
-            let layers = d.config().target_layers.clone();
+        if let Some(ServerDrafter::Tapped(d)) = self.drafter.as_mut() {
+            let layers = d.target_layers().to_vec();
             let (rows, features) = self
                 .kv
                 .step_batch_tapped(self.decoder, tokens, pos, &layers)?;
             // Rows a rejection undoes are rolled back with the target
             // (`truncate`).
-            d.observe_target(pos, &features);
+            d.observe_target(pos, tokens, &features);
             self.rounds.forwards += 1;
             self.sync_after_step();
             return Some(rows);
@@ -138,11 +139,10 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
             lease.observe_sampled(next, lease.at().rows.0 + 1, false);
         }
         self.rounds.forwards += 1;
-        if let Some(ServerDrafter::DFlash(d)) = self.drafter.as_mut() {
-            let layers = d.config().target_layers.clone();
+        if let Some(ServerDrafter::Tapped(d)) = self.drafter.as_mut() {
+            let layers = d.target_layers().to_vec();
             if let Some((l, features)) = self.kv.step_tapped(self.decoder, next, pos, &layers) {
-                use frink_models::speculative::Drafter;
-                d.observe_target(pos, &features);
+                d.observe_target(pos, &[next], &features);
                 self.sync_after_step();
                 return l;
             }
@@ -167,7 +167,6 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
             // The draft model continues the whole sequence, prompt
             // included, and rolls its own KV back to it each round.
             Some(ServerDrafter::Model(d)) => {
-                use frink_models::speculative::Drafter;
                 let mut sequence = Vec::with_capacity(prompt.len() + history.len());
                 sequence.extend_from_slice(prompt);
                 sequence.extend_from_slice(history);
@@ -175,15 +174,12 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
             }
             // The anchor is the last committed token, already fed: the
             // draft reads the context BEFORE it, as llama.cpp's does.
-            Some(ServerDrafter::DFlash(d)) => {
+            Some(ServerDrafter::Tapped(d)) => {
                 let len = prompt.len() + history.len();
                 let Some(&anchor) = history.last().or(prompt.last()) else {
                     return Vec::new();
                 };
                 d.draft_after(anchor, len - 1, max)
-                    .into_iter()
-                    .map(|(t, _)| t)
-                    .collect()
             }
         };
         proposal.truncate(max);
@@ -192,15 +188,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
 
     fn batch(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
         self.checkpoint = None;
-        let checkpoint = if self.decoder.config.has_recurrent_layers() {
-            self.kv.checkpoint().map(|caches| BlockCheckpoint {
-                caches,
-                start: pos,
-                tokens: tokens.to_vec(),
-            })
-        } else {
-            None
-        };
+        let checkpoint = self.kv.checkpoint(self.decoder, tokens, pos);
         let rows = self.batch_forward(tokens, pos)?;
         self.checkpoint = checkpoint;
         Some(rows)
@@ -208,8 +196,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
 
     fn truncate(&mut self, pos: usize) {
         if let Some(block) = self.checkpoint.as_ref() {
-            self.kv.restore_and_replay(self.decoder, block, pos);
-            if pos > block.start {
+            if self.kv.undo(self.decoder, block, pos) {
                 self.rounds.forwards += 1;
             }
         } else {
@@ -229,7 +216,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
                 "a store that accepted a speculative batch must be able to roll it back"
             );
         }
-        if let Some(ServerDrafter::DFlash(d)) = self.drafter.as_mut() {
+        if let Some(ServerDrafter::Tapped(d)) = self.drafter.as_mut() {
             d.rollback(pos);
         }
         self.sync_after_step();

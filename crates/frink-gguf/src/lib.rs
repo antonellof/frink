@@ -627,6 +627,28 @@ impl GgufFile {
         self.tensors.iter().find(|t| t.name == name)
     }
 
+    /// [`ShardedGguf::view`] of one file.
+    fn renamed(
+        &self,
+        names: &impl Fn(&str) -> Vec<String>,
+        metadata: &[(String, GgufValue)],
+    ) -> Self {
+        let mut keys = self.metadata.clone();
+        keys.extend(metadata.iter().cloned());
+        let tensors = self.tensors.iter().flat_map(|t| {
+            names(&t.name)
+                .into_iter()
+                .map(|name| TensorInfo { name, ..t.clone() })
+        });
+        GgufFile {
+            version: self.version,
+            metadata: keys,
+            tensors: tensors.collect(),
+            mmap: Arc::clone(&self.mmap),
+            data_start: self.data_start,
+        }
+    }
+
     pub fn metadata_u64(&self, key: &str) -> Option<u64> {
         self.metadata.get(key).and_then(|v| v.as_u64())
     }

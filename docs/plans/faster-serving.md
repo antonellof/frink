@@ -20,15 +20,17 @@ draft: `accept_draft`, on the private loop, in the continuous batch and in
 | Step | State |
 |---|---|
 | The five `ngram-*` types | Done, `frink_models::ngram_draft` |
-| `draft-mtp`, the prediction heads in the target's own file (#533) | Next. The blocks are skipped by name today (`mtp_blocks.rs`) |
-| `draft-eagle3`, a small model that reads the target's layers | After MTP |
+| `draft-mtp`, the prediction head in the target's own file (#533) | Done for six families, `frink_models::mtp`. Chained heads (`step35`, `mimo2`, `hy-v3`), `nemotron_h_moe`, `gemma4` and a reduced vocabulary (`d2t`) are refused |
+| `draft-eagle3`, a small model that reads the target's layers | Next |
 | Trees of drafts | Only if llama.cpp's EAGLE driver uses them; otherwise a decision for an ADR, since the oracle has nothing to compare |
 | `draft-dspark`, on the DFlash code | After EAGLE-3 |
 
-Known obstacle: an autoregressive draft model is refused on Metal, because
-its KV lives on the device and the drafter cannot roll it back. The target
-can (`Decoder::truncate_kv`), so MTP and EAGLE-3 need the drafter's KV to use
-the same rollback.
+A drafter that reads the target's stream is a
+`tapped_drafter::TappedDrafter`: the loops show it every position the target
+decodes and take back the rejected ones. An MTP head runs as a decoder of one
+layer, so its KV may live on the Metal device and is rolled back with
+`Decoder::truncate_kv`, which an autoregressive draft model does not do yet: that
+one is still refused on Metal. EAGLE-3 fits the same shape.
 
 ## 2. Overlapped scheduling
 

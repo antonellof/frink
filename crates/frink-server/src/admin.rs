@@ -628,18 +628,19 @@ pub(crate) fn run_load_task(
 
     // A drafter, a paged store or a projector that cannot serve the new
     // model refuses the swap, as it would have at startup.
-    let projector = {
+    let (draft, projector) = {
         let target = crate::server_draft::generic_decoder(&loaded);
-        let fits = crate::server_draft::check_swap(state.draft.as_ref(), target, &id)
-            .and_then(|()| crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id))
-            .and_then(|()| {
+        let fits = crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id)
+            .and_then(|()| crate::server_draft::for_swap(state.draft.as_ref(), target, &id, &path))
+            .and_then(|draft| {
                 let conflicts = crate::media::Conflicts {
                     draft: state.draft.as_ref().is_some_and(|d| d.model.is_some()),
                 };
                 crate::media::projector_for_load(&loaded, &path, mmproj.as_deref(), conflicts)
+                    .map(|projector| (draft, projector))
             });
         match fits {
-            Ok(projector) => projector,
+            Ok(parts) => parts,
             Err(e) => {
                 tracing::warn!("admin load of '{id}' refused: {e}");
                 state.set_last_load_error(Some((id, e.to_string())));
@@ -658,7 +659,7 @@ pub(crate) fn run_load_task(
         // A hot-swapped model reuses the server's paged store: the
         // pages are the deployment's memory, not the model's.
         state.paged_kv.as_ref(),
-        state.draft.as_ref(),
+        draft.as_ref(),
         projector,
     );
     let previous = state.swap_active(Some(Arc::new(ActiveModel {

@@ -153,10 +153,9 @@ without a rental.
 16. **Reuse the previous prompt by default** (#940), as llama-server
     does.
 17. **Drafters still missing**
-    ([`faster-serving.md`](faster-serving.md)): multi-token-prediction
-    heads (#533), EAGLE-3, DSpark, DFlash drafts verified on CUDA (#600), recurrent
-    targets drafting in the batch (needs a batched checkpoint), and
-    per-token recurrent snapshots so a partial accept does not replay.
+    ([`faster-serving.md`](faster-serving.md)): EAGLE-3, DSpark, the MTP
+    heads of the other families (chained ones included), DFlash and MTP
+    drafts verified on CUDA (#600), and per-token recurrent snapshots so a partial accept does not replay.
 18. **Memory**: per-layer sliding-window eviction in the paged store,
     and the prompt region on every store (#61); KV quantization on the
     CUDA store and `q4_0` on the host (#535); continuous batching on by

@@ -1,4 +1,4 @@
-//! `frink run` with drafters: llama.cpp's `-md` and `--spec-type`.
+//! `frink run` with drafters: llama.cpp's `-md`, `--mtp` and `--spec-type`.
 //!
 //! The loop lives in `frink_models::speculative`, and every token is a
 //! draw of the plain loop's [`TokenStep`]. Nothing here re-implements it:
@@ -7,12 +7,15 @@
 //! streams the tokens the shared loop commits.
 
 use super::*;
-use frink_models::ngram_draft::choice::SpecChoice;
+use frink_models::dflash::{DFlashDraft, DFlashDrafter};
+use frink_models::mtp::{MtpDrafter, MtpHead};
+use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
 use frink_models::ngram_draft::{NgramFirst, NgramSpec};
 use frink_models::speculative::{Drafter, Drawn, MinDraft};
+use frink_models::tapped_drafter::TappedDrafter;
 
-/// The drafters the command line names, and the `-md` model among them;
-/// `None` when it names none.
+/// The drafters the command line names, the `-md` model and the model's own
+/// MTP head among them; `None` when it names none.
 pub(super) fn drafters(args: &InferArgs) -> anyhow::Result<Option<SpecChoice>> {
     let has_model = args.model_draft.is_some();
     let choice = SpecChoice::parse(
@@ -22,12 +25,13 @@ pub(super) fn drafters(args: &InferArgs) -> anyhow::Result<Option<SpecChoice>> {
     )
     .map_err(|why| anyhow::anyhow!(why))?;
     let choice = choice.unwrap_or_default();
-    Ok((has_model || choice.ngram.is_some()).then_some(choice))
+    Ok((has_model || choice.model.is_some() || choice.ngram.is_some()).then_some(choice))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_infer_speculative(
     args: &InferArgs,
+    model_path: &str,
     decoder: &frink_models::Decoder,
     choice: &SpecChoice,
     tokenizer: &GgufTokenizer,
@@ -41,43 +45,52 @@ pub(super) fn run_infer_speculative(
     if tokens.is_empty() {
         anyhow::bail!("speculative decoding needs a prompt to continue");
     }
-    let mut dflash_drafter;
+    let mut tapped;
     let model_weights;
     let mut model_drafter;
-    let is_dflash = |path| -> anyhow::Result<bool> {
-        let is_dflash = frink_models::dflash::is_dflash_draft(&frink_gguf::GgufFile::open(path)?);
-        // llama.cpp infers the type from the draft file when none is given
-        // (`common_speculative_types_from_gguf`); a type that disagrees
-        // with the file is refused rather than overridden.
-        choice
-            .check_file(path, is_dflash)
-            .map_err(|why| anyhow::anyhow!(why))?;
-        Ok(is_dflash)
+    let draft_path = args.model_draft.as_deref();
+    // llama.cpp infers the type from the draft file when none is given; a
+    // type that disagrees with the file is refused rather than overridden.
+    let model_type = match draft_path {
+        Some(path) => {
+            let file = DraftFile::of(&frink_gguf::ShardedGguf::open(path)?);
+            let named = choice.model_type(path, file);
+            Some(named.map_err(|why| anyhow::anyhow!(why))?)
+        }
+        None => choice.model,
     };
-    let inner: Option<&mut dyn Drafter> = if let Some(draft_path) = args.model_draft.as_deref() {
-        Some(if is_dflash(draft_path)? {
-            let draft =
-                frink_models::dflash::DFlashDraft::load(&frink_gguf::GgufFile::open(draft_path)?)?
-                    .with_flash_attn(decoder.config.flash_attn);
+    let path = draft_path.unwrap_or(model_path);
+    let inner: Option<&mut dyn Drafter> = match model_type {
+        None => None,
+        Some(DraftModelType::Mtp) => {
+            let head = MtpHead::load(path, &decoder.config, &args.rope.overrides()?)?;
+            eprintln!(
+                "frink: MTP head of {path}, drafting up to {}",
+                args.draft_max
+            );
+            let drafter = MtpDrafter::new(head.into(), args.draft_max, args.draft_p_min);
+            tapped = TappedDrafter::Mtp(drafter);
+            Some(&mut tapped)
+        }
+        Some(DraftModelType::DFlash) => {
+            let draft = DFlashDraft::load(&frink_gguf::GgufFile::open(path)?)?
+                .with_flash_attn(decoder.config.flash_attn);
             // Refused at construction when the draft does not fit the
             // target: widths, the token table, the layers it reads.
-            dflash_drafter = frink_models::dflash::DFlashDrafter::new(
-                draft,
-                decoder,
-                args.draft_max,
-                args.draft_p_min,
-            )?;
+            let drafter = DFlashDrafter::new(draft, decoder, args.draft_max, args.draft_p_min)?;
             eprintln!(
-            "frink: DFlash draft {draft_path} (block {}, drafting up to {}, reading target layers \
-             {:?})",
-            dflash_drafter.config().block_size,
-            dflash_drafter.n_max(),
-            dflash_drafter.config().target_layers
-        );
-            &mut dflash_drafter
-        } else {
-            model_weights = frink_models::draft_model::load(draft_path, &decoder.config)?;
-            eprintln!("frink: draft model {draft_path}");
+                "frink: DFlash draft {path} (block {}, drafting up to {}, reading target layers \
+                 {:?})",
+                drafter.config().block_size,
+                drafter.n_max(),
+                drafter.config().target_layers
+            );
+            tapped = TappedDrafter::DFlash(drafter);
+            Some(&mut tapped)
+        }
+        Some(DraftModelType::Simple) => {
+            model_weights = frink_models::draft_model::load(path, &decoder.config)?;
+            eprintln!("frink: draft model {path}");
 
             // Refused at construction when the vocabularies differ. The two
             // models must number their tokens identically, or the draft
@@ -99,18 +112,16 @@ pub(super) fn run_infer_speculative(
             if !model_drafter.keeps_host_kv() {
                 anyhow::bail!(
                     "--model-draft needs the draft model's KV cache in host memory, and this \
-                 backend keeps it on the device, so the drafter cannot roll back the \
-                 positions the target rejects. Re-run with --device cpu, or without \
-                 --model-draft. Speculative decoding on a device-resident KV cache is \
-                 not implemented yet"
+                     backend keeps it on the device, so the drafter cannot roll back the \
+                     positions the target rejects. Re-run with --device cpu, or without \
+                     --model-draft. Speculative decoding on a device-resident KV cache is \
+                     not implemented yet"
                 );
             }
-            &mut model_drafter
-        })
-    } else {
-        None
+            Some(&mut model_drafter)
+        }
     };
-    // `--spec-draft-n-min` is the draft model's alone.
+    // `--spec-draft-n-min` is the model's and the head's alone.
     let mut model = inner.map(|inner| MinDraft {
         inner,
         n_min: args.draft_min,

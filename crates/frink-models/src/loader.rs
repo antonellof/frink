@@ -29,6 +29,7 @@ mod expert_store_build;
 mod layer_parts;
 mod model_config;
 mod moe_planes;
+mod mtp_input;
 pub(crate) mod required;
 pub(crate) mod rope_scaling;
 pub(crate) mod routed_experts;
@@ -41,6 +42,7 @@ pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
 pub(crate) use moe_planes::metal_packed_kind;
 #[cfg_attr(not(feature = "metal"), allow(unused_imports))]
 pub(crate) use moe_planes::{contiguous_plane, ExpertPlane};
+pub(crate) use mtp_input::MtpInput;
 pub(crate) use rope_scaling::yarn_scaling_from_gguf;
 pub use tensor_audit::assert_every_tensor_consumed;
 pub(crate) use tensors::{

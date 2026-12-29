@@ -231,7 +231,7 @@ impl Decoder {
         let mut hrm = self.hrm_streams(&hidden_batch);
         let trim = super::output_rows::OutputRowTrim::new(
             last_logits.is_some() && dump.is_none() && hrm.is_none(),
-            skip_rows.is_none() && slots.is_none() && !taps.takes(n_layers),
+            skip_rows.is_none() && slots.is_none() && !taps.past_the_stack(n_layers),
         );
         let mut l = 0usize;
         // Labelled for the Metal arm inside the `'attention` block below,
@@ -1024,6 +1024,7 @@ impl Decoder {
             .par_chunks(hidden_dim)
             .map(|h| self.final_norm.apply(h, self.config.rms_norm_eps))
             .collect();
+        taps.capture_normed(|| normed.concat());
         if let Some(d) = dump {
             d.write("result_norm", None, 1, hidden_dim, &normed.concat());
         }
