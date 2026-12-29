@@ -89,6 +89,8 @@ test("a chat too long to summarise gives up the middle of its long messages", ()
   const total = cut.join("").length;
   assert.ok(total <= 1305 * 0.5 && total > 1305 * 0.48, String(total));
   assert.deepEqual(shorten(chat, 1), chat);
+  const two = shorten([said("a".repeat(2000)), said("b".repeat(4000))], 0.5);
+  assert.deepEqual(two.map((m) => Math.round(m.content.length / 10)), [150, 150], "the long ones share alike");
   const images = [{ role: "user", content: [{ type: "text" as const, text: "x" }] }];
   assert.deepEqual(shorten(images, 0.1), images);
 });

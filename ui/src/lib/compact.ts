@@ -59,7 +59,6 @@ export const withSummary = (summary: string, text: string) =>
  * room left can still be summarised. The long ones give, and keep how they
  * begin and how they end. */
 export function shorten(messages: readonly ChatMessage[], share: number): ChatMessage[] {
-  if (share >= 1) return [...messages];
   const texts = messages.map((m) => (typeof m.content === "string" ? m.content : ""));
   const total = texts.reduce((n, t) => n + t.length, 0);
   // The one length that, as a limit on every text, leaves the right total.
