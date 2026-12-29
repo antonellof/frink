@@ -55,7 +55,7 @@ use super::gemma;
 use super::harmony;
 use super::inkling::Blocks;
 use super::json_args::is_c_space;
-use super::{kimi, ministral3, olala};
+use super::{cohere, kimi, ministral3, olala};
 
 /// Around a thought of Seed-OSS.
 pub(crate) const SEED_TAGS: (&str, &str) = ("<seed:think>", "</seed:think>");
@@ -114,6 +114,11 @@ pub enum ReasoningFormat {
     Apertus,
     /// Seed-OSS's `<seed:think>`. Chosen by the template's text.
     SeedOss,
+    /// The blocks of Cohere's later models. Chosen by the template's text; see
+    /// [`super::cohere`].
+    Cohere2,
+    /// Command R7B's, which are named otherwise.
+    CommandR7b,
     /// Olala's `analysis` channel, before those of the answer and the calls.
     /// Chosen by the template's text; see [`super::olala`].
     Olala,
@@ -160,6 +165,8 @@ impl ReasoningFormat {
             ReasoningFormat::Apriel => "apriel",
             ReasoningFormat::Apertus => "apertus1_5",
             ReasoningFormat::Olala => "olala",
+            ReasoningFormat::Cohere2 => "cohere2",
+            ReasoningFormat::CommandR7b => "command_r7b",
             ReasoningFormat::SeedOss => "seed_oss",
         }
     }
@@ -181,6 +188,8 @@ impl ReasoningFormat {
             "apriel" => Some(ReasoningFormat::Apriel),
             "apertus1_5" => Some(ReasoningFormat::Apertus),
             "olala" => Some(ReasoningFormat::Olala),
+            "cohere2" => Some(ReasoningFormat::Cohere2),
+            "command_r7b" => Some(ReasoningFormat::CommandR7b),
             "seed_oss" => Some(ReasoningFormat::SeedOss),
             _ => None,
         }
@@ -300,6 +309,10 @@ impl ReasoningFormat {
         self.prompt_block(generation_prompt) == PromptBlock::Open
     }
 
+    fn is_cohere(self) -> bool {
+        matches!(self, ReasoningFormat::Cohere2 | ReasoningFormat::CommandR7b)
+    }
+
     /// The opener and closer a chain of thought can be *written back*
     /// between, for a prompt that continues one.
     ///
@@ -331,6 +344,8 @@ impl ReasoningFormat {
             | ReasoningFormat::KimiK2
             | ReasoningFormat::Apriel
             | ReasoningFormat::Apertus
+            | ReasoningFormat::Cohere2
+            | ReasoningFormat::CommandR7b
             | ReasoningFormat::Olala => {
                 let m = self.markers();
                 Some((m.start, m.end))
@@ -418,6 +433,15 @@ impl ReasoningFormat {
             ReasoningFormat::Apertus => Markers {
                 start: "<|inner_prefix|>",
                 end: "<|inner_suffix|>",
+                tool_starts: &[],
+                tool_ends: false,
+                exact: true,
+            },
+            // Read by `cohere::Blocks`; this is for the prompt and the
+            // budget.
+            ReasoningFormat::Cohere2 | ReasoningFormat::CommandR7b => Markers {
+                start: cohere::THOUGHT.0,
+                end: cohere::THOUGHT.1,
                 tool_starts: &[],
                 tool_ends: false,
                 exact: true,
@@ -864,6 +888,8 @@ pub struct ReasoningParser {
     cut_opener_is_text: bool,
     /// Olala only: the reader of its channels.
     olala: olala::Channels,
+    /// Cohere only: the reader of its blocks.
+    cohere: cohere::Blocks,
 }
 
 impl ReasoningParser {
@@ -916,6 +942,7 @@ impl ReasoningParser {
             gemma: gemma::Thoughts::new(block == PromptBlock::Open),
             cut_opener_is_text: false,
             olala: olala::Channels::new(block == PromptBlock::Open),
+            cohere: cohere::Blocks::new(format, block == PromptBlock::Open),
         }
     }
 
@@ -936,10 +963,13 @@ impl ReasoningParser {
         self
     }
 
-    /// An Olala parser for `reasoning_format: "none"`, whose answer begins
-    /// with `prefix`: the other channels' headers still have to go.
-    pub(crate) fn with_olala_thought_kept(mut self, prefix: String) -> Self {
-        self.olala.keep(prefix);
+    /// An Olala or Cohere parser for `reasoning_format: "none"`, whose answer
+    /// begins with `prefix`: the other blocks' markers still have to go.
+    pub(crate) fn with_thought_kept(mut self, prefix: String) -> Self {
+        match self.format {
+            ReasoningFormat::Olala => self.olala.keep(prefix),
+            _ => self.cohere.keep(prefix),
+        }
         self
     }
 
@@ -956,6 +986,7 @@ impl ReasoningParser {
             ReasoningFormat::Inkling => self.inkling.block_state(),
             ReasoningFormat::Gemma4 => self.gemma.block_state(),
             ReasoningFormat::Olala => self.olala.block_state(),
+            ReasoningFormat::Cohere2 | ReasoningFormat::CommandR7b => self.cohere.block_state(),
             ReasoningFormat::GptOss => self.harmony.state,
             ReasoningFormat::MuseGlimmer => match self.atem.mode {
                 AtemMode::Seek => BlockState::Between,
@@ -989,6 +1020,7 @@ impl ReasoningParser {
         *clone.inkling = self.inkling.fresh();
         clone.gemma = self.gemma.clone();
         clone.olala = self.olala.clone();
+        clone.cohere = self.cohere.clone();
         clone.cut_opener_is_text = self.cut_opener_is_text;
         let mut out = clone.push(text);
         let tail = clone.flush();
@@ -1007,6 +1039,9 @@ impl ReasoningParser {
         }
         if self.format == ReasoningFormat::Olala {
             return self.olala.push(chunk);
+        }
+        if self.format.is_cohere() {
+            return self.cohere.push(chunk);
         }
         if self.format == ReasoningFormat::GptOss {
             return self.push_harmony(chunk);
@@ -1038,6 +1073,9 @@ impl ReasoningParser {
         }
         if self.format == ReasoningFormat::Olala {
             return self.olala.flush();
+        }
+        if self.format.is_cohere() {
+            return self.cohere.flush();
         }
         if self.format == ReasoningFormat::GptOss {
             let (reasoning, content, _) = self.harmony_scan(false);

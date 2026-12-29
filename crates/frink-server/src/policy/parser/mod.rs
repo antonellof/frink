@@ -14,6 +14,7 @@
 //! - [`inkling`] is Inkling's block grammar, whose two halves run
 //!   inside the other two.
 //! - [`gemma`] holds Gemma 4's markers and how a call is spelled.
+//! - [`cohere`] splits Cohere's blocks.
 //! - [`olala`] splits Olala's channels and says how its calls begin.
 //! - [`recipient`] reads Functionary v3.2's parts, text and calls.
 //! - [`harmony`] holds gpt-oss's message headers and reads its calls,
@@ -25,6 +26,7 @@
 //! hands any tool-call text through verbatim, so the tool parser sees a
 //! stream with the thinking already removed.
 
+pub(crate) mod cohere;
 pub(crate) mod functionary;
 pub(crate) mod gemma;
 pub(crate) mod harmony;

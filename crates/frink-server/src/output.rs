@@ -252,12 +252,18 @@ impl OutputPosture {
                 ReasoningParser::answer_only(format),
             )));
         }
-        if let (Some(format @ ReasoningFormat::Olala), Some(prefix)) =
-            (self.reasoning, &self.verbatim)
+        if let (
+            Some(
+                format @ (ReasoningFormat::Olala
+                | ReasoningFormat::Cohere2
+                | ReasoningFormat::CommandR7b),
+            ),
+            Some(prefix),
+        ) = (self.reasoning, &self.verbatim)
         {
             return Some(ReasoningReader::Split(Box::new(
                 ReasoningParser::with_block(format, self.block, true)
-                    .with_olala_thought_kept(prefix.clone()),
+                    .with_thought_kept(prefix.clone()),
             )));
         }
         if let Some(prefix) = &self.verbatim {

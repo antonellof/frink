@@ -84,7 +84,7 @@ const EXPECTED_ARGUMENTS: &str = r#"{"city":"Rome","days":3}"#;
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 31] = [
+const EVERY_FORMAT: [ToolCallFormat; 32] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -116,6 +116,7 @@ const EVERY_FORMAT: [ToolCallFormat; 31] = [
     ToolCallFormat::JsonList(Wrapper::GigaChat31),
     ToolCallFormat::JsonList(Wrapper::Apertus),
     ToolCallFormat::JsonList(Wrapper::Apertus15),
+    ToolCallFormat::JsonList(Wrapper::Cohere),
 ];
 
 fn tool_defs() -> Vec<ToolDef> {

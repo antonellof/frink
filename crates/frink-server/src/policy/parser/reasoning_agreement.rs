@@ -137,6 +137,17 @@ fn agreement_fixtures() -> Vec<(ReasoningFormat, PromptBlock, String)> {
              <|channel_start|>tools<|content|><toolcalls></toolcalls><|channel_end|>",
         ),
         (
+            F::Cohere2,
+            Open,
+            "weigh <|END_ it<|START_TEXT|>done <|END_x<|END_TEXT|><|START_ACTION|>[\"<|END_ACTION|>\"]\
+             <|END_ACTION|><|END_OF_TURN_TOKEN|>",
+        ),
+        (
+            F::CommandR7b,
+            Absent,
+            "<|START_THINKING|>weigh <|START_ACTION|> it<|END_THINKING|><|START_RESPONSE|>done",
+        ),
+        (
             F::Olala,
             Open,
             "cut in the header<|channel_end|><|channel_sta",

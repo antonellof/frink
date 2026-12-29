@@ -1,0 +1,261 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "ping",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "get_weather",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "city": {
+       "type": "string"
+      },
+      "days": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "city"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "put",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "obj": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       }
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "any": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "free": {}
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "text",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Hi.<|END_RESPONSE|>"
+  },
+  {
+   "name": "text, turn closed",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Hi.<|END_RESPONSE|><|END_OF_TURN_TOKEN|>"
+  },
+  {
+   "name": "text not closed",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Hi."
+  },
+  {
+   "name": "bare text after thought",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|>Hi."
+  },
+  {
+   "name": "thought only",
+   "output": "<|START_THINKING|>Hm."
+  },
+  {
+   "name": "thought closed only",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|>"
+  },
+  {
+   "name": "text without closing thought",
+   "output": "<|START_THINKING|>Hm.<|START_RESPONSE|>Hi.<|END_RESPONSE|>"
+  },
+  {
+   "name": "newlines around",
+   "output": "<|START_THINKING|>\nHm.\n<|END_THINKING|>\n<|START_RESPONSE|>\nHi.\n<|END_RESPONSE|>\n"
+  },
+  {
+   "name": "no thought",
+   "output": "<|START_RESPONSE|>Hi.<|END_RESPONSE|>"
+  },
+  {
+   "name": "empty thought",
+   "output": "<|START_THINKING|><|END_THINKING|><|START_RESPONSE|>Hi.<|END_RESPONSE|>"
+  },
+  {
+   "name": "call",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "call, turn closed",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|><|END_OF_TURN_TOKEN|>"
+  },
+  {
+   "name": "call without closing thought",
+   "output": "<|START_THINKING|>Hm.<|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "call on one line",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[{\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}]<|END_ACTION|>"
+  },
+  {
+   "name": "two calls",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}},\n    {\"tool_call_id\": \"1\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Oslo\"}}\n]<|END_ACTION|>",
+   "parallel_tool_calls": true
+  },
+  {
+   "name": "two calls, one allowed",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}},\n    {\"tool_call_id\": \"1\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Oslo\"}}\n]<|END_ACTION|>",
+   "parallel_tool_calls": false
+  },
+  {
+   "name": "two actions",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|><|START_ACTION|>[\n    {\"tool_call_id\": \"1\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Oslo\"}}\n]<|END_ACTION|>",
+   "parallel_tool_calls": true
+  },
+  {
+   "name": "call not wrapped in a list",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>{\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}<|END_ACTION|>"
+  },
+  {
+   "name": "call not closed",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]"
+  },
+  {
+   "name": "list not closed",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}"
+  },
+  {
+   "name": "empty list",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[]<|END_ACTION|>"
+  },
+  {
+   "name": "text then call",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>I will look.<|END_RESPONSE|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "text open then call",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>I will look.<|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "call then text",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|><|START_RESPONSE|>Done.<|END_RESPONSE|>"
+  },
+  {
+   "name": "no id",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "id last",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}, \"tool_call_id\": \"0\"}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "long id",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"call_ab12\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "number id",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": 0, \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "arguments out of order",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"days\": 3, \"city\": \"Rome\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "not offered",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"other\", \"parameters\": {}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "one offered, one not",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}},\n    {\"tool_call_id\": \"1\", \"tool_name\": \"other\", \"parameters\": {}}\n]<|END_ACTION|>",
+   "parallel_tool_calls": true
+  },
+  {
+   "name": "unknown argument",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\", \"x\": 1}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "missing argument",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"days\": 3}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "string escapes",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"R\\\"o<|END_ACTION|>\\n\\u00e9\"}}\n]<|END_ACTION|>"
+  },
+  {
+   "name": "markers in text",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>a <|START b<|END_RESPONSE|>"
+  },
+  {
+   "name": "action named in thought",
+   "output": "<|START_THINKING|>Use <|START_ACTION|> here.<|END_THINKING|><|START_RESPONSE|>Hi.<|END_RESPONSE|>"
+  },
+  {
+   "name": "no tools",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Hi.<|END_RESPONSE|>",
+   "tools": false
+  },
+  {
+   "name": "no tools, call",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>",
+   "tools": false
+  },
+  {
+   "name": "tools off",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>",
+   "tool_choice": "none"
+  },
+  {
+   "name": "required",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>",
+   "tool_choice": "required"
+  },
+  {
+   "name": "kept: text",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Hi.<|END_RESPONSE|>",
+   "reasoning_format": "none"
+  },
+  {
+   "name": "kept: call",
+   "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>",
+   "reasoning_format": "none"
+  },
+  {
+   "name": "thinking off: text",
+   "output": "<|START_RESPONSE|>Hi.<|END_RESPONSE|>",
+   "enable_thinking": false
+  },
+  {
+   "name": "thinking off: call",
+   "output": "<|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}\n]<|END_ACTION|>",
+   "enable_thinking": false
+  }
+ ]
+}

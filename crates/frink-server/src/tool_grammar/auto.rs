@@ -246,6 +246,11 @@ fn is_wrapped_call(text: &str, wrapper: Wrapper) -> bool {
         true => serde_json::from_str::<Value>(call).is_ok_and(|call| {
             call.as_object().is_some_and(|o| o.len() == 1) && call[PROBE_TOOLS[0]]["probe"] == "x"
         }),
+        false if wrapper == Wrapper::Cohere => {
+            serde_json::from_str::<Value>(call).is_ok_and(|call| {
+                call["tool_name"] == PROBE_TOOLS[0] && call["parameters"]["probe"] == "x"
+            })
+        }
         false => is_probe_call(call, "arguments"),
     })
 }

@@ -321,6 +321,38 @@
       "reasoning": "seed_oss",
       "prompt": "",
       "output": "<seed:think>Hm.</seed:think>Ok.\n<seed:tool_call>\n<function=put>\n<parameter=text>a \"q\"\n b</parameter>\n<parameter=ok>true</parameter>\n<parameter=obj>{\"a\": \"x\"}</parameter>\n</function>\n</seed:tool_call>\n<seed:tool_call>\n<function=put>\n<parameter=text>a \"q\"\n b</parameter>\n<parameter=ok>true</parameter>\n<parameter=obj>{\"a\": \"x\"}</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "cohere2",
+      "template": "Cohere2MoE",
+      "format": "cohere",
+      "reasoning": "cohere2",
+      "prompt": "<|START_THINKING|>",
+      "output": "Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"put\", \"parameters\": {\"text\": \"a \\\"q\\\"\\n b<|END_ACTION|>\", \"ok\": true, \"obj\": {\"a\": \"x\"}}},\n    {\"tool_call_id\": \"1\", \"tool_name\": \"put\", \"parameters\": {\"text\": \"c\"}}\n]<|END_ACTION|>"
+    },
+    {
+      "name": "cohere2 text",
+      "template": "Cohere2MoE",
+      "format": "cohere",
+      "reasoning": "cohere2",
+      "prompt": "<|START_THINKING|>",
+      "output": "Hm.<|END_THINKING|><|START_TEXT|>Ok.<|END_TEXT|>"
+    },
+    {
+      "name": "command_r7b",
+      "template": "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
+      "format": "cohere",
+      "reasoning": "command_r7b",
+      "prompt": "",
+      "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_ACTION|>[\n    {\"tool_call_id\": \"0\", \"tool_name\": \"put\", \"parameters\": {\"text\": \"a \\\"q\\\"\\n b<|END_ACTION|>\", \"ok\": true, \"obj\": {\"a\": \"x\"}}},\n    {\"tool_call_id\": \"1\", \"tool_name\": \"put\", \"parameters\": {\"text\": \"c\"}}\n]<|END_ACTION|>"
+    },
+    {
+      "name": "command_r7b text",
+      "template": "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
+      "format": "cohere",
+      "reasoning": "command_r7b",
+      "prompt": "",
+      "output": "<|START_THINKING|>Hm.<|END_THINKING|><|START_RESPONSE|>Ok.<|END_RESPONSE|>"
     }
   ]
 }

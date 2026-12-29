@@ -28,9 +28,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Seed-OSS's thoughts and tool calls** (#898): `<seed:think>` becomes
   `reasoning_content`, a message with a thought can be continued, and calls are
   read back and held to their schema under `tool_choice: "auto"`.
+- **Thoughts and tool calls of Cohere's North Mini Code and Command R7B**
+  (#898): the thought becomes `reasoning_content`, the markers around the
+  answer are no longer in `content`, a message with a thought can be continued,
+  and calls are read back with their ids and held to their schema.
 
 ### Fixed
 
+- **A closing tag inside a string argument no longer ends the call** on the
+  families whose calls are JSON between tags (Hermes, Apriel, Nemotron, Apertus
+  and others): `{"text": "</tool_call>"}` is one call, as in llama.cpp.
 - **A tool without properties renders on every template.** A template that calls
   `items()` on `parameters.properties`, as Seed-OSS's does, answered 400 for a
   tool without them. A method of a missing value is now empty, as in llama.cpp,

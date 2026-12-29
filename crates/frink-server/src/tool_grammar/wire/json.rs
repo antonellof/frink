@@ -116,8 +116,6 @@ pub(super) fn mistral_auto_root(
     parallel: bool,
 ) -> Result<(String, LazyTriggers), ApiError> {
     let open = ToolCallFormat::Mistral.markers().open;
-    let id = builder.add_rule("call-id", CALL_ID);
-    debug_assert_eq!(id, "call-id", "MISTRAL names this rule");
     let calls = calls(builder, tools, &MISTRAL, parallel)?;
     Ok((
         block(open, &format!(r#"space "[" {calls} "]" space"#), ""),
@@ -157,6 +155,8 @@ pub(super) fn llama_root(
 struct Spelling {
     /// What may stand before the name.
     lead: &'static str,
+    /// The name's key.
+    name: &'static str,
     /// The arguments' key, or `None` where the tool's name is that.
     arguments: Option<&'static str>,
     /// What may stand after the arguments.
@@ -165,19 +165,30 @@ struct Spelling {
 
 const HERMES: Spelling = Spelling {
     lead: "",
+    name: "name",
     arguments: Some("arguments"),
     tail: "",
 };
 
 const KEYED: Spelling = Spelling {
     lead: "",
+    name: "name",
     arguments: None,
+    tail: "",
+};
+
+/// As with [`MISTRAL`], the comma is not the id's.
+const COHERE: Spelling = Spelling {
+    lead: r#"("\"tool_call_id\"" space ":" space call-id)? space "," space "#,
+    name: "tool_name",
+    arguments: Some("parameters"),
     tail: "",
 };
 
 fn spelling(format: ToolCallFormat) -> &'static Spelling {
     match format {
         ToolCallFormat::JsonList(wrapper) if wrapper.is_keyed_by_name() => &KEYED,
+        ToolCallFormat::JsonList(Wrapper::Cohere) => &COHERE,
         _ => &HERMES,
     }
 }
@@ -187,12 +198,14 @@ fn spelling(format: ToolCallFormat) -> &'static Spelling {
 /// `call-id` is [`CALL_ID`].
 const MISTRAL: Spelling = Spelling {
     lead: "",
+    name: "name",
     arguments: Some("arguments"),
     tail: r#" "," space ("\"id\"" space ":" space call-id)? space"#,
 };
 
 const LLAMA: Spelling = Spelling {
     lead: r#"("\"type\"" space ":" space "\"function\"" space "," space)? "#,
+    name: "name",
     arguments: Some("parameters"),
     tail: "",
 };
@@ -219,10 +232,15 @@ fn call_rule(
     tools: &[ToolSpec<'_>],
     Spelling {
         lead,
+        name: name_key,
         arguments,
         tail,
     }: &Spelling,
 ) -> Result<String, ApiError> {
+    if lead.contains("call-id") || tail.contains("call-id") {
+        let id = builder.add_rule("call-id", CALL_ID);
+        debug_assert_eq!(id, "call-id", "the spellings name this rule");
+    }
     let mut alternatives = Vec::with_capacity(tools.len());
     for tool in tools {
         let args = builder
@@ -231,7 +249,9 @@ fn call_rule(
         let name = tool.name;
         let head = match arguments {
             Some(key) => {
-                format!(r#""\"name\"" space ":" space "\"{name}\"" space "," space "\"{key}\"""#)
+                format!(
+                    r#""\"{name_key}\"" space ":" space "\"{name}\"" space "," space "\"{key}\"""#
+                )
             }
             None => format!(r#""\"{name}\"""#),
         };

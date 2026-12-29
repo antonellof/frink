@@ -11,7 +11,7 @@
 use super::json_list::Wrapper;
 use super::tool_call::{ToolCallEvent, ToolCallFormat, ToolCallParser, ToolSchema, TOOL_MARKERS};
 
-const FORMATS: [ToolCallFormat; 31] = [
+const FORMATS: [ToolCallFormat; 32] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -43,6 +43,7 @@ const FORMATS: [ToolCallFormat; 31] = [
     ToolCallFormat::JsonList(Wrapper::GigaChat31),
     ToolCallFormat::JsonList(Wrapper::Apertus),
     ToolCallFormat::JsonList(Wrapper::Apertus15),
+    ToolCallFormat::JsonList(Wrapper::Cohere),
 ];
 
 const ROUNDS: usize = 400;

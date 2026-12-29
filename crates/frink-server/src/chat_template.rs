@@ -408,7 +408,10 @@ impl PromptTemplate {
                 });
             let has_think = source.contains(ReasoningFormat::THINK_TAGS.0);
             let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
-            let reasoning = if source.contains("<mm:think>") {
+            let cohere = crate::policy::parser::cohere::of_template(source);
+            let reasoning = if cohere.is_some() {
+                cohere
+            } else if source.contains("<mm:think>") {
                 Some(ReasoningFormat::MiniMaxM3)
             } else if source.contains(crate::policy::parser::reasoning::SEED_TAGS.0) {
                 Some(ReasoningFormat::SeedOss)
@@ -533,6 +536,9 @@ impl PromptTemplate {
         let (open, mut close) = format.continuation_markers()?;
         if format == crate::policy::parser::ReasoningFormat::Olala {
             close = crate::policy::parser::olala::ANALYSIS_TO_FINAL;
+        }
+        if format == crate::policy::parser::ReasoningFormat::Cohere2 {
+            close = crate::policy::parser::cohere::THOUGHT_TO_TEXT;
         }
         // Measured, with the newlines the template writes around them.
         if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS

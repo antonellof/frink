@@ -21,6 +21,7 @@
 //! | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>` |
 //! | Functionary v3.2 | `>>>name` and a newline, then `{…}` |
 //! | Seed-OSS | `<seed:tool_call>\n<function=name>\n<parameter=key>value</parameter>\n</function>\n</seed:tool_call>` |
+//! | Cohere 2 MoE, Command R7B | `<\|START_ACTION\|>[{"tool_call_id": "0", "tool_name": …, "parameters": {…}}]<\|END_ACTION\|>` |
 //! | Olala | `<\|channel_start\|>tools<\|content\|><toolcalls><call id="id"><name>name</name><arguments>{…}</arguments></call></toolcalls><\|channel_end\|>` |
 //! | Apriel | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>` |
 //! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
@@ -98,7 +99,7 @@ use crate::policy::parser::reasoning::{
 };
 use crate::policy::parser::solar;
 use crate::policy::parser::value_types::{Kind, Types};
-use crate::policy::parser::{headed, olala, recipient};
+use crate::policy::parser::{cohere, headed, olala, recipient};
 
 /// One recognized call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,7 +260,7 @@ pub(crate) const SEED_OPEN: &str = "<seed:tool_call>";
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 27] = [
+pub const TOOL_MARKERS: [&str; 28] = [
     "<tool_call>",
     "<function=",
     minicpm5::CALL_OPEN,
@@ -283,6 +284,7 @@ pub const TOOL_MARKERS: [&str; 27] = [
     json_list::GIGACHAT3_END,
     json_list::GIGACHAT31_OPEN,
     "<|tools_prefix|>",
+    cohere::ACTION.0,
     olala::TOOLS_OPEN,
     SEED_OPEN,
     solar::SECTION_OPEN,
@@ -539,8 +541,8 @@ impl ToolCallFormat {
             | ToolCallFormat::Inkling
             | ToolCallFormat::Lfm2
             | ToolCallFormat::FunctionaryV31
-            | ToolCallFormat::MiniCpm5
-            | ToolCallFormat::JsonList(_) => false,
+            | ToolCallFormat::MiniCpm5 => false,
+            ToolCallFormat::JsonList(wrapper) => wrapper.brings_an_id(),
         }
     }
 
@@ -1292,7 +1294,6 @@ impl ToolCallParser {
         // once the stream ends -- this is the only point at which its
         // calls can be emitted at all.
         let (text, calls) = self.parse_complete(&rest);
-        self.last_has_id = calls.last().is_some_and(|call| call.id.is_some());
         if !text.trim().is_empty() {
             events.push(ToolCallEvent::Text(text));
         }
@@ -1310,6 +1311,9 @@ impl ToolCallParser {
             id,
             ..
         } = call;
+        self.last_has_id = id.is_some();
+        // An id before the arguments is there while they are cut off.
+        self.last_is_cut = id.is_some() && serde_json::from_str::<Value>(&arguments).is_err();
         let index = self.emitted;
         self.emitted += 1;
         events.push(ToolCallEvent::CallStart { index, name, id });
@@ -1455,6 +1459,10 @@ impl ToolCallParser {
             ToolCallFormat::Gemma4 => {
                 let body = self.markers.open.len();
                 gemma::call_end(&self.buffer[body..]).map(|end| body + end)
+            }
+            ToolCallFormat::Qwen25 | ToolCallFormat::JsonList(_) => {
+                let body = self.markers.open.len();
+                json_list::closer_at(&self.buffer[body..], close).map(|end| body + end)
             }
             _ => self.buffer.find(close),
         };
@@ -1811,7 +1819,8 @@ impl ToolCallParser {
                 }
                 return (normal, calls);
             }
-            let closed = (!close.is_empty()).then(|| text[body_start..].find(close));
+            let closed =
+                (!close.is_empty()).then(|| json_list::closer_at(&text[body_start..], close));
             let Some(end) = closed.flatten().map(|i| i + body_start) else {
                 // No closer. When tools are active the server itself
                 // stops generation on `</tool_call>` and the stop string
@@ -2003,8 +2012,12 @@ impl ToolCallParser {
 
     fn call_from_json(&self, text: &str, index: usize) -> Option<ToolCall> {
         let value: Value = serde_json::from_str(text).ok().or_else(|| {
-            // llama.cpp's Mistral grammar writes the comma before an id and
-            // may then leave the id out.
+            // llama.cpp's grammar writes the comma beside an id and may then
+            // leave the id out: before Mistral's, after Cohere's.
+            if self.format == ToolCallFormat::JsonList(Wrapper::Cohere) {
+                let body = text.strip_prefix('{')?.trim_start().strip_prefix(',')?;
+                return serde_json::from_str(&format!("{{{body}")).ok();
+            }
             let body = text.trim_end().strip_suffix('}')?.trim_end();
             let body = body.strip_suffix(',')?;
             let mistral = self.format == ToolCallFormat::Mistral;
@@ -2059,6 +2072,13 @@ impl ToolCallParser {
         matches!(self.format, ToolCallFormat::JsonList(wrapper) if wrapper.is_keyed_by_name())
     }
 
+    fn keys(&self) -> json_list::Keys {
+        match self.format {
+            ToolCallFormat::JsonList(wrapper) => wrapper.keys(),
+            _ => json_list::USUAL_KEYS,
+        }
+    }
+
     fn call_from_value(&self, value: &Value, index: usize) -> Option<ToolCall> {
         if self.keyed_by_name() {
             let mut members = value.as_object()?.iter();
@@ -2070,7 +2090,8 @@ impl ToolCallParser {
                 id: None,
             });
         }
-        let name = value.get("name")?.as_str()?.to_string();
+        let keys = self.keys();
+        let name = value.get(keys.name)?.as_str()?.to_string();
         if !self.known(&name) {
             return None;
         }
@@ -2085,7 +2106,7 @@ impl ToolCallParser {
             name,
             arguments: serde_json::to_string(&arguments).unwrap_or_else(|_| "{}".into()),
             id: value
-                .get("id")
+                .get(keys.id)
                 .and_then(written_id)
                 .filter(|_| self.format.calls_bring_an_id()),
         })

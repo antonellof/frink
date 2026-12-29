@@ -10,6 +10,7 @@
 
 use super::cut::json_call;
 use super::*;
+use crate::policy::parser::json_list::USUAL_KEYS;
 
 /// Where the reader is in the reply.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,7 +46,7 @@ impl ToolCallParser {
         let mut from = 0;
         while let Some(at) = text[from..].find('{').map(|i| i + from) {
             from = at + 1;
-            let Ok(head) = json_call(&text[at..]) else {
+            let Ok(head) = json_call(&text[at..], USUAL_KEYS) else {
                 continue;
             };
             let (end, read) = match (json_object_end(&text[at..]), head) {
