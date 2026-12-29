@@ -71,3 +71,67 @@ fn a_wrapped_json_reply_reads_as_llama_cpp_reads_it() {
         check_replies(template, prompt, cases, golden, &own);
     }
 }
+
+/// GigaChat 3 and 3.1, whose calls run to the end of the reply. llama.cpp's
+/// parser for the first stops at the first call and drops what follows.
+///
+/// Sabotage, each red: in `Wrapper::of_template`, tell the two apart the
+/// other way; in `parse_json_blocks`, look for an empty closer, or keep
+/// GigaChat 3's second call; in `cut_list`, look for no second block.
+#[test]
+fn a_gigachat_reply_reads_as_llama_cpp_reads_it() {
+    let read = |calls: &[(&str, &str)]| Reply {
+        calls: calls
+            .iter()
+            .map(|(name, arguments)| Call {
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+                id: None,
+            })
+            .collect(),
+        ..Reply::default()
+    };
+    check_replies(
+        include_str!("../../tests/llama_grammars/GigaChat3-10B-A1.8B.jinja"),
+        "",
+        include_str!("../../tests/llama_replies/gigachat3_cases.json"),
+        include_str!("../../tests/llama_replies/GigaChat3-10B-A1.8B.json"),
+        &[("an id", read(&[ROME])), ("arguments first", read(&[ROME]))],
+    );
+    check_replies(
+        include_str!("../../tests/llama_grammars/GigaChat3.1-10B-A1.8B.jinja"),
+        "",
+        include_str!("../../tests/llama_replies/gigachat3_1_cases.json"),
+        include_str!("../../tests/llama_replies/GigaChat3.1-10B-A1.8B.json"),
+        &[
+            ("two, no comma", read(&[ROME, OSLO])),
+            ("two blocks", read(&[ROME, OSLO])),
+            ("text after", read(&[ROME])),
+            ("not offered", read(&[])),
+            ("one offered, one not", read(&[ROME])),
+            ("an id", read(&[ROME])),
+            ("arguments first", read(&[ROME])),
+            ("not json", read(&[])),
+        ],
+    );
+}
+
+/// GigaChat 3 ends its answer with the marker that a call begins with, so a
+/// turn that stopped there could not hold a call. 3.1's marker is its own.
+///
+/// Sabotage: in `Wrapper::opens_with_the_end_of_an_answer`, say `false`;
+/// red.
+#[test]
+fn a_gigachat_3_turn_does_not_stop_before_its_call() {
+    let end = |source: &str| {
+        PromptTemplate::as_served(source, "<s>", "</s>", Map::new())
+            .end_of_turn()
+            .map(str::to_string)
+    };
+    let (three, newer) = (
+        include_str!("../../tests/llama_grammars/GigaChat3-10B-A1.8B.jinja"),
+        include_str!("../../tests/llama_grammars/GigaChat3.1-10B-A1.8B.jinja"),
+    );
+    assert_eq!(end(three), None);
+    assert!(end(newer).is_some_and(|marker| marker.starts_with("<|message_sep|>")));
+}

@@ -1310,6 +1310,20 @@ v2, and one object per line in `<tool_calls>` for MiniMax-M1.
   front of `reasoning_content`; frink returns what the model wrote. A call
   inside the thought is part of it, on both.
 
+### GigaChat 3 and 3.1
+
+GigaChat 3 writes a call as a message of its own: the marker that ends an
+answer, the role `function call`, and `{"name": …, "arguments": {…}}`. A
+turn on it holds one call, also with `parallel_tool_calls`, and what comes
+after that marker is never `content`, as in llama.cpp. No stop string is taken
+from this template: stopping at the end of the answer would lose the call. The
+turn ends at the model's end token.
+
+GigaChat 3.1 writes the same object after `<|function_call|>`, and several
+with commas between them under `parallel_tool_calls`. Both are held to
+llama.cpp's grammar. Where llama.cpp's parser fails or drops a call with an
+`id`, or with the arguments before the name, frink returns it.
+
 ### Functionary v3.1 and Solar Open
 
 Functionary v3.1 writes `<function=name>{...}</function>`, read and enforced
@@ -1419,6 +1433,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Mistral Small 3.2 | `[TOOL_CALLS]name[CALL_ID]id[ARGS]{…}`, see [above](#mistral-small-32) |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>[name(key=value)]<\|tool_call_end\|>`, see [above](#lfm2-and-lfm25) |
 | Functionary v3.1 | `<function=name>{…}</function>` |
+| GigaChat 3 | `<\|message_sep\|>`, an empty line, `function call<\|role_sep\|>`, a newline and `{"name": …, "arguments": {…}}`; see [above](#gigachat-3-and-31) |
+| GigaChat 3.1 | `<\|function_call\|>{"name": …, "arguments": {…}}` |
 | MiniCPM5 | `<function name="name"><param name="k">v</param>…</function>`, one after the other; a text value may be `<![CDATA[…]]>`, which may hold `</param>` |
 | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>`, inside `<\|tool_calls\|>` or not; see [above](#functionary-v31-and-solar-open) |
 | Apriel 1.5 and 1.6, MiniMax-M1 | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>`, on MiniMax-M1 without the brackets; see [above](#apriel-nemotron-nano-v2-and-minimax-m1) |
@@ -1453,7 +1469,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   `response.output_item.added` then
   `response.function_call_arguments.delta`.
 - The JSON-payload families (Hermes, Llama 3, Mistral, Apriel, Nemotron
-  Nano v2, MiniMax-M1, MiniMax-M3, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
+  Nano v2, MiniMax-M1, GigaChat, MiniMax-M3, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
@@ -1963,6 +1979,8 @@ llama.cpp's own rule:
 | Kimi K2 | `<\|tool_call_begin\|>` | `functions.NAME:N`, the arguments and the call's closer, repeated with `parallel_tool_calls`; the section's closer may follow |
 | LFM2, LFM2.5 | `<\|tool_call_start\|>` | the list of calls [above](#lfm2-and-lfm25), several with `parallel_tool_calls`. An argument the schema calls a string is a quoted one; nothing else of the schema is enforced, and a tool that was not offered may be named |
 | Functionary v3.1 | `<function=` | `NAME>`, the arguments and `</function>`, repeated with `parallel_tool_calls` |
+| GigaChat 3 | the whole opener [above](#gigachat-3-and-31) | one call |
+| GigaChat 3.1 | `<\|function_call\|>` | the call, several with commas between them with `parallel_tool_calls` |
 | MiniCPM5 | `<function` | ` name="NAME">`, the arguments in any order (as in llama.cpp, a required one may be missing) and `</function>`, repeated with `parallel_tool_calls` |
 | Solar Open | `<\|tool_calls\|>` | the calls [above](#functionary-v31-and-solar-open), several with `parallel_tool_calls`, and `<\|calls\|>` |
 | Apriel 1.5 and 1.6 | `<tool_calls>` | a list of `{"name": …, "arguments": …}` and the closer, more than one with `parallel_tool_calls` |

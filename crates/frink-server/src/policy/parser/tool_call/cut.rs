@@ -287,12 +287,19 @@ impl ToolCallParser {
     pub(super) fn cut_list(&self, body: &str, calls: &mut Vec<ToolCall>) -> Tail {
         let first = calls.len();
         let mut rest = body;
-        if matches!(self.format, ToolCallFormat::JsonList(_)) {
+        let list = matches!(self.format, ToolCallFormat::JsonList(_));
+        if list {
             rest = rest.trim_start();
             rest = rest.strip_prefix('[').unwrap_or(rest);
         }
         loop {
-            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ";,".contains(c));
+            let between = |c: char| c.is_whitespace() || ";,".contains(c);
+            rest = rest.trim_start_matches(between);
+            if list && calls.len() > first {
+                // A second block, where nothing closes the first.
+                let next = rest.strip_prefix(self.markers.open);
+                rest = next.map_or(rest, |next| next.trim_start_matches(between));
+            }
             if rest.is_empty() {
                 return if calls.len() == first {
                     Tail::Unnamed

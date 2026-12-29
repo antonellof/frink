@@ -218,9 +218,21 @@ fn is_hermes_block(text: &str) -> bool {
 
 /// One call in the tags of `wrapper`, with an id or without.
 fn is_wrapped_call(text: &str, wrapper: Wrapper) -> bool {
-    let body = text.split_once(wrapper.auto_open()).map(|(_, body)| body);
-    let Some((body, _)) = body.and_then(|body| body.split_once(wrapper.tags().1)) else {
+    let Some((_, body)) = text.split_once(wrapper.auto_open()) else {
         return false;
+    };
+    let body = match wrapper.tags().1 {
+        "" => {
+            let mut values = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+            let Some(Ok(_)) = values.next() else {
+                return false;
+            };
+            &body[..values.byte_offset()]
+        }
+        close => match body.split_once(close) {
+            Some((body, _)) => body,
+            None => return false,
+        },
     };
     let body = body.trim();
     let call = match wrapper.is_array() {

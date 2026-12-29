@@ -261,6 +261,20 @@
       "reasoning": "qwen3",
       "prompt": "<|im_start|>assistant\n<think>\n",
       "output": "Hm.\n</think>\n\nOk.<function name=\"put\"><param name=\"text\"><![CDATA[a \"q\"\n</param>]]></param><param name=\"ok\">true</param><param name=\"obj\">{\"a\": \"x\", \"b\": [1, 2]}</param></function>\n<function name=\"put\"><param name=\"text\">b</param></function><function name=\"go\"></function>"
+    },
+    {
+      "name": "gigachat3",
+      "template": "GigaChat3-10B-A1.8B",
+      "format": "gigachat3",
+      "prompt": "",
+      "output": "Ok.<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}"
+    },
+    {
+      "name": "gigachat3_1",
+      "template": "GigaChat3.1-10B-A1.8B",
+      "format": "gigachat3_1",
+      "prompt": "",
+      "output": "Ok.<|function_call|>{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}, {\"name\": \"put\", \"arguments\": {\"text\": \"b\"}}"
     }
   ]
 }

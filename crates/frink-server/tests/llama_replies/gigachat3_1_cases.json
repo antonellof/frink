@@ -1,0 +1,159 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hello."
+    },
+    {
+      "name": "one",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "text before",
+      "output": "Ok.<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "two, comma",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}"
+    },
+    {
+      "name": "two, no comma",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}} {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}"
+    },
+    {
+      "name": "two blocks",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}"
+    },
+    {
+      "name": "text after",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}Done."
+    },
+    {
+      "name": "space after",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n"
+    },
+    {
+      "name": "not offered",
+      "output": "<|function_call|>{\"name\": \"nope\", \"arguments\": {}}"
+    },
+    {
+      "name": "one offered, one not",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"nope\", \"arguments\": {}}"
+    },
+    {
+      "name": "no arguments",
+      "output": "<|function_call|>{\"name\": \"ping\", \"arguments\": {}}"
+    },
+    {
+      "name": "an id",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"abc\"}"
+    },
+    {
+      "name": "arguments first",
+      "output": "<|function_call|>{\"arguments\": {\"city\": \"Rome\"}, \"name\": \"get_weather\"}"
+    },
+    {
+      "name": "escapes",
+      "output": "<|function_call|>{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n</tool\"}}"
+    },
+    {
+      "name": "nested",
+      "output": "<|function_call|>{\"name\": \"put\", \"arguments\": {\"obj\": {\"a\": \"x\"}, \"ok\": true}}"
+    },
+    {
+      "name": "empty list",
+      "output": "<|function_call|>"
+    },
+    {
+      "name": "not json",
+      "output": "<|function_call|>get_weather(Rome)"
+    },
+    {
+      "name": "one call allowed",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}",
+      "tools": false
+    },
+    {
+      "name": "space before",
+      "output": "<|function_call|> {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "the marker alone",
+      "output": "Ok.<|message_sep|>\n\n"
+    }
+  ]
+}

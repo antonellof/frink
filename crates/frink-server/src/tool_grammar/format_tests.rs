@@ -320,6 +320,21 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
                        {\"city\":\"Rome\",\"days\":3}}\n</tool_calls>",
                 near_miss: "<tool_calls>\n{\"name\": \"get_weather\", \"arguments\": {\"days\"",
             },
+            Wrapper::GigaChat3 => Sample {
+                model: "GigaChat3-10B",
+                prose: "Let me look.",
+                call: "<|message_sep|>\n\nfunction call<|role_sep|>\n\
+                       {\"name\": \"get_weather\", \"arguments\": {\"city\":\"Rome\",\"days\":3}}",
+                near_miss: "<|message_sep|>\n\nfunction call<|role_sep|>\n\
+                            {\"name\": \"get_weather\", \"arguments\": {\"days\"",
+            },
+            Wrapper::GigaChat31 => Sample {
+                model: "GigaChat3.1-10B",
+                prose: "Let me look.",
+                call: "<|function_call|>{\"name\": \"get_weather\", \"arguments\": \
+                       {\"city\":\"Rome\",\"days\":3}}",
+                near_miss: "<|function_call|>{\"name\": \"get_weather\", \"arguments\": {\"days\"",
+            },
         }),
 
         // Kimi K2, as `common/parsers/kimi-k2.cpp` reads a call.
@@ -341,7 +356,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 24] = [
+const EVERY_FORMAT: [ToolCallFormat; 26] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -366,6 +381,8 @@ const EVERY_FORMAT: [ToolCallFormat; 24] = [
     ToolCallFormat::JsonList(Wrapper::Apriel),
     ToolCallFormat::JsonList(Wrapper::NemotronNano2),
     ToolCallFormat::JsonList(Wrapper::MiniMaxM1),
+    ToolCallFormat::JsonList(Wrapper::GigaChat3),
+    ToolCallFormat::JsonList(Wrapper::GigaChat31),
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -968,10 +985,11 @@ fn a_call_to_a_tool_that_was_not_offered_is_not_streamed() {
             events.extend(parser.push(piece));
         }
         // gpt-oss ends its turn with the call, Ministral 3 reads nothing
-        // after such a one, and the other two have no marker that ends one.
+        // after such a one, and the others have no marker that ends one.
         let one = matches!(
             format,
             ToolCallFormat::GptOss
+                | ToolCallFormat::JsonList(Wrapper::GigaChat3 | Wrapper::GigaChat31)
                 | ToolCallFormat::Ministral3
                 | ToolCallFormat::Llama3
                 | ToolCallFormat::Mistral

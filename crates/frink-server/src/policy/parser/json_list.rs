@@ -1,5 +1,5 @@
 //! Calls as JSON objects between a pair of tags of the family's own:
-//! Apriel, Nemotron Nano v2 and MiniMax-M1. The reader is the Hermes one
+//! Apriel, Nemotron Nano v2 and MiniMax-M1, or after one tag: GigaChat 3. The reader is the Hermes one
 //! ([`super::tool_call`]); what differs is told by a [`Wrapper`].
 
 /// Whose tags stand around the calls. The template selects it.
@@ -11,40 +11,79 @@ pub enum Wrapper {
     NemotronNano2,
     /// `<tool_calls>`, a call per line, `</tool_calls>`.
     MiniMaxM1,
+    /// GigaChat 3's one call, a message of its own: the end of the answer,
+    /// the role `function call`, and `{…}` (`common/parsers/gigachat-v3.cpp`).
+    GigaChat3,
+    /// GigaChat 3.1: `<|function_call|>{…}`, to the end of the reply.
+    GigaChat31,
 }
+
+/// The token GigaChat ends a message with.
+const MESSAGE_SEP: &str = "<|message_sep|>";
+const ROLE_SEP: &str = "<|role_sep|>";
+/// The end of an answer, after which GigaChat 3 says nothing to the user.
+pub(crate) const GIGACHAT3_END: &str = "<|message_sep|>\n\n";
+/// The role after it, which makes what follows a call.
+pub(crate) const GIGACHAT3_ROLE: &str = "function call<|role_sep|>\n";
+/// The two together.
+const GIGACHAT3_OPEN: &str = "<|message_sep|>\n\nfunction call<|role_sep|>\n";
+pub(crate) const GIGACHAT31_OPEN: &str = "<|function_call|>";
 
 impl Wrapper {
     #[cfg(test)]
-    pub(crate) const ALL: [Wrapper; 3] =
-        [Wrapper::Apriel, Wrapper::NemotronNano2, Wrapper::MiniMaxM1];
+    pub(crate) const ALL: [Wrapper; 5] = [
+        Wrapper::Apriel,
+        Wrapper::NemotronNano2,
+        Wrapper::MiniMaxM1,
+        Wrapper::GigaChat3,
+        Wrapper::GigaChat31,
+    ];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Wrapper::Apriel => "apriel",
             Wrapper::NemotronNano2 => "nemotron_nano_v2",
             Wrapper::MiniMaxM1 => "minimax_m1",
+            Wrapper::GigaChat3 => "gigachat3",
+            Wrapper::GigaChat31 => "gigachat3_1",
         }
     }
 
+    /// The opener, and the closer or nothing where the reply ends the calls.
     pub(crate) fn tags(self) -> (&'static str, &'static str) {
         match self {
             Wrapper::Apriel | Wrapper::MiniMaxM1 => ("<tool_calls>", "</tool_calls>"),
             Wrapper::NemotronNano2 => ("<TOOLCALL>", "</TOOLCALL>"),
+            Wrapper::GigaChat3 => (GIGACHAT3_END, ""),
+            Wrapper::GigaChat31 => (GIGACHAT31_OPEN, ""),
         }
     }
 
     /// Whether the calls are the members of a JSON array.
     pub(crate) fn is_array(self) -> bool {
-        self != Wrapper::MiniMaxM1
+        matches!(self, Wrapper::Apriel | Wrapper::NemotronNano2)
     }
 
     /// What a turn's lazy grammar waits for: the opener as upstream's
-    /// template analysis ends it.
+    /// template analysis ends it. A forced call begins with it too.
     pub(crate) fn auto_open(self) -> &'static str {
         match self {
             Wrapper::MiniMaxM1 => "<tool_calls>\n",
+            Wrapper::GigaChat3 => GIGACHAT3_OPEN,
             _ => self.tags().0,
         }
+    }
+
+    /// Whether upstream's rule is one call with no space around it, also
+    /// with `parallel_tool_calls`.
+    pub(crate) fn is_one_call(self) -> bool {
+        self == Wrapper::GigaChat3
+    }
+
+    /// Whether what ends an answer also begins a call, so that a turn must
+    /// not stop at it.
+    pub(crate) fn opens_with_the_end_of_an_answer(self) -> bool {
+        self == Wrapper::GigaChat3
     }
 
     /// Whether upstream's rule lets a second block follow the first.
@@ -62,6 +101,11 @@ impl Wrapper {
             Some(Wrapper::Apriel)
         } else if has("<tool_calls>\\n{\"name\"") || has("<tool_calls>\n{\"name\"") {
             Some(Wrapper::MiniMaxM1)
+        } else if has(ROLE_SEP) && has(MESSAGE_SEP) {
+            Some(match has(GIGACHAT31_OPEN) {
+                true => Wrapper::GigaChat31,
+                false => Wrapper::GigaChat3,
+            })
         } else {
             None
         }
