@@ -316,17 +316,23 @@ draft, and `--spec-draft-p-min` (default 0, never) stops a draft once
 its own confidence drops below it. The pre-rename spellings
 (`--draft-max`, `--draft`, `--draft-n`, `--draft-p-min`) still work.
 
-A DFlash or DFlash2 draft (`general.architecture` = `dflash`, as
-llama.cpp's converter writes it) is detected from the file.
-`--spec-type draft-dflash` asks for it explicitly and `draft-simple` asks
-for an autoregressive draft. A DFlash draft reads the
-target's residual stream and drafts a whole block in one pass;
-`--spec-draft-n-max` is clamped to its trained block minus one. Refused:
-a draft whose widths, token table or target layers do not fit the
-target, and the DSpark, LiLiCorr and reduced-vocabulary variants. The
+A DFlash, DFlash2 or DSpark draft (`general.architecture` = `dflash`, as
+llama.cpp's converter writes them) is detected from the file, and its
+tensors say which of the three it is. `--spec-type draft-dflash` runs any of
+them, `draft-dflash2` and `draft-dspark` refuse a draft of another kind, and
+`draft-simple` asks for an autoregressive draft. The draft reads the target's
+residual stream and drafts a whole block in one pass; `--spec-draft-n-max` is
+clamped to its trained block minus one, or to the whole block for a DSpark
+draft that samples from its anchor. A DSpark draft biases each token by the one
+before it, and holds `--spec-draft-p-min` against its confidence head; without
+one, a value above 0 is refused, as in llama.cpp. Refused:
+a draft whose widths, token table or target layers do not fit the target or
+that reads the target's attention input, DSpark on a DeepSeek-V4 or Mistral
+Large 4 backbone or with a recurrent Markov head, and LiLiCorr. The
 optional parts of a draft are read when the file has them: attention
 biases, a per-head attention gate, `fc_norm`, either GELU,
-`attention.rope_pattern`, and no QK norm.
+`attention.rope_pattern`, a reduced vocabulary (`d2t`), a norm on the token
+embeddings, an embedding per mask, and no QK norm.
 
 A target with recurrent (Mamba) layers is served (its caches are
 checkpointed around each verify batch). `-md` is refused without a
@@ -349,7 +355,8 @@ comma-separated list, on `frink run` and on the server:
 
 `size-n` and `n-match` are the tokens looked up, `size-m` and `n-max` the
 most drafted. `--spec-default` is `--spec-type ngram-mod`. Several types may
-be given, `draft-mtp`, or `draft-simple`, `draft-dflash` or `draft-eagle3` with `-md`, among them: in each
+be given, among them `draft-mtp`, or with `-md` one of `draft-simple`,
+`draft-dflash`, `draft-dflash2`, `draft-dspark` and `draft-eagle3`: in each
 round the first with a draft wins, in the order of this table whatever the
 order given, and the draft model last. `none` drafts nothing. The drafts are
 llama.cpp's, held to it by a recorded test, but for three things that cannot
@@ -382,9 +389,9 @@ layer, other rope scaling, and one that reads the stream after the target's last
 layer. frink does not convert a safetensors EAGLE-3 checkpoint; use llama.cpp's
 converter.
 
-Refused by name: the types frink does not have (`draft-dspark`,
-`draft-dflash2`, `draft-lilicorr`), a size whose type is not
-asked for, `draft-simple`, `draft-dflash` or `draft-eagle3` without `-md`, and `-md` beside types that do not
+Refused by name: the type frink does not have (`draft-lilicorr`), a size whose
+type is not asked for, a type that drafts with a model of its own without `-md`,
+and `-md` beside types that do not
 use it. `--spec-ngram-simple-min-hits` and `--spec-ngram-map-k-min-hits` are
 read and change nothing, as in llama.cpp.
 
@@ -1377,15 +1384,15 @@ frink's own behaviour:
 - Without `-md` and `--spec-type` the server drafts by prompt lookup;
   `usage` reports what it bought
   ([`API.md`](API.md#usage-timings)). `-md` (sets `FRINK_MODEL_DRAFT`)
-  loads one draft model (autoregressive, DFlash or DFlash2) for every
+  loads one draft model (autoregressive, DFlash, DSpark or EAGLE-3) for every
   request, on both decode paths and also for models swapped in through
   `/admin/models/load`. `--spec-type` (sets `FRINK_SPEC_TYPE`) and its
   sizes (`FRINK_SPEC_NGRAM`) name the drafters instead, as
   [above](#completion-flags); `none` turns speculation off. Refused at
   startup: a dedicated-engine model, a recurrent
   draft, a drafter of another vocabulary size, an autoregressive
-  drafter whose KV lands on the device (`--device cpu`), and a DFlash
-  or EAGLE-3 draft or an MTP head beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. With
+  drafter whose KV lands on the device (`--device cpu`), and a DFlash,
+  DSpark or EAGLE-3 draft or an MTP head beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. With
   `--spec-type draft-mtp` a model swapped in drafts with its own head, and one
   without a head refuses the swap. `--draft-max`
   (default 3) and `--draft-p-min` (default 0) are llama.cpp's.

@@ -34,8 +34,8 @@ frink -m big.gguf -md small.gguf -p "Write a haiku" -n 64
 Both must have the same vocabulary. `--draft-max` is how many tokens are proposed
 in one step, 3 by default.
 
-A DFlash draft is a model made to draft for one other model. It is used the same
-way, and recognised from its file.
+A DFlash or DSpark draft is a model made to draft for one other model. It is used
+the same way, and recognised from its file.
 
 An EAGLE-3 draft is made for one model too, and much smaller. Name its type:
 

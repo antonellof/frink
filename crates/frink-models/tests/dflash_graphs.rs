@@ -90,9 +90,7 @@ fn replay(target: &Decoder, drafter: &mut DFlashDrafter<&Decoder>, rounds: usize
             .take_while(|(&d, l)| argmax(l) == d)
             .count();
         let next = argmax(&t.logits[accepted]);
-        for c in caches.iter_mut() {
-            c.truncate(committed + 1 + accepted);
-        }
+        target.truncate_kv(&mut caches, committed + 1 + accepted);
         drafter.observe_target(committed, &verify[..=accepted], &t.features[..=accepted]);
         committed += 1 + accepted;
         anchor = next;
@@ -115,7 +113,7 @@ fn assert_rounds_match(draft_fixture: &str, golden_name: &str, n_max: usize, p_m
         assert_eq!(g.draft, w.draft, "{golden_name} round {r}: drafted tokens");
         for (i, (a, b)) in g.scores.iter().zip(&w.scores).enumerate() {
             assert!(
-                (a - b).abs() <= SCORE_TOL,
+                (a - b).abs() <= common::tolerance(SCORE_TOL),
                 "{golden_name} round {r} position {i}: score {a} vs libllama {b}"
             );
         }
@@ -320,6 +318,33 @@ fn metal_speculation_rewinds_the_device_kv() {
             accepted > 0,
             "no block was accepted, so nothing was rolled back past"
         );
+    }
+}
+
+/// The features a draft reads come from a target on the device here, and
+/// the rounds are the CPU's.
+///
+/// Sabotage: in `replay`, truncate the host caches alone; red.
+///
+/// `cargo test -p frink-models --features metal --test dflash_graphs -- --ignored`
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn metal_targets_draft_as_libllama_does() {
+    #[cfg(not(feature = "metal"))]
+    eprintln!("skip: built without --features metal");
+    #[cfg(feature = "metal")]
+    {
+        common::pin_backend(common::Backend::Metal);
+        assert_matches_libllama("dflash1_draft", "dflash1_draft");
+        assert_matches_libllama("dflash2_draft", "dflash2_draft");
+        for (draft, golden, p_min) in [
+            ("dspark_confidence_draft", "dspark_confidence_draft", 0.0),
+            ("dspark_confidence_draft", "dspark_confidence_cut", 0.3),
+            ("dspark_bonus_draft", "dspark_bonus_draft", 0.0),
+            ("dspark_masks_draft", "dspark_masks_draft", 0.0),
+        ] {
+            assert_rounds_match(draft, golden, 9, p_min);
+        }
     }
 }
 
