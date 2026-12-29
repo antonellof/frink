@@ -31,6 +31,8 @@ export type ConversationList = {
   rename: (id: string, title: string) => Promise<boolean>;
   /** Pin, archive or group a chat. */
   file: (id: string, filing: Filing) => Promise<boolean>;
+  /** The same for several; how many. */
+  fileAll: (ids: readonly string[], filing: Filing) => Promise<number>;
   /** Save the conversation as a Markdown file. */
   download: (id: string) => Promise<boolean>;
   /** Save conversations as one file that `importFile` reads. */
@@ -117,6 +119,7 @@ export function useConversationList(): ConversationList {
     remove: (id) => attempt(() => deleteConversation(id)),
     rename: (id, title) => attempt(() => updateConversation(id, { title })),
     file: (id, filing) => attempt(() => fileConversation(id, filing)),
+    fileAll: (ids, filing) => each(ids, (id) => fileConversation(id, filing)),
     download: (id) =>
       attempt(async () => {
         const conversation = await getConversation(id);

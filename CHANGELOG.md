@@ -38,6 +38,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   A model that thinks has levels by token limit where its template only knows on
   and off, and the light bulb is greyed for one that does not think. Every icon
   has a label under the pointer (#1068).
+- In Studio, the right mouse button opens the commands of a message or a chat,
+  ticked chats can be pinned, archived and grouped together, an answer being
+  written in another chat can be stopped from the sidebar, and keys rename or
+  delete the open chat and open the models (#1068).
 
 ### Fixed
 

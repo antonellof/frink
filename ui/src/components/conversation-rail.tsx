@@ -127,6 +127,10 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
           {picked ? (
             <SelectionBar
               ids={chosen}
+              allPinned={summaries.every((entry) => !picked.has(entry.id) || !!entry.pinned)}
+              allArchived={summaries.every((entry) => !picked.has(entry.id) || !!entry.archived)}
+              groups={groups}
+              onFile={(filing) => void list.fileAll(chosen, filing)}
               onExport={() => void list.downloadAll(chosen)}
               onDelete={() => void removeAll(chosen).then(() => setPicked(null))}
               onDone={() => setPicked(null)}

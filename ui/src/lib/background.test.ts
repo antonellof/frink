@@ -122,3 +122,17 @@ test("an answer that cannot be saved is let go", async () => {
   await send(null);
   assert.equal(runs.running().size, 0);
 });
+
+test("an answer stopped from outside is saved as far as it came", async () => {
+  const { runs, saved } = background();
+  const one = answer();
+  runs.keep("a", { run: one.run, parentId: "q" });
+  await settle();
+  runs.stop("a");
+  runs.stop("nobody");
+  await settle();
+  assert.equal(one.stopped(), true);
+  await one.send(null);
+  await settle();
+  assert.deepEqual([saved.length, one.run.stopped], [1, true]);
+});

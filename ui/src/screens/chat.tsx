@@ -50,6 +50,7 @@ import {
   type Transcript,
 } from "@/screens/chat/persistence";
 import { conversationLabel } from "@/lib/conversations";
+import { onChatCommand } from "@/lib/chat-commands";
 import { currentLevel, rememberLevel, thinkLevels, type ThinkLevel } from "@/lib/think-gears";
 import { describeAway, RESUME_WINDOW_MS } from "@/lib/entry-state";
 import { useTabActivity } from "@/lib/use-tab-activity";
@@ -123,6 +124,7 @@ function ChatInner({
   }, [system, systemRef]);
   const [editSystem, setEditSystem] = useState(false);
   const [modelMenu, setModelMenu] = useState(false);
+  useEffect(() => onChatCommand((command) => command === "models" && setModelMenu(true)), []);
   const navigate = useNavigate();
   const images = useSyncExternalStore(onImageServerChange, imageServer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
