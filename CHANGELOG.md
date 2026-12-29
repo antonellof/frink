@@ -19,26 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
-## [0.87.0] - 2026-12-29
-
 ### Added
 
-- **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
-  `--mtp`, uses the MTP block of `cohere2moe`, `glm4moe`, `mellum`, `qwen35`,
-  `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts
-  are llama.cpp's, on the CPU and on Metal. A `-md` file whose last block is
-  such a head drafts with it, as in llama.cpp.
-- **EAGLE-3 drafts** (#533): `--spec-type draft-eagle3 -md FILE`, on
-  `frink run` and on the server. The drafts are llama.cpp's, on the CPU and on
-  Metal.
-- **DSpark drafts** (#600): a DFlash-family file with a Markov head drafts with
-  `-md`, and `--spec-draft-p-min` is held against its confidence head.
-  `--spec-type` takes `draft-dspark` and `draft-dflash2`, which refuse a draft
-  of another kind. Drafts with a reduced vocabulary (`d2t`) or a norm on the
-  token embeddings run too. The drafts are llama.cpp's.
-- Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
-  the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
-  drafter. They drafted on the private loop only.
 - **Studio's chat reads better** (#1068): highlighted code, line breaks where the
   model wrote them, right-to-left text, a copy button on your own messages, long
   pastes added as a file, a draft kept per chat, and typing anywhere writes in
@@ -63,6 +45,27 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Chats can be pinned, archived, grouped and searched** (#1068), and a message
   deleted, in Studio and through `/v1/conversations`: `pinned`, `archived`,
   `group`, `?q=` and `/messages/{message_id}/delete`.
+
+## [0.87.0] - 2026-12-29
+
+### Added
+
+- **Drafting with the model's own head** (#533): `--spec-type draft-mtp`, or
+  `--mtp`, uses the MTP block of `cohere2moe`, `glm4moe`, `mellum`, `qwen35`,
+  `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts
+  are llama.cpp's, on the CPU and on Metal. A `-md` file whose last block is
+  such a head drafts with it, as in llama.cpp.
+- **EAGLE-3 drafts** (#533): `--spec-type draft-eagle3 -md FILE`, on
+  `frink run` and on the server. The drafts are llama.cpp's, on the CPU and on
+  Metal.
+- **DSpark drafts** (#600): a DFlash-family file with a Markov head drafts with
+  `-md`, and `--spec-draft-p-min` is held against its confidence head.
+  `--spec-type` takes `draft-dspark` and `draft-dflash2`, which refuse a draft
+  of another kind. Drafts with a reduced vocabulary (`d2t`) or a norm on the
+  token embeddings run too. The drafts are llama.cpp's.
+- Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
+  the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
+  drafter. They drafted on the private loop only.
 
 ### Fixed
 
