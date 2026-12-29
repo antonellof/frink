@@ -6,7 +6,7 @@ test("a drawing is known by its fence and what is in it", () => {
   assert.equal(drawingKind("Mermaid", "graph TD; A-->B"), "mermaid");
   assert.equal(drawingKind("svg", "<svg viewBox='0 0 1 1'/>"), "svg");
   assert.equal(drawingKind("xml", '<?xml version="1.0"?>\n<!-- a dot -->\n<svg></svg>'), "svg");
-  assert.equal(drawingKind("xml", "<feed><svg/></feed>"), null);
+  assert.equal(drawingKind("xml", "<feed><svg></svg></feed>"), null);
   assert.equal(drawingKind("svg", "not a drawing"), null);
   assert.equal(drawingKind("rust", "<svg/>"), null);
   assert.equal(drawingKind("mermaid", " \n"), null);
