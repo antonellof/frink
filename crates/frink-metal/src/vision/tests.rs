@@ -333,7 +333,11 @@ fn the_vision_rope_turns_rows_then_columns() {
         let n_head = 3;
         let pos = [(0usize, 0usize), (1, 4), (5, 2), (7, 9), (12, 3)];
         let x = values(pos.len() * n_head * d, d as u32, 2.0);
-        for layout in [VisionRopeLayout::Mrope, VisionRopeLayout::TwoD] {
+        for layout in [
+            VisionRopeLayout::Mrope,
+            VisionRopeLayout::TwoD,
+            VisionRopeLayout::TwoDSame,
+        ] {
             let table = s.rope_table(&pos, d, layout).unwrap();
             let xb = s.upload(&x).unwrap();
             s.rope(&xb, n_head, &table).unwrap();
@@ -350,6 +354,7 @@ fn the_vision_rope_turns_rows_then_columns() {
                             VisionRopeLayout::TwoD => {
                                 (4 * (i % q) + 2 * usize::from(i >= q), 2 * i, 2 * i + 1)
                             }
+                            VisionRopeLayout::TwoDSame => (4 * (i % q), 2 * i, 2 * i + 1),
                         };
                         let a = p * 10000f64.powf(-(e as f64) / d as f64);
                         let (x0, x1) = (want[at + ia], want[at + ib]);

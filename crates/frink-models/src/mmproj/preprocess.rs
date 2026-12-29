@@ -147,6 +147,58 @@ pub enum Resize {
     /// `mtmd_image_preprocessor_idefics3`, `_internvl` and `_llava_uhd`
     /// (LLaVA 1.6's and MiniCPM-V's): an overview and a grid of tiles.
     Tiles(TileResize),
+    /// `mtmd_image_preprocessor_muse_glimmer`: stretched with the Lanczos
+    /// filter to [`CellResize::target`], no padding.
+    Cells(CellResize),
+}
+
+/// Muse Glimmer's sizing (`muse_glimmer_grid_size`, transformers'
+/// `get_aspect_ratio_preserving_size`): whole cells of `cell` pixels a
+/// side, at most `max_cells`, near the image's own aspect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellResize {
+    /// `patch_size * n_merge`: one output token's side.
+    pub cell: usize,
+    /// `image_max_pixels / cell^2`.
+    pub max_cells: usize,
+}
+
+impl CellResize {
+    /// `(width, height)` in pixels. The image's own size in cells, scaled
+    /// down by its area when that is over the cap; then of the four
+    /// floors and ceilings that fit, the one nearest the image's aspect
+    /// (height over width, by absolute difference), the larger on a tie.
+    /// The arithmetic is f64, as upstream's.
+    pub fn target(&self, width: usize, height: usize) -> (usize, usize) {
+        let cap = self.max_cells as f64;
+        let (mut down, mut across) = (
+            height as f64 / self.cell as f64,
+            width as f64 / self.cell as f64,
+        );
+        let ratio = if down > 0.0 { across / down } else { 1.0 };
+        if down * across > cap {
+            down = (cap / ratio).sqrt();
+            across = down * ratio;
+        }
+        let aspect = height as f64 / width as f64;
+        let mut best: Option<(f64, usize, usize)> = None;
+        for h in [down.floor(), down.ceil()] {
+            for w in [across.floor(), across.ceil()] {
+                if h < 1.0 || w < 1.0 || h * w > cap {
+                    continue;
+                }
+                let off = (h / w - aspect).abs();
+                let (h, w) = (h as usize, w as usize);
+                if best.is_none_or(|(d, bh, bw)| off < d || (off == d && h * w > bh * bw)) {
+                    best = Some((off, h, w));
+                }
+            }
+        }
+        // `std::lround`, half away from zero, and at least one cell.
+        let near = |v: f64| (v.round() as usize).max(1);
+        let (h, w) = best.map_or((near(down), near(across)), |(_, h, w)| (h, w));
+        (w * self.cell, h * self.cell)
+    }
 }
 
 impl Resize {
@@ -159,7 +211,7 @@ impl Resize {
                 ..
             }) => 0,
             Self::Letterbox { side, .. } | Self::Tiles(TileResize { side, .. }) => *side,
-            Self::Smart(_) | Self::SmartLetterbox(_) => 0,
+            Self::Smart(_) | Self::SmartLetterbox(_) | Self::Cells(_) => 0,
         }
     }
 
@@ -175,6 +227,7 @@ impl Resize {
                 ImageParts::One(smart.target(width, height))
             }
             Self::Letterbox { side, .. } => ImageParts::One((*side, *side)),
+            Self::Cells(cells) => ImageParts::One(cells.target(width, height)),
             Self::Tiles(tiles) => {
                 let Some(grid) = tiles.grid(width, height)? else {
                     return Ok(ImageParts::One((tiles.side, tiles.side)));
@@ -205,6 +258,10 @@ impl Resize {
             ),
             Self::Letterbox { side, filter, pad } => letterbox(img, (*side, *side), *filter, *pad),
             Self::Tiles(tiles) => return tiles.cut(img),
+            Self::Cells(cells) => {
+                let (w, h) = cells.target(img.width, img.height);
+                resize_pillow(img, w, h, Resample::Lanczos)
+            }
         }))
     }
 }
@@ -469,6 +526,31 @@ mod tests {
         max_pixels: 2116 * 28 * 28,
         round_half_even: true,
     };
+
+    /// Muse Glimmer's sizes, worked by hand from the four candidates: an
+    /// exact fit stays; 105x68 in cells of 28 (3.75 by 2.43) takes 3 by 2,
+    /// whose aspect 0.667 is nearest 0.648 (4 by 3 is 0.75); over the cap
+    /// the area scales first; and a strip thinner than a cell is one cell
+    /// high.
+    #[test]
+    fn cells_keep_the_aspect_and_the_cap() {
+        let c = CellResize {
+            cell: 28,
+            max_cells: 1024,
+        };
+        assert_eq!(c.target(56, 84), (56, 84));
+        assert_eq!(c.target(105, 68), (84, 56));
+        assert_eq!(c.target(10, 10), (28, 28));
+        assert_eq!(c.target(280, 5), (280, 28));
+        let (w, h) = c.target(4000, 3000);
+        assert!(w / 28 * (h / 28) <= 1024 && w > h, "{w}x{h}");
+        // Too long for the cap even one cell high: rounded, not refused.
+        let one = CellResize {
+            cell: 28,
+            max_cells: 1,
+        };
+        assert_eq!(one.target(280, 28), (84, 28));
+    }
 
     /// `smart_resize`'s three branches and its rounding: Python's
     /// `round` is half to even, so 42 / 28 = 1.5 rounds to 2 (56) and

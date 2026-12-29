@@ -13,7 +13,8 @@
 //! Pixtral by its own (`models/pixtral.cpp`) and `mlp` by LLaVA's
 //! (`models/llava.cpp`), `internvl` by its own
 //! (`models/internvl.cpp`) and `resampler` by MiniCPM-V's
-//! (`models/minicpmv.cpp`); `lightonocr`, which shares Pixtral's graph
+//! (`models/minicpmv.cpp`), `muse-glimmer` and `muse-glimmer-1.5` by Muse
+//! Glimmer's (`models/muse-glimmer.cpp`); `lightonocr`, which shares Pixtral's graph
 //! upstream, and `ldp`, `ldpv2` and `adapter`, which share LLaVA's, are
 //! other projectors and stay refused.
 //! The other Gemma projectors (`gemma3nv`, `gemma4v`, ...) are other
@@ -124,6 +125,7 @@ pub const UPSTREAM_PROJECTOR_TYPES: &[&str] = &[
     "fish_s2_gen",
     "fish_s2_spkenc",
     "muse-glimmer",
+    "muse-glimmer-1.5",
     "sensenova_u1",
     "cohere2v",
     "muse-spark-audio",
@@ -144,6 +146,8 @@ pub const SERVED: &[&str] = &[
     IDEFICS3,
     INTERNVL,
     RESAMPLER,
+    MUSE_GLIMMER,
+    MUSE_GLIMMER_1_5,
 ];
 
 /// MiniCPM-V's (`PROJECTOR_TYPE_MINICPMV`, `models/minicpmv.cpp`): every
@@ -185,6 +189,14 @@ pub const IDEFICS3: &str = "idefics3";
 /// 3.
 pub const INTERNVL: &str = "internvl";
 
+/// Muse Glimmer's (`PROJECTOR_TYPE_MUSE_GLIMMER`,
+/// `models/muse-glimmer.cpp`).
+pub const MUSE_GLIMMER: &str = "muse-glimmer";
+
+/// Muse Glimmer 1.5's (`PROJECTOR_TYPE_MUSE_GLIMMER_1_5`): the same
+/// graph, its position table laid the other way round.
+pub const MUSE_GLIMMER_1_5: &str = "muse-glimmer-1.5";
+
 /// The projector a served string selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projector {
@@ -207,6 +219,10 @@ pub enum Projector {
     InternVl,
     /// `resampler` (MiniCPM-V): [`crate::mmproj::minicpmv`].
     Resampler,
+    /// `muse-glimmer`: [`crate::mmproj::muse_glimmer`].
+    MuseGlimmer,
+    /// `muse-glimmer-1.5`: the same tower ([`crate::mmproj::muse_glimmer`]).
+    MuseGlimmer15,
 }
 
 impl Projector {
@@ -222,6 +238,8 @@ impl Projector {
             Self::Idefics3 => IDEFICS3,
             Self::InternVl => INTERNVL,
             Self::Resampler => RESAMPLER,
+            Self::MuseGlimmer => MUSE_GLIMMER,
+            Self::MuseGlimmer15 => MUSE_GLIMMER_1_5,
         }
     }
 }
@@ -250,6 +268,8 @@ pub fn classify(projector_type: &str) -> ProjectorVerdict {
         IDEFICS3 => ProjectorVerdict::Served(Projector::Idefics3),
         INTERNVL => ProjectorVerdict::Served(Projector::InternVl),
         RESAMPLER => ProjectorVerdict::Served(Projector::Resampler),
+        MUSE_GLIMMER => ProjectorVerdict::Served(Projector::MuseGlimmer),
+        MUSE_GLIMMER_1_5 => ProjectorVerdict::Served(Projector::MuseGlimmer15),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }
@@ -310,6 +330,7 @@ mod tests {
             "minicpmv4_6",
             "minicpmv4_7",
             "minicpm_ocr_1_0",
+            "muse-spark-audio",
         ] {
             assert_eq!(
                 classify(sibling),

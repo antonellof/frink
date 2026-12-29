@@ -163,6 +163,27 @@ pub fn q4_1_q8_1_batch_dot(rows: usize, batch: usize) -> fn(&[u8], &Q8Activation
     }
 }
 
+/// Column `b_col` of `ggml_mul_mat(a, b)` for a Q4_1 `a` (the file's
+/// blocks, `k` values a row) and a `[k, n]` right-hand side, for a graph
+/// that multiplies one column of a batch at a time (the vision towers):
+/// `b_col` quantized to Q8_1, then [`q4_1_q8_1_batch_dot`]'s dot per row.
+/// `llamafile_sgemm` has no Q4_1 arm.
+pub fn mul_mat_col(a: &[u8], k: usize, b_col: &[f32], n: usize) -> Vec<f32> {
+    assert!(
+        k > 0 && k.is_multiple_of(Q8_0_BLOCK_ELEMS),
+        "Q4_1 rows are whole blocks"
+    );
+    assert_eq!(b_col.len(), k, "mul_mat_col: column is not k long");
+    let row_bytes = k / Q8_0_BLOCK_ELEMS * Q4_1_BLOCK_BYTES;
+    assert!(
+        a.len().is_multiple_of(row_bytes),
+        "mul_mat_col: weight is not whole rows"
+    );
+    let act = crate::quantize_activations_q8(b_col);
+    let dot = q4_1_q8_1_batch_dot(a.len() / row_bytes, n);
+    a.chunks_exact(row_bytes).map(|row| dot(row, &act)).collect()
+}
+
 fn pair_form_runs(rows: usize, batch: usize) -> bool {
     #[cfg(target_arch = "aarch64")]
     {

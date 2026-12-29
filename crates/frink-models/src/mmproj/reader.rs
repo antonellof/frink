@@ -190,6 +190,21 @@ impl<'a> Reader<'a> {
                     data: raw.to_vec(),
                 }))
             }
+            GgmlType::Q4_1 => {
+                let blocks = cols / frink_quant::Q4_1_BLOCK_ELEMS;
+                if !cols.is_multiple_of(frink_quant::Q4_1_BLOCK_ELEMS)
+                    || raw.len() != rows * blocks * frink_quant::Q4_1_BLOCK_BYTES
+                {
+                    return Err(invalid(format!(
+                        "{name} is Q4_1 with rows of {cols}, not whole 32-value blocks"
+                    )));
+                }
+                Ok(Some(Matrix::Q4_1 {
+                    rows,
+                    cols,
+                    data: raw.to_vec(),
+                }))
+            }
             other => Err(refused(format!("mmproj weight {name} stored as {other:?}"))),
         }
     }
@@ -210,7 +225,7 @@ impl<'a> Reader<'a> {
         let m = self.required_matrix(name, rows, cols)?;
         match m {
             Matrix::F32 { .. } | Matrix::F16 { .. } => Ok(m),
-            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } => Err(refused(format!(
+            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } | Matrix::Q4_1 { .. } => Err(refused(format!(
                 "mmproj patch kernel {name} stored as {}",
                 m.type_name()
             ))),
@@ -255,7 +270,7 @@ impl Reader<'_> {
         match self.required_matrix(name, rows, width)? {
             Matrix::F32 { data, .. } | Matrix::Bf16 { data, .. } => Ok(data),
             Matrix::F16 { data, .. } => Ok(data.iter().map(|v| v.to_f32()).collect()),
-            m @ Matrix::Q8_0 { .. } => Err(refused(format!(
+            m @ (Matrix::Q8_0 { .. } | Matrix::Q4_1 { .. }) => Err(refused(format!(
                 "mmproj table {name} stored as {}",
                 m.type_name()
             ))),
@@ -351,7 +366,7 @@ impl Reader<'_> {
             }
             let gate = format!("{b}.ffn_gate.weight");
             match (hp.ffn_op, self.has(&gate)) {
-                (FfnOp::GeluQuick | FfnOp::Gelu, true) => {
+                (FfnOp::GeluQuick | FfnOp::Gelu | FfnOp::GeluErf, true) => {
                     return Err(refused(format!("{name} with a gated FFN ({gate})")));
                 }
                 (FfnOp::Silu, false) => {
@@ -359,7 +374,7 @@ impl Reader<'_> {
                         "{name} without {gate} (an ungated FFN_SILU)"
                     )));
                 }
-                (FfnOp::GeluQuick | FfnOp::Gelu, false) | (FfnOp::Silu, true) => {}
+                (FfnOp::GeluQuick | FfnOp::Gelu | FfnOp::GeluErf, false) | (FfnOp::Silu, true) => {}
             }
             let ln1 = self.norm(&format!("{b}.ln1"), e)?;
             let qkv = if fused_qkv {
@@ -395,6 +410,7 @@ impl Reader<'_> {
             let ffn = match hp.ffn_op {
                 FfnOp::GeluQuick => BlockFfn::GeluQuick,
                 FfnOp::Gelu => BlockFfn::Gelu,
+                FfnOp::GeluErf => BlockFfn::GeluErf,
                 FfnOp::Silu => BlockFfn::SwiGlu {
                     gate: self.linear(&format!("{b}.ffn_gate"), hp.n_ff, e, false)?,
                 },

@@ -6,8 +6,8 @@
 //! Metal bodies decode it (steps 4b and 6a). Any number of images, as
 //! upstream (step 8), through the Qwen-VL text towers, Gemma 3's,
 //! Pixtral's (`mistral3`, `llama`), LLaVA's and Idefics3's (`llama`)
-//! InternVL's (`qwen2`) and MiniCPM-V's (`llama`, `qwen2`, `qwen3`;
-//! step 7).
+//! InternVL's (`qwen2`), MiniCPM-V's (`llama`, `qwen2`, `qwen3`) and
+//! Muse Glimmer's (`muse-glimmer`; step 7).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -114,6 +114,7 @@ impl VisionTower {
             Self::Idefics3(v) => &v.hparams,
             Self::InternVl(v) => &v.hparams,
             Self::MiniCpm(v) => &v.hparams,
+            Self::MuseGlimmer(v) => &v.hparams,
         }
     }
 
@@ -121,7 +122,7 @@ impl VisionTower {
     /// `mtmd_helper_eval_chunks` turns causal attention off around this
     /// projector's image batches. Gemma 3's; no Qwen-VL merger's, nor
     /// Pixtral's, nor LLaVA's, nor Idefics3's, nor InternVL's, nor
-    /// MiniCPM-V's.
+    /// MiniCPM-V's, nor Muse Glimmer's.
     pub fn decode_attention(&self) -> RowAttention {
         match self {
             Self::Qwen2Vl(_)
@@ -130,7 +131,8 @@ impl VisionTower {
             | Self::Llava(_)
             | Self::Idefics3(_)
             | Self::InternVl(_)
-            | Self::MiniCpm(_) => RowAttention::Causal,
+            | Self::MiniCpm(_)
+            | Self::MuseGlimmer(_) => RowAttention::Causal,
             Self::Gemma3(_) => RowAttention::NonCausal,
         }
     }
@@ -147,6 +149,7 @@ impl VisionTower {
             Self::Idefics3(v) => v.n_embd_out(),
             Self::InternVl(v) => v.n_embd_out(),
             Self::MiniCpm(v) => v.n_embd_out(),
+            Self::MuseGlimmer(v) => v.n_embd_out(),
         }
     }
 
@@ -166,6 +169,7 @@ impl VisionTower {
             Self::Idefics3(v) => (v.n_tokens(), 1),
             Self::InternVl(v) => (v.n_tokens(), 1),
             Self::MiniCpm(v) => (v.n_tokens(), 1),
+            Self::MuseGlimmer(v) => v.merged_grid(size)?,
         })
     }
 
@@ -307,6 +311,7 @@ impl VisionTower {
             Self::Idefics3(v) => v.encode_with(b, img, tap),
             Self::InternVl(v) => v.encode_with(b, img, tap),
             Self::MiniCpm(v) => v.encode_with(b, img, tap),
+            Self::MuseGlimmer(v) => v.encode_with(b, img, tap),
         }
     }
 }

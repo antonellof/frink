@@ -19,14 +19,15 @@
 //! (LLaVA 1.5 and 1.6, `models/llava.cpp`) in [`super::llava`], and `idefics3`
 //! (SigLIP again) in [`super::idefics3`], `internvl` in
 //! [`super::internvl`] and `resampler` (MiniCPM-V, SigLIP too) in
-//! [`super::minicpmv`].
+//! [`super::minicpmv`], and `muse-glimmer` and `muse-glimmer-1.5` in
+//! [`super::muse_glimmer`].
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
 //! graph into one not built (window attention on Qwen2-VL, a GELU or
 //! ungated FFN on Qwen2.5-VL, a quick-GELU or SiLU FFN on Qwen3-VL or
 //! Gemma 3, GQA), a weight in a type other than F32,
-//! F16, BF16 or Q8_0 (a patch kernel other than F32 or F16), or a
+//! F16, BF16, Q8_0 or Q4_1 (a patch kernel other than F32 or F16), or a
 //! tensor the graph would read and this build would not. Keys that are dead for
 //! the served projectors upstream stay dead here (`image_grid_pinpoints`
 //! for all but `mlp`, `mm_patch_merge_type`, `max_slice_nums`, the MiniCPM-V keys, and for
@@ -83,6 +84,9 @@ pub enum FfnOp {
     /// `clip.use_gelu`: `FFN_GELU` without a gate, Qwen3-VL's
     /// `gelu_pytorch_tanh` (`ggml_gelu`).
     Gelu,
+    /// `FFN_GELU_ERF` without a gate, whatever the keys say: Muse
+    /// Glimmer's graph names it itself (`ggml_gelu_erf`).
+    GeluErf,
     /// `clip.use_silu`: `FFN_SILU` with `ffn_gate`, Qwen2.5-VL's
     /// SwiGLU (`ggml_swiglu_split(gate, up)`).
     Silu,
@@ -146,7 +150,8 @@ pub struct VisionHparams {
     /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
     /// into it; for Gemma 3 and LLaVA 1.5 the image letterboxed into
     /// `clip.vision.image_size`; for Idefics3, InternVL and LLaVA 1.6 tiles of that
-    /// size; for MiniCPM-V slices of about as many pixels.
+    /// size; for MiniCPM-V slices of about as many pixels; for Muse Glimmer
+    /// whole merged tokens near the image's own aspect.
     pub resize: Resize,
 }
 
@@ -158,6 +163,8 @@ pub enum BlockFfn {
     GeluQuick,
     /// `gelu(up(x))` (`ggml_gelu`, the f16 table).
     Gelu,
+    /// `gelu_erf(up(x))` (`ggml_gelu_erf`, libm's `erff`).
+    GeluErf,
     /// `silu(gate(x)) * up(x)`.
     SwiGlu { gate: Linear },
 }
@@ -312,6 +319,8 @@ pub enum VisionTower {
     InternVl(super::internvl::InternVlVision),
     /// `resampler` ([`super::minicpmv`]).
     MiniCpm(Box<super::minicpmv::MiniCpmVision>),
+    /// `muse-glimmer` and `muse-glimmer-1.5` ([`super::muse_glimmer`]).
+    MuseGlimmer(super::muse_glimmer::MuseGlimmerVision),
 }
 
 impl VisionTower {
@@ -334,6 +343,9 @@ impl VisionTower {
             Projector::Resampler => Ok(Self::MiniCpm(Box::new(super::minicpmv::load_minicpmv(
                 file,
             )?))),
+            p @ (Projector::MuseGlimmer | Projector::MuseGlimmer15) => Ok(Self::MuseGlimmer(
+                super::muse_glimmer::load_muse_glimmer(file, p)?,
+            )),
         }
     }
 }
@@ -431,6 +443,8 @@ pub(super) fn hparams(
     // GELU or SiLU Qwen2-VL, a quick-GELU or SiLU Qwen3-VL or Gemma 3).
     let ffn_op = match (projector, use_gelu, use_silu) {
         (_, true, true) => return Err(invalid("both use_gelu and use_silu are set to true")),
+        // `build_vit(.., FFN_GELU_ERF, ..)`: the keys are dead.
+        (Projector::MuseGlimmer | Projector::MuseGlimmer15, _, _) => FfnOp::GeluErf,
         (Projector::Qwen2Vl | Projector::Mlp, false, false) => FfnOp::GeluQuick,
         (Projector::Qwen25Vl | Projector::Pixtral, false, true) => FfnOp::Silu,
         (
@@ -499,6 +513,9 @@ pub(super) fn hparams(
             super::internvl::arm(file, image_size, patch_size, (n_embd, n_layer))?
         }
         Projector::Resampler => super::minicpmv::arm(file, image_size, patch_size)?,
+        Projector::MuseGlimmer | Projector::MuseGlimmer15 => {
+            super::muse_glimmer::arm(file, patch_size, d_head)?
+        }
     };
     if arm.n_merge >= 65536 {
         return Err(invalid(format!(

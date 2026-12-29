@@ -126,7 +126,8 @@ impl VisionTower {
     /// (`:1210-1219`; an empty marker adds no text), nothing at all for
     /// LLaVA (`:1053-1067` sets neither), LLaVA 1.6's tiles included, for Idefics3 no outer marker
     /// but its tiles' own, nor for MiniCPM-V, and for InternVL `<img>` and `</img>` around
-    /// all of an image's parts.
+    /// all of an image's parts, and for Muse Glimmer `<|image_start|>` and
+    /// `<|image_end|>`.
     pub fn image_markers(&self) -> ImageMarkers {
         match self {
             Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => {
@@ -153,6 +154,7 @@ impl VisionTower {
                 }),
                 ..ImageMarkers::around("", "")
             },
+            Self::MuseGlimmer(_) => ImageMarkers::around("<|image_start|>", "<|image_end|>"),
         }
     }
 }
