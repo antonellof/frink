@@ -59,28 +59,21 @@ test("every Tailwind colour points at a token that exists", () => {
   }
 });
 
-test("the light theme leans to the brand's blue, and the dark one is grey", () => {
+test("the chrome is grey in both themes, and only a state has a hue", () => {
   for (const [theme, tokens] of [
     ["light", light],
     ["dark", dark],
   ] as const) {
+    let greys = 0;
     for (const [name, value] of tokens) {
-      const oklch = /^oklch\(\s*[\d.]+\s+([\d.]+)\s+([\d.]+)/.exec(value);
-      if (!oklch) continue;
-      const [chroma, hue] = [Number(oklch[1]), Number(oklch[2])];
-      const at = `${theme} ${name}: ${value}`;
-      if (SEMANTIC.includes(name.slice(2))) {
-        assert.ok(chroma > 0 && (hue < 200 || hue > 260), `a state in the brand's blue. ${at}`);
-        continue;
-      }
-      if (theme === "dark") {
-        assert.equal(chroma, 0, `a hue in the dark. ${at}`);
-        continue;
-      }
-      const brand = /^--(ink|select)/.test(name);
-      assert.ok(chroma <= (brand ? 0.11 : 0.045), `too loud. ${at}`);
-      assert.ok(chroma === 0 || (hue >= 210 && hue <= 245), `another hue. ${at}`);
+      if (name.startsWith("--code-") || name.startsWith("--shadow-")) continue;
+      const oklch = /^oklch\(\s*[\d.]+\s+([\d.]+)\s+[\d.]+\)$/.exec(value);
+      assert.ok(oklch, `not a plain colour. ${theme} ${name}: ${value}`);
+      const isState = SEMANTIC.includes(name.slice(2));
+      assert.equal(Number(oklch[1]) > 0, isState, `${theme} ${name}: ${value}`);
+      if (!isState) greys++;
     }
+    assert.ok(greys > 12, "suspiciously few greys parsed");
   }
 });
 

@@ -11,18 +11,21 @@ import {
 } from "@assistant-ui/react";
 import {
   ArrowDown,
+  Box,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Clock,
+  Gauge,
+  WholeWord,
   CodeXml,
   Copy,
-  ImageUp,
   Pencil,
   Play,
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { FrinkMark } from "@/components/logo";
+import { ModelLabel } from "@/components/model-label";
 import { Progress } from "@/components/ui/progress";
 import { ImageView } from "@/components/ui/image-view";
 import { attachedTo, type Carrier } from "@/lib/attachments";
@@ -139,7 +142,7 @@ function CutOff() {
           from.reasoning && !from.text
             ? ", inside the model's thinking, so there is no answer yet"
             : ", so this answer is incomplete"
-        }. Raise max_tokens in Sampling, or carry on from here.`
+        }. Raise max_tokens in Settings, or carry on from here.`
       : "This answer was stopped before it finished.";
 
   return (
@@ -196,22 +199,40 @@ function StatLine() {
   const model = useAuiState((s) => s.message.metadata.custom?.[MODEL_KEY]);
   const edited = useAuiState((s) => !!s.message.metadata.custom?.[EDITED_KEY]);
   if ((!stats && !edited) || drawing) return null;
-  const pieces = [
-    typeof model === "string" ? model : null,
-    edited && "edited by you",
-    stats && OUTCOME_LABEL[stats.outcome],
-    showStats && stats?.line,
-  ].filter(Boolean);
-  if (!pieces.length) return null;
+  const said = [edited && "edited by you", stats && OUTCOME_LABEL[stats.outcome]].filter(Boolean);
+  const usage = showStats ? stats?.usage : null;
+  const { completion_tokens: tokens, generation_duration_ms: ms, predicted_per_second: rate } = usage ?? {};
+  const measured = [
+    typeof tokens === "number" && { icon: WholeWord, text: `${fmtInt(tokens)} tokens` },
+    typeof ms === "number" && { icon: Clock, text: `${(ms / 1000).toFixed(1)}s` },
+    typeof rate === "number" && { icon: Gauge, text: `${rate.toFixed(1)} t/s` },
+  ].filter((one) => !!one);
+  if (typeof model !== "string" && !said.length && !measured.length) return null;
   return (
-    <p
-      className="mt-2 font-mono text-2xs leading-relaxed text-faint"
-      title={`Measured by the server, not by this page.${
-        stats?.requestId ? ` Request ${stats.requestId}` : ""
-      }`}
+    <div
+      className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted tabular-nums"
+      title={[
+        showStats && stats?.line,
+        "Measured by the server, not by this page.",
+        stats?.requestId && `Request ${stats.requestId}`,
+      ]
+        .filter(Boolean)
+        .join("\n")}
     >
-      {pieces.join("  ·  ")}
-    </p>
+      {typeof model === "string" ? (
+        <span className="flex h-6 min-w-0 items-center gap-1.5 rounded-md bg-inset/60 px-1.5">
+          <Box className="size-3.5 shrink-0" aria-hidden />
+          <ModelLabel id={model} quant />
+        </span>
+      ) : null}
+      {measured.map(({ icon: Icon, text }) => (
+        <span key={text} className="flex items-center gap-1.5">
+          <Icon className="size-3.5" aria-hidden />
+          {text}
+        </span>
+      ))}
+      {said.length ? <span>{said.join(" · ")}</span> : null}
+    </div>
   );
 }
 
@@ -298,7 +319,7 @@ function Bubble() {
   return (
     <div
       dir="auto"
-      className="max-w-[min(44rem,88%)] rounded-2xl rounded-br-md border border-line bg-inset px-3.5 py-2 text-fg"
+      className="max-w-[85%] rounded-2xl border border-line bg-inset px-4 py-2 text-base text-fg"
     >
       <MessagePrimitive.Parts />
     </div>
@@ -310,9 +331,6 @@ const UserMessage: FC = () => (
     <div className="flex max-w-full flex-wrap justify-end gap-2 empty:hidden">
       <MessagePrimitive.Attachments components={{ Attachment: MessageAttachment }} />
     </div>
-    {/* A raised neutral, not a filled block. A solid bubble in the one
-        emphasis colour the app has would turn a long conversation into a
-        stripe; the tail and the alignment already say who is speaking. */}
     <Bubble />
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
       <BranchPicker />
@@ -351,113 +369,74 @@ const AssistantMessage: FC = () => {
       </MessagePrimitive.Root>
     );
   return (
-  <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
-    <div className="flex gap-3">
-      <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md border border-line bg-inset text-muted">
-        <FrinkMark className="size-3.5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="min-w-0">
-          <ToolSteps />
-          <MessagePrimitive.Parts
-            components={{
-              Text: raw ? RawText : MarkdownText,
-              Reasoning: ReasoningPart,
-              Image: AnswerImage,
-            }}
-          />
-          <Waiting />
-        </div>
-
-        <MessagePrimitive.Error>
-          <div className="mt-2 flex items-start gap-2 rounded-lg border border-err/35 bg-err-soft px-3 py-2 text-sm text-err">
-            <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <ErrorPrimitive.Message className="min-w-0 whitespace-pre-wrap" />
-          </div>
-        </MessagePrimitive.Error>
-
-        <CutOff />
-        <LiveRate />
-        <StatLine />
-
-        <div className="mt-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-          <ActionBarPrimitive.Root
-            hideWhenRunning
-            autohide="not-last"
-            className="flex items-center gap-0.5"
-          >
-            <ActionBarPrimitive.Copy asChild>
-              <Button variant="ghost" size="iconSm" aria-label="Copy answer">
-                <Copy />
-              </Button>
-            </ActionBarPrimitive.Copy>
-            <ActionBarPrimitive.Reload asChild>
-              <Button variant="ghost" size="iconSm" aria-label="Regenerate">
-                <RefreshCw />
-              </Button>
-            </ActionBarPrimitive.Reload>
-            <RegenerateWith />
-            <TextActions />
-            <TurnButtons canFork />
-            <Button
-              variant="ghost"
-              size="iconSm"
-              aria-pressed={raw}
-              aria-label="Show the text as written"
-              title="Show the text as written"
-              onClick={() => setRaw(!raw)}
-            >
-              <CodeXml />
-            </Button>
-          </ActionBarPrimitive.Root>
-          <BranchPicker />
-        </div>
+    <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
+      <div className="min-w-0">
+        <ToolSteps />
+        <MessagePrimitive.Parts
+          components={{
+            Text: raw ? RawText : MarkdownText,
+            Reasoning: ReasoningPart,
+            Image: AnswerImage,
+          }}
+        />
+        <Waiting />
       </div>
-    </div>
-  </MessagePrimitive.Root>
+
+      <MessagePrimitive.Error>
+        <div className="mt-2 flex items-start gap-2 rounded-lg border border-err/35 bg-err-soft px-3 py-2 text-sm text-err">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <ErrorPrimitive.Message className="min-w-0 whitespace-pre-wrap" />
+        </div>
+      </MessagePrimitive.Error>
+
+      <CutOff />
+      <LiveRate />
+      <StatLine />
+
+      <div className="mt-1 -ml-1.5 flex items-center gap-0.5">
+        <ActionBarPrimitive.Root
+          hideWhenRunning
+          autohide="not-last"
+          className="flex items-center gap-0.5"
+        >
+          <ActionBarPrimitive.Copy asChild>
+            <Button variant="ghost" size="iconSm" aria-label="Copy answer">
+              <Copy />
+            </Button>
+          </ActionBarPrimitive.Copy>
+          <ActionBarPrimitive.Reload asChild>
+            <Button variant="ghost" size="iconSm" aria-label="Regenerate">
+              <RefreshCw />
+            </Button>
+          </ActionBarPrimitive.Reload>
+          <RegenerateWith />
+          <TextActions />
+          <TurnButtons canFork />
+          <Button
+            variant="ghost"
+            size="iconSm"
+            aria-pressed={raw}
+            aria-label="Show the text as written"
+            title="Show the text as written"
+            onClick={() => setRaw(!raw)}
+          >
+            <CodeXml />
+          </Button>
+        </ActionBarPrimitive.Root>
+        <BranchPicker />
+      </div>
+    </MessagePrimitive.Root>
   );
 };
 
-const STARTERS = [
-  "Explain KV caching in three sentences",
-  "Write a Python function that parses a CSV file",
-  "Plan a three-day trip to Rome",
-  "Make this email shorter: ",
-];
-
-function Empty({ composer }: { composer: ComposerProps }) {
+function Greeting({ sees }: { sees: boolean }) {
   return (
-    <ThreadPrimitive.Empty>
-      <div className="flex flex-1 flex-col items-center justify-center gap-6 px-4 py-10 text-center">
-        <FrinkMark className="size-11 text-fg" />
-        <div className="space-y-1.5">
-          <p className="text-xl font-semibold tracking-tight">What can I help with?</p>
-          {composer.imageRefusal ? null : (
-            <p className="flex items-center justify-center gap-1.5 text-sm text-muted">
-              <ImageUp className="size-4 text-faint" aria-hidden />
-              This model reads images. Paste one, drop one, or add it with +.
-            </p>
-          )}
-        </div>
-        {composer.disabledReason ? null : (
-          <div className="grid w-full max-w-2xl gap-2 sm:grid-cols-2">
-            {STARTERS.map((prompt) => (
-              // Fills the composer rather than sending: a starter that
-              // fires a generation on one click can spend a minute of a
-              // CPU decode before the user has read what it asked.
-              <ThreadPrimitive.Suggestion
-                key={prompt}
-                prompt={prompt}
-                method="replace"
-                className="rounded-xl border border-line bg-raised px-3.5 py-3 text-left text-sm text-muted transition-colors hover:border-line-strong hover:text-fg"
-              >
-                {prompt.replace(/: $/, "…")}
-              </ThreadPrimitive.Suggestion>
-            ))}
-          </div>
-        )}
-      </div>
-    </ThreadPrimitive.Empty>
+    <div className="px-4 pb-4 text-center">
+      <h1 className="text-2xl font-semibold tracking-tight">Hello there</h1>
+      <p className="mt-2 text-lg text-muted">
+        Type a message or upload {sees ? "images and files" : "files"} to get started
+      </p>
+    </div>
   );
 }
 
@@ -473,6 +452,7 @@ export function Thread({
 }) {
   const { followAnswer } = usePrefs();
   const aui = useAui();
+  const isEmpty = useAuiState((s) => s.thread.messages.length === 0);
   const [images] = useState(
     () => () =>
       aui.thread
@@ -492,11 +472,12 @@ export function Thread({
             long answer never pushes the question out of sight. */}
         <ThreadPrimitive.Viewport
           turnAnchor={followAnswer ? "bottom" : "top"}
-          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
+          // A new chat has its box in the middle of the page.
+          className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", isEmpty && "justify-center")}
         >
-          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pb-6">
+          <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-3 px-4", !isEmpty && "flex-1 pb-6")}>
             {note}
-            <Empty composer={composer} />
+            {isEmpty ? <Greeting sees={!composer.imageRefusal} /> : null}
             <ThreadPrimitive.Messages
               components={{
                 UserMessage,
@@ -506,7 +487,11 @@ export function Thread({
             />
           </div>
 
-          <ThreadPrimitive.ViewportFooter className="sticky bottom-0 z-10 mt-auto w-full bg-linear-to-t from-bg via-bg to-transparent pt-4">
+          <ThreadPrimitive.ViewportFooter className={cn(
+              "sticky bottom-0 z-10 w-full bg-linear-to-t from-bg via-bg to-transparent pt-4",
+              // Above the middle by the height of what is not there.
+              isEmpty ? "mb-[8dvh]" : "mt-auto",
+            )}>
             <div className="mx-auto w-full max-w-3xl px-4 pb-3">
               <div className="relative">
                 <ThreadPrimitive.ScrollToBottom asChild>

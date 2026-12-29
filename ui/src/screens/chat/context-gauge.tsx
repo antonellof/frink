@@ -12,7 +12,7 @@ export function ContextGauge({ size, onCompact }: { size: number | null; onCompa
   if (used === null || !size) return null;
   const share = Math.min(1, used / size);
   const full = nearlyFull(used, size);
-  const text = `${fmtInt(used)} of ${fmtInt(size)} tokens of context used${
+  const text = `${share < 0.01 ? "<1" : Math.round(share * 100)}%: ${fmtInt(used)} of ${fmtInt(size)} tokens of context used${
     full ? ". A long chat stops fitting: summarise it, or load the model with a larger context" : ""
   }`;
   const gauge = (
@@ -20,13 +20,12 @@ export function ContextGauge({ size, onCompact }: { size: number | null; onCompa
       role="img"
       aria-label={text}
       title={text}
-      className={cn("flex items-center gap-1.5 text-2xs", full ? "text-warn" : "text-faint")}
+      className={cn("grid size-7 place-items-center", full ? "text-warn" : "text-muted")}
     >
       <svg viewBox="0 0 16 16" className="size-4 -rotate-90" fill="none" strokeWidth="2.5">
-        <circle cx="8" cy="8" r="6" className="stroke-line" />
+        <circle cx="8" cy="8" r="6" className="stroke-line-strong" />
         <circle cx="8" cy="8" r="6" stroke="currentColor" pathLength="1" strokeDasharray={`${share} 1`} />
       </svg>
-      <span className="hidden sm:inline">{share < 0.01 ? "<1" : Math.round(share * 100)}%</span>
     </span>
   );
   if (!full) return gauge;

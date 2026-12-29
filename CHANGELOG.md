@@ -19,6 +19,19 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Changed
+
+- Studio has the layout of llama.cpp's web UI: a floating sidebar that closes
+  to the logo, a greeting over the message box, and the model, the context, the
+  think level and the `+` menu inside that box. The model is chosen in a window.
+  Settings is one too (`/ui/settings` still opens it), and a change there
+  applies to the open chat at once. Both themes are plain greys, and code is coloured (#1068).
+
+### Fixed
+
+- Studio's chat menus no longer offer a model that only makes embeddings, and
+  Models shows no writing speed for one (#1068).
+
 ## [0.88.0] - 2026-12-29
 
 ### Added

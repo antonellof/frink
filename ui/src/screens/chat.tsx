@@ -9,10 +9,9 @@ import {
 } from "react";
 import { AssistantRuntimeProvider, useAui, useAuiState } from "@assistant-ui/react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
-import { History, SquarePen } from "lucide-react";
+import { History } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/feedback";
-import { Badge } from "@/components/ui/badge";
 import { prefs } from "@/lib/prefs";
 import { contextTokens, nearlyFull } from "@/lib/chat-context";
 import { routes } from "@/lib/api";
@@ -31,10 +30,9 @@ import { useChatSystem } from "@/screens/chat/use-chat-system";
 import { ContextGauge } from "@/screens/chat/context-gauge";
 import { TurnContext } from "@/screens/chat/turn-context";
 import { ModelSwitcher } from "@/screens/chat/model-switcher";
-import { SamplingPanel } from "@/screens/chat/sampling-panel";
 import { ThinkControl } from "@/screens/chat/think-control";
 import { useServingModel, type Serving } from "@/screens/chat/serving";
-import { loadSampling, loadThink, saveSampling, saveThink } from "@/screens/chat/settings";
+import { loadThink, onSamplingChange, sampling as storedSampling, saveThink, setSampling } from "@/screens/chat/settings";
 import { Thread } from "@/screens/chat/thread";
 import { useModelTitle } from "@/screens/chat/use-model-title";
 import { useDraft, useLinkedText } from "@/screens/chat/use-draft";
@@ -64,9 +62,17 @@ function imageRefusalOf(serving: Serving): string | null {
     : "No model is loaded.";
 }
 
+/** Whether an answer is drawn with other settings than the defaults. */
+function changedSampling(now: Sampling): boolean {
+  // Neither is a sampler, and a reset leaves both.
+  const defaults: Sampling = { ...DEFAULT_SAMPLING, system: now.system, model: now.model };
+  return (Object.keys(defaults) as (keyof Sampling)[]).some(
+    (key) => JSON.stringify(now[key]) !== JSON.stringify(defaults[key]),
+  );
+}
+
 function ChatInner({
   sampling,
-  setSampling,
   gear,
   setGear,
   serving,
@@ -79,7 +85,6 @@ function ChatInner({
   conversationId,
 }: {
   sampling: Sampling;
-  setSampling: (next: Sampling) => void;
   gear: string | null;
   setGear: (gear: string) => void;
   serving: Serving;
@@ -96,7 +101,7 @@ function ChatInner({
     ? null
     : serving.error
       ? `Could not read ${routes.models}: ${serving.error}`
-      : "No model is loaded — pick one from the model menu above before sending.";
+      : "No model is loaded — pick one from the model menu before sending.";
   // A load in flight pauses the composer: a message sent now would be
   // answered by whichever checkpoint happened to be in when it landed.
   const models = useModels(refreshServing);
@@ -122,6 +127,13 @@ function ChatInner({
   const images = useSyncExternalStore(onImageServerChange, imageServer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
   useModelTitle(transcript.current, serving.modelId, serving.gears);
+  const title = transcript.current ? conversationLabel(transcript.current) : null;
+  useEffect(() => {
+    document.title = title ? `${title} - Frink Studio` : "Frink Studio";
+    return () => {
+      document.title = "Frink Studio";
+    };
+  }, [title]);
   const aui = useAui();
   const count = useAuiState((s) => s.thread.messages.length);
   // Said until the chat goes on.
@@ -155,50 +167,6 @@ function ChatInner({
         fallback={sampling.system}
         onSave={setSystem}
       />
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-raised/70 px-4 py-2.5 backdrop-blur">
-        {/* The conversation's own title, as the sidebar names it; the
-            library itself is the sidebar, not a menu up here. */}
-        <h1 className="min-w-0 max-w-[40%] truncate text-sm font-semibold tracking-tight">
-          {transcript.current ? conversationLabel(transcript.current) : "New chat"}
-        </h1>
-        {serving.synthetic ? (
-          <Badge tone="err">synthetic weights</Badge>
-        ) : null}
-        {transcript.saving ? (
-          <span className="text-2xs text-faint">saving…</span>
-        ) : null}
-        <span className="flex-1" />
-        <ContextGauge size={serving.context} onCompact={compact} />
-        <ModelSwitcher
-          active={serving.label}
-          open={modelMenu}
-          onOpenChange={setModelMenu}
-          images={images}
-          imageOn={!!imageMode}
-          onImage={(on) => setImageMode(on ? (imageMode ?? lastImageRequest()) : null)}
-        />
-        {/* Neither says anything to the image server. */}
-        {serving.gears && !imageMode ? (
-          <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
-        ) : null}
-        {imageMode ? null : (
-          <SamplingPanel
-            value={sampling}
-            onChange={setSampling}
-            onChatSystem={() => setEditSystem(true)}
-          />
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={transcript.newChat}
-          className="md:hidden"
-          title="New chat"
-        >
-          <SquarePen />
-        </Button>
-      </header>
-
       {stall ||
       transport ||
       serving.synthetic ||
@@ -206,7 +174,7 @@ function ChatInner({
       blindTo ||
       transcript.stale ||
       transcript.error ? (
-        <div className="shrink-0 space-y-2 border-b border-line bg-raised/40 px-4 py-2.5">
+        <div className="mx-auto w-full max-w-3xl shrink-0 space-y-2 px-4 pt-3">
           {transcript.stale ? (
             <Notice>
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -275,27 +243,43 @@ function ChatInner({
             imageMode: images.base ? imageMode : null,
             onImageMode: setImageMode,
             onAnswer: compactIfFull,
+            samplingChanged: changedSampling(sampling),
+            controls: (
+              <>
+                <ContextGauge size={serving.context} onCompact={compact} />
+                <ModelSwitcher
+                  active={serving.label}
+                  open={modelMenu}
+                  onOpenChange={setModelMenu}
+                  images={images}
+                  imageOn={!!imageMode}
+                  onImage={(on) => setImageMode(on ? (imageMode ?? lastImageRequest()) : null)}
+                />
+                {/* It says nothing to the image server. */}
+                {serving.gears && !imageMode ? (
+                  <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
+                ) : null}
+              </>
+            ),
             onCommand: (name) =>
               ({
                 compact,
                 model: () => setModelMenu(true),
                 new: transcript.newChat,
-                settings: () => navigate("/ui/settings"),
+                settings: () => navigate("#settings"),
                 system: () => setEditSystem(true),
               })[name](),
           }}
           note={
             system ? <ChatSystemNote text={system} onEdit={() => setEditSystem(true)} /> : null
           }
+          // Said only where the chat is not kept where one expects it.
           footer={
-            <p className="text-center text-2xs text-faint">
-              {transcript.mode === "server"
-                ? "Chats are saved on your server."
-                : transcript.mode === "local"
-                  ? (transcript.reason ??
-                    "Transcript is stored in this browser only.")
-                  : "Checking where this transcript will be stored…"}
-            </p>
+            transcript.mode === "local" ? (
+              <p className="text-center text-2xs text-faint">
+                {transcript.reason ?? "Transcript is stored in this browser only."}
+              </p>
+            ) : null
           }
         />
       </div>
@@ -312,15 +296,16 @@ export function ChatScreen() {
   // The URL is the only place that says which one is open, so the
   // address bar cannot disagree with the screen — see `lib/entry-state`.
   const { conversationId } = useParams();
-  const [saved, setSampling] = useState<Sampling>(loadSampling);
+  const saved = useSyncExternalStore(onSamplingChange, storedSampling);
   const [serving, refreshServing] = useServingModel(
     health?.health?.model?.id ?? null,
   );
   // Settled while rendering, so no message can go out in between with the
   // last model's settings.
   const sampling = settingsFor(saved, serving.modelId, DEFAULT_SAMPLING);
-  if (sampling !== saved) setSampling(sampling);
-  useEffect(() => saveSampling(sampling), [sampling]);
+  useEffect(() => {
+    if (sampling !== saved) setSampling(sampling);
+  }, [sampling, saved]);
   const [stall, setStall] = useState<string | null>(null);
   const [transport, setTransport] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -430,7 +415,6 @@ export function ChatScreen() {
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatInner
         sampling={sampling}
-        setSampling={setSampling}
         gear={gear}
         setGear={setGear}
         serving={serving}

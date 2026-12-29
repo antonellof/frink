@@ -10,7 +10,6 @@ import { ChatScreen } from "@/screens/chat";
 import { ModelsScreen } from "@/screens/models";
 import { ActivityScreen } from "@/screens/activity";
 import { ConnectScreen } from "@/screens/connect";
-import { SettingsScreen } from "@/screens/settings";
 import { connectAll } from "@/lib/mcp-servers";
 import { watchPrefs } from "@/lib/prefs";
 import { watchTheme } from "@/lib/theme";
@@ -49,7 +48,7 @@ const router = createBrowserRouter([
       { path: "ui/models", element: <ModelsScreen /> },
       { path: "ui/activity", element: <ActivityScreen /> },
       { path: "ui/connect", element: <ConnectScreen /> },
-      { path: "ui/settings", element: <SettingsScreen /> },
+      { path: "ui/settings", element: <Navigate to="/ui/chat#settings" replace /> },
       // Anything else the SPA fallback handed us is not a screen.
       { path: "*", element: <Navigate to="/ui/chat" replace /> },
     ],

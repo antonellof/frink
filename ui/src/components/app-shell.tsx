@@ -1,74 +1,40 @@
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
-import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router";
-import { BookOpen, Keyboard, PanelLeft, Settings, SquarePen, X } from "lucide-react";
-import { DOCS_URL, SCREENS } from "@/lib/screens";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { PanelLeftClose, Settings, SquarePen } from "lucide-react";
+import { ThemeButton } from "@/components/theme-controls";
+import { MOD, SCREENS } from "@/lib/screens";
 import { HealthPill } from "@/components/health-pill";
 import { ConversationRail } from "@/components/conversation-rail";
-import { FrinkWordmark } from "@/components/logo";
+import { FrinkMark } from "@/components/logo";
+import { SettingsWindow } from "@/components/settings-window";
 import { ShortcutsDialog } from "@/components/shortcuts";
-import { ThemeSwitch } from "@/components/theme-switch";
 import { useHealth } from "@/lib/use-health";
 import { useSwipe } from "@/lib/use-swipe";
 import { cn } from "@/lib/utils";
 
-/** The management screens. Chat is the sidebar's main body, and Settings
- * the gear at its foot. */
-function Nav({ onNavigate }: { onNavigate?: () => void }) {
+const ROW =
+  "group/row flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-inset [&_svg]:size-4 [&_svg]:shrink-0";
+
+/** The keys of a row, shown while it is pointed at. */
+function Keys({ children }: { children: string }) {
   return (
-    <nav aria-label="Screens" className="flex flex-col gap-0.5">
-      {SCREENS.filter((s) => s.to !== "/ui/chat" && s.to !== "/ui/settings").map(({ to, label, icon: Icon }) => (
-        <NavLink
-          key={to}
-          to={to}
-          onClick={onNavigate}
-          className={({ isActive }) =>
-            cn(
-              "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
-              isActive
-                ? "bg-inset font-medium text-ink"
-                : "text-muted hover:bg-inset/60 hover:text-fg",
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <Icon
-                className={cn(
-                  "size-4 shrink-0",
-                  isActive ? "text-ink" : "text-faint group-hover:text-muted",
-                )}
-              />
-              <span className="min-w-0 flex-1 truncate">{label}</span>
-            </>
-          )}
-        </NavLink>
-      ))}
-    </nav>
+    <kbd className="ml-auto font-sans text-xs text-faint opacity-0 group-hover/row:opacity-100 max-md:hidden">
+      {children}
+    </kbd>
   );
 }
 
 /** The one action that is not a screen: start over. Lit only on a NEW chat. */
-function NewChatLink({ onNavigate }: { onNavigate?: () => void }) {
-  const location = useLocation();
-  const { conversationId } = useParams();
-  const onNewChat = location.pathname.startsWith("/ui/chat") && !conversationId;
+function NewChatLink({ onNavigate }: { onNavigate: () => void }) {
   return (
-    <NavLink
-      to="/ui/chat"
-      onClick={onNavigate}
-      className={cn(
-        "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
-        onNewChat ? "bg-inset font-medium text-ink" : "text-fg hover:bg-inset/60",
-      )}
-    >
-      <SquarePen className="size-4 shrink-0" />
-      <span>New chat</span>
+    <NavLink to="/ui/chat" end onClick={onNavigate} className={ROW}>
+      <SquarePen />
+      New chat
+      <Keys>{`${MOD} ⇧ O`}</Keys>
     </NavLink>
   );
 }
-
-const footLink = "rounded-md p-1.5 text-faint hover:bg-inset hover:text-fg";
 
 const SIDEBAR_KEY = "frink.studio.sidebar";
 
@@ -98,6 +64,11 @@ export function AppShell() {
   const [drawer, setDrawer] = useState(false);
   const [hidden, setHidden] = useState(sidebarHidden);
   const [shortcuts, setShortcuts] = useState(false);
+  const location = useLocation();
+  // `#settings`, or `#settings/<section>`.
+  const [, open, section] = /^#(settings)(?:\/(\w+))?$/.exec(location.hash) ?? [];
+  const showSettings = (hash: string, replace = false) =>
+    navigate({ pathname: location.pathname, search: location.search, hash }, { replace });
 
   useSwipe((direction) => {
     if (!isDesktop()) setDrawer(direction === "right");
@@ -121,7 +92,7 @@ export function AppShell() {
         "/": () => setShortcuts((open) => !open),
         ",": () => {
           setDrawer(false);
-          navigate("/ui/settings");
+          if (!open) showSettings("settings");
         },
         k: () => {
           // The box has to be on screen before it can take the focus.
@@ -143,69 +114,70 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const closeDrawer = () => setDrawer(false);
+  const logo = (label: string, onClick: () => void) => (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-inset"
+    >
+      <FrinkMark className="size-5" />
+    </button>
+  );
   const sidebar = (
-    <div className="flex h-full flex-col gap-3 p-3">
-      <div className="flex items-center justify-between px-1 pt-1">
-        <FrinkWordmark />
+    <>
+      <div className="flex items-center justify-between px-1">
+        <span className="grid size-9 place-items-center">
+          <FrinkMark className="size-5" />
+        </span>
         <button
           type="button"
-          onClick={() => setDrawer(false)}
-          className="rounded-md p-1 text-faint hover:bg-inset hover:text-fg md:hidden"
-          aria-label="Close navigation"
+          onClick={isDesktop() ? toggleSidebar : closeDrawer}
+          aria-label="Close the sidebar"
+          title={`Close the sidebar (${MOD} ⇧ S)`}
+          className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-inset"
         >
-          <X className="size-4" />
-        </button>
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          className="hidden rounded-md p-1 text-faint hover:bg-inset hover:text-fg md:block"
-          aria-label="Hide the sidebar"
-          title="Hide the sidebar"
-        >
-          <PanelLeft className="size-4" />
+          <PanelLeftClose className="size-4" />
         </button>
       </div>
-      <NewChatLink onNavigate={() => setDrawer(false)} />
-      <Nav onNavigate={() => setDrawer(false)} />
-      <div className="border-t border-line" />
-      <ConversationRail onNavigate={() => setDrawer(false)} />
-      <div className="mt-auto space-y-2 border-t border-line pt-3">
-        <HealthPill state={health} />
-        <div className="flex items-center gap-0.5">
-          <ThemeSwitch />
-          <span className="flex-1" />
-          <a
-            href={DOCS_URL}
-            target="_blank"
-            rel="noreferrer"
-            className={footLink}
-            aria-label="Documentation"
-            title="Documentation"
-          >
-            <BookOpen className="size-4" />
-          </a>
+      <div className="mt-4 px-2">
+        <NewChatLink onNavigate={closeDrawer} />
+      </div>
+      <ConversationRail onNavigate={closeDrawer} />
+      <nav aria-label="Screens" className="px-2 pt-2">
+        {SCREENS.filter((s) => s.to !== "/ui/chat").map(({ to, label, icon: Icon }) => (
           <NavLink
-            to="/ui/settings"
-            onClick={() => setDrawer(false)}
-            className={({ isActive }) => cn(footLink, isActive && "bg-inset text-ink")}
-            aria-label="Settings"
-            title="Settings"
+            key={to}
+            to={to}
+            onClick={closeDrawer}
+            className={({ isActive }) => cn(ROW, isActive && "bg-inset")}
           >
-            <Settings className="size-4" />
+            <Icon />
+            {label}
           </NavLink>
+        ))}
+        <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setShortcuts(true)}
-            className="hidden rounded-md p-1.5 text-faint hover:bg-inset hover:text-fg md:block"
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts"
+            className={ROW}
+            onClick={() => {
+              closeDrawer();
+              showSettings("settings");
+            }}
           >
-            <Keyboard className="size-4" />
+            <Settings />
+            Settings
+            <Keys>{`${MOD} ,`}</Keys>
           </button>
+          <ThemeButton />
         </div>
-      </div>
-    </div>
+        <HealthPill state={health} />
+      </nav>
+    </>
   );
+  const panel = "flex flex-col rounded-2xl border border-line bg-panel py-2 shadow-pop";
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
@@ -216,66 +188,60 @@ export function AppShell() {
         Skip to content
       </a>
 
-      {/* Desktop sidebar, or the strip that brings it back */}
+      {/* On a wide screen: the panel, or the logo that brings it back. */}
       {hidden ? (
-        <aside className="hidden w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-sunken py-3 md:flex">
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            className="rounded-md p-2 text-muted hover:bg-inset hover:text-fg"
-            aria-label="Show the sidebar"
-            title="Show the sidebar"
-          >
-            <PanelLeft className="size-4" />
-          </button>
-          <NavLink
-            to="/ui/chat"
-            end
-            className="rounded-md p-2 text-muted hover:bg-inset hover:text-fg"
-            aria-label="New chat"
-            title="New chat"
-          >
-            <SquarePen className="size-4" />
-          </NavLink>
+        <aside className="hidden w-14 shrink-0 flex-col items-center justify-between py-4 md:flex">
+          {logo("Open the sidebar", toggleSidebar)}
+          <ThemeButton />
         </aside>
       ) : (
-        <aside className="hidden w-64 shrink-0 border-r border-line bg-sunken md:block">
-          {sidebar}
-        </aside>
+        <aside className={cn(panel, "my-2 ml-2 hidden w-72 shrink-0 md:flex")}>{sidebar}</aside>
       )}
 
-      {/* Mobile drawer */}
+      {/* On a narrow one: a drawer over the page. */}
       {drawer ? (
         <div className="fixed inset-0 z-40 md:hidden">
           <button
             type="button"
-            aria-label="Close navigation"
+            aria-label="Close the sidebar"
             className="absolute inset-0 bg-black/40"
-            onClick={() => setDrawer(false)}
+            onClick={closeDrawer}
           />
-          <aside className="animate-in slide-in-from-left absolute inset-y-0 left-0 w-72 border-r border-line bg-sunken pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-pop">
+          <aside
+            className={cn(
+              panel,
+              "animate-in slide-in-from-left absolute top-[calc(0.5rem+env(safe-area-inset-top))] bottom-[calc(0.5rem+env(safe-area-inset-bottom))] left-2 w-72",
+            )}
+          >
             {sidebar}
           </aside>
         </div>
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-raised/80 px-3 backdrop-blur md:hidden">
-          <button
-            type="button"
-            onClick={() => setDrawer(true)}
-            className="rounded-md p-1.5 text-muted hover:bg-inset hover:text-fg"
-            aria-label="Open navigation"
+        <header className="flex shrink-0 items-center justify-between px-2 pt-2 md:hidden">
+          {logo("Open the sidebar", () => setDrawer(true))}
+          <NavLink
+            to="/ui/chat"
+            end
+            className="grid size-9 place-items-center rounded-full hover:bg-inset"
+            aria-label="New chat"
           >
-            <PanelLeft className="size-4" />
-          </button>
-          <FrinkWordmark />
+            <SquarePen className="size-4" />
+          </NavLink>
         </header>
 
-        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-hidden">
+        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-hidden outline-none">
           <Outlet context={health} />
         </main>
       </div>
+      <SettingsWindow
+        section={open ? (section ?? "general") : null}
+        onSection={(id) => showSettings(`settings/${id}`, true)}
+        onClose={() => showSettings("", true)}
+        loadedModel={health.health?.model?.id ?? null}
+        onShortcuts={() => setShortcuts(true)}
+      />
       <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
     </div>
   );

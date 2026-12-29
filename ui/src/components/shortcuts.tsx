@@ -1,8 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-
-const MOD = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
+import { MOD } from "@/lib/screens";
 
 /** One line per key the app answers to. The keys themselves are bound in
  * `app-shell.tsx` and in the composer. */

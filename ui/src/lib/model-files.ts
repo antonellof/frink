@@ -16,6 +16,14 @@ export function fileKindOf(entry: Pick<ModelEntry, "arch" | "path">): FileKind {
   return "model";
 }
 
+/** It turns text into vectors and writes none, so it has no speed to show. */
+export const isEmbedder = (entry: Pick<ModelEntry, "arch">) =>
+  /bert|embed/i.test(entry.arch ?? "");
+
+/** What the chat's menus offer. */
+export const canChat = (entry: Pick<ModelEntry, "arch" | "path">) =>
+  fileKindOf(entry) === "model" && !isEmbedder(entry);
+
 /** An id without its quantisation and without the word mmproj:
  * `mmproj-Qwen2-VL-2B-Q8_0` and `Qwen2-VL-2B-Q4_K_M` are one model. */
 export function modelStem(id: string): string {

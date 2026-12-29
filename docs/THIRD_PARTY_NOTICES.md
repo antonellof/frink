@@ -21,6 +21,13 @@ public specification. ggml and llama.cpp are MIT licensed:
   Copyright (c) 2023-2026 The ggml authors / Georgi Gerganov and
   contributors (llama.cpp)
 
+## Frink Studio's layout
+
+Studio's layout and greys are adapted from llama.cpp's web UI
+(`src/ui` in its repository; MIT, notice above), written again in React.
+Its code colours are those of highlight.js's GitHub themes (BSD 3-Clause,
+Copyright (c) 2006 Ivan Sagalaev).
+
 ## Hugging Face checkpoint conversion
 
 `frink-gguf`'s `hf` module reads a Hugging Face checkpoint directory as

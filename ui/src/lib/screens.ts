@@ -1,4 +1,4 @@
-import { Activity, Boxes, MessagesSquare, Plug, Settings } from "lucide-react";
+import { Activity, Boxes, MessagesSquare, Plug } from "lucide-react";
 
 export const DOCS_URL = "https://antonellof.github.io/frink/";
 
@@ -33,10 +33,7 @@ export const SCREENS = [
     icon: Plug,
     blurb: "Point a tool here",
   },
-  {
-    to: "/ui/settings",
-    label: "Settings",
-    icon: Settings,
-    blurb: "How Studio behaves",
-  },
 ] as const;
+
+/** The key the shortcuts are pressed with, as this keyboard has it. */
+export const MOD = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";

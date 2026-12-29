@@ -10,7 +10,7 @@ const SETTINGS_KEY = "frink.studio.sampling.v2";
 /** The shape whose default `maxTokens` was 512. */
 const LEGACY_SETTINGS_KEY = "frink.studio.sampling.v1";
 
-export function loadSampling(): Sampling {
+function read(): Sampling {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) return { ...DEFAULT_SAMPLING, ...JSON.parse(raw) };
@@ -28,12 +28,28 @@ export function loadSampling(): Sampling {
   }
 }
 
-export function saveSampling(value: Sampling) {
+let current: Sampling | null = null;
+const listeners = new Set<() => void>();
+
+/** What a request carries. The chat and the Settings window over it read
+ * the same one. */
+export function sampling(): Sampling {
+  return (current ??= read());
+}
+
+export function onSamplingChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function setSampling(value: Sampling) {
+  current = value;
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(value));
   } catch {
     /* quota or private browsing — the in-memory settings still apply */
   }
+  for (const listener of listeners) listener();
 }
 
 /**

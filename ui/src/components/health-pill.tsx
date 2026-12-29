@@ -77,11 +77,11 @@ export function HealthPill({ state, className }: { state: HealthState; className
       <Popover.Trigger
         aria-label="Server status — open for backend and capability detail"
         className={cn(
-          "group flex w-full items-center gap-2.5 rounded-lg border border-line bg-raised px-2.5 py-2 text-left text-xs transition-colors hover:border-line-strong hover:bg-inset",
+          "group flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-inset",
           className,
         )}
       >
-        <span className="relative grid size-2.5 shrink-0 place-items-center">
+        <span className="relative grid size-4 shrink-0 place-items-center">
           {state.health?.state === "detecting" ? (
             <span
               className={cn(
@@ -92,21 +92,9 @@ export function HealthPill({ state, className }: { state: HealthState; className
           ) : null}
           <span className={cn("size-2 rounded-full", v.dot)} />
         </span>
-        {/* The word first. A status control you have to click to find out
-            is a status control is the thing being fixed here. */}
-        <span className="min-w-0 flex-1">
-          <span className="block text-2xs leading-tight text-faint">
-            Server
-          </span>
-          <span
-            className="block truncate leading-tight font-medium"
-            aria-live="polite"
-          >
-            {v.label}
-            {v.detail ? (
-              <span className="font-normal text-faint"> · {v.detail}</span>
-            ) : null}
-          </span>
+        <span className="min-w-0 flex-1 truncate" aria-live="polite">
+          Server {v.label}
+          {v.detail ? <span className="text-faint"> · {v.detail}</span> : null}
         </span>
         <ChevronDown className="size-3.5 shrink-0 text-faint transition-transform group-data-[state=open]:rotate-180" />
       </Popover.Trigger>

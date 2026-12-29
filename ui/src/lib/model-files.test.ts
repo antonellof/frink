@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ModelEntry } from "./api.ts";
-import { fileKindOf, loadBody, modelStem, projectorFor, servedLabel } from "./model-files.ts";
+import { canChat, fileKindOf, loadBody, modelStem, projectorFor, servedLabel } from "./model-files.ts";
 
 const entry = (id: string, arch: string | null, path = `/m/${id}.gguf`): ModelEntry => ({
   id,
@@ -56,4 +56,11 @@ test("the serving model is called by its file, not by a hash inside it", () => {
   assert.equal(servedLabel(hash, "C:\\m\\big-00001-of-00003.gguf"), "big");
   assert.equal(servedLabel("m", undefined), "m");
   assert.equal(servedLabel("m", ""), "m");
+});
+
+test("a model that only embeds is not offered for a chat", () => {
+  const can = (arch: string | null, path = "/m/a.gguf") => canChat({ arch, path });
+  assert.ok(can("llama"));
+  assert.ok(can(null, "/m/checkpoint"));
+  for (const arch of ["bert", "nomic-bert", "gemma-embedding", "clip", null]) assert.ok(!can(arch), `${arch}`);
 });
