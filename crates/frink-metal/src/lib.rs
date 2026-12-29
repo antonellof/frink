@@ -88,6 +88,9 @@ pub mod q3_k;
 mod k_quant_check;
 
 #[cfg(feature = "metal")]
+mod argmax;
+
+#[cfg(feature = "metal")]
 pub mod attn;
 
 /// IQ4_NL and MXFP4: the two 32-element codebook formats, one body.

@@ -163,7 +163,7 @@ fn every_gather_matches_the_cpu_dequant() {
             let w = blocks(kind, ROWS * n_blocks, bb, 17 + i as u32);
             for row in [0usize, 1, 3, ROWS - 1] {
                 let want = cpu_dequant(kind, &w[row * row_bytes..(row + 1) * row_bytes]);
-                let got = launch_get_rows(kind, &w, ROWS, row_bytes, cols, row).unwrap();
+                let got = launch_get_rows(kind, &w, ROWS, row_bytes, cols, &[row as u32]).unwrap();
                 assert_eq!(got.len(), want.len());
                 for (j, (&g, &c)) in got.iter().zip(&want).enumerate() {
                     let err = (g - c).abs();
@@ -179,5 +179,24 @@ fn every_gather_matches_the_cpu_dequant() {
             "get_rows {}: max |metal - cpu| = {worst:e}",
             kind.kind_name()
         );
+    }
+}
+
+/// Rows gathered together are the rows gathered one at a time, in the
+/// order asked for and with one of them asked for twice.
+///
+/// Sabotage: read `row_ids[0]` for every row; red.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn rows_gathered_together_are_the_rows_gathered_alone() {
+    const ROWS: usize = 7;
+    for kind in EmbdKind::ALL {
+        let (_, _, bb, be, _) = crate::gpu::matvec_launch_meta(kind.kind_name()).unwrap();
+        let (row_bytes, cols) = (3 * bb, 3 * be);
+        let w = blocks(kind, ROWS * 3, bb, 29);
+        let gather = |ids: &[u32]| launch_get_rows(kind, &w, ROWS, row_bytes, cols, ids).unwrap();
+        let ids = [6, 0, 3, 3, 1];
+        let alone: Vec<f32> = ids.iter().flat_map(|&id| gather(&[id])).collect();
+        assert!(gather(&ids) == alone, "{kind:?}");
     }
 }

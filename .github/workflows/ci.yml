@@ -219,18 +219,20 @@ jobs:
       - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages -- --ignored
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
-      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps -- --ignored
       # The batch's lanes over a quantized KV store, which is read back
       # through one scratch and picked once per process.
       - run: |
           for ctk in q8_0 q4_0; do
-            FRINK_CTK=$ctk cargo test --release -p frink-models --features metal --test metal_multi_seq -- --ignored
+            FRINK_CTK=$ctk cargo test --release -p frink-models --features metal --test metal_multi_seq --test metal_greedy_steps -- --ignored
           done
       # The delta net's kernels, the fused layers and the state-space
       # prefill against the host's code. These are unit tests of the
       # library, which no `--test` list above reaches (#927).
       - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill inkling2::metal gemma4_metal metal_kv
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
+      # Steps launched before the last one's tokens are read (#1083).
+      - run: cargo test -p frink-server --features metal --lib batch::tests::ahead -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
       # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,

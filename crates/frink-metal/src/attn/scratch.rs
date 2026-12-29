@@ -43,7 +43,6 @@ static DECODE_SCRATCH: Mutex<Option<DecodeScratch>> = Mutex::new(None);
 /// Same residency idea as [`DecodeScratch`], sized for a batch.
 pub(super) struct PrefillScratch {
     pub(super) h: Retained<ProtocolObject<dyn MTLBuffer>>,
-    pub(super) x: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) x2: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) q: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) k: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -63,7 +62,8 @@ pub(super) struct PrefillScratch {
     max_gate_cap: usize,
 }
 
-// SAFETY: gated by PREFILL_SCRATCH mutex; one encode at a time.
+// SAFETY: each is behind a mutex (PREFILL_SCRATCH, or the greedy step's own
+// in `super::greedy_step`); one encode at a time.
 unsafe impl Send for PrefillScratch {}
 
 static PREFILL_SCRATCH: Mutex<Option<PrefillScratch>> = Mutex::new(None);
@@ -363,28 +363,24 @@ fn half_act_halves(caps: &PrefillScratchCaps) -> usize {
     ActPlane::halves(caps.batch, width)
 }
 
-pub(super) fn borrow_prefill_scratch(
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    caps: PrefillScratchCaps,
-) -> Result<std::sync::MutexGuard<'static, Option<PrefillScratch>>, MetalError> {
-    let mut guard = PREFILL_SCRATCH.lock().unwrap();
-    let fits = match guard.as_ref() {
-        Some(s) => {
-            s.batch_cap >= caps.batch
-                && s.hidden_cap >= caps.hidden
-                && s.max_q_cap >= caps.max_q
-                && s.max_kv_cap >= caps.max_kv
-                && s.max_gate_cap >= caps.max_gate
-                && s.half_act_cap >= half_act_halves(&caps)
-        }
-        None => false,
-    };
-    if !fits {
+impl PrefillScratch {
+    pub(super) fn fits(&self, caps: &PrefillScratchCaps) -> bool {
+        self.batch_cap >= caps.batch
+            && self.hidden_cap >= caps.hidden
+            && self.max_q_cap >= caps.max_q
+            && self.max_kv_cap >= caps.max_kv
+            && self.max_gate_cap >= caps.max_gate
+            && self.half_act_cap >= half_act_halves(caps)
+    }
+
+    pub(super) fn alloc(
+        device: &Retained<ProtocolObject<dyn MTLDevice>>,
+        caps: &PrefillScratchCaps,
+    ) -> Result<Self, MetalError> {
         let bh = caps.batch * caps.hidden;
-        let half_cap = half_act_halves(&caps);
-        *guard = Some(PrefillScratch {
+        let half_cap = half_act_halves(caps);
+        Ok(PrefillScratch {
             h: alloc_f32_buffer(device, bh)?,
-            x: alloc_f32_buffer(device, bh)?,
             x2: alloc_f32_buffer(device, bh)?,
             q: alloc_f32_buffer(device, caps.batch * caps.max_q)?,
             k: alloc_f32_buffer(device, caps.batch * caps.max_kv)?,
@@ -404,7 +400,17 @@ pub(super) fn borrow_prefill_scratch(
             max_q_cap: caps.max_q,
             max_kv_cap: caps.max_kv,
             max_gate_cap: caps.max_gate,
-        });
+        })
+    }
+}
+
+pub(super) fn borrow_prefill_scratch(
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    caps: PrefillScratchCaps,
+) -> Result<std::sync::MutexGuard<'static, Option<PrefillScratch>>, MetalError> {
+    let mut guard = PREFILL_SCRATCH.lock().unwrap();
+    if !guard.as_ref().is_some_and(|s| s.fits(&caps)) {
+        *guard = Some(PrefillScratch::alloc(device, &caps)?);
     }
     Ok(guard)
 }

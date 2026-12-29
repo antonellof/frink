@@ -146,6 +146,12 @@ impl AbortInbox {
             .insert(id);
     }
 
+    /// Whether a cancellation waits for the next step boundary.
+    pub(super) fn is_empty(&self) -> bool {
+        let pending = self.pending.lock();
+        pending.unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
     /// Takes everything pending. Worker thread, at a step boundary.
     pub(super) fn drain(&self) -> HashSet<AbortId> {
         std::mem::take(&mut *self.pending.lock().unwrap_or_else(|p| p.into_inner()))

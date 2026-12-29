@@ -86,19 +86,13 @@ pub struct StackLane<'a> {
     pub rows: usize,
 }
 
-struct PrefillScratchView<'a> {
-    h: &'a ProtocolObject<dyn MTLBuffer>,
-    x: &'a ProtocolObject<dyn MTLBuffer>,
-    x2: &'a ProtocolObject<dyn MTLBuffer>,
-    q: &'a ProtocolObject<dyn MTLBuffer>,
-    k: &'a ProtocolObject<dyn MTLBuffer>,
-    v: &'a ProtocolObject<dyn MTLBuffer>,
-    attn: &'a ProtocolObject<dyn MTLBuffer>,
-    o: &'a ProtocolObject<dyn MTLBuffer>,
-    gate: &'a ProtocolObject<dyn MTLBuffer>,
-    up: &'a ProtocolObject<dyn MTLBuffer>,
-    down: &'a ProtocolObject<dyn MTLBuffer>,
-    half_act: &'a ProtocolObject<dyn MTLBuffer>,
+impl StackLane<'_> {
+    /// Its rows are in its KV, or will be before anything reads them.
+    pub(super) fn advance(&mut self) {
+        for kv in self.kvs.iter_mut() {
+            kv.seq_len += self.rows;
+        }
+    }
 }
 
 struct PrefillDenseLayerResident {
@@ -198,7 +192,7 @@ fn encode_prefill_dense_layer(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     layer: &PrefillDenseLayerMetal<'_>,
     resident: &PrefillDenseLayerResident,
-    scratch: &PrefillScratchView<'_>,
+    scratch: &PrefillScratch,
     lanes: &[AttnLane<'_>],
     n_heads: usize,
     batch: usize,
@@ -219,18 +213,17 @@ fn encode_prefill_dense_layer(
     let n_kv_heads = kv.n_kv_heads;
     let head_dim = kv.head_dim;
     let own_kv = layer.kv.own().zip(resident.kv_w.as_ref());
-    let h_buf = scratch.h;
-    let _x_buf = scratch.x;
-    let x2_buf = scratch.x2;
-    let q_buf = scratch.q;
-    let k_buf = scratch.k;
-    let v_buf = scratch.v;
-    let attn_buf = scratch.attn;
-    let o_buf = scratch.o;
-    let gate_buf = scratch.gate;
-    let up_buf = scratch.up;
-    let down_buf = scratch.down;
-    let half_act = scratch.half_act;
+    let h_buf = &*scratch.h;
+    let x2_buf = &*scratch.x2;
+    let q_buf = &*scratch.q;
+    let k_buf = &*scratch.k;
+    let v_buf = &*scratch.v;
+    let attn_buf = &*scratch.attn;
+    let o_buf = &*scratch.o;
+    let gate_buf = &*scratch.gate;
+    let up_buf = &*scratch.up;
+    let down_buf = &*scratch.down;
+    let half_act = &*scratch.half_act;
     let act = ActPlane::new(half_act, batch);
 
     // attn_norm: h → the activation plane, as half where only the GEMM
@@ -580,6 +573,220 @@ fn check_lanes(
     Ok(())
 }
 
+/// A run of layers over one batch: what every launch of it checks and
+/// encodes, whatever feeds its first layer and reads its last.
+pub(super) struct StackRun<'a> {
+    pub(super) layers: &'a [PrefillDenseLayerMetal<'a>],
+    pub(super) n_heads: usize,
+    pub(super) batch: usize,
+    pub(super) rope_layout: MetalRope,
+    pub(super) rms_eps: f32,
+    pub(super) gelu_ffn: bool,
+    pub(super) attn_softcap: Option<f32>,
+    pub(super) ple: Option<&'a PleInputMetal<'a, PrefillMatMetal<'a>>>,
+}
+
+impl StackRun<'_> {
+    pub(super) fn hidden_dim(&self) -> usize {
+        self.layers[0].attn_norm_w.len()
+    }
+
+    /// The scratch the run needs. `Err` for a batch the lanes have no room
+    /// for; panics on shapes that do not fit together.
+    pub(super) fn check(
+        &self,
+        lanes: &[StackLane<'_>],
+        positions: &RopePositions<'_>,
+    ) -> Result<PrefillScratchCaps, MetalError> {
+        let (layers, batch, ple) = (self.layers, self.batch, self.ple);
+        // One row is one request's step in a continuous batch. A single
+        // sequence's own decode step has its own launch
+        // (`crate::few_row::takes_batch`, which its callers ask).
+        assert!(batch > 0);
+        assert!(!layers.is_empty());
+        check_lanes(lanes, batch, positions)?;
+        // The shape of every lane's caches.
+        let kvs = &*lanes[0].kvs;
+        let hidden_dim = self.hidden_dim();
+        let owned = crate::decode_dense::check_layer_kv(
+            layers.iter().map(|l| (l.kv, l.extras.touches_kv())),
+            kvs.len(),
+        );
+        assert!(
+            owned.iter().all(|o| *o),
+            "a KV slot no layer of this stack writes"
+        );
+        if let Some(p) = ple {
+            p.check(batch, p.model_proj.rows());
+        }
+        for layer in layers.iter() {
+            let kv = &kvs[layer.kv.slot()];
+            let (head_dim, n_kv_heads) = (kv.head_dim, kv.n_kv_heads);
+            assert_eq!(layer.attn_norm_w.len(), hidden_dim);
+            assert_eq!(layer.ffn_norm_w.len(), hidden_dim);
+            assert_eq!(layer.q.rows, self.n_heads * head_dim);
+            if let Some((k, v)) = layer.kv.own() {
+                assert_eq!(k.rows, n_kv_heads * head_dim);
+                assert_eq!(v.rows, n_kv_heads * head_dim);
+            }
+            if layer.per_layer.is_some() {
+                assert!(ple.is_some(), "a per-layer gate with no PLE plane");
+            }
+            assert_eq!(layer.o.rows, hidden_dim);
+            assert_eq!(layer.ffn.hidden_out_rows(), hidden_dim);
+            if let PrefillFfnMetal::Dense { gate, up, .. } = &layer.ffn {
+                assert_eq!(gate.rows, up.rows);
+            }
+            if let PrefillFfnMetal::Moe(moe) = &layer.ffn {
+                if !moe.is_supported() {
+                    return Err(MetalError::CommandFailed);
+                }
+            }
+            assert_freq_factors_len(
+                layer.rope.and_then(|r| r.freq_factors).map(|f| &f[..]),
+                self.rope_layout,
+                head_dim,
+            );
+        }
+        let max_gate = layers
+            .iter()
+            .map(|l| {
+                l.ffn
+                    .ffn_rows()
+                    .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows()))
+            })
+            .max()
+            .unwrap();
+        Ok(PrefillScratchCaps {
+            batch,
+            hidden: hidden_dim,
+            max_q: layers.iter().map(|l| l.q.rows).max().unwrap(),
+            max_kv: layers
+                .iter()
+                .filter_map(|l| l.kv.own().map(|(k, v)| k.rows.max(v.rows)))
+                .max()
+                .unwrap_or(1),
+            max_gate,
+        })
+    }
+
+    /// `positions` on the device, and the pipelines of the run's shape.
+    pub(super) fn prepare(
+        &self,
+        device: &Retained<ProtocolObject<dyn MTLDevice>>,
+        kvs: &[MetalKvBuffers],
+        positions: RopePositions<'_>,
+    ) -> Result<ResidentPositions, MetalError> {
+        let (layers, batch) = (self.layers, self.batch);
+        // One band table for the run: embedding rows ride a stack of one
+        // head width only (no such stack has two; Gemma-4's takes no image).
+        let n_bands = rope_bands(self.rope_layout, kvs[0].head_dim);
+        if !matches!(positions, RopePositions::Run(_))
+            && kvs
+                .iter()
+                .any(|kv| rope_bands(self.rope_layout, kv.head_dim) != n_bands)
+        {
+            return Err(MetalError::CommandFailed);
+        }
+        let positions = positions.upload(device, batch, n_bands)?;
+        let hidden_dim = self.hidden_dim();
+        let first_kv = &kvs[layers[0].kv.slot()];
+        let mut graph = metal_graph();
+        if !graph.prefill_pipelines_warmed() {
+            graph.warm_prefill_pipelines(
+                device,
+                PrefillWarmParams {
+                    layer: &layers[0],
+                    rope_layout: self.rope_layout,
+                    head_dim: first_kv.head_dim as u32,
+                    gelu_ffn: self.gelu_ffn,
+                    kv_dtype: first_kv.dtype,
+                },
+            )?;
+        }
+        graph.prefill.note_stack(PrefillStackCbKey {
+            start_layer: layers[0].layer_idx,
+            depth: layers.len() as u32,
+            batch: batch as u32,
+            hidden: hidden_dim as u32,
+        });
+        for layer in layers {
+            graph.prefill.note(PrefillCbKey {
+                layer: layer.layer_idx,
+                batch: batch as u32,
+                hidden: hidden_dim as u32,
+                ffn: layer.ffn.ffn_rows() as u32,
+                q_rows: layer.q.rows as u32,
+            });
+        }
+        Ok(positions)
+    }
+
+    /// Every layer, from the rows in `scratch.h` to the stream after the
+    /// last one, in place.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_layers(
+        &self,
+        encoder: &mut Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+        spans: &mut crate::kernel_timing::SpanClock,
+        cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
+        mrs: &mut MemRanges,
+        device: &Retained<ProtocolObject<dyn MTLDevice>>,
+        scratch: &PrefillScratch,
+        lanes: &[StackLane<'_>],
+        positions: &ResidentPositions,
+        ple_scratch: Option<&crate::ple::PleScratch>,
+    ) -> Result<(), MetalError> {
+        let hidden_dim = self.hidden_dim();
+        for layer in self.layers {
+            let mut first = 0;
+            let attn_lanes: Vec<AttnLane<'_>> = lanes
+                .iter()
+                .map(|lane| {
+                    let at = first;
+                    first += lane.rows;
+                    AttnLane {
+                        kv: &lane.kvs[layer.kv.slot()],
+                        first: at,
+                        rows: lane.rows,
+                    }
+                })
+                .collect();
+            let resident = resident_prefill_dense_layer(device, layer, hidden_dim)?;
+            // Per layer, cached on (pointer, len) -- see the same comment in
+            // `launch_decode_dense_stack`.
+            let ff = match layer.rope.and_then(|r| r.freq_factors) {
+                Some(ff) => Some(resident_f32_shared(device, ff)?),
+                None => None,
+            };
+            encode_prefill_dense_layer(
+                encoder,
+                spans,
+                cmd_buf,
+                mrs,
+                device,
+                layer,
+                &resident,
+                scratch,
+                &attn_lanes,
+                self.n_heads,
+                self.batch,
+                hidden_dim,
+                self.rope_layout,
+                layer
+                    .rope
+                    .map(|r| (r.theta, ff.as_ref().map(|b| b.buffer.as_ref()))),
+                positions.encoded(),
+                self.rms_eps,
+                self.gelu_ffn,
+                self.attn_softcap,
+                self.ple.zip(ple_scratch),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Consecutive dense prefill layers in **one** command buffer, over a
 /// prompt's rows or rows of several sequences ([`StackLane`]). Everything but the KV append and
 /// the attention runs over the whole batch at once.
@@ -605,92 +812,27 @@ pub fn launch_prefill_dense_stack(
     attn_softcap: Option<f32>,
     ple: Option<&PleInputMetal<'_, PrefillMatMetal<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
-    // One row is one request's step in a continuous batch. A single
-    // sequence's own decode step has its own launch
-    // (`crate::few_row::takes_batch`, which its callers ask).
-    assert!(batch > 0);
-    assert!(!layers.is_empty());
-    check_lanes(lanes, batch, &positions)?;
-    // The shape of every lane's caches.
-    let kvs = &*lanes[0].kvs;
-
-    let hidden_dim = layers[0].attn_norm_w.len();
+    let run = StackRun {
+        layers,
+        n_heads,
+        batch,
+        rope_layout,
+        rms_eps,
+        gelu_ffn,
+        attn_softcap,
+        ple,
+    };
+    let caps = run.check(lanes, &positions)?;
+    let hidden_dim = run.hidden_dim();
     assert_eq!(hidden.len(), batch * hidden_dim);
-    let owned = crate::decode_dense::check_layer_kv(
-        layers.iter().map(|l| (l.kv, l.extras.touches_kv())),
-        kvs.len(),
-    );
-    assert!(
-        owned.iter().all(|o| *o),
-        "a KV slot no layer of this stack writes"
-    );
-    if let Some(p) = ple {
-        p.check(batch, p.model_proj.rows());
-    }
-    for layer in layers.iter() {
-        let kv = &kvs[layer.kv.slot()];
-        let (head_dim, n_kv_heads) = (kv.head_dim, kv.n_kv_heads);
-        assert_eq!(layer.attn_norm_w.len(), hidden_dim);
-        assert_eq!(layer.ffn_norm_w.len(), hidden_dim);
-        assert_eq!(layer.q.rows, n_heads * head_dim);
-        if let Some((k, v)) = layer.kv.own() {
-            assert_eq!(k.rows, n_kv_heads * head_dim);
-            assert_eq!(v.rows, n_kv_heads * head_dim);
-        }
-        if layer.per_layer.is_some() {
-            assert!(ple.is_some(), "a per-layer gate with no PLE plane");
-        }
-        assert_eq!(layer.o.rows, hidden_dim);
-        assert_eq!(layer.ffn.hidden_out_rows(), hidden_dim);
-        if let PrefillFfnMetal::Dense { gate, up, .. } = &layer.ffn {
-            assert_eq!(gate.rows, up.rows);
-        }
-        if let PrefillFfnMetal::Moe(moe) = &layer.ffn {
-            if !moe.is_supported() {
-                return Err(MetalError::CommandFailed);
-            }
-        }
-        assert_freq_factors_len(
-            layer.rope.and_then(|r| r.freq_factors).map(|f| &f[..]),
-            rope_layout,
-            head_dim,
-        );
-    }
-
-    let max_q = layers.iter().map(|l| l.q.rows).max().unwrap();
-    let max_kv = layers
-        .iter()
-        .filter_map(|l| l.kv.own().map(|(k, v)| k.rows.max(v.rows)))
-        .max()
-        .unwrap_or(1);
-    let max_gate = layers
-        .iter()
-        .map(|l| {
-            l.ffn
-                .ffn_rows()
-                .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows()))
-        })
-        .max()
-        .unwrap();
-    let head_dim = kvs[layers[0].kv.slot()].head_dim;
 
     let timing = std::env::var_os("FRINK_METAL_MM_TIMING").is_some();
     let t_setup = std::time::Instant::now();
 
     let shared = shared_metal()?;
     let device = &shared.device;
-    let queue = &shared.queue;
 
-    let scratch_guard = borrow_prefill_scratch(
-        device,
-        PrefillScratchCaps {
-            batch,
-            hidden: hidden_dim,
-            max_q,
-            max_kv,
-            max_gate,
-        },
-    )?;
+    let scratch_guard = borrow_prefill_scratch(device, caps)?;
     let scratch = scratch_guard.as_ref().expect("prefill scratch ensured");
     copy_f32_into(&scratch.h, hidden);
     // Held to the end of the call: the plane is read by every layer.
@@ -705,77 +847,14 @@ pub fn launch_prefill_dense_stack(
     if let (Some(p), Some(sc)) = (ple, ple_scratch) {
         p.upload_tok(sc);
     }
-
-    let scratch_view = PrefillScratchView {
-        h: &scratch.h,
-        x: &scratch.x,
-        x2: &scratch.x2,
-        q: &scratch.q,
-        k: &scratch.k,
-        v: &scratch.v,
-        attn: &scratch.attn,
-        o: &scratch.o,
-        gate: &scratch.gate,
-        up: &scratch.up,
-        down: &scratch.down,
-        half_act: &scratch.half_act,
-    };
-
-    // Per layer, cached on (pointer, len) -- see the same comment in
-    // `launch_decode_dense_stack`.
-    let ff_resident = layers
-        .iter()
-        .map(|l| match l.rope.and_then(|r| r.freq_factors) {
-            Some(ff) => resident_f32_shared(device, ff).map(Some),
-            None => Ok(None),
-        })
-        .collect::<Result<Vec<_>, MetalError>>()?;
-    // One band table for the run: embedding rows ride a stack of one
-    // head width only (no such stack has two; Gemma-4's takes no image).
-    let n_bands = rope_bands(rope_layout, kvs[0].head_dim);
-    if !matches!(positions, RopePositions::Run(_))
-        && kvs
-            .iter()
-            .any(|kv| rope_bands(rope_layout, kv.head_dim) != n_bands)
-    {
-        return Err(MetalError::CommandFailed);
-    }
-    let positions = positions.upload(device, batch, n_bands)?;
-
-    {
-        let mut graph = metal_graph();
-        if !graph.prefill_pipelines_warmed() {
-            graph.warm_prefill_pipelines(
-                device,
-                PrefillWarmParams {
-                    layer: &layers[0],
-                    rope_layout,
-                    head_dim: head_dim as u32,
-                    gelu_ffn,
-                    kv_dtype: kvs[layers[0].kv.slot()].dtype,
-                },
-            )?;
-        }
-        graph.prefill.note_stack(PrefillStackCbKey {
-            start_layer: layers[0].layer_idx,
-            depth: layers.len() as u32,
-            batch: batch as u32,
-            hidden: hidden_dim as u32,
-        });
-        for layer in layers {
-            graph.prefill.note(PrefillCbKey {
-                layer: layer.layer_idx,
-                batch: batch as u32,
-                hidden: hidden_dim as u32,
-                ffn: layer.ffn.ffn_rows() as u32,
-                q_rows: layer.q.rows as u32,
-            });
-        }
-    }
+    let positions = run.prepare(device, lanes[0].kvs, positions)?;
 
     let setup_us = t_setup.elapsed().as_micros();
     let clock = crate::timing::SubmitClock::start();
-    let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
+    let cmd_buf = shared
+        .queue
+        .commandBuffer()
+        .ok_or(MetalError::CommandFailed)?;
     let mut encoder = compute_encoder_concurrent(&cmd_buf)?;
     // One tracker for the whole stack: layer N+1's first dispatch only
     // barriers when it actually touches something layer N left dirty.
@@ -797,49 +876,17 @@ pub fn launch_prefill_dense_stack(
             rms_eps,
         )?;
     }
-
-    for (layer_idx, layer) in layers.iter().enumerate() {
-        let mut first = 0;
-        let attn_lanes: Vec<AttnLane<'_>> = lanes
-            .iter()
-            .map(|lane| {
-                let at = first;
-                first += lane.rows;
-                AttnLane {
-                    kv: &lane.kvs[layer.kv.slot()],
-                    first: at,
-                    rows: lane.rows,
-                }
-            })
-            .collect();
-        let resident = resident_prefill_dense_layer(device, layer, hidden_dim)?;
-        encode_prefill_dense_layer(
-            &mut encoder,
-            &mut spans,
-            &cmd_buf,
-            &mut mrs,
-            device,
-            layer,
-            &resident,
-            &scratch_view,
-            &attn_lanes,
-            n_heads,
-            batch,
-            hidden_dim,
-            rope_layout,
-            layer.rope.map(|r| {
-                (
-                    r.theta,
-                    ff_resident[layer_idx].as_ref().map(|b| b.buffer.as_ref()),
-                )
-            }),
-            positions.encoded(),
-            rms_eps,
-            gelu_ffn,
-            attn_softcap,
-            ple.zip(ple_scratch),
-        )?;
-    }
+    run.encode_layers(
+        &mut encoder,
+        &mut spans,
+        &cmd_buf,
+        &mut mrs,
+        device,
+        scratch,
+        lanes,
+        &positions,
+        ple_scratch,
+    )?;
 
     encoder.endEncoding();
     let gpu_us =
@@ -847,9 +894,7 @@ pub fn launch_prefill_dense_stack(
     spans.finish(&cmd_buf, "prefill-dense-stack", 1);
 
     for lane in lanes.iter_mut() {
-        for kv in lane.kvs.iter_mut() {
-            kv.seq_len += lane.rows;
-        }
+        lane.advance();
     }
     drop(ple_guard);
 

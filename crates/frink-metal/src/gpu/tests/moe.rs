@@ -763,3 +763,36 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         }
     }
 }
+
+/// A command buffer nobody waits for encodes over a scratch of its own, and
+/// the thread's is back afterwards, also when the encode panics.
+///
+/// Sabotage: in `with_moe_prefill_scratch`, swap nothing; red.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn a_launch_ahead_does_not_use_the_threads_moe_scratch() {
+    let device = &shared_metal().expect("metal").device;
+    let here = || {
+        TL_MOE_PREFILL.with(|cell| {
+            let cell = cell.borrow();
+            cell.as_ref().map(|s| Retained::as_ptr(&s.gate))
+        })
+    };
+    moe_prefill_scratch(device, 2, 4, 32, 32, 4).unwrap();
+    let threads = here();
+    assert!(threads.is_some());
+    let mut own = None;
+    with_moe_prefill_scratch(&mut own, || {
+        assert!(here().is_none(), "the thread's scratch is out of reach");
+        moe_prefill_scratch(device, 2, 4, 32, 32, 4).unwrap();
+    });
+    assert_eq!(here(), threads);
+    let first = own.as_ref().map(|s| Retained::as_ptr(&s.gate));
+    assert!(first.is_some() && first != threads);
+    with_moe_prefill_scratch(&mut own, || assert_eq!(here(), first));
+    let encode = std::panic::AssertUnwindSafe(|| {
+        with_moe_prefill_scratch(&mut own, || panic!("while encoding"));
+    });
+    assert!(std::panic::catch_unwind(encode).is_err());
+    assert_eq!(here(), threads);
+}

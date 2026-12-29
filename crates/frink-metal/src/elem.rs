@@ -203,56 +203,6 @@ kernel void gelu_mul_f32_to_f16(
 }
 "#;
 
-/// Parallel argmax over `n` floats (one threadgroup). Each thread scans a
-/// strided slice, then a tree-reduce keeps the first index on ties (`>`).
-/// Sequential single-thread scan of vocab (~128k) was measured to erase the
-/// gain from keeping lm_head on-GPU (llama.cpp leaves logits on device and
-/// samples without a host round-trip).
-const ARGMAX_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
-kernel void argmax_f32(
-    device const float* x [[buffer(0)]],
-    device uint* out_idx [[buffer(1)]],
-    constant uint& n [[buffer(2)]],
-    uint tid [[thread_position_in_threadgroup]],
-    uint tg [[threads_per_threadgroup]],
-    threadgroup float* sh_v [[threadgroup(0)]],
-    threadgroup uint* sh_i [[threadgroup(1)]]
-) {
-    float bv = -INFINITY;
-    uint bi = 0u;
-    for (uint i = tid; i < n; i += tg) {
-        float v = x[i];
-        if (v > bv) {
-            bv = v;
-            bi = i;
-        }
-    }
-    sh_v[tid] = bv;
-    sh_i[tid] = bi;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    for (uint stride = tg >> 1; stride > 0u; stride >>= 1) {
-        if (tid < stride) {
-            float v2 = sh_v[tid + stride];
-            uint i2 = sh_i[tid + stride];
-            float v1 = sh_v[tid];
-            uint i1 = sh_i[tid];
-            if (v2 > v1 || (v2 == v1 && i2 < i1)) {
-                sh_v[tid] = v2;
-                sh_i[tid] = i2;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (tid == 0u) {
-        out_idx[0] = sh_i[0];
-    }
-}
-"#;
-
 pub(crate) fn encode_vec_add(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
@@ -682,47 +632,6 @@ pub(crate) fn encode_gelu_mul(
     Ok(())
 }
 
-/// Encode argmax of `n` f32 values in `x` into a single `u32` at `out_idx[0]`.
-pub(crate) fn encode_argmax(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    x: &ProtocolObject<dyn MTLBuffer>,
-    out_idx: &ProtocolObject<dyn MTLBuffer>,
-    n: u32,
-) -> Result<(), MetalError> {
-    let pipe = ensure_pipeline(device, ARGMAX_KERNEL_SRC, "argmax_f32")?;
-    encoder.setComputePipelineState(&pipe.0);
-    // Power-of-two TG; 1024 covers vocab with ~128 iters/thread on Llama-3.
-    let tg = 1024u32;
-    // SAFETY: arguments bound as `crate::host_copy` says.
-    unsafe {
-        encoder.setBuffer_offset_atIndex(Some(x), 0, 0);
-        encoder.setBuffer_offset_atIndex(Some(out_idx), 0, 1);
-        let mut n_u = n;
-        encoder.setBytes_length_atIndex(
-            NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),
-            4,
-            2,
-        );
-        encoder.setThreadgroupMemoryLength_atIndex((tg as usize) * 4, 0);
-        encoder.setThreadgroupMemoryLength_atIndex((tg as usize) * 4, 1);
-    }
-    dispatch_counted(
-        encoder,
-        MTLSize {
-            width: 1,
-            height: 1,
-            depth: 1,
-        },
-        MTLSize {
-            width: tg as usize,
-            height: 1,
-            depth: 1,
-        },
-    );
-    Ok(())
-}
-
 /// Front-load elementwise pipelines used by [`crate::attn::launch_prefill_dense_layer`].
 pub(crate) fn warm_prefill_elem_pipelines(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
@@ -917,65 +826,5 @@ pub(crate) mod tests {
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);
         assert_eq!(read_f32(&buf, n), x, "a cap of 0 applies nothing");
-    }
-
-    #[test]
-    #[ignore = "needs a real Metal GPU"]
-    fn argmax_matches_host_including_ties() {
-        let shared = shared_metal().expect("metal");
-        let device = &shared.device;
-        // Unique max at index 7; then a tie at 2 and 9 (first wins).
-        let mut x: Vec<f32> = (0..128).map(|i| (i as f32 * 0.13).sin()).collect();
-        x[7] = 100.0;
-        let host = x
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .map(|(i, _)| i)
-            .unwrap();
-        assert_eq!(host, 7);
-
-        let x_buf = upload(device, &x).unwrap();
-        let idx_buf = alloc(device, 1).unwrap();
-        let cmd = shared.queue.commandBuffer().unwrap();
-        let enc = cmd.computeCommandEncoder().unwrap();
-        encode_argmax(&enc, device, &x_buf, &idx_buf, x.len() as u32).unwrap();
-        enc.endEncoding();
-        cmd.commit();
-        crate::dispatch::wait_counted(&cmd);
-        let gpu = crate::host_copy::read::<u32>(&idx_buf, 1)[0] as usize;
-        assert_eq!(gpu, host);
-
-        x[7] = 0.0;
-        x[2] = 50.0;
-        x[9] = 50.0;
-        // Match Metal/`>` scan (first index wins). Rust `Iterator::max_by`
-        // on Equal keeps the later element — do not use it for the oracle.
-        let mut host_tie = 0usize;
-        let mut best = f32::NEG_INFINITY;
-        for (i, &v) in x.iter().enumerate() {
-            if v > best {
-                best = v;
-                host_tie = i;
-            }
-        }
-        assert_eq!(host_tie, 2);
-        let x_buf = upload(device, &x).unwrap();
-        // Shared-mode upload must be visible to the host immediately.
-        let uploaded = read_f32(&x_buf, x.len());
-        assert_eq!(uploaded[2], 50.0);
-        assert_eq!(uploaded[9], 50.0);
-        let cmd = shared.queue.commandBuffer().unwrap();
-        let enc = cmd.computeCommandEncoder().unwrap();
-        encode_argmax(&enc, device, &x_buf, &idx_buf, x.len() as u32).unwrap();
-        enc.endEncoding();
-        cmd.commit();
-        crate::dispatch::wait_counted(&cmd);
-        let gpu = crate::host_copy::read::<u32>(&idx_buf, 1)[0] as usize;
-        assert_eq!(
-            gpu, host_tie,
-            "gpu={gpu} host={host_tie}; x[2]={} x[9]={}",
-            x[2], x[9]
-        );
     }
 }

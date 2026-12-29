@@ -40,6 +40,7 @@ mod fused_view;
 pub(crate) mod gate_ahead;
 #[cfg(feature = "metal")]
 mod gdn_prefill;
+mod greedy_steps;
 mod host_attention;
 mod hrm_streams;
 pub mod kv_window;
@@ -84,6 +85,7 @@ use crate::norm::NormOp;
 
 pub(crate) use attn_block::KvStep;
 pub use embd_rows::{EmbdPositions, EmbeddingRowSpec, RowAttention, RowLayout};
+pub use greedy_steps::{GreedyRun, StepFailed};
 pub use kv_window::{KvWindowPolicy, KV_WINDOW_ENV};
 pub use layer_taps::{LayerTapError, TappedBatch, FINAL_NORM_TAP};
 pub use multi_seq::{LaneRows, MultiSeqKv};

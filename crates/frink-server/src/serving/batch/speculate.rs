@@ -296,7 +296,7 @@ pub(super) fn discard(slot: &mut Slot, decoder: &Decoder, draft: &[usize]) {
 }
 
 /// Drops every row past the first `rows`.
-fn truncate(kv: &mut RowKv, decoder: &Decoder, rows: CacheRows) {
+pub(super) fn truncate(kv: &mut RowKv, decoder: &Decoder, rows: CacheRows) {
     match kv {
         // With the device's copy, which may hold rows the host does not.
         RowKv::Contiguous(caches) => decoder.truncate_kv(caches, rows.0),

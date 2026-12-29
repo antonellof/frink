@@ -30,6 +30,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   token's text, matching stop strings and sending it used to happen before each
   step, with the device idle. The answers are the same; `FRINK_CB_OVERLAP=0`
   puts it back.
+- **On Metal the batch launches a step before it has read the last one's
+  tokens** (#1083). The final norm, the head and the greedy choice now run in
+  the batch's own command buffer. This holds when every request in the batch is
+  greedy with nothing that reads or changes the logits, and nothing drafts, so
+  it needs `--spec-type none`; other steps run as before. A command buffer that
+  fails is reported by name and its step is run again. The answers are the
+  same, `FRINK_CB_OVERLAP=0` turns it off, and speed is not measured yet.
 - **The continuous batch decodes on the GPU on a Mac** (#1081). With `-np` or
   `-cb`, a step is one Metal command buffer for all the requests in it, each
   over its own KV on the device. It used to bring every request's KV to the

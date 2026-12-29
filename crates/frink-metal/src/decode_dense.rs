@@ -7,13 +7,14 @@
 //! and changed in full. Per-token GPU/host accounting is in
 //! `crate::timing::gpu_timing_note` and `crate::mem_ranges`.
 
+use crate::argmax::encode_argmax;
 use crate::attn::{
     assert_freq_factors_len, borrow_decode_scratch, copy_f32_into, encode_attn_extras,
     encode_gqa_with_kv, encode_kv_store_append, encode_rope, resident_attn_extras, LayerRope,
     MetalKvBuffers, MetalRope, RopeTarget, ScratchCaps,
 };
-use crate::elem::{encode_argmax, encode_gelu_mul, encode_scale, encode_silu_mul, encode_vec_add};
-use crate::embd::{encode_get_rows, EmbdKind};
+use crate::elem::{encode_gelu_mul, encode_scale, encode_silu_mul, encode_vec_add};
+use crate::embd::{encode_get_rows, EmbdKind, RowIds};
 use crate::gpu::{
     compute_encoder_concurrent, encode_matvec, resident_f32_shared, resident_weight_buffer,
     shared_metal, MatvecLaunch, MetalError,
@@ -574,7 +575,7 @@ pub fn launch_decode_dense_stack(
             h_buf,
             e.row_bytes as u32,
             e.n_cols as u32,
-            e.token_id as u32,
+            RowIds::One(e.token_id as u32),
         )?;
         mrs.end_op(&[], &[h_buf]);
         Some(w)
@@ -1101,7 +1102,7 @@ pub fn launch_decode_dense_stack(
             if argmax_only {
                 spans.span(&cmd_buf, &mut encoder, "argmax")?;
                 mrs.begin_op(&encoder, &[logits.as_ref()], &[argmax_idx_buf]);
-                encode_argmax(&encoder, device, logits, argmax_idx_buf, out_l.rows as u32)?;
+                encode_argmax(&encoder, device, logits, argmax_idx_buf, out_l.rows, 1)?;
                 mrs.end_op(&[logits.as_ref()], &[argmax_idx_buf]);
                 (1, Download::ArgmaxId)
             } else {
