@@ -43,6 +43,7 @@ mod forks;
 mod growth;
 mod images;
 mod ngram;
+mod overlap;
 mod preempt;
 mod priority;
 mod queue;

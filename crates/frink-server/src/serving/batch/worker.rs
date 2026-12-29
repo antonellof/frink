@@ -7,25 +7,24 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use frink_core::cache::{KvCache, PagedKvCache};
-use frink_models::speculative::Drawn;
 use frink_models::MultiSeqKv;
 use frink_models::{Decoder, Scope};
 
-use crate::answer_tokens::{StepContext, Took};
+use crate::answer_tokens::Untold;
 use crate::generate::{FinishReason, PagedKvConfig};
 
 use super::accept::{accept, Accepted};
-use super::answer::Answer;
 use super::block_budget::BlockBudget;
 use super::cache_aware;
-use super::config::{decode_log_interval_from_env, BatcherConfig, BatcherEvent, DecodeFn};
+use super::config::{decode_log_interval_from_env, BatcherConfig, DecodeFn};
 use super::counters::Counters;
 use super::fork;
 use super::growth::{self, Reservation};
+use super::overlap::{choose, tell};
 use super::preempt;
 use super::prefill::Prefill;
 use super::queue::{AbortId, AbortInbox, QueueGate};
-use super::row::{Job, RowKv, Rows, Slot, Uid};
+use super::row::{Job, RowKv, Rows, Uid};
 use super::status::{BatchStatus, PoolUsage, PrefillSnapshot, StatusReporter};
 use super::step_budget;
 
@@ -524,6 +523,8 @@ pub(super) fn worker_loop(
         // Sample one token per ready row. A row that finishes here (EOS
         // or a stop match) simply does not join `active`.
         let mut active: Vec<Uid> = Vec::with_capacity(ready.len());
+        // Tokens whose text waits for the forward that feeds them.
+        let mut untold: Vec<(Uid, Untold)> = Vec::new();
         for uid in ready {
             let Some(slot) = rows.get_mut(uid) else {
                 continue;
@@ -537,10 +538,14 @@ pub(super) fn worker_loop(
             // Moved out, not copied: the forward below replaces them,
             // and a row that ends here never reads them again.
             let logits = std::mem::take(&mut slot.logits);
-            if let Drawn::Ended(_) = draw(slot, &logits, &decode) {
-                continue;
+            if let Some(token) = choose(slot, &logits, &decode) {
+                if config.overlap {
+                    untold.push((uid, token));
+                } else if tell(slot, token, &decode).is_some() {
+                    continue;
+                }
+                active.push(uid);
             }
-            active.push(uid);
         }
 
         if !active.is_empty() {
@@ -656,11 +661,16 @@ pub(super) fn worker_loop(
             // row for its newest token, and one per drafted token after.
             let mut first_row = Vec::with_capacity(active.len());
             let mut features_batch: Vec<Vec<f32>> = Vec::new();
-            let mut logits_batch = if speculating {
+            let (first, features) = (&mut first_row, &mut features_batch);
+            let mut forward = || {
+                if !speculating {
+                    first.extend(0..active.len());
+                    return decoder.forward_multi_seq_kv(&tokens, &positions, &mut kv);
+                }
                 let (mut row_tokens, mut row_positions, mut row_lanes) =
                     (Vec::new(), Vec::new(), Vec::new());
                 for (j, draft) in drafts.iter().enumerate() {
-                    first_row.push(row_tokens.len());
+                    first.push(row_tokens.len());
                     for (i, &t) in std::iter::once(&tokens[j]).chain(draft).enumerate() {
                         row_tokens.push(t);
                         row_positions.push(positions[j] + i);
@@ -676,11 +686,17 @@ pub(super) fn worker_loop(
                         &taps,
                     )
                     .expect("the draft's layers were checked against the target at startup");
-                features_batch = out.features;
+                *features = out.features;
                 out.logits
+            };
+            let mut logits_batch = if untold.is_empty() {
+                forward()
             } else {
-                first_row.extend(0..active.len());
-                decoder.forward_multi_seq_kv(&tokens, &positions, &mut kv)
+                frink_core::par::on_workers_beside(forward, || {
+                    for (uid, token) in untold.drain(..) {
+                        tell(rows.get_mut(uid).expect("active row"), token, &decode);
+                    }
+                })
             };
             counters.decode_steps.fetch_add(1, Ordering::Relaxed);
             // Every forward counts; only every Nth emits. The silent
@@ -713,7 +729,11 @@ pub(super) fn worker_loop(
                         &features_batch[first..first + 1 + drafts[j].len()],
                     );
                 }
-                if drafts[j].is_empty() {
+                if slot.finish.is_some() {
+                    // A stop string ended the answer while this step ran:
+                    // of the block, only the newest token is the answer's.
+                    super::speculate::discard(slot, &decoder, &drafts[j]);
+                } else if drafts[j].is_empty() {
                     slot.logits = std::mem::take(&mut logits_batch[first]);
                     slot.at.advance_tokens(1);
                     slot.answer.rounds.forwards += 1;
@@ -742,61 +762,5 @@ pub(super) fn worker_loop(
         }
 
         rows.flush_finished(&budget);
-    }
-}
-
-/// Draws this row's next token from `logits` and commits it to the row's
-/// answer, streaming its text. A row that ends here, on a terminator, a
-/// finished grammar or a constraint it cannot satisfy, is marked so.
-///
-/// [`AnswerTokens::draw`] is the private loop's own step: an env var the
-/// caller cannot see (`FRINK_CONTINUOUS_BATCHING`) must not decide what a
-/// request's fields mean.
-///
-/// [`AnswerTokens::draw`]: crate::answer_tokens::AnswerTokens::draw
-pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Drawn {
-    let Answer {
-        tokens,
-        visible,
-        clock,
-        choice,
-        ..
-    } = &mut slot.answer;
-    let ctx = StepContext {
-        params: &slot.params,
-        // The row already keeps its prompt, for the radix publish. The
-        // penalties window is the tail of `prompt ++ generated`, so it
-        // needs the same slice.
-        prompt_ids: slot.prompt.ids(),
-        stop_tokens: &slot.stop_tokens,
-        // Text, for the grammar and single-token stop decisions. Lossy
-        // per token; the EMITTED text goes through the row's own UTF-8
-        // buffer (#124).
-        decode_token: &|id| String::from_utf8_lossy(&decode(&[id])).into_owned(),
-    };
-    let before = tokens.generated_ids.len();
-    let took = tokens.draw(logits, &ctx, &mut |ids| decode(ids), &mut |text: &str| {
-        visible.push_str(text);
-        let (choice, text) = (*choice, text.to_string());
-        let _ = slot.reply.send(BatcherEvent::Chunk { choice, text });
-    });
-    if tokens.generated_ids.len() > before {
-        clock.token();
-    }
-    match took {
-        Ok(Took::Live(next)) => Drawn::Live(next),
-        Ok(Took::Ended(next, reason)) => {
-            slot.finish = Some(reason);
-            Drawn::Ended(next)
-        }
-        // A constraint this row cannot satisfy. It is this ROW's failure
-        // and nobody else's, so it is answered with an error and the
-        // batch carries on -- the same statement `sample_until_stop`
-        // makes by returning `Err`, which on the private path ends the
-        // one generation it is running.
-        Err(e) => {
-            slot.fail(e);
-            Drawn::Ended(None)
-        }
     }
 }

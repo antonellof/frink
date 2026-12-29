@@ -968,6 +968,12 @@ chunk is at most `FRINK_CB_PREFILL_CHUNK` (default 128), further limited
 to what is left of `FRINK_CB_MAX_BATCH_TOKENS` (default 256) after the
 decoding rows, with a floor of 16 prompt tokens per tick.
 
+A row's token is chosen before the step that feeds it. Its text is
+decoded, held to the stop strings and sent while that step runs, so the
+device does not wait for it (`FRINK_CB_OVERLAP`). A `stop` string is
+therefore met one step late and that step is thrown away; the answer and
+its `usage` are the same.
+
 `FRINK_CB_MAX_SEQS` caps in-flight sequences, counting prompts still
 prefilling, each once per choice. `FRINK_CB_MAX_QUEUE` (default 512) caps requests waiting for
 admission; past it a request gets a `503` with `Retry-After`, and the

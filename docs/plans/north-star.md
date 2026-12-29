@@ -171,8 +171,10 @@ The design is [`faster-serving.md`](faster-serving.md). Metal and the CPU
 first; the CUDA side waits for section E.
 
 22. **Overlapped scheduling**: the next step is prepared while the device
-    runs the current one. The batch has a device step on Metal since #1081;
-    a person still has to measure it before it becomes a default there.
+    runs the current one. The batch has a device step on Metal (#1081) and
+    does each token's text work beside it; launching a step before the last
+    one is read is left. A person still has to measure the batch before it
+    becomes a default on Metal.
 23. **Kernels that serve many requests at once**: attention over paged and
     latent KV, grouped expert products, sampling on the device, #928, #27.
 24. **New models**: Qwen3.8-27B with images and its prediction head, then
