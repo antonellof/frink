@@ -21,6 +21,9 @@ pub(crate) struct Dialect {
     pub(crate) call_open: &'static str,
     /// Between a call's head and its arguments.
     pub(crate) args: &'static str,
+    /// The marker nothing is read after. Up to it there is no text: the
+    /// calls have a channel of their own.
+    pub(crate) last: Option<&'static str>,
     /// The name and the id in a head.
     pub(crate) read_head: fn(&str) -> (&str, Option<&str>),
 }
@@ -42,6 +45,8 @@ enum Mode {
     /// After arguments that stopped being JSON: nothing is text up to the
     /// next marker that ends a call or opens one.
     Broken,
+    /// After [`Dialect::last`].
+    Done,
 }
 
 /// The tool-stage reader of one reply.
@@ -107,7 +112,7 @@ impl Calls {
                 index,
                 arguments: args.arguments,
             }),
-            Mode::Args(_, None) | Mode::Broken => {}
+            Mode::Args(_, None) | Mode::Broken | Mode::Done => {}
         }
     }
 
@@ -158,6 +163,10 @@ impl Calls {
                 self.mode = if whole { Mode::Between } else { Mode::Broken };
                 true
             }
+            Mode::Done => {
+                self.buffer.clear();
+                false
+            }
             Mode::Broken => {
                 let markers = self.dialect.markers;
                 let next = markers
@@ -204,7 +213,9 @@ impl Calls {
         let blank = self.after_marker && self.buffer[..split].trim().is_empty();
         if split > 0 && !blank {
             let text = self.buffer.drain(..split).collect();
-            events.push(ToolCallEvent::Text(text));
+            if !(self.begun && dialect.last.is_some()) {
+                events.push(ToolCallEvent::Text(text));
+            }
             self.after_marker = false;
         } else if found.is_some() {
             self.buffer.drain(..split);
@@ -216,6 +227,9 @@ impl Calls {
         self.after_marker = true;
         if marker != dialect.call_open {
             self.buffer.drain(..marker.len());
+            if dialect.last == Some(marker) {
+                self.mode = Mode::Done;
+            }
             return true;
         }
         let head = &self.buffer[marker.len()..];

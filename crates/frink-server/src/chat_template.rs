@@ -294,6 +294,7 @@ impl PromptTemplate {
             render_probe,
         );
         let empty_thought = crate::thought_tags::empty_thought(source, render_probe);
+        let olala = crate::policy::parser::olala::is_olala_template(source);
         let mut never_thinks = false;
         let (implied_reasoning, implied_tools) = if inkling {
             (
@@ -345,6 +346,11 @@ impl PromptTemplate {
             )
         } else if crate::policy::parser::solar::is_solar_template(source) {
             (None, Some(crate::policy::parser::ToolCallFormat::Solar))
+        } else if olala {
+            (
+                Some(crate::policy::parser::ReasoningFormat::Olala),
+                Some(crate::policy::parser::ToolCallFormat::Olala),
+            )
         } else if crate::policy::parser::lfm2::is_lfm2_template(source)
             // LFM3 lists its tools this way and calls them as Qwen3-Coder.
             && !crate::tool_grammar::auto::is_coder_template(source)
@@ -448,10 +454,11 @@ impl PromptTemplate {
                 // of a turn (thinking, text, call), so stopping on it
                 // ends the reply after its first block. Upstream's
                 // `common_chat_params_init_inkling` adds no stop string;
-                // the turn ends on the vocabulary's EOG. GigaChat 3 is the
-                // same: its marker also begins a call.
-                end_of_turn: probe_end_of_turn(turn_render(&template, bos, eos), bos)
-                    .filter(|marker| !inkling && !ends_in_a_call && Some(marker.as_str()) != eos),
+                // the turn ends on the vocabulary's EOG. Olala's channels are
+                // the same, and GigaChat 3's marker also begins a call.
+                end_of_turn: probe_end_of_turn(turn_render(&template, bos, eos), bos).filter(
+                    |marker| !inkling && !olala && !ends_in_a_call && Some(marker.as_str()) != eos,
+                ),
                 template,
                 bos_token,
                 eos_token,
@@ -506,7 +513,10 @@ impl PromptTemplate {
         if format == crate::policy::parser::ReasoningFormat::Apriel {
             return None;
         }
-        let (open, close) = format.continuation_markers()?;
+        let (open, mut close) = format.continuation_markers()?;
+        if format == crate::policy::parser::ReasoningFormat::Olala {
+            close = crate::policy::parser::olala::ANALYSIS_TO_FINAL;
+        }
         if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS {
             return self.inner.think_tags.clone();
         }

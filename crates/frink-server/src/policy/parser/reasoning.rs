@@ -55,7 +55,7 @@ use super::gemma;
 use super::harmony;
 use super::inkling::Blocks;
 use super::json_args::is_c_space;
-use super::{kimi, ministral3};
+use super::{kimi, ministral3, olala};
 
 /// How much text may be held after a mid-reasoning tool marker before
 /// it is committed as a real tool call.
@@ -109,6 +109,9 @@ pub enum ReasoningFormat {
     /// Apertus 1.5's `<|inner_prefix|>` / `<|inner_suffix|>`. Chosen by the
     /// template's text.
     Apertus,
+    /// Olala's `analysis` channel, before those of the answer and the calls.
+    /// Chosen by the template's text; see [`super::olala`].
+    Olala,
 }
 
 /// Around Apriel 1.6's thought. The first is the prompt's.
@@ -151,6 +154,7 @@ impl ReasoningFormat {
             ReasoningFormat::KimiK2 => "kimi_k2",
             ReasoningFormat::Apriel => "apriel",
             ReasoningFormat::Apertus => "apertus1_5",
+            ReasoningFormat::Olala => "olala",
         }
     }
 
@@ -170,6 +174,7 @@ impl ReasoningFormat {
             "kimi_k2" => Some(ReasoningFormat::KimiK2),
             "apriel" => Some(ReasoningFormat::Apriel),
             "apertus1_5" => Some(ReasoningFormat::Apertus),
+            "olala" => Some(ReasoningFormat::Olala),
             _ => None,
         }
     }
@@ -317,7 +322,8 @@ impl ReasoningFormat {
             | ReasoningFormat::Ministral3
             | ReasoningFormat::KimiK2
             | ReasoningFormat::Apriel
-            | ReasoningFormat::Apertus => {
+            | ReasoningFormat::Apertus
+            | ReasoningFormat::Olala => {
                 let m = self.markers();
                 Some((m.start, m.end))
             }
@@ -397,6 +403,15 @@ impl ReasoningFormat {
             ReasoningFormat::Apertus => Markers {
                 start: "<|inner_prefix|>",
                 end: "<|inner_suffix|>",
+                tool_starts: &[],
+                tool_ends: false,
+                exact: true,
+            },
+            // Read by `olala::Channels`; this is for the prompt and the
+            // budget.
+            ReasoningFormat::Olala => Markers {
+                start: olala::ANALYSIS_OPEN,
+                end: olala::CHANNEL_CLOSE,
                 tool_starts: &[],
                 tool_ends: false,
                 exact: true,
@@ -830,6 +845,8 @@ pub struct ReasoningParser {
     inkling: Box<Blocks>,
     /// Gemma 4 only: the reader of its thoughts.
     gemma: gemma::Thoughts,
+    /// Olala only: the reader of its channels.
+    olala: olala::Channels,
 }
 
 impl ReasoningParser {
@@ -880,6 +897,7 @@ impl ReasoningParser {
             head_buffer: String::new(),
             inkling: Box::new(Blocks::new(block == PromptBlock::Open, false, true)),
             gemma: gemma::Thoughts::new(block == PromptBlock::Open),
+            olala: olala::Channels::new(block == PromptBlock::Open),
         }
     }
 
@@ -890,6 +908,13 @@ impl ReasoningParser {
     /// the reply. Other families ignore both.
     pub fn with_inkling_request(mut self, keep_thinking: bool, calls: bool) -> Self {
         *self.inkling = self.inkling.for_request(keep_thinking, calls);
+        self
+    }
+
+    /// An Olala parser for `reasoning_format: "none"`, whose answer begins
+    /// with `prefix`: the other channels' headers still have to go.
+    pub(crate) fn with_olala_thought_kept(mut self, prefix: String) -> Self {
+        self.olala.keep(prefix);
         self
     }
 
@@ -905,6 +930,7 @@ impl ReasoningParser {
         match self.format {
             ReasoningFormat::Inkling => self.inkling.block_state(),
             ReasoningFormat::Gemma4 => self.gemma.block_state(),
+            ReasoningFormat::Olala => self.olala.block_state(),
             ReasoningFormat::GptOss => self.harmony.state,
             ReasoningFormat::MuseGlimmer => match self.atem.mode {
                 AtemMode::Seek => BlockState::Between,
@@ -937,6 +963,7 @@ impl ReasoningParser {
         clone.leading_closer_pending = self.leading_closer_pending;
         *clone.inkling = self.inkling.fresh();
         clone.gemma = self.gemma.clone();
+        clone.olala = self.olala.clone();
         let mut out = clone.push(text);
         let tail = clone.flush();
         out.reasoning.push_str(&tail.reasoning);
@@ -951,6 +978,9 @@ impl ReasoningParser {
         }
         if self.format == ReasoningFormat::Gemma4 {
             return self.gemma.push(chunk);
+        }
+        if self.format == ReasoningFormat::Olala {
+            return self.olala.push(chunk);
         }
         if self.format == ReasoningFormat::GptOss {
             return self.push_harmony(chunk);
@@ -979,6 +1009,9 @@ impl ReasoningParser {
         }
         if self.format == ReasoningFormat::Gemma4 {
             return self.gemma.flush();
+        }
+        if self.format == ReasoningFormat::Olala {
+            return self.olala.flush();
         }
         if self.format == ReasoningFormat::GptOss {
             let (reasoning, content, _) = self.harmony_scan(false);

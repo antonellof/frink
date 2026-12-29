@@ -1153,7 +1153,7 @@ curl localhost:8383/v1/chat/completions -d '{"model":"m",
 
 For a family that reasons inside markers (`<think>`, DeepSeek's DSML
 variant, Gemma's channels, MiniMax-M3's namespaced pair, the gpt-oss
-harmony `analysis` channel), the block is split out of `content` into
+harmony `analysis` channel, Olala's), the block is split out of `content` into
 `reasoning_content`, on the message and on each streamed delta. The
 split the deltas concatenate to is the buffered message's, however the
 output was cut into tokens.
@@ -1338,6 +1338,25 @@ llama.cpp's grammar, under which 1.5 may end its turn without the closer.
   with anything else in it stays `content`. Where llama.cpp fails such a
   reply of the 8B model, frink returns the text and the calls in it.
 
+### Olala
+
+Olala writes a reply in channels, `<|channel_start|>NAME<|content|>` to
+`<|channel_end|>`: `analysis`, which the prompt opens and which becomes
+`reasoning_content`, `final`, which becomes `content`, and `tools`.
+
+- Only the `tools` channel holds calls. The same markup in the answer or in
+  the thought is text, as in llama.cpp. The id the model writes comes back.
+- A turn is held to llama.cpp's grammar from its first token, forced or not:
+  the thought, maybe an answer, and the calls, after which it ends. A named
+  `tool_choice` allows that tool alone; llama.cpp's rule allows any.
+- No stop string is taken from the template, since `<|channel_end|>` closes the
+  thought too.
+- With `reasoning_format: "none"` the thought stays in `content` with its
+  markers, and the answer's are dropped.
+- Where llama.cpp fails a reply its grammar would not have allowed, frink
+  returns the text and the calls in it. A `tools` channel in a reply to a
+  request without tools stays in `content` as written.
+
 ### Functionary v3.1 and Solar Open
 
 Functionary v3.1 writes `<function=name>{...}</function>`, read and enforced
@@ -1450,6 +1469,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Apertus 8B and 1.5 | `<\|tools_prefix\|>[{"name": {…}}, …]<\|tools_suffix\|>`; see [above](#apertus) |
 | GigaChat 3 | `<\|message_sep\|>`, an empty line, `function call<\|role_sep\|>`, a newline and `{"name": …, "arguments": {…}}`; see [above](#gigachat-3-and-31) |
 | GigaChat 3.1 | `<\|function_call\|>{"name": …, "arguments": {…}}` |
+| Olala | `<\|channel_start\|>tools<\|content\|><toolcalls><call id="id"><name>name</name><arguments>{…}</arguments></call></toolcalls><\|channel_end\|>`; see [above](#olala) |
 | MiniCPM5 | `<function name="name"><param name="k">v</param>…</function>`, one after the other; a text value may be `<![CDATA[…]]>`, which may hold `</param>` |
 | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>`, inside `<\|tool_calls\|>` or not; see [above](#functionary-v31-and-solar-open) |
 | Apriel 1.5 and 1.6, MiniMax-M1 | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>`, on MiniMax-M1 without the brackets; see [above](#apriel-nemotron-nano-v2-and-minimax-m1) |
@@ -1476,7 +1496,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
   muse-glimmer, gpt-oss, Ministral 3, Mistral Small 3.2, Kimi K2, LFM2,
-  Functionary v3.1, Solar and MiniCPM5 stream arguments as deltas: the first delta carries
+  Functionary v3.1, Solar, Olala and MiniCPM5 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1997,6 +2017,7 @@ llama.cpp's own rule:
 | Apertus 8B and 1.5 | `<\|tools_prefix\|>` | a list of `{"name": {…}}` and the closer, which 1.5 may leave out, more than one with `parallel_tool_calls` |
 | GigaChat 3 | the whole opener [above](#gigachat-3-and-31) | one call |
 | GigaChat 3.1 | `<\|function_call\|>` | the call, several with commas between them with `parallel_tool_calls` |
+| Olala | the header of the `tools` channel | the list of calls, more than one with `parallel_tool_calls`, which ends the turn ([above](#olala)) |
 | MiniCPM5 | `<function` | ` name="NAME">`, the arguments in any order (as in llama.cpp, a required one may be missing) and `</function>`, repeated with `parallel_tool_calls` |
 | Solar Open | `<\|tool_calls\|>` | the calls [above](#functionary-v31-and-solar-open), several with `parallel_tool_calls`, and `<\|calls\|>` |
 | Apriel 1.5 and 1.6 | `<tool_calls>` | a list of `{"name": …, "arguments": …}` and the closer, more than one with `parallel_tool_calls` |
@@ -2025,7 +2046,7 @@ llama.cpp's own rule:
 - A request that continues an assistant message goes on from where that
   message stops, as in llama-server: inside its thought, its text, or a
   call it has begun. This holds for the grammars that are not lazy
-  (Qwen3-Coder's, gpt-oss's and Gemma 4's), also under a forced `tool_choice`. When
+  (Qwen3-Coder's, gpt-oss's, Gemma 4's and Olala's), also under a forced `tool_choice`. When
   no call can follow the continued text, the request is a 400: on
   Gemma 4 and gpt-oss a forced call cannot follow text.
 - A request with its own `grammar` or JSON `response_format` runs under
@@ -2034,7 +2055,7 @@ llama.cpp's own rule:
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
 
-- Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
+- Inkling and Muse Glimmer: llama.cpp runs a grammar from the
   first token, with the free text written into it.
 - Templates whose calls frink does not read, such as Hy3,
   Kimi K3 and Command R.
@@ -2144,8 +2165,8 @@ is one thought or none, then the call.
 ### Forced tool calls
 
 Every format but [Qwen3-Coder's](#qwen3-coder-calls),
-[gpt-oss's](#gpt-oss-calls) and [Gemma 4's](#gemma-4-calls) is described
-here.
+[gpt-oss's](#gpt-oss-calls), [Gemma 4's](#gemma-4-calls) and
+[Olala's](#olala) is described here.
 `tool_choice: "required"` and a named `tool_choice` use a lazy grammar
 built from the request's `tools`; each tool's `arguments` rule is its
 `parameters` schema compiled to GBNF, and a named choice narrows the

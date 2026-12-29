@@ -19,5 +19,6 @@ pub(crate) static DIALECT: Dialect = Dialect {
     openers: &[CALL_OPEN],
     call_open: CALL_OPEN,
     args: ARGS,
+    last: None,
     read_head: |name| (name, None),
 };

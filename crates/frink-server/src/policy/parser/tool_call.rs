@@ -19,6 +19,7 @@
 //! | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
 //! | Functionary v3.1 | `<function=name>{…}</function>` |
 //! | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>` |
+//! | Olala | `<\|channel_start\|>tools<\|content\|><toolcalls><call id="id"><name>name</name><arguments>{…}</arguments></call></toolcalls><\|channel_end\|>` |
 //! | Apriel | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>` |
 //! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
 //! | MiniMax-M1 | `<tool_calls>`, one `{…}` per line, `</tool_calls>` |
@@ -82,7 +83,6 @@ use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 use crate::policy::parser::functionary;
 use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
-use crate::policy::parser::headed;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::json_list::{self, Wrapper};
 use crate::policy::parser::kimi;
@@ -96,6 +96,7 @@ use crate::policy::parser::reasoning::{
 };
 use crate::policy::parser::solar;
 use crate::policy::parser::value_types::{Kind, Types};
+use crate::policy::parser::{headed, olala};
 
 /// One recognized call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +234,9 @@ pub enum ToolCallFormat {
     /// Solar Open's section of calls, read by [`super::solar`]. The
     /// template selects it.
     Solar,
+    /// Olala's channel of calls, read by [`super::headed`]. The template
+    /// selects it ([`super::olala`]).
+    Olala,
     /// MiniCPM5's `<function name=`/`<param name=`, with values that may be
     /// CDATA ([`super::minicpm5`]). The template selects it.
     MiniCpm5,
@@ -244,7 +248,7 @@ pub enum ToolCallFormat {
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 25] = [
+pub const TOOL_MARKERS: [&str; 26] = [
     "<tool_call>",
     "<function=",
     minicpm5::CALL_OPEN,
@@ -268,6 +272,7 @@ pub const TOOL_MARKERS: [&str; 25] = [
     json_list::GIGACHAT3_END,
     json_list::GIGACHAT31_OPEN,
     "<|tools_prefix|>",
+    olala::TOOLS_OPEN,
     solar::SECTION_OPEN,
     solar::CALL_OPEN,
 ];
@@ -312,6 +317,7 @@ impl ToolCallFormat {
             ToolCallFormat::Lfm2 => "lfm2",
             ToolCallFormat::FunctionaryV31 => "functionary_v3_1",
             ToolCallFormat::Solar => "solar",
+            ToolCallFormat::Olala => "olala",
             ToolCallFormat::MiniCpm5 => "minicpm5",
             ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
         }
@@ -324,6 +330,7 @@ impl ToolCallFormat {
             ToolCallFormat::MistralSmall32 => Some(&mistral_small::DIALECT),
             ToolCallFormat::FunctionaryV31 => Some(&functionary::DIALECT),
             ToolCallFormat::Solar => Some(&solar::DIALECT),
+            ToolCallFormat::Olala => Some(&olala::DIALECT),
             _ => None,
         }
     }
@@ -352,6 +359,7 @@ impl ToolCallFormat {
             "lfm2" => Some(ToolCallFormat::Lfm2),
             "functionary_v3_1" => Some(ToolCallFormat::FunctionaryV31),
             "solar" => Some(ToolCallFormat::Solar),
+            "olala" => Some(ToolCallFormat::Olala),
             "minicpm5" => Some(ToolCallFormat::MiniCpm5),
             _ => Wrapper::ALL
                 .into_iter()
@@ -439,6 +447,7 @@ impl ToolCallFormat {
             ToolCallFormat::Lfm2 => Some(lfm2::CALL_OPEN),
             ToolCallFormat::FunctionaryV31 => Some(functionary::CALL_OPEN),
             ToolCallFormat::Solar => Some(solar::CALL_OPEN),
+            ToolCallFormat::Olala => Some(olala::TOOLS_OPEN),
             ToolCallFormat::MiniCpm5 => Some(minicpm5::CALL_OPEN),
             ToolCallFormat::JsonList(wrapper) => Some(wrapper.tags().0),
         }
@@ -470,6 +479,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::Lfm2
                 | ToolCallFormat::FunctionaryV31
                 | ToolCallFormat::Solar
+                | ToolCallFormat::Olala
         )
     }
 
@@ -482,7 +492,8 @@ impl ToolCallFormat {
             ToolCallFormat::Mistral
             | ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
-            | ToolCallFormat::Solar => true,
+            | ToolCallFormat::Solar
+            | ToolCallFormat::Olala => true,
             ToolCallFormat::Qwen25
             | ToolCallFormat::Llama3
             | ToolCallFormat::Ministral3
@@ -518,6 +529,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::Lfm2
                 | ToolCallFormat::FunctionaryV31
                 | ToolCallFormat::Solar
+                | ToolCallFormat::Olala
         )
     }
 
@@ -552,6 +564,7 @@ impl ToolCallFormat {
                 Markers::block(functionary::CALL_OPEN, functionary::CALL_CLOSE)
             }
             ToolCallFormat::Solar => Markers::block(solar::CALL_OPEN, solar::CALL_CLOSE),
+            ToolCallFormat::Olala => Markers::block(olala::TOOLS_OPEN, olala::CHANNEL_CLOSE),
             ToolCallFormat::JsonList(wrapper) => {
                 let (open, close) = wrapper.tags();
                 Markers::block(open, close)
@@ -1046,7 +1059,8 @@ impl ToolCallParser {
             | ToolCallFormat::MistralSmall32
             | ToolCallFormat::Lfm2
             | ToolCallFormat::FunctionaryV31
-            | ToolCallFormat::Solar => {
+            | ToolCallFormat::Solar
+            | ToolCallFormat::Olala => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 | ToolCallFormat::JsonList(_) => {
@@ -1099,7 +1113,8 @@ impl ToolCallParser {
             ToolCallFormat::KimiK2
             | ToolCallFormat::MistralSmall32
             | ToolCallFormat::FunctionaryV31
-            | ToolCallFormat::Solar => {
+            | ToolCallFormat::Solar
+            | ToolCallFormat::Olala => {
                 let chunk = std::mem::take(&mut self.buffer);
                 let tools = &self.tools;
                 let offered = |name: &str| offers(tools, name);

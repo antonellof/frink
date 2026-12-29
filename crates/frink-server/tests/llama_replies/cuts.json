@@ -289,6 +289,14 @@
       "format": "apertus1_5",
       "prompt": "",
       "output": "Ok.<|tools_prefix|>[{\"put\": {\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}}, {\"put\": {\"text\": \"b\"}}]<|tools_suffix|>"
+    },
+    {
+      "name": "olala",
+      "template": "OVHaiLLM-Olala-v1.0-mini",
+      "format": "olala",
+      "reasoning": "olala",
+      "prompt": "<|channel_start|>analysis<|content|>",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Ok.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"c1\"><name>put</name><arguments>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}</arguments></call><call id=\"c2\"><name>put</name><arguments>{\"text\": \"b\"}</arguments></call></toolcalls><|channel_end|>"
     }
   ]
 }

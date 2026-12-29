@@ -128,6 +128,7 @@ impl AutoCalls {
             | ToolCallFormat::Lfm2
             | ToolCallFormat::FunctionaryV31
             | ToolCallFormat::Solar
+            | ToolCallFormat::Olala
             | ToolCallFormat::MiniCpm5 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => one.is_some_and(|text| is_hermes_block(&text)),

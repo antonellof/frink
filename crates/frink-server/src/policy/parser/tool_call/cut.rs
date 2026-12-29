@@ -462,6 +462,7 @@ impl ToolCallParser {
             | ToolCallFormat::Lfm2
             | ToolCallFormat::FunctionaryV31
             | ToolCallFormat::Solar
+            | ToolCallFormat::Olala
             | ToolCallFormat::MuseGlimmer => false,
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax

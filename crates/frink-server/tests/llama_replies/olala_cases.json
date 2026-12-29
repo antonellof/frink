@@ -1,0 +1,211 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Hello.<|channel_end|>"
+    },
+    {
+      "name": "one",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "text and call",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Ok.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "no thought",
+      "output": "<|channel_end|><|channel_start|>final<|content|>Hello.<|channel_end|>"
+    },
+    {
+      "name": "spaces in both",
+      "output": "\n Hm. \n<|channel_end|><|channel_start|>final<|content|>\n Hello. \n<|channel_end|>"
+    },
+    {
+      "name": "two",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call><call id=\"b\"><name>get_weather</name><arguments>{\"city\": \"Oslo\", \"days\": 3}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "spaced",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|>\n<toolcalls>\n <call id=\"x\">\n  <name>get_weather</name>\n  <arguments>{\"city\": \"Rome\"}</arguments>\n </call>\n</toolcalls>\n<|channel_end|>"
+    },
+    {
+      "name": "open thought",
+      "output": "Hm."
+    },
+    {
+      "name": "open answer",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Hello."
+    },
+    {
+      "name": "no closer",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call>"
+    },
+    {
+      "name": "text after",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>Done."
+    },
+    {
+      "name": "answer after",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|><|channel_start|>final<|content|>Done.<|channel_end|>"
+    },
+    {
+      "name": "two thoughts",
+      "output": "Hm.<|channel_end|><|channel_start|>analysis<|content|>More.<|channel_end|><|channel_start|>final<|content|>Hello.<|channel_end|>"
+    },
+    {
+      "name": "no channel",
+      "output": "Hm.<|channel_end|>Hello."
+    },
+    {
+      "name": "another channel",
+      "output": "Hm.<|channel_end|><|channel_start|>notes<|content|>Hello.<|channel_end|>"
+    },
+    {
+      "name": "markup in the answer",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "call in the thought",
+      "output": "Hm.<toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|><|channel_start|>final<|content|>Hello.<|channel_end|>"
+    },
+    {
+      "name": "not offered",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"a\"><name>nope</name><arguments>{}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "one offered, one not",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call><call id=\"a\"><name>nope</name><arguments>{}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "no arguments",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"a\"><name>ping</name><arguments>{}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "empty id",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"\"><name>ping</name><arguments>{}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "no id",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call><name>ping</name><arguments>{}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "empty list",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "not json",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"a\"><name>get_weather</name><arguments>Rome</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "escapes",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"a\"><name>put</name><arguments>{\"text\": \"a \\\"q\\\"\\n</arguments\"}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "a closer in a value",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"a\"><name>put</name><arguments>{\"text\": \"</arguments><|channel_end|>\"}</arguments></call></toolcalls><|channel_end|>"
+    },
+    {
+      "name": "one call allowed",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Hello.<|channel_end|>",
+      "tools": false
+    },
+    {
+      "name": "no tools, a call",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>",
+      "tools": false
+    },
+    {
+      "name": "kept",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Hello.<|channel_end|>",
+      "reasoning_format": "none"
+    },
+    {
+      "name": "kept, a call",
+      "output": "Hm.<|channel_end|><|channel_start|>final<|content|>Ok.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|>",
+      "reasoning_format": "none"
+    },
+    {
+      "name": "kept, open",
+      "output": "Hm.",
+      "reasoning_format": "none"
+    },
+    {
+      "name": "two tools channels",
+      "output": "Hm.<|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"call_1\"><name>get_weather</name><arguments>{\"city\": \"Rome\"}</arguments></call></toolcalls><|channel_end|><|channel_start|>tools<|content|><toolcalls><call id=\"b\"><name>get_weather</name><arguments>{\"city\": \"Oslo\"}</arguments></call></toolcalls><|channel_end|>"
+    }
+  ]
+}

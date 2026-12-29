@@ -124,6 +124,17 @@ fn agreement_fixtures() -> Vec<(ReasoningFormat, PromptBlock, String)> {
              <|content_invoke_tool_json|>{\"name\":\"f\",\"args\":{\"a\":[1,2]}}<|end_message|>",
         ),
         (F::Inkling, Absent, "no header, dropped"),
+        (
+            F::Olala,
+            Open,
+            "weigh <|chan it<|channel_end|><|channel_start|>final<|content|>done<|channel_end|>\
+             <|channel_start|>tools<|content|><toolcalls></toolcalls><|channel_end|>",
+        ),
+        (
+            F::Olala,
+            Open,
+            "cut in the header<|channel_end|><|channel_sta",
+        ),
     ]
     .into_iter()
     .map(|(f, b, t)| (f, b, t.to_string()))

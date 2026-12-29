@@ -28,6 +28,7 @@ use crate::{ApiError, ToolDef, ToolFunctionDef};
 fn prompt_of(format: ToolCallFormat) -> &'static str {
     match format {
         ToolCallFormat::GptOss => harmony::PROMPT,
+        ToolCallFormat::Olala => "<|im_start|>assistant<|channel_start|>analysis<|content|>",
         ToolCallFormat::Gemma4 => gemma::PROMPT,
         _ => "",
     }
@@ -82,7 +83,7 @@ const EXPECTED_ARGUMENTS: &str = r#"{"city":"Rome","days":3}"#;
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 28] = [
+const EVERY_FORMAT: [ToolCallFormat; 29] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -103,6 +104,7 @@ const EVERY_FORMAT: [ToolCallFormat; 28] = [
     ToolCallFormat::Lfm2,
     ToolCallFormat::FunctionaryV31,
     ToolCallFormat::Solar,
+    ToolCallFormat::Olala,
     ToolCallFormat::MiniCpm5,
     ToolCallFormat::JsonList(Wrapper::Apriel),
     ToolCallFormat::JsonList(Wrapper::NemotronNano2),
@@ -182,6 +184,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
                     | ToolCallFormat::JsonList(_)
                     | ToolCallFormat::FunctionaryV31
                     | ToolCallFormat::Solar
+                    | ToolCallFormat::Olala
                     | ToolCallFormat::MiniCpm5
             ) {
             OutputPosture::resolve_full(own, format, "")
@@ -262,7 +265,10 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
         // These scan the prose themselves.
         let eager = matches!(
             format,
-            ToolCallFormat::Qwen3Coder | ToolCallFormat::GptOss | ToolCallFormat::Gemma4
+            ToolCallFormat::Qwen3Coder
+                | ToolCallFormat::GptOss
+                | ToolCallFormat::Gemma4
+                | ToolCallFormat::Olala
         );
         assert_eq!(any.is_awaiting_trigger(), !eager, "{format:?}");
         assert!(!any.allows_eog(), "{format:?}: nothing has been called yet");
@@ -284,7 +290,7 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
         // the sample call must now be unreachable.
         let named = build_one(Forced::Named("send_mail"), &offered, format).expect("a grammar");
         assert!(
-            feed(&named, &[sample.call]).is_err(),
+            feed(&named, &[sample.prose, sample.call]).is_err(),
             "{format:?}: a named tool_choice must make every other tool unreachable"
         );
     }
@@ -712,11 +718,12 @@ fn a_call_to_a_tool_that_was_not_offered_is_not_streamed() {
         for piece in sample.call.split_inclusive(' ') {
             events.extend(parser.push(piece));
         }
-        // gpt-oss ends its turn with the call, Ministral 3 and Apertus 1.5
+        // gpt-oss and Olala end their turn with the call, Ministral 3 and Apertus 1.5
         // read none after such a one, and the others have no marker that ends one.
         let one = matches!(
             format,
             ToolCallFormat::GptOss
+                | ToolCallFormat::Olala
                 | ToolCallFormat::JsonList(
                     Wrapper::GigaChat3 | Wrapper::GigaChat31 | Wrapper::Apertus15
                 )

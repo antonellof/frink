@@ -30,6 +30,7 @@
 //! | [`Shape::Pairs`] | gemma4 | free text or a thought, then a name and `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
+//! | [`Shape::Olala`] | olala | free text or whole channels, then the tools channel, its calls' arguments as JSON |
 //! | [`Shape::Python`] | lfm2 | the marker, a list of `name(key=value)`, the closer |
 //!
 //! One module per shape, beside this one. What each does about a
@@ -46,6 +47,7 @@ mod ling3;
 pub(super) mod m3;
 mod minicpm5;
 mod named;
+mod olala;
 mod pairs;
 mod tagged;
 
@@ -120,6 +122,9 @@ enum Shape {
     /// Inkling's call block: the marker, the JSON naming the tool, the
     /// block's closer.
     Inkling,
+    /// Olala's channel of calls, after the free text or the channels the
+    /// same grammar scans.
+    Olala,
     /// LFM2's Python-like list of calls.
     Python,
     /// MiniCPM5's elements, whose text values may be CDATA.
@@ -161,6 +166,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         | ToolCallFormat::MistralSmall32
         | ToolCallFormat::FunctionaryV31
         | ToolCallFormat::Solar => Ok(Shape::Headed),
+        ToolCallFormat::Olala => Ok(Shape::Olala),
         ToolCallFormat::Lfm2 => Ok(Shape::Python),
         ToolCallFormat::MiniCpm5 => Ok(Shape::Cdata),
         ToolCallFormat::JsonList(wrapper) => Ok(Shape::Wrapped(wrapper)),
@@ -201,6 +207,7 @@ pub(super) fn build_root(
             return Ok((coder::coder_root(builder, tools, turn)?, Start::Prompt("")));
         }
         Shape::Harmony => return harmony::harmony_root(builder, tools, turn),
+        Shape::Olala => return olala::olala_root(builder, tools, turn),
         Shape::Pairs => return pairs::pairs_root(builder, tools, turn),
         _ => {}
     }
@@ -242,7 +249,7 @@ fn forced_root(
     turn: Turn<'_>,
 ) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
-        Shape::Coder | Shape::Harmony | Shape::Pairs => Err(internal(format!(
+        Shape::Coder | Shape::Harmony | Shape::Pairs | Shape::Olala => Err(internal(format!(
             "{}'s grammar is not lazy",
             format.as_str()
         ))),

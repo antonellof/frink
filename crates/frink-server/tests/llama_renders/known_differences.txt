@@ -52,8 +52,6 @@ NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use/continued_answer deviation:continu
 NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use/continued_thought deviation:continued-thought-refused
 NousResearch-Hermes-3-Llama-3.1-8B-tool_use/continued_answer deviation:continued-thought-refused
 NousResearch-Hermes-3-Llama-3.1-8B-tool_use/continued_thought deviation:continued-thought-refused
-OVHaiLLM-Olala-v1.0-mini/continued_answer deviation:continued-thought-refused
-OVHaiLLM-Olala-v1.0-mini/continued_thought deviation:continued-thought-refused
 Qwen-Qwen2.5-7B-Instruct/continued_answer deviation:continued-thought-refused
 Qwen-Qwen2.5-7B-Instruct/continued_thought deviation:continued-thought-refused
 Qwen3-ASR/continued_answer deviation:continued-thought-refused
