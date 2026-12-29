@@ -29,8 +29,8 @@ import { ModelLabel } from "@/components/model-label";
 import { Progress } from "@/components/ui/progress";
 import { ImageView } from "@/components/ui/image-view";
 import { attachedTo, type Carrier } from "@/lib/attachments";
-import { statsOf, type AnswerStats } from "@/lib/answer-stats";
-import { fmtInt } from "@/lib/format";
+import { answerPhase, promptPhase, statsOf, type AnswerStats, type Phase } from "@/lib/answer-stats";
+import { fmtInt, fmtMs } from "@/lib/format";
 import { rateLine, readingLine, readLive } from "@/lib/live-answer";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { MODEL_KEY } from "@/lib/chat-context";
@@ -192,6 +192,42 @@ function TextActions() {
   );
 }
 
+/** Tokens, time and speed, each with its sign. */
+function PhaseNumbers({ phase: { tokens, ms, rate } }: { phase: Phase }) {
+  const numbers = [
+    { icon: WholeWord, text: `${fmtInt(tokens)} tokens` },
+    ms !== null && { icon: Clock, text: ms < 100 ? fmtMs(ms) : `${(ms / 1000).toFixed(1)}s` },
+    rate !== null && { icon: Gauge, text: `${rate.toFixed(1)} t/s` },
+  ].filter((one) => !!one);
+  return numbers.map(({ icon: Icon, text }) => (
+    <span key={text} className="flex items-center gap-1.5">
+      <Icon className="size-3.5" aria-hidden />
+      {text}
+    </span>
+  ));
+}
+
+/**
+ * How fast the prompt was read, under the message that sent it. The numbers
+ * are in the answer's `usage`. An answer that used tools read more than this
+ * message, and more than once, so it has none here.
+ */
+function PromptLine() {
+  const { showStats } = usePrefs();
+  const answer = useAuiState((s) => s.thread.messages[s.message.index + 1]);
+  if (!showStats || answer?.role !== "assistant" || readSteps(answer.metadata.custom).length)
+    return null;
+  const phase = promptPhase(statsOf(answer)?.usage);
+  return phase ? (
+    <div
+      className="mt-1 flex flex-wrap justify-end gap-x-4 gap-y-1.5 px-2 text-xs text-muted tabular-nums"
+      title="Reading the prompt: this message and what comes before it, without what the server still held. Measured by the server."
+    >
+      <PhaseNumbers phase={phase} />
+    </div>
+  ) : null;
+}
+
 function StatLine() {
   const stats = useStats();
   const drawing = useDrawing();
@@ -200,14 +236,8 @@ function StatLine() {
   const edited = useAuiState((s) => !!s.message.metadata.custom?.[EDITED_KEY]);
   if ((!stats && !edited) || drawing) return null;
   const said = [edited && "edited by you", stats && OUTCOME_LABEL[stats.outcome]].filter(Boolean);
-  const usage = showStats ? stats?.usage : null;
-  const { completion_tokens: tokens, generation_duration_ms: ms, predicted_per_second: rate } = usage ?? {};
-  const measured = [
-    typeof tokens === "number" && { icon: WholeWord, text: `${fmtInt(tokens)} tokens` },
-    typeof ms === "number" && { icon: Clock, text: `${(ms / 1000).toFixed(1)}s` },
-    typeof rate === "number" && { icon: Gauge, text: `${rate.toFixed(1)} t/s` },
-  ].filter((one) => !!one);
-  if (typeof model !== "string" && !said.length && !measured.length) return null;
+  const phase = showStats ? answerPhase(stats?.usage) : null;
+  if (typeof model !== "string" && !said.length && !phase) return null;
   return (
     <div
       className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted tabular-nums"
@@ -225,12 +255,7 @@ function StatLine() {
           <ModelLabel id={model} quant />
         </span>
       ) : null}
-      {measured.map(({ icon: Icon, text }) => (
-        <span key={text} className="flex items-center gap-1.5">
-          <Icon className="size-3.5" aria-hidden />
-          {text}
-        </span>
-      ))}
+      {phase ? <PhaseNumbers phase={phase} /> : null}
       {said.length ? <span>{said.join(" · ")}</span> : null}
     </div>
   );
@@ -332,6 +357,7 @@ const UserMessage: FC = () => (
       <MessagePrimitive.Attachments components={{ Attachment: MessageAttachment }} />
     </div>
     <Bubble />
+    <PromptLine />
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
       <BranchPicker />
       <ActionBarPrimitive.Root>

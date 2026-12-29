@@ -9,6 +9,7 @@ import { ConversationRail } from "@/components/conversation-rail";
 import { FrinkMark } from "@/components/logo";
 import { SettingsWindow } from "@/components/settings-window";
 import { ShortcutsDialog } from "@/components/shortcuts";
+import { Tooltips } from "@/components/ui/tooltips";
 import { useHealth } from "@/lib/use-health";
 import { useSwipe } from "@/lib/use-swipe";
 import { cn } from "@/lib/utils";
@@ -243,6 +244,7 @@ export function AppShell() {
         onShortcuts={() => setShortcuts(true)}
       />
       <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
+      <Tooltips />
     </div>
   );
 }

@@ -37,6 +37,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   think level and the `+` menu inside that box. The model is chosen in a window.
   Settings is one too (`/ui/settings` still opens it), and a change there
   applies to the open chat at once. Both themes are plain greys, and code is coloured (#1068).
+- Studio shows how fast the prompt was read, under the message that sent it:
+  tokens, time and speed, without the tokens the server still held (#1068).
+- In Studio, the ring beside the model opens what fills the context: tokens read,
+  reused and written, over the chat and in the last answer, and the average speeds.
+  A model that thinks has levels by token limit where its template only knows on
+  and off, and the light bulb is greyed for one that does not think. Every icon
+  has a label under the pointer (#1068).
 
 ### Fixed
 

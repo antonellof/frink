@@ -4,7 +4,7 @@ import { postJson, routes } from "@/lib/api";
 import { cleanTitle, isFirstLine, titleRequest } from "@/lib/chat-title";
 import { updateConversation } from "@/lib/conversations";
 import { prefs } from "@/lib/prefs";
-import { thinkToWire, type ThinkGears } from "@/lib/think-gears";
+import { thinkLevels, type ThinkGears } from "@/lib/think-gears";
 import { partsText } from "@/screens/chat/runtime";
 
 type Answer = { choices?: { message?: { content?: string | null } }[] };
@@ -41,7 +41,8 @@ export function useModelTitle(
       messages: [{ role: "user", content: titleRequest(question, answer) }],
       temperature: 0,
       max_tokens: 400,
-      ...thinkToWire(gears, gears?.supported[0]),
+      // As little thinking as the model has: the one after the default.
+      ...(gears ? thinkLevels(gears)[1].wire : {}),
     })
       .then((reply) => {
         const title = cleanTitle(reply.choices?.[0]?.message?.content ?? "");

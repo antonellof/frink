@@ -53,12 +53,9 @@ export function setSampling(value: Sampling) {
 }
 
 /**
- * The think level picked per model id, `{ [model]: gear }`. Only a
- * gear other than the server's default is stored (`rememberGear`), so
- * a model nobody touched follows whatever its server defaults to.
- * Per model rather than one global value, because gears are per
- * checkpoint: Qwen3's `off`/`on` is not a graded family's
- * `low`/`medium`/`high`.
+ * The think level picked per model id, `{ [model]: level }`, except the
+ * default (`rememberLevel`). Per model, because the levels are a
+ * checkpoint's own.
  */
 const THINK_KEY = "frink.studio.think.v1";
 
