@@ -1,0 +1,207 @@
+fixture: crates/frink-models/tests/fixtures/plamo2_q8_out_tiny.gguf
+config: ModelConfig {
+    name: "frink-plamo2-fixture",
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
+    flash_attn: Auto,
+    flash_attn_forced_off: false,
+    n_layers: 4,
+    n_mtp_blocks: 0,
+    hidden_dim: 32,
+    n_heads: 4,
+    n_kv_heads: 2,
+    head_dim: 8,
+    v_head_dim: None,
+    head_dims_swa: None,
+    vocab_size: 48,
+    rope_theta: 10000.0,
+    rms_norm_eps: 1e-6,
+    post_norm_eps: 1e-6,
+    norm_function: Rms,
+    moe: MoeLayerConfig {
+        n_experts: 1,
+        n_experts_active: 1,
+        n_shared_experts: 0,
+        hidden_dim: 32,
+        expert_ffn_dim: 40,
+        gating: Softmax,
+        norm_topk_prob: true,
+        expert_group_count: None,
+        expert_group_used_count: None,
+        selection: BiasAfterGating,
+        expert_weights_scale: 1.0,
+        routed_weight_before_ffn: false,
+    },
+    attention: Gqa,
+    sliding_window: None,
+    n_dense_leading_layers: 0,
+    moe_interleave_step: None,
+    moe_latent: None,
+    expert_ffn_per_layer: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
+    mudd: None,
+    adapter_switch: None,
+    rope_freqs: None,
+    rope_freqs_long: None,
+    rope_freqs_short: None,
+    rope_orig_ctx: Some(
+        64,
+    ),
+    rope_dim: None,
+    rope_dim_swa: None,
+    rope_attn_factor: 1.0,
+    rope_layout: Neox,
+    qk_norm_style: PerHeadDistinct,
+    swa_layers: All,
+    rope_layers: All,
+    layer_shapes: PerLayer(
+        [
+            LayerShape {
+                attention: Plamo2Ssm,
+                ffn_dim: 40,
+            },
+            LayerShape {
+                attention: Gqa {
+                    n_heads: 4,
+                    n_kv_heads: 2,
+                },
+                ffn_dim: 40,
+            },
+            LayerShape {
+                attention: Plamo2Ssm,
+                ffn_dim: 40,
+            },
+            LayerShape {
+                attention: Gqa {
+                    n_heads: 4,
+                    n_kv_heads: 2,
+                },
+                ffn_dim: 40,
+            },
+        ],
+    ),
+    attn_logit_softcap: None,
+    final_logit_softcap: None,
+    embedding_scale: None,
+    residual_scale: None,
+    normed_residual_scale: None,
+    residual_form: Sum,
+    logit_multiplier: None,
+    attention_scale: None,
+    scales_query: false,
+    clamp_kqv: None,
+    attn_temperature: None,
+    mrope: None,
+    text_position_embedding_rows: false,
+    router_input: NormedFfnInput,
+    block_sub_norms: false,
+    parallel_residual: false,
+    learned_positions: false,
+    attn_value_scale: None,
+    alibi_max_bias: None,
+    layer_loops: None,
+    skip_stream: false,
+    parallel_ssm: false,
+    swa_chunked: false,
+    weightless_qk_norm: Off,
+    rope_theta_swa: None,
+    ffn_activation: Swiglu,
+    best_effort_fields: [
+        "none -- every field above was read directly from this file's own GGUF metadata",
+    ],
+}
+cfg.layer[0].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
+cfg.layer[0].rotates: true
+cfg.layer[0].rope_theta: Some(10000.0)
+cfg.layer[0].attention_kind: Gqa
+cfg.layer[0].shape: LayerShape { attention: Plamo2Ssm, ffn_dim: 40 }
+cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[0].cache_geometry: (0, 8, 8)
+cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
+cfg.layer[1].rotates: true
+cfg.layer[1].rope_theta: Some(10000.0)
+cfg.layer[1].attention_kind: Gqa
+cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 40 }
+cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[1].cache_geometry: (2, 8, 8)
+cfg.layer[2].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
+cfg.layer[2].rotates: true
+cfg.layer[2].rope_theta: Some(10000.0)
+cfg.layer[2].attention_kind: Gqa
+cfg.layer[2].shape: LayerShape { attention: Plamo2Ssm, ffn_dim: 40 }
+cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[2].cache_geometry: (0, 8, 8)
+cfg.layer[3].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
+cfg.layer[3].rotates: true
+cfg.layer[3].rope_theta: Some(10000.0)
+cfg.layer[3].attention_kind: Gqa
+cfg.layer[3].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 40 }
+cfg.layer[3].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[3].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[3].cache_geometry: (2, 8, 8)
+decoder: LOADED
+dec.embedding: 48x32 F32 None
+dec.final_norm: Rms(len=32 sum=32.7554766535759 fnv=a4c48aa2c99d3f73)
+dec.output_head: 48x32 F32 None
+dec.lora_adapters: 0
+dec.layers: 4
+dec.layer[0].attn.q_proj: 0x32 F32 None
+dec.layer[0].attn.k_proj: 0x32 F32 None
+dec.layer[0].attn.v_proj: 0x32 F32 None
+dec.layer[0].attn.o_proj: 0x0 F32 None
+dec.layer[0].attn.norm_weight: Rms(len=32 sum=30.990548849105835 fnv=b955f9100360b529)
+dec.layer[0].attn.post_attn_norm: len=32 sum=33.429858922958374 fnv=0e3a7c0eb9a7b308
+dec.layer[0].attn.post_ffn_norm: len=32 sum=31.427525579929352 fnv=d8bea724e3c128b9
+dec.layer[0].attn.ssm: Plamo2
+dec.layer[0].moe.router: 1x32 F32 None
+dec.layer[0].moe.experts: Resident(n=1 [gate 40x32 F32 None up 40x32 F32 None down 32x40 F32 None])
+dec.layer[0].moe.norm_weight: Rms(len=32 sum=31.89585965871811 fnv=694c38d28f8f2e0a)
+dec.layer[0].moe.activation_counts: len=1
+dec.layer[1].attn.q_proj: 32x32 F32 None
+dec.layer[1].attn.k_proj: 16x32 F32 None
+dec.layer[1].attn.v_proj: 16x32 F32 None
+dec.layer[1].attn.o_proj: 32x32 F32 None
+dec.layer[1].attn.norm_weight: Rms(len=32 sum=31.805225253105164 fnv=39683b6addcd925a)
+dec.layer[1].attn.q_norm: len=32 sum=32.21164721250534 fnv=f5d151ec5b0c0682
+dec.layer[1].attn.k_norm: len=16 sum=13.734573662281036 fnv=55a85584c246722e
+dec.layer[1].attn.post_attn_norm: len=32 sum=29.43622875213623 fnv=81e34dd933825fe2
+dec.layer[1].attn.post_ffn_norm: len=32 sum=33.05400663614273 fnv=aea64b52875414cd
+dec.layer[1].moe.router: 1x32 F32 None
+dec.layer[1].moe.experts: Resident(n=1 [gate 40x32 F32 None up 40x32 F32 None down 32x40 F32 None])
+dec.layer[1].moe.norm_weight: Rms(len=32 sum=29.283560276031494 fnv=d119c45b76122a69)
+dec.layer[1].moe.activation_counts: len=1
+dec.layer[2].attn.q_proj: 0x32 F32 None
+dec.layer[2].attn.k_proj: 0x32 F32 None
+dec.layer[2].attn.v_proj: 0x32 F32 None
+dec.layer[2].attn.o_proj: 0x0 F32 None
+dec.layer[2].attn.norm_weight: Rms(len=32 sum=31.651549875736237 fnv=5d99cff2465e76dc)
+dec.layer[2].attn.post_attn_norm: len=32 sum=31.672477900981903 fnv=17a6be7c3d838dd9
+dec.layer[2].attn.post_ffn_norm: len=32 sum=33.90642476081848 fnv=63046bf4931344cc
+dec.layer[2].attn.ssm: Plamo2
+dec.layer[2].moe.router: 1x32 F32 None
+dec.layer[2].moe.experts: Resident(n=1 [gate 40x32 F32 None up 40x32 F32 None down 32x40 F32 None])
+dec.layer[2].moe.norm_weight: Rms(len=32 sum=30.83983963727951 fnv=5f9f5fa139be7f4b)
+dec.layer[2].moe.activation_counts: len=1
+dec.layer[3].attn.q_proj: 32x32 F32 None
+dec.layer[3].attn.k_proj: 16x32 F32 None
+dec.layer[3].attn.v_proj: 16x32 F32 None
+dec.layer[3].attn.o_proj: 32x32 F32 None
+dec.layer[3].attn.norm_weight: Rms(len=32 sum=32.45168375968933 fnv=8c73e6932a92b061)
+dec.layer[3].attn.q_norm: len=32 sum=26.850027561187744 fnv=51402f23d03d1762
+dec.layer[3].attn.k_norm: len=16 sum=17.0463764667511 fnv=6c1a13cdfecb6351
+dec.layer[3].attn.post_attn_norm: len=32 sum=29.53080427646637 fnv=5b2394c8741fe0e9
+dec.layer[3].attn.post_ffn_norm: len=32 sum=32.927294075489044 fnv=8c41726ea1695045
+dec.layer[3].moe.router: 1x32 F32 None
+dec.layer[3].moe.experts: Resident(n=1 [gate 40x32 F32 None up 40x32 F32 None down 32x40 F32 None])
+dec.layer[3].moe.norm_weight: Rms(len=32 sum=31.45906287431717 fnv=d7aba34f8bcee090)
+dec.layer[3].moe.activation_counts: len=1

@@ -278,7 +278,7 @@ async fn apply_template_returns_the_prompt_the_chat_route_renders() {
     let req: ChatCompletionRequest = serde_json::from_value(body).unwrap();
     let active = state.require_active().unwrap();
     let template = active.generative().unwrap().chat_template();
-    let kwargs = req.resolve_template_kwargs(&template);
+    let kwargs = req.resolve_template_kwargs(&template).unwrap();
     let want = req
         .render_prompt(&req.messages, &template, &req.tools, kwargs, active.name())
         .unwrap()

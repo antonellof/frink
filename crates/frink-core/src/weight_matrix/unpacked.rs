@@ -16,9 +16,9 @@ use crate::{ggml_bf16, ggml_f32, QuantKind};
 
 /// The `vec_dot` of a K-quant that [`WeightMatrix::apply`] interleaves,
 /// and of every other Q8_K kind.
-fn q8k_vec_dot(kind: QuantKind) -> Option<Q8KRowDot> {
+fn q8k_vec_dot(kind: QuantKind, rows: usize, n: usize) -> Option<Q8KRowDot> {
     match kind {
-        QuantKind::Q4K => Some(frink_quant::dot_q4_k_q8),
+        QuantKind::Q4K => Some(frink_quant::q4_k_q8_batch_dot(rows, n)),
         QuantKind::Q5K => Some(frink_quant::dot_q5_k_q8),
         QuantKind::Q6K => Some(frink_quant::dot_q6_k_q8),
         k => q8k_row_dot(k),
@@ -47,7 +47,7 @@ impl WeightMatrix {
                 if *kind == QuantKind::Q8_0 && cols.is_multiple_of(32) {
                     return ggml_q8_0_mul_mat::mul_mat_col(data.as_slice(), *cols, x, n);
                 }
-                match q8k_vec_dot(*kind).filter(|_| cols.is_multiple_of(256)) {
+                match q8k_vec_dot(*kind, *rows, n).filter(|_| cols.is_multiple_of(256)) {
                     Some(dot) => {
                         let act = frink_quant::quantize_activations_q8_k(x);
                         let row_bytes = self.block_bytes_per_row(*kind, *cols);

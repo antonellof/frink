@@ -323,11 +323,18 @@ pub enum Q6KClose {
 }
 
 /// One super-block closed as ggml's NEON `vec_dot` does, clang fusing
-/// `sumf -= dmin * mins` and `sumf += d * isum`. Its two-row i8mm body
-/// fuses the same two products, so it gives the same bits.
+/// `sumf -= dmin * mins` and `sumf += d * isum`.
 #[inline(always)]
 pub(crate) fn close_q4_k(acc: f32, d: f32, dmin: f32, isum: i32, mins: i32) -> f32 {
     d.mul_add(isum as f32, (-dmin).mul_add(mins as f32, acc))
+}
+
+/// [`close_q4_k`] in ggml's two-row i8mm body, which fuses the scaled sum
+/// first and the mins after it (`arch/arm/quants.c:3067-3068`).
+#[cfg_attr(not(any(test, target_arch = "aarch64")), allow(dead_code))]
+#[inline(always)]
+fn close_q4_k_pair(acc: f32, d: f32, dmin: f32, isum: i32, mins: i32) -> f32 {
+    (-dmin).mul_add(mins as f32, d.mul_add(isum as f32, acc))
 }
 
 /// `sumf += d * isum - dmin * mins`, of which clang fuses the first
@@ -363,6 +370,33 @@ fn neon_order<B: KBlock>(row: &[u8], act: &Q8KActivations) -> f32 {
         };
     }
     acc
+}
+
+/// One cell of ggml's two-row Q4_K `vec_dot`. The integer sums are
+/// `vec_dot`'s; the cell does not depend on its partner row or activation.
+#[cfg_attr(not(any(test, target_arch = "aarch64")), allow(dead_code))]
+pub(crate) fn dot_q4_k_q8_pair_form(row: &[u8], act: &Q8KActivations) -> f32 {
+    let mut acc = 0f32;
+    for (p, q, bsums, yd) in blocks::<Q4K>(row, act) {
+        let isum: i32 = (0..QK)
+            .map(|e| p.scales[e / 16] * (p.codes[e] as i32 - Q4K::BIAS) * q[e] as i32)
+            .sum();
+        let mins: i32 = (0..16).map(|j| p.mins[j] * bsums[j] as i32).sum();
+        acc = close_q4_k_pair(acc, p.d * yd, p.dmin * yd, isum, mins);
+    }
+    acc
+}
+
+/// The row dot ggml's CPU matmul gives a Q4_K weight it does not repack,
+/// of `rows` rows against `batch` activations: two rows at a time on an
+/// i8mm build when both are even, as [`crate::q4_1_q8_1_batch_dot`].
+pub fn q4_k_q8_batch_dot(rows: usize, batch: usize) -> fn(&[u8], &Q8KActivations) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    if crate::q4_1_q8_1::pair_form_runs(rows, batch) {
+        return dot_q4_k_q8_pair_form;
+    }
+    let _ = (rows, batch);
+    crate::dot_q4_k_q8
 }
 
 /// The scalar dot of a kind on this architecture: the NEON arms' twin on

@@ -163,7 +163,7 @@ pub fn q4_1_q8_1_batch_dot(rows: usize, batch: usize) -> fn(&[u8], &Q8Activation
     }
 }
 
-fn pair_form_runs(rows: usize, batch: usize) -> bool {
+pub(crate) fn pair_form_runs(rows: usize, batch: usize) -> bool {
     #[cfg(target_arch = "aarch64")]
     {
         rows.is_multiple_of(2)

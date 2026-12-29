@@ -23,6 +23,8 @@
 //! Metal: `cargo test -p frink-models --features metal --test
 //! out_of_core_moe -- --ignored` (needs a device).
 
+mod common;
+
 use std::path::PathBuf;
 
 use frink_core::cache::KvCache;
@@ -167,7 +169,7 @@ fn assert_budget_matches_on(
                     .iter()
                     .zip(w)
                     .map(|(a, b)| (a - b).abs())
-                    .fold(0f32, f32::max);
+                    .fold(0f32, common::nan_max);
                 assert!(
                     gap <= tol,
                     "fraction {fraction}: logits differ by {gap} at step {step}, over {tol}"

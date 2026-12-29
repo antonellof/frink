@@ -78,7 +78,9 @@ fn frink_prompt_as(name: &str, source: &str, spec: &Spec, shape: &Shape) -> Resu
     send_images(&mut body);
     let request: ChatCompletionRequest =
         serde_json::from_value(body).map_err(|e| format!("body: {e}"))?;
-    let kwargs = request.resolve_template_kwargs(&template);
+    let kwargs = request
+        .resolve_template_kwargs(&template)
+        .map_err(|e| format!("{e:?}"))?;
     request
         .render_prompt(&request.messages, &template, &request.tools, kwargs, name)
         .map(|prompt| {
@@ -486,7 +488,7 @@ fn the_advertised_gears_are_what_the_template_renders() {
         ("MiniMax-M3", &["off", "adaptive", "on"], Some("adaptive")),
         (
             "openai-gpt-oss-120b",
-            &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+            &["low", "medium", "high"],
             Some("medium"),
         ),
     ];
@@ -512,6 +514,28 @@ fn effort_prompt(name: &str, flags: &[&str], body: Value) -> Result<String, Stri
         templates: None,
     };
     frink_prompt(&effort_template(name), &spec(), &shape)
+}
+
+/// A level the family does not have is a 400 that names the ones it has,
+/// and one it has is rendered. `none` leaves the template's own default
+/// (`server-common.cpp:1710-1726`).
+#[test]
+fn a_level_the_family_does_not_have_is_refused_by_name() {
+    let ask = |effort: &str| {
+        let body = serde_json::json!({"reasoning_effort": effort,
+            "messages": [{"role": "user", "content": "hi"}]});
+        effort_prompt("openai-gpt-oss-120b", &[], body)
+    };
+    for effort in ["minimal", "xhigh", "max"] {
+        let refused = ask(effort).expect_err(effort);
+        assert!(refused.contains("(400,"), "{refused}");
+        assert!(
+            refused.contains("supported levels: low, medium, high"),
+            "{refused}"
+        );
+    }
+    assert!(ask("low").unwrap().contains("Reasoning: low"));
+    assert!(ask("none").unwrap().contains("Reasoning: medium"));
 }
 
 /// A requested effort reaches the template as sent, as llama-server

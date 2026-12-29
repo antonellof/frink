@@ -439,7 +439,7 @@ fn worst_over_steps(got: &[Vec<f32>], golden: &DecodeGolden) -> f32 {
     got.iter()
         .zip(&golden.logits)
         .map(|(a, b)| common::worst_vs(a, b))
-        .fold(0f32, f32::max)
+        .fold(0f32, common::nan_max)
 }
 
 #[test]
@@ -887,7 +887,7 @@ mod metal {
                     .iter()
                     .zip(&row)
                     .map(|(a, b)| (a - b).abs())
-                    .fold(0f32, f32::max);
+                    .fold(0f32, common::nan_max);
                 eprintln!("metal-short {name:>12} {n:>2} tokens: {worst:.2e}");
                 if n <= frink_metal::few_row::ROWS_MAX && worst > short_prompt_tol(&name) {
                     bad.push(format!("{name} at {n} tokens: {worst:.2e}"));

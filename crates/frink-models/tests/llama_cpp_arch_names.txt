@@ -1,7 +1,7 @@
 # llama.cpp LLM_ARCH_NAMES, pinned.
 #
-# Source: src/llama-arch.cpp at 752103e9 (the pin docs/plans/parity-audit-2026-12-18.md records;
-# moved from ee467158 on 2026-12-18: +5 names, none removed; `kolibri1` is
+# Source: src/llama-arch.cpp at 447c7e64 (the pin docs/plans/parity-audit-2026-12-29.md records;
+# moved from 752103e9 on 2026-12-29: +2 names, none removed; `kolibri1` is
 # kept upstream as the old name of `bienenelfe1`).
 # Regenerate with the #[ignore]d test in tests/arch_coverage.rs, which
 # re-derives this from a checkout and diffs it against this file.
@@ -10,7 +10,7 @@
 # llama.cpp checkout: a coverage claim that only holds on the one
 # machine with the source beside it is a claim nothing enforces.
 #
-# Count: 191
+# Count: 193
 (unknown)
 afmoe
 aion
@@ -73,6 +73,7 @@ gemma3n
 gemma4
 gemma4-assistant
 glm-dsa
+glm-loop
 glm4
 glm4moe
 glm5-next
@@ -163,6 +164,7 @@ plamo2
 plamo3
 plm
 pockettts
+quark
 qwen
 qwen2
 qwen2moe

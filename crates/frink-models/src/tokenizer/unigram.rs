@@ -47,7 +47,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::special::{
-    file_token_types, GGML_TOKEN_TYPE_NORMAL, GGML_TOKEN_TYPE_UNUSED, GGML_TOKEN_TYPE_USER_DEFINED,
+    file_token_types, GGML_TOKEN_TYPE_BYTE, GGML_TOKEN_TYPE_NORMAL, GGML_TOKEN_TYPE_UNUSED,
+    GGML_TOKEN_TYPE_USER_DEFINED,
 };
 use super::ugm_charsmap::Charsmap;
 use super::{
@@ -86,6 +87,12 @@ pub struct GgufUnigramTokenizer {
     /// `user_defined_token_matcher` trie, as a prefix-closed set.
     user_defined_prefixes: HashSet<Vec<u8>>,
     unk_id: u32,
+    /// The BYTE entry of each byte, when the vocabulary has all 256: an
+    /// unmatched span is then spelled in bytes and not as `unk_id`
+    /// (`has_byte_fallback`, `:1360`).
+    byte_ids: Option<Box<[u32; 256]>>,
+    /// What each BYTE entry spells, however many there are.
+    byte_values: HashMap<u32, u8>,
     /// `min_score - unknown_token_score_penalty`, over NORMAL entries.
     unknown_token_score: f32,
     add_space_prefix: bool,
@@ -130,8 +137,13 @@ impl GgufUnigramTokenizer {
         let mut min_score = f32::MAX;
         let mut pieces = HashMap::new();
         let mut user_defined_prefixes = HashSet::new();
+        let mut byte_values = HashMap::new();
         for (id, text, score) in vocab.entries() {
             let ty = types[id as usize];
+            if ty == GGML_TOKEN_TYPE_BYTE {
+                let hex = text.get(3..5).and_then(|h| u8::from_str_radix(h, 16).ok());
+                byte_values.extend(hex.map(|byte| (id, byte)));
+            }
             if ty == GGML_TOKEN_TYPE_NORMAL {
                 min_score = min_score.min(score);
             }
@@ -151,6 +163,19 @@ impl GgufUnigramTokenizer {
                 }
             }
         }
+        let mut byte_ids = None;
+        if types.iter().filter(|&&t| t == GGML_TOKEN_TYPE_BYTE).count() == 256 {
+            let mut ids = Box::new([0u32; 256]);
+            for (byte, slot) in ids.iter_mut().enumerate() {
+                let name = format!("<0x{byte:02X}>");
+                *slot = vocab
+                    .entries()
+                    .find(|&(_, text, _)| text == name)
+                    .map(|(id, ..)| id)
+                    .ok_or(TokenizerLoadError::UnigramByteTokenMissing { name })?;
+            }
+            byte_ids = Some(ids);
+        }
         let max_piece_len = pieces.keys().map(Vec::len).max().unwrap_or(0);
 
         Ok(GgufUnigramTokenizer {
@@ -159,6 +184,8 @@ impl GgufUnigramTokenizer {
             max_piece_len,
             user_defined_prefixes,
             unk_id,
+            byte_ids,
+            byte_values,
             unknown_token_score: min_score - UNKNOWN_TOKEN_SCORE_PENALTY,
             add_space_prefix: file
                 .metadata_bool("tokenizer.ggml.add_space_prefix")
@@ -310,7 +337,8 @@ impl GgufUnigramTokenizer {
             input_offset += n_code_units;
         }
 
-        // Backtrack, folding consecutive unknown ids into one: an
+        // Backtrack, spelling an unknown span in bytes where the
+        // vocabulary can, else folding consecutive unknown ids into one: an
         // entry matched with the unknown token's id folds too, since
         // upstream compares ids.
         let start = output.len();
@@ -319,7 +347,10 @@ impl GgufUnigramTokenizer {
         loop {
             let b = best[at];
             let is_unknown = b.token_id == self.unk_id;
-            if !(is_prev_unknown && is_unknown) {
+            if let (true, Some(byte_ids)) = (is_unknown, &self.byte_ids) {
+                let span = &normalized[b.input_offset..at];
+                output.extend(span.iter().rev().map(|&v| byte_ids[v as usize]));
+            } else if !(is_prev_unknown && is_unknown) {
                 output.push(b.token_id);
             }
             if b.input_offset == 0 {
@@ -331,26 +362,24 @@ impl GgufUnigramTokenizer {
         output[start..].reverse();
     }
 
-    /// Each entry's text with `▁` as a space. Unigram has no
-    /// byte-fallback convention, so every token here is decoded as
-    /// plain text, except an UNUSED or UNDEFINED one, which spells
-    /// nothing (`SpecialTokenTable::renders_nothing`).
+    /// [`Self::decode_bytes`] as text.
     pub fn decode(&self, ids: &[u32]) -> String {
-        let mut out = String::new();
+        String::from_utf8_lossy(&self.decode_bytes(ids)).into_owned()
+    }
+
+    /// Each entry's text with `▁` as a space, a BYTE entry as its byte
+    /// (`token_to_byte`), and an UNUSED or UNDEFINED one as nothing
+    /// (`SpecialTokenTable::renders_nothing`).
+    pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
         for id in self.special_tokens.rendered_ids(ids) {
-            if let Some(token) = self.vocab.token(id) {
-                out.push_str(&token.replace('\u{2581}', " "));
+            if let Some(&byte) = self.byte_values.get(&id) {
+                out.push(byte);
+            } else if let Some(token) = self.vocab.token(id) {
+                out.extend_from_slice(token.replace('\u{2581}', " ").as_bytes());
             }
         }
         out
-    }
-
-    /// The raw bytes. Unigram has no byte-fallback convention, so every
-    /// token is already whole text and this can never split a
-    /// character -- it exists so a per-token caller can treat every
-    /// tokenizer the same way.
-    pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
-        self.decode(ids).into_bytes()
     }
 
     /// llama.cpp's `llama_detokenize(remove_special = false,
@@ -461,6 +490,34 @@ mod tests {
                 ("<unk>", true, &[0]),
             ],
         );
+    }
+
+    /// `unigram-test-vocab` with the 256 BYTE entries: an unmatched
+    /// character is spelled in bytes, a run of them is not folded, and the
+    /// bytes read back as the text. Ids are libllama's at `447c7e64`.
+    /// Sabotage: keep folding to the unknown id.
+    #[test]
+    fn a_full_byte_set_spells_unmatched_text_as_libllama() {
+        let cases: &[(&str, bool, &[u32])] = &[
+            ("Hello world", false, &[94, 4, 95, 8, 3, 36, 14, 11]),
+            (
+                "xyz@#$€",
+                false,
+                &[30, 28, 90, 164, 135, 136, 326, 230, 272],
+            ),
+            ("a\nb\tc", false, &[13, 110, 15, 109, 62]),
+            (
+                "日x€€",
+                false,
+                &[330, 251, 265, 30, 326, 230, 272, 326, 230, 272],
+            ),
+        ];
+        check("unigram-bytes-test-vocab.gguf", cases);
+        let tok = fixture("unigram-bytes-test-vocab.gguf");
+        for (text, _, ids) in cases {
+            assert_eq!(tok.decode(ids), *text);
+        }
+        assert_eq!(tok.decode_bytes(&[330]), [0xE6], "one byte of a character");
     }
 
     /// `unigram-test-vocab` with `add_space_prefix = true`: one `▁`

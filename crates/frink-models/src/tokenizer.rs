@@ -33,7 +33,6 @@
 mod detokenize;
 mod eog;
 mod fim;
-mod kimi_k2_split;
 mod metaspace;
 mod plamo2;
 mod pre_patterns;
@@ -402,6 +401,11 @@ pub enum TokenizerLoadError {
          past the vocabulary, so a character no entry covers would have no id"
     )]
     UnigramNoUnknownToken { vocab: usize },
+    #[error(
+        "Unigram vocabulary has 256 byte tokens but none is named {name}, which llama.cpp \
+         would look up to spell an unmatched byte (llama-vocab.cpp:1360,1488)"
+    )]
+    UnigramByteTokenMissing { name: String },
     #[error(
         "tokenizer.ggml.suppress_tokens is not an array of INT32: llama.cpp refuses the file for \
          the same reason (llama-vocab.cpp:3092-3095)"

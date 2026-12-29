@@ -153,6 +153,10 @@ pub enum GluAct {
     /// as ggml's CPU runs it, from its f16 table
     /// (`frink_core::ggml_gelu`), as [`Self::Geglu`]'s gate is.
     GeluUngated,
+    /// `gelu_erf(up)`, as [`Self::GeluUngated`] with the exact GELU:
+    /// llama.cpp's `LLM_FFN_GELU_ERF` under `LLM_FFN_SEQ` with a null
+    /// gate (`gptneox.cpp:48-54`, every size but 20B).
+    GeluErfUngated,
     /// `xielu(up)` with this layer's parameters; `gate` is an alias of
     /// `up` and is not read.
     Xielu(XieluParams),
@@ -233,6 +237,7 @@ impl GluAct {
             GluAct::ReluSqr => relu_sqr(up),
             GluAct::ReluSqrTanh { limit } => relu_sqr_tanh(up, limit),
             GluAct::GeluUngated => gelu_row(up),
+            GluAct::GeluErfUngated => gelu_erf_row(up),
             GluAct::SwigluClamped { .. } | GluAct::Xielu(_) => gate
                 .iter()
                 .zip(up)
@@ -267,6 +272,7 @@ impl GluAct {
             GluAct::ReluSqr => relu_sqr_one(up),
             GluAct::ReluSqrTanh { limit } => relu_sqr_one(tanh_bound(up, limit)),
             GluAct::GeluUngated => GeluTable::host().at(up),
+            GluAct::GeluErfUngated => frink_core::erf::gelu_erf(up),
             GluAct::Xielu(p) => p.apply(up),
         }
     }
@@ -296,6 +302,7 @@ impl GluAct {
             | GluAct::ReluSqr
             | GluAct::ReluSqrTanh { .. }
             | GluAct::GeluUngated
+            | GluAct::GeluErfUngated
             | GluAct::SwigluClamped { .. }
             | GluAct::Xielu(_) => None,
         }
@@ -324,6 +331,7 @@ impl GluAct {
             GluAct::ReluSqr => Some(Ungated::ReluSqr),
             GluAct::ReluSqrTanh { limit } => Some(Ungated::ReluSqrTanh { limit }),
             GluAct::GeluUngated => Some(Ungated::Gelu),
+            GluAct::GeluErfUngated => Some(Ungated::GeluErf),
             GluAct::Xielu(p) => Some(Ungated::Xielu(p)),
         }
     }
@@ -341,6 +349,8 @@ pub enum Ungated {
     ReluSqrTanh { limit: f32 },
     /// `ggml_gelu(x)`, from ggml's table.
     Gelu,
+    /// `ggml_gelu_erf(x)`.
+    GeluErf,
     /// `xielu(x)` with the layer's parameters.
     Xielu(XieluParams),
 }
@@ -352,6 +362,7 @@ impl Ungated {
             Ungated::ReluSqr => relu_sqr(up),
             Ungated::ReluSqrTanh { limit } => relu_sqr_tanh(up, limit),
             Ungated::Gelu => gelu_row(up),
+            Ungated::GeluErf => gelu_erf_row(up),
             Ungated::Xielu(p) => up.iter().map(|&x| p.apply(x)).collect(),
         }
     }
@@ -361,6 +372,10 @@ fn gelu_row(up: &[f32]) -> Vec<f32> {
     let mut out = up.to_vec();
     vec_gelu(&mut out);
     out
+}
+
+fn gelu_erf_row(up: &[f32]) -> Vec<f32> {
+    up.iter().map(|&x| frink_core::erf::gelu_erf(x)).collect()
 }
 
 /// `relu(x)^2`, elementwise: [`GluAct::ReluSqr`] over a whole

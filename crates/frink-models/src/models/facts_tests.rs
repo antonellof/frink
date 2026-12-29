@@ -247,6 +247,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 ),
                 // No legacy table: every ungated GELU graph is in `crate::models`.
                 gelu_ungated: def.is_some_and(|f| f.ffn.gelu_ungated),
+                gelu_ungated_by_file: def.is_some_and(|f| f.ffn.gelu_ungated_by_file),
                 reglu: cap::uses_reglu(name),
                 // No legacy table: `apertus` is in `crate::models`.
                 xielu: def.is_some_and(|f| f.ffn.xielu),

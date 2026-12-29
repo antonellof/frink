@@ -29,7 +29,7 @@ pub(crate) async fn apply_template(
     let active = state.require_active()?;
     let history = crate::resolve_history(&state, &req);
     let template = active.generative()?.chat_template();
-    let kwargs = req.resolve_template_kwargs(&template);
+    let kwargs = req.resolve_template_kwargs(&template)?;
     let prompt = req.render_prompt(&history, &template, &req.tools, kwargs, active.name())?;
     Ok(Json(serde_json::json!({ "prompt": prompt.text() })))
 }

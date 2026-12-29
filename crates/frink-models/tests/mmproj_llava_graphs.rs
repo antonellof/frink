@@ -197,7 +197,7 @@ fn the_class_token_is_the_last_row_and_the_first_patch_is_dropped() {
     blank.class_embd = Some(vec![0.0; e]);
     let rows = encode(&blank, "small.ppm");
     let moved = |r: usize| worst(&rows[r * out..][..out], &got[r * out..][..out]);
-    let others = (0..63).map(moved).fold(0.0, f32::max);
+    let others = (0..63).map(moved).fold(0.0, common::nan_max);
     eprintln!(
         "class token zeroed: last row {}, others {others}",
         moved(63)

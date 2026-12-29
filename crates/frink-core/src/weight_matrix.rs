@@ -3013,15 +3013,13 @@ impl WeightMatrix {
                                     },
                                 );
                             } else {
+                                let dot = frink_quant::q4_k_q8_batch_dot(*rows, acts.len());
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
                                         // SAFETY: row `r` is this task's alone.
                                         unsafe {
-                                            out_w.set(
-                                                b * rows + r,
-                                                frink_quant::dot_q4_k_q8(row, act),
-                                            );
+                                            out_w.set(b * rows + r, dot(row, act));
                                         }
                                     }
                                 });
