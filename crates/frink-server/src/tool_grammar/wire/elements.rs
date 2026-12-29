@@ -189,6 +189,7 @@ fn param_tags(param: TagGrammar, key: &str) -> (String, String) {
     let close = param.close.to_string();
     match param.name {
         NameStyle::Bare => (format!("{}{key}>", param.open), close),
+        NameStyle::Line => (format!("{}{key}\n", param.open), close),
         NameStyle::Attribute => (format!("{} name=\"{key}\">", param.open), close),
         NameStyle::Paired {
             key_close,
@@ -207,7 +208,9 @@ fn value_forbidden(param: TagGrammar) -> [&'static str; 1] {
     match param.name {
         // The value runs to one fixed closing tag, and the reader looks
         // for exactly that.
-        NameStyle::Bare | NameStyle::Attribute | NameStyle::Paired { .. } => [param.close],
+        NameStyle::Bare | NameStyle::Line | NameStyle::Attribute | NameStyle::Paired { .. } => {
+            [param.close]
+        }
         // M3's closing tag depends on the argument, so there is no
         // single one to forbid -- but every structural tag it has (the
         // wrapper's, the invoke's, an element's, and every closer)
@@ -323,6 +326,7 @@ fn invoke_open(invoke: Option<TagGrammar>, name: &str) -> Result<String, ApiErro
     match invoke {
         Some(tag) => match tag.name {
             NameStyle::Bare => Ok(format!(r#""{}{}>""#, escape(tag.open), escape(name))),
+            NameStyle::Line => Ok(format!(r#""{}{}\n""#, escape(tag.open), escape(name))),
             NameStyle::Attribute => Ok(format!(
                 r#""{} name=\"{}\">""#,
                 escape(tag.open),

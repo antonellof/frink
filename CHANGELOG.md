@@ -32,9 +32,15 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   (#898): the thought becomes `reasoning_content`, the markers around the
   answer are no longer in `content`, a message with a thought can be continued,
   and calls are read back with their ids and held to their schema.
+- **K2 Horizon's thoughts and tool calls** (#898): the thought becomes
+  `reasoning_content` for each `reasoning_effort`, can be continued and has a
+  budget, and calls are read back and held to their schema under
+  `tool_choice: "auto"`. `tool_call_format: "json"` with tools is a 501.
 
 ### Fixed
 
+- **`dict()` takes a list of pairs in a chat template**, as Python's and
+  llama.cpp's do. K2 Horizon's answered 400 to a tool with a local `$ref`.
 - **A closing tag inside a string argument no longer ends the call** on the
   families whose calls are JSON between tags (Hermes, Apriel, Nemotron, Apertus
   and others): `{"text": "</tool_call>"}` is one call, as in llama.cpp. Hermes with one

@@ -472,14 +472,15 @@ impl ToolCallParser {
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
             | ToolCallFormat::SeedOss
+            | ToolCallFormat::K2Horizon
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMaxM3 => {
-                let invoke = self.markers.invoke.expect("these have one").open;
-                invoke.starts_with(body)
+                let invoke = self.markers.invoke.expect("these have one");
+                invoke.open.starts_with(body)
                     || body
-                        .strip_prefix(invoke)
-                        .is_some_and(|name| !name.contains('>'))
+                        .strip_prefix(invoke.open)
+                        .is_some_and(|name| invoke.name.end_in(name).is_none())
             }
         };
         unnamed.then_some(first)

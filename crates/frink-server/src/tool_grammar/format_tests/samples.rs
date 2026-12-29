@@ -98,6 +98,15 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<minimax:tool_call><invoke name=\"get_weather\">\
                         <parameter name=\"days\"",
         }),
+        ToolCallFormat::K2Horizon => Some(Sample {
+            model: "K2-Horizon",
+            prose: "Let me look that up.",
+            call: "<ifm|tool_calls>\n<ifm|tool_call>get_weather\n\
+                   <ifm|arg_key>city</ifm|arg_key><ifm|arg_value>Rome</ifm|arg_value>\n\
+                   <ifm|arg_key>days</ifm|arg_key><ifm|arg_value>3</ifm|arg_value>\n\
+                   </ifm|tool_call>\n</ifm|tool_calls>",
+            near_miss: "<ifm|tool_calls>\n<ifm|tool_call>get_weather\n<ifm|arg_key>days<",
+        }),
         ToolCallFormat::SeedOss => Some(Sample {
             model: "Seed-OSS",
             prose: "Let me look that up.",

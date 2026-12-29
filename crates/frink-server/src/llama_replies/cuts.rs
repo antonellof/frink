@@ -55,6 +55,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/cuts/swiss-ai-Apertus-v1.5.json"),
     include_str!("../../tests/llama_replies/cuts/OVHaiLLM-Olala-v1.0-mini.json"),
     include_str!("../../tests/llama_replies/cuts/ByteDance-Seed-OSS.json"),
+    include_str!("../../tests/llama_replies/cuts/IFM-K2-Horizon.json"),
     include_str!("../../tests/llama_replies/cuts/Cohere2MoE.json"),
     include_str!(
         "../../tests/llama_replies/cuts/CohereForAI-c4ai-command-r7b-12-2024-tool_use.json"

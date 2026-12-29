@@ -26,8 +26,6 @@ GigaChat3-10B-A1.8B/continued_thought deviation:continued-thought-refused
 GigaChat3.1-10B-A1.8B/continued_answer deviation:continued-thought-refused
 GigaChat3.1-10B-A1.8B/continued_thought deviation:continued-thought-refused
 HuggingFaceTB-SmolLM3-3B/tool_round_trip deviation:tool-preamble
-IFM-K2-Horizon/continued_answer deviation:continued-thought-refused
-IFM-K2-Horizon/continued_thought deviation:continued-thought-refused
 Kimi-K2-Instruct/continued_answer deviation:continued-thought-refused
 Kimi-K2-Instruct/continued_thought deviation:continued-thought-refused
 Kimi-K3/continued_answer deviation:continued-thought-refused

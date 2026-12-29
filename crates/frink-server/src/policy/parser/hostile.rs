@@ -11,7 +11,7 @@
 use super::json_list::Wrapper;
 use super::tool_call::{ToolCallEvent, ToolCallFormat, ToolCallParser, ToolSchema, TOOL_MARKERS};
 
-const FORMATS: [ToolCallFormat; 32] = [
+const FORMATS: [ToolCallFormat; 33] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -23,6 +23,7 @@ const FORMATS: [ToolCallFormat; 32] = [
     ToolCallFormat::DeepSeekV4,
     ToolCallFormat::MiniMax,
     ToolCallFormat::SeedOss,
+    ToolCallFormat::K2Horizon,
     ToolCallFormat::MiniMaxM3,
     ToolCallFormat::GptOss,
     ToolCallFormat::Gemma4,

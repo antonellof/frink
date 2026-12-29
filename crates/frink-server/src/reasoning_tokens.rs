@@ -81,6 +81,7 @@ pub(crate) fn priced(
     answers: &[&[usize]],
     mut decode: impl FnMut(&[usize]) -> String,
 ) -> Usage {
+    let format = format.map(|format| format.in_prompt(generation_prompt));
     let block = format
         .map(|f| f.prompt_block(generation_prompt))
         .unwrap_or(PromptBlock::Absent);
