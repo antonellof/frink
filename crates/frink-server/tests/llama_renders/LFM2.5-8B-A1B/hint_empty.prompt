@@ -1,0 +1,5 @@
+<s><|im_start|>system
+List of tools: [{"type": "function", "function": {"name": "get_weather", "description": "Weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]<|im_end|>
+<|im_start|>user
+Tool calling is disabled for this response. Answer the user directly. If you need a tool to answer, say that you cannot access it.<|im_end|>
+<|im_start|>assistant

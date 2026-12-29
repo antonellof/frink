@@ -1324,7 +1324,7 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 and its sizes, `--reasoning-budget N`,
 `--prefill-assistant` / `--no-prefill-assistant`, `--jinja`,
 `--chat-template`, `--chat-template-file`, `--chat-template-kwargs`,
-`-rea` / `--reasoning`, `--reasoning-effort`,
+`--prompt-hints on|off`, `-rea` / `--reasoning`, `--reasoning-effort`,
 `--reasoning-preserve` / `--no-reasoning-preserve`,
 `--no-warmup` (there is no warm-up pass), `-fa` / `--flash-attn`,
 `-lm` / `--load-mode`,

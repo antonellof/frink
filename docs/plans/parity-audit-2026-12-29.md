@@ -80,13 +80,13 @@ $ python3 scripts/llama_cpp_flags.py new --commit 447c7e644afc0734bfb2a57a252d46
 
 New: `--act-type` (all three), `--kv-offload-dir` and
 `--moe-cache-host-mib` (cli and server), `--kv-unified-preempt` and
-`--prompt-hints` (server). frink accepts none of them yet, and
-`llama_flags::PINNED_NOT_ACCEPTED` counts them.
+`--prompt-hints` (server). frink accepts the last one only, and
+`llama_flags::PINNED_NOT_ACCEPTED` counts the rest.
 
 `--prompt-hints` is on by default upstream: a request whose `tool_choice`
 is `none`, names a function or lists `allowed_tools` gets a sentence
-saying so at the end of its last user message. frink does not add it yet,
-so such a prompt differs from llama.cpp's (#898).
+saying so at the end of its last user message. frink adds the same one.
+It refuses `allowed_tools` (#898).
 
 ## 4. The oracle at the new pin
 

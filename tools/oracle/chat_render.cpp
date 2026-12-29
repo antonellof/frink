@@ -79,6 +79,7 @@ int main(int argc, char ** argv) {
         inputs.tools                  = common_chat_tools_parse_oaicompat(tools);
         inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
         inputs.use_jinja              = params.use_jinja;
+        inputs.prompt_hints           = body.value("prompt_hints", params.prompt_hints);
         inputs.parallel_tool_calls    = body.value("parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
         inputs.add_generation_prompt  = body.value("add_generation_prompt", true);
         inputs.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;

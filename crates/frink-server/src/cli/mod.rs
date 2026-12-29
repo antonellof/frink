@@ -528,6 +528,16 @@ pub struct ServerArgs {
     )]
     no_prefill_assistant: bool,
 
+    /// Whether a request that disables its tools or names one tells the
+    /// model so at the end of the last user message, llama.cpp's
+    /// `--prompt-hints` (default on). A request's `prompt_hints` wins.
+    #[arg(
+        long = "prompt-hints",
+        value_name = "on|off",
+        value_parser = crate::prompt_hint::parse
+    )]
+    pub(crate) prompt_hints: Option<bool>,
+
     /// llama-server's sampling flags, as the defaults a request's absent
     /// fields resolve to. Lowered to `FRINK_SAMPLING_DEFAULTS`.
     #[command(flatten)]
@@ -1100,6 +1110,15 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
             std::env::set_var(
                 crate::reasoning_budget::SERVER_DEFAULT_ENV,
                 budget.to_string(),
+            )
+        };
+    }
+    if let Some(on) = args.prompt_hints {
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe {
+            std::env::set_var(
+                crate::prompt_hint::PROMPT_HINTS_ENV,
+                if on { "on" } else { "off" },
             )
         };
     }

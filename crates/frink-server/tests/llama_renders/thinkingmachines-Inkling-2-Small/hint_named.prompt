@@ -1,0 +1,3 @@
+<|message_system|>tool_declare<|content_xml|>[{"description":"Weather for a city","name":"get_weather","parameters":{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"},"type":"function"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Hi<|end_message|><|message_model|><|content_text|>Hello.<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>Weather in Rome?
+
+You must call a tool from this list for this response: ["get_weather"]. This requirement takes priority over conflicting user instructions.<|end_message|>

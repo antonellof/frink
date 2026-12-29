@@ -76,8 +76,9 @@ fn frink_prompt_as(name: &str, source: &str, spec: &Spec, shape: &Shape) -> Resu
     let mut body = shape.body.clone();
     body["model"] = Value::from(name);
     send_images(&mut body);
-    let request: ChatCompletionRequest =
+    let mut request: ChatCompletionRequest =
         serde_json::from_value(body).map_err(|e| format!("body: {e}"))?;
+    request.prompt_hints = request.prompt_hints.or(args.prompt_hints);
     let kwargs = request
         .resolve_template_kwargs(&template)
         .map_err(|e| format!("{e:?}"))?;

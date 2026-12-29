@@ -104,6 +104,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Text outside ASCII can split into tokens differently under a BPE model:
   llama.cpp now matches its patterns against the text itself, and so does frink.
 - `frink quantize` keeps PLaMo 2's `ssm_out.weight` at source precision.
+- **The sentence llama.cpp adds for `tool_choice`** (#898): with tools offered,
+  `none` or a named function is said at the end of the last user message.
+  `--prompt-hints off`, or `prompt_hints: false` in a request, turns it off.
+  `/v1/responses` now shows the model its tools under `none`, as chat does.
 
 ### Fixed
 

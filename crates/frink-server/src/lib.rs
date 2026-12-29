@@ -97,6 +97,7 @@ mod openai_extra;
 mod output;
 mod policy;
 mod prefill_batch;
+mod prompt_hint;
 mod prompt_input;
 mod props;
 mod reasoning_budget;

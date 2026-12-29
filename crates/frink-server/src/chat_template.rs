@@ -751,7 +751,7 @@ impl PromptTemplate {
         tools: &[ToolDef],
         extra: Map<String, Value>,
     ) -> Result<String, TemplateError> {
-        self.render_with(messages, tools, extra, true)
+        self.render_with(messages, tools, extra, None, true)
     }
 
     /// Render, and find where the generation prompt begins in the
@@ -766,9 +766,10 @@ impl PromptTemplate {
         messages: &[ChatMessage],
         tools: &[ToolDef],
         extra: Map<String, Value>,
+        hint: Option<&str>,
     ) -> Result<(String, usize), TemplateError> {
-        let without = self.render_with(messages, tools, extra.clone(), false)?;
-        let with = self.render_with(messages, tools, extra, true)?;
+        let without = self.render_with(messages, tools, extra.clone(), hint, false)?;
+        let with = self.render_with(messages, tools, extra, hint, true)?;
         let common = with
             .bytes()
             .zip(without.bytes())
@@ -782,6 +783,7 @@ impl PromptTemplate {
         messages: &[ChatMessage],
         tools: &[ToolDef],
         extra: Map<String, Value>,
+        hint: Option<&str>,
         add_generation_prompt: bool,
     ) -> Result<String, TemplateError> {
         let structured = self.handles_tools() && !tools.is_empty();
@@ -791,7 +793,7 @@ impl PromptTemplate {
             .collect();
         self.inner
             .reshape
-            .apply(&mut json, &extra)
+            .apply_hinted(&mut json, &extra, hint)
             .map_err(TemplateError::Render)?;
         let opts = RenderOptions {
             add_generation_prompt,
@@ -1605,7 +1607,9 @@ mod tests {
             msg("system", "Never print <think> tags."),
             msg("user", "What is the <think> tag used for?"),
         ];
-        let (text, at) = tmpl.render_split(&asked, &[], Map::new()).expect("renders");
+        let (text, at) = tmpl
+            .render_split(&asked, &[], Map::new(), None)
+            .expect("renders");
         assert_eq!(&text[at..], "<|im_start|>assistant\n");
         assert_eq!(think.prompt_block(&text[at..]), PromptBlock::Absent);
         assert!(
@@ -1615,7 +1619,7 @@ mod tests {
 
         let mut off = Map::new();
         off.insert("enable_thinking".into(), Value::Bool(false));
-        let (text, at) = tmpl.render_split(&asked, &[], off).expect("renders");
+        let (text, at) = tmpl.render_split(&asked, &[], off, None).expect("renders");
         assert_eq!(
             &text[at..],
             "<|im_start|>assistant\n<think>\n\n</think>\n\n"
