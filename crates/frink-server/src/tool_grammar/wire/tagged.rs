@@ -125,6 +125,7 @@ impl Framing {
                 key_close,
                 value_open,
             } => text.starts_with(key_close) && text.ends_with(value_open),
+            NameStyle::Bare => text == ">",
             _ => text == "\">",
         };
         if !whole(value_open) || !value_close.starts_with(param.close) {
@@ -148,6 +149,7 @@ impl Framing {
             // Upstream's default for calls that share a block, though no
             // template writes it.
             repeat: match invoke {
+                Some(_) if format == ToolCallFormat::SeedOss => Repeat::Blocks,
                 Some(_) => Repeat::Within(r#"", ""#),
                 None => Repeat::Blocks,
             },

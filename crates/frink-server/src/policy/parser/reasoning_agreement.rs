@@ -89,6 +89,12 @@ fn agreement_fixtures() -> Vec<(ReasoningFormat, PromptBlock, String)> {
         ),
         (F::MiniMaxM3, Absent, "</mm:thought> hmm"),
         (
+            F::SeedOss,
+            Absent,
+            "<seed:think>weigh </seed:th it</seed:think>done",
+        ),
+        (F::SeedOss, Open, "weighing</seed:think>\ndone"),
+        (
             F::Gemma4,
             Absent,
             "<|channel>thought\nmulling<channel|>the answer",

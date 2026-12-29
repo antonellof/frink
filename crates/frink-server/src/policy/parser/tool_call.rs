@@ -20,6 +20,7 @@
 //! | Functionary v3.1 | `<function=name>{…}</function>` |
 //! | Solar Open | `<\|tool_call:begin\|>id<\|tool_call:name\|>name<\|tool_call:args\|>{…}<\|tool_call:end\|>` |
 //! | Functionary v3.2 | `>>>name` and a newline, then `{…}` |
+//! | Seed-OSS | `<seed:tool_call>\n<function=name>\n<parameter=key>value</parameter>\n</function>\n</seed:tool_call>` |
 //! | Olala | `<\|channel_start\|>tools<\|content\|><toolcalls><call id="id"><name>name</name><arguments>{…}</arguments></call></toolcalls><\|channel_end\|>` |
 //! | Apriel | `<tool_calls>[{"name": …, "arguments": {…}}, …]</tool_calls>` |
 //! | Nemotron Nano v2 | `<TOOLCALL>[{…}, …]</TOOLCALL>` |
@@ -238,6 +239,9 @@ pub enum ToolCallFormat {
     /// Olala's channel of calls, read by [`super::headed`]. The template
     /// selects it ([`super::olala`]).
     Olala,
+    /// Seed-OSS: Qwen3-Coder's tags in a block of its own, with the values as
+    /// written. The template selects it.
+    SeedOss,
     /// Functionary v3.2's parts, read by [`super::recipient`], which also
     /// takes the recipient off a reply without calls. The template selects it.
     FunctionaryV32,
@@ -249,10 +253,13 @@ pub enum ToolCallFormat {
     JsonList(Wrapper),
 }
 
+/// Opens a call of Seed-OSS.
+pub(crate) const SEED_OPEN: &str = "<seed:tool_call>";
+
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 26] = [
+pub const TOOL_MARKERS: [&str; 27] = [
     "<tool_call>",
     "<function=",
     minicpm5::CALL_OPEN,
@@ -277,6 +284,7 @@ pub const TOOL_MARKERS: [&str; 26] = [
     json_list::GIGACHAT31_OPEN,
     "<|tools_prefix|>",
     olala::TOOLS_OPEN,
+    SEED_OPEN,
     solar::SECTION_OPEN,
     solar::CALL_OPEN,
 ];
@@ -322,6 +330,7 @@ impl ToolCallFormat {
             ToolCallFormat::FunctionaryV31 => "functionary_v3_1",
             ToolCallFormat::Solar => "solar",
             ToolCallFormat::Olala => "olala",
+            ToolCallFormat::SeedOss => "seed_oss",
             ToolCallFormat::FunctionaryV32 => "functionary_v3_2",
             ToolCallFormat::MiniCpm5 => "minicpm5",
             ToolCallFormat::JsonList(wrapper) => wrapper.as_str(),
@@ -365,6 +374,7 @@ impl ToolCallFormat {
             "functionary_v3_1" => Some(ToolCallFormat::FunctionaryV31),
             "solar" => Some(ToolCallFormat::Solar),
             "olala" => Some(ToolCallFormat::Olala),
+            "seed_oss" => Some(ToolCallFormat::SeedOss),
             "functionary_v3_2" => Some(ToolCallFormat::FunctionaryV32),
             "minicpm5" => Some(ToolCallFormat::MiniCpm5),
             _ => Wrapper::ALL
@@ -440,6 +450,7 @@ impl ToolCallFormat {
             ToolCallFormat::DeepSeekV32 => Some("<｜DSML｜function_calls>"),
             ToolCallFormat::DeepSeekV4 => Some("<｜DSML｜tool_calls>"),
             ToolCallFormat::MiniMax => Some("<minimax:tool_call>"),
+            ToolCallFormat::SeedOss => Some(SEED_OPEN),
             ToolCallFormat::MiniMaxM3 => Some(M3_OPEN),
             ToolCallFormat::Gemma4 => Some("<|tool_call>"),
             // A harmony call opens with a channel header, which also
@@ -482,6 +493,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::DeepSeekV32
                 | ToolCallFormat::DeepSeekV4
                 | ToolCallFormat::MiniMax
+                | ToolCallFormat::SeedOss
                 | ToolCallFormat::MiniCpm5
                 | ToolCallFormat::Glm47
                 | ToolCallFormat::Ling3
@@ -519,6 +531,7 @@ impl ToolCallFormat {
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMax
+            | ToolCallFormat::SeedOss
             | ToolCallFormat::MiniMaxM3
             | ToolCallFormat::GptOss
             | ToolCallFormat::Gemma4
@@ -667,6 +680,23 @@ impl ToolCallFormat {
                 param: Some(TagGrammar {
                     open: "<parameter",
                     name: NameStyle::Attribute,
+                    close: "</parameter>",
+                }),
+                value_close: None,
+                trim_newlines: TrimStyle::None,
+                undeclared: Undeclared::Loose,
+            },
+            ToolCallFormat::SeedOss => Markers {
+                open: SEED_OPEN,
+                close: "</seed:tool_call>",
+                invoke: Some(TagGrammar {
+                    open: "<function=",
+                    name: NameStyle::Bare,
+                    close: "</function>",
+                }),
+                param: Some(TagGrammar {
+                    open: "<parameter=",
+                    name: NameStyle::Bare,
                     close: "</parameter>",
                 }),
                 value_close: None,
@@ -1093,6 +1123,7 @@ impl ToolCallParser {
             ToolCallFormat::Glm47 | ToolCallFormat::Ling3 => self.parse_glm(text),
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
+            | ToolCallFormat::SeedOss
             | ToolCallFormat::MiniCpm5
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4 => self.parse_invoke(text),
@@ -1717,7 +1748,10 @@ impl ToolCallParser {
         }
         if matches!(
             self.format,
-            ToolCallFormat::Glm47 | ToolCallFormat::MiniMax | ToolCallFormat::MiniCpm5
+            ToolCallFormat::Glm47
+                | ToolCallFormat::MiniMax
+                | ToolCallFormat::MiniCpm5
+                | ToolCallFormat::SeedOss
         ) {
             let text = self.tools.get(tool).is_some_and(|t| {
                 t.parameters.as_ref().is_some_and(|document| {

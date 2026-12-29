@@ -52,6 +52,7 @@ const GOLDENS: &[&str] = &[
     include_str!("../../tests/llama_replies/continued/Apertus-8B-Instruct.json"),
     include_str!("../../tests/llama_replies/continued/swiss-ai-Apertus-v1.5.json"),
     include_str!("../../tests/llama_replies/continued/OVHaiLLM-Olala-v1.0-mini.json"),
+    include_str!("../../tests/llama_replies/continued/ByteDance-Seed-OSS.json"),
     include_str!("../../tests/llama_replies/continued/meetkai-functionary-medium-v3.2.json"),
     include_str!("../../tests/llama_replies/continued/openbmb-MiniCPM5-1B.json"),
     include_str!("../../tests/llama_replies/continued/meetkai-functionary-medium-v3.1.json"),
@@ -344,7 +345,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             }
         }
     }
-    assert_eq!((early, late, repeated), (9, 1, 60));
+    assert_eq!((early, late, repeated), (12, 1, 60));
     assert!(
         wrong.is_empty(),
         "{} differ\n{}",
@@ -386,7 +387,8 @@ fn next(format: ToolCallFormat) -> Option<ToolCallFormat> {
         JsonList(Wrapper::Apertus) => JsonList(Wrapper::Apertus15),
         JsonList(Wrapper::Apertus15) => Olala,
         Olala => FunctionaryV32,
-        FunctionaryV32 => return None,
+        FunctionaryV32 => SeedOss,
+        SeedOss => return None,
     })
 }
 

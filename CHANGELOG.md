@@ -25,6 +25,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   to their schema, also under a forced `tool_choice`. llama.cpp at the pin
   returns a call after text as text and fails a reply with two calls; frink
   reads both. The `all` line that begins a text is no longer in `content`.
+- **Seed-OSS's thoughts and tool calls** (#898): `<seed:think>` becomes
+  `reasoning_content`, a message with a thought can be continued, and calls are
+  read back and held to their schema under `tool_choice: "auto"`.
+
+### Fixed
+
+- **A tool without properties renders on every template.** A template that calls
+  `items()` on `parameters.properties`, as Seed-OSS's does, answered 400 for a
+  tool without them. A method of a missing value is now empty, as in llama.cpp,
+  and `"parameters": {}` reaches the template as an object with no properties.
+- **A reply cut off inside its opening `<think>` is empty**, as llama.cpp's is.
+  The piece of the tag was in `content`.
 
 ## [0.85.0] - 2026-12-29
 

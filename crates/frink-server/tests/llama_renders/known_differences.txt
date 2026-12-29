@@ -18,8 +18,6 @@ Apertus-8B-Instruct/continued_answer deviation:continued-thought-refused
 Apertus-8B-Instruct/continued_thought deviation:continued-thought-refused
 Apriel-1.6-15b-Thinker-fixed/continued_answer deviation:continued-thought-refused
 Apriel-1.6-15b-Thinker-fixed/continued_thought deviation:continued-thought-refused
-ByteDance-Seed-OSS/continued_answer deviation:continued-thought-refused
-ByteDance-Seed-OSS/continued_thought deviation:continued-thought-refused
 Cohere2MoE/continued_answer deviation:continued-thought-refused
 Cohere2MoE/continued_thought deviation:continued-thought-refused
 CohereForAI-c4ai-command-r-plus-tool_use/continued_answer deviation:continued-thought-refused

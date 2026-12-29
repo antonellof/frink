@@ -266,7 +266,8 @@ impl OutputPosture {
         self.reasoning.map(|format| {
             ReasoningReader::Split(Box::new(
                 ReasoningParser::with_block(format, self.block, true)
-                    .with_inkling_request(self.keep_thinking, self.calls),
+                    .with_inkling_request(self.keep_thinking, self.calls)
+                    .with_cut_opener_as_text(self.tools == ToolCallFormat::Lfm2),
             ))
         })
     }
@@ -385,6 +386,7 @@ fn extract_tool_calls(
             | ToolCallFormat::JsonList(_)
             | ToolCallFormat::MiniCpm5
             | ToolCallFormat::MiniMax
+            | ToolCallFormat::SeedOss
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::Glm47

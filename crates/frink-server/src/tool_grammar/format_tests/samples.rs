@@ -98,6 +98,13 @@ pub(super) fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<minimax:tool_call><invoke name=\"get_weather\">\
                         <parameter name=\"days\"",
         }),
+        ToolCallFormat::SeedOss => Some(Sample {
+            model: "Seed-OSS",
+            prose: "Let me look that up.",
+            call: "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n\
+                   <parameter=days>3</parameter>\n</function>\n</seed:tool_call>",
+            near_miss: "<seed:tool_call>\n<function=get_weather>\n<parameter=days",
+        }),
         ToolCallFormat::DeepSeekV32 => Some(Sample {
             model: "deepseek-v3.2",
             prose: "Let me look that up. ",

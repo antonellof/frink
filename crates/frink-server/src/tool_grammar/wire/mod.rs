@@ -151,6 +151,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::Glm47
         | ToolCallFormat::Ling3
         | ToolCallFormat::MiniMax
+        | ToolCallFormat::SeedOss
         | ToolCallFormat::DeepSeekV32
         | ToolCallFormat::DeepSeekV4
         // MiniMax-M3 is the same shape with its own tags: an invoke
@@ -298,14 +299,13 @@ pub(super) fn auto_trigger(open: &str) -> Result<LazyTriggers, ApiError> {
         .map_err(|e| internal(format!("tool-call trigger does not compile: {e}")))
 }
 
-/// The tool's `parameters`, or the schema of a call that takes none:
-/// absent, null and `{}` all mean that (`common_chat_tool_parameters`,
-/// `common/chat.cpp`).
+/// The tool's `parameters`, or the schema of a call that takes none
+/// ([`crate::chat_template::states_parameters`]).
 pub(super) fn parameters<'a>(tool: &ToolSpec<'a>) -> &'a Value {
     static EMPTY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     let stated = tool
         .parameters
-        .filter(|p| !p.is_null() && p.as_object().is_none_or(|o| !o.is_empty()));
+        .filter(|p| crate::chat_template::states_parameters(p));
     stated.unwrap_or_else(|| {
         EMPTY.get_or_init(|| {
             serde_json::json!({

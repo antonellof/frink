@@ -467,6 +467,7 @@ impl ToolCallParser {
             | ToolCallFormat::MuseGlimmer => false,
             ToolCallFormat::Qwen3Coder
             | ToolCallFormat::MiniMax
+            | ToolCallFormat::SeedOss
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4
             | ToolCallFormat::MiniMaxM3 => {
