@@ -4,6 +4,8 @@ import {
   type AssistantRuntime,
 } from "@assistant-ui/react";
 import { ApiError } from "@/lib/api";
+import { forkOf } from "@/lib/chat-file";
+import { storeChat } from "@/lib/chat-import";
 import {
   CONVERSATIONS_CHANGED,
   createConversation,
@@ -158,6 +160,9 @@ export type Transcript = {
   open: (id: string) => void;
   newChat: () => void;
   remove: (id: string) => void;
+  /** Copy the open chat up to a message, and open the copy. `null` while
+   * the chat is not one the server has. */
+  fork: ((messageId: string) => Promise<void>) | null;
   /** Take up the declined conversation after all. */
   resumeStale: () => void;
   /** Drop the offer without taking it. */
@@ -434,6 +439,19 @@ export function useTranscript(
     [newChat, refresh],
   );
 
+  const fork = useCallback(
+    async (messageId: string) => {
+      const id = sync.current.conversationId;
+      if (!id) return;
+      const copy = forkOf(await getConversation(id), messageId);
+      if (!copy) throw new Error("That message is not saved, so the chat cannot be forked there.");
+      const { id: copied } = await storeChat(copy);
+      // Another chat was opened meanwhile: the copy is in the list.
+      if (sync.current.conversationId === id) depsRef.current.onRoute(copied);
+    },
+    [depsRef],
+  );
+
   /**
    * Apply an entry decision.
    *
@@ -657,6 +675,7 @@ export function useTranscript(
     open: (id) => depsRef.current.onRoute(id),
     newChat,
     remove: (id) => void remove(id),
+    fork: mode === "server" && current ? fork : null,
     resumeStale,
     dismissStale,
     onReturnedAfterAway,

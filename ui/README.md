@@ -35,6 +35,11 @@ context the chat fills. A chat can have a system prompt of its own, which is kep
 with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
 and sends nothing.
 
+The menu beside "Chats" exports all of them or the ones you tick, as one file of
+JSON lines, imports such a file, and deletes. The lines are the ones llama-server's
+web UI writes, so chats move either way; its ZIP and older JSON files are read
+too. Sound, video and tool calls are left out. A chat can be forked at any answer.
+
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
 temperature the answer is then noise. The settings go back to the defaults when

@@ -19,6 +19,8 @@ export function ConversationRow({
   onRename,
   onExport,
   onDelete,
+  ticked,
+  onTick,
 }: {
   entry: ConversationSummary;
   isActive: boolean;
@@ -26,6 +28,9 @@ export function ConversationRow({
   onRename: (title: string) => void;
   onExport: () => void;
   onDelete: () => void;
+  /** Set while chats are being selected. */
+  ticked?: boolean;
+  onTick: () => void;
 }) {
   const label = conversationLabel(entry);
   const [open, setOpen] = useState(false);
@@ -58,6 +63,21 @@ export function ConversationRow({
       </li>
     );
   }
+
+  if (ticked !== undefined)
+    return (
+      <li>
+        <label className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm hover:bg-inset/60">
+          <input
+            type="checkbox"
+            checked={ticked}
+            onChange={onTick}
+            className="size-3.5 shrink-0 accent-ink"
+          />
+          <span className="truncate">{label}</span>
+        </label>
+      </li>
+    );
 
   const act = (run: () => void) => () => {
     setOpen(false);

@@ -49,6 +49,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   answer. An answer can be written again with another model, a chat can have a
   system prompt of its own, `/` lists the commands, and `/ui/chat?q=text` fills
   the message box.
+- **Studio exports and imports chats** (#1068), all or the ones you tick, in the
+  file format of llama-server's web UI. A chat can be forked at any answer, and
+  several can be deleted at once.
 
 ### Fixed
 

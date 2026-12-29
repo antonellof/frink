@@ -26,6 +26,7 @@ import {
 import { ChatSystemDialog, ChatSystemNote } from "@/screens/chat/chat-system";
 import { useChatSystem } from "@/screens/chat/use-chat-system";
 import { ContextGauge } from "@/screens/chat/context-gauge";
+import { ForkContext } from "@/screens/chat/fork-context";
 import { ModelSwitcher } from "@/screens/chat/model-switcher";
 import { SamplingPanel } from "@/screens/chat/sampling-panel";
 import { ThinkControl } from "@/screens/chat/think-control";
@@ -118,6 +119,7 @@ function ChatInner({
 
   return (
     <ModelsContext value={models}>
+    <ForkContext value={transcript.fork}>
     <div className="flex h-full min-h-0 flex-col">
       <ChatSystemDialog
         open={editSystem}
@@ -268,6 +270,7 @@ function ChatInner({
         />
       </div>
     </div>
+    </ForkContext>
     </ModelsContext>
   );
 }

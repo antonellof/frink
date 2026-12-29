@@ -33,6 +33,7 @@
     "assistant-stream": "^0.3.39",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "fflate": "^0.8.4",
     "hast-util-to-jsx-runtime": "^2.3.7",
     "katex": "^0.16.47",
     "lowlight": "^3.3.0",

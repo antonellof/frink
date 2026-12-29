@@ -8,6 +8,8 @@ import {
   updateConversation,
   type ConversationSummary,
 } from "./conversations.ts";
+import { chatToLines, type ChatFromFile } from "./chat-file.ts";
+import { readChats, storeChat } from "./chat-import.ts";
 import { saveText } from "./download.ts";
 import { conversationToMarkdown, exportName } from "./export-chat.ts";
 
@@ -27,6 +29,12 @@ export type ConversationList = {
   rename: (id: string, title: string) => Promise<boolean>;
   /** Save the conversation as a Markdown file. */
   download: (id: string) => Promise<boolean>;
+  /** Save conversations as one file that `importFile` reads. */
+  downloadAll: (ids: readonly string[]) => Promise<boolean>;
+  /** How many were deleted; `error` says why the rest were not. */
+  removeAll: (ids: readonly string[]) => Promise<number>;
+  /** Add the chats of a file; how many. */
+  importFile: (file: File) => Promise<number>;
 };
 
 /**
@@ -85,6 +93,17 @@ export function useConversationList(): ConversationList {
     }
   };
 
+  /** One after the other, so the store is not asked for everything at once;
+   * how many went through before one did not. */
+  const each = async <T,>(items: readonly T[], run: (item: T) => Promise<unknown>) => {
+    let done = 0;
+    for (const item of items) {
+      if (!(await attempt(() => run(item)))) break;
+      done++;
+    }
+    return done;
+  };
+
   return {
     mode,
     summaries,
@@ -98,6 +117,20 @@ export function useConversationList(): ConversationList {
         const conversation = await getConversation(id);
         saveText(exportName(conversation), conversationToMarkdown(conversation));
       }),
+    downloadAll: async (ids) => {
+      const lines: string[] = [];
+      const done = await each(ids, async (id) => lines.push(chatToLines(await getConversation(id))));
+      // Never a file that looks whole and is not.
+      if (done < ids.length) return false;
+      saveText(`chats-${new Date().toISOString().slice(0, 10)}.jsonl`, lines.join(""), "application/jsonl");
+      return true;
+    },
+    removeAll: (ids) => each(ids, deleteConversation),
+    importFile: async (file) => {
+      let chats: ChatFromFile[] = [];
+      if (!(await attempt(async () => (chats = await readChats(file))))) return 0;
+      return each(chats, storeChat);
+    },
   };
 }
 

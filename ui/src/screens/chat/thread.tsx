@@ -32,6 +32,7 @@ import { parseThought, THOUGHT_KEY } from "@/lib/thought";
 import { cn } from "@/lib/utils";
 import { MessageAttachment } from "@/screens/chat/attachments";
 import { Composer, EditComposer, type ComposerProps } from "@/screens/chat/composer";
+import { ForkButton } from "@/screens/chat/fork";
 import { MarkdownText } from "@/screens/chat/markdown";
 import { RegenerateWith } from "@/screens/chat/regenerate-with";
 import { ReasoningPart } from "@/screens/chat/reasoning";
@@ -309,6 +310,7 @@ const AssistantMessage: FC = () => {
               </Button>
             </ActionBarPrimitive.Reload>
             <RegenerateWith />
+            <ForkButton />
             <Button
               variant="ghost"
               size="iconSm"

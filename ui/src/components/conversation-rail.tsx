@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { Search } from "lucide-react";
 import { ConversationRow } from "@/components/conversation-row";
+import { LibraryMenu, SelectionBar } from "@/components/library-menu";
 import { conversationLabel } from "@/lib/conversations";
 import {
   recencyBucket,
@@ -32,6 +33,16 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
 
+  /** The chats ticked, while some are being selected. */
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
+  // One deleted meanwhile, here or by another client, is no longer meant.
+  const chosen = summaries.map((entry) => entry.id).filter((id) => picked?.has(id));
+
+  const removeAll = async (ids: string[]) => {
+    const gone = await list.removeAll(ids);
+    if (conversationId && ids.slice(0, gone).includes(conversationId)) navigate("/ui/chat");
+  };
+
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const by = new Map<RecencyBucket, typeof summaries>();
@@ -52,9 +63,16 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       {list.mode !== "unsupported" ? (
         <>
-          <p className="px-2.5 pt-1 text-2xs font-medium tracking-wide text-faint uppercase">
-            Chats
-          </p>
+          <div className="flex items-center justify-between pt-1 pr-1.5 pl-2.5">
+            <p className="text-2xs font-medium tracking-wide text-faint uppercase">Chats</p>
+            <LibraryMenu
+              count={summaries.length}
+              onSelect={() => setPicked(new Set())}
+              onExport={() => void list.downloadAll(summaries.map((entry) => entry.id))}
+              onImport={(file) => void list.importFile(file)}
+              onDelete={() => void removeAll(summaries.map((entry) => entry.id))}
+            />
+          </div>
           <div className="relative px-0.5">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-faint" />
             <input
@@ -93,6 +111,12 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
                         <ConversationRow
                           key={entry.id}
                           entry={entry}
+                          ticked={picked?.has(entry.id)}
+                          onTick={() => {
+                            const next = new Set(picked);
+                            if (!next.delete(entry.id)) next.add(entry.id);
+                            setPicked(next);
+                          }}
                           isActive={isActive}
                           onNavigate={onNavigate}
                           onRename={(title) => void list.rename(entry.id, title)}
@@ -109,6 +133,14 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
               ))
             )}
           </div>
+          {picked ? (
+            <SelectionBar
+              ids={chosen}
+              onExport={() => void list.downloadAll(chosen)}
+              onDelete={() => void removeAll(chosen).then(() => setPicked(null))}
+              onDone={() => setPicked(null)}
+            />
+          ) : null}
         </>
       ) : (
         <p className="px-2.5 py-2 text-2xs text-faint">
