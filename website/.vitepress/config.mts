@@ -26,12 +26,12 @@ const srcExclude = [
 
 /** Where a page of `docs/` is on the site, when not under its own name. */
 const rewrites: Record<string, string> = {
-  "CLI.md": "reference/cli.md",
-  "API.md": "reference/api.md",
-  "CONFIG.md": "reference/configuration.md",
-  "MODELS.md": "reference/models.md",
-  "FEATURES.md": "reference/features.md",
-  "KERNELS.md": "reference/kernels.md",
+  "CLI.md": "in-depth/commands.md",
+  "API.md": "in-depth/http-api.md",
+  "CONFIG.md": "in-depth/environment.md",
+  "MODELS.md": "in-depth/models.md",
+  "FEATURES.md": "in-depth/features.md",
+  "KERNELS.md": "in-depth/kernels.md",
   "AGENTS_COOKBOOK.md": "guide/agents.md",
   "plans/north-star.md": "project/roadmap.md",
   "adr/README.md": "project/decisions.md",
@@ -76,7 +76,7 @@ const adrs: DefaultTheme.SidebarItem[] = [
   ),
 ].map(([, no, file, title]) => ({ text: `${no} ${title}`, link: `/adr/${file}` }));
 
-const sidebar: DefaultTheme.SidebarItem[] = [
+const guides: DefaultTheme.SidebarItem[] = [
   {
     text: "Get started",
     items: [
@@ -117,20 +117,58 @@ const sidebar: DefaultTheme.SidebarItem[] = [
     ],
   },
   {
-    text: "Reference",
+    text: "Help",
     items: [
-      { text: "Commands", link: "/reference/cli" },
-      { text: "HTTP API", link: "/reference/api" },
-      { text: "Environment variables", link: "/reference/configuration" },
-      { text: "Models", link: "/reference/models" },
-      { text: "Features", link: "/reference/features" },
-      { text: "Kernel coverage", link: "/reference/kernels" },
       { text: "FAQ", link: "/guide/faq" },
       { text: "Changelog", link: "/guide/changelog" },
     ],
   },
+];
+
+const reference: DefaultTheme.SidebarItem[] = [
+  { text: "Overview", link: "/reference/" },
+  {
+    text: "Commands",
+    items: [
+      { text: "All commands", link: "/reference/commands" },
+      { text: "frink run", link: "/reference/run" },
+      { text: "frink serve", link: "/reference/serve" },
+      { text: "Tools", link: "/reference/tools" },
+    ],
+  },
+  {
+    text: "HTTP API",
+    items: [
+      { text: "All routes", link: "/reference/http" },
+      { text: "Chat completions", link: "/reference/chat-completions" },
+      { text: "Other text routes", link: "/reference/text-routes" },
+      { text: "Embeddings and reranking", link: "/reference/embeddings" },
+      { text: "Managing the server", link: "/reference/managing" },
+      { text: "Errors", link: "/reference/errors" },
+    ],
+  },
+  {
+    text: "Lists",
+    items: [
+      { text: "Supported models", link: "/reference/models" },
+      { text: "Environment variables", link: "/reference/environment" },
+    ],
+  },
+  {
+    text: "In depth",
+    collapsed: true,
+    items: [
+      { text: "Commands", link: "/in-depth/commands" },
+      { text: "HTTP API", link: "/in-depth/http-api" },
+      { text: "Environment", link: "/in-depth/environment" },
+      { text: "Model notes", link: "/in-depth/models" },
+      { text: "Feature status", link: "/in-depth/features" },
+      { text: "Kernel coverage", link: "/in-depth/kernels" },
+    ],
+  },
   {
     text: "Project",
+    collapsed: true,
     items: [
       { text: "Roadmap", link: "/project/roadmap" },
       { text: "Decisions", link: "/project/decisions", collapsed: true, items: adrs },
@@ -195,8 +233,8 @@ export default defineConfig({
   },
   themeConfig: {
     nav: [
-      { text: "Docs", link: "/guide/introduction", activeMatch: "^/guide/" },
-      { text: "Reference", link: "/reference/cli", activeMatch: "^/reference/" },
+      { text: "Guides", link: "/guide/introduction", activeMatch: "^/guide/" },
+      { text: "Reference", link: "/reference/", activeMatch: "^/(reference|in-depth|project|adr)/" },
       { text: "Benchmarks", link: `${GITHUB}/blob/main/benchmarks/RESULTS.md` },
       {
         text: `v${version}`,
@@ -208,7 +246,13 @@ export default defineConfig({
         ],
       },
     ],
-    sidebar,
+    sidebar: {
+      "/guide/": guides,
+      "/reference/": reference,
+      "/in-depth/": reference,
+      "/project/": reference,
+      "/adr/": reference,
+    },
     outline: { level: [2, 3], label: "On this page" },
     search: { provider: "local" },
     socialLinks: [{ icon: "github", link: GITHUB }],

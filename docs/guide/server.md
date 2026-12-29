@@ -18,13 +18,13 @@ frink serve -m model.gguf --alias local
 
 All of them use the same model at the same time. A field that Frink does not
 support is an error with the field's name, not a different answer.
-[HTTP API](../API.md) has the fields of each.
+[HTTP API](../reference/http.md) has the fields of each.
 
 ## Streaming
 
 `"stream": true` sends the answer as it is written, in the form each API uses. If
 the connection drops, a client can
-[continue the stream](../API.md#resumable-streams) from the last event it got.
+[continue the stream](../reference/managing.md#resume-a-stream) from the last event it got.
 
 To stop an answer, close the connection, or send its `request_id` to
 `/v1/cancel`.
@@ -43,7 +43,7 @@ To stop an answer, close the connection, or send its `request_id` to
 
 When a request gives no temperature, Frink uses the one in the model's file, and 0
 when there is none. `--temp`, `--top-p` and the others
-[set the server's own](../CLI.md#sampling-defaults).
+[set the server's own](../reference/serve.md#defaults-for-requests).
 
 ## Another model
 
@@ -59,7 +59,7 @@ The first request lists the models in the folder of the current one, and in
 `FRINK_MODEL_DIR` when it is set. The second takes an `id` from that list.
 
 `/sleep` frees the memory and `/wake_up` loads the model again.
-[Admin](../API.md#admin-control-surface) has the rest.
+[Admin](../reference/managing.md) has the rest.
 
 ## Watching it
 

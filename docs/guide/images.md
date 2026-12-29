@@ -49,7 +49,7 @@ does not download pictures from the web. It reads files from one folder when
   SmolVLM, InternVL and MiniCPM-V.
 - Audio and video are not supported.
 
-More under [Commands](../CLI.md#image-input) and the
+More under [Commands](../reference/run.md#the-prompt) and the
 [HTTP API](../API.md#image-input).
 
 ## Making images

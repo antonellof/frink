@@ -109,6 +109,34 @@ fn every_server_flag_is_documented() {
     );
 }
 
+/// The short pages a reader looks an option up on list all of them.
+///
+/// They sit beside `docs/CLI.md`, which has the fine print, so nothing
+/// but this keeps the two from drifting apart.
+#[test]
+fn the_reference_lists_every_run_and_server_flag() {
+    let server = walk(&repo_root().join("crates/frink-server/src/cli"))
+        .iter()
+        .map(|p| std::fs::read_to_string(p).expect("readable"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (page, source) in [
+        (
+            "docs/reference/run.md",
+            read("crates/frink-cli/src/run/args.rs"),
+        ),
+        ("docs/reference/serve.md", server),
+    ] {
+        let docs = read(page);
+        let missing: Vec<String> = long_flags(&source)
+            .into_iter()
+            // `-ctk` is declared as a long name and written with one dash.
+            .filter(|f| !documents(&docs, f) && !docs.contains(&format!("`-{f}`")))
+            .collect();
+        assert!(missing.is_empty(), "{page} does not list {missing:?}");
+    }
+}
+
 /// Flags `docs/CLI.md` names on purpose and frink does NOT accept.
 ///
 /// Every one is a llama.cpp flag the page mentions in order to say it
@@ -149,7 +177,17 @@ const NAMED_AS_ABSENT: &[&str] = &[
     "media-allow-private-urls",
 ];
 
-/// **Every flag `docs/CLI.md` spells has to be one the CLI accepts.**
+/// The pages whose flags have to exist.
+const FLAG_PAGES: &[&str] = &[
+    "docs/CLI.md",
+    "docs/reference/run.md",
+    "docs/reference/serve.md",
+    "docs/reference/tools.md",
+    "docs/reference/commands.md",
+    "docs/reference/environment.md",
+];
+
+/// **Every flag those pages spell has to be one the CLI accepts.**
 ///
 /// The other direction, and the one that had never been checked.
 /// `--sampler-seq` was documented in TWO places as llama.cpp's other
@@ -224,31 +262,34 @@ fn every_documented_flag_is_one_the_cli_accepts() {
         accepted.len()
     );
 
-    let docs = read("docs/CLI.md");
     let mut unknown: Vec<String> = Vec::new();
-    let mut rest = docs.as_str();
-    // Only flags written in backticks: prose quotes llama.cpp's output
-    // and its error strings, and a bare `--foo` inside a quoted error
-    // is not a claim about frink's surface.
-    while let Some(at) = rest.find("`--") {
-        rest = &rest[at + 1..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-            .unwrap_or(rest.len());
-        let spelled = rest[2..end].to_string();
-        if spelled.is_empty() {
-            continue;
-        }
-        if accepted.contains(&spelled) || NAMED_AS_ABSENT.contains(&spelled.as_str()) {
-            continue;
-        }
-        if !unknown.contains(&spelled) {
-            unknown.push(spelled);
+    for page in FLAG_PAGES {
+        let docs = read(page);
+        let mut rest = docs.as_str();
+        // Only flags written in backticks: prose quotes llama.cpp's output
+        // and its error strings, and a bare `--foo` inside a quoted error
+        // is not a claim about frink's surface.
+        while let Some(at) = rest.find("`--") {
+            rest = &rest[at + 1..];
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .unwrap_or(rest.len());
+            let spelled = rest[2..end].to_string();
+            if spelled.is_empty()
+                || accepted.contains(&spelled)
+                || NAMED_AS_ABSENT.contains(&spelled.as_str())
+            {
+                continue;
+            }
+            let unlisted = format!("{page}: --{spelled}");
+            if !unknown.contains(&unlisted) {
+                unknown.push(unlisted);
+            }
         }
     }
     assert!(
         unknown.is_empty(),
-        "docs/CLI.md spells these flags and the CLI does not accept them: {unknown:?}. \
+        "the docs spell these flags and the CLI does not accept them: {unknown:?}. \
          Either add the spelling as a clap `alias`, or -- if the page names it to say frink \
          does NOT have it -- add it to NAMED_AS_ABSENT with the reason."
     );

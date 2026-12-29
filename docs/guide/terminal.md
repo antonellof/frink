@@ -66,7 +66,7 @@ frink -m model.gguf --lora style.gguf --lora-scaled tone.gguf:0.5 -p "Hi"
 
 The adapter is a GGUF file from llama.cpp's `convert_lora_to_gguf.py`. The server
 takes the same flags, and a request can set
-[its own scales](../API.md#lora-adapters).
+[its own scales](../reference/managing.md#lora-adapters).
 
 ## A conversation
 
@@ -77,4 +77,4 @@ conversation:
 frink chat --url http://127.0.0.1:8383
 ```
 
-All flags are under [Commands](../CLI.md#completion-flags).
+All flags are under [Commands](../reference/run.md).

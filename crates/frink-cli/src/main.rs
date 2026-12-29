@@ -23,6 +23,7 @@ mod hf;
 mod host_state;
 mod http;
 mod imatrix;
+mod inspect;
 mod layer_divergence;
 #[cfg(test)]
 mod llama_flags;
@@ -171,7 +172,7 @@ enum Commands {
     /// trained range instead of an uncalibrated one (issue #82).
     #[command(name = "splice-pooler")]
     SplicePooler(splice_pooler::SplicePoolerArgs),
-    /// Print GGUF header metadata and tensor list for a model file.
+    /// Print a model file's name, architecture, trained context and tensors.
     Inspect { path: String },
     /// Dry-run residency plan for a GGUF checkpoint: what it would
     /// cost to run (dense weights, routed experts resident vs.
@@ -734,33 +735,7 @@ fn main() -> anyhow::Result<()> {
         Commands::Imatrix(args) => imatrix::run(args)?,
         Commands::GgufSplit(args) => gguf_split::run(args)?,
         Commands::SplicePooler(args) => splice_pooler::run(args)?,
-        Commands::Inspect { path } => {
-            let file = ShardedGguf::open(&path)?;
-            if std::path::Path::new(&path).is_dir() {
-                // The first "shard" is the metadata and widened
-                // tensors; the rest are the safetensors files.
-                println!(
-                    "Hugging Face directory, read as the converter's GGUF: {} safetensors file(s)",
-                    file.shard_count() - 1
-                );
-            } else if file.shard_count() > 1 {
-                println!("Split GGUF: {} shards", file.shard_count());
-                for p in file.shard_paths() {
-                    println!("  {}", p.display());
-                }
-            }
-            if let Some(name) = file.metadata_str("general.name") {
-                println!("Model name: {name}");
-            }
-            println!("Tensor count: {}", file.tensor_count());
-            for (i, (_, t)) in file.tensors().enumerate() {
-                if i >= 20 {
-                    println!("  ... and {} more", file.tensor_count() - 20);
-                    break;
-                }
-                println!("  {:<40} {:?} {:?}", t.name, t.shape, t.dtype);
-            }
-        }
+        Commands::Inspect { path } => inspect::run(&path)?,
         Commands::InspectPlan {
             path,
             context,

@@ -22,7 +22,7 @@ frink serve-bench --help
 ```
 
 It sends several clients at once and reports the time to the first token and the
-tokens per second. See [Commands](../CLI.md#serving-benchmark-serve-bench).
+tokens per second. See [Commands](../reference/tools.md#serve-bench).
 
 ## Between backends
 

@@ -1,4 +1,7 @@
-# API
+# HTTP API in depth
+
+Every rule and exception of the server's routes. To look up a route or a field,
+use the [reference](reference/http.md).
 
 `frink-server` serves an HTTP API in three dialects: OpenAI's,
 Anthropic's Messages, and llama-server's native routes.

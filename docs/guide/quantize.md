@@ -42,4 +42,4 @@ A folder of safetensors [runs as it is](choosing-a-model.md#hugging-face-directo
 for the architectures listed there. For a GGUF file, use llama.cpp's
 `convert_hf_to_gguf.py`.
 
-Details are under [Commands](../CLI.md#quantize-frink-quantize).
+Details are under [Commands](../reference/tools.md#quantize).
