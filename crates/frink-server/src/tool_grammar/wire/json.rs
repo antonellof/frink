@@ -29,14 +29,14 @@ pub(super) fn json_root(
     } else {
         call
     };
-    Ok((
-        block(
-            markers.open,
-            &format!("space {payload} space"),
-            markers.close,
-        ),
-        trigger(markers.open)?,
-    ))
+    let (open, body) = match format {
+        // Its reader takes the call only right after the opener.
+        ToolCallFormat::JsonList(wrapper) if wrapper.is_one_call() => {
+            (wrapper.auto_open(), payload)
+        }
+        _ => (markers.open, format!("space {payload} space")),
+    };
+    Ok((block(open, &body, markers.close), trigger(open)?))
 }
 
 /// The marker a Hermes turn's lazy grammar waits for: the block opener
@@ -79,6 +79,10 @@ pub(super) fn wrapped_auto_root(
     parallel: bool,
 ) -> Result<(String, LazyTriggers), ApiError> {
     let open = wrapper.auto_open();
+    if wrapper.is_one_call() {
+        let call = call_rule(builder, tools, &HERMES)?;
+        return Ok((block(open, &call, ""), auto_trigger(open)?));
+    }
     let calls = calls(builder, tools, &HERMES, parallel)?;
     let body = if wrapper.is_array() {
         format!(r#"space "[" {calls} "]" space"#)

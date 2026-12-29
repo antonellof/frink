@@ -290,6 +290,20 @@
    "thought": "Hm",
    "in": "content",
    "text": "Ok.<function name=\"put\"><param name=\"text\">a b</param><param name=\"ok\">true</param></function>"
+  },
+  {
+   "name": "gigachat3",
+   "template": "GigaChat3-10B-A1.8B",
+   "format": "gigachat3",
+   "in": "content",
+   "text": "Ok.<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}"
+  },
+  {
+   "name": "gigachat3_1",
+   "template": "GigaChat3.1-10B-A1.8B",
+   "format": "gigachat3_1",
+   "in": "content",
+   "text": "Ok.<|function_call|>{\"name\": \"put\", \"arguments\": {\"text\": \"a b\", \"ok\": true}}"
   }
  ]
 }

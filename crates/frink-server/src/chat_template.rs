@@ -429,6 +429,11 @@ impl PromptTemplate {
                 )
             },
         );
+        let ends_in_a_call = matches!(
+            implied_tools,
+            Some(crate::policy::parser::ToolCallFormat::JsonList(wrapper))
+                if wrapper.opens_with_the_end_of_an_answer()
+        );
         let implied_tools = implied_tools.or(auto_calls.as_ref().map(|calls| calls.format()));
         Self {
             inner: Arc::new(Inner {
@@ -441,9 +446,10 @@ impl PromptTemplate {
                 // of a turn (thinking, text, call), so stopping on it
                 // ends the reply after its first block. Upstream's
                 // `common_chat_params_init_inkling` adds no stop string;
-                // the turn ends on the vocabulary's EOG.
+                // the turn ends on the vocabulary's EOG. GigaChat 3 is the
+                // same: its marker also begins a call.
                 end_of_turn: probe_end_of_turn(turn_render(&template, bos, eos), bos)
-                    .filter(|marker| !inkling && Some(marker.as_str()) != eos),
+                    .filter(|marker| !inkling && !ends_in_a_call && Some(marker.as_str()) != eos),
                 template,
                 bos_token,
                 eos_token,

@@ -19,6 +19,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- **Tool calls of GigaChat 3 and 3.1** (#898): read back from the reply, and
+  held to their schema under `tool_choice: "auto"` with llama.cpp's grammar.
+  A GigaChat 3 turn stopped before the call it was about to make.
+
 ## [0.84.0] - 2026-12-29
 
 ### Added

@@ -84,7 +84,7 @@ use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
 use crate::policy::parser::headed;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
-use crate::policy::parser::json_list::Wrapper;
+use crate::policy::parser::json_list::{self, Wrapper};
 use crate::policy::parser::kimi;
 use crate::policy::parser::lfm2;
 use crate::policy::parser::minicpm5;
@@ -244,7 +244,7 @@ pub enum ToolCallFormat {
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 22] = [
+pub const TOOL_MARKERS: [&str; 24] = [
     "<tool_call>",
     "<function=",
     minicpm5::CALL_OPEN,
@@ -265,6 +265,8 @@ pub const TOOL_MARKERS: [&str; 22] = [
     lfm2::CALL_OPEN,
     "<tool_calls>",
     "<TOOLCALL>",
+    json_list::GIGACHAT3_END,
+    json_list::GIGACHAT31_OPEN,
     solar::SECTION_OPEN,
     solar::CALL_OPEN,
 ];
@@ -1692,14 +1694,27 @@ impl ToolCallParser {
         while let Some(start) = text[cursor..].find(open).map(|i| i + cursor) {
             normal.push_str(&text[cursor..start]);
             let body_start = start + open.len();
-            let Some(end) = text[body_start..].find(close).map(|i| i + body_start) else {
+            if self.format == ToolCallFormat::JsonList(Wrapper::GigaChat3) {
+                // Upstream's parser reads one call and nothing after it.
+                let role = text[body_start..].strip_prefix(json_list::GIGACHAT3_ROLE);
+                if let Some(call) = role.filter(|call| call.starts_with('{')) {
+                    self.cut_list(call, &mut calls);
+                    calls.truncate(1);
+                }
+                return (normal, calls);
+            }
+            let closed = (!close.is_empty()).then(|| text[body_start..].find(close));
+            let Some(end) = closed.flatten().map(|i| i + body_start) else {
                 // No closer. When tools are active the server itself
                 // stops generation on `</tool_call>` and the stop string
                 // is cut from the text, so the LAST block of a turn
                 // normally arrives unclosed. Its whole calls are calls,
                 // and one cut off is what it has ([`cut`]). A body that
                 // is no call stays text.
-                if self.cut_list(&text[body_start..], &mut calls) == cut::Tail::Text {
+                // After an opener that nothing closes it is dropped, as one
+                // in a closed block is.
+                let tail = self.cut_list(&text[body_start..], &mut calls);
+                if tail == cut::Tail::Text && !close.is_empty() {
                     normal.push_str(&text[start..]);
                 }
                 cursor = text.len();

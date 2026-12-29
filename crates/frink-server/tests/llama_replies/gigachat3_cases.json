@@ -1,0 +1,159 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "free": {}
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hello."
+    },
+    {
+      "name": "one",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "text before",
+      "output": "Ok.<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "two, comma",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}"
+    },
+    {
+      "name": "two, no comma",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}} {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}"
+    },
+    {
+      "name": "two blocks",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"days\": 3}}"
+    },
+    {
+      "name": "text after",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}Done."
+    },
+    {
+      "name": "space after",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n"
+    },
+    {
+      "name": "not offered",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"nope\", \"arguments\": {}}"
+    },
+    {
+      "name": "one offered, one not",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}, {\"name\": \"nope\", \"arguments\": {}}"
+    },
+    {
+      "name": "no arguments",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"ping\", \"arguments\": {}}"
+    },
+    {
+      "name": "an id",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}, \"id\": \"abc\"}"
+    },
+    {
+      "name": "arguments first",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"arguments\": {\"city\": \"Rome\"}, \"name\": \"get_weather\"}"
+    },
+    {
+      "name": "escapes",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"put\", \"arguments\": {\"text\": \"a \\\"q\\\"\\n</tool\"}}"
+    },
+    {
+      "name": "nested",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"put\", \"arguments\": {\"obj\": {\"a\": \"x\"}, \"ok\": true}}"
+    },
+    {
+      "name": "empty list",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n"
+    },
+    {
+      "name": "not json",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\nget_weather(Rome)"
+    },
+    {
+      "name": "one call allowed",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "no tools",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}",
+      "tools": false
+    },
+    {
+      "name": "space before",
+      "output": "<|message_sep|>\n\nfunction call<|role_sep|>\n {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}"
+    },
+    {
+      "name": "the marker alone",
+      "output": "Ok.<|message_sep|>\n\n"
+    }
+  ]
+}
