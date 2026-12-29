@@ -24,11 +24,17 @@ struct Message {
     format: String,
     reasoning: Option<String>,
     reasoning_format: Option<String>,
+    #[serde(default = "offered")]
+    tools: bool,
     template: String,
     thought: Option<String>,
     #[serde(rename = "in")]
     field: String,
     text: String,
+}
+
+fn offered() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -114,7 +120,12 @@ fn read_of(
         body["reasoning_format"] = json!(format);
     }
     let mut request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
-    request.tools = spec.tools.clone();
+    let tools = if case.tools {
+        spec.tools.clone()
+    } else {
+        Vec::new()
+    };
+    request.tools = tools.clone();
     request
         .validate_supported_fields(crate::off_worker::OffWorker::TEST)
         .unwrap();
@@ -123,9 +134,9 @@ fn read_of(
         .as_deref()
         .map(|name| ReasoningFormat::parse(name).unwrap());
     let prompt = rendered(&request, template, format);
-    let tools = ToolCallFormat::parse(&case.format).unwrap();
-    let posture = request.posture_of(format, tools, &prompt);
-    (posture, spec.tools.clone(), prompt)
+    let calls = ToolCallFormat::parse(&case.format).unwrap();
+    let posture = request.posture_of(format, calls, &prompt);
+    (posture, tools, prompt)
 }
 
 /// The case's template where it is checked in beside the goldens of its

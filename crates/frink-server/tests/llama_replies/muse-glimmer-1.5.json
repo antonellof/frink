@@ -1248,5 +1248,29 @@
       "content": " to=commentary<|message|>I look.<|eom|><|start|>assistant to=user<|message|>Hi.",
       "calls": []
     }
+  },
+  "final, then a final": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hi.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hi.",
+      "calls": []
+    }
+  },
+  "final, then a thought": {
+    "whole": {
+      "reasoning": "",
+      "content": "Hi.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Hi.",
+      "calls": []
+    }
   }
 }
