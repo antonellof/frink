@@ -178,7 +178,7 @@ fn ggml_type_name(t: GgmlType) -> Option<&'static str> {
         // I32 is a routing table, not a weight format, and `Other` is
         // a tag this build does not recognize. Neither names the
         // checkpoint's quantization.
-        GgmlType::I32 | GgmlType::Other(_) => return None,
+        GgmlType::I32 | GgmlType::I64 | GgmlType::Other(_) => return None,
     })
 }
 

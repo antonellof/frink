@@ -14,9 +14,10 @@
 //! only saves forward passes.
 //!
 //! A DFlash draft (llama.cpp's `dflash` architecture) is picked from
-//! the file as `frink run -md` picks it. It reads the target's layer
+//! the file as `frink run -md` picks it, and an EAGLE-3 one by
+//! `--spec-type draft-eagle3`. They read the target's layer
 //! inputs, and an MTP head the target's last hidden rows, so the loops
-//! show both every position the target decodes, starting with the
+//! show each every position the target decodes, starting with the
 //! prompt's (`frink_models::tapped_drafter`); a prefix-cache hit has none
 //! to give, and the two are refused together. The model's own head is
 //! loaded again with every model swapped in.
@@ -34,6 +35,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context};
 use frink_models::dflash::{DFlashDraft, DFlashDrafter};
+use frink_models::eagle3::{Eagle3Draft, Eagle3Drafter, Eagle3Head};
 use frink_models::mtp::{MtpDrafter, MtpHead};
 use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
 use frink_models::ngram_draft::{NgramDrafter, NgramSpec};
@@ -66,8 +68,12 @@ pub(crate) enum DraftKind {
     Model(frink_models::DraftWeights),
     /// A DFlash / DFlash2 block draft.
     DFlash(Arc<DFlashDraft>),
+    Eagle3(Arc<Eagle3Draft>),
     /// An MTP head: the served model's own, or a `-md` file's.
-    Mtp { head: Arc<MtpHead>, own: bool },
+    Mtp {
+        head: Arc<MtpHead>,
+        own: bool,
+    },
 }
 
 /// The drafters the server was told to use. One with neither is
@@ -138,6 +144,11 @@ impl ModelDraft {
                     .ok()
                     .map(TappedDrafter::DFlash)
             }
+            DraftKind::Eagle3(draft) => {
+                let head = Eagle3Head::new(Arc::clone(draft), target).ok()?;
+                let drafter = Eagle3Drafter::new(head, self.max, self.p_min);
+                Some(TappedDrafter::Eagle3(drafter))
+            }
             DraftKind::Mtp { head, .. } => {
                 head.check_target(&target.config).ok()?;
                 let drafter = MtpDrafter::new(Arc::clone(head), self.max, self.p_min);
@@ -147,8 +158,8 @@ impl ModelDraft {
     }
 
     /// Whether this drafter can serve `target`. A DFlash draft must fit
-    /// the target's widths, token table and layers, and an MTP head its
-    /// width and vocabulary. A model draft needs
+    /// the target's widths, token table and layers, as must an EAGLE-3
+    /// one, and an MTP head its width and vocabulary. A model draft needs
     /// the same vocabulary size, and its KV in host memory, where a
     /// rejected block can be rolled back: one warm-up proposal finds
     /// out, as `frink run -md` does, since a backend that keeps KV on
@@ -160,6 +171,7 @@ impl ModelDraft {
                 DFlashDrafter::new(Arc::clone(draft), target, 1, 0.0)?;
                 return Ok(());
             }
+            DraftKind::Eagle3(draft) => return Ok(draft.check_target(target)?),
             DraftKind::Mtp { head, .. } => return Ok(head.check_target(&target.config)?),
             DraftKind::Model(weights) => weights,
         };
@@ -373,6 +385,7 @@ fn model_draft(
     let what = match &kind {
         DraftKind::Model(_) => "draft model",
         DraftKind::DFlash(_) => "DFlash draft",
+        DraftKind::Eagle3(_) => "EAGLE-3 draft",
         DraftKind::Mtp { .. } => "MTP head",
     };
     let draft = ModelDraft { kind, max, p_min };
@@ -401,6 +414,11 @@ fn file_draft(
             refuse_untapped("a DFlash --model-draft", deployment)?;
             let draft = DFlashDraft::load(&frink_gguf::GgufFile::open(path)?)?;
             DraftKind::DFlash(Arc::new(draft.with_flash_attn(target.config.flash_attn)))
+        }
+        DraftModelType::Eagle3 => {
+            refuse_untapped("an EAGLE-3 --model-draft", deployment)?;
+            let draft = Eagle3Draft::load(path)?.with_flash_attn(target.config.flash_attn);
+            DraftKind::Eagle3(Arc::new(draft))
         }
         DraftModelType::Mtp => {
             refuse_untapped("an MTP --model-draft", deployment)?;
@@ -553,6 +571,31 @@ mod tests {
         )
         .expect("loads")
         .is_some());
+
+        // An EAGLE-3 draft is held to the same, once its type is named.
+        let eagle3 = |types: Option<&str>, deployment| {
+            let asked = Asked {
+                path: Some(fixture("eagle3_draft")),
+                types: types.map(str::to_string),
+                ..Asked::default()
+            };
+            configure(asked, None, Some(&t), deployment)
+        };
+        let named = Some("draft-eagle3");
+        let loaded = eagle3(named, Deployment::default()).unwrap().unwrap();
+        assert!(loaded.model.unwrap().tapped(&t).is_some());
+        let cached = Deployment {
+            prefix_cache: true,
+            ..Deployment::default()
+        };
+        for (types, deployment, why) in [
+            (None, Deployment::default(), "--spec-type draft-eagle3"),
+            (named, cached, "FRINK_PREFIX_CACHE_ENTRIES"),
+        ] {
+            let refused = eagle3(types, deployment).err().expect("refused");
+            let refused = format!("{refused:#}");
+            assert!(refused.contains(why), "{refused}");
+        }
 
         // A target of another width is refused, at startup and on a swap.
         let other = target();

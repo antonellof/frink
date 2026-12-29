@@ -559,13 +559,7 @@ fn a_dflash_draft_changes_the_forward_count_and_not_the_answer() {
 /// `tests/mtp_graphs.rs` holds to libllama.
 #[test]
 fn an_mtp_head_changes_the_forward_count_and_not_the_answer() {
-    let prompts: Vec<String> = (0..12u8)
-        .map(|i| {
-            (0..6)
-                .map(|j| char::from(1 + (i * 7 + j * 11) % 40))
-                .collect()
-        })
-        .collect();
+    let prompts = token_prompts();
     for name in ["glm4moe_mtp", "mellum_mtp", "qwen35_mtp", "qwen3next_mtp"] {
         let asked = crate::server_draft::Asked {
             types: Some("draft-mtp".into()),
@@ -573,6 +567,30 @@ fn an_mtp_head_changes_the_forward_count_and_not_the_answer() {
         };
         assert_drafting_keeps_the_answer(name, asked, &prompts);
     }
+}
+
+/// `--spec-type draft-eagle3` on the private loop.
+#[test]
+fn an_eagle3_draft_changes_the_forward_count_and_not_the_answer() {
+    let prompts = token_prompts();
+    for name in ["eagle3_draft", "eagle3_own_draft"] {
+        let asked = crate::server_draft::Asked {
+            types: Some("draft-eagle3".into()),
+            path: Some(fixture_path(name)),
+            ..Default::default()
+        };
+        assert_drafting_keeps_the_answer("dflash_target", asked, &prompts);
+    }
+}
+
+fn token_prompts() -> Vec<String> {
+    (0..36u32)
+        .map(|i| {
+            (0..6)
+                .map(|j| char::from_u32(1 + (i * 7 + j * 11) % 40).unwrap())
+                .collect()
+        })
+        .collect()
 }
 
 fn fixture_path(name: &str) -> String {

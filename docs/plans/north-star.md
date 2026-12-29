@@ -153,8 +153,8 @@ without a rental.
 16. **Reuse the previous prompt by default** (#940), as llama-server
     does.
 17. **Drafters still missing**
-    ([`faster-serving.md`](faster-serving.md)): EAGLE-3, DSpark, the MTP
-    heads of the other families (chained ones included), DFlash and MTP
+    ([`faster-serving.md`](faster-serving.md)): DSpark, the MTP
+    heads of the other families (chained ones included), DFlash, EAGLE-3 and MTP
     drafts verified on CUDA (#600), and per-token recurrent snapshots so a partial accept does not replay.
 18. **Memory**: per-layer sliding-window eviction in the paged store,
     and the prompt region on every store (#61); KV quantization on the

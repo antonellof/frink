@@ -646,13 +646,14 @@ pub(super) const ROWS: &[ArchProfile] = &[
     // they need is an audio OUTPUT path, not a decoder arm.
     ArchProfile::deferred("pockettts", DeferredAudio, "text-to-speech; deferred"),
     ArchProfile::deferred("qwen3tts", DeferredAudio, "text-to-speech; deferred"),
+    // Two draft heads, run by `crate::eagle3` and `crate::dflash` behind
+    // `-md`; on its own neither has a target to read.
     ArchProfile::deferred(
         "eagle3",
         EnumOnly,
-        "speculative draft head; not a standalone decoder target",
+        "speculative draft head; not a standalone decoder target (pass it as -md with \
+             its target and --spec-type draft-eagle3)",
     ),
-    // A draft head, run by `crate::dflash` behind `-md`; on
-    // its own it has no token table to decode from.
     ArchProfile::deferred(
         "dflash",
         EnumOnly,

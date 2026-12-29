@@ -13,6 +13,7 @@ use frink_gguf::{GgufFile, TensorSource};
 use super::config::{DFlashConfig, DFlashError};
 use super::selector::Selector;
 use crate::decoder::Decoder;
+use crate::draft_shape::HeadKv;
 use crate::loader::{load_f32_vec, load_weight_matrix};
 use crate::norm::rms_norm_no_params;
 
@@ -87,14 +88,6 @@ pub struct DFlashDraft {
     tok_embd: Option<WeightMatrix>,
     output: Option<WeightMatrix>,
     pub(super) selector: Option<Selector>,
-}
-
-/// One layer's injected context: K and V rows of every committed
-/// position, `n_head_kv * head_dim` values a row.
-#[derive(Default, Clone)]
-pub(super) struct ContextKv {
-    pub(super) k: Vec<f32>,
-    pub(super) v: Vec<f32>,
 }
 
 /// What the noise-block forward hands the walk.
@@ -383,7 +376,7 @@ impl DFlashDraft {
     /// `dflash.cpp:850-910`: the target features of `rows` positions
     /// starting at `start_pos`, through `fc` and the encoder norm, then
     /// each layer's K/V, appended to `ctx`.
-    pub(super) fn inject(&self, rows: &[Vec<f32>], start_pos: usize, ctx: &mut [ContextKv]) {
+    pub(super) fn inject(&self, rows: &[Vec<f32>], start_pos: usize, ctx: &mut [HeadKv]) {
         let c = &self.cfg;
         let n = rows.len();
         if n == 0 {
@@ -487,7 +480,7 @@ impl DFlashDraft {
         anchor: usize,
         n_block: usize,
         pos0: usize,
-        ctx: &[ContextKv],
+        ctx: &[HeadKv],
     ) -> BlockOutput {
         let c = &self.cfg;
         let e = c.n_embd;

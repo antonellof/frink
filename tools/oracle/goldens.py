@@ -4,7 +4,7 @@
     tools/oracle/goldens.py <work-dir> [--tol T] [--summary FILE]
 
 <work-dir> is what `tools/oracle/llama_build.sh` built (its
-`ref_logits`, `llama_logits`, `dflash_ref`, `mtp_ref`, `mtmd_embd`, `mtmd_decode` and
+`ref_logits`, `llama_logits`, `dflash_ref`, `eagle3_ref`, `mtp_ref`, `mtmd_embd`, `mtmd_decode` and
 `image_rgb`).
 `tools/oracle/goldens.tsv` says which dumper invocation answers each
 golden. A golden whose fresh answer differs
@@ -88,6 +88,8 @@ def run(work, words):
         cmd = [os.path.join(work, "ref_logits")] + args
     elif kind == "dflash":
         cmd = [os.path.join(work, "dflash_ref")] + args
+    elif kind == "eagle3":
+        cmd = [os.path.join(work, "eagle3_ref")] + args
     elif kind == "mtp":
         cmd = [os.path.join(work, "mtp_ref")] + args
     elif kind == "embed":
@@ -199,7 +201,7 @@ def check(work, words, tol):
                 f.write(out)
             return target, "REWRITTEN", None, "decoded bytes differ"
         return target, "SAME", 0.0, ""
-    if kind in ("dflash", "mtp"):
+    if kind in ("dflash", "eagle3", "mtp"):
         path = os.path.join(TESTS, target)
         with open(path) as f:
             old = f.read()

@@ -8,6 +8,7 @@
 
 use super::*;
 use frink_models::dflash::{DFlashDraft, DFlashDrafter};
+use frink_models::eagle3::{Eagle3Draft, Eagle3Drafter, Eagle3Head};
 use frink_models::mtp::{MtpDrafter, MtpHead};
 use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
 use frink_models::ngram_draft::{NgramFirst, NgramSpec};
@@ -86,6 +87,18 @@ pub(super) fn run_infer_speculative(
                 drafter.config().target_layers
             );
             tapped = TappedDrafter::DFlash(drafter);
+            Some(&mut tapped)
+        }
+        Some(DraftModelType::Eagle3) => {
+            let draft = Eagle3Draft::load(path)?.with_flash_attn(decoder.config.flash_attn);
+            eprintln!(
+                "frink: EAGLE-3 draft {path}, drafting up to {}, reading target layers {:?}",
+                args.draft_max,
+                draft.target_layers()
+            );
+            let head = Eagle3Head::new(draft.into(), decoder)?;
+            let drafter = Eagle3Drafter::new(head, args.draft_max, args.draft_p_min);
+            tapped = TappedDrafter::Eagle3(drafter);
             Some(&mut tapped)
         }
         Some(DraftModelType::Simple) => {

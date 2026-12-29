@@ -107,12 +107,13 @@ fn golden_consts() -> BTreeSet<String> {
 }
 
 /// The file goldens: `decode_steps/` (greedy decodes), `dflash/`
-/// (DFlash drafting rounds), `mtp/` (MTP ones), `mtmd_decode/` (greedy decodes through
+/// (DFlash drafting rounds), `eagle3/` and `mtp/` (EAGLE-3 and MTP ones), `mtmd_decode/` (greedy decodes through
 /// an image) and `images/wuffs/` (libmtmd's decoded RGB), one file each.
 fn decode_goldens() -> BTreeSet<String> {
     [
         "decode_steps",
         "dflash",
+        "eagle3",
         "mtp",
         "mtmd_decode",
         "images/wuffs",

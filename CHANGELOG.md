@@ -26,6 +26,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `qwen35moe` and `qwen3next` files, on `frink run` and on the server. The drafts
   are llama.cpp's, on the CPU and on Metal. A `-md` file whose last block is
   such a head drafts with it, as in llama.cpp.
+- **EAGLE-3 drafts** (#533): `--spec-type draft-eagle3 -md FILE`, on
+  `frink run` and on the server. The drafts are llama.cpp's, on the CPU and on
+  Metal.
 - Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
   the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
   drafter. They drafted on the private loop only.

@@ -10,7 +10,8 @@ llama.cpp quantizes the activation to Q8_K and builds differ by up to
 3.5e-2 in KL (#111). On F32, F16, BF16 and Q8_0 two builds agree, and so
 on MXFP4, whose activation is Q8_0 (`vec_dot_type`) and whose dot sums
 integers per block; one reference is the whole experiment there. I32
-holds ids (DeepSeek-V4's token-to-expert table), which no kernel rounds.
+and I64 hold ids (DeepSeek-V4's token-to-expert table, a drafter's
+table from its own tokens to the target's), which no kernel rounds.
 
 Q2_K to Q6_K, Q4_1 and Q5_1 are here for `make_kquant_fixture.py` alone
 (#895). frink adds their dots in the f32 order of the one libllama CI
@@ -30,7 +31,7 @@ import sys
 from gguf import GGUFReader
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-ALLOWED = {"F32", "F16", "BF16", "Q8_0", "MXFP4", "I32"} | {
+ALLOWED = {"F32", "F16", "BF16", "Q8_0", "MXFP4", "I32", "I64"} | {
     "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q4_1", "Q5_1"}
 
 
