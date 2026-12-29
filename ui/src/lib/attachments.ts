@@ -33,6 +33,17 @@ export const MAX_IMAGE_SIDE = 1536;
 /** The largest text file, in bytes. Past this it fills most contexts. */
 export const MAX_TEXT_BYTES = 256 * 1024;
 
+/** Pasted text longer than this is added as a file. */
+export const PASTE_AS_FILE_CHARS = 3000;
+
+/** The name of a pasted text, when `taken` are already added. */
+export function pastedName(taken: readonly string[]): string {
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? "pasted.txt" : `pasted-${i}.txt`;
+    if (!taken.includes(name)) return name;
+  }
+}
+
 const IMAGE_TYPES = /^image\/(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
 const IMAGE_NAMES = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
 const TEXT_NAMES =

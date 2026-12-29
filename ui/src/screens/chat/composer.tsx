@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
-import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
+import { IMAGE_REQUEST_KEY, PASTE_AS_FILE_CHARS, pastedName } from "@/lib/attachments";
 import {
   asksForImage,
   imageCommand,
@@ -246,6 +246,30 @@ export function Composer({
     focusInput();
   };
 
+  /** A long text goes beside the message, where it can be read and removed. */
+  const pasteAsFile = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData("text/plain");
+    const isText = !event.clipboardData.files.length;
+    if (imageMode || !isText || pasted.length <= PASTE_AS_FILE_CHARS) return;
+    event.preventDefault();
+    const taken = aui.composer.getState().attachments.map((file) => file.name);
+    const file = new File([pasted], pastedName(taken), { type: "text/plain" });
+    // Too long for a file as well: the composer has said so.
+    aui.composer.addAttachment(file).catch(() => {});
+  };
+
+  // Typing anywhere on the page writes here.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.length !== 1 || event.key === " " || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      if (document.activeElement !== document.body) return;
+      form.current?.querySelector("textarea")?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // `/image a tree` is the switch and the prompt in one line.
   const command = imageServerSet ? imageCommand(text) : null;
   useLayoutEffect(() => {
@@ -302,6 +326,8 @@ export function Composer({
         rows={1}
         autoFocus
         disabled={!!blocked}
+        dir="auto"
+        onPaste={pasteAsFile}
         placeholder={blocked ?? (imageMode ? "Describe the image" : "Ask anything")}
         className="max-h-56 min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-faint disabled:cursor-not-allowed"
       />

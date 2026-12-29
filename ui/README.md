@@ -24,6 +24,11 @@ the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
 `quality` for any other server, and nothing where the server has a fixed
 schedule.
 
+Code is highlighted, by a highlighter that is loaded with the first block that
+needs it. A single newline is a line break, and right-to-left text runs that way.
+A pasted text over 3,000 characters is added as a file. What is typed and not
+sent stays with its chat, files included until the page is reloaded.
+
 **Sampling** starts from llama.cpp's `top_k` 40 and `min_p` 0.05, which are
 always sent: the API applies neither when a request leaves it out, and at a high
 temperature the answer is then noise. The settings go back to the defaults when

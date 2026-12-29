@@ -21,6 +21,7 @@ import { ThinkControl } from "@/screens/chat/think-control";
 import { useServingModel, type Serving } from "@/screens/chat/serving";
 import { loadSampling, loadThink, saveSampling, saveThink } from "@/screens/chat/settings";
 import { Thread } from "@/screens/chat/thread";
+import { useDraft } from "@/screens/chat/use-draft";
 import {
   DEFAULT_SAMPLING,
   toTurns,
@@ -56,6 +57,7 @@ function ChatInner({
   transport,
   transcript,
   fileError,
+  conversationId,
 }: {
   sampling: Sampling;
   setSampling: (next: Sampling) => void;
@@ -67,6 +69,7 @@ function ChatInner({
   transport: string | null;
   transcript: Transcript;
   fileError: string | null;
+  conversationId: string | null;
 }) {
   const disabledReason = serving.modelId
     ? null
@@ -85,6 +88,7 @@ function ChatInner({
     ? `Loading ${loadingModel}… sending resumes when it is in.`
     : (disabledReason ??
       (blindTo ? "This chat has images the loaded model cannot read" : null));
+  useDraft(conversationId);
   const images = useSyncExternalStore(onImageServerChange, imageServer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
 
@@ -347,6 +351,7 @@ export function ChatScreen() {
         transport={transport}
         transcript={transcript}
         fileError={fileError}
+        conversationId={conversationId ?? null}
       />
     </AssistantRuntimeProvider>
   );

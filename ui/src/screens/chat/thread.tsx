@@ -210,7 +210,10 @@ function Bubble() {
   const empty = useAuiState((s) => !partsText(s.message.content).text.trim());
   if (empty) return null;
   return (
-    <div className="max-w-[min(44rem,88%)] rounded-2xl rounded-br-md border border-line bg-inset px-3.5 py-2 text-fg">
+    <div
+      dir="auto"
+      className="max-w-[min(44rem,88%)] rounded-2xl rounded-br-md border border-line bg-inset px-3.5 py-2 text-fg"
+    >
       <MessagePrimitive.Parts />
     </div>
   );
@@ -228,6 +231,11 @@ const UserMessage: FC = () => (
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
       <BranchPicker />
       <ActionBarPrimitive.Root>
+        <ActionBarPrimitive.Copy asChild>
+          <Button variant="ghost" size="iconSm" aria-label="Copy message">
+            <Copy />
+          </Button>
+        </ActionBarPrimitive.Copy>
         <ActionBarPrimitive.Edit asChild>
           <Button variant="ghost" size="iconSm" aria-label="Edit and resend">
             <Pencil />

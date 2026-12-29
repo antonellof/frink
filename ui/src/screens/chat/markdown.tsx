@@ -13,6 +13,8 @@ import {
   normaliseMath,
 } from "@/screens/chat/math";
 import { runnableLanguage } from "@/lib/run-code";
+import { lineBreaks } from "@/lib/line-breaks";
+import { HighlightedCode } from "./code";
 import { RunCodeBlock } from "./run-code-block";
 
 // Rendering untrusted model output.
@@ -58,12 +60,16 @@ function SyntaxHighlighter(props: SyntaxHighlighterProps) {
   const { Pre, Code } = props.components;
   return (
     <Pre>
-      <Code>{props.code}</Code>
+      <HighlightedCode as={Code} language={props.language} code={props.code} />
     </Pre>
   );
 }
 
 const components = memoizeMarkdownComponents({
+  // Arabic and Hebrew paragraphs run the way they are read.
+  p: (props) => <p dir="auto" {...props} />,
+  li: (props) => <li dir="auto" {...props} />,
+  blockquote: (props) => <blockquote dir="auto" {...props} />,
   CodeHeader,
   SyntaxHighlighter,
   a: (props) => (
@@ -75,7 +81,7 @@ export const MarkdownText = memo(function MarkdownText() {
   return (
     <MarkdownTextPrimitive
       className="aui-md"
-      remarkPlugins={[remarkGfm, ...mathRemarkPlugins]}
+      remarkPlugins={[remarkGfm, ...mathRemarkPlugins, lineBreaks]}
       rehypePlugins={mathRehypePlugins}
       preprocess={normaliseMath}
       components={components}

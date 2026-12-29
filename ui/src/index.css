@@ -311,6 +311,38 @@
   .aui-md .aui-code-run pre {
     @apply m-0 rounded-none border-0;
   }
+  /* Code by weight and contrast: chroma is kept for states. */
+  .aui-md .hljs-comment,
+  .aui-md .hljs-quote {
+    @apply text-faint italic;
+  }
+  .aui-md .hljs-keyword,
+  .aui-md .hljs-selector-tag,
+  .aui-md .hljs-section,
+  .aui-md .hljs-title,
+  .aui-md .hljs-name {
+    @apply font-semibold;
+  }
+  .aui-md .hljs-string,
+  .aui-md .hljs-regexp,
+  .aui-md .hljs-number,
+  .aui-md .hljs-literal,
+  .aui-md .hljs-attr,
+  .aui-md .hljs-meta {
+    @apply text-muted;
+  }
+  .aui-md .hljs-addition {
+    @apply bg-ok-soft text-ok;
+  }
+  .aui-md .hljs-deletion {
+    @apply bg-err-soft text-err;
+  }
+  .aui-md .hljs-emphasis {
+    @apply italic;
+  }
+  .aui-md .hljs-strong {
+    @apply font-semibold;
+  }
   /* Folded code fades into a Show code button. */
   .aui-md .aui-code-fade {
     @apply bg-linear-to-t from-sunken from-40% to-transparent;

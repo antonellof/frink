@@ -37,6 +37,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Models with recurrent layers (Qwen3.5, Qwen3-Next, LFM2 and others) draft in
   the server's continuous batch when `--spec-type`, `--mtp` or `-md` names a
   drafter. They drafted on the private loop only.
+- **Studio's chat reads better**: highlighted code, line breaks where the
+  model wrote them, right-to-left text, a copy button on your own messages, long
+  pastes added as a file, a draft kept per chat, and typing anywhere writes in
+  the message box.
 
 ### Fixed
 

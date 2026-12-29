@@ -41,6 +41,7 @@ import {
   statusTone,
 } from "@/lib/run-view";
 import { cn } from "@/lib/utils";
+import { HighlightedCode } from "./code";
 import type { RunHandle } from "./code-sandbox";
 
 // A fenced JavaScript or Python block with a Run button, or an HTML
@@ -313,7 +314,7 @@ export function RunCodeBlock({
         className={cn("aui-code-body relative", collapsed && "max-h-48 overflow-hidden")}
       >
         <Pre>
-          <Code>{code}</Code>
+          <HighlightedCode as={Code} language={language} code={code} />
         </Pre>
         {collapsed ? (
           <div className="aui-code-fade absolute inset-x-0 bottom-0 flex justify-center pt-10 pb-2">

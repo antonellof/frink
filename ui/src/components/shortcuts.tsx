@@ -12,6 +12,7 @@ const SHORTCUTS: [string, string[]][] = [
   ["Show or hide the sidebar", [MOD, "Shift", "S"]],
   ["Send", ["Enter"]],
   ["New line", ["Shift", "Enter"]],
+  ["Write a message", ["any letter"]],
   ["Create an image", ["/image"]],
   ["Stop the answer", ["Esc"]],
   ["This list", [MOD, "/"]],
