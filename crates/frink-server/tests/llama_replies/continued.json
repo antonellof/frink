@@ -336,6 +336,15 @@
       "format": "functionary_v3_2",
       "in": "content",
       "text": "Ok > 1, >> 2."
+    },
+    {
+      "name": "seed-oss",
+      "template": "ByteDance-Seed-OSS",
+      "format": "seed_oss",
+      "reasoning": "seed_oss",
+      "thought": "Hm",
+      "in": "content",
+      "text": "Ok.\n<seed:tool_call>\n<function=put>\n<parameter=text>a \"q\"\n b</parameter>\n<parameter=ok>true</parameter>\n<parameter=obj>{\"a\": \"x\"}</parameter>\n</function>\n</seed:tool_call>"
     }
   ]
 }

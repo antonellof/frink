@@ -57,6 +57,9 @@ use super::inkling::Blocks;
 use super::json_args::is_c_space;
 use super::{kimi, ministral3, olala};
 
+/// Around a thought of Seed-OSS.
+pub(crate) const SEED_TAGS: (&str, &str) = ("<seed:think>", "</seed:think>");
+
 /// How much text may be held after a mid-reasoning tool marker before
 /// it is committed as a real tool call.
 ///
@@ -109,6 +112,8 @@ pub enum ReasoningFormat {
     /// Apertus 1.5's `<|inner_prefix|>` / `<|inner_suffix|>`. Chosen by the
     /// template's text.
     Apertus,
+    /// Seed-OSS's `<seed:think>`. Chosen by the template's text.
+    SeedOss,
     /// Olala's `analysis` channel, before those of the answer and the calls.
     /// Chosen by the template's text; see [`super::olala`].
     Olala,
@@ -155,6 +160,7 @@ impl ReasoningFormat {
             ReasoningFormat::Apriel => "apriel",
             ReasoningFormat::Apertus => "apertus1_5",
             ReasoningFormat::Olala => "olala",
+            ReasoningFormat::SeedOss => "seed_oss",
         }
     }
 
@@ -175,6 +181,7 @@ impl ReasoningFormat {
             "apriel" => Some(ReasoningFormat::Apriel),
             "apertus1_5" => Some(ReasoningFormat::Apertus),
             "olala" => Some(ReasoningFormat::Olala),
+            "seed_oss" => Some(ReasoningFormat::SeedOss),
             _ => None,
         }
     }
@@ -318,6 +325,7 @@ impl ReasoningFormat {
             | ReasoningFormat::Think
             | ReasoningFormat::Qwen3Coder
             | ReasoningFormat::MiniMaxM3
+            | ReasoningFormat::SeedOss
             | ReasoningFormat::Gemma4
             | ReasoningFormat::Ministral3
             | ReasoningFormat::KimiK2
@@ -361,6 +369,13 @@ impl ReasoningFormat {
             ReasoningFormat::Think => Markers {
                 start: "<think>",
                 end: "</think>",
+                tool_starts: &[],
+                tool_ends: false,
+                exact: false,
+            },
+            ReasoningFormat::SeedOss => Markers {
+                start: SEED_TAGS.0,
+                end: SEED_TAGS.1,
                 tool_starts: &[],
                 tool_ends: false,
                 exact: false,
@@ -845,6 +860,8 @@ pub struct ReasoningParser {
     inkling: Box<Blocks>,
     /// Gemma 4 only: the reader of its thoughts.
     gemma: gemma::Thoughts,
+    /// See [`Self::with_cut_opener_as_text`].
+    cut_opener_is_text: bool,
     /// Olala only: the reader of its channels.
     olala: olala::Channels,
 }
@@ -897,6 +914,7 @@ impl ReasoningParser {
             head_buffer: String::new(),
             inkling: Box::new(Blocks::new(block == PromptBlock::Open, false, true)),
             gemma: gemma::Thoughts::new(block == PromptBlock::Open),
+            cut_opener_is_text: false,
             olala: olala::Channels::new(block == PromptBlock::Open),
         }
     }
@@ -908,6 +926,13 @@ impl ReasoningParser {
     /// the reply. Other families ignore both.
     pub fn with_inkling_request(mut self, keep_thinking: bool, calls: bool) -> Self {
         *self.inkling = self.inkling.for_request(keep_thinking, calls);
+        self
+    }
+
+    /// Whether the start of an opener that a reply ends in is text, as only
+    /// upstream's LFM2 parser has it (`common/parsers/lfm2.cpp`).
+    pub(crate) fn with_cut_opener_as_text(mut self, text: bool) -> Self {
+        self.cut_opener_is_text = text;
         self
     }
 
@@ -964,6 +989,7 @@ impl ReasoningParser {
         *clone.inkling = self.inkling.fresh();
         clone.gemma = self.gemma.clone();
         clone.olala = self.olala.clone();
+        clone.cut_opener_is_text = self.cut_opener_is_text;
         let mut out = clone.push(text);
         let tail = clone.flush();
         out.reasoning.push_str(&tail.reasoning);
@@ -1038,10 +1064,12 @@ impl ReasoningParser {
         let held = std::mem::take(&mut self.buffer);
         let mut out = ReasoningDelta::default();
         match self.phase {
-            // Upstream's grammar drops an opener the reply ends in.
-            Phase::Head if self.markers.exact => {}
-            // Whitespace, or a partial opener, that never became a
-            // block: it was the answer.
+            // Upstream's parsers drop an opener the reply ends in, but for
+            // LFM2's.
+            Phase::Head
+                if !self.cut_opener_is_text
+                    && (self.markers.exact || !held.chars().all(is_c_space)) => {}
+            // Whitespace that no block came after: it was the answer.
             Phase::Head => out.content = held,
             // Whitespace, and for an exact family perhaps a partial
             // closer behind it, which makes it a thought.

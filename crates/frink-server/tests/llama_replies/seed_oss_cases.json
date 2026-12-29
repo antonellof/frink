@@ -1,0 +1,200 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "put",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "obj": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              }
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "any": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            }
+          },
+          "required": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "text",
+      "output": "Hello."
+    },
+    {
+      "name": "one",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "text and call",
+      "output": "Ok.\n<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "thought and text",
+      "output": "<seed:think>Hm.</seed:think>Hello."
+    },
+    {
+      "name": "thought, text and call",
+      "output": "<seed:think>Hm.</seed:think>\nOk.\n\n<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "thought and call",
+      "output": "<seed:think>Hm.</seed:think><seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "thought and call, newline",
+      "output": "<seed:think>Hm.</seed:think>\n<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "two",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>\n<seed:tool_call>\n<function=get_weather>\n<parameter=city>Oslo</parameter>\n<parameter=days>3</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "two, bare",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call><seed:tool_call>\n<function=get_weather>\n<parameter=city>Oslo</parameter>\n<parameter=days>3</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "text after",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>Done."
+    },
+    {
+      "name": "space after",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>\n"
+    },
+    {
+      "name": "no arguments",
+      "output": "<seed:tool_call>\n<function=ping>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "two arguments",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Oslo</parameter>\n<parameter=days>3</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "types",
+      "output": "<seed:tool_call>\n<function=put>\n<parameter=text>a\n<b></parameter>\n<parameter=obj>{\"a\": \"x\"}</parameter>\n<parameter=ok>true</parameter>\n<parameter=any>3</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "spaces in a value",
+      "output": "<seed:tool_call>\n<function=put>\n<parameter=text>\n a \n</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "empty value",
+      "output": "<seed:tool_call>\n<function=put>\n<parameter=text></parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "not offered",
+      "output": "<seed:tool_call>\n<function=nope>\n<parameter=a>1</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "one offered, one not",
+      "output": "<seed:tool_call>\n<function=nope>\n<parameter=a>1</parameter>\n</function>\n</seed:tool_call>\n<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "unknown argument",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n<parameter=x>1</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "missing argument",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=days>3</parameter>\n</function>\n</seed:tool_call>"
+    },
+    {
+      "name": "open thought",
+      "output": "<seed:think>Hm."
+    },
+    {
+      "name": "call in the thought",
+      "output": "<seed:think>Hm. <seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call></seed:think>Hello."
+    },
+    {
+      "name": "cut in a value",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Ro"
+    },
+    {
+      "name": "cut after the name",
+      "output": "<seed:tool_call>\n<function=get_weather>\n"
+    },
+    {
+      "name": "no wrapper",
+      "output": "<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>"
+    },
+    {
+      "name": "spaced",
+      "output": "<seed:tool_call>\n <function=get_weather>\n <parameter=city>Rome</parameter>\n </function>\n </seed:tool_call>"
+    },
+    {
+      "name": "budget",
+      "output": "<seed:think>\n<seed:cot_budget_reflect>I used 5 tokens.</seed:cot_budget_reflect>\n</seed:think>Hello."
+    },
+    {
+      "name": "no tools",
+      "output": "Hello.",
+      "tools": false
+    },
+    {
+      "name": "no tools, a call",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>",
+      "tools": false
+    },
+    {
+      "name": "one call allowed",
+      "output": "<seed:tool_call>\n<function=get_weather>\n<parameter=city>Rome</parameter>\n</function>\n</seed:tool_call>\n<seed:tool_call>\n<function=get_weather>\n<parameter=city>Oslo</parameter>\n<parameter=days>3</parameter>\n</function>\n</seed:tool_call>",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "kept",
+      "output": "<seed:think>Hm.</seed:think>Hello.",
+      "reasoning_format": "none"
+    }
+  ]
+}

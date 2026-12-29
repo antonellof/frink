@@ -143,6 +143,7 @@ impl AutoCalls {
             }
             ToolCallFormat::Glm47
             | ToolCallFormat::MiniMax
+            | ToolCallFormat::SeedOss
             | ToolCallFormat::DeepSeekV32
             | ToolCallFormat::DeepSeekV4 => framing.is_some(),
             _ => false,

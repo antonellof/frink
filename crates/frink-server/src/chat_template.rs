@@ -290,7 +290,11 @@ impl PromptTemplate {
         let source = template.source().unwrap_or("");
         let think_tags = ThoughtTags::of(
             source,
-            crate::policy::parser::ReasoningFormat::THINK_TAGS,
+            if source.contains(crate::policy::parser::reasoning::SEED_TAGS.0) {
+                crate::policy::parser::reasoning::SEED_TAGS
+            } else {
+                crate::policy::parser::ReasoningFormat::THINK_TAGS
+            },
             render_probe,
         );
         let empty_thought = crate::thought_tags::empty_thought(source, render_probe);
@@ -384,8 +388,14 @@ impl PromptTemplate {
                 crate::policy::parser::minicpm5::is_minicpm5_template(source)
                     .then_some(ToolCallFormat::MiniCpm5)
             };
+            let seed = || {
+                source
+                    .contains(crate::policy::parser::tool_call::SEED_OPEN)
+                    .then_some(ToolCallFormat::SeedOss)
+            };
             let tools = ling3
                 .or_else(minicpm5)
+                .or_else(seed)
                 .or_else(json_list)
                 .or_else(shown)
                 .or_else(|| {
@@ -400,6 +410,8 @@ impl PromptTemplate {
             let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
             let reasoning = if source.contains("<mm:think>") {
                 Some(ReasoningFormat::MiniMaxM3)
+            } else if source.contains(crate::policy::parser::reasoning::SEED_TAGS.0) {
+                Some(ReasoningFormat::SeedOss)
             } else if crate::policy::parser::reasoning::is_apriel_template(source) {
                 Some(ReasoningFormat::Apriel)
             } else if reshape.family == Some(Family::Apertus15) {
@@ -522,7 +534,10 @@ impl PromptTemplate {
         if format == crate::policy::parser::ReasoningFormat::Olala {
             close = crate::policy::parser::olala::ANALYSIS_TO_FINAL;
         }
-        if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS {
+        // Measured, with the newlines the template writes around them.
+        if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS
+            || format == crate::policy::parser::ReasoningFormat::SeedOss
+        {
             return self.inner.think_tags.clone();
         }
         Some(ThoughtTags {
@@ -856,13 +871,20 @@ fn tool_call_json(call: &crate::ToolCallIn) -> Value {
     out
 }
 
+/// Whether a tool's `parameters` say anything. Null and `{}` mean, as
+/// their absence does, a call that takes none
+/// (`common_chat_tool_parameters`, `common/chat.cpp`).
+pub(crate) fn states_parameters(parameters: &Value) -> bool {
+    !parameters.is_null() && parameters.as_object().is_none_or(|o| !o.is_empty())
+}
+
 pub(crate) fn tool_json(t: &ToolDef) -> Value {
     json!({
         "type": "function",
         "function": {
             "name": t.function.name,
             "description": t.function.description.as_deref().unwrap_or(""),
-            "parameters": t.function.parameters.clone().unwrap_or_else(|| json!({
+            "parameters": t.function.parameters.clone().filter(states_parameters).unwrap_or_else(|| json!({
                 "type": "object",
                 "properties": {},
             })),

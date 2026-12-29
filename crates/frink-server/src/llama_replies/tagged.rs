@@ -142,3 +142,27 @@ fn a_spelled_out_end_of_turn_stops_the_reply() {
         assert_eq!(template.end_of_turn(), Some(end));
     }
 }
+
+/// Sabotage, each red: in `chat_template`, read its thought as
+/// `ReasoningFormat::Think`; in `convert_value`, leave `SeedOss` out.
+#[test]
+fn a_seed_oss_reply_reads_as_llama_cpp_reads_it() {
+    let plain = |content: &str, arguments: &[&str]| Reply {
+        reasoning: String::new(),
+        ..read(content, arguments)
+    };
+    check_replies(
+        include_str!("../../tests/llama_grammars/ByteDance-Seed-OSS.jinja"),
+        "",
+        include_str!("../../tests/llama_replies/seed_oss_cases.json"),
+        include_str!("../../tests/llama_replies/ByteDance-Seed-OSS.json"),
+        &[
+            ("text after", plain("Done.", &[ROME])),
+            ("not offered", plain("", &[])),
+            ("one offered, one not", plain("", &[ROME])),
+            ("unknown argument", plain("", &[r#"{"city":"Rome","x":1}"#])),
+            ("missing argument", plain("", &[r#"{"days":3}"#])),
+            ("one call allowed", plain("", &[ROME])),
+        ],
+    );
+}

@@ -461,7 +461,8 @@ fn new_environment() -> minijinja::Environment<'static> {
 ///
 /// This implements the five the real templates in `tests/templates/`
 /// actually use, with Python's semantics including the optional
-/// `strip(chars)` argument. Anything else keeps minijinja's
+/// `strip(chars)` argument, and llama.cpp's methods of a value that is not
+/// there ([`py_compat::of_nothing`]). Anything else keeps minijinja's
 /// `UnknownMethod` error, which surfaces as a [`TemplateError::Render`]
 /// naming the method — a refusal, not an empty string.
 fn python_method(
@@ -480,6 +481,9 @@ fn python_method(
                 "expected a string argument",
             )
         })
+    }
+    if let Some(empty) = py_compat::of_nothing(value, method) {
+        return Ok(empty);
     }
     match method {
         // dict.get(key[, default])

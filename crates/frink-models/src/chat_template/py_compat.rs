@@ -423,6 +423,25 @@ pub(super) fn map_view(map: &JinjaValue, method: &str) -> Result<JinjaValue, Err
     Ok(JinjaValue::from(pairs.collect::<Result<Vec<_>, Error>>()?))
 }
 
+/// A method of an undefined value or of none, for which llama.cpp has an
+/// empty result (`value_undefined_t::get_builtins` and
+/// `value_none_t::get_builtins`, `common/jinja/value.cpp`): a template that
+/// walks `parameters.properties.items()` renders a tool without them.
+pub(super) fn of_nothing(value: &JinjaValue, method: &str) -> Option<JinjaValue> {
+    let list = || JinjaValue::from(Vec::<JinjaValue>::new());
+    match (value.is_undefined(), value.is_none(), method) {
+        (true, _, "items" | "list" | "map" | "reject" | "rejectattr" | "reverse")
+        | (true, _, "select" | "selectattr" | "sort" | "unique")
+        | (_, true, "items" | "map" | "reject" | "rejectattr" | "select" | "selectattr")
+        | (_, true, "unique") => Some(list()),
+        (true, _, "capitalize" | "join" | "lower" | "replace" | "safe" | "string" | "strip")
+        | (true, _, "title" | "truncate" | "upper") => Some(JinjaValue::from("")),
+        (true, _, "length" | "sum" | "wordcount") => Some(JinjaValue::from(0)),
+        (true, _, "first" | "last" | "max" | "min") => Some(JinjaValue::UNDEFINED),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{ChatTemplate, RenderOptions, TemplateError};
@@ -456,6 +475,21 @@ mod tests {
             rendered(r#"{{ {"a": [1, 2]} | tojson }}"#),
             r#"{"a": [1, 2]}"#
         );
+    }
+
+    /// A tool need not have the keys a template walks. Seed-OSS's calls
+    /// `items()` on `parameters.properties`.
+    ///
+    /// Sabotage: in `of_nothing`, answer `None`; red.
+    #[test]
+    fn a_method_of_a_missing_value_is_empty() {
+        let tool = json!({"parameters": {"type": "object"}, "none": null});
+        let source = "{% for k, v in tools[0].parameters.properties.items() %}{{ k }}{% endfor %}\
+                      [{{ tools[0].gone.strip() }}|{{ tools[0].gone.length() }}|\
+                      {%- for k in tools[0].none.items() %}{{ k }}{% endfor %}]";
+        assert_eq!(render(source, vec![tool.clone()]).unwrap(), "[|0|]");
+        // No method of one there either.
+        assert!(render("{{ tools[0].gone.keys() }}", vec![tool]).is_err());
     }
 
     /// A map's keys come out in the order they were written, nested and
