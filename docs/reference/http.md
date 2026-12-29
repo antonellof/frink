@@ -64,6 +64,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | [`POST /admin/download`](managing.md#change-the-model) | Downloads a model from Hugging Face |
 | [`GET /admin/tasks`](managing.md#change-the-model), `POST /admin/tasks/{task_id}/cancel` | Loads and downloads in progress |
 | [`POST /sleep`](managing.md#sleep), `POST /wake_up`, `GET /is_sleeping` | Frees the memory, and loads again |
+| [`GET /admin/host`](managing.md#change-the-model) | The machine and the model families it can run |
 | [`GET /v1/stats`](managing.md#numbers), `GET /v1/requests`, `GET /admin/stats` | Speed and the latest requests |
 | [`GET /metrics`](managing.md#numbers), `GET /cache/stats` | Counters, for Prometheus and as JSON |
 | [`GET /props`](managing.md#properties-and-slots), `POST /props` | llama.cpp's properties. The `POST` is refused |

@@ -286,7 +286,7 @@ curl -s ${base}${routes.adminStats} | jq '.recent[-1]'`,
                   id="apibase"
                   value={origin}
                   onChange={(e) => setOrigin(e.target.value)}
-                  placeholder="http://127.0.0.1:8383  (empty = same origin)"
+                  placeholder="http://127.0.0.1:8383"
                   className="font-mono text-xs"
                 />
               </Field>

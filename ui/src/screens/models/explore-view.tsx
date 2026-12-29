@@ -161,44 +161,46 @@ function RepoRow({
   const best = quants ? bestQuant(quants, host) : null;
   const runs = runsHere(repo.arch, host);
   const facts = [
-    isNum(repo.downloads) ? `${fmtCount(repo.downloads)} downloads a month` : null,
+    isNum(repo.downloads) ? `${fmtCount(repo.downloads)} downloads/month` : null,
     isNum(repo.params) ? fmtParams(repo.params) : null,
     quants?.length ? `${quants.length} ${quants.length === 1 ? "build" : "builds"}` : null,
   ].filter(Boolean);
   return (
     <li className="rounded-xl border border-line bg-raised">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+      <div className="flex items-center gap-4 px-4 py-3">
         <Monogram name={repo.name} />
-        <div className="min-w-48 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 truncate text-sm font-medium">{repo.name}</span>
-            {runs === false ? (
-              <Badge tone="warn" title="This version of Frink has no engine for it">
-                {repo.arch} is not supported
-              </Badge>
-            ) : null}
-            <DraftBadge kind={files?.draft} />
-            {repo.gated ? (
-              <Badge title="Its owner asks you to accept terms on Hugging Face first">
-                <Lock className="size-3" />
-                asks for access
-              </Badge>
-            ) : null}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="min-w-48 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 truncate text-sm font-medium">{repo.name}</span>
+              {runs === false ? (
+                <Badge tone="warn" title="This version of Frink has no engine for it">
+                  {repo.arch} is not supported
+                </Badge>
+              ) : null}
+              <DraftBadge kind={files?.draft} />
+              {repo.gated ? (
+                <Badge title="Its owner asks you to accept terms on Hugging Face first">
+                  <Lock className="size-3" />
+                  asks for access
+                </Badge>
+              ) : null}
+            </div>
+            <p className="truncate text-xs text-faint">
+              {by(repo)} · {facts.join(" · ")}
+            </p>
           </div>
-          <p className="truncate text-xs text-faint">
-            {by(repo)} · {facts.join(" · ")}
-          </p>
+          {best && runs !== false ? (
+            <>
+              <Speed name={repo.name} bytes={best.bytes} speeds={speeds} />
+              <FitBar bytes={best.bytes} host={host} />
+              <span className="w-16 text-right text-sm tabular-nums">{fmtBytes(best.bytes)}</span>
+              <span className="w-28 truncate text-xs text-muted" title={`Best here: ${best.name}`}>
+                Best: <span className="font-medium text-fg">{best.name}</span>
+              </span>
+            </>
+          ) : null}
         </div>
-        {best && runs !== false ? (
-          <>
-            <Speed name={repo.name} bytes={best.bytes} speeds={speeds} />
-            <FitBar bytes={best.bytes} host={host} />
-            <span className="w-16 text-right text-sm tabular-nums">{fmtBytes(best.bytes)}</span>
-            <span className="w-28 truncate text-xs text-muted" title={`Best here: ${best.name}`}>
-              Best: <span className="font-medium text-fg">{best.name}</span>
-            </span>
-          </>
-        ) : null}
         <Button
           variant="ghost"
           size="iconSm"
