@@ -11,12 +11,14 @@ import { ModelsScreen } from "@/screens/models";
 import { ActivityScreen } from "@/screens/activity";
 import { ConnectScreen } from "@/screens/connect";
 import { SettingsScreen } from "@/screens/settings";
+import { connectAll } from "@/lib/mcp-servers";
 import { watchPrefs } from "@/lib/prefs";
 import { watchTheme } from "@/lib/theme";
 import "@/index.css";
 
 watchTheme();
 watchPrefs();
+connectAll();
 
 // Where a browser allows it: on this computer, or over HTTPS.
 if (import.meta.env.PROD && "serviceWorker" in navigator)

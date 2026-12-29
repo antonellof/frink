@@ -75,6 +75,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   Python in the browser's sandbox, and tools you describe yourself and answer by
   hand. They are off until you turn them on, and code is shown to you before it
   runs.
+- **MCP tool servers in Studio** (#1068): added on the Connect page, over HTTP, with
+  a key if they need one. Each call asks first and names its server.
 - **Studio has a new look** (#1068), blue in the light theme, and Connect has the
   settings for Claude Code, Codex, OpenCode and other tools.
 - **`GET /admin/host`** (#1068): the machine's processor, memory and free disk, and

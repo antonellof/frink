@@ -615,7 +615,15 @@ messages.
   `lib/tool-choice.ts`, not in the settings file: importing one allows nothing.
 - Code goes through the same sandbox as the Run button, in its worker. Code that
   names the page is refused, since nobody would see what it draws.
-- Not here yet: MCP servers, and tools that run on the server.
+- MCP servers (`lib/mcp.ts`, `lib/mcp-servers.ts`) are reached from the browser
+  over Streamable HTTP, tools only. A call runs from the list its request had, so
+  a server that changes its tools cannot take the name of one that was allowed.
+  "Always" is remembered by the server's address. A redirect is refused, a key is
+  sent to its own address only and never over plain `http://` to another machine,
+  and what a server asks of the client is refused, but for a ping. The servers and
+  their keys are not in an exported settings file.
+- Not here yet: signing in to an MCP server (OAuth), its prompts and resources,
+  servers without CORS or over stdio, and tools that run on the frink server.
 
 ### Where Pyodide comes from
 

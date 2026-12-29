@@ -24,6 +24,10 @@ export type ToolCall = {
   args: string;
   state: CallState;
   result?: string;
+  /** The server the tool is on, for one that is. */
+  from?: string;
+  /** The reader answers it. */
+  byHand?: boolean;
 };
 
 /** One round that ended in calls. */
@@ -106,7 +110,8 @@ export function readSteps(custom: unknown): ToolStep[] {
     const calls = s.calls.filter(
       (c: Partial<ToolCall> | null) =>
         c && str(c.id) && str(c.name) && str(c.args) && STATES.includes(String(c.state)) &&
-        (c.result === undefined || str(c.result)),
+        (c.result === undefined || str(c.result)) &&
+        (c.from === undefined || str(c.from)),
     ) as ToolCall[];
     if (!calls.length) return [];
     return [{ thought: str(s.thought) ? s.thought : "", text: str(s.text) ? s.text : "", calls }];
