@@ -122,7 +122,8 @@ pub(super) fn run_qwen4exp_infer(
 }
 
 /// GLM-5.3-Flash (`glm5-next`) via [`frink_models::Glm5NextEngine`], on the
-/// host, its experts streamed when the budget says so.
+/// host or whole on Metal, its experts streamed when the budget says so,
+/// which the host alone does.
 pub(super) fn run_glm5_next_infer(
     args: InferArgs,
     path: &Path,
@@ -140,6 +141,9 @@ pub(super) fn run_glm5_next_infer(
             frink_models::engine_kv_dtype("GLM-5.3-Flash", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
         engine.flash_attn = super::flash_attn_for(args)?;
+        if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
+            engine.require_device().map_err(anyhow::Error::msg)?;
+        }
         Ok(engine)
     })
 }

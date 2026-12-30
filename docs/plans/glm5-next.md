@@ -4,15 +4,16 @@ Tracked in [#1100](https://github.com/antonellof/frink/issues/1100). Read
 against `src/models/glm5-next.cpp`, `llama-graph.cpp` and
 `conversion/glm.py` at the pin (`447c7e64`).
 
-**State.** Step 1 of three: served as a text model on the host CPU, held to
-libllama on five synthetic fixtures. No real checkpoint has been run.
+**State.** Steps 1 and 2 of three: served as a text model on the host CPU and
+whole on Metal, held to libllama on five synthetic fixtures. No real checkpoint
+has been run, and no speed measured.
 
 ## What the graph needs
 
 | Part | Upstream | Here (`frink_models::models::glm5_next`) |
 |---|---|---|
 | Residual | DeepSeek-V4's manifold-constrained hyper-connection: four streams, mixed by a Sinkhorn-normalised matrix in front of and behind every sublayer. The output reads the plain mean of the four, where V4 has a gated one | `deepseek4::graph::sublayer`, shared; the mean in `graph.rs` |
-| Linear layers (`attention.head_count_kv` 0) | Kimi's delta attention. Q, K and V each go through a causal depthwise convolution and a silu, Q and K are normed to length 1, and a gated delta net reads and writes a state a head. The decay is one a head and key channel: `kda.gate_lower_bound` times a sigmoid, or a softplus in a file without the key. The output is RMS-normed head by head under a sigmoid gate | `kda.rs`, over `frink_core::gdn`, whose decay may now be per channel |
+| Linear layers (`attention.head_count_kv` 0) | Kimi's delta attention. Q, K and V each go through a causal depthwise convolution and a silu, Q and K are normed to length 1, and a gated delta net reads and writes a state a head. The decay is one a head and key channel: `kda.gate_lower_bound` times a sigmoid, or a softplus in a file without the key. The output is RMS-normed head by head under a sigmoid gate | `kda.rs`, over `frink_core::gdn`, whose decay may be per channel |
 | Latent attention (the other layers) | DeepSeek's multi-head latent attention without a rotation. A position is cached as one latent, both K and V; each query head is taken into the latent's space and its answer back out | `dsa.rs`, over the attention kernel the other indexed engines use |
 | k-pool indexer | the sequence is cut into blocks of `attention.indexer.kpool` positions. A finished block has one key: channel by channel, its positions' index keys weighted by a softmax of a learned gate plus a bias for the place in the block. A token keeps the best `top_k / kpool` blocks and always reads the unfinished one it is in. The weight of each indexer head is the token's own. A layer whose `attention.indexer.types` is false reads what the last one with an indexer kept, over the linear layers between | `index.rs`, over `pooled_index.rs`, which Qwen4 shares |
 | FFN | `leading_dense_block_count` dense SwiGLU layers, then routed experts under a sigmoid router with a selection bias, beside an ungated shared expert. The gate is clamped before the silu, with one limit for the routed experts and one for the rest | `deepseek4::moe`, shared |
@@ -28,6 +29,68 @@ frink takes `glm5` for the same, as upstream does. llama.cpp ships no template
 for this model at the pin: the one in the file is rendered, and tool calls and
 thoughts are recognised by its text, as for every GLM.
 
+## On Metal
+
+`-ngl all` runs a request whole on the GPU (`frink_metal::glm5_next`): a batch
+of up to 512 tokens, or one token, is one command buffer and one wait. The four
+streams, the delta state, the three convolutions' inputs, the latents and the
+indexer's keys and gates stay on the device between batches, a set a sequence.
+The engine and both executors share one order of layers (`graph.rs`,
+`BatchExec`).
+
+| Part | Kernels |
+|---|---|
+| Delta rule | `gdn_seq_rows`, which now takes a decay a head or one a key channel; each of Q, K and V has a convolution dispatch of its own |
+| Latent attention | `gqa_prefill` with the latents bound as K and as V, over the kept blocks and the unfinished one (`AttnMask::blocks`). Q is scaled first, since the kernel divides by the root of the latent's width and the graph by that of `key_length_mla` |
+| `attn_k_b` and `attn_v_b`, a matrix a head | the routed experts' `mul_mv_id` and `mul_mm_id`, every head an expert that every token takes |
+| Block choice | `block_score` and `block_top` (`block_index.rs`), shared with Qwen4. A head's weight may be the token's own and negative, so a score has a sign |
+| Routed experts | the prefill stack's block, with `moe_topk_sigmoid_batch` for the router and a clamped SwiGLU |
+| Only this graph's: the gates and the Sinkhorn mix, the reduction and the write, the log decay, `beta`, the k-pool | `g5n_gates`, `g5n_reduce`, `g5n_write`, `g5n_decay`, `g5n_sigmoid`, `g5n_pool` |
+
+On the host: the tokens' embedding rows, dequantized before the batch, and
+sampling.
+
+**Whole or refused.** An offload that was asked for (`-ngl` above 0, `-dev
+metal`) is refused by what is missing, and with no flag the run goes to the
+host and says why on stderr:
+
+- a K/V store that is not f16 (`-ctk f32`);
+- streamed experts (`FRINK_EXPERT_CACHE_BYTES`): the device run indexes a
+  layer's experts as one resident plane;
+- a matrix of a kind, or an expert count, without Metal kernels; a
+  `kda.head_dim` that is not a power of two from 4 to 128; a convolution outside
+  2 to 8 taps; a latent wider than 4096; a routed layer with other than one
+  shared expert;
+- `-ngl` above 0 and below the block count, as for every model;
+- any other device, and a build without Metal.
+
+A batch that fails on the GPU ends its sequence with that error, and the server
+goes on with the others, as for [Qwen4](qwen4exp.md#on-metal).
+
+**How close it is.** Up to 8 rows a product is f32. From 6 tokens, and from 230
+in batches of 1, 7 and 8, the F32 fixtures give libllama's 32 greedy tokens,
+within 0.0081 of its CPU logits. libllama's own Metal build at the pin, in
+batches of 7 over an f16 cache, is within 0.0080 of them. The Q8_0 fixture is
+held to that Metal build, whose answer is not its CPU's (they part after one
+token): the same 32 tokens, within 0.012. libllama's Metal is itself 0.011 from
+that golden when the prompt is cut in ones.
+
+A wider batch takes ggml-metal's GEMM, which stages both sides as half, and
+these random models carry the rounding into another choice of blocks. Both were
+fed the golden's tokens after 230 in one batch, on an M5 Max. Distance to the
+CPU golden over the 32 steps, in logits, and how many greedy choices differ:
+
+| Fixture | libllama Metal: first, median, worst, others | frink Metal: first, median, worst, others | frink Metal, f32 tiles: worst, others |
+|---|---|---|---|
+| `glm5_next_long` | 0.051, 0.045, 4.2, 1 | 0.045, 0.045, 4.2, 1 | 0.0051, 0 |
+| `glm5_next_open_long` | 0.15, 0.030, 0.55, 0 | 0.057, 0.025, 1.1, 0 | 0.0080, 0 |
+| `glm5_next_dense_long` | 0.044, 0.050, 4.8, 1 | 0.037, 0.053, 4.8, 1 | 0.0056, 0 |
+| `glm5_next_long_cut` (227 and 3) | 0.034, 0.040, 4.2, 1 | 0.027, 0.039, 4.2, 1 | 0.0051, 0 |
+
+The last column is the same run with that rounding alone taken out
+(`frink_metal::tiles_as_f32`, for tests): the narrow batches' distance, so
+nothing else about a wide batch differs.
+
 ## How it is held
 
 - `tests/glm5_next_graphs.rs`: libllama's first token and 32-step greedy
@@ -41,6 +104,17 @@ thoughts are recognised by its text, as for every GLM.
   kernels, resident and streamed.
 - `models/glm5_next/tests.rs`: every header upstream asserts on, refused by
   its key; unit tests of each part beside its code.
+- `tests/glm5_next_metal.rs`, in CI's Metal job: on the device, libllama's
+  tokens and logits for every layout from 6 tokens and from 230 in batches of 1,
+  7 and 8, and its own Metal build's for the Q8_0 file; one batch of 230 no
+  further from the goldens than twice that build's median, with no more other
+  choices; two sequences fed in turns, one dropped half way, stores that grow,
+  a failed batch that ends its own sequence alone, one submission a batch, and
+  the refusals.
+- `tests/glm5_next_metal_f32_tiles.rs`, in the same job: one batch of 230, and
+  227 and 3, as close as the narrow ones with f32 tiles.
+- `frink_metal::glm5_next`'s tests: each kernel, and each parameter added to a
+  shared one, against a scalar twin.
 - The oracle's `frink parity` on the five fixtures, and on three of them at
   100 tokens over f16 and f32 caches with flash attention.
 
@@ -86,14 +160,12 @@ Four things were found while writing them:
 - A linear layer with `attn_qkv` in one tensor: upstream loads it and its
   graph then reads the three separate ones.
 - A file that holds the MTP head alone.
-- On the command line and the server: any `-ngl` above 0 and `-dev`,
-  `--lora`, drafts, `--mmproj`, a `q8_0` cache or K and V of two types,
+- On the command line and the server: an offload Metal cannot do whole
+  ([above](#on-metal)), `--lora`, drafts, `--mmproj`, a `q8_0` cache or K and V of two types,
   RoPE overrides, and `FRINK_EXPERT_GATE_AHEAD=1`. One request at a time.
 
 ## Next
 
-2. Metal: the stream mixing, the delta net with a decay per channel, the
-   latent attention over chosen positions and the k-pool have no kernels.
 3. The MTP block as a drafter, and images. Upstream's converter writes the
    vision tower as an mmproj (`conversion/qwen3vl.py`).
 

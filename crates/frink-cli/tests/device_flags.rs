@@ -99,11 +99,7 @@ fn refuses(fixture: &str, flags: &[&str], why: &str) {
 /// engine's `HostScope` sends its matvecs to the device.
 #[test]
 fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
-    for fixture in [
-        "deepseek4_mxfp4_tiny",
-        "nemochonk_mxfp4_tiny",
-        "glm5_next_q8_tiny",
-    ] {
+    for fixture in ["deepseek4_mxfp4_tiny", "nemochonk_mxfp4_tiny"] {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
             refuses(fixture, flags, "Pass -ngl 0");
         }
@@ -120,7 +116,18 @@ fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
 /// cache runs.
 #[test]
 fn an_offload_of_qwen4_is_done_or_refused() {
-    let fixture = "qwen4exp_tiny";
+    an_offload_is_done_or_refused("qwen4exp_tiny");
+}
+
+/// And GLM-5.3-Flash (#1100).
+///
+/// Sabotage: the same line of `run_glm5_next_infer`.
+#[test]
+fn an_offload_of_glm5_next_is_done_or_refused() {
+    an_offload_is_done_or_refused("glm5_next_tiny");
+}
+
+fn an_offload_is_done_or_refused(fixture: &str) {
     let host = answers(fixture, &["-ngl", "0"]);
     assert_eq!(answers(fixture, &[]), host);
     assert_eq!(answers(fixture, &["-ctk", "f32", "-ctv", "f32"]), host);

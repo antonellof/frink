@@ -25,8 +25,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `frink run` and the server. `-md` takes the block in a file of its own, and the
   n-gram types of `--spec-type` work too. The answer is the one without a
   drafter, and the drafts are held to libllama's (#1086).
-- GLM-5.3-Flash (`glm5-next`) runs on the CPU as a text model, on an engine of
-  its own held to libllama on synthetic files. No real checkpoint has been run
+- GLM-5.3-Flash (`glm5-next`) runs on the CPU and, with `-ngl all`, whole on
+  Metal, as a text model on an engine of its own held to libllama on synthetic
+  files. No real checkpoint has been run
   ([docs/plans/glm5-next.md](docs/plans/glm5-next.md), #1100).
 - `NVFP4` models run on the CPU and on Metal, with the scale their files hold
   beside every projection, one an expert on a routed layer (#1093).

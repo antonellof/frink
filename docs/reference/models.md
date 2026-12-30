@@ -29,7 +29,7 @@ supported stops at load with the reason.
 | | V4, V4.1 (CPU only) | `deepseek4`, `deepseek41` |
 | OpenAI | gpt-oss, GPT-2 | `gpt-oss`, `gpt2` |
 | Z.ai | ChatGLM, GLM-4, GLM-4.5, GLM-4.6 | `chatglm`, `glm4`, `glm4moe` |
-| | GLM-5.3-Flash (CPU only) | `glm5-next` |
+| | GLM-5.3-Flash (CPU and Metal) | `glm5-next` |
 | IBM | Granite 3, 4.0 and 4.1, Granite Switch | `granite`, `granitemoe`, `granite-moe`, `granitehybrid`, `granite-hybrid`, `granite_swa`, `graniteswitch` |
 | NVIDIA | Nemotron 4, Nemotron-H, Nemotron 3 Nano | `nemotron`, `nemotron_h`, `nemotron_h_moe` |
 | Cohere | Command R, Command R7B, Command A, Aya 23, North Mini Code | `command-r`, `cohere2`, `cohere2moe` |
