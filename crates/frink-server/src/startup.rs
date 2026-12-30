@@ -155,6 +155,7 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     apply_cli_overrides(&args)?;
     // After the flags lowered to it, before any request resolves.
     sampling_defaults::init_from_env()?;
+    frink_models::expert_profile::keep_from_env().map_err(anyhow::Error::msg)?;
     cli::record_offload_ask(&args);
 
     // Before the model is loaded and before the port is bound: refuse
@@ -204,6 +205,9 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(run(mcp_config_path, exit_on_stdin_close));
+
+    // The process ends here without dropping its model.
+    frink_models::expert_profile::write_all();
 
     let reason = match &result {
         Ok(()) => "normal".to_string(),
