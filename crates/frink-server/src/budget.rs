@@ -470,7 +470,7 @@ pub(crate) fn context_of(file: &frink_gguf::ShardedGguf, arch: &str) -> usize {
 }
 
 /// `-c`, which `cli.rs` carries in `FRINK_CB_MAX_CONTEXT`.
-fn asked_context() -> Option<usize> {
+pub(crate) fn asked_context() -> Option<usize> {
     let asked = std::env::var("FRINK_CB_MAX_CONTEXT").ok()?;
     asked.trim().parse().ok().filter(|&n| n > 0)
 }

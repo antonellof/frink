@@ -293,8 +293,8 @@ or `context_length` when the file does not declare it. Frink used to
 read the key alone (a file without it rotated by no factors) and to fall
 back from a missing set to the other one. The `llama_longrope_*`
 fixtures hold all four cases to libllama (`tests/rope_scaling_graphs.rs`),
-and `minicpm3` both sets on the MLA engine. `frink-server` picks the set
-for the file's `context_length`, whatever `--ctx-size` says.
+and `minicpm3` both sets on the MLA engine. `frink-server` picks by
+`--ctx-size`, or without it by the context it serves (#1131).
 
 ## YaRN keys
 

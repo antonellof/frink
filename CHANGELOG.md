@@ -40,6 +40,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   GLM-5.3-Flash, Mistral 5, Gemma 4 and others): a sequence had no limit. It holds for
   every model now, and without it the limit is the context the model was trained on, as
   in llama.cpp. `/props` reports it, so `frink start` tells the agent (#1129).
+- `frink-server` picked LongRoPE's factors for the context a model was trained on,
+  whatever `-c` said, so Phi-3, Phi-4 and others could answer with other tokens than
+  llama-server's. It picks by `-c` now, as `frink run` did (#1131).
 
 ## [0.92.0] - 2026-12-30
 
