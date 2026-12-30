@@ -61,6 +61,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | `GET /v1/models` | The model that is loaded |
 | [`GET /admin/models`](managing.md#change-the-model) | The models it could load |
 | [`POST /admin/models/load`](managing.md#change-the-model), `POST /admin/models/unload` | Changes the model |
+| [`POST /admin/models/delete`](managing.md#change-the-model) | Deletes a model's files |
 | [`POST /admin/download`](managing.md#change-the-model) | Downloads a model from Hugging Face |
 | [`GET /admin/tasks`](managing.md#change-the-model), `POST /admin/tasks/{task_id}/cancel` | Loads and downloads in progress |
 | [`POST /sleep`](managing.md#sleep), `POST /wake_up`, `GET /is_sleeping` | Frees the memory, and loads again |

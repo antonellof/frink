@@ -21,6 +21,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- Studio's Explore offers the models that are published in several files, or in a
+  folder for each quantisation, which it used to leave out. `POST /admin/download`
+  brings all the parts of one as one task, with one progress, one cancel and a
+  resume, and the model is listed only when all of it is there (#1095).
+- `POST /admin/models/delete`, and a Delete button in a model's details in
+  Studio, remove a model with all its parts. A model in use is refused (#1095).
 - Qwen4 (`qwen4exp`, Qwen4-35B-A3B and Qwen3.8-Flash-Next) runs on the CPU as
   a text model, on an engine of its own held to libllama on synthetic files. No
   real checkpoint has been run ([docs/plans/qwen4exp.md](docs/plans/qwen4exp.md),
@@ -32,6 +38,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and finds its resources with `@`, which adds the one picked as a file. Only
   servers that say they have them are asked, and one with no tools at all can be
   connected (#1068).
+
+### Fixed
+
+- Studio's Explore no longer calls Qwen4, DeepSeek-V4, DeepSeek-V4.1 and
+  Mistral 5 unsupported: `GET /admin/host` left their engines out (#1095).
+- A file whose name has an accented letter or another script near its end no
+  longer stops the server from listing its models (#1095).
 
 ## [0.89.0] - 2026-12-29
 

@@ -159,6 +159,10 @@ pub const ADMIN_MODELS_LOAD: &str = "/admin/models/load";
 /// `Arc`, and requests already decoding keep theirs.
 pub const ADMIN_MODELS_UNLOAD: &str = "/admin/models/unload";
 
+/// Delete a discovered model's files from the model directory. A `POST`:
+/// the browser's CORS allow-list is `GET` and `POST`.
+pub const ADMIN_MODELS_DELETE: &str = "/admin/models/delete";
+
 /// Free the active model's memory WITHOUT forgetting which model it
 /// was, so `WAKE_UP` can put it back.
 ///
@@ -175,7 +179,7 @@ pub const WAKE_UP: &str = "/wake_up";
 /// Whether this server is asleep.
 pub const IS_SLEEPING: &str = "/is_sleeping";
 
-/// Fetch a `.gguf` from the Hugging Face Hub into the model directory.
+/// Fetch a model from the Hugging Face Hub into the model directory.
 /// Answers `202` with a task id.
 pub const ADMIN_DOWNLOAD: &str = "/admin/download";
 
@@ -316,6 +320,7 @@ pub const ALL: &[&str] = &[
     ADMIN_MODELS,
     ADMIN_MODELS_LOAD,
     ADMIN_MODELS_UNLOAD,
+    ADMIN_MODELS_DELETE,
     SLEEP,
     WAKE_UP,
     IS_SLEEPING,

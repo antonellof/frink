@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { X } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { getJson, routes, type ModelEntry } from "@/lib/api";
 import { fmtBytes, fmtInt, fmtParams, isNum } from "@/lib/format";
 import { projectorFor } from "@/lib/model-files";
+import { cn } from "@/lib/utils";
 
 /** What `GET /props` says about the model that is loaded. */
 type Props = {
@@ -23,13 +24,17 @@ export function ModelDetails({
   entry,
   models,
   isActive,
+  onDelete,
   onClose,
 }: {
   entry: ModelEntry;
   models: readonly ModelEntry[];
   isActive: boolean;
+  onDelete: () => void;
   onClose: () => void;
 }) {
+  // Deleting cannot be undone, so it takes a second press.
+  const [sure, setSure] = useState(false);
   const [props, setProps] = useState<Props | null>(null);
   useEffect(() => {
     if (!isActive) return;
@@ -50,6 +55,7 @@ export function ModelDetails({
   const context = props?.default_generation_settings?.n_ctx;
   const facts: [string, string | null | undefined][] = [
     ["File", entry.path],
+    ["From", entry.source && `${entry.source.repo}/${entry.source.file}`],
     ["Name inside the file", props?.model_alias],
     ["Architecture", entry.arch],
     ["Quantisation", entry.quant],
@@ -106,9 +112,23 @@ export function ModelDetails({
             </details>
           ) : null}
           {isActive ? null : (
-            <p className="text-xs text-faint">
-              Load it to see its chat template and the context in use.
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="min-w-48 flex-1 text-xs text-faint">
+                Load it to see its chat template and the context in use.
+              </p>
+              {/\.gguf$/i.test(entry.path ?? "") ? (
+                <Button
+                  size="sm"
+                  className={cn("text-err", sure && "bg-err-soft")}
+                  title="Delete it from the server's disk"
+                  onBlur={() => setSure(false)}
+                  onClick={() => (sure ? onDelete() : setSure(true))}
+                >
+                  <Trash2 />
+                  {sure ? `Delete ${fmtBytes(entry.size_bytes)} for good?` : "Delete"}
+                </Button>
+              ) : null}
+            </div>
           )}
         </Dialog.Content>
       </Dialog.Portal>

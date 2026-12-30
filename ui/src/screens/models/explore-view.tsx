@@ -23,7 +23,7 @@ import { Input } from "@/components/ui/field";
 import type { TaskView } from "@/lib/api";
 import { fmtBytes, fmtCount, fmtInt, fmtParams, isNum } from "@/lib/format";
 import { parseHfSource } from "@/lib/hf-source";
-import { HUB_SORTS, repoPage, type HubRepo, type HubSort, type Quant, type RepoFiles } from "@/lib/hub";
+import { HUB_SORTS, isHere, repoPage, type HubRepo, type HubSort, type Quant, type RepoFiles } from "@/lib/hub";
 import { bestQuant, picksFor, runsHere } from "@/lib/machine";
 import { useRepoFiles, useHubSearch } from "@/lib/use-hub";
 import type { Library } from "@/lib/use-library";
@@ -40,9 +40,8 @@ type State = "here" | "coming" | null;
 
 /** Whether the server has a build, or is fetching it. */
 function stateOf(quant: Quant, repo: string, library: Library): State {
-  const names = (library.inventory?.models ?? []).map((m) => m.path?.split(/[\\/]/).at(-1));
-  if (names.includes(quant.files[0])) return "here";
-  return quant.files.some((f) => liveTask(library.tasks, repo, f)) ? "coming" : null;
+  if (isHere(quant, repo, library.inventory?.models ?? [])) return "here";
+  return liveTask(library.tasks, repo, quant.files[0]) ? "coming" : null;
 }
 
 const liveTask = (tasks: readonly TaskView[], repo: string, file: string) =>
@@ -83,7 +82,7 @@ function DownloadButton({
       title={full ? `The disk has ${fmtBytes(free)} free` : `Download ${quant.files.join(", ")}`}
       onClick={async () => {
         setAsked(true);
-        await library.download(repo.id, quant.files);
+        await library.download(repo.id, quant.files[0]);
         setAsked(false);
       }}
     >
@@ -226,7 +225,7 @@ function RepoRow({
           ) : !quants.length ? (
             <p className="py-1 text-xs text-faint">
               No build to download here: this repo has no <code className="font-mono">.gguf</code>{" "}
-              model outside a folder.
+              model with all its files.
             </p>
           ) : (
             <ul className="divide-y divide-line">
@@ -318,7 +317,7 @@ function DirectDownload({ repo, file, library }: { repo: string; file: string; l
       className="flex flex-wrap items-center gap-2 text-sm"
       onSubmit={(e) => {
         e.preventDefault();
-        void library.download(repo, [name.trim()]);
+        void library.download(repo, name.trim());
       }}
     >
       <label htmlFor="direct" className="text-muted">

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseFiles, parseQuants, parseRepos, readmeBody, readmeLink, searchUrl } from "./hub.ts";
+import type { ModelEntry } from "./api.ts";
+import { isHere, nextPage, parseFiles, parseQuants, parseRepos, readmeBody, readmeLink, searchUrl } from "./hub.ts";
 import { bestQuant, fitOf, machineLine, modelRoom, picksFor, runsHere } from "./machine.ts";
 import { activeShare, estimate, parseSamples, withSample } from "./speed.ts";
 
@@ -61,15 +62,81 @@ test("a build is its file or all of its parts, and helpers are not builds", () =
     [
       ["UD-Q2_K_XL", 1, 2],
       ["Q4_K_M", 1, 4],
+      ["Q6_K", 1, 6],
       ["Q8_0", 1, 8],
       ["BF16", 2, 16],
     ],
   );
 });
 
+test("builds in folders are listed whole, and helpers in folders are not", () => {
+  const files = parseFiles([
+    { path: "UD-Q4_K_M", size: 0, type: "directory" },
+    file("BF16/M-BF16-00001-of-00002.gguf", 36),
+    file("BF16/M-BF16-00002-of-00002.gguf", 35),
+    file("UD-Q4_K_M/M-UD-Q4_K_M-00002-of-00002.gguf", 11),
+    file("UD-Q4_K_M/M-UD-Q4_K_M-00001-of-00002.gguf", 24),
+    file("Q8_0/M-Q8_0-00001-of-00002.gguf", 38),
+    file("MTP/mtp-M-Q8_0.gguf", 2),
+    file("MTP/M-Q8_0.gguf", 2),
+    file("mmproj/M-F16.gguf", 1),
+    file("NVFP4/model.gguf", 20),
+    file("Q5_K_M/model.gguf", 25),
+    file("Q6_K/model.gguf", 28),
+    file("plain/other.gguf", 40),
+  ]);
+  assert.deepEqual(
+    files.quants.map((q) => [q.name, q.bytes / GB]),
+    [
+      ["Q5_K_M", 25],
+      ["Q6_K", 28],
+      ["UD-Q4_K_M", 35],
+      ["plain/other", 40],
+      ["BF16", 71],
+    ],
+  );
+  // The server is asked for the first: it stands for all.
+  assert.deepEqual(files.quants[2].files, [
+    "UD-Q4_K_M/M-UD-Q4_K_M-00001-of-00002.gguf",
+    "UD-Q4_K_M/M-UD-Q4_K_M-00002-of-00002.gguf",
+  ]);
+  assert.deepEqual([files.draft, files.unread], ["MTP", ["NVFP4"]]);
+});
+
+test("a build is here by what the server says of it, or by its name", () => {
+  const build = (...files: string[]) => ({ name: "", files, bytes: 100 });
+  const model = (path: string, size_bytes: number, source?: ModelEntry["source"]): ModelEntry => ({
+    id: "m",
+    path,
+    size_bytes,
+    source,
+  });
+  const q4 = build("Q4/m.gguf");
+  const q8 = build("Q8/m.gguf");
+  const saved = [model("/models/m-1234/m.gguf", 100, { repo: "a/b", file: "Q4/m.gguf" })];
+  assert.equal(isHere(q4, "a/b", saved), true);
+  assert.equal(isHere(q8, "a/b", saved), false, "a build of the same file name");
+  assert.equal(isHere(q4, "c/b", saved), false, "another repo's");
+  // Put there by hand, or by an older server.
+  assert.equal(isHere(build("m.gguf"), "a/b", [model("C:\\models\\m.gguf", 7)]), true);
+  const split = build("m-00001-of-00002.gguf", "m-00002-of-00002.gguf");
+  assert.equal(isHere(split, "a/b", [model("/models/m-00001-of-00002.gguf", 100, null)]), true);
+  assert.equal(isHere(split, "a/b", [model("/models/m-00001-of-00002.gguf", 60, null)]), false, "half of it");
+  assert.equal(isHere(q8, "a/b", [model("/models/m.gguf", 60)]), false);
+  assert.equal(isHere(q4, "a/b", []), false);
+});
+
+test("a long file list goes on at the Hub, and nowhere else", () => {
+  const next = "https://huggingface.co/api/models/a/b/tree/main?recursive=true&cursor=x";
+  assert.equal(nextPage(`<${next}>; rel="next"`), next);
+  assert.equal(nextPage('<https://example.com/api/x>; rel="next"'), null);
+  assert.equal(nextPage(`<${next}>; rel="prev"`), null);
+  assert.equal(nextPage(null), null);
+});
+
 test("a draft is told from a whole model with the same word in its name", () => {
   const whole = parseFiles([file("M-MTP-Q8_0.gguf", 8), file("sub/mtp-M.gguf", 1)]);
-  assert.deepEqual([whole.quants.length, whole.draft], [1, null]);
+  assert.deepEqual([whole.quants.length, whole.draft], [1, "MTP"]);
   const both = parseFiles([file("M-Q8_0.gguf", 8), file("dflash-M-Q8_0.gguf", 1)]);
   assert.deepEqual([both.quants.length, both.draft], [1, "DFlash"]);
   assert.deepEqual(parseFiles(null), { quants: [], draft: null, unread: [] });
