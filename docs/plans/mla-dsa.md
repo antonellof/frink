@@ -100,8 +100,8 @@ resident, and a run with it set says so.
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 6.3e-6 | |
 | 230 tokens, 32 steps | f32, no flash attention | 6.2e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 3.9e-6 | 7.4e-6 |
-| 230 tokens, 32 steps | f16, flash attention | 1.8e-4 | 1.2e-4 |
+| 6 tokens, 32 steps | f16, flash attention | 5.2e-6 | 7.4e-6 |
+| 230 tokens, 32 steps | f16, flash attention | 1.2e-4 | 1.2e-4 |
 
 | Golden (`deepseek32`) | Cache | CPU | Metal |
 |---|---|---|---|
