@@ -14,6 +14,7 @@ import { chatPath, chatTabs, closeTabs, followRoute, hasTabs, openTab, stepped }
 import { NEW_CHAT } from "@/lib/drafts";
 import { sendChatCommand, type ChatCommand } from "@/lib/chat-commands";
 import { Tooltips } from "@/components/ui/tooltips";
+import { useAgentsOffer } from "@/lib/use-agents";
 import { useHealth } from "@/lib/use-health";
 import { useSwipe } from "@/lib/use-swipe";
 import { cn } from "@/lib/utils";
@@ -85,6 +86,7 @@ const isDesktop = () => window.matchMedia("(min-width: 48rem)").matches;
 
 export function AppShell() {
   const health = useHealth();
+  const agents = useAgentsOffer(!!health.health);
   const navigate = useNavigate();
   const [drawer, setDrawer] = useState(false);
   const [hidden, setHidden] = useState(sidebarHidden);
@@ -208,7 +210,11 @@ export function AppShell() {
             key={to}
             to={to}
             onClick={closeDrawer}
-            className={({ isActive }) => cn(ROW, isActive && "bg-inset")}
+            // Dimmed and not dead: the page says the same, where there is no pointer.
+            title={to === "/ui/sessions" && agents.state === "off" ? agents.why : undefined}
+            className={({ isActive }) =>
+              cn(ROW, isActive && "bg-inset", to === "/ui/sessions" && agents.state === "off" && "text-faint")
+            }
           >
             <Icon />
             {label}

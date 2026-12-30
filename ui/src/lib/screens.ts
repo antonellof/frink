@@ -1,4 +1,4 @@
-import { Activity, Boxes, MessagesSquare, Plug } from "lucide-react";
+import { Activity, Boxes, MessagesSquare, Plug, SquareTerminal } from "lucide-react";
 
 export const DOCS_URL = "https://antonellof.github.io/frink/";
 
@@ -26,6 +26,12 @@ export const SCREENS = [
     label: "Activity",
     icon: Activity,
     blurb: "Live request log",
+  },
+  {
+    to: "/ui/sessions",
+    label: "Coding agents",
+    icon: SquareTerminal,
+    blurb: "Run one in a project",
   },
   {
     to: "/ui/connect",

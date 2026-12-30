@@ -11,10 +11,20 @@ import { ModelsScreen } from "@/screens/models";
 import { ActivityScreen } from "@/screens/activity";
 import { ConnectScreen } from "@/screens/connect";
 import { ExpertsScreen } from "@/screens/experts";
+import { SessionsScreen } from "@/screens/sessions";
+import { takeAgentSecret } from "@/lib/agent-secret";
+import { agentsOffer } from "@/lib/agent-sessions";
 import { connectAll } from "@/lib/mcp-servers";
 import { watchPrefs } from "@/lib/prefs";
 import { watchTheme } from "@/lib/theme";
 import "@/index.css";
+
+// Before the router reads the address, and at each link that is opened over
+// this page: that only changes the fragment, and reloads nothing.
+takeAgentSecret();
+window.addEventListener("popstate", () => {
+  if (takeAgentSecret()) void agentsOffer.look();
+});
 
 watchTheme();
 watchPrefs();
@@ -49,6 +59,7 @@ const router = createBrowserRouter([
       { path: "ui/models", element: <ModelsScreen /> },
       { path: "ui/activity", element: <ActivityScreen /> },
       { path: "ui/connect", element: <ConnectScreen /> },
+      { path: "ui/sessions/:sessionId?", element: <SessionsScreen /> },
       { path: "ui/experts", element: <ExpertsScreen /> },
       { path: "ui/settings", element: <Navigate to="/ui/chat#settings" replace /> },
       // Anything else the SPA fallback handed us is not a screen.

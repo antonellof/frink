@@ -450,17 +450,3 @@ export const ENDED: Record<EndReason, string> = {
   asleep: "The server went to sleep.",
   shutdown: "The server stopped.",
 };
-
-/** Splits a text of server-sent events that arrives in pieces. */
-export function eventReader(onEvent: (event: ExpertsEvent) => void): (text: string) => void {
-  let buffer = "";
-  return (text) => {
-    buffer += text;
-    for (let end = buffer.indexOf("\n\n"); end !== -1; end = buffer.indexOf("\n\n")) {
-      const frame = buffer.slice(0, end);
-      buffer = buffer.slice(end + 2);
-      for (const line of frame.split("\n"))
-        if (line.startsWith("data:")) onEvent(JSON.parse(line.slice(5)) as ExpertsEvent);
-    }
-  };
-}

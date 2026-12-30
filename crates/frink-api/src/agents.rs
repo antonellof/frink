@@ -19,6 +19,10 @@ pub struct AgentSessionsView {
     pub agents: Vec<AgentView>,
     /// Newest first.
     pub sessions: Vec<AgentSession>,
+    /// A question without an answer is answered no after so long.
+    pub answer_within_ms: u64,
+    /// The same, while no page follows its session.
+    pub page_within_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +185,10 @@ pub enum AskWhat {
         /// What the file holds now. `null` when there is none, or when a
         /// note says why it is not shown.
         before: Option<String>,
+        /// Nothing is at the path now. `false` when that is not known, as
+        /// in a history from before this field.
+        #[serde(default)]
+        new_file: bool,
     },
     Edit {
         path: String,

@@ -6,7 +6,6 @@ import {
   cellAt,
   cellBox,
   cellText,
-  eventReader,
   DARK_MS,
   glow,
   layerRow,
@@ -23,6 +22,7 @@ import {
   type ExpertsEvent,
   type ExpertsView,
 } from "./experts.ts";
+import { eventReader } from "./event-line.ts";
 
 const layer = (block: number, uses: number[], partial = false) => ({
   block,
@@ -210,7 +210,7 @@ test("a refusal says why in a few words", () => {
 
 test("events may arrive in pieces", () => {
   const got: string[] = [];
-  const read = eventReader((e) => got.push(e.type));
+  const read = eventReader<ExpertsEvent>((e) => got.push(e.type));
   read('data: {"type":"id');
   read('le"}\n\ndata: {"type":"end","reason":"swapped"}\n');
   assert.deepEqual(got, ["idle"]);

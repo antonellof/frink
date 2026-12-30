@@ -179,6 +179,14 @@ async fn a_page_follows_answers_stops_and_deletes() {
         .await;
     assert_eq!(list["sessions"][0]["state"], "waiting");
     assert_eq!(list["agents"][0]["installed"], true);
+    // What the page says of how long a question waits.
+    let bounds = &page.sessions.bounds;
+    for (said, is) in [
+        ("answer_within_ms", bounds.answer_within),
+        ("page_within_ms", bounds.page_within),
+    ] {
+        assert_eq!(list[said], is.as_millis() as u64, "{said}");
+    }
 
     let answer = at(frink_api::routes::ADMIN_AGENT_ANSWER, &id);
     // There is no "always".
