@@ -56,6 +56,7 @@ pub mod granite_moe;
 pub mod granite_swa;
 pub mod granite_switch;
 pub mod grok;
+pub mod grovemoe;
 pub mod hrm_text;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
@@ -284,6 +285,7 @@ pub const REGISTRY: &[ModelDef] = &[
     clover_moe::DEF,
     hy_v3::DEF,
     minicpm3::DEF,
+    grovemoe::DEF,
 ];
 
 /// How many names [`AUDITED`] holds: every name of every definition with

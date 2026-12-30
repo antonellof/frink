@@ -18,17 +18,17 @@
 use frink_cuda::prefill::ExpertProjCuda;
 
 use super::cuda_prefill::{cuda_glu, proj_view, warn_once};
-use super::{Decoder, ExpertBacking, LayerWeights};
+use super::{Decoder, ExpertBacking, MoeWeights};
 
 impl Decoder {
     /// Every routed slot of `batch_size` rows of `routed_input` through
-    /// the layer's experts on the device. `ids[t * k + j]` is token
+    /// one bank's experts on the device. `ids[t * k + j]` is token
     /// `t`'s `j`-th chosen expert, with its routing weight in
     /// `weights`. Returns the summed, weighted experts per token,
     /// `[batch_size][hidden_dim]`, or `None` for the layer to keep on
     /// the host.
     pub(super) fn try_cuda_moe_routed(
-        layer: &LayerWeights,
+        moe: &MoeWeights,
         routed_input: &[f32],
         batch_size: usize,
         ids: &[usize],
@@ -52,7 +52,7 @@ impl Decoder {
             return None;
         }
         let glu = cuda_glu(act.fused_kernel_gelu_flag())?;
-        let ExpertBacking::Resident(experts) = &layer.moe.experts else {
+        let ExpertBacking::Resident(experts) = &moe.experts else {
             return None;
         };
         let mut picks = Vec::with_capacity(ids.len());
