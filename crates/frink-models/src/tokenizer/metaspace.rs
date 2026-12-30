@@ -19,8 +19,10 @@
 //! * BPE with `first` (`:3904-3908`) gives a `▁` to the first fragment
 //!   of the input when it is raw text and does not start with one;
 //! * BPE with `always` runs a metaspace word splitter over the
-//!   pre-tokenized words (`:710-729`), which frink does not port, so the
-//!   file is refused by name;
+//!   pre-tokenized words ([`always_words`], `:1019-1040` at `447c7e64`),
+//!   which is `mmbert`'s scheme when the file has no key. Over the GPT-2
+//!   byte map, where upstream would put a raw `▁` among remapped bytes and
+//!   which no converter writes, the file is refused by name;
 //! * the unigram, WordPiece and PLaMo-2 tokenizers read the key and
 //!   ignore it (`:3957`, "TODO: honor metaspace_prepend_scheme");
 //! * `llama_detokenize` with `first` strips the leading space of the
@@ -67,20 +69,41 @@ impl PrependScheme {
         }
     }
 
-    /// The scheme a BPE file declares, refusing `always`.
+    /// The scheme of a BPE file: its key, or `default` without one.
+    /// `raw_utf8` is whether its merges are over the text and not over the
+    /// GPT-2 byte map, under which `always` is refused.
     pub(super) fn for_bpe(
         file: &impl frink_gguf::TensorSource,
+        default: Self,
+        raw_utf8: bool,
     ) -> Result<Self, TokenizerLoadError> {
+        if file.metadata(KEY).is_none() {
+            return Ok(default);
+        }
         match Self::from_gguf(file)? {
-            PrependScheme::Always => Err(TokenizerLoadError::UnservedPrependScheme {
+            PrependScheme::Always if !raw_utf8 => Err(TokenizerLoadError::UnservedPrependScheme {
                 scheme: "always",
-                reason: "llama-vocab.cpp:710-729 at `ee467158` runs a metaspace splitter over \
-                         every BPE pre-tokenized word (a `▁` in front of each one that is not \
-                         all newlines, and a cut before every `▁`), which frink does not port",
+                reason: "its merges are over the GPT-2 byte map, and llama-vocab.cpp:1019-1040 \
+                         would put a raw `▁` in front of each remapped word",
             }),
             scheme => Ok(scheme),
         }
     }
+}
+
+/// The words of one BPE chunk under `always`: a `▁` in front of a chunk
+/// that does not start with one, and a cut before every `▁` after it. The
+/// chunk's spaces are `▁` already. A chunk of newlines is not given here.
+pub(super) fn always_words(chunk: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for c in chunk.chars() {
+        match words.last_mut() {
+            Some(word) if c != '\u{2581}' => word.push(c),
+            None if c != '\u{2581}' => words.push(format!("\u{2581}{c}")),
+            _ => words.push(c.to_string()),
+        }
+    }
+    words
 }
 
 /// Upstream's SPM `prepend_space` flag, carried across the fragments of
@@ -164,15 +187,28 @@ mod tests {
     }
 
     #[test]
-    fn bpe_refuses_always_by_name() {
+    fn bpe_takes_always_over_raw_text_only() {
+        use PrependScheme::{Always, First, Never};
         let always = meta(Some(GgufValue::String("always".into())));
-        let err = PrependScheme::for_bpe(&always).unwrap_err();
+        let err = PrependScheme::for_bpe(&always, Never, false).unwrap_err();
         assert!(err.to_string().contains("always"), "{err}");
-        let first = meta(Some(GgufValue::String("first".into())));
         assert_eq!(
-            PrependScheme::for_bpe(&first).unwrap(),
-            PrependScheme::First
+            PrependScheme::for_bpe(&always, Never, true).unwrap(),
+            Always
         );
+        // The file's own key goes before the vocabulary's default.
+        let first = meta(Some(GgufValue::String("first".into())));
+        assert_eq!(PrependScheme::for_bpe(&first, Always, true).unwrap(), First);
+        assert_eq!(
+            PrependScheme::for_bpe(&meta(None), Always, true).unwrap(),
+            Always
+        );
+    }
+
+    #[test]
+    fn always_starts_each_word_with_its_space() {
+        assert_eq!(always_words("ab▁c"), ["▁ab", "▁c"]);
+        assert_eq!(always_words("▁ab▁▁c▁"), ["▁ab", "▁", "▁c", "▁"]);
     }
 
     /// The SPM flag over `text special text special text`, per scheme.
