@@ -25,6 +25,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   how often, and which of them are in memory when they are streamed from disk.
   `?stream=true` goes on with what changes. Every engine with routed experts
   answers, on the CPU and Metal ([docs/API.md](docs/API.md#experts), #1109).
+
+## [0.91.0] - 2026-12-30
+
+### Added
+
 - Images for Qwen4 with its mmproj (`--mmproj`, `--image`, and the server's
   image parts), on the CPU and Metal, held to libmtmd on synthetic files (#1086).
 - `--mtp` drafts for Qwen4 with its MTP block, on the CPU and Metal, in
@@ -38,6 +43,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   beside every projection, one an expert on a routed layer (#1093).
 - A `.scale` beside a weight of any other kind is applied as well, so older
   BitNet exports, which were refused, run (#1093).
+
+### Fixed
+
+- A split model with files missing was listed as ready to load. It is now marked
+  as incomplete in `GET /admin/models` and in Studio, is not offered in the chat's
+  menu, a load of it is refused before the serving model is touched, and deleting
+  it removes the pieces that a stopped download left.
 
 ## [0.90.0] - 2026-12-30
 

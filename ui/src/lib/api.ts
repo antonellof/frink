@@ -905,6 +905,8 @@ export type ModelEntry = {
   resident_bytes?: number | null;
   /** Where it was downloaded from, when the server knows. */
   source?: { repo: string; file: string } | null;
+  /** A split model with files missing: it can be deleted and not loaded. */
+  incomplete?: boolean;
 };
 
 export type Inventory = {
