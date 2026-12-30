@@ -21,6 +21,7 @@ pub(crate) enum Model {
     Deepseek4(EngineModel<Deepseek4Engine>),
     Nemochonk(EngineModel<NemochonkEngine>),
     Qwen4exp(EngineModel<Qwen4expEngine>),
+    Glm5Next(EngineModel<Glm5NextEngine>),
 }
 
 pub(crate) struct GgufModel {
@@ -101,6 +102,7 @@ impl Model {
             Model::Deepseek4(m) => ModelView::Engine(m.view()),
             Model::Nemochonk(m) => ModelView::Engine(m.view()),
             Model::Qwen4exp(m) => ModelView::Engine(m.view()),
+            Model::Glm5Next(m) => ModelView::Engine(m.view()),
         }
     }
 
@@ -177,6 +179,7 @@ impl Model {
                 Model::Deepseek4(m) => m.engine.expert_store().map(|s| s.stats()),
                 Model::Nemochonk(m) => m.engine.expert_store().map(|s| s.stats()),
                 Model::Qwen4exp(m) => m.engine.expert_store().map(|s| s.stats()),
+                Model::Glm5Next(m) => m.engine.expert_store().map(|s| s.stats()),
                 _ => None,
             },
         }

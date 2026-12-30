@@ -308,6 +308,7 @@ fn forced_logits(
                 | SelectedEngineKind::Deepseek4
                 | SelectedEngineKind::Nemochonk
                 | SelectedEngineKind::Qwen4exp
+                | SelectedEngineKind::Glm5Next
                 | SelectedEngineKind::Mla)
         );
     if !rope.is_empty() && dedicated {
@@ -380,6 +381,18 @@ fn forced_logits(
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Qwen4exp(engine) = served else {
             anyhow::bail!("expected Qwen4expEngine for a qwen4exp checkpoint");
+        };
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return Ok(engine_rows(&engine, prompt, forced));
+    }
+    // And GLM-5.3-Flash.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Glm5Next)) {
+        let budget = crate::run::expert_cache_budget(file)?;
+        let served = frink_models::load_glm5_next_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Glm5Next(engine) = served else {
+            anyhow::bail!("expected Glm5NextEngine for a glm5-next checkpoint");
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;

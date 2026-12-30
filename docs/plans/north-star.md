@@ -107,7 +107,8 @@ without a rental.
    `deepseek41` have run none ([`deepseek4.md`](deepseek4.md)); Mistral
    5 has run Nano on the CPU and still needs Flash and device kernels
    (#885, [`nemochonk.md`](nemochonk.md)); `qwen4exp` has run none and
-   needs device kernels (#1086, [`qwen4exp.md`](qwen4exp.md)); Inkling 2 has numeric and
+   needs device kernels (#1086, [`qwen4exp.md`](qwen4exp.md)), and so has
+   `glm5-next` (#1100, [`glm5-next.md`](glm5-next.md)); Inkling 2 has numeric and
    speed gaps on its reference checkpoint (#845).
 10. **Multimodal** (#407, [`multimodal.md`](multimodal.md)): the
     projectors served today run on the CPU and Metal. Left are decoding

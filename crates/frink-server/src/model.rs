@@ -11,7 +11,9 @@
 //! [`frink_models::load_nemochonk_engine_from_path`] for Mistral 5
 //! (`nemochonk`, on the CPU),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
-//! (`qwen4exp`, on the CPU), or
+//! (`qwen4exp`, on the CPU),
+//! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
+//! (`glm5-next`, on the CPU), or
 //! [`frink_models::load_glm52_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
@@ -46,11 +48,11 @@ use frink_models::expert_fit::{expert_budget, Weights};
 use frink_models::tokenizer::{StopTokens, SuppressedTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
-    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
-    load_mla_engine_from_path, load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path,
-    select_engine_kind, Decoder, Deepseek4Engine, Gemma4Engine, Glm52Engine, Inkling2Engine,
-    KimiEngine, MlaEngine, ModelConfig, NemochonkEngine, Qwen4expEngine, SelectedEngineKind,
-    ServedEngine,
+    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_glm5_next_engine_from_path,
+    load_inkling2_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
+    load_qwen4exp_engine_from_path, select_engine_kind, Decoder, Deepseek4Engine, Gemma4Engine,
+    Glm52Engine, Glm5NextEngine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig,
+    NemochonkEngine, Qwen4expEngine, SelectedEngineKind, ServedEngine,
 };
 
 /// The expert store's budget for a checkpoint of `weights`, `None` to
@@ -147,6 +149,8 @@ pub enum LoadedModel {
     Nemochonk(EngineLoaded<NemochonkEngine>),
     /// Qwen4 (`qwen4exp`), on the host.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),
+    /// GLM-5.3-Flash (`glm5-next`), on the host.
+    Glm5Next(EngineLoaded<Glm5NextEngine>),
     /// An encoder-only embedding checkpoint (`bert`/BGE). It has no
     /// output head, so it never reaches any of the decoder loaders --
     /// see `crate::loaded::Loaded` for why it is not a `Model`.
@@ -314,6 +318,17 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
             let budget = expert_cache_bytes_for(Weights::of(&file))?;
             return load_qwen4exp_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Qwen4exp(m)));
+        }
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Glm5Next)) {
+            crate::lora::refuse_env_for_engine("GLM-5.3-Flash")?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
+            let budget = expert_cache_bytes_for(Weights::of(&file))?;
+            return load_glm5_next_checkpoint(path, &file, budget)
+                .map(|m| with(LoadedModel::Glm5Next(m)));
         }
     }
     load_real_gguf_checkpoint(path, &file).map(|m| with(LoadedModel::Gguf(m)))
@@ -512,6 +527,30 @@ pub(crate) fn load_qwen4exp_checkpoint(
     )?;
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("Qwen4", crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
+    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    Ok(loaded)
+}
+
+/// GLM-5.3-Flash, on the host, its experts streamed through a store of
+/// `budget` bytes when given.
+pub(crate) fn load_glm5_next_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+    budget: Option<u64>,
+) -> anyhow::Result<EngineLoaded<Glm5NextEngine>> {
+    let mut loaded = load_engine_checkpoint(
+        path,
+        file,
+        "GLM-5.3-Flash",
+        |p| load_glm5_next_engine_from_path(p, budget),
+        |s| match s {
+            ServedEngine::Glm5Next(e) => Some(*e),
+            _ => None,
+        },
+    )?;
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("GLM-5.3-Flash", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     Ok(loaded)

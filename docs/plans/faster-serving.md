@@ -88,8 +88,9 @@ NVIDIA.
 ## 4. Models
 
 In this order: Qwen3.8-27B (`qwen35`, which runs), with images and its
-prediction head; GLM-5.3-Flash (`glm5-next`, refused); Qwen3.8-Flash-Next
-([`qwen4exp.md`](qwen4exp.md), which runs on the CPU); GLM-5.3 (`glm-dsa`); DeepSeek V4.1 Flash
+prediction head; GLM-5.3-Flash
+([`glm5-next.md`](glm5-next.md)) and Qwen3.8-Flash-Next
+([`qwen4exp.md`](qwen4exp.md)), which run on the CPU; GLM-5.3 (`glm-dsa`); DeepSeek V4.1 Flash
 ([`deepseek4.md`](deepseek4.md)) on Metal and with images. Each is held to
 libllama on a synthetic file. Only the first fits our Mac whole.
 

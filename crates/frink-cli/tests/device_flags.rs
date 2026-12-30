@@ -73,6 +73,7 @@ fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
         "deepseek4_mxfp4_tiny",
         "nemochonk_mxfp4_tiny",
         "qwen4exp_q8_tiny",
+        "glm5_next_q8_tiny",
     ] {
         let model = format!(
             "{}/../frink-models/tests/fixtures/{fixture}.gguf",

@@ -18,7 +18,7 @@ supported stops at load with the reason.
 | Alibaba | Qwen, Qwen2.5, Qwen3 | `qwen`, `qwen2`, `qwen3` |
 | | Qwen2-MoE, Qwen3-MoE | `qwen2moe`, `qwen3moe` |
 | | Qwen3-Next, Qwen3.5, Qwen3.8 | `qwen3next`, `qwen35`, `qwen35moe` |
-| | Qwen4 (CPU only) | `qwen4exp` |
+| | Qwen4, Qwen3.8-Flash-Next (CPU only) | `qwen4exp` |
 | Mistral | Mistral, Mixtral, Mistral Small, Ministral 3 | `llama`, `mistral3` |
 | | Mistral Large 3, Mistral 5 | `deepseek2`, `mistral4`, `nemochonk` |
 | Google | Gemma 1, 2 and 3 | `gemma`, `gemma2`, `gemma3` |
@@ -29,6 +29,7 @@ supported stops at load with the reason.
 | | V4, V4.1 (CPU only) | `deepseek4`, `deepseek41` |
 | OpenAI | gpt-oss, GPT-2 | `gpt-oss`, `gpt2` |
 | Z.ai | ChatGLM, GLM-4, GLM-4.5, GLM-4.6 | `chatglm`, `glm4`, `glm4moe` |
+| | GLM-5.3-Flash (CPU only) | `glm5-next` |
 | IBM | Granite 3, 4.0 and 4.1, Granite Switch | `granite`, `granitemoe`, `granite-moe`, `granitehybrid`, `granite-hybrid`, `granite_swa`, `graniteswitch` |
 | NVIDIA | Nemotron 4, Nemotron-H, Nemotron 3 Nano | `nemotron`, `nemotron_h`, `nemotron_h_moe` |
 | Cohere | Command R, Command R7B, Command A, Aya 23, North Mini Code | `command-r`, `cohere2`, `cohere2moe` |
@@ -134,7 +135,7 @@ They need a WordPiece tokenizer. Others stop with an error.
 |---|---|
 | GLM-5.2 | Runs on test files only; no published file has been tried |
 | Kimi K3, Kimi K3.1 | Not finished |
-| MiniMax M3, GLM-5.3-Flash, Qwen3.8-Flash-Next | Need parts Frink does not have yet |
+| MiniMax M3 | Need parts Frink does not have yet |
 | DeepSeek V3.2, Gemma 3n, MiniCPM 3, RWKV, T5 | The same |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |
 | Speech and audio models | Audio is not supported |

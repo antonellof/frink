@@ -12,7 +12,7 @@
 use frink_core::attention::ggml_fa::tiled::{attend_cells, takes_tiled};
 use frink_core::attention::{
     apply_rope_interleaved, apply_rope_interleaved_back, apply_rope_interleaved_yarn,
-    causal_gqa_attention_biased, AttnGraph, Yarn,
+    causal_gqa_attention_biased, AttnGraph, Score, Yarn,
 };
 use frink_core::kv_q8::fwht_rows;
 use frink_core::matmul::{rms_norm, rms_scale};
@@ -269,6 +269,7 @@ impl Attention {
                     hd,
                     held.len(),
                     None,
+                    Score::per_head_width(None),
                     &bias.repeat(nh),
                     Some(&self.sinks),
                     graph,

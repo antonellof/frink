@@ -12,7 +12,7 @@
 use frink_core::attention::ggml_fa::tiled::{
     causal_gqa_attention_prefill_tiled_chosen, takes_tiled,
 };
-use frink_core::attention::{causal_gqa_attention_biased, AttnGraph};
+use frink_core::attention::{causal_gqa_attention_biased, AttnGraph, Score};
 use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -145,6 +145,7 @@ impl Attention {
                     hd,
                     seen,
                     None,
+                    Score::per_head_width(None),
                     &mask.repeat(nh),
                     None,
                     graph,

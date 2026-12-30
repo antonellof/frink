@@ -25,7 +25,8 @@
 //!   ([`ggml_f32::takes_sgemm`]). `q` reaches `mul_mat(k, q)`
 //!   permuted, so for a ubatch of more than one token it is not
 //!   contiguous and `llamafile_sgemm` is never tried; for one token
-//!   `n < 2` refuses it. `kq` is `ggml_vec_dot_f32` either way. The
+//!   `n < 2` refuses it. `kq` is `ggml_vec_dot_f32` either way, but for
+//!   a graph that hands over an already permuted `q` (`packed_q`). The
 //!   softmaxed `kq` is contiguous, so `mul_mat(v, kq)` is `tinyBLAS`
 //!   when the ubatch is wide enough, else `ggml_vec_dot_f32`.
 //! - **The softmax is `ggml_soft_max_ext`'s** ([`ggml_f32::soft_max_ext`]):
@@ -65,12 +66,18 @@ pub(super) fn attend(
     v_head_dim: usize,
     keys: std::ops::Range<usize>,
     (n_tokens, first_cell): (usize, usize),
+    packed_q: bool,
     spread: Spread,
 ) {
     let hd = head.head_dim;
     // Whole pads before the first row change no lane and weigh nothing.
     let first = first_cell % N_KV_PAD;
     let n_kv = n_kv(first + keys.end);
+    let score = if packed_q {
+        ggml_f32::mul_mat_dot(n_kv, n_tokens, hd)
+    } else {
+        ggml_f32::vec_dot
+    };
     let softcap = head.attn_softcap.filter(|&c| c > 0.0);
     let attend_head = |h: usize, out_h: &mut [f32]| {
         let kv_h = h / group_size;
@@ -82,7 +89,7 @@ pub(super) fn attend(
         let mut mask = vec![f32::NEG_INFINITY; n_kv];
         for t in keys.clone().filter(|&t| !head.excludes(h, t)) {
             let (k_t, _) = rows.rows(t, kv_h, &mut k_scratch, &mut v_scratch);
-            kq[first + t] = ggml_f32::vec_dot(k_t, q_h);
+            kq[first + t] = score(k_t, q_h);
             let distance = head.alibi.map_or(0.0, |_| t as f32 - head.q_pos);
             mask[first + t] = distance + head.bias(h, t);
         }

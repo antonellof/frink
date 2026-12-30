@@ -10,6 +10,7 @@ use frink_moe::{
 use super::Qwen4expHparams;
 use crate::decoder::MoeWeights;
 use crate::models::deepseek4::graph::mul_mat;
+use crate::models::deepseek4::moe::glu;
 use crate::routed_batch;
 use crate::shared_gate::SharedExpertGate;
 
@@ -22,12 +23,6 @@ pub struct Routed {
     pub routed: MoeWeights,
     pub shared: ExpertWeights,
     pub shared_gate: SharedExpertGate,
-}
-
-/// `build_ffn` with `LLM_FFN_SILU` and `LLM_FFN_PAR`.
-fn swiglu(w: &ExpertWeights, x: &[f32], n: usize) -> Vec<f32> {
-    let (up, gate) = (mul_mat(&w.up, x, n), mul_mat(&w.gate, x, n));
-    mul_mat(&w.down, &GluAct::Swiglu.apply(&gate, &up), n)
 }
 
 impl Ffn {
@@ -61,7 +56,7 @@ impl Ffn {
     /// `n` tokens, `x` their reduced streams.
     pub fn forward(&self, hp: &Qwen4expHparams, x: &[f32], n: usize) -> Vec<f32> {
         let m = match self {
-            Ffn::Dense(w) => return swiglu(w, x, n),
+            Ffn::Dense(w) => return glu(w, GluAct::Swiglu, x, n),
             Ffn::Routed(m) => m,
         };
         let routes: Vec<RoutingDecision> = mul_mat(&m.routed.router, x, n)
@@ -79,7 +74,7 @@ impl Ffn {
             })
             .collect();
         let mut out = routed_batch::run(&m.routed, GluAct::Swiglu, &routes, x, hp.n_embd);
-        let shared = swiglu(&m.shared, x, n);
+        let shared = glu(&m.shared, GluAct::Swiglu, x, n);
         for ((out, shared), x) in out
             .chunks_exact_mut(hp.n_embd)
             .zip(shared.chunks_exact(hp.n_embd))

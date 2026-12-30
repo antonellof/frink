@@ -30,7 +30,14 @@ pub enum AttnGraph {
     /// the first K/V row handed over: a key's cell picks the lane its
     /// terms are summed in, and a windowed cache that dropped rows no
     /// longer starts at cell 0.
-    MulMat { n_tokens: usize, first_cell: usize },
+    ///
+    /// `packed_q` says Q reaches the first product contiguous, which most
+    /// graphs' does not ([`AttnGraph::with_packed_q`]).
+    MulMat {
+        n_tokens: usize,
+        first_cell: usize,
+        packed_q: bool,
+    },
 }
 
 impl AttnGraph {
@@ -39,9 +46,33 @@ impl AttnGraph {
     pub fn from_cell(self, cell: usize) -> Self {
         match self {
             Self::Flash => Self::Flash,
-            Self::MulMat { n_tokens, .. } => Self::MulMat {
+            Self::MulMat {
+                n_tokens, packed_q, ..
+            } => Self::MulMat {
                 n_tokens,
                 first_cell: cell,
+                packed_q,
+            },
+        }
+    }
+
+    /// This graph over a Q that was permuted once already, head before
+    /// token, so that `build_attn_mha`'s own permutation makes it
+    /// contiguous again: multi-head latent attention with K absorbed
+    /// into Q (`glm5-next.cpp`, `q_absorbed`). `sgemm` then takes
+    /// `mul_mat(k, q)`, which it declines for a permuted view.
+    #[must_use]
+    pub fn with_packed_q(self) -> Self {
+        match self {
+            Self::Flash => Self::Flash,
+            Self::MulMat {
+                n_tokens,
+                first_cell,
+                ..
+            } => Self::MulMat {
+                n_tokens,
+                first_cell,
+                packed_q: true,
             },
         }
     }
@@ -96,6 +127,7 @@ impl FlashAttn {
             AttnGraph::MulMat {
                 n_tokens,
                 first_cell: 0,
+                packed_q: false,
             }
         } else {
             AttnGraph::Flash
@@ -122,7 +154,8 @@ mod tests {
             off,
             AttnGraph::MulMat {
                 n_tokens: 6,
-                first_cell: 0
+                first_cell: 0,
+                packed_q: false,
             }
         );
     }
@@ -135,7 +168,8 @@ mod tests {
                 fa.graph(true, F32, 1),
                 AttnGraph::MulMat {
                     n_tokens: 1,
-                    first_cell: 0
+                    first_cell: 0,
+                    packed_q: false,
                 }
             );
         }
