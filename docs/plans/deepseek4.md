@@ -182,7 +182,8 @@ less 4 GiB, and than the GPU's largest buffer (`expert_fit`). A budget set by ha
 history is priced from the header (`deepseek4/history.rs`), and a test holds that
 price to the buffers a sequence comes to. By that arithmetic the 155 GB file on
 a Mac with 128 GiB gets a cache of 80.6 GiB, the largest buffer, with 104 GiB or
-more of memory free, and 36.6 GiB with 60 GiB free; no run has used the larger. Only the tensors that stay resident are mapped for the GPU, each
+more of memory free. With other programs running it has chosen 41.50 GiB
+([below](#on-a-real-file)); no run has used a larger one. Only the tensors that stay resident are mapped for the GPU, each
 shard on its own, so the size of the file is not bound by a buffer's.
 
 ## On a real file
@@ -210,6 +211,23 @@ graph is the pin's but for renames and MTP. No run was a measurement of speed.
   | llama.cpp | -0.854 | -0.964 | -1.677 | -5.781 | -6.191 |
   | frink | -1.017 | -0.833 | -1.620 | -6.005 | -6.181 |
 - The footprint stays at 40 GB on Metal; on the CPU it peaked at 46 GB.
+
+What the cache does, on Metal in `frink-server` with `-c 4096`: one prompt of 741
+tokens and one token of answer, each after a new start.
+
+| Cache | Held 45 s after the start | Hits | Reads on demand | Read on demand |
+|---|---|---|---|---|
+| 40 GB, `FRINK_EXPERT_PROFILE=0` | none | 2,731 | 12,318 | 164.7 GB |
+| 40 GB, with a profile | all 2,991 | 5,357 | 9,692 | 129.6 GB |
+| automatic: 41.50 GiB, 3,333 experts | all 3,333 | 6,015 | 9,029 | not noted |
+
+The profile saved 21 % of the reads on demand. That is the best case: it came from
+two earlier runs of the same prompt. The three runs give the same five
+log-probabilities to the last digit printed. The automatic cache put 48.88 GiB of
+the model in memory, with a footprint of at most 45,056 MB, and swap did not move
+in any of the runs. By the rule [above](#experts-from-disk-on-metal) its size means
+about 65 GiB were available, which is derived and was not measured. The greedy
+tokens were compared with the 40 GB cache only.
 
 ## What refuses
 
@@ -239,8 +257,8 @@ FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
   -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 99
 ```
 
-`-ngl 0` keeps the run on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
-streams by itself when the file does not fit. Run llama.cpp on a file this
+`-ngl 0` keeps the run on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts
+in memory; without it frink streams by itself when the file does not fit. Run llama.cpp on a file this
 size with `--no-repack -lm mmap` only: its default repacks the whole model into
 anonymous memory.
 
