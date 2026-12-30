@@ -727,6 +727,8 @@ reader is told. For whoever changes the page:
   arrives would move it. Its buttons go through `useSettledPresses`, which counts from the
   time of the event and not of its handler. Notes stay out of the box that scrolls, and Yes
   is off until `readOn` says that the box, and the notes' own if they are long, was read.
+  Under 600 pixels of height (`low:`) the boxes do not scroll and the card does, so that
+  there is one thing to scroll; its foot with the buttons is sticky at every height.
 - **What an agent says** goes through `QuietMarkdown`: the chat's renderer without
   pictures, drawings and Run. An agent has read files nobody chose to send, and the address
   of a picture would carry them out without a question.

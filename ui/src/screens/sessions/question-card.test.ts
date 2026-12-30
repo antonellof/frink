@@ -34,6 +34,12 @@ test("the notes stand over the box with the parts, and not in it", () => {
   assert.ok(note > 0 && box > 0 && note < box, `${note} ${box}`);
 });
 
+test("the buttons are in the foot, which stays in sight when the card scrolls", () => {
+  const foot = html.match(/<footer class="([^"]*)">(.*)<\/footer>/);
+  assert.match(foot?.[1] ?? "", /\bsticky bottom-0\b/);
+  for (const button of [">No</button>", ">Yes, write it</button>"]) assert.ok(foot?.[2].includes(button), button);
+});
+
 test("yes starts off, and no does not", () => {
   const button = (text: string) => html.match(new RegExp(`<button[^>]*>${text}</button>`))?.[0] ?? "";
   assert.match(button("Yes, write it"), /aria-disabled="true"/);
