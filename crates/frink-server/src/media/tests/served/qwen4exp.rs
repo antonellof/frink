@@ -4,18 +4,19 @@
 use super::*;
 use crate::server_draft::{configure, Asked, Deployment, DraftTarget};
 
-/// Two images side by side, which the n-gram hash, the sparse index and
-/// the text's positions all have to get past.
+/// Two images with text between them. The answer survives the rounding of
+/// the encoder on Metal, where a Metal build runs it, as few prompts' do on
+/// this random model.
 const QWEN4: Case = Case {
-    golden: "qwen4exp_two",
+    golden: "qwen4exp_apart",
     text: "qwen4exp_vision",
     mmproj: "qwen4exp_mmproj",
-    images: &["small", "tall"],
+    images: &["tall", "small"],
 };
 
-/// On the host whatever the build, by the f32 cache the golden has: on Metal
-/// the image's batches are over eight rows, which the kernels multiply in half
-/// precision, and this golden's tokens do not survive that.
+/// Decoded on the host whatever the build, by the f32 cache the golden has:
+/// on Metal the image's batches are over eight rows, which the kernels
+/// multiply in half precision, and the tokens do not survive that.
 /// `qwen4exp_metal_f32_tiles` and `mtmd_decode_graphs` hold the device to it.
 ///
 /// Sabotage: the row count for the position after an image

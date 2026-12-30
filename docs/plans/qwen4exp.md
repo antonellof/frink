@@ -258,11 +258,14 @@ position.
 
 Held to libmtmd and libllama (`tools/oracle/mtmd_decode`), on synthetic files of
 both tensor layouts, by `tests/mtmd_decode_graphs.rs`: one image, two side by
-side, one whose file names no image token, with the image whole and in batches of
-five. The projector's rows are checked against libmtmd's and the decode then takes
-libmtmd's own, because the random text model amplifies the tower's rounding. The
-CLI's `image_cli.rs` and the server's `media/tests` run it end to end with frink's
-own rows, through every chat route.
+side or apart, one whose file names no image token, with the image whole and in
+batches of five. The projector's rows are checked against libmtmd's and the
+decode then takes libmtmd's own, because the random text model amplifies the
+tower's rounding. On Metal every logit is within 0.012 of libmtmd's in batches of
+five, and whole with f32 tiles (`tests/qwen4exp_metal_f32_tiles.rs`); the tower
+there is within 0.016 (`tests/mmproj_metal_graphs.rs`). The CLI's `image_cli.rs`
+and the server's `media/tests` run it end to end with frink's own rows, through
+every chat route, the text decoded on the host.
 
 ## What refuses
 
