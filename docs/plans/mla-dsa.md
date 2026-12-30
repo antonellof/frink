@@ -1,19 +1,21 @@
 # Latent attention with an indexer (`mla_dsa`)
 
 Tracked in [#1152](https://github.com/antonellof/frink/issues/1152). Read
-against `src/models/glm-dsa.cpp`, `src/models/glm5-next.cpp` and
-`llama-graph.cpp` at the pin (`447c7e64`).
+against `src/models/glm-dsa.cpp`, `src/models/deepseek32.cpp`,
+`src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
-highest. `frink_models::mla_dsa` has it once. Two models use it:
+highest. `frink_models::mla_dsa` has it once. Three models use it:
 
 | Model | What is its own | State |
 |---|---|---|
 | GLM-5.3-Flash (`glm5-next`) | no rotation; keys that stand for blocks; its streams, delta attention and body ([`glm5-next.md`](glm5-next.md)) | CPU and Metal |
-| GLM-5.2 (`glm-dsa`) | the header (`models/glm_dsa.rs`) | CPU and Metal |
+| GLM-5.2 (`glm-dsa`) | which layers have an indexer (`models/glm_dsa.rs`) | CPU and Metal |
+| DeepSeek-V3.2 (`deepseek32`) | an indexer on every layer, whose heads rotate split halves where the attention's rotate neighbours; an epsilon of 1e-6 in the index key's LayerNorm; YaRN on both rotations and, squared, on the scores (`models/deepseek32.rs`) | CPU and Metal |
 
-`deepseek32`, `dots3note`, `mistral-large4` and `glm-loop` are the same
+The last two are one engine (`engine.rs`) and one header reader (`header.rs`).
+`dots3note`, `mistral-large4` and `glm-loop` are the same
 attention with more parameters, and are refused by name until they are added.
 
 **No real checkpoint has been run**, and no speed measured.
@@ -28,7 +30,7 @@ attention with more parameters, and are refused by name until they are added.
 | Choice | A position's score is the sum over the indexer's heads of the positive part of query times key, times the head's weight, which is the token's own. A token keeps the best `indexer.top_k`. Below that many positions it reads all | `index.rs` |
 | Layers without an indexer | read what the last layer with one kept (`indexer.types`) | `engine.rs` |
 
-The body of GLM-5.2 (`engine.rs`) is pre-norm residual blocks with dense layers
+The body of GLM-5.2 and DeepSeek-V3.2 (`engine.rs`) is pre-norm residual blocks with dense layers
 first and then routed experts beside a shared one, `deepseek4::moe`'s. The block
 past the trunk (MTP) is not run.
 
@@ -54,8 +56,8 @@ the rotated channels of the answer are dropped before `attn_v_b`. The choice is
 
 On the host: the tokens' embedding rows and sampling.
 
-GLM-5.2 that cannot run whole does what it did before it had a device run: the
-host runs it and its larger matrix products go to the device. The run says so
+GLM-5.2 or DeepSeek-V3.2 that cannot run whole runs on the host, and its larger
+matrix products go to the device. The run says so
 once on stderr, with the reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
@@ -65,10 +67,10 @@ once on stderr, with the reason:
 
 GLM-5.3-Flash refuses the offload instead
 ([its page](glm5-next.md#on-metal)). `-ngl` above 0 and below the block count is
-refused for both. With CUDA, ROCm or Vulkan, GLM-5.2 has single products on the
-device; that was not run again for this change.
+refused for both. With CUDA, ROCm or Vulkan, GLM-5.2 and DeepSeek-V3.2 have single
+products on the device; that has not been run since they share this engine.
 
-`FRINK_EXPERT_CACHE_BYTES` has no effect on GLM-5.2, whose experts are
+`FRINK_EXPERT_CACHE_BYTES` has no effect on these two, whose experts are
 resident, and a run with it set says so.
 
 ## How it is held
@@ -78,14 +80,19 @@ resident, and a run with it set says so.
   where a token keeps 4 positions: over f32 rows without flash attention, and
   over f16 rows with it, llama.cpp's default. The long prompt also in ones, as
   2 and 228, and as 63, 100 and 67.
-- `tests/glm_dsa_metal.rs`, in CI's Metal job: the same decodes against
+- `tests/mla_dsa_metal.rs`, in CI's Metal job: the same decodes against
   libllama's own Metal build (f16, flash attention, `-ngl 99`), the long prompt
   in batches of 1, 7 and 8; one submission a batch; stores that grow; a failed
   batch that ends its own sequence; and what falls back, by name.
-- `models/glm_dsa.rs`: the header's refusals.
+- `tests/deepseek32_graphs.rs`: the same decodes of `deepseek32_tiny`, and of a
+  file without YaRN, `exp_probs_b` and an output matrix; an MTP block that
+  changes nothing; and each thing of its own taken out, which moves the answer
+  by 5 logits or more.
+- `models/glm_dsa.rs`, `models/deepseek32.rs`: the headers' refusals.
 - `tests/device_flags.rs` of the CLI: the cache types, the offload and the two
   notes.
-- `frink parity` on the four fixtures, and on `glm_dsa_topk_tiny` at 100 tokens.
+- `frink parity` on every fixture, and on `glm_dsa_topk_tiny` and
+  `deepseek32_tiny` at 100 tokens.
 
 **How close it is**, as the worst distance of a logit on an M5 Max:
 
@@ -96,8 +103,15 @@ resident, and a run with it set says so.
 | 6 tokens, 32 steps | f16, flash attention | 3.9e-6 | 7.4e-6 |
 | 230 tokens, 32 steps | f16, flash attention | 1.8e-4 | 1.2e-4 |
 
+| Golden (`deepseek32`) | Cache | CPU | Metal |
+|---|---|---|---|
+| 6 tokens, 32 steps | f32, no flash attention | 8.9e-6 | |
+| 230 tokens, 32 steps | f32, no flash attention | 4.3e-6 | |
+| 6 tokens, 32 steps | f16, flash attention | 2.9e-6 | 4.1e-6 |
+| 230 tokens, 32 steps | f16, flash attention | 6.8e-5 | 3.4e-5 |
+
 The Metal column is against libllama's Metal, the CPU column against its CPU. In
-the last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
+`glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
@@ -110,7 +124,11 @@ and frink each keep others
 
 ## What refuses
 
-- A header without the `_mla` head widths, with YaRN, without the indexer's
-  keys, or whose first layer has no indexer.
+- A header without the `_mla` head widths or the indexer's keys, or whose first
+  layer has no indexer.
+- YaRN on GLM-5.2, which llama.cpp runs and no golden holds here yet. On
+  DeepSeek-V3.2, YaRN without its original context, or with an extrapolation
+  factor of 0.
+- DeepSeek-V3.2 without `expert_gating_func`, which its graph requires.
 - On the command line and the server: `--lora`, drafts, `--mmproj`, a `q8_0`
   cache or K and V of two types, and RoPE overrides. One request at a time.

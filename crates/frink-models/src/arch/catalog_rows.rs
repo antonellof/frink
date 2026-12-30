@@ -105,7 +105,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
         KvDsa,
         Norm,
         ArchPath::DedicatedOnly {
-            reason: "DeepSeek-3.2 DSA/MLA needs the dedicated sparse/MLA stack",
+            reason: "runs on frink_models::mla_dsa (latent attention with an indexer), not on \
+                     the generic GQA Decoder",
         },
         WholeVector,
     ),
@@ -211,9 +212,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "dots3note",
         "a DSA indexer in front of an absorbed MLA (src/models/dots3note.cpp:2-3 \
          includes llama-kv-cache-dsa.h; its own header says it is deepseek32.cpp's \
-         indexer with step35.cpp's head-wise output gate). frink's DSA lives in \
-         GLM-5.2 engine and its MLA in frink_models::mla; this needs the pair plus \
-         the gate",
+         indexer with step35.cpp's head-wise output gate). frink's lives in \
+         `mla_dsa`, which has no window, gate or key norm",
     ),
     ArchProfile::dedicated(
         "hy_v4",

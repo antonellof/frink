@@ -270,7 +270,7 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
     let with = |model| Checkpoint { model, sampling };
     if let Some(arch) = arch {
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::MlaDsa)) {
-            crate::lora::refuse_env_for_engine("GLM-5.2")?;
+            crate::lora::refuse_env_for_engine(frink_models::mla_dsa::family_name(arch))?;
             return load_mla_dsa_checkpoint(path, &file).map(|m| with(LoadedModel::MlaDsa(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla)) {
@@ -394,16 +394,19 @@ fn load_engine_checkpoint<E>(
     })
 }
 
-/// GLM-5.2, on the host, whole on Metal, or on the host with its matrix
+/// GLM-5.2 or DeepSeek-V3.2, on the host, whole on Metal, or on the host with its matrix
 /// products on a device.
 pub(crate) fn load_mla_dsa_checkpoint(
     path: &str,
     file: &ShardedGguf,
 ) -> anyhow::Result<EngineLoaded<MlaDsaEngine>> {
+    let arch = file
+        .metadata_str("general.architecture")
+        .unwrap_or_default();
     let mut loaded = load_engine_checkpoint(
         path,
         file,
-        "GLM-5.2",
+        frink_models::mla_dsa::family_name(arch),
         load_mla_dsa_engine_from_path,
         |s| match s {
             ServedEngine::MlaDsa(e) => Some(*e),

@@ -33,6 +33,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and its dense layers. On Metal the second one's attention stays on the CPU. Held to
   libllama on synthetic files; no real checkpoint has been run (#1144).
 
+- DeepSeek-V3.2 (`deepseek32`) runs, on the CPU and whole on Metal, with its sparse
+  attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
+  run (#1152).
 - GLM-5.2 (`glm-dsa`) runs whole on Metal with `-ngl all`: a prompt batch or a token in
   one command buffer. Held to libllama's own Metal build on synthetic files; no real
   checkpoint has been run. What cannot run whole keeps its earlier split, larger matrix

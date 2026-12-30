@@ -1,4 +1,5 @@
-//! What the GLM-5.2 test binaries share.
+//! What the test binaries of the engine of latent attention with an indexer
+//! share.
 
 use super::graph_fixture_path;
 use frink_core::attention::FlashAttn;

@@ -1,0 +1,237 @@
+//! The keys of a model on [`super::engine`], which its graphs read alike.
+//! What one of them reads another way is in its [`Family`].
+
+use frink_gguf::TensorSource;
+use frink_moe::GatingFunction;
+
+use super::attn::LatentShape;
+use super::engine::{Header, MlaDsaHparams};
+use super::load::{AttnDims, IndexDims};
+use super::{HeadRope, Pairing};
+use crate::layer_shapes::read_u64_per_layer;
+use crate::loader::required::{refuse, req_f32, req_u64};
+use crate::loader::LoadError;
+use crate::mla_yarn::{kq_scale, resolve_mla_yarn, YarnLogMul};
+use crate::models::deepseek4::moe::Routing;
+use crate::mtp_blocks::trunk_layers;
+
+/// What an architecture's header says that another's does not.
+#[derive(Debug, Clone, Copy)]
+pub struct Family {
+    /// `general.architecture`.
+    pub arch: &'static str,
+    /// The family, for a person.
+    pub name: &'static str,
+    /// The file in llama.cpp's `src/models`.
+    pub source: &'static str,
+    /// How an indexer head pairs the channels it rotates
+    /// (`get_rope_params_indexer`). An attention head turns neighbours.
+    pub index_pairs: Pairing,
+    /// `hparams.f_norm_eps`, of the index key's LayerNorm. No key sets it.
+    pub k_norm_eps: f32,
+    /// How YaRN's keys are read, or why a file with them is refused.
+    pub yarn: Result<YarnLogMul, &'static str>,
+    /// Whether `expert_gating_func` may be left out, for a sigmoid.
+    pub gating_optional: bool,
+}
+
+/// What a file says of its layers before which of them have an indexer is
+/// known.
+pub struct Trunk {
+    pub n_layer: usize,
+    pub n_ctx_train: u64,
+}
+
+impl Family {
+    pub fn no(&self, why: impl Into<String>) -> LoadError {
+        refuse(self.arch, why)
+    }
+
+    pub fn key(&self, name: &str) -> String {
+        format!("{}.{name}", self.arch)
+    }
+
+    /// A required count that must not be 0.
+    fn count(&self, file: &impl TensorSource, name: &str) -> Result<usize, LoadError> {
+        match req_u64(file, &self.key(name))? {
+            0 => Err(self.no(format!("`{name}` is 0"))),
+            v => Ok(v as usize),
+        }
+    }
+
+    /// `expert_gating_func` (`llama-hparams.h:17-21`).
+    fn gating(&self, file: &impl TensorSource) -> Result<GatingFunction, LoadError> {
+        let name = self.key("expert_gating_func");
+        match file.metadata_u64(&name) {
+            None if !self.gating_optional => Err(LoadError::MissingHparam(name)),
+            Some(0) if !self.gating_optional => Err(self.no(format!(
+                "`{name}` = 0 names no gating function, and {} has no default for it",
+                self.source
+            ))),
+            None | Some(0) | Some(2) => Ok(GatingFunction::Sigmoid),
+            Some(1) => Ok(GatingFunction::Softmax),
+            Some(4) => Ok(GatingFunction::SqrtSoftplus),
+            Some(other) => Err(self.no(format!(
+                "`{name}` = {other}: softmax (1), sigmoid (2) and sqrt-softplus (4) are served; \
+                 3 is SOFTMAX_WEIGHT (llama-hparams.h:20), which this router does not implement"
+            ))),
+        }
+    }
+
+    /// The attention's widths and its rotation.
+    fn attention(
+        &self,
+        file: &impl TensorSource,
+        n_embd: usize,
+        rms_eps: f32,
+    ) -> Result<AttnDims, LoadError> {
+        let n_head = self.count(file, "attention.head_count")?;
+        // `is_mla()` is both keys, not 0. The plain `key_length` and
+        // `value_length` are the cached row's widths, never a head's.
+        let mla = |name: &str| file.metadata_u64(&self.key(name)).unwrap_or(0) as usize;
+        let k_head = mla("attention.key_length_mla");
+        let v_head = mla("attention.value_length_mla");
+        if k_head == 0 || v_head == 0 {
+            return Err(self.no(format!(
+                "`attention.key_length_mla` = {k_head} and `attention.value_length_mla` = \
+                 {v_head}: llama.cpp throws \"{} architecture requires MLA\" unless both are set \
+                 ({})",
+                self.arch.to_uppercase().replace('-', "_"),
+                self.source
+            )));
+        }
+        let n_rot = file
+            .metadata_u64(&self.key("rope.dimension_count"))
+            .or_else(|| file.metadata_u64(&self.key("attention.key_length")))
+            .unwrap_or((n_embd / n_head) as u64) as usize;
+        if n_rot >= k_head {
+            return Err(self.no(format!(
+                "`attention.key_length_mla` ({k_head}) must exceed the rope width ({n_rot}): the \
+                 rest of a head is what `attn_k_b` reads ({})",
+                self.source
+            )));
+        }
+        if n_rot == 0 || !n_rot.is_multiple_of(2) {
+            return Err(self.no(format!(
+                "`rope.dimension_count` = {n_rot}: a rotation turns pairs of channels"
+            )));
+        }
+        let theta = file
+            .metadata_f32(&self.key("rope.freq_base"))
+            .unwrap_or(10_000.0);
+        let log_mul = self.yarn.unwrap_or(YarnLogMul::NotRead);
+        let yarn = resolve_mla_yarn(file, self.arch, Some(log_mul), n_rot, k_head, theta)?;
+        if let (Some(_), Err(why)) = (&yarn, self.yarn) {
+            let name = self.key("rope.scaling.type");
+            return Err(self.no(format!("`{name}` = yarn: {why}")));
+        }
+        Ok(AttnDims {
+            n_embd,
+            q_lora: self.count(file, "attention.q_lora_rank")?,
+            kv_lora: self.count(file, "attention.kv_lora_rank")?,
+            k_head,
+            v_head,
+            shape: LatentShape {
+                n_head,
+                kq_scale: kq_scale(yarn.as_ref(), k_head),
+                rms_eps,
+                rope: Some(HeadRope::new(n_rot, theta, Pairing::Norm, yarn)),
+            },
+        })
+    }
+
+    /// `load_arch_hparams` after the common loader's reads of the keys
+    /// these graphs use. `own_indexers` says which layers have one.
+    pub fn read(
+        &self,
+        file: &impl TensorSource,
+        own_indexers: impl FnOnce(&Trunk) -> Result<Vec<bool>, LoadError>,
+    ) -> Result<Header, LoadError> {
+        let (arch, key) = (self.arch, |name: &str| self.key(name));
+        let n_all = req_u64(file, &key("block_count"))? as usize;
+        let trunk = trunk_layers(file, arch, n_all)?;
+        let n_layer = trunk.n_layers;
+        let experts = crate::expert_counts::read_expert_counts(file, arch, n_all)?;
+        let n_ctx_train = req_u64(file, &key("context_length"))?;
+        let n_embd = self.count(file, "embedding_length")?;
+        let rms_eps = req_f32(file, &key("attention.layer_norm_rms_epsilon"))?;
+        let name = key("expert_feed_forward_length");
+        let n_ff_exp =
+            read_u64_per_layer(file, &name, n_all)?.ok_or(LoadError::MissingHparam(name))?;
+        let n_expert_shared = self.count(file, "expert_shared_count")?;
+        let opt = |name: &str| file.metadata_u64(&key(name)).unwrap_or(0) as usize;
+        let n_dense = opt("leading_dense_block_count").min(n_layer);
+        if n_dense < n_layer && experts.n_expert == 0 {
+            return Err(self.no(format!(
+                "layers {n_dense}..{n_layer} are routed (`leading_dense_block_count` = \
+                 {n_dense}) but `expert_count` is 0: llama.cpp throws \"n_expert must be > 0\" \
+                 ({})",
+                self.source
+            )));
+        }
+        let routing = Routing {
+            n_expert_used: experts.uniform_used(arch)? as usize,
+            gating: self.gating(file)?,
+            weight_norm: file
+                .metadata_bool(&key("expert_weights_norm"))
+                .unwrap_or(false)
+                .into(),
+            // 0 and 1 both leave the weights as they are.
+            scale: file
+                .metadata_f32(&key("expert_weights_scale"))
+                .unwrap_or(0.0),
+            groups: (
+                experts.n_expert_groups as usize,
+                experts.n_group_used as usize,
+            ),
+        };
+        let attn = self.attention(file, n_embd, rms_eps)?;
+        let rope = attn.shape.rope.as_ref();
+        let index = IndexDims {
+            heads: self.count(file, "attention.indexer.head_count")?,
+            head_dim: self.count(file, "attention.indexer.key_length")?,
+            kept: self.count(file, "attention.indexer.top_k")?,
+            k_norm_eps: self.k_norm_eps,
+            rope: rope.map(|r| r.paired(self.index_pairs)),
+            rotated: true,
+            block: None,
+        };
+        if let Some(rope) = rope.filter(|r| r.n_rot > index.head_dim) {
+            return Err(self.no(format!(
+                "the rope width ({}) exceeds `attention.indexer.key_length` ({}); llama.cpp \
+                 asserts n_rot <= the indexer head ({})",
+                rope.n_rot, index.head_dim, self.source
+            )));
+        }
+        if let Some(why) = index.unrotatable() {
+            return Err(self.no(why));
+        }
+        let own_indexer = own_indexers(&Trunk {
+            n_layer,
+            n_ctx_train,
+        })?;
+        Ok(Header {
+            hp: MlaDsaHparams {
+                arch,
+                name: self.name,
+                n_layer,
+                n_embd,
+                n_vocab: file
+                    .find_tensor("token_embd.weight")
+                    .and_then(|t| t.shape.get(1).copied())
+                    .unwrap_or(0) as usize,
+                rms_eps,
+                n_expert: experts.n_expert as usize,
+            },
+            own_indexer,
+            trunk,
+            attn,
+            index,
+            n_dense,
+            n_ff: opt("feed_forward_length"),
+            n_ff_exp,
+            n_expert_shared,
+            routing,
+        })
+    }
+}

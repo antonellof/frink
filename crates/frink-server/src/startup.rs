@@ -263,7 +263,8 @@ pub(crate) async fn run(
             m.tokenizer.kind()
         ),
         model::LoadedModel::MlaDsa(g) => tracing::info!(
-            "loaded GLM-5.2 GGUF '{}' (tokenizer={})",
+            "loaded {} GGUF '{}' (tokenizer={})",
+            g.engine.hp.name,
             g.name,
             g.tokenizer.kind()
         ),
@@ -364,10 +365,11 @@ pub(crate) async fn run(
                      ignoring expert VRAM budget"
                 );
             }
-            model::LoadedModel::MlaDsa(_) => {
+            model::LoadedModel::MlaDsa(m) => {
                 tracing::warn!(
-                    "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model is GLM-5.2 DSA -- \
-                     GPU expert placement not wired yet; ignoring"
+                    "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model is {} -- \
+                     GPU expert placement not wired yet; ignoring",
+                    m.engine.hp.name
                 );
             }
             // Refused, not warned: the Inkling 2 engine places its own

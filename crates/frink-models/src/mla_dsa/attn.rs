@@ -17,7 +17,7 @@ use crate::models::inkling2::graph::f32_mul_mat;
 use crate::pooled_index::mask;
 
 /// What the tensors of one layer do not say.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LatentShape {
     pub n_head: usize,
     /// On the raw dot of a query head and a row.
@@ -156,7 +156,7 @@ impl LatentAttn {
     /// rotated.
     fn queries(&self, qr: &[f32], n: usize, start: usize) -> Vec<f32> {
         let q = mul_mat(&self.q_b, qr, n);
-        let Some(rope) = self.shape.rope else {
+        let Some(rope) = &self.shape.rope else {
             return by_head(&self.k_b, &q, n, false);
         };
         let still = self.k_b[0].cols();
@@ -192,7 +192,7 @@ impl LatentAttn {
         let LatentShape {
             kq_scale,
             rms_eps,
-            rope,
+            ref rope,
             ..
         } = self.shape;
         let qr: Vec<f32> = mul_mat(&self.q_a, x, n)

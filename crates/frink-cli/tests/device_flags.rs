@@ -135,14 +135,19 @@ fn an_offload_of_deepseek4_is_done_or_refused() {
     an_offload_is_done_or_refused("deepseek4_tiny");
 }
 
-/// GLM-5.2 runs whole on Metal, or on the host with its matrix products on
+/// GLM-5.2 and DeepSeek-V3.2 run whole on Metal, or on the host with its matrix products on
 /// the device, and the run says which when it is not the first. A cache it
 /// does not have is refused, and a setting it does not read is named.
 ///
 /// Sabotage: drop the notes from `run_mla_dsa_infer`, or `engine_kv_dtype`.
 #[test]
-fn an_offload_of_glm_dsa_is_done_or_explained() {
-    let fixture = "glm_dsa_topk_tiny";
+fn an_offload_of_indexed_latent_attention_is_done_or_explained() {
+    for fixture in ["glm_dsa_topk_tiny", "deepseek32_tiny"] {
+        an_offload_is_done_or_explained(fixture);
+    }
+}
+
+fn an_offload_is_done_or_explained(fixture: &str) {
     let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
     let host = answers(fixture, &["-ngl", "0"]);
     for flags in [
