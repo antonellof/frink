@@ -195,9 +195,8 @@ pub enum GgmlType {
     TQ1_0,
     TQ2_0,
     /// NVFP4 (tag 40): 64-element blocks, four UE4M3 sub-block scales
-    /// over 32 nibble bytes of E2M1 values. Recognized and sized, refused
-    /// at execution by name: a converted file carries a scale beside
-    /// every projection, and frink applies only two of those.
+    /// over 32 nibble bytes of E2M1 values (`frink_quant::nvfp4`). Its
+    /// weights need the `.scale` a file holds beside each.
     NVFP4,
     /// One- and two-bit codes under one f16 scale (tags 41/42), 128 and
     /// 64 to a block (`frink_quant::low_bit`).

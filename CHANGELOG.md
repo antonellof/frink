@@ -28,6 +28,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - GLM-5.3-Flash (`glm5-next`) runs on the CPU as a text model, on an engine of
   its own held to libllama on synthetic files. No real checkpoint has been run
   ([docs/plans/glm5-next.md](docs/plans/glm5-next.md), #1100).
+- `NVFP4` models run on the CPU and on Metal, with the scale their files hold
+  beside every projection, one an expert on a routed layer (#1093).
+- A `.scale` beside a weight of any other kind is applied as well, so older
+  BitNet exports, which were refused, run (#1093).
 
 ## [0.90.0] - 2026-12-30
 

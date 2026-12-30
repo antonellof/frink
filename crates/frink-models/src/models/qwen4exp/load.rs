@@ -513,7 +513,6 @@ fn load_routed(
             norm_weight: NormOp::None,
             exp_probs_bias: None,
             ffn_sub_norm: None,
-            down_scale: None,
             dense_bias: None,
             exps_norm: None,
             latent: None,

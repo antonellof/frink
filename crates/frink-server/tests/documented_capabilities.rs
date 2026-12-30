@@ -5,8 +5,7 @@
 //! it. Audited on 2026-09-23, two rows were wrong in opposite
 //! directions: one said `RadixCache::evict` had no caller and the page
 //! pool leaked, which had been fixed; and one said NVFP4 was not
-//! parsed, when it is recognized, sized, and refused at execution --
-//! which is coverage in this repo, not absence.
+//! parsed, when it was recognized, sized, and refused at execution.
 //!
 //! Both are the dominant bug shape with a document on one side: two
 //! structures that must agree about one thing, with nothing enforcing
@@ -123,30 +122,16 @@ fn radix_eviction_is_called_and_the_table_agrees() {
     );
 }
 
-/// **A format that is recognized and refused is not a format that is
-/// absent**, and the row has to tell them apart.
-///
-/// This repo treats a named refusal as coverage: a file carrying NVFP4
-/// stops with its type named instead of computing something else. A
-/// row calling that "not parsed" understates what the engine does and
-/// would send a reader looking for a parser that exists.
+/// The row says NVFP4 runs while a tensor of its tag loads as a kind with
+/// kernels, and not otherwise.
 #[test]
-fn nvfp4_is_recognized_and_refused_rather_than_absent() {
-    let gguf = read("crates/frink-gguf/src/lib.rs");
-    assert!(
-        gguf.contains("NVFP4"),
-        "frink-gguf no longer knows NVFP4; the row must change with it"
-    );
-    assert!(
-        gguf.contains("(40, GgmlType::NVFP4)"),
-        "NVFP4 is no longer mapped from its ggml tag, so a file carrying \
-         it would not be recognized at all"
-    );
-
-    let row = capability_row("NVFP4");
-    assert!(
-        !row.contains("Neither is parsed"),
-        "NVFP4 is parsed and sized, and refused at execution: {row}"
+fn the_nvfp4_row_is_what_the_loader_does() {
+    use frink_core::weight_matrix::{quant_kind_for, QuantKind};
+    let row = capability_row("| NVFP4 / FP8 |");
+    assert_eq!(
+        quant_kind_for(frink_gguf::GgmlType::NVFP4) == Some(QuantKind::Nvfp4),
+        row.contains("NVFP4 runs"),
+        "{row}"
     );
 }
 

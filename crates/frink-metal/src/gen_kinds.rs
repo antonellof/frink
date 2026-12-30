@@ -1,6 +1,6 @@
 //! The kinds whose every Metal entry point is generated from one
 //! dequant: the seven IQ1/IQ2/IQ3 grid formats (`crate::iq`) and Q4_1,
-//! Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0 (`crate::dq_mv`) (#405).
+//! Q5_1, TQ1_0, Q1_0, Q2_0, TQ2_0 and NVFP4 (`crate::dq_mv`) (#405).
 //!
 //! [`KINDS`] is the one table. Each row names the GGUF kind, its block
 //! geometry, the MSL dequant functor its GEMM, `mul_mm_id` and gather
@@ -80,7 +80,7 @@ const fn iq(group: &'static str) -> Family {
 use frink_quant as q;
 
 /// Every generated kind, with `frink_quant`'s block sizes.
-pub(crate) const KINDS: [GenKind; 13] = [
+pub(crate) const KINDS: [GenKind; 14] = [
     gen_kind!(
         "IQ2_XXS",
         iq("IQ2XXS"),
@@ -184,6 +184,14 @@ pub(crate) const KINDS: [GenKind; 13] = [
         q::low_bit::TQ2_0_BLOCK_BYTES,
         256,
         "tq2_0"
+    ),
+    gen_kind!(
+        "NVFP4",
+        Family::Functor,
+        "NVFP4Dequant",
+        q::nvfp4::NVFP4_BLOCK_BYTES,
+        q::nvfp4::NVFP4_BLOCK_ELEMS,
+        "nvfp4"
     ),
 ];
 

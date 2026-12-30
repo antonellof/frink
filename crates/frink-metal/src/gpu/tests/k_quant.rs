@@ -163,6 +163,7 @@ fn launch_matvec_batch_matches_sequential_launches() {
         rows,
         row_bytes,
         rows_per_tg,
+        scale: None,
     };
     let got = launch_matvec_batch(&launch, &x_batch, batch_size).expect("batch launch");
     assert_eq!(got.len(), expected.len());

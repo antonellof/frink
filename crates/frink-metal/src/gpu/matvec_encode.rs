@@ -80,6 +80,7 @@ pub(super) fn launch_matvec(
             rows,
             row_bytes,
             rows_per_tg,
+            scale: None,
         }],
     )?;
     Ok(outs.pop().unwrap())
@@ -88,8 +89,61 @@ pub(super) fn launch_matvec(
 /// Like [`encode_matvec`], but binds `x` / `out` at byte offsets into
 /// shared buffers. Used by [`launch_matvec_batch`] so N activations
 /// share one uploaded `x_batch` buffer and one output buffer.
+///
+/// The one encoder of a [`MatvecLaunch`], so the one place its `scale` is
+/// applied on this path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_matvec_with_offsets(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    launch: &MatvecLaunch<'_>,
+    weight: &ResidentWeightBuffer,
+    x_buf: &ProtocolObject<dyn MTLBuffer>,
+    x_byte_offset: usize,
+    out_buf: &ProtocolObject<dyn MTLBuffer>,
+    out_byte_offset: usize,
+) -> Result<(), MetalError> {
+    encode_matvec_kernel(
+        encoder,
+        device,
+        launch,
+        weight,
+        x_buf,
+        x_byte_offset,
+        out_buf,
+        out_byte_offset,
+    )?;
+    encode_product_scale(
+        encoder,
+        device,
+        launch.scale,
+        out_buf,
+        out_byte_offset,
+        launch.rows,
+    )
+}
+
+/// `out *= scale` over the `n` values a product just wrote, in a dispatch
+/// of its own behind a barrier, as ggml-metal's `kernel_mul_mat_scale`:
+/// the product is rounded to f32 first. Nothing where there is no scale.
+pub(crate) fn encode_product_scale(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    scale: Option<f32>,
+    out: &ProtocolObject<dyn MTLBuffer>,
+    out_byte_offset: usize,
+    n: usize,
+) -> Result<(), MetalError> {
+    let Some(scale) = scale else {
+        return Ok(());
+    };
+    memory_barrier_resources(encoder, &[out]);
+    crate::elem::encode_scale_at(encoder, device, out, out_byte_offset, scale, n as u32)
+}
+
+/// [`encode_matvec_with_offsets`] without the scale.
+#[allow(clippy::too_many_arguments)]
+fn encode_matvec_kernel(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     launch: &MatvecLaunch<'_>,

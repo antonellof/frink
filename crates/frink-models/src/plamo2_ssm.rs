@@ -344,7 +344,10 @@ impl Plamo2Ssm {
     /// never halves.
     fn project_out(&self, mut ys: Vec<f32>, rows: usize) -> Vec<f32> {
         let mut scales = Vec::new();
-        if matches!(self.out_proj, WeightMatrix::Quantized { .. }) {
+        if matches!(
+            self.out_proj.scale_parts().0,
+            WeightMatrix::Quantized { .. }
+        ) {
             for y in ys.chunks_exact_mut(self.h.d_inner) {
                 let sum: f64 = y.iter().map(|v| f64::from(v.abs())).sum();
                 let scale = (sum as f32 / y.len() as f32).max(1.0);

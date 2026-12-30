@@ -298,6 +298,7 @@ fn prefill_gemm_rates() {
             fn_name,
             block_bytes,
             block_elems,
+            scale: None,
         };
         let wb = resident_weight_buffer(device, &w).unwrap();
         let flops = 2.0 * (rows * cols * batch) as f64;
@@ -384,6 +385,7 @@ fn decode_matvec_rates() {
             rows,
             row_bytes,
             rows_per_tg,
+            scale: None,
         };
         let us = serialized_us(&shared, N, |e| {
             encode_matvec_with_offsets(e, device, &l, &wb, &x, 0, &out, 0)

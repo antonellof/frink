@@ -32,6 +32,7 @@ pub(crate) fn matvec<'a>(m: &'a WeightMatrix) -> Option<frink_metal::gpu::Matvec
                 rows,
                 row_bytes: cols * 4,
                 rows_per_tg,
+                scale: None,
             })
         }
         WeightMatrix::Quantized {
@@ -62,8 +63,13 @@ pub(crate) fn matvec<'a>(m: &'a WeightMatrix) -> Option<frink_metal::gpu::Matvec
                 rows: *rows,
                 row_bytes,
                 rows_per_tg,
+                scale: None,
             })
         }
+        WeightMatrix::Scaled { base, scale } => Some(frink_metal::gpu::MatvecLaunch {
+            scale: Some(*scale),
+            ..matvec(base)?
+        }),
         // No fused kernel adds a LoRA delta, and the safetensors
         // MXFP4 pair has no Metal matvec. Spelled out rather than
         // `_` so a fifth storage has to answer here.
@@ -80,8 +86,12 @@ pub(crate) fn matvec<'a>(m: &'a WeightMatrix) -> Option<frink_metal::gpu::Matvec
 /// `WeightMatrix::mul_mm_sg_launch` leaves out for the runs whose f32
 /// matrices have a path of their own. `None` as [`matvec`].
 pub(crate) fn gemm(m: &WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'_>> {
-    match m.f32_rows() {
-        Some(t) => frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, t.shape[0], t.shape[1]),
+    let (base, scale) = m.scale_parts();
+    match base.f32_rows() {
+        Some(t) => Some(frink_metal::gpu::MulMmSgLaunch {
+            scale,
+            ..frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, t.shape[0], t.shape[1])?
+        }),
         None => m.mul_mm_sg_launch(),
     }
 }

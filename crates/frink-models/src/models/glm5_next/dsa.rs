@@ -65,7 +65,7 @@ fn by_head(w: &[WeightMatrix], x: &[f32], n: usize, packed: bool) -> Vec<f32> {
     let cols = w[0].cols();
     x.chunks_exact(cols)
         .zip(w.iter().cycle())
-        .flat_map(|(row, w)| match w {
+        .flat_map(|(row, w)| match w.scale_parts().0 {
             WeightMatrix::F32(_) if packed => f32_mul_mat(w, row, n),
             _ => w.apply_unpacked(row, n),
         })

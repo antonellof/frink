@@ -83,7 +83,7 @@ pub(crate) fn matvec_dequant(name: &str, b: &[u8]) -> Option<Vec<f32>> {
 }
 
 /// Every kind with a GEMM, and F32.
-pub(crate) const ALL: [(&str, Dequant); 26] = [
+pub(crate) const ALL: [(&str, Dequant); 27] = [
     ("F32", f32_rows),
     ("Q4_0", frink_quant::dequant_q4_0),
     ("Q4_1", q4_1_half_quotient),
@@ -110,6 +110,7 @@ pub(crate) const ALL: [(&str, Dequant); 26] = [
     ("Q1_0", q1_0),
     ("Q2_0", q2_0),
     ("TQ2_0", tq2_0),
+    ("NVFP4", frink_quant::nvfp4::dequant_nvfp4),
 ];
 
 /// [`ALL`] is every kind with a matvec, so a new kind meets the rule and
@@ -246,7 +247,7 @@ fn the_rule_is_ggmls_at_both_edges_for_every_kind() {
     for (name, _) in ALL {
         let min = match name {
             "F32" => 6,
-            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" => 3,
+            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => 3,
             "TQ2_0" => 5,
             "TQ1_0" | "PTQ1_0" => usize::MAX,
             "Q4_0" | "Q4_1" | "Q8_0" | "Q3_K" | "Q5_K" | "Q6_K" | "IQ1_S" | "IQ1_M" | "IQ2_XXS"
@@ -353,6 +354,7 @@ fn every_kind_matches_the_exact_product_at_2_to_17_rows() {
             fn_name,
             block_bytes,
             block_elems,
+            scale: None,
         };
         let mut lines = Vec::new();
         for rows in 2..=17 {
@@ -411,6 +413,7 @@ fn every_tiling_matches_the_exact_product() {
                     fn_name,
                     block_bytes,
                     block_elems,
+                    scale: None,
                 };
                 for rows in [3, 13] {
                     let x = activations((n_rows + rows) as u32, rows * cols);
@@ -425,4 +428,67 @@ fn every_tiling_matches_the_exact_product() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A launch's scale is multiplied into the finished product, once, by
+/// every kernel a batch and a single row can take: bit for bit the
+/// unscaled answer times the scale.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn every_path_multiplies_its_product_by_the_scale_once() {
+    let (n_rows, cols, scale) = (77, 768, 0.7f32);
+    for name in ["NVFP4", "Q8_0", "Q4_K"] {
+        let (fn_name, block_bytes, block_elems) = geometry(name);
+        let weights = blocks(name, 5, n_rows * cols / block_elems);
+        let plain = MulMmSgLaunch {
+            weights: &weights,
+            rows: n_rows,
+            row_bytes: cols / block_elems * block_bytes,
+            fn_name,
+            block_bytes,
+            block_elems,
+            scale: None,
+        };
+        let scaled = MulMmSgLaunch {
+            scale: Some(scale),
+            ..plain
+        };
+        let check = |what: &str, got: Vec<f32>, base: Vec<f32>| {
+            assert!(base.iter().any(|v| *v != 0.0), "{name} {what}");
+            for (g, b) in got.iter().zip(&base) {
+                assert_eq!(g.to_bits(), (b * scale).to_bits(), "{name} {what}");
+            }
+        };
+        for (rows, path) in [
+            (2, MatPath::PerRow),
+            (5, MatPath::FewRow { rt: 1 }),
+            (12, MatPath::FewRow { rt: 2 }),
+            (20, MatPath::Gemm),
+        ] {
+            let x = activations(rows as u32, rows * cols);
+            let of = |l| run(l, &x, rows, path).unwrap();
+            check(&format!("{path:?}"), of(&scaled), of(&plain));
+        }
+        let (kernel_src, fn_name, _, _, rows_per_tg) =
+            crate::gpu::matvec_launch_meta(name).unwrap();
+        let one = crate::gpu::MatvecLaunch {
+            kernel_src,
+            fn_name,
+            block_bytes,
+            block_elems,
+            weights: &weights,
+            rows: n_rows,
+            row_bytes: plain.row_bytes,
+            rows_per_tg,
+            scale: None,
+        };
+        let two = crate::gpu::MatvecLaunch {
+            scale: Some(scale),
+            ..one
+        };
+        let x = activations(3, cols);
+        let got = crate::gpu::launch_matvec_fused(&x, &[one, two]).unwrap();
+        let [base, got]: [Vec<f32>; 2] = got.try_into().unwrap();
+        check("matvec", got, base);
+    }
 }

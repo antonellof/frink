@@ -3,7 +3,7 @@
 
 export type ModelName = { name: string; size: string | null; tags: string[]; quant: string | null };
 
-const QUANT = /^(?:UD-)?(?:I?Q\d+(?:_\w+)?|B?F16|F32|TQ\d_\d|MXFP4)$/i;
+const QUANT = /^(?:UD-)?(?:I?Q\d+(?:_\w+)?|B?F16|F32|TQ\d_\d|MXFP4|NVFP4)$/i;
 /** `7B`, `1.5B`, `270M`, `8x7B`, `E2B`, `A1B`. */
 const SIZE = /^(?:\d+x)?[AE]?\d+(?:\.\d+)?[KMBT]$/i;
 

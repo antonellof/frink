@@ -41,12 +41,13 @@ pub enum EmbdKind {
     Q1_0,
     Q2_0,
     Tq2_0,
+    Nvfp4,
 }
 
 impl EmbdKind {
     /// Every variant. `every_variant_is_listed_once` holds this to the
     /// exhaustive matches below.
-    pub const ALL: [EmbdKind; 25] = [
+    pub const ALL: [EmbdKind; 26] = [
         EmbdKind::Q8_0,
         EmbdKind::Q4_0,
         EmbdKind::Q5_0,
@@ -72,6 +73,7 @@ impl EmbdKind {
         EmbdKind::Q1_0,
         EmbdKind::Q2_0,
         EmbdKind::Tq2_0,
+        EmbdKind::Nvfp4,
     ];
 
     /// The GGUF name of the stored type, as `frink_core::QuantKind::name`
@@ -103,6 +105,7 @@ impl EmbdKind {
             EmbdKind::Q1_0 => "Q1_0",
             EmbdKind::Q2_0 => "Q2_0",
             EmbdKind::Tq2_0 => "TQ2_0",
+            EmbdKind::Nvfp4 => "NVFP4",
         }
     }
 
@@ -135,6 +138,7 @@ impl EmbdKind {
             EmbdKind::Q1_0 => "q1_0_matvec",
             EmbdKind::Q2_0 => "q2_0_matvec",
             EmbdKind::Tq2_0 => "tq2_0_matvec",
+            EmbdKind::Nvfp4 => "nvfp4_matvec",
         }
     }
 
@@ -166,6 +170,7 @@ impl EmbdKind {
             EmbdKind::Q1_0 => "get_rows_q1_0",
             EmbdKind::Q2_0 => "get_rows_q2_0",
             EmbdKind::Tq2_0 => "get_rows_tq2_0",
+            EmbdKind::Nvfp4 => "get_rows_nvfp4",
         }
     }
 
@@ -198,6 +203,7 @@ impl EmbdKind {
             EmbdKind::Q1_0 => "Q1_0Dequant",
             EmbdKind::Q2_0 => "Q2_0Dequant",
             EmbdKind::Tq2_0 => "TQ2_0Dequant",
+            EmbdKind::Nvfp4 => "NVFP4Dequant",
         }
     }
 
@@ -251,7 +257,8 @@ mod tests {
                 | EmbdKind::Tq1_0
                 | EmbdKind::Q1_0
                 | EmbdKind::Q2_0
-                | EmbdKind::Tq2_0 => {}
+                | EmbdKind::Tq2_0
+                | EmbdKind::Nvfp4 => {}
             }
         }
     }

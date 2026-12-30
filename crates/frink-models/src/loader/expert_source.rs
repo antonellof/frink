@@ -10,6 +10,7 @@ use frink_moe::ExpertWeights;
 
 use super::tensors::find_info;
 use super::LoadError;
+use crate::weight_scales::WeightScales;
 
 /// One matrix's place inside a store-backed expert's combined byte
 /// buffer (gate bytes, then up, then down, concatenated by
@@ -21,6 +22,9 @@ pub struct StoredMatrixSpec {
     pub rows: usize,
     pub cols: usize,
     pub kind: QuantKind,
+    /// What the expert's product is multiplied by
+    /// (`crate::weight_scales`), which its buffer does not hold.
+    pub scale: Option<f32>,
 }
 
 /// Byte-range layout of one store-backed routed expert.
@@ -46,14 +50,20 @@ impl StoredExpertLayout {
     /// buffer. Each view's `WeightBytes::Shared` clone of the lease's
     /// `Arc` keeps the cache entry pinned for the view's lifetime.
     pub fn materialize(&self, lease: &frink_core::expert_store::ExpertLease) -> ExpertWeights {
-        let mk = |spec: &StoredMatrixSpec| WeightMatrix::Quantized {
-            data: WeightBytes::Shared {
-                buf: lease.shared_buf(),
-                range: spec.offset..spec.offset + spec.len,
-            },
-            rows: spec.rows,
-            cols: spec.cols,
-            kind: spec.kind,
+        let mk = |spec: &StoredMatrixSpec| {
+            let m = WeightMatrix::Quantized {
+                data: WeightBytes::Shared {
+                    buf: lease.shared_buf(),
+                    range: spec.offset..spec.offset + spec.len,
+                },
+                rows: spec.rows,
+                cols: spec.cols,
+                kind: spec.kind,
+            };
+            match spec.scale {
+                Some(scale) => m.scaled(scale),
+                None => m,
+            }
         };
         ExpertWeights {
             gate: mk(&self.gate),
@@ -114,11 +124,22 @@ pub(crate) fn note_streamed(file: &ShardedGguf, names: &[&str]) -> Result<(), Lo
 /// case).
 /// One packed 3D expert tensor's store-backed description: the owning
 /// shard index, each expert's `(offset, len)` within that shard file,
-/// and the matrix spec shared by every expert's slice.
+/// the matrix spec shared by every expert's slice, and what is not
+/// shared, each one's scale.
 pub(super) struct StoredTensorSpecs {
     pub(super) shard: usize,
     pub(super) per_expert: Vec<(u64, usize)>,
-    pub(super) spec: StoredMatrixSpec,
+    spec: StoredMatrixSpec,
+    scales: WeightScales,
+}
+
+impl StoredTensorSpecs {
+    pub(super) fn expert(&self, e: usize) -> StoredMatrixSpec {
+        StoredMatrixSpec {
+            scale: self.scales.of(e),
+            ..self.spec
+        }
+    }
 }
 
 /// Whether the store can hold `t`: one of a layer's three routed-expert
@@ -170,10 +191,12 @@ pub(super) fn stored_expert_specs(
         rows: out_dim,
         cols: in_dim,
         kind,
+        scale: None, // `StoredTensorSpecs::expert`'s
     };
     Ok(Some(StoredTensorSpecs {
         shard,
         per_expert,
         spec,
+        scales: WeightScales::read(file, name, info.dtype, n_experts)?,
     }))
 }

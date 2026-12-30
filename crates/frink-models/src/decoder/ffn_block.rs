@@ -46,9 +46,7 @@
 //! shared-expert slot and, when the row scales the sum, a
 //! `parallel_sum_scale` on the layer; [`Decoder::apply_parallel_sum_scale`]
 //! multiplies the WHOLE branch output by it right after the combine and
-//! before `down_scale` and the post-FFN norm, where `grok.cpp:180-186`
-//! put it. Beside `apply_down_scale` at every site, so the two cannot
-//! drift.
+//! before the post-FFN norm, where `grok.cpp:180-186` put it.
 
 use frink_core::matmul::rms_norm;
 
@@ -454,7 +452,6 @@ impl Decoder {
             ),
         };
         Self::apply_parallel_sum_scale(layer, &mut ffn_out);
-        Self::apply_down_scale(layer, &mut ffn_out);
         let mut ffn_out = self.config.block_norms.post_ffn.apply(
             layer.attn.post_ffn_norm.as_deref(),
             ffn_out,
@@ -473,18 +470,6 @@ impl Decoder {
     /// layer without the row's scale.
     fn apply_parallel_sum_scale(layer: &LayerWeights, ffn_out: &mut [f32]) {
         if let Some(scale) = layer.moe.parallel_sum_scale {
-            for x in ffn_out.iter_mut() {
-                *x *= scale;
-            }
-        }
-    }
-
-    /// `build_ffn(..., down, down_b, down_s, ...)`: the `{1}` companion
-    /// multiplied onto the FFN output right after `down`, before any
-    /// post-norm (`crate::weight_scales`). Elementwise, so one row and a
-    /// batch of rows are the same call.
-    fn apply_down_scale(layer: &LayerWeights, ffn_out: &mut [f32]) {
-        if let Some(scale) = layer.moe.down_scale {
             for x in ffn_out.iter_mut() {
                 *x *= scale;
             }
@@ -720,7 +705,6 @@ impl Decoder {
                 d.write(out_name, Some(layer_idx), 1, hidden_dim, &ffn_batch);
             }
             Self::apply_parallel_sum_scale(layer, &mut ffn_batch);
-            Self::apply_down_scale(layer, &mut ffn_batch);
             let mut ffn_batch = config.block_norms.post_ffn.apply(
                 layer.attn.post_ffn_norm.as_deref(),
                 ffn_batch,
@@ -762,7 +746,6 @@ impl Decoder {
                 )
             };
             Self::apply_parallel_sum_scale(layer, &mut ffn_out);
-            Self::apply_down_scale(layer, &mut ffn_out);
             let mut ffn_out = config.block_norms.post_ffn.apply(
                 layer.attn.post_ffn_norm.as_deref(),
                 ffn_out,

@@ -72,11 +72,9 @@ impl Decoder {
             || self.gpt_oss.is_some()
             || !self.config.layer_ffn_acts(l).all_swiglu()
             // Everything the host tail does AFTER `wo`, which this
-            // launch does not: `crate::weight_scales`,
-            // `crate::proj_bias`, `crate::attn_value_scale`, the
+            // launch does not: `crate::proj_bias`, `crate::attn_value_scale`, the
             // post-attention norm, and `crate::mamba2`'s parallel
             // branch summed into the projection.
-            || layer.attn.o_scale.is_some()
             || layer.attn.o_bias.is_some()
             || self.config.attn_value_scale.is_some()
             || layer.attn.post_attn_norm.is_some()

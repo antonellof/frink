@@ -158,12 +158,14 @@ const JINA_V2_ALIBI_MAX_BIAS: f32 = 8.0;
 /// (`Bf16` for a BF16 one, which multiplies apart). Only the fused path
 /// reaches it, and only at load.
 fn clone_matrix(m: &frink_core::WeightMatrix) -> frink_core::WeightMatrix {
-    let cols = m.cols();
-    let mut data = Vec::with_capacity(m.rows() * cols);
-    for r in 0..m.rows() {
-        data.extend_from_slice(&m.dequant_row(r));
+    let (base, _) = m.scale_parts();
+    let cols = base.cols();
+    let mut data = Vec::with_capacity(base.rows() * cols);
+    for r in 0..base.rows() {
+        data.extend_from_slice(&base.dequant_row(r));
     }
-    m.plain_float_like(frink_core::Tensor::new(data, vec![m.rows(), cols]))
+    let copy = base.plain_float_like(frink_core::Tensor::new(data, vec![base.rows(), cols]));
+    m.scaled_like(copy)
 }
 
 /// Reads and checks `bert.*` hparams. Fails closed on anything the

@@ -220,6 +220,7 @@ pub fn launch_moe_decode_experts(
             ex.gate.fn_name == "q4_0_matvec"
                 && ex.up.fn_name == "q4_0_matvec"
                 && ex.down.fn_name == "q4_0_matvec"
+                && !ex.scaled()
                 && ex.gate.block_bytes == 18
                 && ex.up.block_bytes == 18
                 && ex.down.block_bytes == 18

@@ -18,7 +18,7 @@
 //! | fixture | what it isolates |
 //! |---|---|
 //! | `bitnet` | both norms, weights drawn AWAY from one; no `output.weight`; `rope.scaling.type = linear` at 1.0 |
-//! | `bitnet_scales` | the same file plus seven `2.0` per-projection `.scale` tensors: llama.cpp APPLIES them (its logits differ) and frink REFUSES the file by name |
+//! | `bitnet_scales` | the same file plus seven `2.0` per-projection `.scale` tensors, which `build_lora_mm` multiplies in |
 //!
 //! The norm weights are drawn around 1.5 with spread 0.5, so a norm
 //! that is skipped, or applied with unit weights, moves the logits by
@@ -114,7 +114,56 @@ const BITNET_GOLDEN: [f32; 48] = [
     0.19236019,
 ];
 
-const BITNET_SCALES_GOLDEN_HEAD: [f32; 4] = [-0.37028125, 0.13126105, 0.6901369, -0.35633603];
+const BITNET_SCALES_GOLDEN: [f32; 48] = [
+    -0.37028116,
+    0.13126056,
+    0.6901367,
+    -0.35633576,
+    -1.0414555,
+    0.59494466,
+    1.128911,
+    0.3331834,
+    -0.39710554,
+    0.089302465,
+    0.44215453,
+    -0.39409256,
+    0.091697454,
+    -0.28135157,
+    0.0757576,
+    -0.21009582,
+    0.19234385,
+    -0.7413511,
+    0.15933649,
+    0.06754562,
+    -0.11552043,
+    -0.087825336,
+    -0.46878383,
+    0.1866266,
+    0.11699517,
+    -0.09958401,
+    0.08495699,
+    0.8246738,
+    -0.06465617,
+    0.7930871,
+    0.30490613,
+    0.46413797,
+    -0.09839023,
+    -0.18121558,
+    0.20489931,
+    0.27502662,
+    -0.007259719,
+    0.23988372,
+    -0.07156302,
+    -0.31877977,
+    0.059327185,
+    0.5815233,
+    0.6135715,
+    -0.82275975,
+    0.4870125,
+    0.18813933,
+    0.3638476,
+    -0.10755335,
+];
 
 #[test]
 fn the_bitnet_shape_matches_llama_cpp_on_all_three_paths() {
@@ -279,37 +328,14 @@ fn the_batched_dense_ffn_applies_the_inner_norm() {
     );
 }
 
-/// A file carrying the optional per-projection `.scale` tensors
-/// (`bitnet.cpp:27-43`) is refused BY NAME, before the unread-tensor
-/// gate, because llama.cpp multiplies them in (`build_lora_mm`) and
-/// frink does not: libllama's logits for this file differ from the
-/// unscaled fixture's from the first value (measured, pinned below),
-/// so running it as if unscaled would be wrong at every projection.
+/// A file with the optional per-projection `.scale` tensors
+/// (`bitnet.cpp:27-43`) runs as libllama runs it, and its logits are not
+/// the unscaled file's.
 #[test]
-fn a_file_carrying_per_tensor_weight_scales_is_refused_by_name() {
-    // The premise: libllama honours the scales.
-    assert!(
-        BITNET_SCALES_GOLDEN_HEAD
-            .iter()
-            .zip(BITNET_GOLDEN.iter())
-            .any(|(s, p)| (s - p).abs() > 1e-3),
-        "the two goldens agree; the scales were not applied upstream and this test \
-         measures nothing"
-    );
-    let path = graph_fixture_path(BITNET_SCALES);
-    let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = common::golden_config(&file).expect("the header is a plain bitnet header");
-    assert!(config.block_sub_norms);
-    let msg = match Decoder::from_gguf(&path, config) {
-        Ok(_) => panic!("a file with per-tensor scales loaded"),
-        Err(err) => format!("{err}"),
-    };
-    assert!(msg.contains("per-tensor weight scales"), "{msg}");
-    assert!(msg.contains("blk.0.attn_k.scale"), "{msg}");
-    assert!(msg.contains("build_lora_mm"), "{msg}");
-    // The refusal is a feature refusal, not the generic unread-tensor
-    // error that `FRINK_ALLOW_UNKNOWN_TENSORS=1` can be talked past.
-    assert!(!msg.contains("never read"), "{msg}");
+fn a_file_with_a_scale_beside_every_projection_matches_llama_cpp() {
+    assert_all_three_paths_match(BITNET_SCALES, &BITNET_SCALES_GOLDEN);
+    let unscaled = decode_worst(&load_graph_fixture(BITNET), &BITNET_SCALES_GOLDEN);
+    assert!(unscaled > 100.0 * GRAPH_TOL, "{unscaled}");
 }
 
 fn decode_worst(d: &Decoder, golden: &[f32]) -> f32 {

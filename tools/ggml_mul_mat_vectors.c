@@ -50,10 +50,14 @@ static const struct kind kinds[] = {
     { GGML_TYPE_Q1_0, { 0, -1 } },
     { GGML_TYPE_Q2_0, { 0, -1 } },
     { GGML_TYPE_TQ2_0, { 64, -1 } },
+    { GGML_TYPE_NVFP4, { -1, -1 } },
 };
 
 // The MoE router's product: the values are drawn, not their bytes.
 static const struct kind f32_kind = { GGML_TYPE_F32, { -1, -1 } };
+
+// An NVFP4 file holds a factor for each product (ggml_mul_mat_ext).
+#define WEIGHT_SCALE 0.7f
 
 static void fill(const struct kind * k, uint8_t * w, size_t n_blocks) {
     if (k->type == GGML_TYPE_F32) {
@@ -73,12 +77,15 @@ static void fill(const struct kind * k, uint8_t * w, size_t n_blocks) {
             if (f == 1 && (next() & 1)) h |= 0x8000;
             memcpy(w + k->scale_at[f], &h, 2);
         }
+        // Four UE4M3 scales, 2^-3 to 2^1.
+        for (int f = 0; k->type == GGML_TYPE_NVFP4 && f < 4; f++) w[f] = (uint8_t) (0x20 + next() % 0x20);
     }
 }
 
 static struct ggml_tensor * product(struct ggml_context * ctx, struct ggml_tensor * w,
-                                    struct ggml_tensor * x, struct ggml_tensor * ids) {
-    return ids ? ggml_mul_mat_id(ctx, w, x, ids) : ggml_mul_mat(ctx, w, x);
+                                    struct ggml_tensor * x, struct ggml_tensor * ids,
+                                    struct ggml_tensor * scale) {
+    return ids ? ggml_mul_mat_id_ext(ctx, w, x, ids, scale, NULL) : ggml_mul_mat_ext(ctx, w, x, scale, NULL);
 }
 
 static void run(const struct kind * k, int rows, int cols, int n, bool routed) {
@@ -99,7 +106,8 @@ static void run(const struct kind * k, int rows, int cols, int n, bool routed) {
     struct ggml_tensor * x = routed ? ggml_new_tensor_3d(ctx, GGML_TYPE_F32, cols, 1, n)
                                     : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cols, n);
     struct ggml_tensor * ids = routed ? ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, n) : NULL;
-    struct ggml_tensor * out = product(ctx, w, x, ids);
+    struct ggml_tensor * scale = k->type == GGML_TYPE_NVFP4 ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1) : NULL;
+    struct ggml_tensor * out = product(ctx, w, x, ids, scale);
 
     // llama.cpp's weight_buft_supported over make_cpu_buft_list.
     ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
@@ -123,6 +131,10 @@ static void run(const struct kind * k, int rows, int cols, int n, bool routed) {
     ggml_backend_tensor_set(w, all, 0, nbytes * (routed ? 2 : 1));
     free(all);
     ggml_backend_tensor_set(x, xs, 0, sizeof(float) * cols * n);
+    if (scale) {
+        const float s = WEIGHT_SCALE;
+        ggml_backend_tensor_set(scale, &s, 0, sizeof(s));
+    }
     if (ids) {
         int32_t zero[MAX_N] = { 0 };
         ggml_backend_tensor_set(ids, zero, 0, sizeof(int32_t) * n);

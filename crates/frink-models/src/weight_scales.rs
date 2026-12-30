@@ -1,136 +1,212 @@
-//! **PER-TENSOR WEIGHT SCALES** -- the optional `<tensor>.scale` and
-//! `<tensor>.input_scale` companions llama.cpp multiplies a projection's
-//! output by, which frink does not apply and therefore refuses by name.
+//! `<tensor>.scale` and `<tensor>.input_scale`: the factors a file may
+//! hold beside a weight that a graph multiplies by.
 //!
-//! # What they are
+//! llama.cpp looks for the pair beside every `.weight` its architecture
+//! table gives a matrix product (`llama_model_base::create_tensor`), and
+//! `build_lora_mm` multiplies the finished product by the first. A plain
+//! product takes one value, a routed one a value or one an expert. The
+//! `.input_scale` is a hint for a backend that quantizes the activations
+//! to `NVFP4` itself; ggml's CPU and Metal backends do not read it, so it
+//! is checked and has no effect here either.
 //!
-//! `build_lora_mm(w, cur, w_s)` (`llama-graph.cpp:1486-1494`) is
-//! `res = mul_mat(w, cur); if (w_s) res = mul(res, w_s)`, and its
-//! `mul_mat_id` twin does the same per expert (`:1521-1530`). Since
-//! `llama-model.cpp:1355-1440` a GENERIC pass after every architecture's
-//! `load_arch_tensors` creates `{1}` `scale` and `input_scale` tensors
-//! as `TENSOR_NOT_REQUIRED` beside every projection it finds -- Q, K,
-//! V, O, fused QKV, the attention gate, dense gate/up/down, shared
-//! experts, routed experts (`{n_expert}`), the recurrent projections,
-//! the NextN head -- and `:1506-1507` does it for `output`. So ANY
-//! architecture's file may carry them, and llama.cpp honours them on
-//! all of them.
+//! Three converters write them: `conversion/base.py` beside every `NVFP4`
+//! weight, whose blocks mean nothing without theirs; `talkie`'s two
+//! projection gains; and BitNet's before it folded them into the weights.
 //!
-//! # Who writes them
+//! [`WeightScales::read`] runs where a matrix is built from a file, and
+//! the matrix keeps the factor (`frink_core::WeightMatrix::Scaled`), so no
+//! graph has a scale to apply. What is refused, by name:
 //!
-//! Two converters. `conversion/base.py:687,780` write `.scale` (the
-//! NVFP4 per-tensor `scale2`) and `.input_scale` beside NVFP4-packed
-//! weights, a quantization type frink has no kernel for, so such a
-//! file stops on the dtype before it reaches here. And BitNet: `src/
-//! models/bitnet.cpp:27-43` created the seven per-projection scales
-//! BEFORE the generic pass existed, for the exports whose ternary
-//! weights were stored unscaled; the CURRENT `conversion/bitnet.py:
-//! 23-32` folds the scale into the weights and writes no tensor, but
-//! older files carry them and libllama still applies them -- measured,
-//! `tests/sub_norm_graphs.rs`: the same fixture with and without seven
-//! `2.0` scales gives DIFFERENT logits under libllama. And `talkie`
-//! (`conversion/talkie.py:26-31`), which writes `attn_output.scale` and
-//! `ffn_down.scale` from its `attn_gain` / `mlp_gain` on every export
-//! and closed on exactly those two: [`SERVED_SCALE_TENSORS`] are the
-//! companions the decoder applies (`AttnWeights::o_scale`,
-//! `MoeWeights::down_scale`), for any architecture, as upstream.
-//!
-//! # Why a refusal by name
-//!
-//! Without this, such a file died on the unread-tensor gate
-//! (`loader::assert_every_tensor_consumed`) -- the right outcome with
-//! the wrong message, and one `FRINK_ALLOW_UNKNOWN_TENSORS=1` turns
-//! into a model running every projection at the wrong magnitude. A
-//! multiply per projection is not hard to add; it is not added because
-//! no file frink can otherwise run needs it today, and a seam with no
-//! caller is the OLMo lesson (`capability::WEIGHTED_LAYER_NORM`). When
-//! one does, this module is where the census already is.
+//! - an `NVFP4` weight without its `.scale`, and one whose rows are looked
+//!   up (`token_embd`), which llama.cpp refuses as well;
+//! - a value an output channel, which llama.cpp takes. Its converter
+//!   writes them for FP8 weights, a type frink has no kernel for;
+//! - a companion no matrix took ([`refuse_unread`]), whatever
+//!   `FRINK_ALLOW_UNKNOWN_TENSORS` says: the weight beside it would run at
+//!   the wrong magnitude.
+
+use frink_core::weight_matrix::WeightMatrix;
+use frink_gguf::{GgmlType, TensorSource};
 
 use crate::LoadError;
 
-/// The suffixes `llama-model.cpp:1355-1440` create under every
-/// projection name.
-const SCALE_SUFFIXES: [&str; 2] = [".scale", ".input_scale"];
-
-/// The two companions frink APPLIES: `blk.N.attn_output.scale` (`wo_s`,
-/// multiplied onto the attention branch after `wo`) and
-/// `blk.N.ffn_down.scale` (`ffn_down_s`, onto the dense FFN after
-/// `down`). They are the two `talkie`'s converter writes on every
-/// export (`conversion/talkie.py:26-31`), and `build_lora_mm`'s
-/// `res = mul(mul_mat(w, x), s)` is the same multiply for both; every
-/// other companion is still refused below, because nothing frink can
-/// otherwise run writes it.
-pub const SERVED_SCALE_TENSORS: [&str; 2] = ["attn_output.scale", "ffn_down.scale"];
-
-/// Whether `name` is one of the two companions the decoder applies.
-fn is_served(name: &str) -> bool {
-    SERVED_SCALE_TENSORS.iter().any(|s| {
-        name.strip_prefix("blk.")
-            .and_then(|rest| rest.split_once('.'))
-            .is_some_and(|(_, tail)| tail == *s)
-    })
+/// The factors of one weight tensor.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WeightScales {
+    None,
+    /// The whole tensor's.
+    One(f32),
+    /// Of each expert of a routed tensor.
+    PerExpert(Vec<f32>),
 }
 
-/// Layer `l`'s `blk.N.<proj>.scale`, a `{1}` tensor, when the file has
-/// one. Optional everywhere, as `TENSOR_NOT_REQUIRED` upstream.
-pub fn load_projection_gain(
-    file: &impl frink_gguf::TensorSource,
-    arch: &str,
-    l: usize,
-    proj: &str,
-) -> Result<Option<f32>, LoadError> {
-    let name = format!("blk.{l}.{proj}.scale");
-    if file.find_tensor(&name).is_none() {
-        return Ok(None);
-    }
-    let v = crate::loader::load_f32_vec(file, &name)?;
-    if v.len() != 1 {
-        return Err(LoadError::UnsupportedFeature(
-            arch.to_string(),
-            format!("{name} has {} entries; a per-tensor scale is one", v.len()),
-        ));
-    }
-    Ok(Some(v[0]))
+/// The tensors `llm_tensor_info_for` gives `GGML_OP_GET_ROWS`, by the
+/// last part of their name: no product, so no scale.
+const ROW_LOOKUPS: [&str; 15] = [
+    "token_embd",
+    "position_embd",
+    "token_types",
+    "value_embd",
+    "per_layer_token_embd",
+    "embed_tokens",
+    "attn_rel_b",
+    "attn_compressor_ape",
+    "indexer_compressor_ape",
+    "ffn_gate_tid2eid",
+    "ffn_exp_embd",
+    "markov_w1",
+    "mask_embd",
+    "selector_predecessor",
+    "selector_successor",
+];
+
+fn is_row_lookup(stem: &str) -> bool {
+    stem.rsplit('.')
+        .next()
+        .is_some_and(|n| ROW_LOOKUPS.contains(&n))
 }
 
-/// Refuses a file carrying any per-tensor weight scale, naming the
-/// first few.
-///
-/// `names` is every tensor in the file; the loader calls this once,
-/// before it reads a layer, so the refusal names the feature rather
-/// than the unread tensor.
-pub fn refuse_weight_scale_tensors<'a>(
-    arch: &str,
-    names: impl Iterator<Item = &'a str>,
-) -> Result<(), LoadError> {
-    let mut scaled: Vec<&str> = names
-        .filter(|n| SCALE_SUFFIXES.iter().any(|s| n.ends_with(s)) && !is_served(n))
-        .collect();
-    if scaled.is_empty() {
+/// Whether `stem` (`blk.3.ffn_up_exps`) is a `GGML_OP_MUL_MAT_ID` weight.
+fn is_routed(stem: &str) -> bool {
+    stem.ends_with("_exps") || stem.ends_with("_chexps")
+}
+
+/// A companion as the file has it.
+struct Companion<'a> {
+    name: String,
+    dtype: GgmlType,
+    bytes: &'a [u8],
+}
+
+impl Companion<'_> {
+    fn find<'f>(
+        file: &'f impl TensorSource,
+        stem: &str,
+        suffix: &str,
+    ) -> Result<Option<Companion<'f>>, LoadError> {
+        let name = format!("{stem}.{suffix}");
+        let Some(info) = file.find_tensor(&name) else {
+            return Ok(None);
+        };
+        Ok(Some(Companion {
+            dtype: info.dtype,
+            bytes: file.tensor_bytes(&name)?,
+            name,
+        }))
+    }
+
+    fn values(&self) -> Result<Vec<f32>, LoadError> {
+        if self.dtype != GgmlType::F32 {
+            return Err(refused(&self.name, "a weight scale must be F32"));
+        }
+        let values = self.bytes.as_chunks::<4>().0;
+        Ok(values.iter().map(|b| f32::from_le_bytes(*b)).collect())
+    }
+}
+
+fn refused(name: &str, why: &str) -> LoadError {
+    LoadError::UnsupportedFeature(name.to_string(), format!("{name}: {why}"))
+}
+
+impl WeightScales {
+    /// The factors of `<stem>.weight`, `parts` matrices of type `dtype`.
+    pub(crate) fn read(
+        file: &impl TensorSource,
+        weight: &str,
+        dtype: GgmlType,
+        parts: usize,
+    ) -> Result<Self, LoadError> {
+        let Some(stem) = weight.strip_suffix(".weight") else {
+            return Self::decide(weight, dtype, parts, None, None);
+        };
+        let find = |suffix| Companion::find(file, stem, suffix);
+        if is_row_lookup(stem) {
+            return Self::of_rows(weight, dtype);
+        }
+        Self::decide(weight, dtype, parts, find("scale")?, find("input_scale")?)
+    }
+
+    /// For a tensor whose rows are looked up. A companion beside one stays
+    /// unread, and is refused as such.
+    fn of_rows(weight: &str, dtype: GgmlType) -> Result<Self, LoadError> {
+        match dtype {
+            GgmlType::NVFP4 => Err(refused(
+                weight,
+                "an NVFP4 tensor whose rows are looked up has nowhere to take its scale",
+            )),
+            _ => Ok(Self::None),
+        }
+    }
+
+    fn decide(
+        weight: &str,
+        dtype: GgmlType,
+        parts: usize,
+        scale: Option<Companion<'_>>,
+        input_scale: Option<Companion<'_>>,
+    ) -> Result<Self, LoadError> {
+        let routed = weight.strip_suffix(".weight").is_some_and(is_routed);
+        if let Some(s) = input_scale {
+            let n = s.values()?.len();
+            if n != 1 && !(routed && n == parts) {
+                return Err(refused(
+                    &s.name,
+                    "an input scale is one value, or one an expert",
+                ));
+            }
+        }
+        let Some(scale) = scale else {
+            return match dtype {
+                GgmlType::NVFP4 => Err(refused(weight, "an NVFP4 weight needs its `.scale`")),
+                _ => Ok(Self::None),
+            };
+        };
+        match scale.values()? {
+            v if v.len() == 1 => Ok(Self::One(v[0])),
+            v if routed && v.len() == parts => Ok(Self::PerExpert(v)),
+            v => Err(refused(
+                &scale.name,
+                &format!(
+                    "{} values; frink multiplies a product by one value, or a routed one by one \
+                     an expert, and has no product scaled by output channel",
+                    v.len()
+                ),
+            )),
+        }
+    }
+
+    /// What part `e` is multiplied by; `None` for a factor of one.
+    pub(crate) fn of(&self, e: usize) -> Option<f32> {
+        let scale = match self {
+            Self::None => return None,
+            Self::One(s) => *s,
+            Self::PerExpert(s) => s[e],
+        };
+        (scale != 1.0).then_some(scale)
+    }
+
+    /// `m`, part `e` of the tensor, with its factor.
+    pub(crate) fn on(&self, e: usize, m: WeightMatrix) -> WeightMatrix {
+        match self.of(e) {
+            Some(scale) => m.scaled(scale),
+            None => m,
+        }
+    }
+}
+
+/// Refuses the scale companions among `unread`, the tensors no loader
+/// asked for.
+pub(crate) fn refuse_unread(unread: &[String]) -> Result<(), LoadError> {
+    let scales = |n: &&String| n.ends_with(".scale") || n.ends_with(".input_scale");
+    let Some(name) = unread.iter().find(scales) else {
         return Ok(());
-    }
-    scaled.sort_unstable();
-    let shown = scaled
-        .iter()
-        .take(4)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    let listing = if scaled.len() > 4 {
-        format!("{shown}, … (+{} more)", scaled.len() - 4)
-    } else {
-        shown
     };
-    Err(LoadError::UnsupportedFeature(
-        arch.to_string(),
-        format!(
-            "per-tensor weight scales ({} tensor(s): {listing}): llama.cpp multiplies each \
-             projection's output by its `.scale` / `.input_scale` companion \
-             (`build_lora_mm`, llama-graph.cpp:1492-1494), which frink does not apply; \
-             running the file without them would put every scaled projection at the \
-             wrong magnitude. Re-export without per-tensor scales (the current BitNet \
-             converter folds them into the weights)",
-            scaled.len()
+    Err(refused(
+        name,
+        &format!(
+            "per-tensor weight scales ({} in this file) that no product here applies; the \
+             weights beside them would run at the wrong magnitude",
+            unread.iter().filter(scales).count()
         ),
     ))
 }
@@ -139,60 +215,106 @@ pub fn refuse_weight_scale_tensors<'a>(
 mod tests {
     use super::*;
 
-    /// The two `talkie` writes pass; the others beside them still do not.
+    fn decide(
+        weight: &str,
+        dtype: GgmlType,
+        scale: Option<&[f32]>,
+        input: Option<&[f32]>,
+    ) -> Result<WeightScales, String> {
+        let bytes = |v: &[f32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let (scale, input) = (scale.map(bytes), input.map(bytes));
+        let companion = |bytes: &'static str, b: &Option<Vec<u8>>| {
+            b.as_ref().map(|b| (format!("w.{bytes}"), b.clone()))
+        };
+        let (s, i) = (companion("scale", &scale), companion("input_scale", &input));
+        fn view(c: &Option<(String, Vec<u8>)>) -> Option<Companion<'_>> {
+            c.as_ref().map(|(name, bytes)| Companion {
+                name: name.clone(),
+                dtype: GgmlType::F32,
+                bytes,
+            })
+        }
+        WeightScales::decide(weight, dtype, 3, view(&s), view(&i)).map_err(|e| e.to_string())
+    }
+
+    const PLAIN: &str = "blk.0.attn_q.weight";
+    const ROUTED: &str = "blk.0.ffn_up_exps.weight";
+
     #[test]
-    fn the_two_served_companions_pass_and_the_rest_are_still_refused() {
-        let ok = [
-            "blk.0.attn_output.scale",
-            "blk.3.ffn_down.scale",
-            "blk.0.attn_q.weight",
-        ];
-        assert!(refuse_weight_scale_tensors("talkie", ok.into_iter()).is_ok());
-        let err = refuse_weight_scale_tensors(
-            "talkie",
-            ["blk.0.attn_output.scale", "blk.0.attn_q.scale"].into_iter(),
-        )
-        .expect_err("attn_q.scale is not applied");
-        let msg = err.to_string();
+    fn a_scale_is_one_value_or_one_an_expert() {
+        let q8 = GgmlType::Q8_0;
+        assert_eq!(decide(PLAIN, q8, None, None), Ok(WeightScales::None));
+        assert_eq!(
+            decide(PLAIN, q8, Some(&[2.0]), None),
+            Ok(WeightScales::One(2.0))
+        );
+        let each = decide(ROUTED, q8, Some(&[2.0, 1.0, 0.5]), None).unwrap();
+        assert_eq!([0, 1, 2].map(|e| each.of(e)), [Some(2.0), None, Some(0.5)]);
+        let one = decide(ROUTED, q8, Some(&[2.0]), None).unwrap();
+        assert_eq!([0, 1, 2].map(|e| one.of(e)), [Some(2.0); 3]);
+        // Three heads are not three experts.
+        for (name, scale) in [(PLAIN, &[1.0; 3][..]), (ROUTED, &[1.0; 4])] {
+            let e = decide(name, q8, Some(scale), None).unwrap_err();
+            assert!(e.contains("w.scale") && e.contains("output channel"), "{e}");
+        }
+    }
+
+    #[test]
+    fn an_input_scale_is_checked_and_changes_nothing() {
+        for (name, input, ok) in [
+            (PLAIN, &[0.5][..], true),
+            (PLAIN, &[0.5; 3], false),
+            (ROUTED, &[0.5; 3], true),
+            (ROUTED, &[0.5; 4], false),
+        ] {
+            let got = decide(name, GgmlType::NVFP4, Some(&[2.0]), Some(input));
+            assert_eq!(got.is_ok(), ok, "{name} {input:?}");
+            if ok {
+                assert_eq!(got, Ok(WeightScales::One(2.0)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_nvfp4_weight_without_its_scale_is_refused() {
+        let e = decide(PLAIN, GgmlType::NVFP4, None, None).unwrap_err();
+        assert!(e.contains(PLAIN) && e.contains(".scale"), "{e}");
+    }
+
+    #[test]
+    fn a_looked_up_table_takes_no_scale_and_so_cannot_be_nvfp4() {
+        assert!(is_row_lookup("token_embd") && is_row_lookup("blk.9.nextn.embed_tokens"));
+        assert!(!is_row_lookup("output") && !is_row_lookup("blk.0.attn_q"));
+        let of = |dtype| WeightScales::of_rows("token_embd.weight", dtype);
+        assert_eq!(of(GgmlType::Q8_0).unwrap(), WeightScales::None);
+        let e = of(GgmlType::NVFP4).unwrap_err().to_string();
         assert!(
-            msg.contains("blk.0.attn_q.scale") && !msg.contains("attn_output.scale"),
-            "{msg}"
+            e.contains("token_embd.weight") && e.contains("looked up"),
+            "{e}"
         );
     }
 
     #[test]
-    fn a_file_without_scale_companions_passes() {
-        let names = [
-            "token_embd.weight",
-            "blk.0.attn_q.weight",
-            "output_norm.weight",
-        ];
-        assert!(refuse_weight_scale_tensors("bitnet", names.into_iter()).is_ok());
+    fn a_scale_of_another_type_is_refused() {
+        let half = Companion {
+            name: "w.scale".into(),
+            dtype: GgmlType::F16,
+            bytes: &[0, 60],
+        };
+        let e = WeightScales::decide(PLAIN, GgmlType::Q8_0, 1, Some(half), None).unwrap_err();
+        assert!(e.to_string().contains("must be F32"), "{e}");
     }
 
-    /// Both suffixes, on a layer tensor and on the lm_head, and the
-    /// message names the tensor and the feature.
+    /// Only the two suffixes are companions, not a name with "scale" in it.
     #[test]
-    fn either_suffix_anywhere_is_refused_by_name() {
-        for name in [
-            "blk.3.ffn_gate.scale",
-            "blk.0.attn_q.input_scale",
-            "output.scale",
-        ] {
-            let err =
-                refuse_weight_scale_tensors("llama", [name, "blk.0.attn_q.weight"].into_iter())
-                    .expect_err(name);
-            let msg = err.to_string();
-            assert!(msg.contains(name), "{msg}");
-            assert!(msg.contains("per-tensor weight scales"), "{msg}");
+    fn an_unread_companion_is_refused_by_name() {
+        let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        for name in ["output.scale", "blk.0.attn_q.input_scale"] {
+            let e = refuse_unread(&names(&["blk.0.x.weight", name])).unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains(name) && e.contains("weight scales"), "{e}");
         }
-    }
-
-    /// A weight whose NAME merely contains "scale" is not a scale
-    /// companion; only the exact suffixes are.
-    #[test]
-    fn the_suffix_is_matched_not_the_substring() {
-        let names = ["blk.0.attn_scale_gate.weight", "blk.0.scale_norm.weight"];
-        assert!(refuse_weight_scale_tensors("llama", names.into_iter()).is_ok());
+        let other = ["blk.0.attn_scale_gate.weight", "blk.0.attn_q.k_scale"];
+        assert!(refuse_unread(&names(&other)).is_ok());
     }
 }

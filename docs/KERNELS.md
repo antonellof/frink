@@ -21,14 +21,14 @@ dispatch disagree. Tracked in #405, decided in
 
 ## Host fallbacks
 
-Kinds out of 26 whose op leaves the backend for the host (`f32` on CPU).
+Kinds out of 27 whose op leaves the backend for the host (`f32` on CPU).
 
 | backend | matvec (decode) | gemm (prefill) | get_rows (embedding) |
 |---|---|---|---|
 | cpu | 1 | 1 | 0 |
-| cuda | 3 | 3 | 3 |
+| cuda | 4 | 4 | 4 |
 | metal | 0 | 0 | 0 |
-| vulkan | 3 | 3 | 3 |
+| vulkan | 4 | 4 | 4 |
 
 ## matvec (decode)
 
@@ -60,6 +60,7 @@ Kinds out of 26 whose op leaves the backend for the host (`f32` on CPU).
 | Q1_0 | kernel | HOST | kernel | HOST |
 | Q2_0 | kernel | HOST | kernel | HOST |
 | TQ2_0 | kernel | HOST | kernel | HOST |
+| NVFP4 | kernel | HOST | kernel | HOST |
 
 ## gemm (prefill)
 
@@ -91,6 +92,7 @@ Kinds out of 26 whose op leaves the backend for the host (`f32` on CPU).
 | Q1_0 | kernel | HOST | kernel | HOST |
 | Q2_0 | kernel | HOST | kernel | HOST |
 | TQ2_0 | kernel | HOST | kernel | HOST |
+| NVFP4 | kernel | HOST | kernel | HOST |
 
 ## get_rows (embedding)
 
@@ -122,6 +124,7 @@ Kinds out of 26 whose op leaves the backend for the host (`f32` on CPU).
 | Q1_0 | kernel | HOST | kernel | HOST |
 | Q2_0 | kernel | HOST | kernel | HOST |
 | TQ2_0 | kernel | HOST | kernel | HOST |
+| NVFP4 | kernel | HOST | kernel | HOST |
 
 ## Reading the CPU column
 

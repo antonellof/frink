@@ -20,7 +20,7 @@ pub(crate) const N_UBATCH: usize = 512;
 /// the kernel ggml picks for that shape, any other through its batched
 /// one.
 pub(crate) fn mul_mat(w: &WeightMatrix, x: &[f32], n: usize) -> Vec<f32> {
-    match w {
+    match w.scale_parts().0 {
         WeightMatrix::F32(_) | WeightMatrix::Bf16(_) => x
             .chunks_exact(w.cols())
             .flat_map(|x| f32_mul_mat(w, x, n))

@@ -310,8 +310,7 @@ pub(crate) fn load_fused_or_split_qkv(
 /// Q/K/V stay on the quantized (Metal-capable) matvec path; any other
 /// storage is widened once and split.
 /// Split a fused `attn_qkv` into Q, K and V by ROW SPANS, keeping the
-/// quantized bytes when the spans fall on block boundaries and
-/// dequantizing when they do not.
+/// quantized bytes, or the plain floats, and the scale.
 ///
 /// `pub(crate)` for the BERT-family encoder, whose `neo-bert` row
 /// carries the fused spelling (`neo-bert.cpp:29`) and which builds no
@@ -329,18 +328,15 @@ pub(crate) fn split_fused_weight(
     ) {
         return Ok((q, k, v));
     }
-    let cols = fused.cols();
-    let mut full = Vec::with_capacity(fused.rows() * cols);
-    for r in 0..fused.rows() {
-        full.extend_from_slice(&fused.dequant_row(r));
-    }
     let take = |span: (usize, usize)| {
-        fused.plain_float_like(frink_core::Tensor::new(
-            full[span.0 * cols..(span.0 + span.1) * cols].to_vec(),
-            vec![span.1, cols],
-        ))
+        fused.plain_float_rows(span.0, span.1).ok_or_else(|| {
+            LoadError::UnsupportedFeature(
+                "attn_qkv.weight".into(),
+                "a fused projection in a storage whose rows cannot be cut".into(),
+            )
+        })
     };
-    Ok((take(q_span), take(k_span), take(v_span)))
+    Ok((take(q_span)?, take(k_span)?, take(v_span)?))
 }
 
 /// The fused `attn_qkv.bias`, checked against the same row arithmetic

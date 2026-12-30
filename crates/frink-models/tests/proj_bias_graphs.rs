@@ -5,7 +5,7 @@
 //! other blocker was `attn_output.bias`, `ffn_up.bias` and
 //! `ffn_down.bias`, all REQUIRED, with no slot on the generic dense
 //! path. `frink_models::proj_bias` is that slot -- `AttnWeights::
-//! o_bias` after `wo` (and after `o_scale`, `build_attn`'s order) and
+//! o_bias` after `wo` (and its scale, `build_attn`'s order) and
 //! `MoeWeights::dense_bias` (`frink_moe::DenseBias`) before the
 //! activation and after `down` (`build_ffn`'s) -- filled for exactly
 //! the architectures whose graph creates the tensors, which the module

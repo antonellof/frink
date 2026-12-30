@@ -10,13 +10,15 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice};
+use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
+use std::ptr::NonNull;
 
+use crate::dispatch::dispatch_counted;
 use crate::few_row::{id_path, IdOp, IdPath};
 use crate::gpu::{
     encode_moe_down_id, encode_moe_matvec_id, encode_mul_mm_id, encode_mul_mm_id_f16,
-    moe_row_blocks, moe_x_stride, mul_mm_id_f16_meta, mul_mm_id_meta, MetalError, MoePackedQ4,
-    MoePackedResident,
+    ensure_pipeline, memory_barrier_resources, moe_row_blocks, moe_x_stride, mul_mm_id_f16_meta,
+    mul_mm_id_meta, MetalError, MoePackedQ4, MoePackedResident,
 };
 use crate::moe_ids::IdsBinding;
 
@@ -117,7 +119,7 @@ pub(crate) fn encode_id_plane(
         meta.map(|(name, _, _)| name)
             .ok_or(MetalError::NoMoeIdKernel(kind))
     };
-    match feed {
+    let encoded = match feed {
         Feed::GemmHalf(x) | Feed::GemmF32(x) => {
             let (encode, name) = match feed {
                 Feed::GemmHalf(_) => (
@@ -186,7 +188,96 @@ pub(crate) fn encode_id_plane(
                 )
             }
         }
+    };
+    encoded?;
+    let ids = IdsBinding::whole(slots.ids);
+    encode_plane_scale(enc, device, packed, plane, out, ids, n_slots)
+}
+
+/// The most experts a scaled plane may have: their values are copied into
+/// the encoder, which takes 4 KiB. ggml-metal's `mul_mm_id` stops at the
+/// same count.
+pub const MAX_SCALED_EXPERTS: usize = 1024;
+
+const PLANE_SCALE_MSL: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// ggml `kernel_mul_mat_scale` for GGML_OP_MUL_MAT_ID: slot `pos.y` holds
+// `rows` outputs of expert `ids[pos.y]`.
+kernel void moe_plane_scale(
+    device float* y [[buffer(0)]],
+    constant float* scale [[buffer(1)]],
+    device const int* ids [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    uint2 pos [[thread_position_in_grid]]
+) {
+    if (pos.x < rows) {
+        y[pos.y * rows + pos.x] *= scale[ids[pos.y]];
     }
+}
+"#;
+
+/// Multiplies each slot of `out`, which a routed product of `plane` was
+/// just encoded into, by its expert's scale. Nothing for a plane without
+/// scales. Every encoder of a [`MoePackedQ4`] plane ends here.
+pub(crate) fn encode_plane_scale(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    packed: &MoePackedQ4<'_>,
+    plane: Plane,
+    out: &Buf,
+    ids: IdsBinding<'_>,
+    n_slots: usize,
+) -> Result<(), MetalError> {
+    let (scales, rows) = match plane {
+        Plane::Gate => (packed.scales.gate, packed.ffn_rows),
+        Plane::Up => (packed.scales.up, packed.ffn_rows),
+        Plane::Down => (packed.scales.down, packed.hidden_rows),
+    };
+    let Some(scales) = scales else {
+        return Ok(());
+    };
+    if scales.len() != packed.n_experts || scales.len() > MAX_SCALED_EXPERTS {
+        return Err(MetalError::Unsupported("one scale an expert, 1024 at most"));
+    }
+    memory_barrier_resources(enc, &[out]);
+    let pipe = ensure_pipeline(device, PLANE_SCALE_MSL, "moe_plane_scale")?;
+    enc.setComputePipelineState(&pipe.0);
+    // SAFETY: the buffers outlive the command buffer (it retains them),
+    // `ids` holds `n_slots` ids below `n_experts` and `out` a row of
+    // `rows` each, which the product before this wrote; `setBytes` copies
+    // the scales and the count before returning.
+    unsafe {
+        enc.setBuffer_offset_atIndex(Some(out), 0, 0);
+        enc.setBytes_length_atIndex(
+            NonNull::new(scales.as_ptr() as *mut _).unwrap(),
+            std::mem::size_of_val(scales),
+            1,
+        );
+        enc.setBuffer_offset_atIndex(Some(ids.buf), ids.offset, 2);
+        let mut rows_u = rows as u32;
+        enc.setBytes_length_atIndex(
+            NonNull::new(&mut rows_u as *mut u32 as *mut _).unwrap(),
+            4,
+            3,
+        );
+    }
+    const TG: usize = 256;
+    dispatch_counted(
+        enc,
+        MTLSize {
+            width: rows.div_ceil(TG),
+            height: n_slots,
+            depth: 1,
+        },
+        MTLSize {
+            width: TG,
+            height: 1,
+            depth: 1,
+        },
+    );
+    Ok(())
 }
 
 #[cfg(test)]

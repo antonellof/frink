@@ -29,6 +29,7 @@ fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
         QuantKind::Q1_0,
         QuantKind::Q2_0,
         QuantKind::Tq2_0,
+        QuantKind::Nvfp4,
     ];
     #[cfg(target_arch = "x86_64")]
     {
@@ -53,6 +54,7 @@ fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
                 QuantKind::Q1_0,
                 QuantKind::Q2_0,
                 QuantKind::Tq2_0,
+                QuantKind::Nvfp4,
             ];
             if std::arch::is_aarch64_feature_detected!("i8mm") {
                 return Some((ggml_vectors::AARCH64_I8MM, arm));
@@ -66,12 +68,17 @@ fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
 }
 
 fn matrix(c: &Case, kind: QuantKind) -> WeightMatrix {
-    WeightMatrix::Quantized {
+    let m = WeightMatrix::Quantized {
         data: WeightBytes::Owned(c.weight.clone()),
         rows: c.rows,
         cols: c.cols,
         kind,
+    };
+    // `nvfp4`, whose cases ran through `ggml_mul_mat_ext`.
+    if c.scale != 1.0 {
+        return m.scaled(c.scale);
     }
+    m
 }
 
 fn check(c: &Case, how: &str, got: &[f32]) {

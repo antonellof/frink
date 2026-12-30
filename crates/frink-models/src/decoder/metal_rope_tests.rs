@@ -432,11 +432,10 @@ fn a_layer_loop_keeps_the_model_off_every_fused_metal_path() {
 }
 
 /// Talkie's facts keep the model off every fused Metal path: the
-/// skip stream and the per-head scalar QK gain through the model
-/// predicate, and a projection gain on a layer through the
-/// exhaustive destructure and the dense-FFN predicate
-/// (`crate::skip_stream`, `crate::weight_scales`). Only reachable in
-/// a `--features metal` build.
+/// skip stream (`crate::skip_stream`) and the per-head scalar QK gain
+/// through the model predicate. Its projection gains do not: a launch
+/// carries them (`crate::weight_scales`). Only reachable in a
+/// `--features metal` build.
 #[test]
 fn talkie_s_facts_keep_the_model_off_every_fused_metal_path() {
     let plain = plain_config_with_metal_view();
@@ -453,22 +452,13 @@ fn talkie_s_facts_keep_the_model_off_every_fused_metal_path() {
 
     let mut d = Decoder::new_random_small(plain.clone(), 1, 32);
     assert!(d.metal_attn_view(&d.layers[0]).is_some());
-    d.layers[0].attn.o_scale = Some(1.5);
-    assert!(d.metal_attn_view(&d.layers[0]).is_none());
-
-    let mut d = Decoder::new_random_small(plain.clone(), 1, 32);
-    assert!(Decoder::metal_prefill_dense_layer_eligible(
-        &d.layers[0],
-        &plain,
-        false
-    ));
-    d.layers[0].moe.down_scale = Some(0.5);
-    assert!(!Decoder::metal_prefill_dense_layer_eligible(
-        &d.layers[0],
-        &plain,
-        false
-    ));
-    assert!(!Decoder::layer_supports_metal_dense_ffn(&d.layers[0]));
+    let zero = || frink_core::Tensor::zeros(vec![1, 1]);
+    let empty = || frink_core::WeightMatrix::F32(zero());
+    let o = &mut d.layers[0].attn.o_proj;
+    *o = std::mem::replace(o, empty()).scaled(1.5);
+    assert!(d.metal_attn_view(&d.layers[0]).is_some());
+    let launch = Decoder::metal_matvec_launch(&d.layers[0].attn.o_proj);
+    assert_eq!(launch.expect("an f32 matvec").scale, Some(1.5));
 }
 
 fn plain_config_with_metal_view() -> ModelConfig {

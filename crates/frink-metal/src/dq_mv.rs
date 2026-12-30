@@ -1,5 +1,5 @@
-//! Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0 on Metal: the decode matvec built on each
-//! kind's GEMM dequant functor, so the functor is the kind's only
+//! Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0, TQ2_0 and NVFP4 on Metal: the decode matvec
+//! built on each kind's GEMM dequant functor, so the functor is the kind's only
 //! dequant (#405).
 //!
 //! - `Q4_1Dequant` and `Q5_1Dequant` (below) are `Q4_0Dequant` and
@@ -14,6 +14,8 @@
 //! - `Q1_0Dequant`, `Q2_0Dequant` and `TQ2_0Dequant` (below) are
 //!   ggml-metal's `dequantize_q1_0`, `dequantize_q2_0` and
 //!   `dequantize_tq2_0`: `code * d`, exact in f32 and in half.
+//! - `NVFP4Dequant` (below) is ggml-metal's `dequantize_nvfp4`: MXFP4's
+//!   code times a UE4M3 scale, exact in f32 and in half too.
 //!
 //! The functor is what the simdgroup GEMM (f32 and f16 activations),
 //! `mul_mm_id` and the embedding gather instantiate (through
@@ -143,6 +145,30 @@ struct TQ2_0Dequant {
         }
     }
 };
+
+// ggml `NVFP4` (`uchar d[4]; uchar qs[32]`, 64 weights): sub-block `il`
+// is eight bytes, the low nibbles then the high, times the UE4M3
+// (4 exponent bits, 3 of mantissa, 0x7F read as zero) scale `d[il]`.
+constant float nvfp4_codes[16] = {
+    0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, -0.f, -.5f, -1.f, -1.5f, -2.f, -3.f, -4.f, -6.f
+};
+struct NVFP4Dequant {
+    static constexpr constant short NL = 4;
+    static constexpr constant short BLOCK_BYTES = 36;
+    static inline float ue4m3(uchar x) {
+        const uint e = (x >> 3) & 0xF;
+        const uint m = x & 7;
+        if ((x & 0x7F) == 0x7F) return 0.f;
+        return e == 0 ? float(m) / 512.f : as_type<float>(((e + 120) << 23) | (m << 20));
+    }
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        const float d = ue4m3(xb[il]);
+        device const uchar* qs = xb + 4 + 8 * il;
+        for (short i = 0; i < 16; ++i) {
+            reg[i / 4][i % 4] = d * nvfp4_codes[(qs[i % 8] >> (4 * (i / 8))) & 0xF];
+        }
+    }
+};
 "#;
 
 /// The matvec body over any 16-value functor. `table` is the id
@@ -244,6 +270,7 @@ gen_launchers! {
     "Q1_0", launch_q1_0_matvec, launch_q1_0_mul_mm_sg;
     "Q2_0", launch_q2_0_matvec, launch_q2_0_mul_mm_sg;
     "TQ2_0", launch_tq2_0_matvec, launch_tq2_0_mul_mm_sg;
+    "NVFP4", launch_nvfp4_matvec, launch_nvfp4_mul_mm_sg;
 }
 
 /// Test blocks of `name`: random quant bytes with each `half` field
@@ -265,6 +292,8 @@ pub(crate) fn test_blocks(name: &str, seed: u32, n_blocks: usize) -> Vec<u8> {
             }
             "Q1_0" | "Q2_0" => w[at..at + 2].copy_from_slice(&h(d)),
             "TQ2_0" => w[at + 64..at + 66].copy_from_slice(&h(d)),
+            // UE4M3 from 1/32 to 1/2.
+            "NVFP4" => w[at..at + 4].iter_mut().for_each(|d| *d = 0x10 + *d % 0x20),
             "TQ1_0" => w[at + 52..at + 54].copy_from_slice(&h(d)),
             other => panic!("{other}"),
         }
