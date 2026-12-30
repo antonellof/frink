@@ -153,7 +153,10 @@ mod tests {
             assert_eq!(line(words, &[]).forward, ["-c", "64"], "{words}");
         }
         // A value may look like an option.
-        assert_eq!(line("start pi -ngl -1", &[]).forward, ["-ngl", "-1"]);
+        assert_eq!(
+            line("start pi --threads-http -1", &[]).forward,
+            ["--threads-http", "-1"]
+        );
     }
 
     /// `frink serve` reads these, so the command that starts it does.

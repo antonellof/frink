@@ -14,7 +14,7 @@ export function StartCard({ base, model, hasKey }: { base: string; model: string
       <CardBody className="space-y-3">
         <p className="text-xs text-faint">
           Run one of these in your project's folder, in a terminal on this computer. It opens the
-          agent on {model} and leaves your own settings as they are.
+          agent on the loaded model, <code className="font-mono">{model}</code>, and leaves your own settings as they are.
           {hasKey ? (
             <>
               {" "}
@@ -29,7 +29,7 @@ export function StartCard({ base, model, hasKey }: { base: string; model: string
               <code className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-line bg-sunken px-3 py-1.5 font-mono text-code">
                 {command}
               </code>
-              <CopyButton getText={() => command} label={`Copy the command for ${name}`} showLabel />
+              <CopyButton getText={() => command} label={`Copy the command for ${name}`} />
             </li>
           ))}
         </ul>
