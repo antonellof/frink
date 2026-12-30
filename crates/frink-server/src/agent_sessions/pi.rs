@@ -6,19 +6,32 @@
 //! which arrives here as an `extension_ui_request`.
 //!
 //! The flags leave nothing else loaded that runs code: no extension of the
-//! user's or the project's, no MCP server, no skill. `AGENTS.md` and
-//! `CLAUDE.md` are read, and are text to the model like any other.
+//! user's or the project's, no MCP server, no skill. pi does not look for
+//! `AGENTS.md` and its like either, since it would follow links and go
+//! through the folders above: the server reads the project's
+//! ([`super::instructions`]) and hands it over as a file.
+//!
+//! That a tool waits for its answer rests on what pi does with an
+//! extension. So only versions that were tried are accepted, and a tool
+//! that ran without a yes ends the session.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::instructions;
 use super::protocol::{Heard, Opened, Opening, Protocol, Question, Wire};
 use crate::agents::{pi as shared, Launch, SessionFile};
 
 const GATE: &str = "frink-gate.ts";
 /// Where pi keeps the conversation, in the session's own folder.
 const KEPT: &str = "pi";
+/// The project's own text for agents.
+const SAID: &str = "instructions.md";
+/// The versions these flags and the extension were tried with, by hand: a
+/// tool that is refused does not run, and the folder's files stay unread.
+const TRIED: &[&str] = &["1.10.0"];
 const TOOLS: &[&str] = &["read", "bash", "edit", "write"];
 
 pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
@@ -36,6 +49,7 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
         "--no-skills",
         "--no-prompt-templates",
         "--no-themes",
+        "--no-context-files",
         "--offline",
         "--tools",
         &TOOLS.join(","),
@@ -59,19 +73,35 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
             args.extend(["--session".into(), text(&file)?]);
         }
     }
+    let project = instructions::of(opening.folder);
+    let mut files = vec![];
+    if let Some(contents) = project.text {
+        // By its path: pi takes a text that is the name of a file for that
+        // file, and the folder's files have the names it wants.
+        args.extend([
+            "--append-system-prompt".into(),
+            text(&opening.dir.join(SAID))?,
+        ]);
+        files.push(SessionFile {
+            name: SAID,
+            contents,
+        });
+    }
     let known = json!({"nonce": opening.nonce, "provider": shared::provider(opening.target)});
+    files.push(SessionFile {
+        name: GATE,
+        contents: include_str!("pi/gate.ts").replace("__FRINK__", &known.to_string()),
+    });
     Ok(Opened {
         launch: Launch {
             program: "pi",
             args,
             env: shared::environment(opening.target),
             env_remove: Vec::new(),
-            files: vec![SessionFile {
-                name: GATE,
-                contents: include_str!("pi/gate.ts").replace("__FRINK__", &known.to_string()),
-            }],
+            files,
         },
         continued,
+        notices: project.notices,
         protocol: Box::new(Pi {
             nonce: opening.nonce.to_string(),
             folder: opening.folder.to_path_buf(),
@@ -79,6 +109,8 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
             greeted: false,
             resume: None,
             ready: false,
+            asked: HashMap::new(),
+            allowed: HashSet::new(),
         }),
     })
 }
@@ -101,6 +133,10 @@ struct Pi {
     greeted: bool,
     resume: Option<String>,
     ready: bool,
+    /// The tool call of each question that has no answer yet.
+    asked: HashMap<String, String>,
+    /// The calls that may run, until they have ended.
+    allowed: HashSet<String>,
 }
 
 fn line(value: Value) -> Vec<Wire> {
@@ -117,6 +153,9 @@ impl Protocol for Pi {
     }
 
     fn answer(&mut self, key: &str, yes: bool) -> Vec<Wire> {
+        if let Some(call) = self.asked.remove(key).filter(|_| yes) {
+            self.allowed.insert(call);
+        }
         line(json!({"type": "extension_ui_response", "id": key, "confirmed": yes}))
     }
 
@@ -146,12 +185,24 @@ impl Protocol for Pi {
                 tool: str_of(&said, "toolName").into(),
                 input: said["args"].clone(),
             }],
-            "tool_execution_end" => vec![Heard::ToolEnded {
-                call: str_of(&said, "toolCallId").into(),
-                output: output(&said["result"]),
+            "tool_execution_update" => {
+                self.may_run(&said)?;
+                Vec::new()
+            }
+            "tool_execution_end" => {
                 // Anything but a plain `true` counts as having run.
-                failed: said["isError"] == true,
-            }],
+                let failed = said["isError"] == true;
+                if !failed {
+                    self.may_run(&said)?;
+                }
+                let call = str_of(&said, "toolCallId");
+                self.allowed.remove(call);
+                vec![Heard::ToolEnded {
+                    call: call.into(),
+                    output: output(&said["result"]),
+                    failed,
+                }]
+            }
             "compaction_start" => vec![Heard::Notice(
                 "The conversation is getting long. pi is making a summary of its start.".into(),
             )],
@@ -164,7 +215,8 @@ impl Protocol for Pi {
             }],
             _ => Vec::new(),
         };
-        if !self.ready && heard.iter().any(|h| !matches!(h, Heard::Ready { .. })) {
+        let early = |h: &Heard| matches!(h, Heard::Ready { .. } | Heard::Child(_));
+        if !self.ready && !heard.iter().all(early) {
             return Err(format!("pi sent {kind:?} before it had reported in"));
         }
         Ok(heard)
@@ -172,6 +224,17 @@ impl Protocol for Pi {
 }
 
 impl Pi {
+    /// An error when a tool ran that nobody had allowed.
+    fn may_run(&self, said: &Value) -> Result<(), String> {
+        if self.allowed.contains(str_of(said, "toolCallId")) {
+            return Ok(());
+        }
+        Err(format!(
+            "pi ran the tool {:?} without waiting for an answer",
+            str_of(said, "toolName")
+        ))
+    }
+
     fn response(&mut self, said: &Value) -> Result<Vec<Heard>, String> {
         let failed = said["success"] != true;
         match str_of(said, "command") {
@@ -207,15 +270,26 @@ impl Pi {
                 self.hello(str_of(said, "statusText"))?;
                 Ok(self.is_ready())
             }
+            ("setStatus", "frink-child", _) => {
+                let child: Value =
+                    serde_json::from_str(str_of(said, "statusText")).unwrap_or_default();
+                let pid = child["pid"].as_i64().and_then(|pid| pid.try_into().ok());
+                match pid.filter(|_| child["nonce"] == self.nonce) {
+                    Some(pid) => Ok(vec![Heard::Child(pid)]),
+                    None => Err("pi named a process in a way that cannot be read".into()),
+                }
+            }
             ("confirm", _, "frink-ask") => {
                 let asked: Value = serde_json::from_str(str_of(said, "message"))
                     .map_err(|_| "pi asked a question that cannot be read")?;
                 if asked["nonce"] != self.nonce {
                     return Err("pi asked a question that is not from our extension".into());
                 }
+                let (key, call) = (str_of(said, "id"), str_of(&asked, "call"));
+                self.asked.insert(key.into(), call.into());
                 Ok(vec![Heard::Asks(Question {
-                    key: str_of(said, "id").into(),
-                    call: str_of(&asked, "call").into(),
+                    key: key.into(),
+                    call: call.into(),
                     tool: str_of(&asked, "tool").into(),
                     input: asked["input"].clone(),
                     real: asked["real"].as_str().map(PathBuf::from),
@@ -243,6 +317,14 @@ impl Pi {
         wanted.sort_unstable();
         if hello["nonce"] != self.nonce {
             return Err("pi reported in with another start's word".into());
+        }
+        let version = str_of(&hello, "version");
+        if !TRIED.contains(&version) {
+            return Err(format!(
+                "this is pi {version:?}, and agent sessions were tried with {} only. Install \
+                 that one, or a newer frink",
+                TRIED.join(", ")
+            ));
         }
         if tools != wanted {
             return Err(format!(

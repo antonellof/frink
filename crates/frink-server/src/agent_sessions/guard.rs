@@ -26,8 +26,10 @@ use crate::{admin::json_error, AppState};
 /// Where Studio's own development server puts it.
 const STUDIO: &[&str] = &["http://localhost:5173", "http://127.0.0.1:5173"];
 
-/// The origins a page may have: Studio's usual ones, and those that
-/// `FRINK_CORS_ORIGINS` names.
+/// The origins a page may have: Studio's usual ones, and those on this
+/// machine that `FRINK_CORS_ORIGINS` names. That variable also opens the
+/// model's routes to other sites, which is no reason to let them run
+/// programs or to send them the secret.
 pub(super) fn origins(cors: Option<&str>) -> Result<Vec<String>, String> {
     let named = match cors {
         None => Vec::new(),
@@ -35,8 +37,26 @@ pub(super) fn origins(cors: Option<&str>) -> Result<Vec<String>, String> {
     };
     let named = named
         .iter()
-        .filter_map(|o| o.to_str().ok().map(str::to_string));
+        .filter_map(|o| o.to_str().ok().map(str::to_string))
+        .filter(|origin| is_here(origin));
     Ok(named.chain(STUDIO.iter().map(|o| o.to_string())).collect())
+}
+
+/// Whether `origin` is on this machine, and is nothing but an origin.
+fn is_here(origin: &str) -> bool {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    let Some(rest) = rest else { return false };
+    let host = match rest.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        _ => rest,
+    };
+    let v4 = |host: &str| {
+        host.parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    };
+    host == "localhost" || host == "[::1]" || v4(host)
 }
 
 /// Why a request is refused, if it is.
@@ -77,6 +97,13 @@ impl Refusal {
                      only 127.0.0.1, localhost and [::1] with the server's own port will do"
                 ),
                 "agents_host",
+            ),
+            Refusal::Origin(origin) if !is_here(origin) => (
+                format!(
+                    "the page is on {origin:?}, and only a page on this machine (localhost, \
+                     127.0.0.1 or [::1]) may use agent sessions"
+                ),
+                "agents_origin",
             ),
             Refusal::Origin(origin) => (
                 format!(
@@ -213,11 +240,42 @@ mod tests {
     }
 
     #[test]
+    fn a_page_elsewhere_is_never_one_of_ours_nor_in_the_link() {
+        for here in [
+            "http://localhost:4173",
+            "https://localhost",
+            "http://127.0.0.2:80",
+            "http://[::1]:3000",
+        ] {
+            assert_eq!(origins(Some(here)).unwrap()[0], here);
+        }
+        for elsewhere in [
+            "https://studio.example",
+            "http://localhost.evil.example:5173",
+            "http://localhost@evil.example",
+            "http://localhost:80@evil.example",
+            "http://localhost:80/x",
+            "http://127.0.0.1.evil.example",
+            "http://192.168.1.2:5173",
+            "http://0.0.0.0:5173",
+            "localhost:5173",
+            "null",
+        ] {
+            assert_eq!(origins(Some(elsewhere)).unwrap(), STUDIO, "{elsewhere}");
+        }
+        let cors = Some("https://studio.example,http://127.0.0.1:4173".into());
+        let (sessions, _) = crate::agent_sessions::tests::manager("elsewhere", |s| s.cors = cors);
+        assert_eq!(sessions.origins()[0], "http://127.0.0.1:4173");
+    }
+
+    #[test]
     fn another_studio_is_named_with_the_cors_option_and_the_refusal_says_so() {
         let ours = origins(Some("http://127.0.0.1:4173")).unwrap();
         assert!(ours.iter().any(|o| o == "http://127.0.0.1:4173"));
         assert!(ours.iter().any(|o| o == "http://localhost:5173"));
         assert!(origins(Some("*")).is_err());
+        let (said, _) = Refusal::Origin("https://a.example".into()).say();
+        assert!(!said.contains("cors") && said.contains("this machine"));
         let (said, _) = Refusal::Origin("http://127.0.0.1:4173".into()).say();
         assert!(
             said.contains("--cors-origins http://127.0.0.1:4173"),

@@ -152,6 +152,17 @@ impl KeyRing {
             .map(|(_, c)| *c)
     }
 
+    /// The limit of a request that is let in with `presented`. A guest gets
+    /// the lowest that any key has, and 0 when none has one. So does a word
+    /// that is no key: a guest may leave while its request is on the way.
+    pub(crate) fn limit_of(&self, presented: Option<&str>) -> PriorityCap {
+        let own = presented.and_then(|key| self.cap_of(key));
+        own.unwrap_or_else(|| {
+            let lowest = self.keys.iter().filter_map(|(_, cap)| cap.0).min();
+            PriorityCap(Some(lowest.unwrap_or(0)))
+        })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.keys.len()
     }
@@ -222,6 +233,27 @@ mod tests {
             assert!(ring.cap_of(key).is_some(), "{key}");
         }
         assert_eq!(row_from_file("# only a comment\n"), "");
+    }
+
+    #[test]
+    fn a_guest_never_gets_ahead_of_a_key() {
+        for (caps, most) in [
+            (None, 0),
+            (Some(","), 0),
+            (Some("5,"), 5),
+            (Some("7,-3"), -3),
+        ] {
+            let ring = Arc::new(ring("a,b", caps));
+            let guest = ring.admit_guest("word".into());
+            let limit = ring.limit_of(Some(guest.word()));
+            assert_eq!(limit, PriorityCap::at(most), "{caps:?}");
+            assert!(limit.admit(Some(999_999)).is_err());
+            drop(guest);
+            assert_eq!(ring.limit_of(Some("word")), limit, "it has just left");
+        }
+        let ring = ring("a,b", Some("5,"));
+        assert_eq!(ring.limit_of(Some("a")), PriorityCap::at(5));
+        assert_eq!(ring.limit_of(Some("b")), PriorityCap::NONE);
     }
 
     #[test]

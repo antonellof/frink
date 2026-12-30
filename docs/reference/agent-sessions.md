@@ -34,12 +34,18 @@ the key):
 | | |
 |---|---|
 | `Host` | `127.0.0.1`, `localhost` or `[::1]`, with the server's port |
-| `Origin` | `http://localhost:5173`, `http://127.0.0.1:5173`, or one that `--cors-origins` names. A `GET` may leave it out |
+| `Origin` | `http://localhost:5173`, `http://127.0.0.1:5173`, or one on this machine that `--cors-origins` names. A `GET` may leave it out |
 | `x-frink-agents` | The secret, which is the part of the link after `#agents=` |
 | `FRINK_API_KEY` | When the server has one. It does not stand for the secret |
 
 A Studio on another port, also behind its own proxy, needs `--cors-origins` with its
-address. The link then points to it.
+address. The link then points to the first one named. Only pages on this machine count
+(`localhost`, `127.0.0.1` and its like, `[::1]`): another site that `--cors-origins` names
+may use the model, but not these routes, and is never in the link.
+
+The link goes to whatever answers on that port. If other people have accounts on this
+machine, start Studio before you open the link, and make sure that it is yours: when nothing
+listens on the port, another user can, and would get the secret.
 
 ## Questions
 
@@ -47,8 +53,15 @@ An agent reads files inside the session's folder without asking. Everything else
 your answer: each command, each change to a file, and a read outside the folder or through
 a link that leaves it. There is no "always".
 
-- The question shows all of what will run. A character that is invisible or that moves the
-  text around it stands as its number: `⟦U+202E⟧`.
+- The question shows all of what will run. A character that is not drawn, a control character
+  and a mark that moves the text around it stand as their number: `⟦U+202E⟧`. In commands
+  and paths, letters of right-to-left scripts do too, since they change the order in which
+  the rest is drawn. In the text of a file they are left as they are, so a line that mixes
+  directions may look as if it were in another order. Letters that look like others are not
+  marked.
+- An edit replaces the text that the question shows. If the file does not hold exactly that
+  text, the edit is refused without a question and the agent is told to read the file again.
+  For a file outside the folder this is checked after your answer.
 - An answer is good once, for one question. If a path leads elsewhere by the time you say
   yes, the call does not run.
 - The answer is no after 10 minutes, after 30 seconds without a page on the session, when
@@ -59,13 +72,21 @@ a link that leaves it. There is no "always".
 
 There is no sandbox. A command you allow runs as you, with your files and your network. It
 can read what you can read and call the server's other routes. While it runs it can swap a
-file for a link just after a later call was checked. A program it detaches from the session
-ends neither with the session nor with the server.
+file for a link just after a later call was checked.
+
+What a command leaves running ends with the session: the server follows the process groups
+that the agent's program and its commands make. Out of its reach are
+
+- a program that makes a group of its own and whose parent ends, both within half a second,
+- one that runs as another user, as with `sudo`,
+- one that something else starts for the command, such as `at`, `launchctl`, `systemd-run`
+  or Docker,
+- what runs in the background when the server itself is killed at once (`SIGKILL`).
 
 A project you do not trust can
 
-- tell the model what to do: `AGENTS.md` and `CLAUDE.md` are given to it as text, and so is
-  each file it reads. It may then ask for something harmful, and your answer decides;
+- tell the model what to do: its `AGENTS.md` is given to it as text, and so is each file it
+  reads. It may then ask for something harmful, and your answer decides;
 - have its own files read without a question, private ones in the folder included;
 - hold scripts that a harmless-looking command runs, such as `make` or `npm test`.
 
@@ -78,22 +99,31 @@ Of the server's environment only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LA
 included. Entries of `PATH` that are not absolute are left out. If the project's commands
 need a variable, put it in a file the project reads.
 
-The agent's program is the one in the server's `PATH`. Your own settings of the agent, in
-your home folder, still apply.
+The model is given the first of `AGENTS.override.md`, `AGENTS.md` and `CLAUDE.md` that is in
+the session's folder, by the server. It must be a real file there, of text and of at most 64
+KiB. A link is not followed, and the history says so. Files in the folders above, and the
+one in the agent's own folder in your home, are not used.
+
+The agent's program is the one in the server's `PATH`. Your other settings of the agent, in
+your home folder, still apply. pi's `APPEND_SYSTEM.md` does only when the project has no
+file of the above.
 
 With `FRINK_API_KEY` set, the agent does not get the key. It gets a word of its own that
-opens `POST /v1/chat/completions` and `GET /v1/models`, until its program ends.
+opens `POST /v1/chat/completions` and `GET /v1/models`, until its program ends. The highest
+`priority` it may ask for is the lowest limit in `FRINK_API_KEY_MAX_PRIORITY`, or 0.
 
 pi runs with
 
 ```
 --mode rpc --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates
---no-themes --offline --tools read,bash,edit,write
+--no-themes --no-context-files --offline --tools read,bash,edit,write
 ```
 
 and one extension of ours, which holds each tool call back until it is answered. The
 session ends if that extension has not reported in, with these four tools and no other,
-before the first message.
+before the first message. It also ends when a tool ran that had no yes.
+
+Only pi 1.10.0 is accepted, the version this was tried with. Another one is refused by name.
 
 ## Routes
 
@@ -146,4 +176,5 @@ A session is a folder, `agents/<id>/` in the cache (`FRINK_CACHE`, `~/.cache/fri
 only you can open. It has `session.json`, `events.jsonl` and the agent's own files. It stays
 until you delete the session.
 
-When the server stops, by Ctrl-C too, it ends the agents' programs and what they started.
+When the server stops, by Ctrl-C too, it ends the agents' programs and
+[what they started](#what-this-does-not-protect-from).

@@ -243,6 +243,35 @@ async fn with_a_key_both_are_needed_and_a_guest_gets_the_model_alone() {
 }
 
 #[tokio::test]
+async fn an_agent_does_not_get_ahead_of_the_servers_keys() {
+    let keys = Arc::new(KeyRing::parse(Some("k,l"), Some("5,")).unwrap().unwrap());
+    let cache = ResponseCache::new(10, Duration::from_secs(60));
+    let mut state = test_state(test_model_full_byte_vocab(), cache);
+    state.api_keys = Some(Arc::clone(&keys));
+    let app = test_app_with_state(Arc::new(state));
+    let _guest = keys.admit_guest("word".into());
+    let ask = async |key: &str, priority: i32| {
+        let body = serde_json::json!({"model": "test-model", "max_tokens": 1,
+            "messages": [{"role": "user", "content": "a"}], "priority": priority});
+        let request = Request::post(frink_api::routes::V1_CHAT_COMPLETIONS)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {key}"))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        let status = answer.status().as_u16();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    let (status, said) = ask("word", 999_999).await;
+    assert!(status == 400 && said.contains("at most 5"), "{said}");
+    for (key, priority) in [("word", 5), ("l", 999_999)] {
+        let (status, said) = ask(key, priority).await;
+        assert_eq!(status, 200, "{said}");
+    }
+}
+
+#[tokio::test]
 async fn only_so_many_pages_follow_one_session() {
     let page = page("followers", |s| s.bounds.followers = 2);
     let id = page.start("Hello").await;

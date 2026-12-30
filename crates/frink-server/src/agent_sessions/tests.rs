@@ -247,7 +247,7 @@ async fn the_program_gets_these_arguments_and_nothing_of_the_servers() {
     let dir = dir.display();
     let wanted = format!(
         "--mode rpc --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates \
-         --no-themes --offline --tools read,bash,edit,write --session-dir {dir}/pi \
+         --no-themes --no-context-files --offline --tools read,bash,edit,write --session-dir {dir}/pi \
          -e {dir}/frink-gate.ts --provider frink --model small"
     );
     let args = rig.left("args").unwrap();
@@ -480,7 +480,29 @@ fn alive(pid: &str) -> bool {
     status.unwrap().success()
 }
 
-/// Also what the program had started, though it ignores the signal.
+impl Rig {
+    /// The number of the process that the fake pi has left running.
+    async fn child(&self, id: &str) -> String {
+        let child = self.until(id, |_| self.left("child").filter(|c| c.ends_with('\n')));
+        let child = child.await;
+        assert!(alive(&child));
+        child
+    }
+}
+
+/// The kernel may take a moment to be done with it.
+async fn is_gone(pid: &str) -> bool {
+    for _ in 0..500 {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// Also what a command had left in the background, in a group of its own
+/// and though it ignores the signal.
 #[tokio::test]
 async fn a_server_that_stops_leaves_nothing_running() {
     let rig = rig("closes", |s| {
@@ -491,26 +513,90 @@ async fn a_server_that_stops_leaves_nothing_running() {
     rig.asked(&asking, 1).await;
     let id = rig.start("CHILD").await;
     rig.turns(&id, 1).await;
-    let child = rig.until(&id, |_| rig.left("child").filter(|c| c.ends_with('\n')));
-    let child = child.await;
-    assert!(alive(&child));
+    let child = rig.child(&id).await;
     rig.sessions.close().await;
     for id in [&asking, &id] {
         assert_eq!(rig.ended(id).await.0, "The server was stopped.");
     }
     assert_eq!(answers(&rig.events(&asking)), [(false, AnsweredBy::Ended)]);
-    // The kernel may take a moment to be done with it.
-    for _ in 0..500 {
-        if !alive(&child) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(!alive(&child) && rig.left("ran").is_none());
+    assert!(is_gone(&child).await && rig.left("ran").is_none());
     assert_eq!(
         rig.try_start("Hello").await.unwrap_err().kind,
         "agents_closed"
     );
+}
+
+/// By a look at the process table alone, and after the program was killed.
+#[tokio::test]
+async fn a_program_that_is_killed_takes_its_commands_along() {
+    let rig = rig("killed", |s| {
+        s.bounds.end_within = Duration::from_millis(500)
+    });
+    let id = rig.start("KILLED").await;
+    let child = rig.child(&id).await;
+    assert_eq!(rig.ended(&id).await.0, "The program ended by itself.");
+    assert!(is_gone(&child).await);
+}
+
+/// A session that is lost without its end, as when a test fails.
+#[tokio::test]
+async fn a_session_that_is_dropped_takes_its_commands_along() {
+    let root = scratch("dropped");
+    let file = root.join("child");
+    let script = format!(
+        "perl -MPOSIX=setsid -e 'setsid; exec \"sleep\", \"60\"' & echo $! > '{}'; wait",
+        file.display()
+    );
+    let args = ["-c".to_string(), script];
+    let env = [("PATH".into(), "/usr/bin:/bin".into())];
+    let mut program =
+        process::Process::start(Path::new("/bin/sh"), &args, &env, &root, 100).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    program.look();
+    let child = std::fs::read_to_string(file).unwrap();
+    assert!(alive(&child));
+    drop(program);
+    assert!(is_gone(&child).await);
+}
+
+#[tokio::test]
+async fn a_tool_that_nobody_allowed_ends_the_session_and_it_says_why() {
+    let rig = rig("unasked", |_| {});
+    let id = rig.start("UNASKED").await;
+    let (reason, ..) = rig.ended(&id).await;
+    assert!(
+        reason.contains("\"bash\" without waiting for an answer"),
+        "{reason}"
+    );
+}
+
+/// The project's own instructions are handed over by the server, as text
+/// that no name of a file in the folder can stand for.
+#[tokio::test]
+async fn the_projects_instructions_are_the_folders_own_or_left_out() {
+    let rig = rig("instructions-sent", |_| {});
+    let app = rig.root.join("app");
+    std::fs::write(rig.root.join("AGENTS.md"), "PRIVATE above").unwrap();
+    std::fs::write(rig.root.join("secret"), "PRIVATE key").unwrap();
+    std::os::unix::fs::symlink("../secret", app.join("AGENTS.override.md")).unwrap();
+    std::fs::write(app.join("AGENTS.md"), "Use tabs").unwrap();
+    let id = rig.start("Hello").await;
+    let events = rig.turns(&id, 1).await;
+    let told = AgentWhat::Notice {
+        text: "The model was not given AGENTS.override.md: it is a link, or no file of exactly \
+               this name."
+            .into(),
+    };
+    assert_eq!(events[2], told);
+    let file = format!("cache/agents/{id}/instructions.md");
+    assert_eq!(
+        rig.left(&file).unwrap(),
+        "The project's AGENTS.md says:\n\nUse tabs"
+    );
+    let args = rig.left("args").unwrap();
+    let path = rig.root.join(&file);
+    assert!(args.contains(&format!("--append-system-prompt\n{}\n", path.display())));
+    assert!(args.contains("--no-context-files\n") && !args.contains("Use tabs"));
 }
 
 #[tokio::test]

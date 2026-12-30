@@ -1,8 +1,8 @@
 //! An agent's process, and all that it starts.
 //!
-//! It leads a process group of its own, so that the end of a session ends
-//! the commands that were started too. One that has left the group (with
-//! `setsid`) is out of reach.
+//! It leads a process group of its own, and [`Kin`] knows the groups that
+//! were made below it. All of them end with the session, however the
+//! program itself ended. What can still escape is listed there.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -14,6 +14,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
+use super::kin::Kin;
+
 /// How much of stderr is kept, from its end.
 const STDERR_BYTES: usize = 8 * 1024;
 /// What a program that has ended may still have in its pipe is read for so
@@ -21,10 +23,15 @@ const STDERR_BYTES: usize = 8 * 1024;
 const REST_WITHIN: Duration = Duration::from_secs(1);
 /// A program that reads nothing for so long is stuck.
 const WRITE_WITHIN: Duration = Duration::from_secs(10);
+/// How often what still runs is looked for at the end.
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// After a SIGKILL there is only the kernel to wait for.
+const KILLED_WITHIN: Duration = Duration::from_secs(1);
 
 pub(super) struct Process {
     child: Child,
-    group: Option<libc::pid_t>,
+    /// `None` once all of them have ended.
+    kin: Option<Kin>,
     stdin: ChildStdin,
     stderr: Arc<Mutex<Vec<u8>>>,
     /// One line, or why there will be no more. Closed at the end of stdout.
@@ -78,7 +85,7 @@ impl Process {
             }
         });
         Ok(Process {
-            group: child.id().and_then(|id| id.try_into().ok()),
+            kin: child.id().and_then(|id| id.try_into().ok()).map(Kin::of),
             child,
             stdin,
             stderr,
@@ -108,30 +115,50 @@ impl Process {
         }
     }
 
-    fn signal(&self, signal: libc::c_int) {
-        if let Some(group) = self.group {
-            // SAFETY: `killpg` takes two integers and touches no memory of
-            // ours. The group was made for this child, so none of the
-            // user's other programs is in it.
-            unsafe { libc::killpg(group, signal) };
+    /// The program has started `pid`, by its own word.
+    pub(super) fn told_of(&mut self, pid: libc::pid_t) {
+        if let Some(kin) = &mut self.kin {
+            kin.told(pid);
         }
     }
 
-    /// Ends the program and its group: asked at first, made to after
-    /// `within`. Its exit code, when it had ended by itself, and the end of
+    /// Looks for what the program has started. To be called now and then.
+    pub(super) fn look(&mut self) {
+        if let Some(kin) = &mut self.kin {
+            kin.look();
+        }
+    }
+
+    /// Ends the program and all it has started: asked at first, made to
+    /// after `within`. Its exit code, when it had ended by itself, and the end of
     /// what it wrote to stderr.
     pub(super) async fn end(mut self, within: Duration) -> (Option<i32>, String) {
         // One that has closed its stdout is about to end.
         let before = tokio::time::timeout(Duration::from_millis(200), self.child.wait());
         let before = before.await.ok().and_then(Result::ok);
-        self.signal(libc::SIGTERM);
-        if before.is_none() {
-            let _ = tokio::time::timeout(within, self.child.wait()).await;
+        if let Some(mut kin) = self.kin.take() {
+            kin.signal(libc::SIGTERM);
+            let gone = async {
+                let _ = self.child.wait().await;
+                while kin.left() {
+                    tokio::time::sleep(LOOK_EVERY).await;
+                }
+            };
+            if tokio::time::timeout(within, gone).await.is_err() {
+                // Again each time: one may have started another just before.
+                let killed = async {
+                    while kin.left() {
+                        kin.signal(libc::SIGKILL);
+                        tokio::time::sleep(LOOK_EVERY).await;
+                    }
+                };
+                if tokio::time::timeout(KILLED_WITHIN, killed).await.is_err() {
+                    tracing::warn!("something an agent started could not be ended");
+                }
+            }
         }
-        // What it had started may still run, and may have ignored the first.
-        self.signal(libc::SIGKILL);
-        let _ = self.child.wait().await;
-        self.group = None;
+        // Also when the process table could not be read.
+        let _ = self.child.kill().await;
         let kept = self.stderr.lock().unwrap_or_else(|p| p.into_inner());
         let text = String::from_utf8_lossy(&kept).trim().to_string();
         (before.and_then(|status| status.code()), text)
@@ -141,7 +168,9 @@ impl Process {
 /// For a session that is lost without [`Process::end`].
 impl Drop for Process {
     fn drop(&mut self) {
-        self.signal(libc::SIGKILL);
+        if let Some(kin) = &mut self.kin {
+            kin.signal(libc::SIGKILL);
+        }
     }
 }
 

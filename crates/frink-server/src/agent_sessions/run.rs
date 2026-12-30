@@ -8,11 +8,12 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use frink_api::agents::{AgentState, AgentWhat, AnsweredBy};
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit};
-use tokio::time::{sleep_until, Instant};
+use tokio::time::{sleep_until, Instant, MissedTickBehavior};
 
 use super::ask;
 use super::bounds::Bounds;
@@ -21,11 +22,13 @@ use super::process::Process;
 use super::protocol::{Heard, Protocol, Question, Wire};
 use super::secret::random_hex;
 use super::session::{no, Command, No, Order, Session};
-use super::show::visible;
+use super::show::in_order;
 use crate::api_keys::Guest;
 
 /// Text of one kind that waits to be written.
 const PIECE_BYTES: usize = 16 * 1024;
+/// How often the program's own processes are looked for.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 pub(super) struct Run {
     pub session: Arc<Session>,
@@ -40,6 +43,8 @@ pub(super) struct Run {
     /// Said as soon as the program has reported in.
     pub first: Option<String>,
     pub continued: bool,
+    /// Said once it has.
+    pub notices: Vec<String>,
     /// Given back when the program has ended.
     pub held: (OwnedSemaphorePermit, Option<Guest>),
 }
@@ -109,6 +114,8 @@ impl Run {
         let opening = self.protocol.open();
         self.send(opening).await?;
         let mut pages = self.session.pages.subscribe();
+        let mut look = tokio::time::interval(LOOK_EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             self.look_at_the_clock(memory).await?;
             let wake = self.wake(memory);
@@ -132,6 +139,7 @@ impl Run {
                 () = is_set(&mut self.closing) => {
                     return Ok("The server was stopped.".into());
                 }
+                _ = look.tick() => self.process.look(),
                 // Both move a question's end.
                 _ = pages.changed() => {}
                 () = sleep_until(wake) => {}
@@ -195,6 +203,10 @@ impl Run {
         let (thought, text) = match heard {
             Heard::Text(text) => (false, text),
             Heard::Thought(text) => (true, text),
+            Heard::Child(pid) => {
+                self.process.told_of(pid);
+                return Ok(());
+            }
             other => {
                 self.flush(memory)?;
                 return self.take_whole(memory, other).await;
@@ -219,12 +231,15 @@ impl Run {
 
     async fn take_whole(&mut self, memory: &mut Memory, heard: Heard) -> Goes {
         match heard {
-            Heard::Text(_) | Heard::Thought(_) => {}
+            Heard::Text(_) | Heard::Thought(_) | Heard::Child(_) => {}
             Heard::Ready { resume } => {
                 let kept = self.session.set_resume(resume);
                 kept.map_err(|e| format!("The session cannot be written: {e}."))?;
                 let continued = self.continued;
                 self.add(AgentWhat::Started { continued })?;
+                for text in std::mem::take(&mut self.notices) {
+                    self.add(AgentWhat::Notice { text })?;
+                }
                 self.session.set_state(AgentState::Idle);
                 if let Some(text) = self.first.take() {
                     self.say(&text).await?;
@@ -233,7 +248,7 @@ impl Run {
             Heard::ToolStarted { call, tool, input } => {
                 let input = ask::shown(&input);
                 let bytes = input.len();
-                let tool = visible(&tool);
+                let tool = in_order(&tool);
                 let started = |input| AgentWhat::ToolStarted {
                     call: call.clone(),
                     tool: tool.clone(),

@@ -10,8 +10,9 @@ use std::path::Path;
 use frink_api::agents::{AgentAsk, AskEdit, AskWhat};
 use serde_json::Value;
 
+use super::folders;
 use super::protocol::Question;
-use super::{folders, show::visible};
+use super::show::{in_order, visible};
 
 /// The most of a file's present content that a card carries.
 const BEFORE_BYTES: u64 = 256 * 1024;
@@ -41,7 +42,7 @@ pub(super) fn card(id: String, folder: &Path, question: &Question) -> AgentAsk {
             if !known(&question.tool).contains(&name.as_str()) {
                 notes.push(format!(
                     "It also says {} = {}.",
-                    visible(name),
+                    in_order(name),
                     shown(value)
                 ));
             }
@@ -50,7 +51,7 @@ pub(super) fn card(id: String, folder: &Path, question: &Question) -> AgentAsk {
     AgentAsk {
         id,
         call: question.call.clone(),
-        tool: visible(&question.tool),
+        tool: in_order(&question.tool),
         what,
         input: shown(input),
         notes,
@@ -58,17 +59,17 @@ pub(super) fn card(id: String, folder: &Path, question: &Question) -> AgentAsk {
 }
 
 pub(super) fn shown(value: &Value) -> String {
-    visible(&value.to_string())
+    in_order(&value.to_string())
 }
 
 fn what(folder: &Path, question: &Question, notes: &mut Vec<String>) -> Option<AskWhat> {
     let field = |name: &str| question.input.get(name)?.as_str();
     if question.tool == "bash" {
         return Some(AskWhat::Command {
-            command: visible(field("command")?),
+            command: in_order(field("command")?),
         });
     }
-    let path = visible(field("path")?);
+    let path = in_order(field("path")?);
     let what = match question.tool.as_str() {
         "read" => AskWhat::Read { path },
         "write" => AskWhat::Write {
@@ -204,6 +205,26 @@ mod tests {
             ]
         );
         assert!(!card.input.contains('\u{202e}') && card.input.contains("⟦U+202E⟧rm x"));
+    }
+
+    /// What a program is given stands in its own order. A file's text is
+    /// left as it is written.
+    #[test]
+    fn right_to_left_letters_are_marked_where_the_order_counts() {
+        let of = |tool: &str, input: Value| {
+            card("id".into(), Path::new("/"), &question(tool, input, None))
+        };
+        let bash = of("bash", json!({"command": "echo א > 1 && 2 ב"}));
+        let AskWhat::Command { command } = &bash.what else {
+            panic!("{bash:?}")
+        };
+        assert_eq!(command, "echo ⟦U+05D0⟧ > 1 && 2 ⟦U+05D1⟧");
+        assert!(!bash.input.contains('א'));
+        let write = of("write", json!({"path": "/א/1", "content": "שלום"}));
+        let AskWhat::Write { path, content, .. } = &write.what else {
+            panic!("{write:?}")
+        };
+        assert_eq!((path.as_str(), content.as_str()), ("/⟦U+05D0⟧/1", "שלום"));
     }
 
     /// An input in a shape that is not the tool's is shown as it is, and

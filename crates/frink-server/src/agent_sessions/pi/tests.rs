@@ -11,11 +11,18 @@ fn pi() -> Pi {
         greeted: false,
         resume: None,
         ready: false,
+        asked: HashMap::new(),
+        allowed: HashSet::new(),
     }
 }
 
 fn hello(nonce: &str, tools: &[&str], cwd: &str) -> String {
-    let status = json!({"nonce": nonce, "tools": tools, "cwd": cwd}).to_string();
+    hello_of(TRIED[0], nonce, tools, cwd)
+}
+
+fn hello_of(version: &str, nonce: &str, tools: &[&str], cwd: &str) -> String {
+    let status = json!({"nonce": nonce, "version": version, "tools": tools, "cwd": cwd});
+    let status = status.to_string();
     json!({"type": HELLO, "id": "1", "method": "setStatus", "statusKey": "frink-hello",
         "statusText": status})
     .to_string()
@@ -109,6 +116,74 @@ fn only_our_extensions_question_is_one() {
 }
 
 #[test]
+fn a_version_that_was_not_tried_is_refused_by_name() {
+    for version in ["1.5.2", "1.10.1", "1.10", "2.0.0", ""] {
+        let refused = pi().hear(&hello_of(version, "n", TOOLS, "/app"));
+        let why = refused.unwrap_err();
+        assert!(
+            why.contains(&format!("{version:?}")) && why.contains("1.10.0"),
+            "{why}"
+        );
+    }
+}
+
+/// Should pi no longer wait for the extension, the first tool that ran ends
+/// the session.
+#[test]
+fn a_tool_that_ran_without_a_yes_ends_it() {
+    let event = |kind: &str, call: &str, failed: Value| {
+        json!({"type": kind, "toolCallId": call, "toolName": "bash", "isError": failed}).to_string()
+    };
+    let (update, end) = ("tool_execution_update", "tool_execution_end");
+    let asked = || {
+        let mut pi = ready();
+        pi.hear(&dialog("confirm", "frink-ask", "n")).unwrap();
+        pi
+    };
+    let ran = [
+        event(update, "c", Value::Null),
+        event(end, "c", false.into()),
+        event(end, "c", Value::Null),
+    ];
+    let mut said_no = asked();
+    said_no.answer("7", false);
+    let mut other_key = asked();
+    other_key.answer("8", true);
+    for mut pi in [ready(), asked(), said_no, other_key] {
+        for event in &ran {
+            let why = pi.hear(event).unwrap_err();
+            assert!(why.contains("without waiting"), "{why}");
+        }
+        // A call that was held back ends as an error.
+        assert!(pi.hear(&event(end, "c", true.into())).is_ok());
+    }
+    let mut pi = asked();
+    pi.answer("7", true);
+    assert!(pi.hear(&event(end, "d", false.into())).is_err());
+    assert!(pi.hear(&ran[0]).is_ok() && pi.hear(&ran[1]).is_ok());
+    assert!(pi.hear(&ran[1]).is_err(), "a yes is for one call");
+}
+
+#[test]
+fn it_names_what_it_starts() {
+    let status = |text: String| {
+        json!({"type": HELLO, "id": "1", "method": "setStatus", "statusKey": "frink-child",
+            "statusText": text})
+        .to_string()
+    };
+    let good = status(json!({"nonce": "n", "pid": 41}).to_string());
+    assert_eq!(pi().hear(&good).unwrap(), [Heard::Child(41)]);
+    for bad in [
+        json!({"nonce": "other", "pid": 41}),
+        json!({"nonce": "n", "pid": 1_u64 << 40}),
+        json!({"nonce": "n", "pid": "41"}),
+        json!({}),
+    ] {
+        assert!(ready().hear(&status(bad.to_string())).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn what_it_says_is_read_and_what_it_is_told_is_one_line() {
     let mut pi = ready();
     let mut hear = |value: Value| pi.hear(&value.to_string()).unwrap();
@@ -185,7 +260,10 @@ fn a_conversation_is_continued_from_our_folder_only() {
 fn the_gate_asks_before_every_call_and_runs_what_was_asked() {
     let dir = crate::agent_sessions::tests::scratch("gate");
     let known = r#"{"nonce":"n","provider":{"baseUrl":"here"}}"#;
+    let version = r#"import { VERSION } from "@earendil-works/pi-coding-agent";"#;
     let gate = include_str!("gate.ts").replace("__FRINK__", known);
+    assert!(gate.contains(version));
+    let gate = gate.replace(version, r#"const VERSION = "v";"#);
     std::fs::write(dir.join("gate.mjs"), gate).unwrap();
     std::fs::write(dir.join("test.mjs"), include_str!("gate_test.mjs")).unwrap();
     let ran = std::process::Command::new("node")

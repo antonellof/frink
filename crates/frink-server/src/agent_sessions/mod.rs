@@ -12,6 +12,8 @@
 //! * [`ask`]: which tool calls wait for a yes, and [`show`], what the card
 //!   says of them.
 //! * [`run`]: whose answer it is, and that everything else is a no.
+//! * [`instructions`]: what of the folder the model is given unasked.
+//! * [`kin`]: that what a program started ends with it.
 //!
 //! None of it is a sandbox. A command that was allowed runs as the user.
 
@@ -22,6 +24,8 @@ mod env;
 mod folders;
 mod guard;
 mod history;
+mod instructions;
+mod kin;
 mod pi;
 mod process;
 mod protocol;
@@ -167,9 +171,10 @@ impl AgentSessions {
         self.set_bound(bound);
         eprintln!("\nAgent sessions are on. They run programs as you, in and below:");
         for folder in self.folders.named() {
-            eprintln!("  {}", show::visible(&folder.to_string_lossy()));
+            eprintln!("  {}", show::in_order(&folder.to_string_lossy()));
         }
-        // The first is the user's own Studio when one was named.
+        // The first is the user's own Studio when one was named. None is on
+        // another machine.
         let studio = self.origins.first().map_or("", String::as_str);
         let secret = self.secret.reveal();
         eprintln!("Open Studio with this link, and give it to nobody:");
@@ -449,6 +454,7 @@ impl AgentSessions {
             folder,
             first: Some(text),
             continued: opened.continued,
+            notices: opened.notices,
             held: (place, guest),
         };
         tokio::spawn(run.go());

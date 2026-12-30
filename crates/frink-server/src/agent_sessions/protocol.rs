@@ -55,6 +55,8 @@ pub(super) enum Heard {
         failed: bool,
     },
     Asks(Question),
+    /// It has started a process of this number, for the server to end.
+    Child(libc::pid_t),
     Notice(String),
     TurnEnded {
         stopped: bool,
@@ -93,6 +95,8 @@ pub(super) struct Opened {
     pub launch: Launch,
     /// Whether the conversation of the run before goes on.
     pub continued: bool,
+    /// What the user is to know of this run from its start.
+    pub notices: Vec<String>,
     pub protocol: Box<dyn Protocol>,
 }
 

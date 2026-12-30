@@ -7,9 +7,30 @@
 //! mark of its own.
 //!
 //! Letters that only look like others (a Cyrillic `а`) are letters, and pass.
+//! So are those of right-to-left scripts, but they turn the order of the
+//! text around them: `echo א > 1 && 2 ב` is not drawn as it runs. What is
+//! run or opened goes through [`in_order`], which marks them too. The text
+//! of a file goes through [`visible`], or a file in Hebrew could not be read.
 
 /// Letters by their class that are drawn as nothing.
-const BLANK_LETTERS: &[char] = &['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
+const BLANK_LETTERS: &[char] = &[
+    '\u{115f}',
+    '\u{1160}',
+    '\u{3164}',
+    '\u{ffa0}',
+    '\u{13441}',
+    '\u{13442}',
+];
+
+/// The blocks that Unicode sets aside for right-to-left scripts. Every
+/// strong right-to-left letter is in one, and the Arabic digits are.
+const RIGHT_TO_LEFT: &[std::ops::RangeInclusive<char>] = &[
+    '\u{590}'..='\u{8ff}',
+    '\u{fb1d}'..='\u{fdff}',
+    '\u{fe70}'..='\u{feff}',
+    '\u{10800}'..='\u{10fff}',
+    '\u{1e800}'..='\u{1efff}',
+];
 
 /// Punctuation, currencies, symbols, East Asian punctuation, full-width
 /// forms and pictures. None of them is blank or changes its neighbours.
@@ -40,11 +61,23 @@ fn is_seen(c: char) -> bool {
     }
 }
 
+/// A text of which no character is unseen.
 pub(super) fn visible(text: &str) -> String {
+    marked(text, is_seen)
+}
+
+/// The same, and it stands in the order in which it is read by a program.
+pub(super) fn in_order(text: &str) -> String {
+    marked(text, |c| {
+        is_seen(c) && !RIGHT_TO_LEFT.iter().any(|range| range.contains(&c))
+    })
+}
+
+fn marked(text: &str, passes: impl Fn(char) -> bool) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if is_seen(c) {
+        if passes(c) {
             out.push(c);
         } else {
             let _ = write!(out, "⟦U+{:04X}⟧", c as u32);
@@ -73,11 +106,34 @@ mod tests {
                 "\u{3164}=1\u{e0041}\u{34f}\u{2800}",
                 "⟦U+3164⟧=1⟦U+E0041⟧⟦U+034F⟧⟦U+2800⟧",
             ),
+            ("a\u{13441}b\u{13442}", "a⟦U+13441⟧b⟦U+13442⟧"),
             // One that pretends to be a mark of ours.
             ("⟦U+200B⟧", "⟦U+27E6⟧U+200B⟦U+27E7⟧"),
         ] {
             assert_eq!(visible(raw), shown, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn a_command_stands_in_the_order_it_runs_in() {
+        let command = "echo א > 1 && 2 ב";
+        assert_eq!(in_order(command), "echo ⟦U+05D0⟧ > 1 && 2 ⟦U+05D1⟧");
+        assert_eq!(visible(command), command, "a file's text");
+        for c in [
+            'ا',
+            '٣',
+            'ܐ',
+            'ހ',
+            'ﬡ',
+            'ﷲ',
+            'ﻼ',
+            '\u{10900}',
+            '\u{1e900}',
+            '\u{1ee00}',
+        ] {
+            assert!(in_order(&c.to_string()).starts_with('⟦'), "{c}");
+        }
+        assert_eq!(in_order("echo \"perché\" 日本 я"), "echo \"perché\" 日本 я");
     }
 
     #[test]
