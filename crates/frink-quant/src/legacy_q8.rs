@@ -374,7 +374,7 @@ pub(crate) mod x86 {
     /// 32-bit word at `p` is set.
     #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn bytes_from_bits_32(p: *const u8) -> __m256i {
+    pub(crate) unsafe fn bytes_from_bits_32(p: *const u8) -> __m256i {
         let x32 = u32::from_le_bytes([*p, *p.add(1), *p.add(2), *p.add(3)]) as i32;
         let shuf = _mm256_set_epi64x(
             0x0303030303030303,

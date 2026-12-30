@@ -38,9 +38,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and finds its resources with `@`, which adds the one picked as a file. Only
   servers that say they have them are asked, and one with no tools at all can be
   connected (#1068).
+- `Q1_0`, `Q2_0` and `TQ2_0` models run on the CPU and on Metal, where they were
+  refused by name, and Studio's Explore offers those builds. The CPU products add
+  in the order of each host's ggml, and Metal has the matvec, few-row, GEMM,
+  expert and embedding kernels. On CUDA, ROCm and Vulkan their products run on
+  the host. `NVFP4` and PrismML's `PQ2_0` are still refused (#1093).
 
 ### Fixed
 
+- The IQ kinds and `TQ1_0` on x86 close an AVX2 row's eight sums in ggml's order
+  (`hsum_float_8`); they paired the lanes differently, a last-bit difference in a
+  product (#1093).
 - Studio's Explore no longer calls Qwen4, DeepSeek-V4, DeepSeek-V4.1 and
   Mistral 5 unsupported: `GET /admin/host` left their engines out (#1095).
 - A file whose name has an accented letter or another script near its end no

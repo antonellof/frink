@@ -71,6 +71,7 @@ type Kind = (
 );
 
 fn kind(name: &str) -> Kind {
+    use frink_quant::low_bit::{dequant_codes, LowBit};
     match name {
         "Q2_K" => (84, 256, frink_quant::dequant_q2_k),
         "Q3_K" => (110, 256, frink_quant::dequant_q3_k),
@@ -91,6 +92,9 @@ fn kind(name: &str) -> Kind {
         "TQ1_0" => (54, 256, |b| {
             frink_quant::ternary::dequant_trits(b, frink_quant::ternary::TQ1_0)
         }),
+        "Q1_0" => (18, 128, |b| dequant_codes(b, LowBit::Q1_0)),
+        "Q2_0" => (18, 64, |b| dequant_codes(b, LowBit::Q2_0)),
+        "TQ2_0" => (66, 256, |b| dequant_codes(b, LowBit::Tq2_0)),
         other => panic!("{other}"),
     }
 }

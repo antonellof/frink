@@ -247,6 +247,7 @@ pub fn q_min_row(row: &[f32], bits: u32) -> Vec<u8> {
 /// above, the IQ1/IQ2/IQ3 kinds through `super::iq_encode`, and Q8_0,
 /// Q5_K and Q6_K through `frink_quant`'s own encoders.
 pub fn encode(dtype: GgmlType, cols: usize, w: &[f32]) -> Vec<u8> {
+    use frink_quant::low_bit::{self, LowBit};
     let mut out = Vec::new();
     match dtype {
         GgmlType::Q2K | GgmlType::Q3K => {
@@ -278,6 +279,9 @@ pub fn encode(dtype: GgmlType, cols: usize, w: &[f32]) -> Vec<u8> {
         GgmlType::TQ1_0 => {
             out = frink_quant::ternary::quantize_trits(w, frink_quant::ternary::TQ1_0);
         }
+        GgmlType::Q1_0 => out = low_bit::quantize_low_bit(w, LowBit::Q1_0),
+        GgmlType::Q2_0 => out = low_bit::quantize_low_bit(w, LowBit::Q2_0),
+        GgmlType::TQ2_0 => out = low_bit::quantize_low_bit(w, LowBit::Tq2_0),
         GgmlType::Q8_0 => w.chunks_exact(cols).for_each(|r| {
             frink_quant::encode_row_q8_0(r, &mut out).expect("whole blocks");
         }),

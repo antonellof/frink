@@ -328,6 +328,15 @@ frink uses.
   disassembly; the running sums of `ggml_f32::running_sum` it does not.
   Before, `frink parity` on the Q4_1 fixture read WRONG on x86 (decode
   KL 2.3e-2) and Q5_1 DRIFT (2.5e-3); both are KL 0 now.
+- Q1_0, Q2_0 and TQ2_0 products add as each host's ggml does (#1093,
+  `frink_quant::low_bit` and `iq_q8k`), held to libggml's answers in the
+  same files. Q1_0 is repacked on ARM where four divides its row count and
+  the CPU has DotProd, and then fuses once a run of 32 where its `vec_dot`
+  keeps four lanes; x86 has an AVX2 order and an SSSE3 one. TQ2_0's NEON
+  `sumf += d * sumi` is fused, as clang contracts it.
+  Its AVX2 body dots the codes one too high and subtracts `bsums`, whose
+  lanes are not the products' own, so its f32 lanes differ from a plain
+  dot's though their total does not.
 - That Q4_K GEMM has three x86 bodies at the pin, and all add in one
   order, so frink's one AVX2 kernel stands for each (#895, read in
   `arch/x86/repack.cpp`; only the AVX2 body was run). The AVX-512 body

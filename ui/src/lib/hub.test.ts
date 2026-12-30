@@ -151,10 +151,13 @@ test("a repo that is known by its draft is not judged by it", () => {
     file("M-9B-PQ2_0.gguf", 2.4),
     file("M-9B-Q2_0.gguf", 2.6),
     file("M-9B-PTQ1_0.gguf", 2),
+    file("M-9B-TQ2_0.gguf", 2.5),
+    file("M-9B-Q1_0.gguf", 1.4),
+    file("M-9B-NVFP4.gguf", 5),
     file("M-9B-mmproj-Q8_0.gguf", 0.6),
   ]);
-  assert.deepEqual(files.quants.map((q) => q.name), ["PTQ1_0"]);
-  assert.deepEqual([files.draft, files.unread], ["DFlash 2", ["PQ2_0", "Q2_0"]]);
+  assert.deepEqual(files.quants.map((q) => q.name), ["Q1_0", "PTQ1_0", "TQ2_0", "Q2_0"]);
+  assert.deepEqual([files.draft, files.unread], ["DFlash 2", ["PQ2_0", "NVFP4"]]);
 });
 
 test("the best build is the finest that fits, up to 8 bits", () => {

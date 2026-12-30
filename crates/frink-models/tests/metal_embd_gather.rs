@@ -34,7 +34,8 @@ const CHILD: &str = "FRINK_EMBD_GATHER_CHILD";
 /// (a 256-element one), neither of which the gather covered before, and
 /// the fixture's for IQ2_XXS and IQ1_M (the gathers built on the IQ
 /// grids, the second with no `half` scale field), Q4_1 (a 32-element
-/// kind with a min) and TQ1_0 (the 256-element trit block).
+/// kind with a min), TQ1_0 (the 256-element trit block), and Q1_0, Q2_0
+/// and TQ2_0.
 #[cfg_attr(not(feature = "metal"), allow(dead_code))]
 fn encode(dtype: GgmlType, cols: usize, w: &[f32]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -42,7 +43,13 @@ fn encode(dtype: GgmlType, cols: usize, w: &[f32]) -> Vec<u8> {
         match dtype {
             GgmlType::Q8_0 => frink_quant::encode_row_q8_0(row, &mut out),
             GgmlType::Q5K => frink_quant::encode_row_q5_k(row, None, &mut out),
-            GgmlType::IQ2XXS | GgmlType::IQ1M | GgmlType::Q4_1 | GgmlType::TQ1_0 => {
+            GgmlType::IQ2XXS
+            | GgmlType::IQ1M
+            | GgmlType::Q4_1
+            | GgmlType::TQ1_0
+            | GgmlType::Q1_0
+            | GgmlType::Q2_0
+            | GgmlType::TQ2_0 => {
                 out.extend(common::quant_encode::encode(dtype, cols, row));
                 Some(())
             }
@@ -171,6 +178,9 @@ mod metal {
             GgmlType::IQ1M,
             GgmlType::Q4_1,
             GgmlType::TQ1_0,
+            GgmlType::Q1_0,
+            GgmlType::Q2_0,
+            GgmlType::TQ2_0,
         ] {
             let quant = synthetic_llama::write_with_embd("metal_embd_gather", dtype, dtype, encode);
             let f32_embd =

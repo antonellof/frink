@@ -13,8 +13,8 @@ integers per block; one reference is the whole experiment there. I32
 and I64 hold ids (DeepSeek-V4's token-to-expert table, a drafter's
 table from its own tokens to the target's), which no kernel rounds.
 
-Q2_K to Q6_K, Q4_1 and Q5_1 are here for `make_kquant_fixture.py` alone
-(#895). frink adds their dots in the f32 order of the one libllama CI
+Q2_K to Q6_K, Q4_1, Q5_1, Q1_0, Q2_0 and TQ2_0 are here for
+`make_kquant_fixture.py` alone (#895, #1093). frink adds their dots in the f32 order of the one libllama CI
 builds (ADR 0009), so the row asks for MATCH against that build and needs
 no line for how far another build would be. A host whose build adds in
 an order frink does not follow (ADR 0009 lists them) may read DRIFT
@@ -32,7 +32,7 @@ from gguf import GGUFReader
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ALLOWED = {"F32", "F16", "BF16", "Q8_0", "MXFP4", "I32", "I64"} | {
-    "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q4_1", "Q5_1"}
+    "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q4_1", "Q5_1", "Q1_0", "Q2_0", "TQ2_0"}
 
 
 def main():

@@ -188,24 +188,19 @@ pub enum GgmlType {
     /// checkpoints. **Recognized and sized, no execution path**, the
     /// same deal `I32` gets.
     ///
-    /// Sizing them is the whole point of naming them. Left as
-    /// `Other(34)` they had no block layout, so [`TensorInfo::byte_len`]
-    /// returned `None` and every consumer -- `inspect`, the footprint
-    /// estimate, `tensor_bytes` -- could say no more than "tag 34". Now
-    /// a TQ2_0 file inspects correctly, reports its real size, and stops
-    /// at the point of *execution* with `UnsupportedDtype("...", TQ2_0)`.
-    ///
-    /// A named refusal, not an implementation: writing a ternary
-    /// dequantizer without a golden vector to check it against is how
-    /// you ship a format that loads and is wrong.
+    /// Naming them is what sizes them: left as `Other(34)` they had no
+    /// block layout, and `inspect`, the footprint estimate and
+    /// `tensor_bytes` could say no more than "tag 34". Both execute
+    /// (`frink_quant::ternary`, `frink_quant::low_bit`).
     TQ1_0,
     TQ2_0,
     /// NVFP4 (tag 40): 64-element blocks, four UE4M3 sub-block scales
-    /// over 32 nibble bytes of E2M1 values. Recognized and sized, no
-    /// execution path -- see [`GgmlType::TQ1_0`].
+    /// over 32 nibble bytes of E2M1 values. Recognized and sized, refused
+    /// at execution by name: a converted file carries a scale beside
+    /// every projection, and frink applies only two of those.
     NVFP4,
-    /// ggml's newest legacy-shaped quants (tags 41/42). Recognized and
-    /// sized, no execution path -- see [`GgmlType::TQ1_0`].
+    /// One- and two-bit codes under one f16 scale (tags 41/42), 128 and
+    /// 64 to a block (`frink_quant::low_bit`).
     Q1_0,
     Q2_0,
     /// PrismML's private types (tags 142/143, `PrismML-Eng/llama.cpp`

@@ -116,7 +116,7 @@ function draftKind(path: string): string | null {
 }
 
 /** The formats `GgmlType` names and has no kernel for. */
-const UNREAD = /(?:^|[-_.])((?:p?q2|q1|tq[12])_0|nvfp4)(?=[-_.]|$)/i;
+const UNREAD = /(?:^|[-_.])(pq2_0|nvfp4)(?=[-_.]|$)/i;
 
 const unreadFormat = (path: string): string | null =>
   path.split("/").flatMap((name) => UNREAD.exec(name)?.[1].toUpperCase() ?? []).at(-1) ?? null;
