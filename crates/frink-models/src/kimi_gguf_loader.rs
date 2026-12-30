@@ -347,6 +347,7 @@ fn load_latent_moe(
     );
 
     Ok(KimiLatentMoeWeights {
+        routed: crate::routing_counts::RoutingCounts::for_onlookers(n_experts),
         router_weight: load_weight_matrix(file, &format!("blk.{l}.ffn_gate_inp.weight"))?,
         e_score_correction_bias: load_f32_vec(file, &format!("blk.{l}.exp_probs_b.bias"))?,
         down_proj,

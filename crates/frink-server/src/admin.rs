@@ -24,6 +24,7 @@
 pub(crate) mod delete;
 pub(crate) mod discover;
 pub(crate) mod download;
+pub(crate) mod experts;
 #[cfg(test)]
 mod test_files;
 

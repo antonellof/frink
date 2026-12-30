@@ -17,6 +17,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::routing_watch::RoutingWatch;
+
 /// Tokens between two fades. The out-of-core plan's reference engine
 /// decays on the same interval; neither number has been measured here.
 const DECAY_TOKENS: u64 = 16;
@@ -44,6 +46,8 @@ pub struct RoutingCounts {
     /// Experts one token selects, which turns ids into tokens.
     top_k: usize,
     tokens: AtomicU64,
+    /// Who looks on, and what only they had counted.
+    pub(crate) watch: RoutingWatch,
 }
 
 impl RoutingCounts {
@@ -55,7 +59,13 @@ impl RoutingCounts {
             recent: zeros(),
             top_k: top_k.clamp(1, n_experts.max(1)),
             tokens: AtomicU64::new(0),
+            watch: RoutingWatch::new(n_experts),
         }
+    }
+
+    /// Experts one token selects.
+    pub fn top_k(&self) -> usize {
+        self.top_k
     }
 
     /// Experts counted.

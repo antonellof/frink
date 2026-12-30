@@ -174,6 +174,9 @@ pub(crate) struct AppState {
     /// `action=erase` can empty that slot and no other
     /// ([`slots::SlotRecords`]).
     pub(crate) slot_records: slots::SlotRecords,
+    /// Who watches the experts, and the word that ends their streams when
+    /// the server stops.
+    pub(crate) expert_watchers: Arc<admin::experts::Watchers>,
     /// The keys a request must present one of, the same ring
     /// [`limits::require_api_key`] checks. `None`: no key is needed.
     pub(crate) api_keys: Option<Arc<api_keys::KeyRing>>,

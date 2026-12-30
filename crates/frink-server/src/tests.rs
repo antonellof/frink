@@ -185,6 +185,7 @@ pub(crate) fn test_state_at(
         footprint: Mutex::new(crate::policy::footprint::ProbeCache::new(FOOTPRINT_TTL_MS)),
         started_unix: unix_now(),
         slot_records: slots::SlotRecords::default(),
+        expert_watchers: Default::default(),
         api_keys: None,
     }
 }

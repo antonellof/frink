@@ -76,6 +76,18 @@ pub(crate) struct EngineView<'a> {
     pub(crate) vocab_size: usize,
     pub(crate) stop_tokens: &'a StopTokens,
     pub(crate) suppressed: &'a SuppressedTokens,
+    pub(crate) experts: &'a dyn Experts,
+}
+
+/// [`frink_models::Engine::expert_map`] without the engine's own types.
+pub(crate) trait Experts {
+    fn map(&self) -> frink_models::ExpertMap;
+}
+
+impl<E: frink_models::Engine> Experts for E {
+    fn map(&self) -> frink_models::ExpertMap {
+        self.expert_map()
+    }
 }
 
 impl<E: frink_models::Engine> model::EngineLoaded<E> {
@@ -88,6 +100,7 @@ impl<E: frink_models::Engine> model::EngineLoaded<E> {
             vocab_size: frink_models::Engine::vocab_size(&self.engine),
             stop_tokens: &self.stop_tokens,
             suppressed: &self.suppressed,
+            experts: &self.engine,
         }
     }
 }
@@ -184,20 +197,12 @@ impl Model {
         }
     }
 
-    /// Live counters of the bounded expert cache, when the model
-    /// streams routed experts (`FRINK_EXPERT_CACHE_BYTES`); `None`
-    /// for fully resident models.
-    pub(crate) fn expert_store_stats(&self) -> Option<frink_core::expert_store::ExpertStoreStats> {
+    /// The routed experts and where the model computes, as its engine says.
+    pub(crate) fn expert_map(&self) -> frink_models::ExpertMap {
         match self.view() {
-            ModelView::Gguf(m) => m.decoder.expert_store_stats(),
-            ModelView::Kimi(m) => m.engine.weights.expert_store_stats(),
-            ModelView::Engine(_) => match self {
-                Model::Deepseek4(m) => m.engine.expert_store().map(|s| s.stats()),
-                Model::Nemochonk(m) => m.engine.expert_store().map(|s| s.stats()),
-                Model::Qwen4exp(m) => m.loaded.engine.expert_store().map(|s| s.stats()),
-                Model::Glm5Next(m) => m.engine.expert_store().map(|s| s.stats()),
-                _ => None,
-            },
+            ModelView::Gguf(m) => m.decoder.map(),
+            ModelView::Kimi(m) => m.engine.map(),
+            ModelView::Engine(m) => m.experts.map(),
         }
     }
 

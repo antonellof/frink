@@ -97,6 +97,9 @@ pub struct PrefillMoeMetal<'a> {
     /// entry must name a slot the caller holds pinned until the command
     /// buffer completes. `None` is the identity, a resident layer.
     pub expert_slots: Option<&'a [u32]>,
+    /// Where the layer's choices go when somebody wants them, the experts'
+    /// own numbers also on a streamed layer (`crate::routed_log`).
+    pub report: Option<crate::routed_log::RoutedSlot<'a>>,
 }
 
 impl PrefillMoeMetal<'_> {
