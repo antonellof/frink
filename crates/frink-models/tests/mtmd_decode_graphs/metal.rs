@@ -154,7 +154,7 @@ fn metal_decodes_through_an_image_as_libmtmd_does() {
 /// visible ranges (attending causally) would pass the test above
 /// wherever the rounding hid it.
 ///
-/// Sabotage: `BatchRows::metal_attention` answering `Causal`; the
+/// Sabotage: `BatchRows::metal_ranges` answering the causal keys; the
 /// test above goes red at `gemma3_small` step 0 (0.09 off).
 #[test]
 #[ignore = "needs Apple Metal GPU"]

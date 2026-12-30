@@ -54,6 +54,7 @@ implement it), with a message that names the field or the problem.
 | `GET /admin/agents/sessions` · `POST /admin/agents/sessions` | Coding agents that the server runs for a page: list them, or start one. A `404` without `--agent-dir` (see [Agent sessions](reference/agent-sessions.md)) |
 | `GET /admin/agents/sessions/{session_id}/events` | One session's history and what is added to it, as server-sent events. `?after=N` or `Last-Event-ID` continues after event N |
 | `POST /admin/agents/sessions/{session_id}/message` · `POST /admin/agents/sessions/{session_id}/answer` · `POST /admin/agents/sessions/{session_id}/stop` · `POST /admin/agents/sessions/{session_id}/delete` | Say something, answer a question, stop, delete |
+| `POST /admin/agents/sessions/{session_id}/ask` | Where the program of a session asks before a tool runs, as an MCP client. Not for a page, and not a way to answer |
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
@@ -753,7 +754,7 @@ Two things can answer `POST /v1/embeddings`:
 
 | Source | How it is loaded | Default pooling | Normalized |
 |---|---|---|---|
-| An embedding model (BERT family, `llama-embed`) | `FRINK_MODEL_PATH` at an encoder GGUF, `/admin/models/load`, or `FRINK_EMBEDDING_MODEL_PATH` beside a generative model | the checkpoint's own `pooling_type` (`CLS` for every BGE) | yes (L2) |
+| An embedding model (BERT family, `llama-embed`, `gemma-embedding`, `gemma-embedding2`) | `FRINK_MODEL_PATH` at an encoder GGUF, `/admin/models/load`, or `FRINK_EMBEDDING_MODEL_PATH` beside a generative model | the checkpoint's own `pooling_type` (`CLS` for every BGE) | yes (L2) |
 | A decoder's hidden states | whatever generative model is loaded | `mean` | no |
 
 The decoder path is best effort: that model was not trained for
@@ -796,16 +797,17 @@ the tokens around a text are then the ones the file's flags ask for.
 output head, loads as well, with any tokenizer a Llama model may have. Its
 tokens see the text both ways or only back, as the file's
 `attention.causal` says, and its BOS and EOS are added as llama.cpp adds
-them.
+them. So do `gemma-embedding` (EmbeddingGemma) and `gemma-embedding2`, whose
+tokens always see the text both ways. The dense layers a `gemma-embedding`
+file may have run after whichever pooling is used.
 
 A file with no `pooling_type`, or NONE, has a vector for every token and
 none for the text. `/v1/embeddings` answers `400` until the request names
 an `embedding_type`, and `/v1/score` answers `400`.
 
 The other embedding architectures upstream
-builds (`t5encoder`, `gemma-embedding`,
-`gemma-embedding2` and the decision-head scorers) refuse
-by name; `frink_models::embedding_model::NOT_YET` is that list.
+builds (`t5encoder` and the decision-head scorers) refuse by name;
+`frink_models::embedding_model::NOT_YET` is that list.
 
 ## Reranking
 

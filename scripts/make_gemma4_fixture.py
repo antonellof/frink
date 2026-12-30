@@ -53,6 +53,10 @@ sliding ones 4 of 8, so a body that rotates whole heads, defaults the
 sliding width to its head, or reads the wrong `rope_freqs` bands (ggml
 reads the first N/2) moves the logits.
 
+`--kv-heads-full N` gives the full layers N K/V heads and the sliding
+ones their 1, as an array in `attention.head_count_kv`: what the
+converter writes for a checkpoint with `num_global_key_value_heads`.
+
 `--no-rope-freqs` leaves `rope_freqs.weight` out. `:73,101-104` create
 it with flag `0` on the first full-attention layer (layer 2 here), so
 libllama refuses the file (`check_tensor_dims`); frink loaded it and
@@ -63,7 +67,7 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_gemma4_fixture.py OUT.gguf [--no-full-attn-v] [--rope-dim N] \\
-        [--no-rope-freqs]
+        [--no-rope-freqs] [--kv-heads-full N]
 """
 
 import sys
@@ -99,10 +103,12 @@ def main(
     no_full_attn_v: bool = False,
     rope_dim: int | None = None,
     rope_freqs: bool = True,
+    kv_heads_full: int | None = None,
 ) -> None:
     n_layer = len(IS_SWA)
     n_kv_from_start = n_layer - SHARED_KV_LAYERS
     rng = np.random.default_rng(0x6E4A4)
+    kv_heads = [N_HEAD_KV if s else kv_heads_full or N_HEAD_KV for s in IS_SWA]
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * scale).astype(np.float32)
@@ -117,7 +123,7 @@ def main(
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF)
     w.add_head_count(N_HEAD)
-    w.add_head_count_kv(N_HEAD_KV)
+    w.add_head_count_kv(kv_heads if kv_heads_full else N_HEAD_KV)
     w.add_key_length(HEAD_DIM_FULL)
     w.add_value_length(HEAD_DIM_FULL)
     w.add_key_length_swa(HEAD_DIM_SWA)
@@ -175,9 +181,9 @@ def main(
         # hide which keys the window let in.
         w.add_tensor(p + "attn_q_norm.weight", norm(hd, 0.3))
         if il < n_kv_from_start:
-            w.add_tensor(p + "attn_k.weight", rnd(N_HEAD_KV * hd, N_EMBD))
+            w.add_tensor(p + "attn_k.weight", rnd(kv_heads[il] * hd, N_EMBD))
             if not (no_full_attn_v and not IS_SWA[il]):
-                w.add_tensor(p + "attn_v.weight", rnd(N_HEAD_KV * hd, N_EMBD))
+                w.add_tensor(p + "attn_v.weight", rnd(kv_heads[il] * hd, N_EMBD))
             w.add_tensor(p + "attn_k_norm.weight", norm(hd, 0.6))
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * hd))
         w.add_tensor(p + "post_attention_norm.weight", norm(N_EMBD))
@@ -201,10 +207,11 @@ def main(
     print(f"wrote {out_path}")
 
 
-def parse(argv: list[str]) -> tuple[bool, int | None, bool]:
+def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None]:
     no_full_attn_v = False
     rope_dim = None
     rope_freqs = True
+    kv_heads_full = None
     i = 0
     while i < len(argv):
         if argv[i] == "--no-full-attn-v":
@@ -213,12 +220,15 @@ def parse(argv: list[str]) -> tuple[bool, int | None, bool]:
         elif argv[i] == "--rope-dim" and i + 1 < len(argv):
             rope_dim = int(argv[i + 1])
             i += 2
+        elif argv[i] == "--kv-heads-full" and i + 1 < len(argv):
+            kv_heads_full = int(argv[i + 1])
+            i += 2
         elif argv[i] == "--no-rope-freqs":
             rope_freqs = False
             i += 1
         else:
             raise ValueError(argv[i])
-    return no_full_attn_v, rope_dim, rope_freqs
+    return no_full_attn_v, rope_dim, rope_freqs, kv_heads_full
 
 
 if __name__ == "__main__":

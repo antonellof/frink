@@ -70,6 +70,7 @@ A key opens every route, `/admin` included. A request can be up to 100 MiB.
 | [`GET /admin/agents/sessions`](agent-sessions.md#routes), `POST /admin/agents/sessions` | Coding agents that the server runs. Off without `--agent-dir` |
 | [`GET /admin/agents/sessions/{session_id}/events`](agent-sessions.md#routes) | One of them, live |
 | [`POST /admin/agents/sessions/{session_id}/message`](agent-sessions.md#routes), `POST /admin/agents/sessions/{session_id}/answer`, `POST /admin/agents/sessions/{session_id}/stop`, `POST /admin/agents/sessions/{session_id}/delete` | Talks to it, answers it, stops it, deletes it |
+| [`POST /admin/agents/sessions/{session_id}/ask`](agent-sessions.md#claude-code) | Where an agent's program asks before a tool runs. Not for a page |
 | [`GET /v1/stats`](managing.md#numbers), `GET /v1/requests`, `GET /admin/stats` | Speed and the latest requests |
 | [`GET /metrics`](managing.md#numbers), `GET /cache/stats` | Counters, for Prometheus and as JSON |
 | [`GET /props`](managing.md#properties-and-slots), `POST /props` | llama.cpp's properties. The `POST` is refused |

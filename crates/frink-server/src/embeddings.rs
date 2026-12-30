@@ -240,8 +240,9 @@ async fn encoder_embeddings(
             let hidden = encoder
                 .hidden_states(text)
                 .map_err(|e| bad_request(e.to_string()))?;
-            let mut embedding =
-                pool(&hidden, encoder.n_embd(), pooling).map_err(|e| bad_request(e.to_string()))?;
+            let mut embedding = encoder
+                .pool(&hidden, pooling)
+                .map_err(|e| bad_request(e.to_string()))?;
             l2_normalize(&mut embedding);
             out.push(entry(i, embedding));
         }

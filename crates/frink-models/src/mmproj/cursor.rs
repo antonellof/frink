@@ -136,7 +136,7 @@ impl ChunkRun {
                 Chunk::Image(image) if from < image.nx * image.ny => {
                     let most = match image.attention {
                         RowAttention::Causal => budget,
-                        RowAttention::NonCausal => n_batch,
+                        RowAttention::NonCausal | RowAttention::Symmetric => n_batch,
                     };
                     let len = most.min(image.nx * image.ny - from);
                     return Some(Batch::Image(ImageSlice { image, from, len }));

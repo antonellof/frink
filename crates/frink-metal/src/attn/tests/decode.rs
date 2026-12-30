@@ -1,16 +1,5 @@
 use super::*;
 
-/// A Gemma 3 image batch of three after five resident rows: every
-/// query sees through the batch's last row (ahead of itself too);
-/// a window of 4 hides the keys 4 or more positions behind each
-/// query, counting its own row, and never a key ahead of it.
-#[test]
-fn a_non_causal_query_sees_the_whole_batch_within_its_window() {
-    assert_eq!(non_causal_ranges(5, 3, None), [(0, 8), (0, 8), (0, 8)]);
-    assert_eq!(non_causal_ranges(5, 3, Some(4)), [(2, 8), (3, 8), (4, 8)]);
-    assert_eq!(non_causal_ranges(0, 2, Some(4)), [(0, 2), (0, 2)]);
-}
-
 #[test]
 fn prefill_cb_cache_tracks_keys_and_hot_pipelines() {
     let mut cache = PrefillCbCache::default();

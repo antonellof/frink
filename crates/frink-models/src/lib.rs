@@ -31,6 +31,7 @@ pub mod chunked_swa;
 pub mod clamp_kqv;
 pub mod config;
 pub mod decoder;
+mod decoder_encoder;
 pub mod device_budget;
 pub mod dflash;
 pub mod draft_model;

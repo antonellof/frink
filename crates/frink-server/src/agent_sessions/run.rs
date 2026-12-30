@@ -6,18 +6,20 @@
 //! the program with its questions unanswered, so that nothing asked for
 //! runs.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use frink_api::agents::{AgentState, AgentWhat, AnsweredBy};
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit};
 use tokio::time::{sleep_until, Instant, MissedTickBehavior};
 
 use super::ask;
 use super::bounds::Bounds;
 use super::history::{History, Refused};
+use super::mcp::{Call, Said};
 use super::process::Process;
 use super::protocol::{Heard, Protocol, Question, Wire};
 use super::secret::random_hex;
@@ -25,6 +27,7 @@ use super::session::{no, Command, No, Order, Session};
 use super::show::in_order;
 use crate::api_keys::Guest;
 
+const STOPPED: &str = "It was stopped.";
 /// Text of one kind that waits to be written.
 const PIECE_BYTES: usize = 16 * 1024;
 /// How often the program's own processes are looked for.
@@ -36,6 +39,8 @@ pub(super) struct Run {
     pub process: Process,
     pub protocol: Box<dyn Protocol>,
     pub commands: mpsc::Receiver<Command>,
+    /// What the program says on the route of [`super::mcp`].
+    pub calls: mpsc::Receiver<Call>,
     pub closing: watch::Receiver<bool>,
     pub bounds: Bounds,
     /// The project, canonical.
@@ -62,6 +67,27 @@ struct Memory {
     /// Text not yet written: whether it is a thought, and since when.
     words: Option<(bool, String, Instant)>,
     stopping: Option<Instant>,
+    /// The program's calls that wait for a [`Wire::Reply`], by their key.
+    held: HashMap<String, Held>,
+    /// Numbers the keys.
+    calls: u64,
+}
+
+struct Held {
+    /// The program's own number for it.
+    rpc: String,
+    /// `None` when it does not wait any more.
+    reply: Option<oneshot::Sender<String>>,
+}
+
+impl Memory {
+    /// Whether the program has given up on that question.
+    fn is_alone(&self, open: &Open) -> bool {
+        self.held.get(&open.key).is_some_and(|held| {
+            let reply = held.reply.as_ref();
+            reply.is_none_or(oneshot::Sender::is_closed)
+        })
+    }
 }
 
 type Goes<T = ()> = Result<T, String>;
@@ -73,11 +99,16 @@ impl Run {
             open: Vec::new(),
             words: None,
             stopping: None,
+            held: HashMap::new(),
+            calls: 0,
         };
         let mut reason = match self.talk(&mut memory).await {
             Ok(reason) | Err(reason) => reason,
         };
         // Whoever waits for an outcome hears that there is none.
+        self.session.set_door(None);
+        self.calls.close();
+        memory.held.clear();
         self.commands.close();
         while self.commands.try_recv().is_ok() {}
         if let Err(more) = self.flush(&mut memory) {
@@ -112,7 +143,7 @@ impl Run {
         let first = self.first.clone().unwrap_or_default();
         self.add(AgentWhat::User { text: first })?;
         let opening = self.protocol.open();
-        self.send(opening).await?;
+        self.send(memory, opening).await?;
         let mut pages = self.session.pages.subscribe();
         let mut look = tokio::time::interval(LOOK_EVERY);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -127,8 +158,10 @@ impl Run {
                             self.take(memory, heard).await?;
                         }
                     }
+                    None if memory.stopping.is_some() => return Ok(STOPPED.into()),
                     None => return Ok("The program ended by itself.".into()),
                 },
+                Some(call) = self.calls.recv() => self.called(memory, call).await?,
                 Some((order, reply)) = self.commands.recv() => {
                     let (outcome, end) = self.obey(memory, order).await?;
                     let _ = reply.send(outcome);
@@ -147,8 +180,30 @@ impl Run {
         }
     }
 
+    async fn called(&mut self, memory: &mut Memory, call: Call) -> Goes {
+        if let Said::Cancelled { rpc } = &call.said {
+            let theirs = memory.held.values_mut().filter(|held| held.rpc == *rpc);
+            theirs.for_each(|held| held.reply = None);
+            return Ok(());
+        }
+        memory.calls += 1;
+        let key = format!("call-{}", memory.calls);
+        if let Said::Ask { rpc, .. } = &call.said {
+            let (rpc, reply) = (rpc.clone(), Some(call.reply));
+            memory.held.insert(key.clone(), Held { rpc, reply });
+        }
+        let heard = self.protocol.called(&key, call.said);
+        for heard in heard.map_err(|e| format!("The program was ended: {e}."))? {
+            self.take(memory, heard).await?;
+        }
+        Ok(())
+    }
+
     /// When a question is answered no, and why.
-    fn end_of(&self, open: &Open) -> (Instant, AnsweredBy) {
+    fn end_of(&self, memory: &Memory, open: &Open) -> (Instant, AnsweredBy) {
+        if memory.is_alone(open) {
+            return (open.asked, AnsweredBy::Ended);
+        }
         let late = open.asked + self.bounds.answer_within;
         let pages = *self.session.pages.borrow();
         if pages.open == 0 {
@@ -166,7 +221,7 @@ impl Run {
         let ready = (self.session.state() == AgentState::Starting)
             .then(|| memory.began + self.bounds.ready_within);
         let stop = memory.stopping.map(|at| at + self.bounds.stop_within);
-        let asks = memory.open.iter().map(|open| self.end_of(open).0);
+        let asks = memory.open.iter().map(|open| self.end_of(memory, open).0);
         let next = asks.chain([words, ready, stop].into_iter().flatten()).min();
         next.unwrap_or_else(|| Instant::now() + self.bounds.answer_within)
     }
@@ -191,7 +246,7 @@ impl Run {
             return Err("The program was ended: it did not stop when it was asked to.".into());
         }
         while let Some((i, by)) = memory.open.iter().enumerate().find_map(|(i, open)| {
-            let (end, by) = self.end_of(open);
+            let (end, by) = self.end_of(memory, open);
             (end <= now).then_some((i, by))
         }) {
             self.answer(memory, i, false, by).await?;
@@ -232,6 +287,8 @@ impl Run {
     async fn take_whole(&mut self, memory: &mut Memory, heard: Heard) -> Goes {
         match heard {
             Heard::Text(_) | Heard::Thought(_) | Heard::Child(_) => {}
+            Heard::Send(wire) => self.send(memory, vec![wire]).await?,
+            Heard::Over => return Err(STOPPED.into()),
             Heard::Ready { resume } => {
                 let kept = self.session.set_resume(resume);
                 kept.map_err(|e| format!("The session cannot be written: {e}."))?;
@@ -242,7 +299,7 @@ impl Run {
                 }
                 self.session.set_state(AgentState::Idle);
                 if let Some(text) = self.first.take() {
-                    self.say(&text).await?;
+                    self.say(memory, &text).await?;
                 }
             }
             Heard::ToolStarted { call, tool, input } => {
@@ -290,11 +347,11 @@ impl Run {
     async fn ask(&mut self, memory: &mut Memory, question: Question) -> Goes {
         if memory.stopping.is_some() {
             let answer = self.protocol.answer(&question.key, false);
-            return self.send(answer).await;
+            return self.send(memory, answer).await;
         }
         if !ask::needs_answer(&self.folder, &question) {
             let answer = self.protocol.answer(&question.key, true);
-            return self.send(answer).await;
+            return self.send(memory, answer).await;
         }
         let id = random_hex(16).map_err(|e| format!("No random number for a question: {e}."))?;
         let ask = ask::card(id.clone(), &self.folder, &question);
@@ -308,7 +365,7 @@ impl Run {
                 ),
             })?;
             let answer = self.protocol.answer(&question.key, false);
-            return self.send(answer).await;
+            return self.send(memory, answer).await;
         }
         memory.open.push(Open {
             id,
@@ -325,7 +382,7 @@ impl Run {
         let open = memory.open.remove(i);
         self.add(answered(open.id, yes, by))?;
         let answer = self.protocol.answer(&open.key, yes);
-        self.send(answer).await?;
+        self.send(memory, answer).await?;
         if memory.open.is_empty() {
             self.session.set_state(AgentState::Working);
         }
@@ -352,7 +409,7 @@ impl Run {
                     );
                 }
                 self.add(AgentWhat::User { text: text.clone() })?;
-                self.say(&text).await?;
+                self.say(memory, &text).await?;
             }
             Order::Answer(given) => {
                 let Some(i) = memory.open.iter().position(|open| open.id == given.ask) else {
@@ -366,31 +423,40 @@ impl Run {
             Order::Stop => {
                 let working = matches!(state, AgentState::Working | AgentState::Waiting);
                 if !working || memory.stopping.is_some() {
-                    return Ok((Ok(()), Some("It was stopped.".into())));
+                    return Ok((Ok(()), Some(STOPPED.into())));
                 }
                 while !memory.open.is_empty() {
                     self.answer(memory, 0, false, AnsweredBy::Stopped).await?;
                 }
                 memory.stopping = Some(Instant::now());
                 let stop = self.protocol.stop();
-                self.send(stop).await?;
+                self.send(memory, stop).await?;
             }
         }
         Ok((Ok(()), None))
     }
 
-    async fn say(&mut self, text: &str) -> Goes {
+    async fn say(&mut self, memory: &mut Memory, text: &str) -> Goes {
         let said = self.protocol.say(text);
-        self.send(said).await?;
+        self.send(memory, said).await?;
         self.session.set_state(AgentState::Working);
         Ok(())
     }
 
-    async fn send(&mut self, wires: Vec<Wire>) -> Goes {
+    async fn send(&mut self, memory: &mut Memory, wires: Vec<Wire>) -> Goes {
         for wire in wires {
-            let Wire::Line(line) = wire;
-            let sent = self.process.send(&line).await;
-            sent.map_err(|e| format!("The program was ended: {e}."))?;
+            match wire {
+                Wire::Line(line) => {
+                    let sent = self.process.send(&line).await;
+                    sent.map_err(|e| format!("The program was ended: {e}."))?;
+                }
+                Wire::Reply { key, text } => {
+                    // It may have gone meanwhile, and then runs nothing.
+                    let held = memory.held.remove(&key).and_then(|held| held.reply);
+                    held.map(|reply| reply.send(text));
+                }
+                Wire::Interrupt => self.process.interrupt(),
+            }
         }
         Ok(())
     }

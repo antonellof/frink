@@ -14,13 +14,6 @@ use super::QkNormStyle::*;
 use super::{ArchPath, ArchProfile, DecoderFamily, MemoryKind};
 use crate::config::RopeLayout::{self, *};
 
-/// `gemma-embedding`'s reason, on one line of its own because the
-/// literal is longer than a line and its spaces are part of the
-/// refusal text.
-#[rustfmt::skip]
-const GEMMA_EMBEDDING_REASON: &str =
-    "bidirectional encoder (gemma-embedding.cpp:7 sets causal_attn = false),                  so it belongs on the embedding path -- but it runs GEMMA-3's block there,                  not BERT's, with symmetric SWA and two optional dense heads;                  deferred until the encoder path can carry that block";
-
 /// The rows, in catalog order after the registry's and the triaged
 /// generic rows.
 pub(super) const ROWS: &[ArchProfile] = &[
@@ -477,36 +470,18 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::deferred(
         "gemma-embedding",
         DeferredEncoderEmbedding,
-        // Read against the graph rather than the name, because
-        // "embedding variant; deferred" is the wording that
-        // cost `pangu-embedded` a year in this column -- that
-        // row was a decoder all along. This one is not.
-        //
-        // `gemma-embedding.cpp:7` sets `causal_attn = false`,
-        // so it is a genuine BIDIRECTIONAL encoder and belongs
-        // on the embedding path, not the decoder. What it
-        // needs there: Gemma-3's block (`:52-65` is
-        // attn_norm / attn_post_norm / per-head Q+K norm /
-        // ffn_norm / ffn_post_norm around a gated FFN) run
-        // non-causally, symmetric SWA at a period of 6
-        // (`:4-5`), and the two OPTIONAL sentence-transformers
-        // dense heads (`:45-46`, written only by a converter
-        // run with `--sentence-transformers-dense-modules`).
-        //
-        // So it is a real piece of work and not a table row:
-        // frink's encoder path runs BERT's block, and this is
-        // Gemma-3's.
-        GEMMA_EMBEDDING_REASON,
+        // `crate::models::gemma_embedding`.
+        "embedding model over Gemma 3's layers: every token sees the whole text \
+             (gemma-embedding.cpp:7) and there is no output head -- served by \
+             frink_models::EmbeddingModel on /v1/embeddings",
     ),
-    // Landed upstream after the 2026-09-19 pin, read on
-    // 2026-10-28. `gemma-embedding2.cpp:7` sets `causal_attn =
-    // false` exactly as its predecessor does.
     ArchProfile::deferred(
         "gemma-embedding2",
         DeferredEncoderEmbedding,
-        "bidirectional encoder (src/models/gemma-embedding2.cpp:4-8: symmetric SWA at \
-             a period of 6, causal_attn = false, per-layer embeddings) on Gemma-4's \
-             block; deferred with `gemma-embedding`",
+        // `crate::models::gemma_embedding2`.
+        "embedding model over Gemma 4's layers: every token sees the whole text \
+             (gemma-embedding2.cpp:7), and its output matrix gives a vector and no \
+             logits -- served by frink_models::EmbeddingModel on /v1/embeddings",
     ),
     // Two DECISION models: a qwen backbone whose head emits one
     // score per token instead of logits (`n_embd_out_impl = 1`),

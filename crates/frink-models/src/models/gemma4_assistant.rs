@@ -43,7 +43,9 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::ShardedGguf;
 
 use crate::gemma4_engine::{Gemma4Engine, Gemma4Hparams, Gemma4LayerWeights};
-use crate::gemma4_gguf_loader::{load_layer, load_rope_freqs, read_layer_hparams};
+use crate::gemma4_gguf_loader::{
+    check_layer, equal_head_widths, fits, load_layer, load_rope_freqs, read_layer_hparams,
+};
 use crate::gemma4_sequence::ASSISTANT_TAP;
 use crate::loader::{assert_every_tensor_consumed, load_f32_vec, load_weight_matrix, LoadError};
 use crate::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
@@ -114,17 +116,7 @@ impl Gemma4Assistant {
         }
         let mut hp = read_layer_hparams(file, GEMMA4_ASSISTANT_ARCH.into(), n_layer, n_layer)?;
         hp.n_layer_kv_from_start = 0;
-        for (value, head) in [
-            ("attention.value_length", hp.head_dim_full),
-            ("attention.value_length_swa", hp.head_dim_swa),
-        ] {
-            if number(value).is_some_and(|v| v != head) {
-                return Err(refused(format!(
-                    "{value} is not the key length {head}, which gemma4-assistant.cpp:24-29 \
-                     require"
-                )));
-            }
-        }
+        equal_head_widths(file, &hp, "gemma4-assistant.cpp:24-29")?;
         if hp.sliding_window < 2 {
             return Err(refused(
                 "a sliding window of less than 2 leaves nothing to read before the anchor",
@@ -141,7 +133,7 @@ impl Gemma4Assistant {
         let n = hp.hidden_dim;
         let matrix = |name: &str, rows: usize, cols: usize| {
             let m = load_weight_matrix(file, name)?;
-            fits(name, &m, rows, cols)?;
+            fits(GEMMA4_ASSISTANT_ARCH, name, &m, rows, cols)?;
             Ok::<_, LoadError>(m)
         };
         let head = crate::required_tensors::load_output_head(
@@ -149,7 +141,13 @@ impl Gemma4Assistant {
             GEMMA4_ASSISTANT_ARCH,
             crate::required_tensors::output_head(GEMMA4_ASSISTANT_ARCH),
         )?;
-        fits("token_embd.weight", &head, head.rows(), n)?;
+        fits(
+            GEMMA4_ASSISTANT_ARCH,
+            "token_embd.weight",
+            &head,
+            head.rows(),
+            n,
+        )?;
         let pre = matrix("nextn.pre_projection.weight", n, 2 * backbone)?;
         let post = matrix("nextn.post_projection.weight", backbone, n)?;
         let rope_freqs = load_rope_freqs(file, &hp)?;
@@ -157,7 +155,7 @@ impl Gemma4Assistant {
         let layers = (0..n_layer)
             .map(|il| {
                 let layer = load_layer(file, &hp, il)?;
-                check_layer(&hp, il, &layer)?;
+                check_layer(&hp, il, &layer, false)?;
                 Ok(layer)
             })
             .collect::<Result<_, LoadError>>()?;
@@ -233,13 +231,23 @@ impl Gemma4Assistant {
             ("a target width", self.backbone, of.hidden_dim),
             ("a vocabulary", self.head.rows(), vocab),
             ("a sliding window", own.sliding_window, of.sliding_window),
-            ("a number of K/V heads", own.n_kv_heads, of.n_kv_heads),
             ("a full head width", own.head_dim_full, of.head_dim_full),
             ("a sliding head width", own.head_dim_swa, of.head_dim_swa),
         ] {
             if own != of {
                 return Err(refused(format!(
                     "it was made for {what} of {own}, and the target's is {of}"
+                )));
+            }
+        }
+        // Of a sliding layer and a full one, each read from the target's own.
+        let of = [2, 1].map(|back| of.kv_heads(of.kv_slot(of.n_layer - back)));
+        for il in 0..own.n_layer {
+            let read = of[usize::from(!own.is_swa_layer(il))];
+            if own.kv_heads(il) != read {
+                return Err(refused(format!(
+                    "it was made for a number of K/V heads of {:?}, and the target's is {of:?}",
+                    own.n_kv_heads
                 )));
             }
         }
@@ -266,7 +274,7 @@ impl Gemma4Assistant {
             let (_, q) = layer.queries(hp, self.rope_freqs.as_deref(), &hidden, il, pos);
             let slides = hp.is_swa_layer(il);
             let cache = if slides { &kv.sliding } else { &kv.full };
-            let values = pos * hp.n_kv_heads * hp.head_dim(il);
+            let values = pos * hp.kv_heads(il) * hp.head_dim(il);
             let rows = (
                 cache.k_rows().slice(0..values),
                 cache.v_rows().slice(0..values),
@@ -280,41 +288,6 @@ impl Gemma4Assistant {
         let row = rms_norm(&hidden, &self.output_norm, hp.rms_norm_eps);
         (self.head.apply(&row), self.post.apply(&row))
     }
-}
-
-fn fits(name: &str, m: &WeightMatrix, rows: usize, cols: usize) -> Result<(), LoadError> {
-    if (m.rows(), m.cols()) == (rows, cols) {
-        return Ok(());
-    }
-    Err(refused(format!(
-        "{name} is {} by {}, and the file's keys make it {rows} by {cols}",
-        m.rows(),
-        m.cols()
-    )))
-}
-
-fn check_layer(hp: &Gemma4Hparams, il: usize, layer: &Gemma4LayerWeights) -> Result<(), LoadError> {
-    let name = |part: &str| format!("blk.{il}.{part}.weight");
-    if layer.out_scale.is_none() {
-        // Required here, where the target's graph may do without.
-        return Err(refused(format!("{} is absent", name("layer_output_scale"))));
-    }
-    if layer.attn.k_proj.is_some() || layer.attn.v_proj.is_some() {
-        return Err(refused(format!(
-            "blk.{il} has a K or V of its own, which llama.cpp never reads"
-        )));
-    }
-    let (n, heads, ffn) = (hp.hidden_dim, hp.n_heads * hp.head_dim(il), hp.ffn_dim(il));
-    for (part, m, rows, cols) in [
-        ("attn_q", &layer.attn.q_proj, heads, n),
-        ("attn_output", &layer.attn.o_proj, n, heads),
-        ("ffn_gate", &layer.ffn_gate, ffn, n),
-        ("ffn_up", &layer.ffn_up, ffn, n),
-        ("ffn_down", &layer.ffn_down, n, ffn),
-    ] {
-        fits(&name(part), m, rows, cols)?;
-    }
-    Ok(())
 }
 
 /// The target's K/V of the two layers, as it stores them.
@@ -355,11 +328,15 @@ impl<'e> Gemma4AssistantDrafter<'e> {
         p_min: f32,
     ) -> Self {
         let hp = &target.hp;
-        let cache = |width| KvCache::new(hp.n_kv_heads, width).with_dtype(target.kv_dtype);
+        // The target's last two layers, as [`Gemma4Assistant::check_target`]
+        // found them.
+        let cache = |il| {
+            KvCache::new(hp.kv_heads(hp.kv_slot(il)), hp.head_dim(il)).with_dtype(target.kv_dtype)
+        };
         Self {
             kv: SharedKv {
-                sliding: cache(hp.head_dim_swa),
-                full: cache(hp.head_dim_full),
+                sliding: cache(hp.n_layer - 2),
+                full: cache(hp.n_layer - 1),
             },
             head,
             target,

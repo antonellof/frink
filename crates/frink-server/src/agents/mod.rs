@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-mod claude;
+pub(crate) mod claude;
 mod codex;
 mod opencode;
 pub(crate) mod pi;
@@ -71,7 +71,7 @@ impl Target {
         format!("{}/v1", self.base)
     }
 
-    fn key_or_none(&self) -> &str {
+    pub(crate) fn key_or_none(&self) -> &str {
         self.key.as_deref().unwrap_or(NO_KEY)
     }
 }

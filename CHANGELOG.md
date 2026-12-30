@@ -21,6 +21,15 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- Coding-agent sessions (`--agent-dir`) run Claude Code (2.1.358) as well as pi. It asks
+  this server before every tool, and the same calls wait for the page's answer. Neither
+  your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
+  memory files are loaded, and commands get the listed variables only. It needs a
+  context of more than 24,000 tokens (#1113).
+- EmbeddingGemma (`gemma-embedding`) and EmbeddingGemma 2 (`gemma-embedding2`, text)
+  are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
+  and its dense layers. On Metal the second one's attention stays on the CPU. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1144).
 - `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
   (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
   `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load
@@ -29,8 +38,21 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
   built from the file's flags as llama-server does it (#1144).
 
+### Changed
+
+- Studio lists **Coding agents** right under New chat (#1145).
+
 ### Fixed
 
+- A question's card on Studio's Coding agents page keeps its buttons in reach in a low
+  window. Yes locks again when folded lines are opened or the width changes, until the
+  new end has been in view (#1145).
+- **Wrong answers from some Gemma 4 files.** A file with a number of K/V heads for each
+  layer, as the converter writes it for a checkpoint with `num_global_key_value_heads`,
+  was read as having as many K/V heads as query heads (#1144).
+- **A prompt without its BOS on some Gemma 4 files.** With Gemma 4's vocabulary a prompt
+  now starts with the BOS also when `add_bos_token` is false or absent, as in llama.cpp.
+  The answers of such a file change (#1144).
 - **Wrong vectors** on a quantized `neo-bert` file: its fused Q, K and V were widened
   to f32, so their activations were not quantized as llama.cpp's are, and none of the
   three ran on the GPU (#1144).
