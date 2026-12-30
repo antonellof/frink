@@ -678,6 +678,8 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             router_w: &router_w,
             top_k,
             renormalize: false,
+            gate: Default::default(),
+            clamp: None,
             packed,
             oai: None,
             expert_slots: None,

@@ -406,7 +406,7 @@ impl<'a> Reader<'a> {
         let scale = self.vec(&format!("hc_{site}_scale"), &[3])?;
         Ok(HcSite {
             fun: self.mat(&format!("hc_{site}_fn"), &[HC_MULT * n_embd, HC_MIX])?,
-            base: self.vec(&format!("hc_{site}_base"), &[HC_MIX])?,
+            base: self.vec(&format!("hc_{site}_base"), &[HC_MIX])?.into(),
             scale: [scale[0], scale[1], scale[2]],
         })
     }

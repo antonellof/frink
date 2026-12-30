@@ -214,6 +214,35 @@ kernel void vision_rows_to_f16(
 }
 "#;
 
+/// `build_norm` with `LLM_NORM`: `rows` rows of `width`, each less its mean
+/// over its deviation, times `w`, plus `b`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_layer_norm_rows(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    x: &ProtocolObject<dyn MTLBuffer>,
+    out: &ProtocolObject<dyn MTLBuffer>,
+    w: Option<&ProtocolObject<dyn MTLBuffer>>,
+    b: Option<&ProtocolObject<dyn MTLBuffer>>,
+    width: usize,
+    rows: usize,
+    eps: f32,
+) -> Result<(), MetalError> {
+    use crate::bind::{bind, f, size, u, At};
+    let pipe = ensure_pipeline(device, VISION_KERNEL_SRC, "vision_layer_norm_f32")?;
+    enc.setComputePipelineState(&pipe.0);
+    let flags = usize::from(w.is_some()) | (usize::from(b.is_some()) << 1);
+    // An absent weight or bias binds `x`, which the kernel never reads for
+    // it.
+    let bufs = [x, out, w.unwrap_or(x), b.unwrap_or(x)].map(At::of);
+    bind(enc, &bufs, &[u(width), f(eps), u(flags)]);
+    // SAFETY: a float a simdgroup, 32 at most.
+    unsafe { enc.setThreadgroupMemoryLength_atIndex(32 * 4, 0) };
+    let tg = width.next_power_of_two().clamp(32, 256);
+    dispatch_counted(enc, size(rows, 1), size(tg, 1));
+    Ok(())
+}
+
 /// An activation on the device: `len` floats in a shared buffer.
 pub struct VisionBuf {
     buf: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -699,52 +728,19 @@ impl VisionSession {
                 }
             }
             VisionNorm::Layer => {
-                let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, "vision_layer_norm_f32")?;
                 let w_buf = w.map(|w| upload_f32(&device, w)).transpose()?;
                 let b_buf = b.map(|b| upload_f32(&device, b)).transpose()?;
-                let flags = u32::from(w.is_some()) | (u32::from(b.is_some()) << 1);
-                enc.setComputePipelineState(&pipe.0);
-                // SAFETY: as in `rows_to_f16`; an absent weight or bias
-                // binds `x`, which the kernel never reads for it.
-                unsafe {
-                    enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
-                    enc.setBuffer_offset_atIndex(Some(&out.buf), 0, 1);
-                    enc.setBuffer_offset_atIndex(Some(w_buf.as_deref().unwrap_or(&x.buf)), 0, 2);
-                    enc.setBuffer_offset_atIndex(Some(b_buf.as_deref().unwrap_or(&x.buf)), 0, 3);
-                    let mut n_u = width as u32;
-                    enc.setBytes_length_atIndex(
-                        NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),
-                        4,
-                        4,
-                    );
-                    let mut eps_f = eps;
-                    enc.setBytes_length_atIndex(
-                        NonNull::new(&mut eps_f as *mut f32 as *mut _).unwrap(),
-                        4,
-                        5,
-                    );
-                    let mut fl = flags;
-                    enc.setBytes_length_atIndex(
-                        NonNull::new(&mut fl as *mut u32 as *mut _).unwrap(),
-                        4,
-                        6,
-                    );
-                    enc.setThreadgroupMemoryLength_atIndex(32 * 4, 0);
-                }
-                let tg = width.next_power_of_two().clamp(32, 256);
-                dispatch_counted(
+                encode_layer_norm_rows(
                     &enc,
-                    MTLSize {
-                        width: rows,
-                        height: 1,
-                        depth: 1,
-                    },
-                    MTLSize {
-                        width: tg,
-                        height: 1,
-                        depth: 1,
-                    },
-                );
+                    &device,
+                    &x.buf,
+                    &out.buf,
+                    w_buf.as_deref(),
+                    b_buf.as_deref(),
+                    width,
+                    rows,
+                    eps,
+                )?;
             }
         }
         Ok(out)

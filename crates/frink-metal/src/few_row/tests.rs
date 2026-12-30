@@ -278,6 +278,8 @@ fn a_shape_the_few_row_kernels_cannot_walk_falls_through() {
     assert_eq!(path_for("Q4_1", 96, 9, true), MatPath::Gemm);
     assert_eq!(path_for("Q3_K", 512, 8, false), MatPath::PerRow);
     assert_eq!(path_for("Q3_K", 512, 9, false), MatPath::Gemm);
+    // The GEMM steps 32 columns at a time.
+    assert_eq!(path_for("F32", 48, 9, true), MatPath::PerRow);
 }
 
 /// Half staging starts exactly where the GEMM is the only answer, so a

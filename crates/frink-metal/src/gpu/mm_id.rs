@@ -338,6 +338,49 @@ pub(crate) fn encode_moe_topk_softmax_batch(
     Ok(())
 }
 
+/// [`encode_moe_topk_softmax_batch`] for [`RouteGate::Sigmoid`]:
+/// `least_sum` is `Some` where the weights are divided by their sum.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_moe_topk_sigmoid_batch(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    logits: &ProtocolObject<dyn MTLBuffer>,
+    ids: &ProtocolObject<dyn MTLBuffer>,
+    weights: &ProtocolObject<dyn MTLBuffer>,
+    n: usize,
+    k: usize,
+    n_tokens: usize,
+    selection_bias: Option<&Arc<[f32]>>,
+    least_sum: Option<f32>,
+    scale: f32,
+) -> Result<(), MetalError> {
+    use crate::bind::{bind, size, u, At};
+    let pipe = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "moe_topk_sigmoid_batch")?;
+    enc.setComputePipelineState(&pipe.0);
+    let bias = match selection_bias {
+        Some(b) => Some(resident_f32_shared(device, b)?),
+        None => None,
+    };
+    bind(
+        enc,
+        &[At::of(logits), At::of(ids), At::of(weights)],
+        &[u(n), u(k), u(usize::from(least_sum.is_some())), u(n_tokens)],
+    );
+    let mut has_bias = u32::from(bias.is_some());
+    let mut norm = [least_sum.unwrap_or(0.0), scale];
+    // SAFETY: arguments bound as `crate::host_copy` says; with no bias the
+    // logits stand in for it, which the kernel then never reads.
+    unsafe {
+        let b = bias.as_ref().map_or(logits, |b| &*b.buffer);
+        enc.setBuffer_offset_atIndex(Some(b), 0, 7);
+        enc.setBytes_length_atIndex(NonNull::from(&mut has_bias).cast(), 4, 8);
+        enc.setBytes_length_atIndex(NonNull::from(&mut norm).cast(), 8, 9);
+        enc.setThreadgroupMemoryLength_atIndex((n * 4).next_multiple_of(16), 0);
+    }
+    dispatch_counted(enc, size(n_tokens, 1), size(32, 1));
+    Ok(())
+}
+
 /// Routed-expert FFN for one layer of the fused prefill stack: GPU router
 /// GEMM → top-k softmax → indexed gate/up matmul → SiLU mul → indexed
 /// down matmul → weighted sum, each matmul through the kernel
@@ -443,21 +486,40 @@ pub(crate) fn encode_moe_prefill_ffn(
         spans.span(cmd_buf, encoder, "moe_topk")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
         mrs.begin_op(enc, &[logits], &[route_ids, route_w]);
-        encode_moe_topk_softmax_batch(
-            enc,
-            device,
-            logits,
-            IdsBinding::whole(route_ids),
-            route_w,
-            n_router as u32,
-            top_k as u32,
-            // gpt-oss's gating is a softmax over the winners alone
-            // (`gpt_oss_route`), whatever the file's flag says.
-            moe.renormalize || oai.is_some(),
-            n_tokens as u32,
-            // gpt-oss: `ffn_gate_inp.bias` on every token's logits.
-            oai.map(|o| &*o.router_bias.buffer),
-        )?;
+        match moe.gate {
+            RouteGate::Softmax => encode_moe_topk_softmax_batch(
+                enc,
+                device,
+                logits,
+                IdsBinding::whole(route_ids),
+                route_w,
+                n_router as u32,
+                top_k as u32,
+                // gpt-oss's gating is a softmax over the winners alone
+                // (`gpt_oss_route`), whatever the file's flag says.
+                moe.renormalize || oai.is_some(),
+                n_tokens as u32,
+                // gpt-oss: `ffn_gate_inp.bias` on every token's logits.
+                oai.map(|o| &*o.router_bias.buffer),
+            )?,
+            RouteGate::Sigmoid {
+                selection_bias,
+                least_sum,
+                scale,
+            } => encode_moe_topk_sigmoid_batch(
+                enc,
+                device,
+                logits,
+                route_ids,
+                route_w,
+                n_router,
+                top_k,
+                n_tokens,
+                selection_bias,
+                moe.renormalize.then_some(least_sum),
+                scale,
+            )?,
+        }
         mrs.end_op(&[logits], &[route_ids, route_w]);
         // The ids the id GEMMs bucket by: the router's own, or (streamed)
         // the slots those experts sit in. `route_ids` keeps the experts.
@@ -554,14 +616,8 @@ pub(crate) fn encode_moe_prefill_ffn(
             None => {
                 mrs.begin_op(enc, &[gate_buf, up_buf], &[act]);
                 let n = (n_slots * ffn) as u32;
-                match down_feed {
-                    Feed::GemmHalf(_) => crate::elem::encode_act_mul_f32_to_f16(
-                        enc, device, gate_buf, up_buf, act, n, false,
-                    )?,
-                    Feed::GemmF32(_) | Feed::PerSlot(_) => {
-                        crate::elem::encode_silu_mul(enc, device, gate_buf, up_buf, act, n)?
-                    }
-                }
+                let half = matches!(down_feed, Feed::GemmHalf(_));
+                crate::elem::encode_swiglu(enc, device, gate_buf, up_buf, act, n, moe.clamp, half)?;
                 mrs.end_op(&[gate_buf, up_buf], &[act]);
             }
         }

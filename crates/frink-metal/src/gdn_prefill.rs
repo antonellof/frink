@@ -34,7 +34,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::gdn::{buffer_no_copy, encode_gated_norm, DeltaShape, GateAct};
-use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs};
+use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
 use crate::gdn_head::{
     encode_conv_silu_rows, encode_gates_rows, encode_l2_norm_heads_rows, HeadShape,
 };
@@ -201,6 +201,8 @@ pub struct PrefillFfnBlock<'a> {
     pub down: MulMmSgLaunch<'a>,
     pub fold_x: Option<FoldPlan<'a>>,
     pub fold_act: Option<FoldPlan<'a>>,
+    /// [`crate::elem::encode_swiglu`]'s limit.
+    pub clamp: Option<f32>,
     /// A routed layer's experts, when `gate`, `up` and `down` are its
     /// one SHARED expert (`crate::gdn_moe` is the decode twin).
     pub routed: Option<PrefillRouted<'a>>,
@@ -671,6 +673,7 @@ pub(crate) fn encode_gdn_block(
             k: (b(slot::CONV), key_dim),
             v: (b(slot::CONV), 2 * key_dim),
             row_stride: conv_dim,
+            decay: Decay::PerHead,
         },
         b(slot::G),
         b(slot::BETA),
@@ -769,13 +772,15 @@ pub(crate) fn encode_ffn_block(
     encode_gemm(encoder, device, &f.up, b(slot::XN), b(slot::UP), rows)?;
     let encoder = enc.span("pf_glu")?;
     // In place: elementwise, each element read before it is written.
-    crate::elem::encode_silu_mul(
+    crate::elem::encode_swiglu(
         encoder,
         device,
         b(slot::GATE),
         b(slot::UP),
         b(slot::GATE),
         (rows * f.gate.rows) as u32,
+        f.clamp,
+        false,
     )?;
     let encoder = enc.span("pf_fold_act")?;
     encode_fold(

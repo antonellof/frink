@@ -100,6 +100,8 @@ impl Decoder {
             router_w: &router.data,
             top_k: config.moe.n_experts_active,
             renormalize: config.moe.norm_topk_prob,
+            gate: Default::default(),
+            clamp: None,
             packed,
             oai,
             expert_slots,

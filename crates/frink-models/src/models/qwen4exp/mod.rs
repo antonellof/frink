@@ -251,34 +251,18 @@ impl Qwen4expEngine {
         self.weights.ple.as_ref().map(|p| p.table.rows_read())
     }
 
-    /// Where a sequence started now would run.
-    fn placement(&self) -> Placement {
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
         #[cfg(feature = "metal")]
-        if frink_core::weight_matrix::metal_dense_enabled() {
-            return match self.device_refusal() {
-                None => Placement::whole(),
-                Some(why) => Placement::host(why),
-            };
-        }
-        Placement::host_only()
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
     }
 
     /// Refuses, by what is missing, an offload that was asked for and
     /// that a sequence would not get. Ask after `kv_dtype` is set.
     pub fn require_device(&self) -> Result<(), String> {
-        #[cfg(feature = "metal")]
-        let refusal = match frink_core::weight_matrix::metal_dense_enabled() {
-            true => self.device_refusal(),
-            false => Some("Metal is off in this process (FRINK_METAL=0, or no device)"),
-        };
-        #[cfg(not(feature = "metal"))]
-        let refusal = Some("this build has no Metal");
-        refusal.map_or(Ok(()), |why| {
-            Err(format!(
-                "-ngl: Qwen4 runs whole on Metal or on the CPU, and this run cannot be on Metal: \
-                 {why}. Pass -ngl 0"
-            ))
-        })
+        crate::offload::whole_on_metal("Qwen4", || self.refused())
     }
 
     /// Counts a batch towards `fail_batch`, and whether this is the one.
@@ -419,7 +403,7 @@ impl Engine for Qwen4expEngine {
 
     fn expert_map(&self) -> ExpertMap {
         let blocks = self.weights.layers.iter().map(|l| l.ffn.routed());
-        ExpertMap::of(blocks, self.placement())
+        ExpertMap::of(blocks, Placement::whole_or_host(|| self.refused()))
     }
 
     fn image_target<'a>(

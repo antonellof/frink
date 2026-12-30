@@ -18,23 +18,22 @@
 
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
-use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
+use frink_core::weight_matrix::metal_dense_enabled;
 use frink_metal::attn::{AttnExtras, LayerRope, MetalRope, MetalRopeLayout};
 use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::gdn_prefill_attn::PrefillAttnBlock;
-use frink_metal::gpu::{MetalError, MulMmSgLaunch, PrefillMoeMetal};
+use frink_metal::gpu::{MetalError, PrefillMoeMetal};
 use frink_metal::qwen4exp::{
     IndexerMetal, InputRows, LayerMetal, MixerMetal, PleMetal, Positions, Qwen4expDevice,
     Qwen4expMetal, Qwen4expRun, ReduceMetal, SiteMetal, Wanted,
 };
 use frink_metal::routed_log::{RoutedLog, RoutedSlot};
-use frink_moe::ExpertWeights;
+use frink_moe::GluAct;
 
 use super::graph::{walk, Answer, BatchExec, Rows, Want};
 use super::placed::Span;
 use super::{attend, ffn::Ffn, hc, Mixer, Qwen4expEngine};
-use crate::decoder::{ExpertBacking, MoePackedQ4Planes, MoeWeights};
-use crate::loader::pack_experts;
+use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
 use crate::metal_launch::gemm;
 use crate::shared_gate::SharedGateForm;
 
@@ -42,48 +41,6 @@ use crate::shared_gate::SharedGateForm;
 /// on a dense one.
 pub(crate) struct DevicePlan {
     routed: Vec<Option<RoutedPlan>>,
-}
-
-struct RoutedPlan {
-    /// The experts as planes the id kernels index.
-    experts: MoePackedQ4Planes,
-    /// `ffn_gate_inp` widened when the file quantizes it: the routing
-    /// kernel reads f32 rows. Quantizers leave it f32.
-    router: Option<Vec<f32>>,
-}
-
-impl RoutedPlan {
-    fn new(m: &MoeWeights) -> Result<Self, Refused> {
-        let ExpertBacking::Resident(experts) = &m.experts else {
-            return Err("the experts are streamed (FRINK_EXPERT_CACHE_BYTES)");
-        };
-        let router = &m.router;
-        Ok(Self {
-            experts: pack_experts(experts)
-                .ok_or("the experts are not one plane of a kind with Metal kernels")?,
-            router: match router.f32_rows() {
-                Some(_) => None,
-                None => Some(
-                    (0..router.rows())
-                        .flat_map(|r| router.dequant_row(r))
-                        .collect(),
-                ),
-            },
-        })
-    }
-}
-
-type Refused = &'static str;
-
-fn launch<'a>(m: &'a WeightMatrix, what: Refused) -> Result<MulMmSgLaunch<'a>, Refused> {
-    gemm(m).ok_or(what)
-}
-
-fn unsupported(e: MetalError) -> Refused {
-    match e {
-        MetalError::Unsupported(why) => why,
-        _ => "no Metal device",
-    }
 }
 
 fn reduce<'a>(r: &'a hc::Reduce) -> Result<ReduceMetal<'a>, Refused> {
@@ -103,18 +60,6 @@ fn site<'a>(s: &'a hc::Site) -> Result<SiteMetal<'a>, Refused> {
             hc::Inject::Joined => None,
             hc::Inject::Separate(m) => Some(launch(m, what)?),
         },
-    })
-}
-
-fn swiglu<'a>(w: &'a ExpertWeights) -> Result<PrefillFfnBlock<'a>, Refused> {
-    let what = "the feed-forward's weights have no Metal kernel";
-    Ok(PrefillFfnBlock {
-        gate: launch(&w.gate, what)?,
-        up: launch(&w.up, what)?,
-        down: launch(&w.down, what)?,
-        fold_x: None,
-        fold_act: None,
-        routed: None,
     })
 }
 
@@ -192,22 +137,19 @@ impl Qwen4expEngine {
         report: Option<RoutedSlot<'a>>,
     ) -> Result<PrefillFfnBlock<'a>, Refused> {
         let (m, plan) = match (ffn, plan) {
-            (Ffn::Dense(w), _) => return swiglu(w),
+            (Ffn::Dense(w), _) => return glu(w, GluAct::Swiglu),
             (Ffn::Routed(m), Some(plan)) => (m, plan),
             (Ffn::Routed(_), None) => return Err("a routed layer without its experts"),
         };
         if m.shared_gate.form != SharedGateForm::Sigmoid {
             return Err("the shared expert's gate is not a sigmoid");
         }
-        let router = match (&plan.router, m.routed.router.f32_rows()) {
-            (Some(widened), _) => widened,
-            (None, Some(t)) => &t.data,
-            (None, None) => return Err("ffn_gate_inp has no f32 rows"),
-        };
         let moe = PrefillMoeMetal {
-            router_w: router,
+            router_w: plan.router(&m.routed)?,
             top_k: self.hp.n_expert_used,
             renormalize: true,
+            gate: Default::default(),
+            clamp: None,
             packed: plan.experts.view(),
             oai: None,
             expert_slots: None,
@@ -221,7 +163,7 @@ impl Qwen4expEngine {
                 moe,
                 shared_gate: Some(&m.shared_gate.row),
             }),
-            ..swiglu(&m.shared)?
+            ..glu(&m.shared, GluAct::Swiglu)?
         })
     }
 

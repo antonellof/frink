@@ -4,6 +4,8 @@
 //! the positions the indexer keeps, and what it reads is taken back out
 //! (`attn_v_b`). Nothing is rotated.
 
+use std::sync::Arc;
+
 use frink_core::attention::ggml_fa::tiled::{
     causal_gqa_attention_prefill_tiled_chosen, takes_tiled,
 };
@@ -21,11 +23,11 @@ use crate::pooled_index::{mask, PooledIndex};
 /// One latent-attention layer's tensors.
 pub struct Dsa {
     pub q_a: WeightMatrix,
-    pub q_a_norm: Vec<f32>,
+    pub q_a_norm: Arc<[f32]>,
     pub q_b: WeightMatrix,
     /// `attn_kv_a_mqa`.
     pub kv_a: WeightMatrix,
-    pub kv_a_norm: Vec<f32>,
+    pub kv_a_norm: Arc<[f32]>,
     /// `attn_k_b`, a `[kv_lora, k_head_dim]` matrix a head.
     pub k_b: Vec<WeightMatrix>,
     /// `attn_v_b`, a `[v_head_dim, kv_lora]` matrix a head.

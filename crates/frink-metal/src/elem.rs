@@ -75,6 +75,15 @@ const SILU_MUL_KERNEL_SRC: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
 
+static inline float silu_mul(float g, float u) {
+    return (g / (1.0f + exp(-g))) * u;
+}
+
+// `ggml_swiglu_clamp`: the gate's bound is in front of the SiLU.
+static inline float silu_mul_clamped(float g, float u, float limit) {
+    return silu_mul(min(g, limit), clamp(u, -limit, limit));
+}
+
 kernel void silu_mul_f32(
     device const float* gate [[buffer(0)]],
     device const float* up [[buffer(1)]],
@@ -83,8 +92,33 @@ kernel void silu_mul_f32(
     uint i [[thread_position_in_grid]]
 ) {
     if (i < n) {
-        float g = gate[i];
-        out[i] = (g / (1.0f + exp(-g))) * up[i];
+        out[i] = silu_mul(gate[i], up[i]);
+    }
+}
+
+kernel void silu_mul_clamped_f32(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float& limit [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = silu_mul_clamped(gate[i], up[i], limit);
+    }
+}
+
+kernel void silu_mul_clamped_f32_to_f16(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float& limit [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = half(silu_mul_clamped(gate[i], up[i], limit));
     }
 }
 
@@ -100,8 +134,7 @@ kernel void silu_mul_f32_to_f16(
     uint i [[thread_position_in_grid]]
 ) {
     if (i < n) {
-        float g = gate[i];
-        out[i] = half((g / (1.0f + exp(-g))) * up[i]);
+        out[i] = half(silu_mul(gate[i], up[i]));
     }
 }
 "#;
@@ -338,7 +371,29 @@ pub(crate) fn encode_silu_mul(
     out: &ProtocolObject<dyn MTLBuffer>,
     n: u32,
 ) -> Result<(), MetalError> {
-    let pipe = ensure_pipeline(device, SILU_MUL_KERNEL_SRC, "silu_mul_f32")?;
+    encode_swiglu(encoder, device, gate, up, out, n, None, false)
+}
+
+/// `out = silu(gate) * up`, stored as half with `half`. With a `limit`,
+/// `silu(min(gate, limit)) * clamp(up, -limit, limit)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_swiglu(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    gate: &ProtocolObject<dyn MTLBuffer>,
+    up: &ProtocolObject<dyn MTLBuffer>,
+    out: &ProtocolObject<dyn MTLBuffer>,
+    n: u32,
+    limit: Option<f32>,
+    half: bool,
+) -> Result<(), MetalError> {
+    let name = match (limit, half) {
+        (None, false) => "silu_mul_f32",
+        (None, true) => "silu_mul_f32_to_f16",
+        (Some(_), false) => "silu_mul_clamped_f32",
+        (Some(_), true) => "silu_mul_clamped_f32_to_f16",
+    };
+    let pipe = ensure_pipeline(device, SILU_MUL_KERNEL_SRC, name)?;
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
@@ -351,6 +406,13 @@ pub(crate) fn encode_silu_mul(
             4,
             3,
         );
+        if let Some(mut limit) = limit {
+            encoder.setBytes_length_atIndex(
+                NonNull::new(&mut limit as *mut f32 as *mut _).unwrap(),
+                4,
+                4,
+            );
+        }
     }
     let tg = 256usize;
     let n_tg = (n as usize).div_ceil(tg);
@@ -579,12 +641,10 @@ pub(crate) fn encode_act_mul_f32_to_f16(
     n: u32,
     gelu: bool,
 ) -> Result<(), MetalError> {
-    let (src, name) = if gelu {
-        (GELU_MUL_KERNEL_SRC, "gelu_mul_f32_to_f16")
-    } else {
-        (SILU_MUL_KERNEL_SRC, "silu_mul_f32_to_f16")
-    };
-    let pipe = ensure_pipeline(device, src, name)?;
+    if !gelu {
+        return encode_swiglu(encoder, device, gate, up, out, n, None, true);
+    }
+    let pipe = ensure_pipeline(device, GELU_MUL_KERNEL_SRC, "gelu_mul_f32_to_f16")?;
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {

@@ -48,6 +48,15 @@ impl Placement {
         }
     }
 
+    /// Where a sequence started now would run, of an engine that runs whole
+    /// on Metal or, `refusal` saying why, on the host.
+    pub(crate) fn whole_or_host(refusal: impl FnOnce() -> Option<&'static str>) -> Self {
+        if cfg!(feature = "metal") && frink_core::weight_matrix::metal_dense_enabled() {
+            return refusal().map_or_else(Self::whole, Self::host);
+        }
+        Self::host_only()
+    }
+
     /// An engine whose matrix products go to the selected device one at a
     /// time, with everything between them on the CPU.
     pub(crate) fn products() -> Self {
