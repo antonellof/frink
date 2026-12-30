@@ -64,6 +64,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **Another answer than llama.cpp's** from `frink run --ignore-eos`, for every model: once
+  the model wanted to stop, its end token was hidden and still fed back. It is now banned
+  and the next best token taken, as in llama.cpp and in frink's server. The flag is
+  refused beside a grammar or a JSON schema, as there (#1144).
 - A question's card on Studio's Coding agents page keeps its buttons in reach in a low
   window. Yes locks again when folded lines are opened or the width changes, until the
   new end has been in view (#1145).
