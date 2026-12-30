@@ -15,8 +15,9 @@ fn architectures() -> Vec<String> {
         .copied()
         .chain(mla)
         .chain(frink_models::INKLING2_ARCHES.iter().copied())
-        .chain(["gemma4", "glm-dsa"])
         .chain([
+            "gemma4",
+            frink_models::GLM_DSA_ARCH,
             frink_models::DEEPSEEK4_ARCH,
             frink_models::DEEPSEEK41_ARCH,
             frink_models::NEMOCHONK_ARCH,

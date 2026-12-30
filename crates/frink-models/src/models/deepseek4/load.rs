@@ -7,12 +7,12 @@ use frink_core::ggml_f32::contracted;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_gguf::{GgmlType, GgufValue, ShardedGguf, TensorSource};
-use frink_moe::{ExpertWeights, GatingFunction, WeightNorm};
+use frink_moe::{ExpertWeights, GatingFunction, GluAct, WeightNorm};
 
 use super::attend::{Attention, IndexKeys, Rope};
 use super::compress::{Compressor, Geometry};
 use super::hc::{HcHead, HcParams, HcSite, HC_MIX, HC_MULT};
-use super::moe::{Moe, Routing, Selection};
+use super::moe::{Ffn, Moe, Routing, Selection};
 use super::select::{History, Indexer};
 use super::{
     Deepseek4Engine, Deepseek4Hparams, Deepseek4Layer, Deepseek4Weights, DEEPSEEK41_ARCH,
@@ -348,7 +348,7 @@ fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Resu
 }
 
 /// A tensor read in the shape `create_tensor` asks for.
-pub(in crate::models) struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     file: &'a ShardedGguf,
     prefix: String,
 }
@@ -551,16 +551,33 @@ fn load_token_table(
 }
 
 /// The widths of a layer's [`Moe`].
-pub(in crate::models) struct MoeShape {
+pub(crate) struct MoeShape {
     pub n_embd: usize,
     pub n_expert: usize,
     pub n_ff_exp: usize,
     /// The shared expert's width in routed ones.
     pub n_expert_shared: usize,
+    /// Whether a file may leave `exp_probs_b` out.
+    pub bias_optional: bool,
+}
+
+/// The dense layer's gated linear unit, `n_ff` wide.
+pub(crate) fn load_dense(
+    r: &Reader<'_>,
+    n_embd: usize,
+    n_ff: usize,
+    act: GluAct,
+) -> Result<Ffn, LoadError> {
+    let w = ExpertWeights {
+        gate: r.mat("ffn_gate", &[n_embd, n_ff])?,
+        up: r.mat("ffn_up", &[n_embd, n_ff])?,
+        down: r.mat("ffn_down", &[n_ff, n_embd])?,
+    };
+    Ok(Ffn::Dense(Box::new(w), act))
 }
 
 /// `selection` with [`Selection::Scored`] also reads `exp_probs_b`.
-pub(in crate::models) fn load_moe(
+pub(crate) fn load_moe(
     r: &Reader<'_>,
     il: usize,
     shape: &MoeShape,
@@ -578,7 +595,13 @@ pub(in crate::models) fn load_moe(
         routed.load_layer(r.file, il, [&exps[0], &exps[1], &exps[2]], ne)?;
     let exp_probs_bias = match selection {
         Selection::ByToken(_) => None,
-        Selection::Scored => Some(r.named("exp_probs_b.bias", &[ne])?),
+        Selection::Scored => {
+            let name = "exp_probs_b.bias";
+            let there = r.file.find_tensor(&format!("{}{name}", r.prefix)).is_some();
+            (there || !shape.bias_optional)
+                .then(|| r.named(name, &[ne]))
+                .transpose()?
+        }
     };
     // The router bias of image tokens, which a text model never reads.
     let vl = format!("blk.{il}.exp_probs_b_vl.bias");
@@ -648,12 +671,14 @@ pub fn load_deepseek4_engine(
         n_expert: hp.n_expert,
         n_ff_exp: hp.n_ff_exp,
         n_expert_shared: hp.n_expert_shared,
+        bias_optional: false,
     };
     let routing = Routing {
         n_expert_used: hp.n_expert_used,
         gating: GatingFunction::SqrtSoftplus,
         weight_norm: hp.weight_norm,
         scale: hp.expert_weights_scale,
+        groups: (1, 1),
     };
     for il in 0..hp.n_layer {
         let r = Reader::block(file, il);

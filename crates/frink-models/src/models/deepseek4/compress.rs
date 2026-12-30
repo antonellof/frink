@@ -150,12 +150,7 @@ impl Compressor {
 
 /// Channel by channel, the sum of the `width` values of `rows` at each of
 /// `starts`, weighted by the softmax of the same places in `scores`.
-pub(in crate::models) fn gated_sum(
-    rows: &[f32],
-    scores: &[f32],
-    starts: &[usize],
-    width: usize,
-) -> Vec<f32> {
+pub(crate) fn gated_sum(rows: &[f32], scores: &[f32], starts: &[usize], width: usize) -> Vec<f32> {
     let mut weights = vec![0f32; starts.len()];
     (0..width)
         .map(|d| {

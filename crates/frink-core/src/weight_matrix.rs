@@ -353,7 +353,7 @@ pub fn metal_mul_mm_kind_supported(kind: QuantKind) -> bool {
 /// **The single source of truth for that question**, for the same
 /// reason [`metal_mul_mm_kind_supported`] is for its own: this table
 /// used to be copied into six GGUF loaders, and the copies drifted.
-/// Three of them (`loader`, `glm52_gguf_loader`, `kimi_gguf_loader`)
+/// Three of them (`loader`, GLM-5.2's and `kimi_gguf_loader`)
 /// listed 21 dtypes while the other three (`mla_gguf_loader`,
 /// `gemma4_gguf_loader`, `hybrid_gguf_loader`) listed 17 -- missing
 /// `IQ1_S`, `IQ2_XXS`, `IQ3_XXS` and `MXFP4`. A miss is not a slow

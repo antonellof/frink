@@ -12,7 +12,7 @@ use frink_models::config::ModelConfig;
 use frink_models::decoder::Decoder;
 use frink_models::engine::Engine;
 use frink_models::engine_factory::{
-    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_mla_engine_from_path,
+    load_gemma4_engine_from_path, load_mla_dsa_engine_from_path, load_mla_engine_from_path,
     select_engine_kind, SelectedEngineKind, ServedEngine,
 };
 use frink_models::tokenizer::{
@@ -228,8 +228,7 @@ pub enum Attention {
 
 impl Attention {
     fn of(arch: &str, types: frink_core::kv_store::KvTypes, reference_off: bool) -> Self {
-        let own =
-            arch == "glm-dsa" || matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla));
+        let own = matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla));
         // llama.cpp turns it off for Grok by itself.
         let off = reference_off || arch == "grok";
         match (own, off) {
@@ -301,7 +300,6 @@ fn forced_logits(
     let rope =
         frink_models::rope_overrides::RopeOverrides::from_env().map_err(anyhow::Error::msg)?;
     let dedicated = GEMMA4_ARCHES.contains(&arch)
-        || arch == "glm-dsa"
         || matches!(
             select_engine_kind(arch),
             Ok(SelectedEngineKind::Inkling2
@@ -310,6 +308,7 @@ fn forced_logits(
                 | SelectedEngineKind::Qwen4exp
                 | SelectedEngineKind::Glm5Next
                 | SelectedEngineKind::EncoderDecoder
+                | SelectedEngineKind::MlaDsa
                 | SelectedEngineKind::Mla)
         );
     if !rope.is_empty() && dedicated {
@@ -426,14 +425,15 @@ fn forced_logits(
         engine.apply_runtime_context(runtime_ctx);
         return engine_rows(&engine, prompt, forced);
     }
-    // GLM-5.2 (`glm-dsa`) on its own engine, token by token like the
-    // MLA one. Until #660 no converter-written file loaded, so nothing
-    // put this engine in front of `frink parity`.
-    if arch == "glm-dsa" {
-        let served = load_glm52_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let ServedEngine::Glm52(engine) = served else {
-            anyhow::bail!("expected Glm52Engine for a glm-dsa checkpoint");
+    // GLM-5.2 (`glm-dsa`). Until #660 no converter-written file loaded, so
+    // nothing put its engine in front of `frink parity`.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::MlaDsa)) {
+        let served = load_mla_dsa_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::MlaDsa(engine) = served else {
+            anyhow::bail!("expected MlaDsaEngine for a {arch} checkpoint");
         };
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
         return engine_rows(&engine, prompt, forced);
     }
     let mut config =
@@ -638,7 +638,7 @@ mod tests {
                 FlashAttn::Auto,
             ),
             ("deepseek2", f32s, true, Attention::Own, FlashAttn::Auto),
-            ("glm-dsa", f32s, true, Attention::Own, FlashAttn::Auto),
+            ("glm-dsa", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek4", f32s, true, Attention::MulMat, FlashAttn::Off),
         ] {
             let got = Attention::of(arch, types, off);

@@ -334,6 +334,7 @@ fn every_head_run_length_is_bit_identical_to_one_head_at_a_time() {
                             n_kv_heads,
                             head_dim,
                             v_head_dim: head_dim,
+                            v_stride: head_dim,
                         };
                         let head = super::HeadTerms {
                             q: &q,

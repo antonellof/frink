@@ -114,7 +114,7 @@ pub fn bidirectional_attention(
             n_heads,
             n_kv_heads,
             head_dim,
-            head_dim,
+            (head_dim, head_dim),
             n_q,
             visible,
             Score::scaled(scale, None),

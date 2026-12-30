@@ -30,12 +30,15 @@ pub(super) trait KvRowSource: Sync {
 }
 
 /// `causal_gqa_attention_row`'s rows: `[seq_len, n_kv_heads, width]`.
+/// V reads the first `v_head_dim` of each `v_stride`, which are equal but
+/// where V is the head of the K row ([`super::causal_latent_attention`]).
 pub(super) struct ContiguousRows<'a> {
     pub(super) k: KvRows<'a>,
     pub(super) v: KvRows<'a>,
     pub(super) n_kv_heads: usize,
     pub(super) head_dim: usize,
     pub(super) v_head_dim: usize,
+    pub(super) v_stride: usize,
 }
 
 /// The rotation a run of rows is stored under, 0 when it is not q8_0.
@@ -60,7 +63,8 @@ impl KvRowSource for ContiguousRows<'_> {
         let (hd, vd) = (self.head_dim, self.v_head_dim);
         (
             self.k.read(row * hd..(row + 1) * hd, k_scratch),
-            self.v.read(row * vd..(row + 1) * vd, v_scratch),
+            self.v
+                .read(row * self.v_stride..row * self.v_stride + vd, v_scratch),
         )
     }
 
@@ -70,7 +74,7 @@ impl KvRowSource for ContiguousRows<'_> {
         let (hd, vd) = (self.head_dim, self.v_head_dim);
         (
             self.k.slice(row * hd..(row + 1) * hd),
-            self.v.slice(row * vd..(row + 1) * vd),
+            self.v.slice(row * self.v_stride..row * self.v_stride + vd),
         )
     }
 

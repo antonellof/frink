@@ -360,130 +360,28 @@ pub(super) fn run_gemma4_infer(
     run_engine(args, path, file, "Gemma4", load, speculate)
 }
 
-/// GLM-5.2 / GLM4-family path via [`Glm52Engine`].
-pub(super) fn run_glm52_infer(
+/// GLM-5.2 (`glm-dsa`) via [`frink_models::MlaDsaEngine`], on the host,
+/// whole on Metal, or on the host with its matrix products on a device.
+pub(super) fn run_mla_dsa_infer(
     args: InferArgs,
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let tokenizer = GgufTokenizer::from_gguf(file)?;
-    // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
-    // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
-    let stop_tokens = frink_models::tokenizer::StopTokens::from_gguf(file);
-    let suppressed = frink_models::tokenizer::SuppressedTokens::from_gguf(file)?;
-    let bos_id = file
-        .metadata_u64("tokenizer.ggml.bos_token_id")
-        .map(|v| v as usize);
-    let arch = file
-        .metadata_str("general.architecture")
-        .unwrap_or("unknown");
-    let gguf_ctx = file
-        .metadata_u64(&format!("{arch}.context_length"))
-        .map(|v| v as usize)
-        .unwrap_or(4096);
-    let ctx_size = resolve_ctx_size(&args, path, gguf_ctx)?;
-
-    let prompt = final_prompt(&args, file)?;
-
-    eprintln!(
-        "frink: loading {} as GLM-5.2 engine (tokenizer={}, ctx={ctx_size})",
-        args.model.as_deref().unwrap_or("?"),
-        tokenizer.kind()
-    );
-    let load_t = Instant::now();
-    let served = load_glm52_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let ServedEngine::Glm52(engine) = served else {
-        anyhow::bail!("expected ServedEngine::Glm52");
-    };
-    eprintln!("frink: loaded in {:.2}s", load_t.elapsed().as_secs_f64());
-
-    let mut tokens = tokenizer.encode(&prompt, SpecialTokens::Parse);
-    frink_models::tokenizer::prepend_bos(
-        &mut tokens,
-        bos_id.filter(|_| frink_models::tokenizer::should_add_bos_token(file)),
-    );
-    let vocab_size = Engine::vocab_size(&engine);
-    if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
-        anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
-    }
-    if tokens.len() >= ctx_size {
-        anyhow::bail!(
-            "prompt length {} >= context size {ctx_size}; raise -c or shorten prompt",
-            tokens.len()
-        );
-    }
-
-    let room = ctx_size - tokens.len();
-    let max_new = if args.n_predict < 0 {
-        room
-    } else {
-        (args.n_predict as usize).min(room)
-    };
-
-    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed)?;
-    let sampler = Sampler::new(seed_from_args(args.seed));
-    let mut step = token_step(
-        &args,
-        sampler,
-        &tokenizer,
-        &stop_tokens,
-        engine.vocab_size(),
-    )?;
-    let mut state = Engine::new_state(&engine);
-
-    // Before the timer, never inside it: the first forward pass
-    // builds every pipeline and allocates every buffer, and that
-    // cost divided by a short prompt is what made this line read
-    // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
-    let prefill_t = Instant::now();
-    let mut pos = 0usize;
-    let logits = if tokens.is_empty() {
-        let l = engine.try_forward_token(0, 0, &mut state)?;
-        pos = 1;
-        l
-    } else {
-        // `Engine::prefill`: batched where the engine has a batched
-        // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.try_prefill(&tokens, pos, &mut state)?;
-        pos += tokens.len();
-        last
-    };
-    let prefill_secs = prefill_t.elapsed().as_secs_f64();
-
-    let mut stdout = io::stdout().lock();
-    let decode_t = Instant::now();
-    let looped = TextLoop {
-        prompt: &tokens,
-        max_new,
-        tokenizer: &tokenizer,
-        stop_tokens: &run_stops(&args, &stop_tokens),
-        stop_strings: &[],
-        special: args.special_text(),
-    };
-    let generated = looped
-        .run(
-            logits,
-            |row, window| step.next(row, &sampling, window),
-            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
-            |piece| print_piece(&mut stdout, piece),
-        )?
-        .ids;
-    let decode_secs = decode_t.elapsed().as_secs_f64();
-    writeln!(stdout)?;
-
-    let prompt_n = tokens.len();
-    let gen_n = generated.len();
-    crate::cli_output::Timings {
-        prompt_tokens: prompt_n,
-        prompt_secs: prefill_secs,
-        predicted_tokens: gen_n,
-        predicted_secs: decode_secs,
-    }
-    .print(&mut io::stderr())?;
-    crate::cli_output::print_exiting(&mut io::stderr())?;
-
-    Ok(())
+    run_token_engine(args, path, file, "GLM-5.2", |path, args| {
+        let served = load_mla_dsa_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::MlaDsa(engine) = served else {
+            anyhow::bail!("expected ServedEngine::MlaDsa");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype =
+            frink_models::engine_kv_dtype(engine.hp.name, super::host_kv_types_for(args)?)
+                .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
+        for note in engine.notes() {
+            eprintln!("frink: {note}");
+        }
+        Ok(engine)
+    })
 }
 
 /// Refuses every flag the dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2)

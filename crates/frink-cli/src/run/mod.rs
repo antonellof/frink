@@ -10,7 +10,7 @@ use frink_gguf::ShardedGguf;
 use frink_models::mmproj::target::CachedDecoder;
 use frink_models::tokenizer::SpecialTokens;
 use frink_models::{
-    ensure_generic_decoder, load_gemma4_engine_from_path, load_glm52_engine_from_path,
+    ensure_generic_decoder, load_gemma4_engine_from_path, load_mla_dsa_engine_from_path,
     load_mla_engine_from_path, select_engine_kind, Decoder, Engine, GgufTokenizer, ModelConfig,
     PenaltyWindow, Sampler, SelectedEngineKind, ServedEngine,
 };
@@ -24,8 +24,8 @@ mod rope_args;
 mod speculation;
 pub use args::*;
 use engines::{
-    refuse_what_dedicated_engines_ignore, run_deepseek4_infer, run_gemma4_infer, run_glm52_infer,
-    run_glm5_next_infer, run_inkling2_infer, run_mla_infer, run_nemochonk_infer,
+    refuse_what_dedicated_engines_ignore, run_deepseek4_infer, run_gemma4_infer,
+    run_glm5_next_infer, run_inkling2_infer, run_mla_dsa_infer, run_mla_infer, run_nemochonk_infer,
     run_qwen4exp_infer, run_t5_infer,
 };
 use frink_models::text_loop::{TextLoop, TextOut};
@@ -559,9 +559,9 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
             | SelectedEngineKind::Nemochonk
             | SelectedEngineKind::Qwen4exp
             | SelectedEngineKind::Glm5Next
-            | SelectedEngineKind::EncoderDecoder)
-    ) || arch_early == "glm-dsa"
-    {
+            | SelectedEngineKind::EncoderDecoder
+            | SelectedEngineKind::MlaDsa)
+    ) {
         refuse_what_dedicated_engines_ignore(&args, &arch_early, &file)?;
     }
     if matches!(
@@ -600,6 +600,12 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     ) {
         return run_glm5_next_infer(args, path, &file);
     }
+    if matches!(
+        select_engine_kind(&arch_early),
+        Ok(SelectedEngineKind::MlaDsa)
+    ) {
+        return run_mla_dsa_infer(args, path, &file);
+    }
     if matches!(select_engine_kind(&arch_early), Ok(SelectedEngineKind::Mla)) {
         return run_mla_infer(args, path, &file);
     }
@@ -609,20 +615,6 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     ) {
         return run_gemma4_infer(args, path, &file);
     }
-    // `glm4moe` is NOT here, and its absence is the fix. GLM-4.5,
-    // GLM-4.5-Air and GLM-4.6 all tag `glm4moe`, and none of them is an
-    // MLA model: `src/models/glm4-moe.cpp` reads no `q_lora_rank` and
-    // builds plain Q/K/V. Sending them here made a real GLM-4.5-Air
-    // download fail with "missing hparam glm4moe.attention.q_lora_rank",
-    // a true statement about a key the architecture is not supposed to
-    // have. It runs on the generic path now, audited against libllama
-    // (`crates/frink-models/tests/glm4moe_graphs.rs`), and so does
-    // `glm4` (GLM-4-0414, `tests/glm4_graphs.rs`), which had been sent
-    // here for the same four keys.
-    if arch_early == "glm-dsa" {
-        return run_glm52_infer(args, path, &file);
-    }
-
     let rope = args.rope.overrides()?;
     if !rope.is_empty() && args.model_draft.is_some() {
         // llama.cpp builds the draft's context from the same parameters

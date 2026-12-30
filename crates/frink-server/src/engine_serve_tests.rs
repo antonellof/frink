@@ -266,6 +266,49 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
     .await;
 }
 
+/// A `glm-dsa` GGUF is served with its engine's own tokens, and a batch
+/// that fails ends its own request.
+///
+/// Sabotage: drop the `SelectedEngineKind::MlaDsa` branch in
+/// `model::load_gguf_file`.
+#[tokio::test]
+async fn a_glm_dsa_gguf_is_served_with_the_engines_own_tokens() {
+    const N: usize = 6;
+    let name = "glm_dsa_topk";
+    let load = |path: &str, file: &_, _| model::load_mla_dsa_checkpoint(path, file);
+    let path = fixture(name);
+    let loaded = model::load_gguf_file(&path).expect("the server loads the file");
+    assert!(matches!(loaded.model, model::LoadedModel::MlaDsa(_)));
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    let loaded = load(&path, &file, None).expect("the fixture loads");
+    let want: Vec<usize> = engine_greedy(&loaded, "hi", N)
+        .into_iter()
+        .filter(|&t| !loaded.stop_tokens.contains(t))
+        .collect();
+    let (want, model_name) = (loaded.tokenizer.decode(&want), loaded.name.clone());
+    let state = test_state(
+        Model::MlaDsa(loaded),
+        ResponseCache::new(4, Duration::from_secs(60)),
+    );
+    let app = test_app_with_state(Arc::new(state));
+    let ask = serde_json::json!({
+        "model": model_name, "prompt": "hi", "max_tokens": N, "temperature": 0.0,
+    });
+    let (status, body) = post_json_uri(&app, "/v1/completions", ask).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["choices"][0]["text"].as_str(),
+        Some(want.as_str()),
+        "{body}"
+    );
+
+    a_failed_batch_fails_its_request(name, load, Model::MlaDsa, |m| match m {
+        Model::MlaDsa(m) => &m.engine.fail_batch,
+        _ => panic!("another engine"),
+    })
+    .await;
+}
+
 async fn a_failed_batch_fails_its_request<E: frink_models::Engine>(
     name: &str,
     load: impl Fn(&str, &frink_gguf::ShardedGguf, Option<u64>) -> anyhow::Result<model::EngineLoaded<E>>,

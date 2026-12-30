@@ -2,12 +2,10 @@
 //! and interleaved `apply_rope_interleaved` conventions) and
 //! grouped-query causal attention (GQA). This is the "vanilla"
 //! attention path used as the correctness baseline.
-//! `causal_mla_attention`/`causal_mla_attention_sparse` add
-//! DeepSeek-style latent attention and its DSA sparse-selection variant
-//! (GLM-5.2, DeepSeek V3.2/V4); both mechanisms are now backed by real,
-//! public reference implementations (see docs/MODELS.md).
-//! `frink_models::mla`/`frink_models::glm_dsa` compose these
-//! primitives into full RoPE-carrying MLA forward passes.
+//! `causal_mla_attention` adds DeepSeek-style latent attention over the
+//! expanded K and V (`frink_models::mla`), and [`latent`] the absorbed form
+//! over cached latents, with a choice of positions
+//! (`frink_models::mla_dsa`).
 
 use crate::kv_store::{KvDtype, KvRows, KvTypes};
 
@@ -15,6 +13,7 @@ pub mod ggml_fa;
 pub mod ggml_kq;
 mod graph;
 mod head_runs;
+mod latent;
 mod mla;
 mod paged;
 mod rope;
@@ -28,10 +27,8 @@ pub use graph::{AttnGraph, FlashAttn};
 use head_runs::{
     attend_in_head_runs, heads_per_task, ContiguousRows, HeadTerms, KvRowSource, Spread,
 };
-pub use mla::{
-    causal_mla_attention, causal_mla_attention_scaled, causal_mla_attention_sinks,
-    causal_mla_attention_sparse, causal_mla_attention_sparse_sinks, lightning_indexer_topk,
-};
+pub use latent::{causal_latent_attention, causal_latent_attention_tiled, LatentRows};
+pub use mla::{causal_mla_attention, causal_mla_attention_scaled, causal_mla_attention_sinks};
 pub use paged::{causal_gqa_attention_paged, causal_gqa_attention_paged_sinks};
 pub(crate) use rope::rope_cache;
 pub use rope::{
@@ -270,6 +267,7 @@ pub fn causal_gqa_attention_row<'a>(
         n_kv_heads,
         head_dim,
         v_head_dim,
+        v_stride: v_head_dim,
     };
     let head = HeadTerms {
         q,
@@ -345,33 +343,51 @@ pub fn causal_gqa_attention_biased<'a>(
         }
         None => 0,
     };
-    let group_size = (n_heads / n_kv_heads.max(1)).max(1);
-    let mut out = vec![0f32; n_heads * head_dim];
     let rows = ContiguousRows {
         k: k_cache,
         v: v_cache,
         n_kv_heads,
         head_dim,
         v_head_dim: head_dim,
+        v_stride: head_dim,
     };
+    attend_biased(q, &rows, n_heads, start..seq_len, score, bias, sinks, graph)
+}
+
+/// One query's heads over `rows`, `bias` `[n_heads, keys.end]`: the body of
+/// [`causal_gqa_attention_biased`] and [`causal_latent_attention`].
+#[allow(clippy::too_many_arguments)]
+fn attend_biased(
+    q: &[f32],
+    rows: &ContiguousRows<'_>,
+    n_heads: usize,
+    keys: std::ops::Range<usize>,
+    score: Score,
+    bias: &[f32],
+    sinks: Option<&[f32]>,
+    graph: AttnGraph,
+) -> Vec<f32> {
+    let seq_len = keys.end;
+    let group_size = (n_heads / rows.n_kv_heads.max(1)).max(1);
+    let mut out = vec![0f32; n_heads * rows.v_head_dim];
     let head = HeadTerms {
         q,
-        head_dim,
-        scale: score.kq_scale(head_dim),
+        head_dim: rows.head_dim,
+        scale: score.kq_scale(rows.head_dim),
         attn_softcap: score.softcap,
         sinks,
         alibi: None,
         q_pos: seq_len as f32 - 1.0,
         bias: Some((bias, seq_len)),
     };
-    let per_task = heads_per_task(group_size, n_kv_heads, crate::par::num_threads());
+    let per_task = heads_per_task(group_size, rows.n_kv_heads, crate::par::num_threads());
     attend_in_head_runs(
-        &rows,
+        rows,
         &head,
         &mut out,
         group_size,
-        head_dim,
-        start..seq_len,
+        rows.v_head_dim,
+        keys,
         per_task,
         Spread::Workers,
         graph,

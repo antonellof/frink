@@ -2,7 +2,7 @@
 //! against llama.cpp itself on the generic path.
 //!
 //! The row refused twice before it ran. First the refusal sent the
-//! reader to `glm52_gguf_loader`, which asks for a `q_lora_rank` no
+//! reader to GLM-5.2's loader, which asks for a `q_lora_rank` no
 //! glm4moe file carries -- `glm4-moe.cpp`'s `load_arch_hparams` reads
 //! none of the four MLA keys and its `load_arch_tensors` calls
 //! `create_tensor_qkv` -- so a real GLM-4.5-Air download failed with
@@ -256,7 +256,7 @@ fn a_valid_glm4moe_checkpoint_carries_no_mla_hparams_and_no_ffn_norm() {
     }
     // And the GLM-5.2 loader refuses the ARCHITECTURE now, up front,
     // rather than failing on the first MLA key it cannot find.
-    match frink_models::glm52_gguf_loader::read_glm52_hparams(&file) {
+    match frink_models::load_mla_dsa_engine_from_path(graph_fixture_path(GLM4MOE).as_ref()) {
         Err(LoadError::UnsupportedArchitecture(arch)) => assert_eq!(arch, "glm4moe"),
         Err(other) => panic!("expected the architecture refused up front, got {other:?}"),
         Ok(_) => panic!("the GLM-5.2 loader must not accept a glm4moe file"),

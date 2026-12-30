@@ -14,7 +14,7 @@
 //! (`qwen4exp`, on the CPU or Metal),
 //! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
 //! (`glm5-next`, on the CPU or Metal), or
-//! [`frink_models::load_glm52_engine_from_path`]
+//! [`frink_models::load_mla_dsa_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
 //! (`gpt2` -> `GgufBpeTokenizer`, `llama` -> `GgufSpmTokenizer`, `t5` ->
@@ -48,10 +48,10 @@ use frink_models::expert_fit::{expert_budget, Beside, Weights};
 use frink_models::tokenizer::{StopTokens, SuppressedTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
-    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_glm5_next_engine_from_path,
-    load_inkling2_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
+    load_gemma4_engine_from_path, load_glm5_next_engine_from_path, load_inkling2_engine_from_path,
+    load_mla_dsa_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
     load_qwen4exp_engine_from_path, select_engine_kind, Decoder, Deepseek4Engine, Gemma4Engine,
-    Glm52Engine, Glm5NextEngine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig,
+    Glm5NextEngine, Inkling2Engine, KimiEngine, MlaDsaEngine, MlaEngine, ModelConfig,
     NemochonkEngine, Qwen4expEngine, SelectedEngineKind, ServedEngine,
 };
 
@@ -140,7 +140,7 @@ pub enum LoadedModel {
     Kimi(KimiLoaded),
     Mla(EngineLoaded<MlaEngine>),
     Gemma4(EngineLoaded<Gemma4Engine>),
-    Glm52(EngineLoaded<Glm52Engine>),
+    MlaDsa(EngineLoaded<MlaDsaEngine>),
     /// Inkling 2 (`inkling2`, `inkling2_loop`), on the host.
     Inkling2(EngineLoaded<Inkling2Engine>),
     /// DeepSeek-V4 (`deepseek4`), on the host or on Metal.
@@ -167,7 +167,7 @@ impl LoadedModel {
             Self::Kimi(m) => m.engine.apply_runtime_context(ctx),
             Self::Mla(m) => m.engine.apply_runtime_context(ctx),
             Self::Gemma4(m) => m.engine.apply_runtime_context(ctx),
-            Self::Glm52(m) => m.engine.apply_runtime_context(ctx),
+            Self::MlaDsa(m) => m.engine.apply_runtime_context(ctx),
             Self::Inkling2(m) => m.engine.apply_runtime_context(ctx),
             Self::Deepseek4(m) => m.engine.apply_runtime_context(ctx),
             Self::Nemochonk(m) => m.engine.apply_runtime_context(ctx),
@@ -201,22 +201,6 @@ fn load_encoder_checkpoint(path: &str) -> anyhow::Result<Arc<frink_models::Embed
         model.n_ctx_train(),
     );
     Ok(Arc::new(model))
-}
-
-/// The GLM families that really do need the MLA loader.
-///
-/// `glm4moe` was here and must not be: GLM-4.5 / 4.5-Air / 4.6 all tag
-/// it, and none carries the four MLA hyper-parameters
-/// `read_glm52_hparams` demands, because `src/models/glm4-moe.cpp`
-/// builds plain Q/K/V and never reads them. Routing it here answered a
-/// real download with "missing hparam glm4moe.attention.q_lora_rank" --
-/// true, and about a key the architecture is not supposed to have.
-/// Refusing on the generic path names the norm slot that is genuinely
-/// missing instead, and runs it there since 2026-09-12
-/// (`frink-models/tests/glm4moe_graphs.rs`). `glm4` (GLM-4-0414) left
-/// the same day for the same reason (`tests/glm4_graphs.rs`).
-fn is_glm52_arch(arch: &str) -> bool {
-    arch == "glm-dsa"
 }
 
 /// A checkpoint as loaded, and the sampler defaults its requests fill
@@ -288,9 +272,9 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
         crate::sampling_defaults::for_file(&file).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     let with = |model| Checkpoint { model, sampling };
     if let Some(arch) = arch {
-        if is_glm52_arch(arch) {
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::MlaDsa)) {
             crate::lora::refuse_env_for_engine("GLM-5.2")?;
-            return load_glm52_checkpoint(path, &file).map(|m| with(LoadedModel::Glm52(m)));
+            return load_mla_dsa_checkpoint(path, &file).map(|m| with(LoadedModel::MlaDsa(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla)) {
             crate::lora::refuse_env_for_engine("MLA")?;
@@ -429,20 +413,31 @@ fn load_engine_checkpoint<E>(
     })
 }
 
-fn load_glm52_checkpoint(
+/// GLM-5.2, on the host, whole on Metal, or on the host with its matrix
+/// products on a device.
+pub(crate) fn load_mla_dsa_checkpoint(
     path: &str,
     file: &ShardedGguf,
-) -> anyhow::Result<EngineLoaded<Glm52Engine>> {
-    load_engine_checkpoint(
+) -> anyhow::Result<EngineLoaded<MlaDsaEngine>> {
+    let mut loaded = load_engine_checkpoint(
         path,
         file,
         "GLM-5.2",
-        load_glm52_engine_from_path,
+        load_mla_dsa_engine_from_path,
         |s| match s {
-            ServedEngine::Glm52(e) => Some(e),
+            ServedEngine::MlaDsa(e) => Some(*e),
             _ => None,
         },
-    )
+    )?;
+    let engine = &mut loaded.engine;
+    engine.kv_dtype =
+        frink_models::engine_kv_dtype(engine.hp.name, crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
+    engine.flash_attn = crate::budget::server_flash_attn()?;
+    for note in engine.notes() {
+        tracing::warn!("{note}");
+    }
+    Ok(loaded)
 }
 
 fn load_mla_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<EngineLoaded<MlaEngine>> {
@@ -875,17 +870,5 @@ pub(crate) fn load_from_path(path: &str) -> anyhow::Result<Checkpoint> {
         load_real_kimi_checkpoint(&path).map(|k| Checkpoint::flags_only(LoadedModel::Kimi(k)))
     } else {
         load_gguf_file(&path)
-    }
-}
-
-#[cfg(test)]
-mod glm_dispatch_tests {
-    /// A wrong reason is worse than a refusal, because it sends the
-    /// reader after a key that does not exist.
-    #[test]
-    fn glm4moe_does_not_go_to_the_mla_loader() {
-        assert!(!super::is_glm52_arch("glm4moe"));
-        assert!(!super::is_glm52_arch("glm4"));
-        assert!(super::is_glm52_arch("glm-dsa"));
     }
 }

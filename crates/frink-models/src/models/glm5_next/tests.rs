@@ -58,7 +58,7 @@ fn the_shared_experts_limits_default_to_the_routed_ones() {
         read_hparams(&file).unwrap().clamps
     };
     let limit = |act| match act {
-        GluAct::SwigluClamped { limit, .. } => Some(limit),
+        frink_moe::GluAct::SwigluClamped { limit, .. } => Some(limit),
         _ => None,
     };
     let both = clamps(&[]);

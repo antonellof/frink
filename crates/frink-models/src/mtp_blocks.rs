@@ -63,7 +63,7 @@
 //! assert_every_tensor_consumed` -- which exists precisely to catch a
 //! tensor nobody read -- can tell "skipped on purpose, as llama.cpp
 //! does" from "missing from the graph". The four dedicated engines
-//! (`glm52_gguf_loader`, `mla_gguf_loader`, `hybrid_gguf_loader`,
+//! (`mla_dsa`, `mla_gguf_loader`, `hybrid_gguf_loader`,
 //! `gemma4_gguf_loader`) take their layer count from the same function:
 //! three of the four own architectures in [`NEXTN_READERS`] and read
 //! `block_count` verbatim before this, so a real GLM-4.5 or DeepSeek-V3

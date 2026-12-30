@@ -4,12 +4,11 @@
 
 use frink_core::matmul::rms_norm;
 
-use super::dsa::Batch;
-use super::{Ffn, Glm5NextEngine, Glm5NextState, LayerState, Mixer};
+use super::{Glm5NextEngine, Glm5NextState, LayerState, Mixer};
 use crate::decoder::StepFailed;
+use crate::mla_dsa::attn::Batch;
 use crate::models::deepseek4::graph::{mul_mat, sublayer, walk, BatchExec};
 use crate::models::deepseek4::hc::HC_MULT;
-use crate::models::deepseek4::moe::glu;
 
 /// `build_hc_mean` for one token's streams.
 pub(super) fn mean(streams: &[f32]) -> Vec<f32> {
@@ -106,7 +105,7 @@ impl BatchExec for Host<'_> {
                     start: self.start,
                     graph: engine.attn_graph(n),
                 };
-                a.forward(&engine.hp, c, &mut self.kept, batch)
+                a.forward(c, &mut self.kept, batch)
             }
             _ => unreachable!("new_state builds each layer's own kind"),
         };
@@ -116,10 +115,7 @@ impl BatchExec for Host<'_> {
 
     fn ffn(&mut self, il: usize) {
         let layer = &self.engine.weights.layers[il];
-        let ffn = |x: &[f32]| match &layer.ffn {
-            Ffn::Dense(w, act) => glu(w, *act, x, self.tokens.len()),
-            Ffn::Routed(m) => m.forward(self.tokens, x),
-        };
+        let ffn = |x: &[f32]| layer.ffn.forward(self.tokens, x);
         let (hc, site, norm) = (self.engine.hp.hc, &layer.hc_ffn, &layer.ffn_norm);
         sublayer(hc, site, norm, &mut self.streams, None, ffn);
     }

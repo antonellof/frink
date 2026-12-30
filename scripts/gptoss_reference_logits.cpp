@@ -38,7 +38,8 @@
 //
 // `REF_NGL=N` offloads, in a libllama built with a GPU backend (every
 // golden but the `metal` ones of `tools/oracle/goldens.tsv` is the CPU's),
-// and `REF_KV_F16=1` keeps the K/V in f16, llama.cpp's own default.
+// `REF_KV_F16=1` keeps the K/V in f16, llama.cpp's own default, and
+// `REF_FLASH_ATTN=1` runs flash attention, which it does by default too.
 //
 // `REF_DECODE_STEPS=N` switches to a GREEDY DECODE dump instead: the
 // prompt is still one batch, then the argmax is fed back N-1 times, each
@@ -132,7 +133,9 @@ int main(int argc, char ** argv) {
     // ggml's CPU flash-attention kernel accumulates V in F16
     // (`VKQ16`), which is a second ~1e-4 floor. frink's CPU attention
     // is plain F32, so compare against the F32 reference path.
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    // (`REF_FLASH_ATTN=1` turns it on.)
+    cparams.flash_attn_type = getenv("REF_FLASH_ATTN") ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                                                       : LLAMA_FLASH_ATTN_TYPE_DISABLED;
 
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) {

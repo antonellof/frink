@@ -1,6 +1,6 @@
 //! A trait-based abstraction over the two structurally different but
 //! text-in/text-out-shaped forward passes this crate has: `Decoder`
-//! (GQA+RoPE, used by GLM-5.2/DeepSeek V4 Pro and every real GGUF
+//! (GQA+RoPE, used by every real GGUF
 //! checkpoint) and Kimi K3's dedicated hybrid KDA/Gated-MLA stack
 //! (`kimi_decoder`). This lets `frink-server` share one generic
 //! generation loop across both engines (see
@@ -25,9 +25,6 @@
 
 use crate::config::{KdaConfig, MlaConfig};
 use crate::decoder::Decoder;
-use crate::glm52_decoder::{
-    glm52_forward_token, Glm52DecodeState, Glm52DecoderConfig, Glm52DecoderWeights,
-};
 use crate::kimi_decoder::{
     kimi_forward_token, KimiDecodeState, KimiDecoderConfig, KimiDecoderWeights,
 };
@@ -129,50 +126,6 @@ impl Engine for KimiEngine {
             token_id,
             state,
         )
-    }
-}
-
-/// GLM-5.2 dedicated DSA stack behind the same [`Engine`] trait as Kimi.
-/// Synthetic / loader-backed weights only — no claim of a full real
-/// ~744B serve path. Lets `generate_engine` exercise GLM without
-/// forcing DSA into the GQA [`Decoder`].
-pub struct Glm52Engine {
-    pub weights: Glm52DecoderWeights,
-    pub cfg: Glm52DecoderConfig,
-}
-
-impl Engine for Glm52Engine {
-    type State = Glm52DecodeState;
-
-    fn new_state(&self) -> Glm52DecodeState {
-        Glm52DecodeState::new(&self.weights)
-    }
-
-    fn vocab_size(&self) -> usize {
-        self.weights.output_head.rows()
-    }
-
-    fn expert_map(&self) -> ExpertMap {
-        let mut map = ExpertMap::none(Placement::products());
-        for (block, l) in self.weights.layers.iter().enumerate() {
-            if let crate::glm52_decoder::Glm52LayerFfn::Moe(m) = &l.ffn {
-                map.layers.push(RoutedLayer {
-                    block,
-                    used: self.cfg.n_experts_active,
-                    counts: std::sync::Arc::clone(&m.routed),
-                });
-            }
-        }
-        map
-    }
-
-    fn forward_token_on_worker(
-        &self,
-        token_id: usize,
-        _pos: usize,
-        state: &mut Self::State,
-    ) -> Vec<f32> {
-        glm52_forward_token(&self.weights, &self.cfg, token_id, state)
     }
 }
 

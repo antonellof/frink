@@ -1,0 +1,707 @@
+//! Multi-head latent attention with a lightning indexer, as GLM-5.3-Flash
+//! and GLM-5.2 have it: the device's side of `frink_models::mla_dsa`.
+//!
+//! - [`LatentMetal`] describes one layer's, [`IndexerMetal`] its indexer.
+//! - [`LatentStore`] is a layer's history: a row a position, f16, bound as
+//!   K and as V, and the indexer's keys.
+//! - [`LatentPass`] encodes the layers of one batch, and holds what the
+//!   last indexer chose for the layers that have none.
+//!
+//! The matrix products are the crate's GEMMs, few-row and per-row kernels
+//! by the batch's width (`crate::few_row`); those of a matrix a head
+//! (`attn_k_b`, `attn_v_b`) are the routed experts' id kernels, every head
+//! an expert every token takes ([`HeadsMetal`]). The attention is
+//! `gqa_prefill`'s, the choice of positions `crate::block_index`'s, a
+//! position being a block of one where the indexer pools nothing, and a
+//! pooled block's key `crate::block_pool`'s.
+//!
+//! Where the heads rotate, a row is the latent and then the rotated
+//! channels, and the attention kernel, which has one width for K and V,
+//! reads the row as both. What it answers for the rotated channels is
+//! dropped.
+
+use std::sync::Arc;
+
+use objc2::runtime::ProtocolObject;
+use objc2_metal::MTLBuffer;
+
+use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, PrefillAttnKernel, RowsAt};
+use crate::bind::{At, Dev};
+use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
+use crate::block_pool::{encode_pool, Pool};
+use crate::by_head::{encode_by_head, HeadSlots};
+use crate::copy_cols::encode_copy_cols;
+use crate::gdn_prefill::{cols_of, encode_gemm, raise, Enc};
+use crate::gpu::{
+    mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, MetalError, MulMmSgLaunch,
+};
+use crate::hadamard::FoldPlan;
+use crate::rope::{encode_rope_batch, MetalRope};
+use crate::rope_positions::EncodedPositions;
+use crate::row_store::{store_rows, RowStore};
+use crate::scratch_pool::Scratch;
+
+pub use crate::by_head::HeadsMetal;
+pub use crate::rope::MetalRopeLayout;
+
+type Buffer = ProtocolObject<dyn MTLBuffer>;
+
+/// A rotation of `n_rot` of a head's channels: the last ones of an
+/// attention head, the first ones of an indexer head.
+#[derive(Clone, Copy, Debug)]
+pub struct TurnMetal {
+    pub n_rot: usize,
+    pub freq_base: f32,
+    pub layout: MetalRopeLayout,
+}
+
+/// Keys that stand for blocks of positions (`indexer_compressor_*`).
+pub struct PoolMetal<'a> {
+    /// Positions a block holds.
+    pub block: usize,
+    pub gate: MulMmSgLaunch<'a>,
+    /// `[block][dim]`.
+    pub ape: &'a Arc<[f32]>,
+}
+
+/// `indexer.*`.
+pub struct IndexerMetal<'a> {
+    /// Keys a token keeps.
+    pub kept: usize,
+    pub heads: usize,
+    /// Reads the attention's `q_a`, normed.
+    pub q_b: MulMmSgLaunch<'a>,
+    pub k: MulMmSgLaunch<'a>,
+    /// `[dim]` each.
+    pub k_norm: &'a Arc<[f32]>,
+    pub k_norm_bias: &'a Arc<[f32]>,
+    pub k_norm_eps: f32,
+    pub proj: MulMmSgLaunch<'a>,
+    pub turn: Option<TurnMetal>,
+    /// Whether the keys are stored under the Walsh-Hadamard rotation, and
+    /// the queries brought under it.
+    pub rotated: bool,
+    /// `None` keeps a key a position.
+    pub pool: Option<PoolMetal<'a>>,
+}
+
+impl IndexerMetal<'_> {
+    fn blocks(&self) -> Blocks {
+        Blocks {
+            block: self.pool.as_ref().map_or(1, |p| p.block),
+            kept: self.kept,
+            heads: self.heads,
+            dim: self.k_norm.len(),
+        }
+    }
+
+    fn fold(&self) -> Option<FoldPlan<'static>> {
+        self.rotated.then(|| FoldPlan {
+            block: self.k_norm.len(),
+            signs: None,
+            perm: None,
+        })
+    }
+
+    fn fits(&self, d: usize, q_lora: usize) -> bool {
+        let b = self.blocks();
+        let of = |m: &MulMmSgLaunch<'_>, rows: usize| m.rows == rows && cols_of(m) == d;
+        b.block > 0
+            && b.kept > 0
+            && b.dim > 0
+            && self.q_b.rows == b.heads * b.dim
+            && cols_of(&self.q_b) == q_lora
+            && of(&self.proj, b.heads)
+            && of(&self.k, b.dim)
+            && self.k_norm_bias.len() == b.dim
+            && self.turn.is_none_or(|t| t.n_rot <= b.dim)
+            && self.fold().is_none_or(|p| p.check(b.dim).is_ok())
+            && self
+                .pool
+                .as_ref()
+                .is_none_or(|p| of(&p.gate, b.dim) && p.ape.len() == b.block * b.dim)
+    }
+}
+
+/// Latent attention: one row a position, K whole and V in its first
+/// channels, the normed latent.
+pub struct LatentMetal<'a> {
+    pub n_head: usize,
+    /// `attention.key_length_mla`, whose root the scores are divided by.
+    pub k_head_dim: usize,
+    pub q_a: MulMmSgLaunch<'a>,
+    pub q_a_norm: &'a Arc<[f32]>,
+    pub q_b: MulMmSgLaunch<'a>,
+    pub kv_a: MulMmSgLaunch<'a>,
+    pub kv_a_norm: &'a Arc<[f32]>,
+    pub k_b: HeadsMetal<'a>,
+    pub v_b: HeadsMetal<'a>,
+    pub wo: MulMmSgLaunch<'a>,
+    /// `None` rotates nothing, and the row is the latent alone.
+    pub turn: Option<TurnMetal>,
+    /// `None` reads what the last layer with one kept.
+    pub indexer: Option<IndexerMetal<'a>>,
+}
+
+/// The widest row the attention kernel has threadgroup memory for.
+const MAX_ROW: usize = 4096;
+
+impl LatentMetal<'_> {
+    fn latent(&self) -> usize {
+        self.kv_a_norm.len()
+    }
+
+    fn n_rot(&self) -> usize {
+        self.turn.map_or(0, |t| t.n_rot)
+    }
+
+    /// A cached row's width.
+    fn row(&self) -> usize {
+        self.latent() + self.n_rot()
+    }
+
+    fn fits(&self, d: usize) -> bool {
+        let (nh, q_lora, latent) = (self.n_head, self.q_a_norm.len(), self.latent());
+        self.q_a.rows == q_lora
+            && cols_of(&self.q_a) == d
+            && self.q_b.rows == nh * self.k_head_dim
+            && cols_of(&self.q_b) == q_lora
+            && self.kv_a.rows == self.row()
+            && cols_of(&self.kv_a) == d
+            && self.n_rot() < self.k_head_dim
+            && self.k_b.fits(nh, latent, self.k_head_dim - self.n_rot())
+            && self.v_b.fits(nh, self.v_b.rows, latent)
+            && self.wo.rows == d
+            && cols_of(&self.wo) == nh * self.v_b.rows
+            && self.indexer.as_ref().is_none_or(|ix| ix.fits(d, q_lora))
+    }
+}
+
+/// Whether the latent layers of a model `d` wide, in order, are what
+/// [`LatentPass`] serves.
+pub(crate) fn check<'m, 'a: 'm>(
+    layers: impl Iterator<Item = &'m LatentMetal<'a>>,
+    d: usize,
+) -> Result<(), MetalError> {
+    // The choice in force: a layer without an indexer reads the last.
+    let (mut chosen, mut heads) = (false, None);
+    for a in layers {
+        let no = |why| Err(MetalError::Unsupported(why));
+        if a.row() > MAX_ROW {
+            return no("attention.kv_lora_rank is above 4096, or with the rotated channels is");
+        }
+        if !a.fits(d) {
+            return no("the latent attention's shape, or attn_k_b's or attn_v_b's kind");
+        }
+        if *heads.get_or_insert(a.n_head) != a.n_head {
+            return no("latent attention layers of several head counts");
+        }
+        chosen |= a.indexer.is_some();
+        if !chosen {
+            return no("a layer that shares an indexer before there is one");
+        }
+    }
+    Ok(())
+}
+
+/// Positions a sequence's stores hold before they first grow.
+const FIRST_CAPACITY: usize = 256;
+
+/// The pool gates of an indexer over blocks, and each finished block's key.
+struct PoolStore {
+    gates: RowStore,
+    pooled: RowStore,
+    block: usize,
+}
+
+/// An indexer's history: each position's normed key.
+struct IndexStore {
+    keys: RowStore,
+    pool: Option<PoolStore>,
+}
+
+/// One layer's history on the device.
+pub(crate) struct LatentStore {
+    rows: RowStore,
+    index: Option<IndexStore>,
+}
+
+impl LatentStore {
+    pub(crate) fn new(device: &Dev, a: &LatentMetal<'_>) -> Result<Self, MetalError> {
+        let half = |width, rows| RowStore::half(device, width, rows);
+        let index = a.indexer.as_ref().map(|ix| {
+            let b = ix.blocks();
+            let pool = ix.pool.as_ref().map(|_| {
+                Ok(PoolStore {
+                    gates: half(b.dim, FIRST_CAPACITY)?,
+                    pooled: half(b.dim, FIRST_CAPACITY.div_ceil(b.block))?,
+                    block: b.block,
+                })
+            });
+            Ok(IndexStore {
+                keys: half(b.dim, FIRST_CAPACITY)?,
+                pool: pool.transpose()?,
+            })
+        });
+        Ok(Self {
+            rows: half(a.row(), FIRST_CAPACITY)?,
+            index: index.transpose()?,
+        })
+    }
+
+    /// Room for `total` positions, `held` of them there.
+    pub(crate) fn reserve(
+        &mut self,
+        device: &Dev,
+        total: usize,
+        held: usize,
+    ) -> Result<(), MetalError> {
+        self.rows.reserve(device, total, held)?;
+        let Some(ix) = &mut self.index else {
+            return Ok(());
+        };
+        ix.keys.reserve(device, total, held)?;
+        let Some(p) = &mut ix.pool else {
+            return Ok(());
+        };
+        p.gates.reserve(device, total, held)?;
+        p.pooled
+            .reserve(device, total.div_ceil(p.block), held / p.block)
+    }
+}
+
+/// The scratch of a batch.
+mod slot {
+    /// Before a norm: the query latent, or a position's row.
+    pub const LOW: usize = 0;
+    /// The query latent, and the heads' queries before `attn_k_b`.
+    pub const QR: usize = 1;
+    pub const HEAD_Q: usize = 2;
+    /// What `attn_k_b` reads of them and answers, where some of a head's
+    /// channels are rotated instead.
+    pub const STILL: usize = 3;
+    pub const ABSORBED: usize = 4;
+    /// The heads' queries in a row's space.
+    pub const Q: usize = 5;
+    /// The latent before its norm, and after, where a row holds more.
+    pub const RAW: usize = 6;
+    pub const LATENT: usize = 7;
+    /// The rows to store.
+    pub const ROW: usize = 8;
+    /// The answer in a row's space, its latent channels, and those after
+    /// `attn_v_b`.
+    pub const ATTENDED: usize = 9;
+    pub const READ: usize = 10;
+    pub const HEAD_V: usize = 11;
+    /// Every token's slot of every head, and the GEMM's tiles over them.
+    pub const HEAD_IDS: usize = 12;
+    pub const TILES: usize = 13;
+    pub const LISTS: usize = 14;
+    /// The indexer: a key before and after its norm, a pool gate, the keys
+    /// of the blocks this batch finishes, the queries, the heads' weights,
+    /// the scores and the keys kept.
+    pub const RAW_KEY: usize = 15;
+    pub const KEY: usize = 16;
+    pub const POOL_GATE: usize = 17;
+    pub const POOLED: usize = 18;
+    pub const QUERY: usize = 19;
+    pub const WEIGHTS: usize = 20;
+    pub const SCORES: usize = 21;
+    pub const KEPT: usize = 22;
+    pub const COUNT: usize = 23;
+}
+
+/// The latent layers of one batch: `n` tokens after `start`.
+pub(crate) struct LatentPass {
+    sc: Scratch,
+    n: usize,
+    start: usize,
+    rms_eps: f32,
+    /// What the last layer with an indexer chose in `slot::KEPT`, `None`
+    /// while its tokens read every position.
+    chosen: Option<Blocks>,
+}
+
+impl LatentPass {
+    /// For `layers`, which have passed [`check`]. Before the command buffer
+    /// is committed: it writes to buffers.
+    pub(crate) fn begin<'m, 'a: 'm>(
+        device: &Dev,
+        layers: impl Iterator<Item = &'m LatentMetal<'a>>,
+        (n, start): (usize, usize),
+        rms_eps: f32,
+    ) -> Result<Self, MetalError> {
+        let (mut lens, mut heads) = ([1; slot::COUNT], None);
+        for a in layers {
+            heads = Some(a.n_head);
+            raise_lens(&mut lens, a, n, start);
+        }
+        let pass = Self {
+            sc: Scratch::take(device, &lens).ok_or(MetalError::BufferAllocFailed)?,
+            n,
+            start,
+            rms_eps,
+            chosen: None,
+        };
+        if let Some(heads) = heads {
+            pass.head_slots().write(n, heads);
+        }
+        Ok(pass)
+    }
+
+    fn buf(&self, i: usize) -> &Buffer {
+        self.sc.buf(i)
+    }
+
+    fn head_slots(&self) -> HeadSlots<'_> {
+        HeadSlots {
+            ids: self.buf(slot::HEAD_IDS),
+            tiles: self.buf(slot::TILES),
+            lists: self.buf(slot::LISTS),
+        }
+    }
+
+    /// `n` rows of slot `x` normed by `gamma` into `out`.
+    fn norm(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        [x, out]: [usize; 2],
+        gamma: &Arc<[f32]>,
+    ) -> Result<(), MetalError> {
+        let weight = resident_f32_shared(dev, gamma)?;
+        crate::norm::encode_rms_norm_batch(
+            enc.span("mla_norm")?,
+            dev,
+            self.buf(x),
+            &weight.buffer,
+            self.buf(out),
+            gamma.len() as u32,
+            self.n as u32,
+            self.rms_eps,
+        )
+    }
+
+    /// Each head's rows of slot `x` through its own matrix into `out`.
+    fn by_head(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        w: &HeadsMetal<'_>,
+        slots: [usize; 2],
+    ) -> Result<(), MetalError> {
+        let bound = resident_weight_buffer(dev, w.weights)?;
+        let encoder = enc.span("mla_by_head")?;
+        let bufs = slots.map(|i| self.buf(i));
+        encode_by_head(encoder, dev, w, &bound, bufs, self.head_slots(), self.n)
+    }
+
+    /// `each` heads a token of `dim` in slot `x`, turned from channel
+    /// `from` on.
+    fn turn(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        t: TurnMetal,
+        x: usize,
+        (each, dim, from): (usize, usize, usize),
+    ) -> Result<(), MetalError> {
+        let kernel = MetalRope {
+            rot_dim: Some(t.n_rot),
+            ..MetalRope::new(t.layout)
+        };
+        encode_rope_batch(
+            enc.span("mla_rope")?,
+            dev,
+            kernel,
+            RowsAt::after_f32(self.buf(x), from),
+            each as u32,
+            dim as u32,
+            t.freq_base,
+            EncodedPositions::Run(self.start as u32),
+            self.n as u32,
+            None,
+        )
+    }
+
+    /// `cols` channels of `rows` rows, from slot, channel and row width to
+    /// slot, channel and row width.
+    fn copy(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        [from, to]: [(usize, usize, usize); 2],
+        cols: usize,
+        rows: usize,
+    ) -> Result<(), MetalError> {
+        let at = |(slot, channel, width): (usize, usize, usize)| {
+            (At::row(self.buf(slot), channel, 1), width)
+        };
+        encode_copy_cols(enc.span("mla_copy")?, dev, at(from), at(to), cols, rows)
+    }
+
+    /// The heads' queries, and the slot they are in.
+    fn queries(&self, enc: &mut Enc, dev: &Dev, a: &LatentMetal<'_>) -> Result<usize, MetalError> {
+        use slot::{ABSORBED, HEAD_Q, Q, QR, STILL};
+        let (qr, head_q) = (self.buf(QR), self.buf(HEAD_Q));
+        encode_gemm(enc.span("mla_project")?, dev, &a.q_b, qr, head_q, self.n)?;
+        let Some(t) = a.turn else {
+            self.by_head(enc, dev, &a.k_b, [HEAD_Q, ABSORBED])?;
+            return Ok(ABSORBED);
+        };
+        let (rows, head, latent) = (self.n * a.n_head, a.k_head_dim, a.latent());
+        let still = head - t.n_rot;
+        self.copy(
+            enc,
+            dev,
+            [(HEAD_Q, 0, head), (STILL, 0, still)],
+            still,
+            rows,
+        )?;
+        self.by_head(enc, dev, &a.k_b, [STILL, ABSORBED])?;
+        let w = a.row();
+        self.copy(enc, dev, [(ABSORBED, 0, latent), (Q, 0, w)], latent, rows)?;
+        let tail = [(HEAD_Q, still, head), (Q, latent, w)];
+        self.copy(enc, dev, tail, t.n_rot, rows)?;
+        self.turn(enc, dev, t, Q, (a.n_head, w, latent))?;
+        Ok(Q)
+    }
+
+    /// The rows of the batch's positions, and the slot they are in.
+    fn rows(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        a: &LatentMetal<'_>,
+        x: &Buffer,
+    ) -> Result<usize, MetalError> {
+        use slot::{LATENT, LOW, RAW, ROW};
+        let low = self.buf(LOW);
+        encode_gemm(enc.span("mla_project")?, dev, &a.kv_a, x, low, self.n)?;
+        let Some(t) = a.turn else {
+            self.norm(enc, dev, [LOW, LATENT], a.kv_a_norm)?;
+            return Ok(LATENT);
+        };
+        let (n, latent, w) = (self.n, a.latent(), a.row());
+        self.copy(enc, dev, [(LOW, 0, w), (RAW, 0, latent)], latent, n)?;
+        self.norm(enc, dev, [RAW, LATENT], a.kv_a_norm)?;
+        self.copy(enc, dev, [(LATENT, 0, latent), (ROW, 0, w)], latent, n)?;
+        self.copy(enc, dev, [(LOW, latent, w), (ROW, latent, w)], t.n_rot, n)?;
+        self.turn(enc, dev, t, ROW, (1, w, latent))?;
+        Ok(ROW)
+    }
+
+    /// One layer: `x`, `[n][n_embd]`, through `a` into `out`, its rows
+    /// added to `store`.
+    pub(crate) fn encode(
+        &mut self,
+        enc: &mut Enc,
+        dev: &Dev,
+        a: &LatentMetal<'_>,
+        store: &LatentStore,
+        x: &Buffer,
+        out: &Buffer,
+    ) -> Result<(), MetalError> {
+        let n = self.n;
+        let low = self.buf(slot::LOW);
+        encode_gemm(enc.span("mla_project")?, dev, &a.q_a, x, low, n)?;
+        self.norm(enc, dev, [slot::LOW, slot::QR], a.q_a_norm)?;
+        let q = self.queries(enc, dev, a)?;
+        let rows = self.rows(enc, dev, a, x)?;
+        if let Some(ix) = &a.indexer {
+            let Some(keys) = &store.index else {
+                return Err(MetalError::Unsupported("a state made for another model"));
+            };
+            self.chosen = self.index(enc, dev, ix, keys, x)?.then(|| ix.blocks());
+        }
+
+        let (w, latent) = (a.row(), a.latent());
+        let encoder = enc.span("mla_attend")?;
+        store_rows(encoder, dev, self.buf(rows), &store.rows, self.start, n)?;
+        // The kernel divides by the root of a row's width, the graph by
+        // that of `key_length_mla`.
+        let scale = (w as f32 / a.k_head_dim as f32).sqrt();
+        let elems = (n * a.n_head * w) as u32;
+        crate::elem::encode_scale(encoder, dev, self.buf(q), scale, elems)?;
+        let mask = AttnMask {
+            blocks: self.chosen.map(|b| KeptBlocks {
+                ids: self.buf(slot::KEPT),
+                kept: b.kept as u32,
+                block: b.block as u32,
+            }),
+            ..AttnMask::default()
+        };
+        encode_gqa_prefill(
+            encoder,
+            dev,
+            self.buf(q),
+            &store.rows.buf,
+            &store.rows.buf,
+            self.buf(slot::ATTENDED),
+            a.n_head as u32,
+            1,
+            w as u32,
+            n as u32,
+            self.start as u32,
+            None,
+            mask,
+            PrefillAttnKernel::Auto,
+            false,
+        )?;
+        let read = match a.turn {
+            None => slot::ATTENDED,
+            Some(_) => {
+                let bands = [(slot::ATTENDED, 0, w), (slot::READ, 0, latent)];
+                self.copy(enc, dev, bands, latent, n * a.n_head)?;
+                slot::READ
+            }
+        };
+        self.by_head(enc, dev, &a.v_b, [read, slot::HEAD_V])?;
+        let v = self.buf(slot::HEAD_V);
+        encode_gemm(enc.span("mla_project")?, dev, &a.wo, v, out, n)
+    }
+
+    /// `each` indexer heads a token in slot `x`, as the scores read them.
+    fn as_scored(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        ix: &IndexerMetal<'_>,
+        x: usize,
+        each: usize,
+    ) -> Result<(), MetalError> {
+        let dim = ix.k_norm.len();
+        if let Some(t) = ix.turn {
+            self.turn(enc, dev, t, x, (each, dim, 0))?;
+        }
+        let Some(plan) = ix.fold() else {
+            return Ok(());
+        };
+        let encoder = enc.span("mla_index_rotate")?;
+        let rows = self.n * each;
+        crate::hadamard::encode_fold_rows(encoder, dev, self.buf(x), dim, rows, &plan, None)
+    }
+
+    /// Stores the tokens' keys, and with a pool their gates and the keys of
+    /// the blocks they finish. `true` when a token has more finished keys
+    /// than it keeps, and `KEPT` then holds its choice.
+    fn index(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        ix: &IndexerMetal<'_>,
+        store: &IndexStore,
+        x: &Buffer,
+    ) -> Result<bool, MetalError> {
+        let (n, start, b) = (self.n, self.start, ix.blocks());
+        let buf = |i: usize| self.buf(i);
+        let raw = buf(slot::RAW_KEY);
+        encode_gemm(enc.span("mla_project")?, dev, &ix.k, x, raw, n)?;
+        let w = resident_f32_shared(dev, ix.k_norm)?;
+        let bias = resident_f32_shared(dev, ix.k_norm_bias)?;
+        crate::vision::encode_layer_norm_rows(
+            enc.span("mla_index_keys")?,
+            dev,
+            raw,
+            buf(slot::KEY),
+            Some(&*w.buffer),
+            Some(&*bias.buffer),
+            b.dim,
+            n,
+            ix.k_norm_eps,
+        )?;
+        self.as_scored(enc, dev, ix, slot::KEY, 1)?;
+        let encoder = enc.span("mla_index_keys")?;
+        store_rows(encoder, dev, buf(slot::KEY), &store.keys, start, n)?;
+        let (had, finished) = (start / b.block, (start + n) / b.block);
+        let scored = match (&ix.pool, &store.pool) {
+            (None, None) => &store.keys,
+            (Some(p), Some(held)) => {
+                let gates = buf(slot::POOL_GATE);
+                encode_gemm(encoder, dev, &p.gate, x, gates, n)?;
+                store_rows(encoder, dev, gates, &held.gates, start, n)?;
+                if finished > had {
+                    let ape = resident_f32_shared(dev, p.ape)?;
+                    let from = [&*store.keys.buf, &*held.gates.buf, &*ape.buffer].map(At::of);
+                    let (to, new) = (buf(slot::POOLED), finished - had);
+                    let pool = Pool {
+                        first: had,
+                        blocks: new,
+                        block: b.block,
+                        dim: b.dim,
+                        overlap: false,
+                        base: 0,
+                        half: true,
+                    };
+                    encode_pool(encoder, dev, from, At::of(to), pool)?;
+                    store_rows(encoder, dev, to, &held.pooled, had, new)?;
+                }
+                &held.pooled
+            }
+            _ => return Err(MetalError::Unsupported("a state made for another model")),
+        };
+        if finished <= b.kept {
+            return Ok(false);
+        }
+        let (query, weights) = (buf(slot::QUERY), buf(slot::WEIGHTS));
+        encode_gemm(encoder, dev, &ix.q_b, buf(slot::QR), query, n)?;
+        self.as_scored(enc, dev, ix, slot::QUERY, b.heads)?;
+        let encoder = enc.span("mla_index")?;
+        encode_gemm(encoder, dev, &ix.proj, x, weights, n)?;
+        let scale = 1.0 / ((b.heads * b.dim) as f32).sqrt();
+        crate::elem::encode_scale(encoder, dev, weights, scale, (n * b.heads) as u32)?;
+        encode_select_weighted(
+            encoder,
+            dev,
+            At::of(query),
+            At::of(&scored.buf),
+            At::of(buf(slot::SCORES)),
+            At::of(buf(slot::KEPT)),
+            score_stride(finished),
+            n,
+            start,
+            b,
+            HeadWeights::PerToken(At::of(weights)),
+        )?;
+        Ok(true)
+    }
+}
+
+/// Raises the scratch to what `a` takes for `n` tokens after `start`.
+fn raise_lens(lens: &mut [usize; slot::COUNT], a: &LatentMetal<'_>, n: usize, start: usize) {
+    let (heads, latent, w) = (a.n_head, a.latent(), a.row());
+    let mut rows = |slots: &[usize], width: usize| {
+        slots.iter().for_each(|&s| raise(lens, s, n * width));
+    };
+    rows(&[slot::LOW], w.max(a.q_a.rows));
+    rows(&[slot::QR], a.q_a.rows);
+    rows(&[slot::HEAD_Q], a.q_b.rows);
+    rows(&[slot::LATENT], latent);
+    rows(&[slot::ABSORBED], heads * latent);
+    rows(&[slot::ATTENDED], heads * w);
+    if a.turn.is_some() {
+        rows(&[slot::RAW], latent);
+        rows(&[slot::ROW], w);
+        rows(&[slot::STILL], a.q_b.rows);
+        rows(&[slot::Q], heads * w);
+        rows(&[slot::READ], heads * latent);
+    }
+    rows(&[slot::HEAD_V], heads * a.v_b.rows);
+    rows(&[slot::HEAD_IDS, slot::LISTS], heads);
+    raise(lens, slot::TILES, mm_id_tpe_words(n * heads, heads));
+    let Some(ix) = &a.indexer else { return };
+    let b = ix.blocks();
+    let finished = (start + n) / b.block;
+    raise(lens, slot::RAW_KEY, n * b.dim);
+    raise(lens, slot::KEY, n * b.dim);
+    if ix.pool.is_some() {
+        raise(lens, slot::POOL_GATE, n * b.dim);
+        raise(lens, slot::POOLED, n.div_ceil(b.block) * b.dim);
+    }
+    if finished > b.kept {
+        raise(lens, slot::QUERY, n * b.heads * b.dim);
+        raise(lens, slot::WEIGHTS, n * b.heads);
+        raise(lens, slot::SCORES, n * score_stride(finished));
+        raise(lens, slot::KEPT, n * b.kept);
+    }
+}
