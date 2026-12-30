@@ -97,7 +97,7 @@ def run(work, words):
     env = dict(os.environ)
     while rest and re.match(r"^[A-Z_]+=", rest[0]):
         k, v = rest.pop(0).split("=", 1)
-        env[k] = v
+        env[k] = v.replace("$F", FIXTURES)
     args = [a for w in rest for a in expand(w)]
     if kind == "logits" or kind == "decode":
         cmd = [os.path.join(work, "ref_logits")] + args

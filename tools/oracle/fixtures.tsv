@@ -144,6 +144,8 @@ frink_real_test_split-00003-of-00003     ref-fails                    -  # NumPy
 gemma3_mmproj_f16_tiny                   both-fail                    make_gemma3_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 gemma3_mmproj_tiny                       both-fail                    make_gemma3_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 gemma3_text_tiny                         match                        make_gemma3_mmproj_fixture.py OUT --text
+gemma4_assistant_masked_tiny             both-fail                    make_gemma4_assistant_fixture.py OUT --masked  # refusal evidence: gemma4-assistant.cpp:39-40 create the masked embedding without a shape, and no file with it loads
+gemma4_assistant_tiny                    both-fail                    make_gemma4_assistant_fixture.py OUT  # a drafter, not a decoder, which libllama will not run without its target either: tests/gemma4_assistant_graphs.rs holds it to libllama through tools/oracle/mtp_reference.cpp
 gemma4_kv_as_v_tiny                      match                        make_gemma4_fixture.py OUT --no-full-attn-v
 gemma4_norope_freqs_tiny                 both-fail                    make_gemma4_fixture.py OUT --no-rope-freqs  # refusal evidence: gemma4.cpp:73,101-104 create rope_freqs.weight REQUIRED on the first full-attention layer; frink rotated without it (#729)
 gemma4_partial_rope_tiny                match                        make_gemma4_fixture.py OUT --rope-dim 4

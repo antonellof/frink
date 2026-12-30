@@ -21,7 +21,17 @@ const DRAFT_TOP_K: usize = 10;
 /// Committed rows kept behind the newest, for a caller that shows a block
 /// before it is verified and takes back the rejected end
 /// ([`HeadDrafter::rollback`]).
-const KEPT_ROWS: usize = 128;
+pub(crate) const KEPT_ROWS: usize = 128;
+
+/// The likeliest token of a drafter's row and its logit, `None` where the
+/// drafter gives it less than `p_min` (`common_speculative_impl_draft_mtp`,
+/// `draft()`).
+pub(crate) fn likeliest(logits: &[f32], p_min: f32) -> Option<(usize, f32)> {
+    let mut candidates = Candidates::new(logits);
+    candidates.top_k(DRAFT_TOP_K);
+    let token = candidates.top();
+    (candidates.top_probability() >= p_min).then(|| (token, logits[token]))
+}
 
 /// A head a [`HeadDrafter`] drives. Positions are the tokens' own.
 pub trait StreamHead {
@@ -150,13 +160,10 @@ impl<H: StreamHead> HeadDrafter<H> {
                 self.lost = true;
                 break;
             };
-            let mut candidates = Candidates::new(&logits);
-            candidates.top_k(DRAFT_TOP_K);
-            if candidates.top_probability() < self.p_min {
+            let Some((token, score)) = likeliest(&logits, self.p_min) else {
                 break;
-            }
-            let token = candidates.top();
-            draft.push((token, logits[token]));
+            };
+            draft.push((token, score));
             if draft.len() == budget {
                 break;
             }

@@ -8,18 +8,22 @@
 //!
 //! Graph mirrors `.scratch/llama.cpp/src/models/gemma4.cpp`.
 
+use frink_core::attention::AttnGraph;
 use frink_core::attention::{
     apply_rope, apply_rope_with_freq_factors, causal_gqa_attention_row, FlashAttn, Score,
 };
 use frink_core::cache::KvCache;
 use frink_core::ggml_gelu::vec_gelu;
+use frink_core::kv_store::KvRows;
 use frink_core::matmul::{geglu, rms_norm, rms_norm_per_head, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::engine::Engine;
 
-/// Architectures served by this engine.
-pub const GEMMA4_ARCHES: &[&str] = &["gemma4", "gemma4-assistant"];
+/// Architectures served by this engine. `gemma4-assistant` has its layers
+/// and no K/V of its own: it drafts for one of these
+/// ([`crate::models::gemma4_assistant`]).
+pub const GEMMA4_ARCHES: &[&str] = &["gemma4"];
 
 /// Hyperparameters from `{arch}.*` GGUF metadata.
 #[derive(Debug, Clone)]
@@ -101,6 +105,71 @@ impl Gemma4Hparams {
             .copied()
             .unwrap_or_else(|| *self.ffn_dims.last().unwrap_or(&self.hidden_dim))
     }
+
+    /// Whose cache layer `il` reads: its own, or the one it shares.
+    pub fn kv_slot(&self, il: usize) -> usize {
+        if self.has_kv(il) {
+            il
+        } else {
+            self.kv_reuse_layer(il)
+        }
+    }
+
+    /// `ggml_rope_ext` (NeoX) on each of the `n` heads in `x` for layer
+    /// `il`: the first [`Self::rot_dim`] channels rotate, the rest pass
+    /// through (`gemma4.cpp`, `n_rot_l`). Full layers divide by
+    /// `rope_freqs`, of which ggml reads the first `n_rot/2` bands.
+    fn rope_heads(
+        &self,
+        rope_freqs: Option<&[f32]>,
+        x: &mut [f32],
+        n: usize,
+        il: usize,
+        pos: usize,
+    ) {
+        let head_dim = self.head_dim(il);
+        let rot = self.rot_dim(il);
+        let theta = self.rope_theta_for(il);
+        let freq = rope_freqs
+            .filter(|_| !self.is_swa_layer(il))
+            .map(|f| &f[..rot / 2]);
+        for h in 0..n {
+            let slice = &mut x[h * head_dim..h * head_dim + rot];
+            match freq {
+                Some(f) => apply_rope_with_freq_factors(slice, pos, theta, f),
+                None => apply_rope(slice, pos, theta),
+            }
+        }
+    }
+
+    /// `build_attn(..., hparams.f_attention_scale, il)` of one query over
+    /// `k` and `v`, of which a windowed layer sees the last `window` rows.
+    pub(crate) fn attend(
+        &self,
+        il: usize,
+        q: &[f32],
+        (k, v): (KvRows<'_>, KvRows<'_>),
+        window: Option<usize>,
+        graph: AttnGraph,
+    ) -> Vec<f32> {
+        let head_dim = self.head_dim(il);
+        let rows = k.len() / (self.n_kv_heads * head_dim);
+        causal_gqa_attention_row(
+            q,
+            k,
+            v,
+            self.n_heads,
+            self.n_kv_heads,
+            head_dim,
+            head_dim,
+            rows,
+            window,
+            None,
+            Score::scaled(self.attention_scale, None),
+            None,
+            graph,
+        )
+    }
 }
 
 pub struct Gemma4AttnWeights {
@@ -125,6 +194,60 @@ pub struct Gemma4LayerWeights {
     pub per_layer_proj: Option<WeightMatrix>,
     pub per_layer_post_norm: Option<std::sync::Arc<[f32]>>,
     pub out_scale: Option<f32>,
+}
+
+/// The halves of a layer on either side of its attention, which the
+/// drafter's layers have too.
+impl Gemma4LayerWeights {
+    /// The normed input, and its queries normed and rotated.
+    pub(crate) fn queries(
+        &self,
+        hp: &Gemma4Hparams,
+        rope_freqs: Option<&[f32]>,
+        hidden: &[f32],
+        il: usize,
+        pos: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let attn_in = rms_norm(hidden, &self.attn_norm, hp.rms_norm_eps);
+        let q = self.attn.q_proj.apply(&attn_in);
+        let mut q = rms_norm_per_head(&q, &self.attn.q_norm, hp.head_dim(il), hp.rms_norm_eps);
+        hp.rope_heads(rope_freqs, &mut q, hp.n_heads, il, pos);
+        (attn_in, q)
+    }
+
+    /// From the attention's answer to the residual after the feed-forward.
+    pub(crate) fn after_attention(
+        &self,
+        hp: &Gemma4Hparams,
+        hidden: Vec<f32>,
+        attn_out: &[f32],
+    ) -> Vec<f32> {
+        let attn_proj = self.attn.o_proj.apply(attn_out);
+        let attn_proj = rms_norm(&attn_proj, &self.attn.post_attn_norm, hp.rms_norm_eps);
+        let mut cur = hidden;
+        for (a, p) in cur.iter_mut().zip(attn_proj.iter()) {
+            *a += p;
+        }
+
+        let ffn_in = rms_norm(&cur, &self.ffn_norm, hp.rms_norm_eps);
+        let gate = self.ffn_gate.apply(&ffn_in);
+        let up = self.ffn_up.apply(&ffn_in);
+        let ffn_out = self.ffn_down.apply(&geglu(&gate, &up));
+        let ffn_out = rms_norm(&ffn_out, &self.ffn_post_norm, hp.rms_norm_eps);
+        for (c, f) in cur.iter_mut().zip(ffn_out.iter()) {
+            *c += f;
+        }
+        cur
+    }
+
+    /// `layer_output_scale`, the last thing a layer does.
+    pub(crate) fn scale_output(&self, cur: &mut [f32]) {
+        if let Some(s) = self.out_scale {
+            for x in cur.iter_mut() {
+                *x *= s;
+            }
+        }
+    }
 }
 
 pub struct Gemma4Weights {
@@ -256,7 +379,7 @@ impl Gemma4Engine {
     }
 
     /// Does [`Engine::prefill`] batch on the backend this process runs?
-    fn batched_prefill_here(&self) -> bool {
+    pub(crate) fn batched_prefill_here(&self) -> bool {
         #[cfg(feature = "metal")]
         if frink_core::weight_matrix::active_backend()
             == frink_core::kernel_registry::Backend::Metal
@@ -352,29 +475,6 @@ impl Gemma4Engine {
         Some(out)
     }
 
-    /// `ggml_rope_ext` (NeoX) on each of the `n` heads in `x` for layer
-    /// `il`: the first `hp.rot_dim(il)` channels rotate, the rest pass
-    /// through (`gemma4.cpp`, `n_rot_l`). Full layers divide by
-    /// `rope_freqs`, of which ggml reads the first `n_rot/2` bands.
-    fn rope_heads(&self, x: &mut [f32], n: usize, il: usize, pos: usize) {
-        let hp = &self.hp;
-        let head_dim = hp.head_dim(il);
-        let rot = hp.rot_dim(il);
-        let theta = hp.rope_theta_for(il);
-        let freq = if hp.is_swa_layer(il) {
-            None
-        } else {
-            self.weights.rope_freqs.as_deref().map(|f| &f[..rot / 2])
-        };
-        for h in 0..n {
-            let slice = &mut x[h * head_dim..h * head_dim + rot];
-            match freq {
-                Some(f) => apply_rope_with_freq_factors(slice, pos, theta, f),
-                None => apply_rope(slice, pos, theta),
-            }
-        }
-    }
-
     /// The host body: the reference every device path is checked
     /// against, and what serves a token no device path takes.
     pub(crate) fn forward_token_host(
@@ -383,27 +483,39 @@ impl Gemma4Engine {
         pos: usize,
         state: &mut Gemma4DecodeState,
     ) -> Vec<f32> {
+        self.logits_host(&self.final_row_host(token_id, pos, state))
+    }
+
+    /// The target's vocabulary after a row of [`Self::final_row_host`].
+    pub(crate) fn logits_host(&self, row: &[f32]) -> Vec<f32> {
+        let mut logits = self.weights.output_head.apply(row);
+        if let Some(sc) = self.hp.final_logit_softcap {
+            softcap_inplace(&mut logits, sc);
+        }
+        logits
+    }
+
+    /// One token through every layer and the final norm: what the output
+    /// head reads, and a drafter (`t_h_nextn`, `gemma4.cpp:497-501`).
+    pub(crate) fn final_row_host(
+        &self,
+        token_id: usize,
+        pos: usize,
+        state: &mut Gemma4DecodeState,
+    ) -> Vec<f32> {
         let hp = &self.hp;
+        let rope_freqs = self.weights.rope_freqs.as_deref();
+        let graph = self.flash_attn.graph(false, self.kv_dtype.into(), 1);
         let mut hidden = self.embed_scaled(token_id);
 
         let per_layer_in = self.project_per_layer_inputs(token_id, &hidden);
 
         for (il, layer) in self.weights.layers.iter().enumerate() {
             let head_dim = hp.head_dim(il);
-            let n_heads = hp.n_heads;
             let n_kv = hp.n_kv_heads;
-            let attn_in = rms_norm(&hidden, &layer.attn_norm, hp.rms_norm_eps);
+            let (attn_in, q) = layer.queries(hp, rope_freqs, &hidden, il, pos);
 
-            let mut q = layer.attn.q_proj.apply(&attn_in);
-            q = rms_norm_per_head(&q, &layer.attn.q_norm, head_dim, hp.rms_norm_eps);
-
-            self.rope_heads(&mut q, n_heads, il, pos);
-            // `build_attn(..., hparams.f_attention_scale, il)`: Q as it is.
-            let score = Score::scaled(hp.attention_scale, None);
-
-            let window = hp.is_swa_layer(il).then_some(hp.sliding_window);
-            let graph = self.flash_attn.graph(false, self.kv_dtype.into(), 1);
-            let attn_out = if hp.has_kv(il) {
+            if hp.has_kv(il) {
                 let k_proj = layer
                     .attn
                     .k_proj
@@ -416,7 +528,7 @@ impl Gemma4Engine {
                     .as_ref()
                     .expect("has_kv layer missing attn_k_norm");
                 let mut k = rms_norm_per_head(&k_raw, k_norm, head_dim, hp.rms_norm_eps);
-                self.rope_heads(&mut k, n_kv, il, pos);
+                hp.rope_heads(rope_freqs, &mut k, n_kv, il, pos);
 
                 // Without `attn_v`, V is K's projection before K's norm
                 // and RoPE (`gemma4.cpp`: `Vcur = Kcur` ahead of both).
@@ -431,67 +543,22 @@ impl Gemma4Engine {
                 cache
                     .push(&k, &v)
                     .expect("unbounded KvCache growth is infallible");
-
-                causal_gqa_attention_row(
-                    &q,
-                    cache.k_rows(),
-                    cache.v_rows(),
-                    n_heads,
-                    n_kv,
-                    head_dim,
-                    head_dim,
-                    cache.rows(),
-                    window,
-                    None,
-                    score,
-                    None,
-                    graph,
-                )
-            } else {
-                let reuse = hp.kv_reuse_layer(il);
-                let cache = state.kv[reuse]
-                    .as_ref()
-                    .expect("reuse kv layer missing cache");
-                // Shared-KV layers may have a different head_dim than the
-                // reused cache (SWA vs full). Attention only works when dims match.
-                assert_eq!(
-                    cache.head_dim, head_dim,
-                    "gemma4 shared-KV reuse head_dim mismatch layer {il} -> {reuse}"
-                );
-                causal_gqa_attention_row(
-                    &q,
-                    cache.k_rows(),
-                    cache.v_rows(),
-                    n_heads,
-                    n_kv,
-                    head_dim,
-                    head_dim,
-                    cache.rows(),
-                    window,
-                    None,
-                    score,
-                    None,
-                    graph,
-                )
-            };
-
-            let mut attn_proj = layer.attn.o_proj.apply(&attn_out);
-            attn_proj = rms_norm(&attn_proj, &layer.attn.post_attn_norm, hp.rms_norm_eps);
-            let mut attn_out_res = hidden;
-            for (a, p) in attn_out_res.iter_mut().zip(attn_proj.iter()) {
-                *a += p;
             }
+            let slot = hp.kv_slot(il);
+            let cache = state.kv[slot]
+                .as_ref()
+                .expect("reuse kv layer missing cache");
+            // Shared-KV layers may have a different head_dim than the
+            // reused cache (SWA vs full). Attention only works when dims match.
+            assert_eq!(
+                cache.head_dim, head_dim,
+                "gemma4 shared-KV reuse head_dim mismatch layer {il} -> {slot}"
+            );
+            let window = hp.is_swa_layer(il).then_some(hp.sliding_window);
+            let rows = (cache.k_rows(), cache.v_rows());
+            let attn_out = hp.attend(il, &q, rows, window, graph);
 
-            let ffn_in = rms_norm(&attn_out_res, &layer.ffn_norm, hp.rms_norm_eps);
-            let gate = layer.ffn_gate.apply(&ffn_in);
-            let up = layer.ffn_up.apply(&ffn_in);
-            let mut ffn_out = layer.ffn_down.apply(&geglu(&gate, &up));
-            ffn_out = rms_norm(&ffn_out, &layer.ffn_post_norm, hp.rms_norm_eps);
-
-            let mut cur = attn_out_res;
-            for (c, f) in cur.iter_mut().zip(ffn_out.iter()) {
-                *c += f;
-            }
+            let mut cur = layer.after_attention(hp, hidden, &attn_out);
 
             if let (Some(gate_w), Some(proj_w), Some(post_n), Some(pl_in)) = (
                 layer.per_layer_inp_gate.as_ref(),
@@ -499,33 +566,18 @@ impl Gemma4Engine {
                 layer.per_layer_post_norm.as_ref(),
                 per_layer_in.as_ref(),
             ) {
-                let pe_in = cur.clone();
                 let g = per_layer_gate(gate_w.apply(&cur), &pl_in[il]);
                 let mut pe = proj_w.apply(&g);
                 pe = rms_norm(&pe, post_n, hp.rms_norm_eps);
-                cur = pe_in;
                 for (c, p) in cur.iter_mut().zip(pe.iter()) {
                     *c += p;
                 }
             }
 
-            if let Some(s) = layer.out_scale {
-                for x in cur.iter_mut() {
-                    *x *= s;
-                }
-            }
+            layer.scale_output(&mut cur);
             hidden = cur;
         }
-
-        let mut logits = self.weights.output_head.apply(&rms_norm(
-            &hidden,
-            &self.weights.output_norm,
-            hp.rms_norm_eps,
-        ));
-        if let Some(sc) = hp.final_logit_softcap {
-            softcap_inplace(&mut logits, sc);
-        }
-        logits
+        rms_norm(&hidden, &self.weights.output_norm, hp.rms_norm_eps)
     }
 }
 

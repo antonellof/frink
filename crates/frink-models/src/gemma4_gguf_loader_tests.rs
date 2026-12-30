@@ -102,6 +102,11 @@ const HP_SWA: [bool; 5] = [true, true, true, true, false];
 /// an 8-wide sliding one, plus `rope` keys (`dimension_count` and
 /// its `_swa` twin, by suffix).
 fn hparams_with_rope(rope: &[(&str, u64)]) -> Result<Gemma4Hparams, LoadError> {
+    hparams_without(&[], rope)
+}
+
+/// [`hparams_with_rope`] of a file that leaves out the keys of `absent`.
+fn hparams_without(absent: &[&str], rope: &[(&str, u64)]) -> Result<Gemma4Hparams, LoadError> {
     let n_layer = HP_SWA.len();
     let h = 32usize;
     let tensors = vec![
@@ -127,12 +132,14 @@ fn hparams_with_rope(rope: &[(&str, u64)]) -> Result<Gemma4Hparams, LoadError> {
         ("gemma4.embedding_length_per_layer_input", 4u64),
     ];
     kv.extend(keys.iter().zip(rope).map(|(k, &(_, v))| (k.as_str(), v)));
-    let fkv = [
+    let mut fkv = vec![
         ("gemma4.attention.layer_norm_rms_epsilon", 1e-6f32),
         ("gemma4.rope.freq_base", 1e6f32),
         ("gemma4.rope.freq_base_swa", 1e4f32),
         ("gemma4.final_logit_softcapping", 30.0f32),
     ];
+    kv.retain(|(k, _)| !absent.contains(k));
+    fkv.retain(|(k, _)| !absent.contains(k));
     let bytes = build_gguf(
         "gemma4",
         &kv,
@@ -141,6 +148,7 @@ fn hparams_with_rope(rope: &[(&str, u64)]) -> Result<Gemma4Hparams, LoadError> {
         &tensors,
     );
     let tag: String = rope.iter().map(|(k, v)| format!("_{k}{v}")).collect();
+    let tag = format!("{tag}_{}", absent.len());
     let path =
         std::env::temp_dir().join(format!("frink_gemma4_hp_{}{tag}.gguf", std::process::id()));
     std::fs::write(&path, &bytes).unwrap();
@@ -165,6 +173,17 @@ fn parse_hparams_routing_from_synthetic_gguf() {
     assert_eq!(hp.kv_reuse_layer(3), 1); // SWA → 3-2? n_kv=3, swa → 3-2=1
     assert_eq!(hp.kv_reuse_layer(4), 2); // full → 3-1=2
     let _ = Gemma4Hparams { ..hp };
+}
+
+/// Two keys llama.cpp's common loader has a default for
+/// (`llama-model.cpp:1734-1736,1746-1747`): as many K/V heads as heads, and
+/// a RoPE base of 10000.
+#[test]
+fn an_absent_key_reads_llama_cpps_default() {
+    let absent = ["gemma4.rope.freq_base", "gemma4.attention.head_count_kv"];
+    let whole = [("dimension_count", 16), ("dimension_count_swa", 8)];
+    let hp = hparams_without(&absent, &whole).expect("hparams");
+    assert_eq!((hp.rope_theta, hp.n_kv_heads), (10_000.0, 4));
 }
 
 /// #635: the RoPE widths as llama.cpp's `load_hparams` reads them.
@@ -442,10 +461,13 @@ fn a_full_attention_layer_without_rope_freqs_is_refused_by_name() {
 }
 
 /// Each Gemma-4 graph cites its own file for the `rope_freqs.weight`
-/// refusal, so a new entry in `GEMMA4_ARCHES` cannot borrow another's.
+/// refusal, so a new one cannot borrow another's.
 #[test]
 fn each_gemma4_graph_cites_its_own_rope_freqs_lines() {
-    for arch in GEMMA4_ARCHES {
+    for arch in [
+        "gemma4",
+        crate::models::gemma4_assistant::GEMMA4_ASSISTANT_ARCH,
+    ] {
         let lines = rope_freqs_lines(arch);
         assert!(
             lines.starts_with(&format!("{arch}.cpp:")),

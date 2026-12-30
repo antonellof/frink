@@ -67,6 +67,7 @@ pub mod gemma4_engine;
 pub mod gemma4_gguf_loader;
 #[cfg(feature = "metal")]
 pub(crate) mod gemma4_metal;
+pub mod gemma4_sequence;
 pub mod gguf_tokenizer;
 pub mod glm52_decoder;
 pub mod glm52_gguf_loader;
@@ -222,6 +223,7 @@ pub use engine_factory::{
     SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
+pub use gemma4_sequence::Gemma4Sequence;
 pub use gguf_tokenizer::GgufTokenizer;
 pub use kv_budget::{
     engine_kv_dtype, host_flash_attn, host_flash_attn_from_env, host_kv_dtype, host_kv_types,
@@ -232,6 +234,9 @@ pub use kv_budget::{
 pub use loader::LoadError;
 pub use models::deepseek4::{
     is_deepseek4_arch, Deepseek4Engine, Deepseek4Hparams, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
+};
+pub use models::gemma4_assistant::{
+    Gemma4Assistant, Gemma4AssistantDrafter, GEMMA4_ASSISTANT_ARCH,
 };
 pub use models::glm5_next::{Glm5NextEngine, Glm5NextHparams, GLM5_NEXT_ARCH};
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
