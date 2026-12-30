@@ -51,9 +51,12 @@ impl Placement {
     /// Where a sequence started now would run, of an engine that runs whole
     /// on Metal or, `refusal` saying why, on the host.
     pub(crate) fn whole_or_host(refusal: impl FnOnce() -> Option<&'static str>) -> Self {
-        if cfg!(feature = "metal") && frink_core::weight_matrix::metal_dense_enabled() {
+        #[cfg(feature = "metal")]
+        if frink_core::weight_matrix::metal_dense_enabled() {
             return refusal().map_or_else(Self::whole, Self::host);
         }
+        #[cfg(not(feature = "metal"))]
+        let _ = refusal;
         Self::host_only()
     }
 
