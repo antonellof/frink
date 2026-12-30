@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- GLM-5.3-Flash (`glm5-next`) runs whole on Metal with `-ngl all`, prefill and
+  decode, held to libllama's CPU and Metal answers on synthetic files. No real
+  checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
+  #1100).
 - A mixture-of-experts model streamed from disk remembers which experts were
   used most, and the next start reads those first, in the background and behind
   every read a token waits for. The file holds counts, never text;

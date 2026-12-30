@@ -104,6 +104,11 @@ pub mod mamba2;
 /// because the decoder and the recurrent branch both read them.
 #[cfg(feature = "metal")]
 pub(crate) mod metal_launch;
+
+/// The parts of a dedicated engine's device run that are not its graph's
+/// own.
+#[cfg(feature = "metal")]
+pub(crate) mod device_plan;
 pub mod minimax_engine;
 pub mod mla;
 pub mod mla_arch;

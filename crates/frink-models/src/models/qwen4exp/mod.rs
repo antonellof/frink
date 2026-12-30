@@ -255,18 +255,10 @@ impl Qwen4expEngine {
     /// that a sequence would not get. Ask after `kv_dtype` is set.
     pub fn require_device(&self) -> Result<(), String> {
         #[cfg(feature = "metal")]
-        let refusal = match frink_core::weight_matrix::metal_dense_enabled() {
-            true => self.device_refusal(),
-            false => Some("Metal is off in this process (FRINK_METAL=0, or no device)"),
-        };
+        let refusal = || self.device_refusal();
         #[cfg(not(feature = "metal"))]
-        let refusal = Some("this build has no Metal");
-        refusal.map_or(Ok(()), |why| {
-            Err(format!(
-                "-ngl: Qwen4 runs whole on Metal or on the CPU, and this run cannot be on Metal: \
-                 {why}. Pass -ngl 0"
-            ))
-        })
+        let refusal = || None;
+        crate::offload::whole_on_metal("Qwen4", refusal)
     }
 
     /// Counts a batch towards `fail_batch`, and whether this is the one.

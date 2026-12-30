@@ -245,27 +245,47 @@ async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
 /// `Engine::failure`, and the request ends in a panic.
 #[tokio::test]
 async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next() {
+    let load = model::load_qwen4exp_checkpoint;
+    a_failed_batch_fails_its_request("qwen4exp_q8", load, undrafted, |m| match m {
+        Model::Qwen4exp(m) => &m.loaded.engine.fail_batch,
+        _ => panic!("another engine"),
+    })
+    .await;
+    let load = model::load_glm5_next_checkpoint;
+    a_failed_batch_fails_its_request("glm5_next_q8", load, Model::Glm5Next, |m| match m {
+        Model::Glm5Next(m) => &m.engine.fail_batch,
+        _ => panic!("another engine"),
+    })
+    .await;
+}
+
+async fn a_failed_batch_fails_its_request<E: frink_models::Engine>(
+    name: &str,
+    load: impl Fn(&str, &frink_gguf::ShardedGguf, Option<u64>) -> anyhow::Result<model::EngineLoaded<E>>,
+    serve: impl Fn(model::EngineLoaded<E>) -> Model,
+    fail_batch: impl Fn(&Model) -> &std::sync::atomic::AtomicUsize,
+) {
     const N: usize = 6;
-    let path = fixture("qwen4exp_q8");
+    let path = fixture(name);
     let file = frink_gguf::ShardedGguf::open(&path).unwrap();
-    let mut loaded = model::load_qwen4exp_checkpoint(&path, &file, None).unwrap();
+    let mut loaded = load(&path, &file, None).unwrap();
     // An answer that runs its length, so that the third batch is in it.
     loaded.stop_tokens = frink_models::tokenizer::StopTokens::from_eos(None);
     let want = engine_greedy(&loaded, "hi", N);
     let want = loaded.tokenizer.decode(&want);
     let model_name = loaded.name.clone();
     let state = Arc::new(test_state(
-        undrafted(loaded),
+        serve(loaded),
         // Every request is decoded.
         ResponseCache::new(4, Duration::ZERO),
     ));
     let app = test_app_with_state(state.clone());
     let served = state.active().expect("a model");
     let fail = |batch: usize| {
-        let Ok(Model::Qwen4exp(m)) = served.generative().map(|m| &**m) else {
-            panic!("another engine")
+        let Ok(m) = served.generative() else {
+            panic!("not generative")
         };
-        let left = m.loaded.engine.fail_batch.swap(batch, Relaxed);
+        let left = fail_batch(m).swap(batch, Relaxed);
         assert_eq!(left, 0, "the failing batch ran");
     };
     let request = serde_json::json!({

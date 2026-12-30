@@ -80,6 +80,27 @@ pub fn asks_for_a_device(layers: Option<GpuLayers>, device: Option<OffloadDevice
     }
 }
 
+/// Refuses an offload of `model`, which runs whole on Metal or on the CPU,
+/// when it was asked for and this process or `refusal` cannot give it.
+pub(crate) fn whole_on_metal(
+    model: &str,
+    refusal: impl FnOnce() -> Option<&'static str>,
+) -> Result<(), String> {
+    #[cfg(feature = "metal")]
+    let why = match frink_core::weight_matrix::metal_dense_enabled() {
+        false => Some("Metal is off in this process (FRINK_METAL=0, or no device)"),
+        true => refusal(),
+    };
+    #[cfg(not(feature = "metal"))]
+    let why = refusal().or(Some("this build has no Metal"));
+    why.map_or(Ok(()), |why| {
+        Err(format!(
+            "-ngl: {model} runs whole on Metal or on the CPU, and this run cannot be on Metal: \
+             {why}. Pass -ngl 0"
+        ))
+    })
+}
+
 impl fmt::Display for OffloadDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

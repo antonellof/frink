@@ -481,6 +481,8 @@ impl<'a> LayerFfnParts<'a> {
                     router_w: &router.data,
                     top_k: r.routing.top_k,
                     renormalize: r.routing.renormalize,
+                    gate: Default::default(),
+                    clamp: None,
                     packed: frink_metal::gpu::MoePackedQ4 { ..r.packed },
                     oai: None,
                     // The hybrid layers' experts are resident.
@@ -503,6 +505,7 @@ impl<'a> LayerFfnParts<'a> {
                 down,
                 fold_x,
                 fold_act,
+                clamp: None,
                 routed,
             },
         })

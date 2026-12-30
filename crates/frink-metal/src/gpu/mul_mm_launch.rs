@@ -340,9 +340,9 @@ pub fn mul_mm_sg_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
 
 /// The half-activation GEMM over plain f32 weights, llama
 /// `kernel_mul_mm_f32_f32` (weights and activations rounded to half in
-/// the tile, f32 accumulation), or `None` when `cols` is not a whole
-/// number of its 32-wide blocks. A row narrower than a block never takes
-/// that GEMM ([`crate::few_row::mat_path`]) and goes through the f32
+/// the tile, f32 accumulation), or `None` when `weights` is not `rows` by
+/// `cols`. A row that is not a whole number of its 32-wide blocks never
+/// takes that GEMM ([`crate::few_row::mat_path`]) and goes through the f32
 /// matvec. Not a [`mul_mm_sg_meta`] row: no GGUF
 /// quant kind is f32, and only the f16-activation entry exists.
 pub fn f32_mul_mm_sg_launch(
@@ -353,10 +353,7 @@ pub fn f32_mul_mm_sg_launch(
     if cols == 0 || weights.len() != rows * cols {
         return None;
     }
-    let block_elems = if cols < 32 { 1 } else { 32 };
-    if !cols.is_multiple_of(block_elems) {
-        return None;
-    }
+    let block_elems = if cols.is_multiple_of(32) { 32 } else { 1 };
     let bytes = crate::host_copy::bytes_of(weights);
     Some(MulMmSgLaunch {
         weights: bytes,
