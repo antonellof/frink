@@ -181,7 +181,7 @@ impl HeldRead {
         let held = self.cmd.status() != MTLCommandBufferStatus::Completed;
         assert!(held, "the launch did not wait");
         self.go.setSignaledValue(1);
-        self.cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&self.cmd);
         crate::host_copy::read(&self.out, self.out.length())
     }
 }

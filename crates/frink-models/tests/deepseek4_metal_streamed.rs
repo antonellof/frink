@@ -15,6 +15,7 @@ use common::deepseek4::{greedy, read_golden, worst_rows, STEPS};
 use common::engine_golden::{aperiodic_prompt, cut};
 use common::{argmax, pin_backend, Backend};
 use frink_core::kv_store::KvDtype;
+use frink_metal::metal_waits_on_this_thread;
 use frink_models::models::deepseek4::DeviceCounts;
 use frink_models::{load_deepseek4_engine_from_path, Deepseek4Engine, Engine, ServedEngine};
 
@@ -97,12 +98,19 @@ fn a_wide_batch_is_the_resident_one() {
     }
 }
 
-/// `f`'s share of the counts and of the bytes read.
-fn cost(engine: &Deepseek4Engine, f: impl FnOnce()) -> (DeviceCounts, u64) {
+/// `f`'s share of the counts and of the bytes read. The waits the engine
+/// counts are the ones the Metal crate does.
+fn cost(engine: &Deepseek4Engine, f: impl FnOnce() + Send) -> (DeviceCounts, u64) {
     let read = || engine.expert_store().unwrap().stats().bytes_read;
     let (c, r) = (engine.device_counts(), read());
-    f();
+    // The engine's steps stay on a worker they are called from.
+    let waited = frink_core::par::decode_step(None, || {
+        let before = metal_waits_on_this_thread();
+        f();
+        metal_waits_on_this_thread() - before
+    });
     let now = engine.device_counts();
+    assert_eq!(now.waits - c.waits, waited);
     let since = DeviceCounts {
         batches: now.batches - c.batches,
         submitted: now.submitted - c.submitted,
@@ -164,6 +172,11 @@ fn a_token_waits_once_and_once_more_for_every_miss() {
     assert_eq!(c.gpu_products + c.cpu_products, 100 * layers * k);
     assert!(c.missed > 0 && c.guessed > c.missed, "{c:?}");
     assert!(c.waits < 100 * (layers + 1), "a wait a layer: {c:?}");
+
+    let (c, _) = cost(&engine, || {
+        engine.prefill(&prompt[..60], 140, &mut state);
+    });
+    assert!(c.waits > layers, "a wide batch stops at each router: {c:?}");
 }
 
 /// The placement plan and the store's policy see the same choices whichever

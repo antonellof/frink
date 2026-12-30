@@ -560,7 +560,7 @@ impl Drop for Deepseek4Run<'_, '_> {
         if !self.ended {
             self.enc.encoder.endEncoding();
         }
-        self.in_flight.iter().for_each(|c| c.waitUntilCompleted());
+        self.wait_out();
     }
 }
 

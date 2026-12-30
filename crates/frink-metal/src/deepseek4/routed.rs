@@ -355,8 +355,22 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             self.counts.waits += 1;
             self.enc.spans.take().finish(&self.enc.cmd, "deepseek4", 4);
         }
-        for cmd in self.in_flight.drain(..) {
-            cmd.waitUntilCompleted();
+        self.wait_out();
+    }
+
+    /// Nothing is in flight after this. The newest goes first: the queue runs
+    /// them in order, so the ones before it have ended with it, and only a
+    /// wait that can block is made and counted.
+    pub(super) fn wait_out(&mut self) {
+        for cmd in std::mem::take(&mut self.in_flight).into_iter().rev() {
+            let ended = [
+                MTLCommandBufferStatus::Completed,
+                MTLCommandBufferStatus::Error,
+            ];
+            if !ended.contains(&cmd.status()) {
+                crate::dispatch::wait_counted(&cmd);
+                self.counts.waits += 1;
+            }
             if cmd.status() != MTLCommandBufferStatus::Completed && self.err.is_none() {
                 self.err = Some(MetalError::CommandFailed);
             }
