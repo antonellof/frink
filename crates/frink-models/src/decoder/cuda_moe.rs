@@ -95,7 +95,7 @@ impl Decoder {
 
 /// The wrapper's fences, pinned on the host through the same call the
 /// FFN bodies make. No CUDA build here, so the first fence declines
-/// before the layer is read; the remaining fences run on the layer
+/// before the bank is read; the remaining fences run on the bank
 /// itself.
 #[cfg(test)]
 mod tests {
@@ -105,10 +105,10 @@ mod tests {
     fn the_empty_routing_and_mismatch_fences_decline_before_the_device() {
         frink_core::weight_matrix::pin_host_backend();
         let decoder = Decoder::new_random_small(tiny_config(), 1, 16);
-        let layer = &decoder.layers[0];
+        let moe = &decoder.layers[0].moe;
         // The empty-routing fence.
         assert!(Decoder::try_cuda_moe_routed(
-            layer,
+            moe,
             &[0f32; 16],
             1,
             &[],
@@ -118,7 +118,7 @@ mod tests {
         .is_none());
         // The batch/input mismatch fence: one id for two rows.
         assert!(Decoder::try_cuda_moe_routed(
-            layer,
+            moe,
             &[0f32; 32],
             2,
             &[0],
