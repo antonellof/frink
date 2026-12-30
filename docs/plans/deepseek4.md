@@ -202,8 +202,13 @@ graph is the pin's but for renames and MTP. No run was a measurement of speed.
   they are part of the prompt.
 - 160 greedy tokens after the 624, on Metal: the text is llama.cpp's for the
   first 565 of about 800 characters. There one word differs ("graphics card" for
-  "graphics processor"), cause not yet measured, and both go on with the same
-  sentence.
+  "graphics processor"), and both go on with the same sentence. It is a near-tie:
+  given the same 741 tokens up to that word, the log-probabilities are
+
+  | | processor | card | chip | hardware | processing |
+  |---|---|---|---|---|---|
+  | llama.cpp | -0.854 | -0.964 | -1.677 | -5.781 | -6.191 |
+  | frink | -1.017 | -0.833 | -1.620 | -6.005 | -6.181 |
 - The footprint stays at 40 GB on Metal; on the CPU it peaked at 46 GB.
 
 ## What refuses
