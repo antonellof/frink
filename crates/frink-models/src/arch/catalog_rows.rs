@@ -272,16 +272,11 @@ pub(super) const ROWS: &[ArchProfile] = &[
          hyper-connection layout without the comb term), over a DSA cache. Every \
          decoder here carries ONE residual stream",
     ),
-    // Landed upstream after the 2026-09-19 pin (`5b59b83`), read on
-    // 2026-10-28 against `604cc430`: `glm-dsa`'s family, so the generic
-    // decoder is not a candidate.
     ArchProfile::dedicated(
         "glm5-next",
-        "GLM-5.3-Flash: a KDA (linear attention) and nope-MLA hybrid with a k-pool DSA \
-         indexer and mHC residual streams (src/models/glm5-next.cpp:4-5,15-49). frink's \
-         DSA lives in the GLM-5.2 engine and has neither KDA nor k-pool compression nor \
-         several residual streams; `llama-graph.cpp:2023,2449` also send it to \
-         `ggml_swiglu_clamp` (the gate clamped before the SiLU)",
+        "use load_glm5_next_engine_from_path / ServedEngine::Glm5Next (frink_models::models::\
+         glm5_next): Kimi's delta attention and unrotated latent attention over indexed blocks, \
+         on DeepSeek-V4's residual streams, which the generic GQA Decoder has no form of",
     ),
     // Landed upstream after the 2026-10-28 pin (`604cc430`), read on
     // 2026-12-02 against `ee467158` (line numbers at that pin). Each

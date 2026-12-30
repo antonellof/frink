@@ -10,7 +10,7 @@ const QWEN4: Case = Case {
     golden: "qwen4exp_two",
     text: "qwen4exp_vision",
     mmproj: "qwen4exp_mmproj",
-    images: &["tall", "small"],
+    images: &["small", "tall"],
 };
 
 /// The engine on the host whatever the build: on Metal the image's batches

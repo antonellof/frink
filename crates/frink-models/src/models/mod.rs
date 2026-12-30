@@ -46,6 +46,7 @@ pub mod gemma2;
 pub mod gemma3;
 pub mod glm4;
 pub mod glm4moe;
+pub mod glm5_next;
 pub mod gpt2;
 pub mod gpt_oss;
 pub mod gptneox;

@@ -102,6 +102,7 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
     head_dim: usize,
     n_q: usize,
     kv_prefix: usize,
+    score: Score,
     held: &[bool],
 ) -> Vec<f32> {
     tiled(
@@ -114,7 +115,7 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
         head_dim,
         n_q,
         Visible::Chosen { kv_prefix, held },
-        Score::per_head_width(None),
+        score,
         None,
     )
 }
@@ -563,7 +564,10 @@ mod tests {
         let (q, k) = (wave(n_q * nh * hd, 0.37), wave(n * hd, 0.71));
         let mut v = wave(n * hd, 0.53);
         let run = |v: &[f32], held: &[bool]| {
-            causal_gqa_attention_prefill_tiled_chosen(&q, &k, v, nh, 1, hd, n_q, prefix, held)
+            let score = Score::per_head_width(None);
+            causal_gqa_attention_prefill_tiled_chosen(
+                &q, &k, v, nh, 1, hd, n_q, prefix, score, held,
+            )
         };
         let all = vec![true; n_q * n];
         let causal = causal_gqa_attention_prefill_tiled(

@@ -10,14 +10,13 @@
 
 use std::sync::Arc;
 
-use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::matmul::{rms_norm, rms_norm_per_head};
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::placed::Span;
 use super::{Qwen4expHparams, Rope};
 use crate::models::deepseek4::graph::mul_mat;
-use crate::sparse_index;
+use crate::pooled_index::{Choice, PooledIndex};
 
 /// One layer's `indexer.*`.
 pub struct Indexer {
@@ -30,24 +29,6 @@ pub struct Indexer {
     /// `indexer.q_norm` and `indexer.k_norm`, `[dim]`.
     pub q_norm: Arc<[f32]>,
     pub k_norm: Arc<[f32]>,
-}
-
-/// One layer's index keys.
-pub struct IndexCache {
-    /// A row per position, before pooling. Kept past the block it is in,
-    /// as upstream's cache does, so that a sequence can be cut anywhere.
-    raw: KvBuf,
-    /// A row per finished block.
-    blocks: KvBuf,
-}
-
-impl IndexCache {
-    pub fn new(dtype: KvDtype) -> Self {
-        Self {
-            raw: KvBuf::new(dtype),
-            blocks: KvBuf::new(dtype),
-        }
-    }
 }
 
 /// The key of one block from its members' raw keys (`:1086-1101`).
@@ -71,42 +52,34 @@ impl Indexer {
     }
 
     /// Leaves the keys of the first `len` positions.
-    pub fn truncate(&self, cache: &mut IndexCache, len: usize) {
-        let dim = self.k_norm.len();
-        cache.raw.truncate(len * dim);
-        cache.blocks.truncate(len / self.block * dim);
+    pub(super) fn truncate(&self, cache: &mut PooledIndex, len: usize) {
+        cache.truncate(self.block, self.k_norm.len(), len);
     }
 
     /// Caches the keys of the rows of `at`, `x` their input to the layer,
     /// and returns the rows each reads, ascending.
-    pub fn select(
+    pub(super) fn select(
         &self,
         hp: &Qwen4expHparams,
-        cache: &mut IndexCache,
+        cache: &mut PooledIndex,
         x: &[f32],
         at: &Span,
     ) -> Vec<Vec<usize>> {
         let (n, start) = (at.len(), at.start);
         let dim = hp.index_head_dim;
-        cache.raw.extend_from_f32(&mul_mat(&self.wk, x, n));
-        for (block, &placed) in (start / self.block..).zip(&at.blocks) {
-            let first = block * self.block;
-            let members = cache.raw.view();
-            let members = members.slice(first * dim..(first + self.block) * dim);
-            let key = pooled(
-                &members.to_f32_vec(),
-                placed,
-                &self.k_norm,
-                &hp.rope,
-                hp.rms_eps,
-            );
-            cache.blocks.extend_from_f32(&key);
-        }
+        let choice = Choice {
+            block: self.block,
+            kept: hp.index_blocks,
+        };
+        let raw = mul_mat(&self.wk, x, n);
+        cache.push(self.block, &raw, dim, start, |members, first| {
+            let placed = at.blocks[first / self.block - start / self.block];
+            pooled(members, placed, &self.k_norm, &hp.rope, hp.rms_eps)
+        });
         let width = dim * hp.index_heads;
         // A token with no more finished blocks than it may keep has no use
         // for its query.
-        let scored = (start + n) / self.block > hp.index_blocks;
-        let queries = scored.then(|| {
+        let queries = choice.is_cut(start + n).then(|| {
             let q = mul_mat(&self.wq, x, n);
             let mut q = rms_norm_per_head(&q, &self.q_norm, dim, hp.rms_eps);
             for (i, q) in q.chunks_exact_mut(width).enumerate() {
@@ -118,19 +91,10 @@ impl Indexer {
         let weights = vec![1.0 / (dim as f32).sqrt(); hp.index_heads];
         (0..n)
             .map(|i| {
-                let seen = start + i + 1;
-                let finished = seen / self.block;
-                if finished <= hp.index_blocks {
-                    return (0..seen).collect();
-                }
-                let q = queries.as_ref().expect("scored whenever a choice is cut");
-                let q = &q[i * width..(i + 1) * width];
-                let scores = sparse_index::scores(q, &weights, &cache.blocks, finished);
-                sparse_index::top(&scores, hp.index_blocks)
-                    .into_iter()
-                    .flat_map(|b| b * self.block..(b + 1) * self.block)
-                    .chain(finished * self.block..seen)
-                    .collect()
+                choice.positions(cache, start + i + 1, || {
+                    let q = queries.as_ref().expect("scored whenever a choice is cut");
+                    (&q[i * width..(i + 1) * width], &weights)
+                })
             })
             .collect()
     }
@@ -141,6 +105,7 @@ mod tests {
     use super::super::placed::Placed;
     use super::super::tests::plain_hparams;
     use super::*;
+    use frink_core::kv_store::KvDtype;
     use frink_core::Tensor;
 
     /// An indexer over one-hot inputs: position `p`'s key is column `p` of
@@ -189,7 +154,7 @@ mod tests {
         let ix = indexer(&[good, good, [0.0, 1.0], [0.0, 1.0], good, good, good]);
         let identity: Vec<f32> = (0..49).map(|i| f32::from(i % 8 == 0)).collect();
         let whole = {
-            let mut cache = IndexCache::new(KvDtype::F32);
+            let mut cache = PooledIndex::new(KvDtype::F32);
             ix.select(&hp, &mut cache, &identity, &text(0, 7))
         };
         let want: [&[usize]; 7] = [
@@ -204,13 +169,13 @@ mod tests {
         ];
         assert_eq!(whole, want);
         // Batches that end inside a block give the same.
-        let mut cache = IndexCache::new(KvDtype::F32);
+        let mut cache = PooledIndex::new(KvDtype::F32);
         let mut cut = ix.select(&hp, &mut cache, &identity[..21], &text(0, 3));
         cut.extend(ix.select(&hp, &mut cache, &identity[21..], &text(3, 4)));
         assert_eq!(cut, want);
         // And so does one cut back into a block it had finished, whose key
         // then comes from other positions.
-        let mut cache = IndexCache::new(KvDtype::F32);
+        let mut cache = PooledIndex::new(KvDtype::F32);
         let other = [&identity[..21], &identity[..14]].concat();
         ix.select(&hp, &mut cache, &other, &text(0, 5));
         ix.truncate(&mut cache, 3);

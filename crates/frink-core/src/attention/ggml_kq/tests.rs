@@ -29,10 +29,12 @@ struct Terms<'a> {
     mask: &'a [f32],
     slope: f32,
     sink: Option<f32>,
+    packed_q: bool,
 }
 
 /// The graph written out for one head: every cell of the padded cache
-/// scored by `ggml_vec_dot_f32`, the softcap's scale and `tanh`,
+/// scored by `ggml_vec_dot_f32` (by `mul_mat`'s kernel when `q` is
+/// packed), the softcap's scale and `tanh`,
 /// `soft_max_ext` with the mask, and `v^T`, transposed, times the
 /// weights by the kernel the ubatch selects.
 fn reference(
@@ -48,10 +50,12 @@ fn reference(
     let n_kv = n_kv(seq_len);
     let mut kc = vec![0f32; n_kv * hd];
     kc[..k.len()].copy_from_slice(k);
-    let mut kq: Vec<f32> = kc
-        .chunks_exact(hd)
-        .map(|r| ggml_f32::vec_dot(r, q))
-        .collect();
+    let score = if t.packed_q {
+        ggml_f32::mul_mat_dot(n_kv, n_tokens, hd)
+    } else {
+        ggml_f32::vec_dot
+    };
+    let mut kq: Vec<f32> = kc.chunks_exact(hd).map(|r| score(r, q)).collect();
     let mut scale = t.scale;
     if let Some(cap) = t.softcap {
         for s in &mut kq {
@@ -90,6 +94,7 @@ fn the_cache_is_padded_to_n_kv_and_the_kernel_follows_the_ubatch() {
         mask: &mask,
         slope: 1.0,
         sink: Some(0.0),
+        packed_q: false,
     };
     for n_tokens in [1, 6] {
         let got = causal_gqa_attention_biased(
@@ -101,11 +106,13 @@ fn the_cache_is_padded_to_n_kv_and_the_kernel_follows_the_ubatch() {
             hd,
             seq_len,
             Some(seq_len - 5),
+            Score::per_head_width(None),
             &bias,
             Some(&[0.0]),
             AttnGraph::MulMat {
                 n_tokens,
                 first_cell: 0,
+                packed_q: false,
             },
         );
         let want = reference(&q, &k, &v, hd, terms.clone(), n_tokens);
@@ -118,6 +125,7 @@ fn the_cache_is_padded_to_n_kv_and_the_kernel_follows_the_ubatch() {
         let graph = AttnGraph::MulMat {
             n_tokens: 1,
             first_cell,
+            packed_q: false,
         };
         let (k, v) = (&k[5 * hd..], &v[5 * hd..]);
         let (n, bias) = (seq_len - 5, &bias[5..]);
@@ -130,6 +138,7 @@ fn the_cache_is_padded_to_n_kv_and_the_kernel_follows_the_ubatch() {
             hd,
             n,
             None,
+            Score::per_head_width(None),
             bias,
             Some(&[0.0]),
             graph,
@@ -153,6 +162,53 @@ fn the_cache_is_padded_to_n_kv_and_the_kernel_follows_the_ubatch() {
         .collect();
     if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         assert_ne!(unpadded, reference(&q, &k, &v, hd, terms, 1));
+    }
+}
+
+/// A Q that is contiguous where ggml meets it is scored by the kernel
+/// `mul_mat` picks for the ubatch, which rounds apart from `vec_dot`'s.
+#[test]
+fn a_packed_q_is_scored_by_the_ubatchs_kernel() {
+    let (hd, seq_len) = (64, 32);
+    let (q, k, v) = (lcg(8, hd), lcg(9, seq_len * hd), lcg(10, seq_len * hd));
+    let bias = vec![0f32; seq_len];
+    for n_tokens in [1, 6] {
+        let plain = AttnGraph::MulMat {
+            n_tokens,
+            first_cell: 0,
+            packed_q: false,
+        };
+        let run = |graph| {
+            causal_gqa_attention_biased(
+                &q,
+                &k[..],
+                &v[..],
+                1,
+                1,
+                hd,
+                seq_len,
+                None,
+                Score::scaled(0.5, None),
+                &bias,
+                None,
+                graph,
+            )
+        };
+        let want = |packed_q| {
+            let terms = Terms {
+                scale: 0.5,
+                softcap: None,
+                mask: &bias,
+                slope: 1.0,
+                sink: None,
+                packed_q,
+            };
+            reference(&q, &k, &v, hd, terms, n_tokens)
+        };
+        assert_eq!(bits(&run(plain)), bits(&want(false)));
+        assert_eq!(bits(&run(plain.with_packed_q())), bits(&want(true)));
+        let sgemm = ggml_f32::takes_sgemm(seq_len, n_tokens, hd);
+        assert_eq!(want(true) != want(false), sgemm, "{n_tokens} tokens");
     }
 }
 
@@ -191,6 +247,7 @@ fn every_term_follows_the_graph_contiguous_and_paged() {
             let graph = AttnGraph::MulMat {
                 n_tokens,
                 first_cell: 0,
+                packed_q: false,
             };
             let got = causal_gqa_attention_row(
                 &q,
@@ -251,6 +308,7 @@ fn every_term_follows_the_graph_contiguous_and_paged() {
                         mask: &mask,
                         slope: alibi.map_or(1.0, |s| s[h]),
                         sink: sinks.map(|s| s[h]),
+                        packed_q: false,
                     },
                     n_tokens,
                 );

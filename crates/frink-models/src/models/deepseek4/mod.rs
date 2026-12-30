@@ -23,7 +23,7 @@ pub(super) mod compress;
 pub(super) mod graph;
 pub(super) mod hc;
 pub(super) mod load;
-mod moe;
+pub(super) mod moe;
 pub(super) mod select;
 
 use frink_core::attention::{AttnGraph, FlashAttn};

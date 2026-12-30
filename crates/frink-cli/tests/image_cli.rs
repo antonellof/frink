@@ -226,7 +226,7 @@ mod decodes {
     #[test]
     fn qwen4_through_the_cli() {
         for (golden, text, images) in [
-            ("qwen4exp_two", "qwen4exp_vision", &["tall", "small"][..]),
+            ("qwen4exp_two", "qwen4exp_vision", &["small", "tall"][..]),
             (
                 "qwen4exp_merged_small",
                 "qwen4exp_merged_vision",

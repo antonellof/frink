@@ -6,7 +6,7 @@
 //! actually runs: `docs/MODELS.md`. Presets `glm_5_2` / `deepseek_v4_pro`
 //! / `kimi_k3` are sketches for synthetic tests — not real-checkpoint
 //! support. Dedicated engines live in `glm52_*`, `kimi_*` and
-//! `models::{deepseek4, inkling2, nemochonk, qwen4exp}`.
+//! `models::{deepseek4, glm5_next, inkling2, nemochonk, qwen4exp}`.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -126,6 +126,7 @@ pub mod parallel_dense_ffn;
 pub mod parallel_residual;
 pub mod penalty_window;
 pub mod plamo2_ssm;
+mod pooled_index;
 pub mod pooling;
 pub mod position_embd;
 pub mod post_norm;
@@ -206,10 +207,10 @@ pub use engine::{
 };
 pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
-    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
-    load_mla_engine_from_path, load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path,
-    metal_only_engine_issue, select_engine_kind, EngineSelectError, SelectedEngineKind,
-    ServedEngine,
+    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_glm5_next_engine_from_path,
+    load_inkling2_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
+    load_qwen4exp_engine_from_path, metal_only_engine_issue, select_engine_kind, EngineSelectError,
+    SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use gguf_tokenizer::GgufTokenizer;
@@ -223,6 +224,7 @@ pub use loader::LoadError;
 pub use models::deepseek4::{
     is_deepseek4_arch, Deepseek4Engine, Deepseek4Hparams, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
 };
+pub use models::glm5_next::{Glm5NextEngine, Glm5NextHparams, GLM5_NEXT_ARCH};
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
 pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use models::qwen4exp::{

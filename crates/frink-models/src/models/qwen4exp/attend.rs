@@ -11,11 +11,12 @@ use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
-use super::index::{IndexCache, Indexer};
+use super::index::Indexer;
 use super::placed::Span;
 use super::{Qwen4expHparams, Rope};
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::deepseek4::hc::sigmoid;
+use crate::pooled_index::{self, PooledIndex};
 
 impl Rope {
     /// Turns one head's row at `[t, y, x, z]`.
@@ -42,7 +43,7 @@ pub struct Attention {
 pub struct LayerCache {
     k: KvBuf,
     v: KvBuf,
-    index: IndexCache,
+    index: PooledIndex,
 }
 
 impl LayerCache {
@@ -50,7 +51,7 @@ impl LayerCache {
         Self {
             k: KvBuf::new(dtype),
             v: KvBuf::new(dtype),
-            index: IndexCache::new(dtype),
+            index: PooledIndex::new(dtype),
         }
     }
 }
@@ -156,11 +157,7 @@ impl Attention {
             let seen = start + i + 1;
             let mask = match kept {
                 None => vec![0.0; seen],
-                Some(kept) => {
-                    let mut mask = vec![f32::NEG_INFINITY; seen];
-                    kept[i].iter().for_each(|&p| mask[p] = 0.0);
-                    mask
-                }
+                Some(kept) => pooled_index::mask(&kept[i], seen),
             };
             out.extend(causal_gqa_attention_biased(
                 q,
@@ -171,6 +168,7 @@ impl Attention {
                 hd,
                 seen,
                 None,
+                Score::per_head_width(None),
                 &mask.repeat(nh),
                 None,
                 graph,

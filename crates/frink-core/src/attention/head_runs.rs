@@ -216,6 +216,7 @@ pub(super) fn attend_in_head_runs(
     if let AttnGraph::MulMat {
         n_tokens,
         first_cell,
+        packed_q,
     } = graph
     {
         assert!(
@@ -230,6 +231,7 @@ pub(super) fn attend_in_head_runs(
             v_head_dim,
             keys,
             (n_tokens, first_cell),
+            packed_q,
             spread,
         );
         return;

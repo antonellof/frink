@@ -44,7 +44,7 @@ CPU is behind on prefill, and CUDA is behind on both.
 
 Mistral 5 Nano matches libllama on its real file with the default f16 cache
 ([`plans/nemochonk.md`](plans/nemochonk.md#on-the-real-nano-file)) and has no
-measured speed, so it is not in the table. GLM-5.2, Kimi, Qwen4, DeepSeek-V4 and V4.1
+measured speed, so it is not in the table. GLM-5.2, GLM-5.3-Flash, Kimi, Qwen4, DeepSeek-V4 and V4.1
 have not run end to end on a real checkpoint, so they are not either. All but
 Kimi match libllama on synthetic files shaped like the converter's; Kimi has
 loaders and primitives only.
@@ -318,7 +318,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 | Elastic VRAM re-allocation without restart | **Partial.** `POST /v1/cache/rebuild` re-splits KV pool geometry at runtime. Moving bytes between an expert cache and KV is not implemented. |
 | MXFP4 / BF16 | **Yes**, executable. GGUF-block MXFP4 has Metal and CUDA matvec and GEMM kernels; the safetensors two-buffer form is CPU-only. |
 | NVFP4 / FP8 | **Refused by name, not executed.** NVFP4 is recognized and sized by `frink-gguf` (tag 40) and has no execution path: its files scale every projection by a tensor of its own (`.scale`, one value per expert on a routed layer), where frink applies one to `attn_output` and `ffn_down` only (#1093). FP8 is only a KV cache wire (`--ctk fp8`), not a weight format. |
-| DeepSeek-V4-Flash, V4.1-Flash, Qwen4, GLM-5.2, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2, Qwen4, DeepSeek-V4 and V4.1 match libllama on converter-shaped synthetic files; Kimi K3 has loaders and primitives only. |
+| DeepSeek-V4-Flash, V4.1-Flash, Qwen4, GLM-5.2, GLM-5.3-Flash, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2, GLM-5.3-Flash, Qwen4, DeepSeek-V4 and V4.1 match libllama on converter-shaped synthetic files; Kimi K3 has loaders and primitives only. |
 | OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in each family's own wire format. |
 | NVIDIA RTX 30/40/50 | **Runs, correct, behind, and the published receipts are stale.** Receipts on an RTX 3060 and an RTX 3090 (0.17.1 and 0.21.0) and an L40S (0.59.0); correct by `frink verify` and `frink parity`. The RTX receipts read 22x to 43x on prefill and predate the resident prefill and the tensor-core GEMM; the ledger marks every CUDA row stale. The last RTX 3090 prefill number measured after those landed is 4.2x (1932 tok/s against ~8,200), not a receipt. No GPU in CI, and no receipt on this build. |
 

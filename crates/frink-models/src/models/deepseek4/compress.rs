@@ -142,20 +142,31 @@ impl Compressor {
         } else {
             (0..ratio).map(|r| r * w).collect()
         };
-        let mut weights = vec![0f32; starts.len()];
-        (0..hd)
-            .map(|d| {
-                for (g, &s) in weights.iter_mut().zip(&starts) {
-                    *g = state.score[s + d];
-                }
-                ggml_f32::soft_max(&mut weights, 1.0);
-                for (g, &s) in weights.iter_mut().zip(&starts) {
-                    *g *= state.kv[s + d];
-                }
-                ggml_f32::vec_sum(&weights)
-            })
-            .collect()
+        gated_sum(&state.kv, &state.score, &starts, hd)
     }
+}
+
+/// Channel by channel, the sum of the `width` values of `rows` at each of
+/// `starts`, weighted by the softmax of the same places in `scores`.
+pub(in crate::models) fn gated_sum(
+    rows: &[f32],
+    scores: &[f32],
+    starts: &[usize],
+    width: usize,
+) -> Vec<f32> {
+    let mut weights = vec![0f32; starts.len()];
+    (0..width)
+        .map(|d| {
+            for (g, &s) in weights.iter_mut().zip(starts) {
+                *g = scores[s + d];
+            }
+            ggml_f32::soft_max(&mut weights, 1.0);
+            for (g, &s) in weights.iter_mut().zip(starts) {
+                *g *= rows[s + d];
+            }
+            ggml_f32::vec_sum(&weights)
+        })
+        .collect()
 }
 
 /// The rows of the block being filled, behind the whole block before it

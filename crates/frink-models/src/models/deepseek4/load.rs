@@ -8,12 +8,12 @@ use frink_core::kv_store::KvDtype;
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_gguf::{GgmlType, GgufValue, ShardedGguf, TensorSource};
-use frink_moe::{ExpertWeights, WeightNorm};
+use frink_moe::{ExpertWeights, GatingFunction, WeightNorm};
 
 use super::attend::{Attention, IndexKeys, Rope};
 use super::compress::{Compressor, Geometry};
 use super::hc::{HcHead, HcParams, HcSite, HC_MIX, HC_MULT};
-use super::moe::{Moe, Selection};
+use super::moe::{Moe, Routing, Selection};
 use super::select::{History, Indexer};
 use super::{
     Deepseek4Engine, Deepseek4Hparams, Deepseek4Layer, Deepseek4Weights, DEEPSEEK41_ARCH,
@@ -383,7 +383,12 @@ impl<'a> Reader<'a> {
     }
 
     pub fn vec(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
-        let name = format!("{}{name}.weight", self.prefix);
+        self.named(&format!("{name}.weight"), dims)
+    }
+
+    /// [`Self::vec`] of a tensor whose name does not end in `.weight`.
+    pub fn named(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
+        let name = format!("{}{name}", self.prefix);
         check_shape(self.file, &name, dims)?;
         load_f32_vec(self.file, &name)
     }
@@ -398,7 +403,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn hc_site(&self, site: &str, n_embd: usize) -> Result<HcSite, LoadError> {
+    pub fn hc_site(&self, site: &str, n_embd: usize) -> Result<HcSite, LoadError> {
         let scale = self.vec(&format!("hc_{site}_scale"), &[3])?;
         Ok(HcSite {
             fun: self.mat(&format!("hc_{site}_fn"), &[HC_MULT * n_embd, HC_MIX])?,
@@ -552,33 +557,42 @@ fn load_token_table(
         .collect()
 }
 
-fn load_moe(
+/// The widths of a layer's [`Moe`].
+pub(in crate::models) struct MoeShape {
+    pub n_embd: usize,
+    pub n_expert: usize,
+    pub n_ff_exp: usize,
+    /// The shared expert's width in routed ones.
+    pub n_expert_shared: usize,
+}
+
+/// `selection` with [`Selection::Scored`] also reads `exp_probs_b`.
+pub(in crate::models) fn load_moe(
     r: &Reader<'_>,
     il: usize,
-    hp: &Deepseek4Hparams,
+    shape: &MoeShape,
+    selection: Selection,
+    routing: Routing,
     clamps: &SwigluClamps,
     routed: &mut RoutedExperts,
 ) -> Result<Moe, LoadError> {
-    let (d, ff, ne) = (hp.n_embd, hp.n_ff_exp, hp.n_expert);
+    let (d, ff, ne) = (shape.n_embd, shape.n_ff_exp, shape.n_expert);
     let exps = ["gate", "up", "down"].map(|s| format!("blk.{il}.ffn_{s}_exps.weight"));
     check_shape(r.file, &exps[0], &[d, ff, ne])?;
     check_shape(r.file, &exps[1], &[d, ff, ne])?;
     check_shape(r.file, &exps[2], &[ff, d, ne])?;
     let experts: ExpertBacking =
         routed.load_layer(r.file, il, [&exps[0], &exps[1], &exps[2]], ne)?;
-    let (selection, exp_probs_bias) = if il < hp.n_hash_layers {
-        (Selection::ByToken(load_token_table(r.file, il, hp)?), None)
-    } else {
-        let name = format!("blk.{il}.exp_probs_b.bias");
-        check_shape(r.file, &name, &[ne])?;
-        (Selection::Scored, Some(load_f32_vec(r.file, &name)?))
+    let exp_probs_bias = match selection {
+        Selection::ByToken(_) => None,
+        Selection::Scored => Some(r.named("exp_probs_b.bias", &[ne])?),
     };
     // The router bias of image tokens, which a text model never reads.
     let vl = format!("blk.{il}.exp_probs_b_vl.bias");
     if r.file.find_tensor(&vl).is_some() {
         r.file.note_consumed(&vl);
     }
-    let sh = ff * hp.n_expert_shared;
+    let sh = ff * shape.n_expert_shared;
     Ok(Moe {
         routed: MoeWeights {
             router: r.mat("ffn_gate_inp", &[d, ne])?,
@@ -600,11 +614,12 @@ fn load_moe(
             expert_norms: None,
             parallel_sum_scale: None,
             parallel: None,
-            activation_counts: RoutingCounts::new(ne, hp.n_expert_used).into(),
+            activation_counts: RoutingCounts::new(ne, routing.n_expert_used).into(),
             #[cfg(feature = "metal")]
             packed_q4: Default::default(),
         },
         selection,
+        routing,
         expert_act: clamps.routed(il),
         shared_act: clamps.dense(il),
     })
@@ -637,15 +652,32 @@ pub fn load_deepseek4_engine(
     );
     let mut routed = RoutedExperts::new(expert_cache_bytes);
     let mut layers = Vec::with_capacity(hp.n_layer);
+    let shape = MoeShape {
+        n_embd: d,
+        n_expert: hp.n_expert,
+        n_ff_exp: hp.n_ff_exp,
+        n_expert_shared: hp.n_expert_shared,
+    };
+    let routing = Routing {
+        n_expert_used: hp.n_expert_used,
+        gating: GatingFunction::SqrtSoftplus,
+        weight_norm: hp.weight_norm,
+        scale: hp.expert_weights_scale,
+    };
     for il in 0..hp.n_layer {
         let r = Reader::block(file, il);
+        let selection = if il < hp.n_hash_layers {
+            Selection::ByToken(load_token_table(file, il, &hp)?)
+        } else {
+            Selection::Scored
+        };
         layers.push(Deepseek4Layer {
             hc_attn: r.hc_site("attn", d)?,
             attn_norm: r.vec("attn_norm", &[d])?,
             attn: load_attention(&r, &hp, il)?,
             hc_ffn: r.hc_site("ffn", d)?,
             ffn_norm: r.vec("ffn_norm", &[d])?,
-            moe: load_moe(&r, il, &hp, &clamps, &mut routed)?,
+            moe: load_moe(&r, il, &shape, selection, routing, &clamps, &mut routed)?,
         });
     }
     let mut moes: Vec<Option<&mut MoeWeights>> =

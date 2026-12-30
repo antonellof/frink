@@ -155,6 +155,11 @@ glm4moe_air_tiny                         match                        make_glm4m
 glm4moe_mrope_tiny                       match                        make_glm4moe_fixture.py OUT --mrope
 glm4moe_mtp_tiny                         match                        make_glm4moe_fixture.py OUT --mtp
 glm4moe_tiny                             match                        make_glm4moe_fixture.py OUT
+glm5_next_dense_tiny                     match                        make_glm5_next_fixture.py OUT --dense
+glm5_next_mtp_tiny                       match                        make_glm5_next_fixture.py OUT --mtp
+glm5_next_open_tiny                      match                        make_glm5_next_fixture.py OUT --open
+glm5_next_q8_tiny                        match                        make_glm5_next_fixture.py OUT --q8
+glm5_next_tiny                           match                        make_glm5_next_fixture.py OUT
 glm_dsa_defaults_tiny                    match                        make_glm_dsa_fixture.py OUT --defaults
 glm_dsa_hf_names_tiny                    both-fail                    make_glm_dsa_fixture.py OUT --hf-names  # refusal evidence: glm-dsa.cpp:89-91 throws "requires MLA" on the HF names alone; frink's loader required them (#660)
 glm_dsa_softmax_tiny                     match                        make_glm_dsa_fixture.py OUT --softmax

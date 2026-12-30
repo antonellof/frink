@@ -16,6 +16,7 @@
 mod backend;
 pub mod deepseek4;
 pub mod engine_golden;
+pub mod glm5_next;
 pub mod iq_encode;
 pub mod mmproj;
 pub mod mtmd_golden;

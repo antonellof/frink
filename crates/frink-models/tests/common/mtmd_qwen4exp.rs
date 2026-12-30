@@ -29,7 +29,7 @@ const MERGED: &str = "qwen4exp_merged_vision";
 pub const GOLDENS: [GoldenRow; 5] = [
     ("qwen4exp_large", MMPROJ, PLAIN, &["large"]),
     ("qwen4exp_large_b5", MMPROJ, PLAIN, &["large"]),
-    ("qwen4exp_two", MMPROJ, PLAIN, &["tall", "small"]),
+    ("qwen4exp_two", MMPROJ, PLAIN, &["small", "tall"]),
     ("qwen4exp_merged_small", MMPROJ, MERGED, &["small"]),
     ("qwen4exp_merged_two_b5", MMPROJ, MERGED, &["tall", "large"]),
 ];

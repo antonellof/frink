@@ -52,6 +52,7 @@ fn the_table_bias_is_added_after_the_scale_and_the_window_still_binds() {
             AttnGraph::MulMat {
                 n_tokens: 1,
                 first_cell: 0,
+                packed_q: false,
             },
         ),
         (f32_rows, AttnGraph::Flash),
@@ -66,6 +67,7 @@ fn the_table_bias_is_added_after_the_scale_and_the_window_still_binds() {
             hd,
             n,
             None,
+            super::Score::per_head_width(None),
             &bias,
             None,
             graph,
@@ -83,6 +85,7 @@ fn the_table_bias_is_added_after_the_scale_and_the_window_still_binds() {
             hd,
             n,
             Some(1),
+            super::Score::per_head_width(None),
             &bias,
             None,
             graph,

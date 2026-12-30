@@ -16,7 +16,7 @@ synthetic fixtures. No real checkpoint has been run, and no speed measured.
 | Residual | `hyper_connection.count` streams per token and no layer norm. In front of a sublayer each stream is RMS-normed on its own, a low-rank projection of all of them makes a gate for every element of every stream, and the gated streams are averaged. The sublayer's answer is added to each stream times `2 * sigmoid(w)`, `w` a number per stream read from the same normed streams. The output's norm is the same reduction. Not `deepseek4`'s hyper-connection: no Sinkhorn step, and the streams do not mix | `hc.rs` |
 | Linear layers | Qwen3.5's gated delta net with a sigmoid on the output gate where that has a silu | `frink_models::gdn`, the gate in `gdn_out_gate.rs` |
 | Full-attention layers (every fourth) | grouped-query attention under IMROPE, the query projection holding `[q \| gate]` head by head, the gate a sigmoid on the output | `attend.rs` |
-| QSA (Qwen's sparse attention) | the sequence is cut into blocks of `attention.compress_ratios` positions. A finished block has one key, the mean of its positions' index keys, normed and rotated to the block's first position. A token keeps the best `indexer.top_k / ratio` finished blocks and always reads the unfinished one it is in; a token that finishes its block has none, so its own block competes. A layer with a ratio of 0 reads every position | `index.rs`, over `sparse_index.rs` |
+| QSA (Qwen's sparse attention) | the sequence is cut into blocks of `attention.compress_ratios` positions. A finished block has one key, the mean of its positions' index keys, normed and rotated to the block's first position. A token keeps the best `indexer.top_k / ratio` finished blocks and always reads the unfinished one it is in; a token that finishes its block has none, so its own block competes. A layer with a ratio of 0 reads every position | `index.rs`, over `pooled_index.rs`, which GLM-5.3-Flash shares |
 | PLE (the n-gram table) | on one linear layer, the last `ple.ngram_size` tokens are hashed into rows of `per_layer_token_embd`. What they hold is added to every stream, gated by how well it matches the stream, and again after a causal depthwise convolution dilated by the n-gram size | `ple.rs`; the rows are read from disk one by one, by `row_table.rs`, which DeepSeek-V4.1's Engram shares |
 | FFN | routed SwiGLU experts, softmax over the selected ones, beside a shared expert under its own sigmoid gate; dense SwiGLU in a file without experts | `ffn.rs`, over `routed_batch.rs` |
 | MTP | one block past the trunk, which the text graph does not run and which drafts for it ([below](#the-mtp-block-as-a-drafter)) | `mtp.rs` |
@@ -27,7 +27,7 @@ does every older one. The token's own being the end token cuts nothing.
 DeepSeek-V4.1's hash has a token map in place of this rule.
 
 **What carries over between batches**: the delta nets' state, K and V, the
-finished blocks' keys and the raw keys of the unfinished one, the last
+finished blocks' keys and the raw key of every position, the last
 `ngram_size - 1` tokens, and `(kernel - 1) * ngram_size` rows of the
 convolution's input. The delta state cannot be rewound, so the engine takes
 tokens in order and has no prefix reuse; a rejected draft is undone from a
