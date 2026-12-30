@@ -9,8 +9,11 @@ export type PromptProgress = { total: number; cache: number; processed: number; 
 
 export type Live = { prompt?: PromptProgress; rate?: number };
 
-/** A shorter prompt is read before anyone could look. */
+/** A shorter prompt is usually read before anyone could look. */
 const WORTH_SAYING = 1000;
+/** And where it is not, as with a model read from disk, it is said after this
+ * many seconds. */
+const LONG_WAIT = 3;
 
 export function readLive(custom: unknown): Live | null {
   const live = (custom as Record<string, unknown> | undefined)?.[LIVE_KEY];
@@ -19,9 +22,11 @@ export function readLive(custom: unknown): Live | null {
 
 /** What is said before the first token, with how much is done where the
  * server has counted some of it. */
-export function readingLine(live: Live | null): { text: string; done: number | null } | null {
+export function readingLine(live: Live | null, seconds = 0): { text: string; done: number | null } | null {
   const p = live?.prompt;
-  if (!p || !isNum(p.total) || p.total - p.cache < WORTH_SAYING) return null;
+  const long = seconds >= LONG_WAIT;
+  if (!p || !isNum(p.total)) return long ? { text: "Waiting for the model", done: null } : null;
+  if (p.total - p.cache < WORTH_SAYING && !long) return null;
   // The first report is made before any work: it is not a measurement.
   const some = p.processed > p.cache && p.processed < p.total;
   return some

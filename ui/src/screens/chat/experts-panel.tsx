@@ -9,6 +9,7 @@ import type { Offer } from "@/lib/experts";
 import { useExpertsFeed } from "@/lib/use-experts";
 import { cn } from "@/lib/utils";
 
+/** At the top right of the chat, where the panel opens. */
 export function ExpertsButton({
   offer,
   open,
@@ -30,8 +31,9 @@ export function ExpertsButton({
       aria-label={off ? `Experts at work: ${label}` : label}
       onClick={() => !off && onOpen(!open)}
       className={cn(
-        "grid size-7 place-items-center rounded-full text-muted",
-        off ? "cursor-default opacity-45" : "hover:bg-inset hover:text-fg",
+        // Clear of the scroll bar, and readable over a message on a narrow window.
+        "absolute top-2 right-4 z-10 grid size-8 place-items-center rounded-full bg-bg/85",
+        off ? "cursor-default text-faint" : "text-muted hover:bg-inset hover:text-fg",
         open && "bg-inset text-fg",
       )}
     >

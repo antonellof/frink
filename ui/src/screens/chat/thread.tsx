@@ -30,8 +30,9 @@ import { ModelLabel } from "@/components/model-label";
 import { Progress } from "@/components/ui/progress";
 import { ImageView } from "@/components/ui/image-view";
 import { attachedTo, type Carrier } from "@/lib/attachments";
+import { useSeconds } from "@/lib/use-seconds";
 import { answerPhase, promptPhase, statsOf, type AnswerStats, type Phase } from "@/lib/answer-stats";
-import { fmtInt, fmtMs } from "@/lib/format";
+import { fmtDuration, fmtInt, fmtMs } from "@/lib/format";
 import { rateLine, readingLine, readLive } from "@/lib/live-answer";
 import { onPrefsChange, prefs } from "@/lib/prefs";
 import { MODEL_KEY } from "@/lib/chat-context";
@@ -281,16 +282,23 @@ function Waiting() {
   const waiting = useAuiState(
     (s) => s.message.status?.type === "running" && !s.message.content.length,
   );
-  const drawing = useDrawing();
-  const live = useAuiState((s) => readLive(s.message.metadata.custom));
   // A call that waits for a yes says so itself.
   const asking = useAuiState((s) => isAsking(s.message.metadata.custom));
-  if (!waiting || asking) return null;
-  const reading = readingLine(live);
+  return waiting && !asking ? <WaitingNow /> : null;
+}
+
+function WaitingNow() {
+  const drawing = useDrawing();
+  const live = useAuiState((s) => readLive(s.message.metadata.custom));
+  const seconds = useSeconds();
+  const reading = drawing ? null : readingLine(live, seconds);
   if (reading)
     return (
       <div role="status" className="mt-2 max-w-xs space-y-1.5">
-        <p className="text-xs text-muted">{reading.text}</p>
+        <p className="text-xs text-muted">
+          {reading.text}
+          {seconds ? <span aria-hidden> · {fmtDuration(seconds)}</span> : null}
+        </p>
         <Progress fraction={reading.done} label="Reading the prompt" />
       </div>
     );

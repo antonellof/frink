@@ -169,7 +169,8 @@ function ChatInner({
     <ModelsContext value={models}>
     <TurnContext value={transcript.turns}>
     <div className="flex h-full min-h-0">
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div className="relative flex min-w-0 flex-1 flex-col">
+      <ExpertsButton offer={offer} open={experts.open} onOpen={experts.setOpen} />
       <ChatSystemDialog
         open={editSystem}
         onOpenChange={setEditSystem}
@@ -256,7 +257,6 @@ function ChatInner({
             samplingChanged: changedSampling(sampling),
             controls: (
               <>
-                <ExpertsButton offer={offer} open={experts.open} onOpen={experts.setOpen} />
                 <ContextGauge size={serving.context} onCompact={compact} />
                 <ModelSwitcher
                   active={serving.label}

@@ -52,7 +52,7 @@ changes between light and dark.
 ### Experts at work
 
 A mixture-of-experts model is made of many small networks, called experts, and uses a
-few of them in each layer for each piece of text. The grid icon in the message box
+few of them in each layer for each piece of text. The grid icon at the top right
 opens a panel that shows them while the model answers: a row for each layer, a square
 for each expert. A square lights up when its expert is used and fades; the grey under
 it is how often it was used, in this answer or since the model was loaded. Point at a
@@ -142,7 +142,7 @@ filled in with this server's address and model.
 
 ## Images
 
-The picture button in the message box asks another server for a picture, since Frink makes none. Any
+**Create an image** in the `+` menu, or `/image` before a prompt, asks another server for a picture, since Frink makes none. Any
 server with OpenAI's `/v1/images/generations` works, such as stable-diffusion.cpp's.
 Its address goes on the Connect screen. The
 [Studio README](../../ui/README.md) has the commands.
