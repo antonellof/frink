@@ -7,7 +7,7 @@ use frink_core::matmul::rms_norm;
 use super::dsa::Batch;
 use super::{Ffn, Glm5NextEngine, Glm5NextState, LayerState, Mixer};
 use crate::decoder::StepFailed;
-use crate::models::deepseek4::graph::{mul_mat, sublayer};
+use crate::models::deepseek4::graph::{mul_mat, sublayer, walk, BatchExec};
 use crate::models::deepseek4::hc::HC_MULT;
 use crate::models::deepseek4::moe::glu;
 
@@ -21,28 +21,6 @@ pub(super) fn mean(streams: &[f32]) -> Vec<f32> {
     }
     out.iter_mut().for_each(|o| *o *= 1.0 / HC_MULT as f32);
     out
-}
-
-/// Where a batch runs: it holds the streams between the sublayers.
-pub(super) trait BatchExec {
-    type Out;
-
-    /// Layer `il`'s token mixer, inside its hyper-connection.
-    fn mixer(&mut self, il: usize);
-    /// Layer `il`'s feed-forward, inside its own.
-    fn ffn(&mut self, il: usize);
-    /// The end of the batch, with the last token's logits if it was begun
-    /// to give them.
-    fn finish(self) -> Self::Out;
-}
-
-/// The layers in order.
-pub(super) fn walk<E: BatchExec>(n_layer: usize, mut exec: E) -> E::Out {
-    for il in 0..n_layer {
-        exec.mixer(il);
-        exec.ffn(il);
-    }
-    exec.finish()
 }
 
 /// Runs `tokens` as one ubatch after what `state` holds, and returns the

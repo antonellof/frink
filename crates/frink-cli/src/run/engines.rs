@@ -42,7 +42,8 @@ pub(super) fn run_inkling2_infer(
 }
 
 /// DeepSeek-V4 and V4.1 (`deepseek4`, `deepseek41`) via [`frink_models::Deepseek4Engine`], on
-/// the host, its experts streamed when the budget says so.
+/// the host or, V4 alone, whole on Metal, its experts streamed when the
+/// budget says so, which the host alone does.
 pub(super) fn run_deepseek4_infer(
     args: InferArgs,
     path: &Path,
@@ -60,6 +61,9 @@ pub(super) fn run_deepseek4_infer(
             frink_models::engine_kv_dtype("DeepSeek-V4", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
         engine.flash_attn = super::flash_attn_for(args)?;
+        if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
+            engine.require_device().map_err(anyhow::Error::msg)?;
+        }
         Ok(engine)
     })
 }

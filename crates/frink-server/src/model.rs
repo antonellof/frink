@@ -7,7 +7,7 @@
 //! for Gemma-4, [`frink_models::load_inkling2_engine_from_path`] for Inkling 2
 //! (`inkling2`, `inkling2_loop`, on the CPU or Metal),
 //! [`frink_models::load_deepseek4_engine_from_path`] for DeepSeek-V4
-//! (`deepseek4`, on the CPU),
+//! (`deepseek4`, on the CPU or Metal),
 //! [`frink_models::load_nemochonk_engine_from_path`] for Mistral 5
 //! (`nemochonk`, on the CPU),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
@@ -143,7 +143,7 @@ pub enum LoadedModel {
     Glm52(EngineLoaded<Glm52Engine>),
     /// Inkling 2 (`inkling2`, `inkling2_loop`), on the host.
     Inkling2(EngineLoaded<Inkling2Engine>),
-    /// DeepSeek-V4 (`deepseek4`), on the host.
+    /// DeepSeek-V4 (`deepseek4`), on the host or on Metal.
     Deepseek4(EngineLoaded<Deepseek4Engine>),
     /// Mistral 5 (`nemochonk`), on the host.
     Nemochonk(EngineLoaded<NemochonkEngine>),
@@ -456,8 +456,9 @@ fn load_inkling2_checkpoint(
     Ok(loaded)
 }
 
-/// DeepSeek-V4 or V4.1, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
+/// DeepSeek-V4 or V4.1, on the host or, V4 alone, on Metal, its experts
+/// streamed through a store of `budget` bytes when given, which the host
+/// alone reads.
 pub(crate) fn load_deepseek4_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -478,6 +479,9 @@ pub(crate) fn load_deepseek4_checkpoint(
         frink_models::engine_kv_dtype("DeepSeek-V4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    if crate::cli::offload_ask().is_explicit() {
+        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
+    }
     // V4.1's last layers run only the end of a batch, so `-b` is part of
     // the answer.
     loaded.engine.n_batch = n_batch;

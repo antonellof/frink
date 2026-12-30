@@ -278,6 +278,12 @@ pub mod qwen4exp;
 #[cfg(feature = "metal")]
 pub mod glm5_next;
 
+/// DeepSeek-V4 on the device: the residual streams, the attention over a
+/// window and compressed blocks of the history, and the routed experts
+/// (#1110).
+#[cfg(feature = "metal")]
+pub mod deepseek4;
+
 #[cfg(feature = "metal")]
 #[doc(hidden)]
 pub use gpu::f32_tiles::tiles_as_f32;

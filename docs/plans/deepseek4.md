@@ -1,15 +1,16 @@
 # DeepSeek-V4 (`deepseek4`)
 
-Issues #406 and #538. The target behind both is
+Issues #406, #538 and #1110. The target behind both is
 DeepSeek-V4.1-Flash (`deepseek41`), whose upstream model is built on this
 one and which runs on the same engine ([below](#deepseek-v41-deepseek41)).
 Read against `src/models/deepseek4.cpp`,
 `src/llama-kv-cache-dsv4.cpp` and `conversion/` at the pin.
 
-**State.** `deepseek4` is served as a text model on the host CPU, held to
+**State.** `deepseek4` is served as a text model on the host CPU and, with
+its experts resident, [whole on Metal](#on-metal), held to
 libllama on four synthetic fixtures. **No real checkpoint has been run**
-(the smallest published one is over 80 GB). `deepseek41` is served the same
-way, held on three fixtures, and no real file of it has been run either.
+(the smallest published one is over 80 GB). `deepseek41` is served
+on the CPU, held on three fixtures, and no real file of it has been run either.
 
 ## What the graph needs
 
@@ -66,10 +67,54 @@ step: ggml's tiled attention kernel, and the grouped output projection, a
 fixtures at 100 tokens in llama.cpp's default configuration as well, on one
 thread.
 
+## On Metal
+
+`frink_metal::deepseek4` runs a batch, a prompt's ubatch or one token, as one
+command buffer with one wait, walked by the same `graph::walk` as the host
+(ADR 0004). Everything in it is a kernel other graphs use, and what this graph
+added to them is a parameter: the streams, the pooled blocks and the products
+by head are GLM-5.3-Flash's; the attention takes the blocks as a second store
+after the window (`AttnMask::more`); the router scores by the root of a
+softplus, or weighs experts it is given; and YaRN, the inverse rotation and a
+block's step of `ratio` positions are each one RoPE divisor a band.
+
+The raw rows and the compressors' unfinished blocks are windows that slide, so
+only the finished blocks grow with the context. The host dequantizes the
+embedding rows and looks up the hash-routed layers' experts.
+
+**Held to** libllama's own Metal build at the pin (`-ngl 99`, f16 cache), F32,
+Q8_0 and MXFP4: 6 tokens, and 230 in batches of 1, 3, 7 and 8, then 32 greedy
+steps. The tokens are the same and no logit is further than 9.0e-3. That
+largest is one prompt of the F32 file, which has two answers in libllama too:
+its CPU with an f16 cache is 9.3e-3 from its Metal, and the cuts in ones and
+threes land 2.8e-3 from the CPU's, those in sevens and eights 1.9e-3 from
+Metal's. Every other case is within 4.9e-3. Against the CPU's f32-cache
+goldens the F32 file is within 2.0e-2, which is what the f16 cache alone costs
+libllama's CPU.
+
+**A batch over 8 rows** takes ggml-metal's GEMM, which rounds both operands to
+half, and in these small models a rounding can move a block or an expert past
+another and the logits by up to 4. One prompt then says little. Over 40
+prompts of 48 tokens the median distance from the same prompt in sevens is:
+
+| Fixture | libllama Metal, tensor units | without them | frink Metal |
+|---|---|---|---|
+| F32 | 0.035 | 0.026 | 0.026 |
+| Q8_0 | 0.031 | 0.025 | 0.019 |
+| MXFP4 | 0.026 | 0.021 | 0.021 |
+
+With f32 tiles in place of the half ones, one batch of 230 is as close as the
+narrow ones (4.2e-3).
+
+A dumper built before `REF_NGL` and `REF_KV_F16` were added ignores both, and
+one linked to a CPU build runs `REF_NGL=99` on the CPU without a word. A
+`metal` golden needs `assigned to device MTL0` in its log.
+
 ## What refuses
 
-- Any offload: `-ngl` above 0, `-ngl all`, `-dev` naming a device. The
-  engine has no device path.
+- An offload that is not the whole model on Metal: a part of its layers,
+  another device, a `--ctk` other than f16, or streamed experts (#1110). Any
+  offload of `deepseek41`.
 - `attention.key_length` equal to `attention.indexer.key_length`:
   libllama at the pin loops forever building that cache
   (`llama-kv-cache.cpp:328-336`), so nothing can be held to it. The

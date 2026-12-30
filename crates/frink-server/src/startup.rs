@@ -404,8 +404,9 @@ pub(crate) async fn run(
             ),
             model::LoadedModel::Deepseek4(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the DeepSeek-V4 \
-                 engine, which runs on the host CPU only (#406). Unset it; \
-                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
+                 engine, which runs whole on Metal (-ngl all, #1110) or whole on the CPU (-ngl 0) \
+                 and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
+                 experts' host memory on the CPU."
             ),
             model::LoadedModel::Nemochonk(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \
