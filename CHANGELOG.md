@@ -25,9 +25,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   decode, held to libllama's CPU and Metal answers on synthetic files. No real
   checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
   #1100).
-- DeepSeek-V4 (`deepseek4`) with its experts in memory runs whole on Metal with
-  `-ngl all`, held to libllama's own Metal build on synthetic files. A real
-  file has run on the CPU alone, for one short prompt
+- DeepSeek-V4 (`deepseek4`) runs on Metal with `-ngl all`, its experts in memory
+  or streamed from disk with the GPU and the CPU sharing one cache, held to libllama's own Metal build on synthetic files. A real
+  155 GB file has run for one short prompt, on the CPU and on Metal
   ([docs/plans/deepseek4.md](docs/plans/deepseek4.md), #1110).
 - `frink inspect --all` lists every tensor of a file (#1110).
 

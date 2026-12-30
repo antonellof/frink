@@ -6,13 +6,15 @@ one and which runs on the same engine ([below](#deepseek-v41-deepseek41)).
 Read against `src/models/deepseek4.cpp`,
 `src/llama-kv-cache-dsv4.cpp` and `conversion/` at the pin.
 
-**State.** `deepseek4` is served as a text model on the host CPU and, with
-its experts resident, [whole on Metal](#on-metal), held to
+**State.** `deepseek4` is served as a text model on the host CPU and
+[on Metal](#on-metal), with its experts resident or [streamed from
+disk](#experts-from-disk-on-metal), held to
 libllama on four synthetic fixtures. One real file, a 155 GB split of MXFP4 and
 Q8_0, has run once: on the CPU of a Mac with 128 GiB, with 40 GB for its experts
 and `-c 4096`, 48 greedy tokens from a 10-token raw prompt were the text
-llama.cpp gives (build 12977, not the pin). No other prompt has been compared
-on it, and it has not run on Metal. `deepseek41` is served on the CPU, held on three fixtures, and no real file of it has been run either.
+llama.cpp gives (build 12977, not the pin). The same prompt with `-ngl 99` and
+the same 40 GB gave the same 48 tokens on Metal. No other prompt has been
+compared on it. `deepseek41` is served on the CPU, held on three fixtures, and no real file of it has been run either.
 
 ## What the graph needs
 
@@ -112,10 +114,69 @@ A dumper built before `REF_NGL` and `REF_KV_F16` were added ignores both, and
 one linked to a CPU build runs `REF_NGL=99` on the CPU without a word. A
 `metal` golden needs `assigned to device MTL0` in its log.
 
+## Experts from disk, on Metal
+
+With an expert cache smaller than the experts, the expert store's slots are one
+Shared Metal buffer, the slab, and the GPU, the CPU and the disk work on a batch
+together (`models/deepseek4/streamed.rs`, `frink_metal::deepseek4::routed`). An
+expert is held once: the CPU and the GPU read the same slot.
+
+**Up to 8 rows, a decode step among them, run ahead.** The layers are encoded one
+after another as if every expert the routers will choose were in the slab. A
+kernel maps each chosen expert to its slot and notes one that has none. After
+the wait the host reads the choices, and the first layer that lacked an expert
+is done again from its saved input: the GPU multiplies the experts it has while
+the others are read and multiplied on the CPU, and the rows are summed in the
+router's order. What later layers chose on that wrong input is only a
+prediction, used to start their reads. Nothing computed behind a miss is kept,
+so the answer is the one of a run that stopped at every layer. The run ahead
+doubles its length after a success and starts short after a miss. The
+hash-routed layers' experts follow from the token ids, so their reads start with
+the batch.
+
+**A wider batch stops after each streamed layer's router** and brings the
+layer's experts in lots of at most 32, fewer when the slab is smaller, down to
+one slot. The device multiplies all of them: from 32 rows its GEMM rounds to
+half, and a product from the CPU would be another number. When other sequences
+pin every slot, an expert goes through one spare slot of the batch's own.
+
+What the launches read is pinned until they have been waited for, and the store
+neither writes nor gives away a pinned slot, so a read may land in another slot
+while a launch runs.
+
+**Counts** on the MXFP4 fixture (6 layers, 4 experts a layer), which say how
+the design behaves and nothing about a real file's hit rate:
+
+| Per token | Submissions | Waits |
+|---|---|---|
+| every expert in the slab | 1 | 1 |
+| 12 of 24 slots, over 100 tokens | 8.1 | 2.9 |
+| a wait after every router | 7 | 7 |
+
+The other ways considered: a wait after every router is the simplest and costs a
+wait a layer when nothing is missing, which is the common case with a warm slab.
+One command buffer whose layers wait on a shared event, signalled by the host
+once a layer's experts are in, needs the host in the loop at every layer and
+leaves the GPU's queue held by a slow or failed read.
+
+**One answer in the last digits.** In a batch of up to 8 rows, the CPU and the
+GPU both compute in f32 but sum in another order, so logits move with what the
+slab holds: up to 2e-4 on the fixtures. An exact tie could fall differently.
+
+**Held to** (`tests/deepseek4_metal_streamed.rs`, in CI's Metal job) libllama's
+Metal goldens on the Q8_0 and MXFP4 files with 24, 12, 6 and 1 of 24 slots: the
+same tokens over 32 greedy steps, no logit further than 5.1e-3. Wide batches
+equal the resident run to the bit. A read that fails ends its own request with
+the expert's name. Sequences that share 2 slots answer as each does alone. F32
+experts are not a kind the store takes.
+
+A cache below one slot is refused with `-ngl`.
+
 ## What refuses
 
 - An offload that is not the whole model on Metal: a part of its layers,
-  another device, a `--ctk` other than f16, or streamed experts (#1110). Any
+  another device, a `--ctk` other than f16, or an expert cache that holds no
+  expert in memory the GPU shares. Any
   offload of `deepseek41`.
 - `attention.key_length` equal to `attention.indexer.key_length`:
   libllama at the pin loops forever building that cache
@@ -128,8 +189,9 @@ one linked to a CPU build runs `REF_NGL=99` on the CPU without a word. A
 
 ## Checking a real checkpoint
 
-Done once, for one short prompt on the CPU: the 11008 routed experts streamed
-through 2991 slots of 13,369,344 bytes, with a peak footprint of 46 GB. With the
+Done for one short prompt: the 11008 routed experts streamed through 2991 slots
+of 13,369,344 bytes, with a peak footprint of 46 GB on the CPU and a steady one
+of 39.9 GB with `-ngl 99`. With the
 file on a fast local disk:
 
 ```bash
@@ -137,10 +199,10 @@ frink inspect DeepSeek-V4-Flash.gguf
 frink parity -m DeepSeek-V4-Flash.gguf --decode-steps 16 \
   --dumper target/llama_logits --dumper target/llama_logits_scratch
 FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
-  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 0
+  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 99
 ```
 
-`FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
+`-ngl 0` keeps it on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
 streams by itself when the file does not fit. Run llama.cpp on a file this
 size with `--no-repack -lm mmap` only: its default repacks the whole model into
 anonymous memory.
