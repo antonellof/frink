@@ -20,7 +20,8 @@ use frink_models::pooling::PoolingType;
 use frink_models::{EmbeddingModel, Engine};
 
 /// f32 accumulation order only. The gated files have ggml's GELU table,
-/// whose steps are what [`GELU_STEP_TOL`] allows for.
+/// whose steps need more: [`GELU_STEP_TOL`] for the encoder's vector, and
+/// for a decode [`GATED_TOL`].
 const TOL: f32 = 2e-4;
 
 const TEXT: &str = "ab c d ab  e";
@@ -272,6 +273,11 @@ const GATED_GOLDEN: [f32; 32] = [
     -0.47732112,
 ];
 
+/// The golden is x86's. libllama's own answer on an arm64 Mac is 2.14e-3 from
+/// it, and moves by up to 4.5e-3 when the last bits of the file's f32 tensors
+/// flip (sixteen draws, the tokens stay: the best two logits are never less
+/// than 0.020 apart).
+const GATED_TOL: f32 = 5e-3;
 /// libllama's own answer to the long prompt moves by up to 2e-2 on the gated
 /// file when the last bits of the embeddings flip (eight draws, the tokens
 /// stay), and by 5e-5 on the other one (three draws).
@@ -279,10 +285,7 @@ const GATED_LONG_TOL: f32 = 2e-2;
 
 #[test]
 fn both_forms_match_llama_cpp_from_the_prompt_through_a_greedy_decode() {
-    for (name, tol, long_tol) in [
-        ("t5", TOL, TOL),
-        ("t5_gated", GELU_STEP_TOL, GATED_LONG_TOL),
-    ] {
+    for (name, tol, long_tol) in [("t5", TOL, TOL), ("t5_gated", GATED_TOL, GATED_LONG_TOL)] {
         let engine = try_load(name).expect("loads");
         assert_engine_matches_golden(&engine, name, &GRAPH_PROMPT, &[], tol);
         let long = format!("{name}_long");

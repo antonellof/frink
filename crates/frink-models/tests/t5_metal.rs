@@ -83,6 +83,74 @@ const ENCODER_GOLDEN: [f32; 64] = [
     0.08086759,
 ];
 
+/// Without the M5's tensor units (`GGML_METAL_TENSOR_DISABLE=1`).
+const ENCODER_SIMD_GOLDEN: [f32; 64] = [
+    -0.92403054,
+    0.19192322,
+    -0.90674084,
+    0.50561064,
+    -0.18446258,
+    0.081879005,
+    0.092060015,
+    -0.47635633,
+    -0.0761969,
+    -0.09175623,
+    -0.005724333,
+    -0.821631,
+    0.51497406,
+    -0.03607817,
+    0.64114094,
+    0.054570176,
+    -0.79683346,
+    1.2375554,
+    1.0986952,
+    -0.19758724,
+    -0.40998337,
+    -1.5452794,
+    -0.020154102,
+    0.38352758,
+    -0.49207118,
+    -0.43394157,
+    -0.3458721,
+    0.44750303,
+    0.09033218,
+    0.053479224,
+    -0.043079004,
+    -0.7355939,
+    -0.23752086,
+    -0.44862747,
+    0.46004465,
+    -0.4183519,
+    -0.16292018,
+    -0.84583956,
+    0.2591383,
+    0.07432531,
+    0.49746948,
+    0.2258638,
+    -0.017753635,
+    0.25775486,
+    0.34126574,
+    -0.6405736,
+    0.5137778,
+    -0.95857096,
+    0.14853889,
+    -0.6039634,
+    -0.60878134,
+    -0.0021573163,
+    -1.4329692,
+    -0.02347286,
+    1.9629108,
+    -0.9943934,
+    0.28648302,
+    -0.3873013,
+    -0.29881525,
+    0.96684647,
+    -0.2032857,
+    -0.35856068,
+    0.3056102,
+    0.0813487,
+];
+
 const TOL: f32 = 1e-3;
 /// Past eight rows both sides multiply in f16 (`kernel_mul_mm<half, half>`
 /// upstream): exact products are 3.0e-3 from this golden, frink's 1.4e-3.
@@ -110,7 +178,12 @@ fn t5_products_on_metal_match_llama_cpps_metal() {
     let path = graph_fixture_path("t5encoder_q8");
     let encoder = EmbeddingModel::from_gguf_path(path).expect("loads");
     let n = sent(|| {
-        let worst = worst_vs(&encoder.embed(LONG, false).unwrap(), &ENCODER_GOLDEN);
+        let golden = if frink_metal::gemm_on_tensor_units() {
+            &ENCODER_GOLDEN
+        } else {
+            &ENCODER_SIMD_GOLDEN
+        };
+        let worst = worst_vs(&encoder.embed(LONG, false).unwrap(), golden);
         println!("t5encoder_q8 on Metal: max |delta| {worst:.3e}");
         assert!(worst < BATCH_TOL, "{worst}");
     });

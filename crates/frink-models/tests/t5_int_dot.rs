@@ -5,9 +5,9 @@
 //! read once per process (`streaming_int_dot.rs`).
 
 mod common;
-use common::engine_golden::assert_engine_matches_golden;
+use common::engine_golden::{greedy, read_golden, STEPS};
 use common::t5::try_load;
-use common::{graph_fixture_path, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
+use common::{argmax, graph_fixture_path, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_models::EmbeddingModel;
 
 const LONG: &str = "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m";
@@ -79,6 +79,14 @@ const ENCODER_GOLDEN: [f32; 64] = [
     0.057887875,
 ];
 
+/// The one step (of 32) with an activation on the edge between two int8 steps,
+/// which libllama itself rounds one way on x86 and the other on an arm64 Mac:
+/// its two rows are 4.3e-2 apart there and at most 5e-7 at every other step.
+/// With the file's f32 tensors changed by 3e-6 of their size the Mac's
+/// libllama gives x86's row to 5e-7.
+const ON_THE_EDGE: usize = 31;
+const EDGE_TOL: f32 = 5e-2;
+
 #[test]
 fn quantized_t5_matches_llama_cpp() {
     // A Metal build would send the products to the GPU.
@@ -89,7 +97,16 @@ fn quantized_t5_matches_llama_cpp() {
         "the switch was read before this test set it"
     );
     let engine = try_load("t5_q8").expect("loads");
-    assert_engine_matches_golden(&engine, "t5_q8", &GRAPH_PROMPT, &[], 2e-4);
+    let golden = read_golden("t5_q8");
+    assert_eq!(golden.prompt, GRAPH_PROMPT);
+    let rows = greedy(&engine, &GRAPH_PROMPT, &[], STEPS);
+    assert_eq!(rows.len(), golden.logits.len());
+    for (step, (row, want)) in rows.iter().zip(&golden.logits).enumerate() {
+        let worst = worst_vs(row, want);
+        let tol = if step == ON_THE_EDGE { EDGE_TOL } else { 2e-4 };
+        assert!(worst < tol, "step {step}: {worst:e}");
+        assert_eq!(argmax(row), golden.tokens[step], "step {step}");
+    }
     let path = graph_fixture_path("t5encoder_q8");
     let encoder = EmbeddingModel::from_gguf_path(path).expect("loads");
     let worst = worst_vs(&encoder.embed(LONG, false).unwrap(), &ENCODER_GOLDEN);

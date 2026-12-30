@@ -724,7 +724,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         (args.n_predict as usize).min(room)
     };
 
-    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed)?;
+    let sampling = args.sampling(Some(&tokenizer), ctx_size, &suppressed, &stop_tokens)?;
     let seed = seed_from_args(args.seed);
     let sampler = Sampler::new(seed);
     let mut step = token_step(

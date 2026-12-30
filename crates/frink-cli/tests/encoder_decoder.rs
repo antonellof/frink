@@ -47,6 +47,27 @@ fn the_answer_to_a_text_is_llama_cpps() {
     assert_eq!(answer("t5_gated", "32"), " t k tt m mh");
 }
 
+/// `--ignore-eos` bans the end-of-generation tokens, it does not only go on
+/// after them. Both answers are llama-completion's, and would have an EOS in
+/// them. The second prompt is 601 tokens, past the 512 of a default ubatch
+/// (`-ub 1024` there).
+///
+/// Sabotage: the bans in `InferArgs::sampling`.
+#[test]
+fn ignore_eos_takes_the_next_best_token_as_llama_completion() {
+    let gated = ["-n", "16", "--ignore-eos"];
+    let text = run(&fixture("t5_gated"), "ab c d ab  e", &gated).unwrap();
+    assert_eq!(text, " t k tt m mhsgpabgpab cg");
+
+    let long = ["-n", "12", "-c", "1024", "--ignore-eos"];
+    let text = run(&fixture("t5"), &"a b c d e f ".repeat(100), &long).unwrap();
+    assert_eq!(text, " l l j j j ju luch j");
+
+    let grammar = ["-n", "4", "--ignore-eos", "--grammar", "root ::= \"a\""];
+    let err = run(&fixture("t5"), "a b c", &grammar).unwrap_err();
+    assert!(err.contains("not supported with a grammar"), "{err}");
+}
+
 /// The decoder has the whole context to itself, from its start token: the
 /// prompt is the encoder's. llama-completion stops after 255 tokens in this
 /// file's 256 ("context full"), whatever the prompt.
