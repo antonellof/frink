@@ -88,6 +88,9 @@ const MIN_SERVED: usize = 49;
 ///   GroveMoE's layers, and each Q8_0 matrix is a submission of its own.
 ///   Within rounding on lavapipe (2026-12-30): worst 3.1e-4 against a
 ///   bound of 1.8e-2.
+/// - `qwen3vlmoe_q8`: the stack takes no routed experts, so each Q8_0
+///   matrix is a submission of its own. Within rounding on lavapipe
+///   (2026-12-30): worst 5.5e-4 against a bound of 5.2e-3.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
     "grovemoe_q8",
@@ -100,6 +103,7 @@ pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "llama_q6k",
     "plamo2_q8_out",
     "qwen3_kv_q8",
+    "qwen3vlmoe_q8",
 ];
 
 /// The fixture whose gated delta-net layers and gated attention layer

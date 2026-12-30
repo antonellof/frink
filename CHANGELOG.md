@@ -41,6 +41,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `/v1/embeddings` and `/v1/score`, on the CPU and Metal: masked as the file's
   `attention.causal` says, pooled as its `pooling_type` says. Held to libllama's
   vectors on synthetic files; no real checkpoint has been run (#1121).
+- Qwen3-VL's mixture-of-experts text model (`qwen3vlmoe`) runs, on the CPU and
+  Metal, through text and, with the same `qwen3vl_merger` mmproj as the dense
+  one, through images, from the CLI and the server. Held to libllama and
+  libmtmd on synthetic files; no real checkpoint has been run (#1121).
 - Gemma 4 drafts with its assistant (`gemma4-assistant`): `frink run -m gemma4.gguf
   -md assistant.gguf --spec-type draft-mtp`, on the CPU, and with the n-gram types.
   The drafts are libllama's on synthetic files; no real checkpoint has been run. It

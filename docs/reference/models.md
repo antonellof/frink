@@ -111,7 +111,7 @@ These need their projector file and a CPU or Metal build. See
 
 | Models | Architecture of the text model |
 |---|---|
-| Qwen2-VL, Qwen2.5-VL, Qwen3-VL | `qwen2vl`, `qwen3vl` |
+| Qwen2-VL, Qwen2.5-VL, Qwen3-VL | `qwen2vl`, `qwen3vl`, `qwen3vlmoe` |
 | Gemma 3 | `gemma3` |
 | Mistral Small 3.1 and 3.2, Pixtral | `mistral3`, `llama` |
 | LLaVA 1.5 and 1.6, Yi-VL | `llama` |

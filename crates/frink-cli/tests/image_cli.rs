@@ -214,6 +214,21 @@ mod decodes {
         );
     }
 
+    /// The routed text tower behind the same projector: one image, and
+    /// three with the last two side by side.
+    #[test]
+    fn qwen3vlmoe_through_the_cli() {
+        let mmproj = "qwen3vl_mmproj";
+        check("qwen3vlmoe_large", mmproj, "qwen3vlmoe_text", "large");
+        check_images(
+            "qwen3vlmoe_three_b5",
+            mmproj,
+            "qwen3vlmoe_sections",
+            &["tall", "large", "small"],
+            None,
+        );
+    }
+
     /// Qwen4, on its own engine: two images side by side, and one in a
     /// file that names no image token. The goldens are of whole images, as
     /// `-b`'s default leaves them.

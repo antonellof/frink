@@ -450,6 +450,9 @@ qwen3next_tiny                           match                        make_qwen3
 qwen3vl_mmproj_tiny                      both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen3vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen3vl_sections_tiny                    match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vl --sections 3,1,1,0 --freq-base 100
 qwen3vl_text_tiny                        match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vl
+qwen3vlmoe_q8_tiny                       match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vlmoe --q8
+qwen3vlmoe_sections_tiny                 match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vlmoe --sections 3,1,1,0 --freq-base 100 --no-expert-width
+qwen3vlmoe_text_tiny                     match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vlmoe
 qwen4exp_dense_tiny                      match                        make_qwen4exp_fixture.py OUT --dense
 qwen4exp_merged_tiny                     match                        make_qwen4exp_fixture.py OUT --merged
 qwen4exp_merged_mtp_tiny                 match                        make_qwen4exp_fixture.py OUT --merged --mtp
