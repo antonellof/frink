@@ -7,7 +7,8 @@ Qwen4-35B-A3B and Qwen3.8-Flash-Next are one architecture. Read against
 
 **State.** Served on the host CPU and whole on Metal, with its MTP block as a
 drafter (`--mtp`) and with images (`--mmproj`), held to libllama and libmtmd on
-synthetic fixtures. No real checkpoint has been run, and no speed measured.
+synthetic fixtures. The Q4_K_M file of Qwen4-35B-A3B has been run too
+([below](#a-real-file)); no speed has been measured.
 
 ## What the graph needs
 
@@ -327,5 +328,25 @@ its width is the same and zeros if not, and the n-gram types go by the text
 tokens. frink needs a rewind by row where positions repeat, and the MTP block fed
 with rows. The refusal is the same for every model with images here.
 
-A real file is needed before a speed or a quality claim. `frink parity -m
-<gguf> --dumper target/llama_logits` compares it with libllama.
+## A real file
+
+`Qwen4-35B-A3B-UD-Q4_K_M` (35.2 GB) on an M5 Max, frink 0.92.0 beside llama.cpp
+build 12977, on 26 prompts of 31 to 1949 tokens. For each prompt, the worst
+difference in log-probability over llama.cpp's most likely next tokens (those above
+-4), then the mean over the prompts:
+
+| Compared | Mean | Median | Largest | Same first token |
+|---|---|---|---|---|
+| llama.cpp's CPU and Metal | 0.34 | 0.25 | 1.36 | 22 of 26 |
+| llama.cpp's CPU, `-ub 512` and `-ub 64` | 0.21 | 0.19 | 0.71 | 25 of 26 |
+| Metal, llama.cpp and frink | 0.23 | 0.20 | 1.01 | 24 of 26 |
+| CPU, llama.cpp and frink | 0.38 | 0.33 | 1.08 | 21 of 26 |
+
+The differences do not grow with the prompt. On Metal frink is nearer to llama.cpp
+than llama.cpp's two backends are to each other; on the CPU it is a little further.
+Where the first tokens differ, llama.cpp's own margin between its first two is 0.29
+at most. On four short prompts the 64 greedy tokens on Metal have llama.cpp's text,
+and on the CPU one of four has. So a difference between a K-quant file's answers is no
+evidence of a bug by itself, and none of a match either: the synthetic F32 and Q8_0
+fixtures stay the proof. The MTP block and the projector of the real model have not
+been run.
