@@ -260,6 +260,7 @@ fn load_layer(
         exp_probs_b,
         gate_up: split_expert_tensor(file, &gate_up_name, hp.n_expert)?,
         down: split_expert_tensor(file, &down_name, hp.n_expert)?,
+        routed: crate::routing_counts::RoutingCounts::for_onlookers(hp.n_expert),
     })
 }
 

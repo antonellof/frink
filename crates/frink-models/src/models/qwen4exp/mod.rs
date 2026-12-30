@@ -49,7 +49,7 @@ use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::{ExpertBacking, StepFailed};
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement};
 use crate::gdn::Gdn;
 use crate::mmproj::target::ImageTarget;
 use crate::models::deepseek4::graph::N_UBATCH;
@@ -251,6 +251,18 @@ impl Qwen4expEngine {
         self.weights.ple.as_ref().map(|p| p.table.rows_read())
     }
 
+    /// Where a sequence started now would run.
+    fn placement(&self) -> Placement {
+        #[cfg(feature = "metal")]
+        if frink_core::weight_matrix::metal_dense_enabled() {
+            return match self.device_refusal() {
+                None => Placement::whole(),
+                Some(why) => Placement::host(why),
+            };
+        }
+        Placement::host_only()
+    }
+
     /// Refuses, by what is missing, an offload that was asked for and
     /// that a sequence would not get. Ask after `kv_dtype` is set.
     pub fn require_device(&self) -> Result<(), String> {
@@ -403,6 +415,11 @@ impl Engine for Qwen4expEngine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let blocks = self.weights.layers.iter().map(|l| l.ffn.routed());
+        ExpertMap::of(blocks, self.placement())
     }
 
     fn image_target<'a>(

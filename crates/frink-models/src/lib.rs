@@ -149,6 +149,7 @@ mod routed_batch;
 pub mod routed_weight_site;
 pub mod router_input;
 pub mod routing_counts;
+pub mod routing_watch;
 mod row_table;
 pub mod safetensors_f32;
 pub(crate) mod sampler_chain;
@@ -202,8 +203,8 @@ pub use draft_model::{DraftModelSpeculator, DraftWeights, VocabMismatch};
 pub use embedding_model::{is_embedding_arch, EmbedError, EmbeddingModel};
 pub use encoder::{EncodeError, PairSequence, TextEncoder};
 pub use engine::{
-    Engine, Glm52Engine, KimiEngine, MlaDenseFfn, MlaEngine, MlaLayerFfn, MlaLayerWeights,
-    MlaMoeFfn, MlaMoeRuntime, TextTokenizer,
+    Engine, ExpertMap, Glm52Engine, KimiEngine, MlaDenseFfn, MlaEngine, MlaLayerFfn,
+    MlaLayerWeights, MlaMoeFfn, MlaMoeRuntime, TextTokenizer,
 };
 pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,

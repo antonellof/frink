@@ -5,6 +5,8 @@
 use frink_core::cache::KvCache;
 #[cfg(feature = "metal")]
 use frink_metal::attn::{RopePositions, StackLane};
+#[cfg(feature = "metal")]
+use frink_metal::routed_log::RoutedLog;
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
@@ -56,9 +58,10 @@ impl Decoder {
     /// says where in it each expert is pinned (`super::metal_moe_slab`);
     /// without one a streamed layer has nothing to launch over.
     ///
-    /// Note: routing happens on the GPU here, so prefill no longer feeds
-    /// `record_activations`. Expert hotness for `inspect-plan` comes from
-    /// decode, which still routes on the host.
+    /// Routing happens on the GPU here, so what it chose never reaches
+    /// `record_activations`: expert hotness for the store and for
+    /// `inspect-plan` comes from the paths that do. An onlooker gets it
+    /// ([`Self::stack_layers`]' `chosen`).
     #[cfg(feature = "metal")]
     pub(super) fn metal_prefill_moe<'a>(
         &'a self,
@@ -100,6 +103,7 @@ impl Decoder {
             packed,
             oai,
             expert_slots,
+            report: None,
         };
         moe.is_supported().then_some(moe)
     }
@@ -318,9 +322,11 @@ impl Decoder {
                 _ => None,
             })
             .collect();
-        let prefill_layers = self.stack_layers(start, windows, |li| slabs[li - start].as_ref())?;
+        let chosen = RoutedLog::new();
+        let slab = |li: usize| slabs[li - start].as_ref();
+        let prefill_layers = self.stack_layers(start, windows, slab, &chosen)?;
         let batch_size = lanes.iter().map(|l| l.rows).sum();
-        frink_metal::attn::launch_prefill_dense_stack(
+        let out = frink_metal::attn::launch_prefill_dense_stack(
             hidden_batch,
             &prefill_layers,
             lanes,
@@ -333,25 +339,34 @@ impl Decoder {
             self.config.attn_logit_softcap,
             None,
         )
-        .ok()
+        .ok()?;
+        self.observe_routed(chosen.read());
+        Some(out)
     }
 
     /// What the stack launches for the layers of `windows` from `start`,
-    /// the streamed ones out of `slab`.
+    /// the streamed ones out of `slab`. A watched layer that routes writes
+    /// what it chose to `chosen`.
     #[cfg(feature = "metal")]
     pub(super) fn stack_layers<'a>(
         &'a self,
         start: usize,
         windows: &[Option<usize>],
         slab: impl Fn(usize) -> Option<&'a StackSlab<'a>>,
+        chosen: &'a RoutedLog,
     ) -> Option<Vec<frink_metal::attn::PrefillDenseLayerMetal<'a>>> {
         let mut prefill_layers = Vec::with_capacity(windows.len());
         for (li, &window) in (start..).zip(windows) {
             let layer = &self.layers[li];
-            let ffn =
+            let mut ffn =
                 self.metal_prefill_ffn(li, layer, &self.config, self.lora_attached(), slab(li))?;
-            if matches!(ffn, frink_metal::attn::PrefillFfnMetal::Dense { .. }) {
-                layer.moe.record_activations(&[0]);
+            match &mut ffn {
+                frink_metal::attn::PrefillFfnMetal::Dense { .. } => {
+                    layer.moe.record_activations(&[0])
+                }
+                frink_metal::attn::PrefillFfnMetal::Moe(moe) => {
+                    moe.report = self.report_to(li, chosen)
+                }
             }
             let (q, k, v, o) = (
                 layer.attn.q_proj.mul_mm_sg_launch()?,

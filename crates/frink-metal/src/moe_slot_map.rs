@@ -203,6 +203,7 @@ mod tests {
     }
 
     fn slot_mapped_matches(n_tokens: usize) {
+        use crate::routed_log::RoutedLog;
         let (hidden, ffn, n_experts, top_k) = (64usize, 96usize, 6usize, 2usize);
         let row = |cols: usize| cols / 32 * 18;
         let (gate_stride, down_stride) = (ffn * row(hidden), hidden * row(ffn));
@@ -250,6 +251,7 @@ mod tests {
         };
         // Leaked so both planes outlive every cache that keys on them.
         let leak = |v: Vec<u8>| -> &'static [u8] { Box::leak(v.into_boxed_slice()) };
+        let (still, moved) = (RoutedLog::new(), RoutedLog::new());
         let want = prefill_ffn(
             &crate::gpu::PrefillMoeMetal {
                 router_w: &router_w,
@@ -263,6 +265,7 @@ mod tests {
                 ),
                 oai: None,
                 expert_slots: None,
+                report: Some(still.slot(0)),
             },
             &x,
             n_tokens,
@@ -293,10 +296,13 @@ mod tests {
                 ),
                 oai: None,
                 expert_slots: Some(&slot_of),
+                report: Some(moved.slot(0)),
             },
             &x,
             n_tokens,
         );
+        // An onlooker is told experts, wherever they sit.
+        assert_eq!(moved.read(), still.read());
         assert!(
             want.iter().any(|v| *v != 0.0),
             "a zero FFN compares nothing"

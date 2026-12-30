@@ -34,7 +34,7 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_moe::{ExpertWeights, GluAct};
 
 use crate::decoder::{ExpertBacking, MoeWeights};
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek4::graph::N_UBATCH;
 use crate::models::deepseek4::hc::{HcParams, HcSite};
 use crate::models::deepseek4::moe::Moe;
@@ -266,6 +266,11 @@ impl Engine for Glm5NextEngine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let blocks = self.weights.layers.iter().map(|l| l.ffn.routed());
+        ExpertMap::of(blocks, Placement::host_only())
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {

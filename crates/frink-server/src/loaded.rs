@@ -91,6 +91,10 @@ pub(crate) struct SleptModel {
 pub struct LoadId(u64);
 
 impl LoadId {
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
+
     pub(crate) fn next() -> Self {
         static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self(LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -319,7 +323,8 @@ impl ActiveModel {
     /// Live counters of the bounded expert cache, when the model
     /// streams routed experts. An encoder has no experts.
     pub(crate) fn expert_store_stats(&self) -> Option<frink_core::expert_store::ExpertStoreStats> {
-        self.generative_opt().and_then(|m| m.expert_store_stats())
+        let store = self.generative_opt()?.expert_map().store;
+        store.map(|s| s.stats())
     }
 }
 

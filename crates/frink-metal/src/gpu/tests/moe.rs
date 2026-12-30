@@ -672,6 +672,8 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             .map(|i| ((i as f32) * 0.0137).sin())
             .collect();
 
+        let log = crate::routed_log::RoutedLog::new();
+        let mut chosen = Vec::new();
         let moe = PrefillMoeMetal {
             router_w: &router_w,
             top_k,
@@ -679,6 +681,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             packed,
             oai: None,
             expert_slots: None,
+            report: Some(log.slot(7)),
         };
         assert!(moe.is_supported());
 
@@ -702,6 +705,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             let mut order: Vec<usize> = (0..n_experts).collect();
             order.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
 
+            chosen.extend_from_slice(&order[..top_k]);
             let mut out_t = vec![0f32; hidden];
             for &eid in &order[..top_k] {
                 let w = probs[eid];
@@ -763,6 +767,9 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         cmd_buf.commit();
         crate::dispatch::wait_counted(&cmd_buf);
 
+        // Row after row, best first, under the caller's tag; and read once.
+        assert_eq!(log.read(), [(7, chosen)]);
+        assert_eq!(log.read(), []);
         let got = crate::host_copy::read::<f32>(&out_buf, n_tokens * hidden);
         for (i, (&g, &w)) in got.iter().zip(&expected).enumerate() {
             let tol = rel * w.abs().max(1.0);

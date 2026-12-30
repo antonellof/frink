@@ -404,12 +404,19 @@ pub(crate) fn encode_moe_prefill_ffn(
         )),
         None => None,
     };
+    let reported = match &moe.report {
+        Some(slot) => Some(slot.buffer(device, n_slots)?),
+        None => None,
+    };
 
     TL_MOE_PREFILL.with(|cell| {
         let scratch = cell.borrow();
         let scratch = scratch.as_ref().ok_or(MetalError::CommandFailed)?;
         let logits = scratch.router_logits.as_ref();
-        let route_ids = scratch.route_ids.as_ref();
+        let route_ids: &ProtocolObject<dyn MTLBuffer> = match &reported {
+            Some(own) => own,
+            None => scratch.route_ids.as_ref(),
+        };
         let route_w = scratch.route_w.as_ref();
         let tpe = scratch.mm_id_tpe.as_ref();
         let mm_ids = scratch.mm_id_ids.as_ref();

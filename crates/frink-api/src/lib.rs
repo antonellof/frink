@@ -25,6 +25,7 @@
 
 pub mod admin;
 pub mod cancel;
+pub mod experts;
 pub mod health;
 pub mod lifecycle;
 pub mod lora;
@@ -40,6 +41,10 @@ pub use admin::{
 };
 pub use cancel::{
     CancelGenerationRequest, CancelGenerationResponse, ChatControlRequest, ChatControlResponse,
+};
+pub use experts::{
+    ExpertsChange, ExpertsCounters, ExpertsEnd, ExpertsEvent, ExpertsHeld, ExpertsLayer,
+    ExpertsPlacement, ExpertsQuery, ExpertsStore, ExpertsView,
 };
 pub use health::{Capability, HealthResponse, HealthState};
 pub use lifecycle::{ServerReady, READY_EVENT};

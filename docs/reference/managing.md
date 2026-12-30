@@ -89,6 +89,7 @@ stream is kept for two minutes. Such an answer is stopped only by `/v1/cancel`.
 |---|---|
 | `GET /v1/stats` | Speed now, requests in progress and done, memory |
 | `GET /v1/requests` | The latest 200 requests, with their times. `?since=` continues from `next_cursor` |
+| `GET /admin/experts` | For a mixture-of-experts model: how often each expert was used, and which are in memory. `?stream=true` goes on with what changes, as server-sent events |
 | `GET /admin/stats` | Totals since the start, and the same requests |
 | `GET /metrics` | Counters and histograms for Prometheus |
 | `GET /cache/stats` | How often stored prompts and answers were used |

@@ -108,6 +108,8 @@ use prefetch::InFlight;
 pub use prefetch::{gate_ahead_from_env, Prefetch};
 mod range_file;
 pub use range_file::{expert_io_from_env, ExpertIo, RangeFile};
+mod watch;
+pub use watch::{Residents, StoreCounters, StoreWatch};
 
 /// Stable identity of one routed expert within a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

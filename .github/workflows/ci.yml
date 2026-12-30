@@ -219,7 +219,7 @@ jobs:
       - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages -- --ignored
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
-      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps --test metal_routing_watch -- --ignored
       # The batch's lanes over a quantized KV store, which is read back
       # through one scratch and picked once per process.
       - run: |

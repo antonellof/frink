@@ -74,6 +74,8 @@ mod qkv_bias;
 mod recurrent_block;
 mod rollback;
 mod rope;
+#[cfg(feature = "metal")]
+mod routed_report;
 #[cfg(feature = "vulkan")]
 mod vulkan_stack;
 mod weights;

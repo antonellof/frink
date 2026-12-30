@@ -318,6 +318,13 @@ were zeros; `crates/frink-metal/src/moe_ids.rs` now logs a slot per
 layer, read once after the wait the stack already has. Streamed layers
 route on the host and count there.
 
+What the device routes a whole batch at a time (the prompt stacks, the batch
+lanes, the greedy steps, Qwen4) does not feed these counts. It reports its
+choices only to somebody who watches (`routing_watch.rs`,
+`GET /admin/experts`), into a tally of its own, so that watching a model
+moves neither an eviction nor a placement. Giving the policy those counts
+too would change both, and has not been measured.
+
 A shipped profile owns the cold start, which on a 4x-oversubscribed
 model is every first token. Runtime learning owns the rest, since a
 profile is per checkpoint and per workload. `routing_histogram`

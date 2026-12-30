@@ -233,6 +233,12 @@ pub fn probe_recommended_working_set_bytes() -> Option<u64> {
     Some(device.recommendedMaxWorkingSetSize())
 }
 
+/// Whether the GPU works in the CPU's memory. `None` without a device.
+pub fn probe_shared_memory() -> Option<bool> {
+    let device = MTLCreateSystemDefaultDevice()?;
+    Some(device.hasUnifiedMemory())
+}
+
 /// One process-wide `MTLDevice` + `MTLCommandQueue`, created once and
 /// reused for every kernel launch (mirrors
 /// `frink_cuda::gpu::shared_device`'s `Mutex<Option<Arc<...>>>`

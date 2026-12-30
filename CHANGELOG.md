@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- **`GET /admin/experts`**: which experts of a mixture-of-experts model are used,
+  how often, and which of them are in memory when they are streamed from disk.
+  `?stream=true` goes on with what changes. Every engine with routed experts
+  answers, on the CPU and Metal ([docs/API.md](docs/API.md#experts), #1109).
 - Images for Qwen4 with its mmproj (`--mmproj`, `--image`, and the server's
   image parts), on the CPU and Metal, held to libmtmd on synthetic files (#1086).
 - `--mtp` drafts for Qwen4 with its MTP block, on the CPU and Metal, in

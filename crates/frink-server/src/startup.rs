@@ -911,6 +911,7 @@ pub(crate) async fn run(
     // Outermost on purpose: every 503 this server can emit -- from a
     // handler, from `require_active`, or from the batch scheduler's
     // queue cap -- leaves with a `Retry-After` a client can act on.
+    let watchers = Arc::clone(&state.expert_watchers);
     let app = public
         .merge(protected)
         .layer(axum::middleware::from_fn(limits::retry_after))
@@ -963,6 +964,7 @@ pub(crate) async fn run(
             let shutdown_handle = handle.clone();
             tokio::spawn(async move {
                 shutdown_signal(exit_on_stdin_close).await;
+                watchers.close();
                 shutdown_handle.graceful_shutdown(Some(Duration::from_secs(5)));
             });
             axum_server::from_tcp_rustls(listener, config)?
@@ -978,7 +980,12 @@ pub(crate) async fn run(
             crate::srvlog::srv(&format!("listening on http://{bound}"));
             announce_ready(bound, "http");
             axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal(exit_on_stdin_close))
+                .with_graceful_shutdown(async move {
+                    shutdown_signal(exit_on_stdin_close).await;
+                    // It waits for open answers, and these have no end of
+                    // their own.
+                    watchers.close();
+                })
                 .await?;
         }
     }

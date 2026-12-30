@@ -112,6 +112,12 @@ impl Scratch {
         Some(buf)
     }
 
+    /// Buffer `i` with a count of its own, for an encode that outlives the
+    /// borrow. It goes back to the pool with this `Scratch` all the same.
+    pub(crate) fn retained(&self, i: usize) -> Retained<ProtocolObject<dyn MTLBuffer>> {
+        self.bufs[i].clone()
+    }
+
     /// Buffer `i`, in the order the lengths were asked for.
     pub(crate) fn buf(&self, i: usize) -> &ProtocolObject<dyn MTLBuffer> {
         &self.bufs[i]

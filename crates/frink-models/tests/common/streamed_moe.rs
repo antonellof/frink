@@ -185,6 +185,82 @@ pub fn write_fixture(tag: &str, n_ff: usize) -> PathBuf {
     path
 }
 
+/// The checkpoint with attention outputs and experts that add nothing to
+/// the stream, so what a layer routes is the token's embedding and its
+/// choice can be worked out from the file alone.
+#[allow(dead_code)]
+pub struct StillStream {
+    pub path: PathBuf,
+    embd: Vec<f32>,
+    /// Per layer, `ffn_norm` and the router.
+    layers: Vec<(Vec<f32>, Vec<f32>)>,
+}
+
+#[allow(dead_code)]
+impl StillStream {
+    pub fn write(tag: &str) -> Self {
+        let n_ff = 256;
+        let mut tensors = tensors(n_ff);
+        for (name, _, bytes, _) in &mut tensors {
+            if name.ends_with("attn_output.weight") || name.ends_with("ffn_down_exps.weight") {
+                // A scale of zero in every block.
+                bytes.fill(0);
+            }
+        }
+        let floats = |name: String| -> Vec<f32> {
+            let t = tensors.iter().find(|t| t.0 == name).expect("a tensor");
+            let words = t.2.as_chunks::<4>().0.iter();
+            words.map(|w| f32::from_le_bytes(*w)).collect()
+        };
+        let still = StillStream {
+            path: fixture_path(tag),
+            embd: floats("token_embd.weight".into()),
+            layers: (0..N_LAYER)
+                .map(|l| {
+                    let of = |t: &str| floats(format!("blk.{l}.{t}.weight"));
+                    (of("ffn_norm"), of("ffn_gate_inp"))
+                })
+                .collect(),
+        };
+        write_shard(&still.path, &metadata(n_ff), &tensors);
+        still
+    }
+
+    /// The experts layer `l` uses for a token whose embedding is `x`, best
+    /// first.
+    fn choice(&self, l: usize, x: &[f32]) -> Vec<usize> {
+        let rms = (x.iter().map(|v| v * v).sum::<f32>() / N_EMBD as f32 + 1e-5).sqrt();
+        let (norm, router) = &self.layers[l];
+        let score = |e: usize| -> f32 {
+            let row = &router[e * N_EMBD..][..N_EMBD];
+            (0..N_EMBD).map(|i| x[i] / rms * norm[i] * row[i]).sum()
+        };
+        let mut order: Vec<usize> = (0..N_EXPERT).collect();
+        order.sort_by(|&a, &b| score(b).total_cmp(&score(a)));
+        order.truncate(TOP_K);
+        order
+    }
+
+    /// Per layer, how often tokens with these embeddings use each expert.
+    pub fn uses_of(&self, rows: &[Vec<f32>]) -> Vec<Vec<u64>> {
+        (0..N_LAYER)
+            .map(|l| {
+                let mut uses = vec![0; N_EXPERT];
+                for x in rows {
+                    self.choice(l, x).into_iter().for_each(|e| uses[e] += 1);
+                }
+                uses
+            })
+            .collect()
+    }
+
+    /// [`Self::uses_of`] the file's own embeddings of `tokens`.
+    pub fn uses(&self, tokens: &[usize]) -> Vec<Vec<u64>> {
+        let row = |&t: &usize| self.embd[t * N_EMBD..][..N_EMBD].to_vec();
+        self.uses_of(&tokens.iter().map(row).collect::<Vec<_>>())
+    }
+}
+
 /// The same checkpoint as two shards, cut inside a layer so that each
 /// holds resident tensors and expert tensors. Returns both paths; the
 /// first is the one to load.
