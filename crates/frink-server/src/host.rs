@@ -21,6 +21,7 @@ fn architectures() -> Vec<String> {
             frink_models::DEEPSEEK41_ARCH,
             frink_models::NEMOCHONK_ARCH,
             frink_models::QWEN4EXP_ARCH,
+            frink_models::GLM5_NEXT_ARCH,
         ])
         .map(str::to_string)
         .collect();
@@ -80,6 +81,7 @@ mod tests {
             "deepseek41",
             "nemochonk",
             "qwen4exp",
+            "glm5-next",
         ] {
             assert!(has(served), "{served}");
         }

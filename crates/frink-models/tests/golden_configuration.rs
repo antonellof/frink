@@ -18,6 +18,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("decode_step_allocations", "counts allocations"),
     ("deepseek4_int_dot", "expert budgets against each other"),
     ("qwen4exp_int_dot", "loads through common::qwen4exp"),
+    ("glm5_next_int_dot", "loads through common::glm5_next"),
     ("forward_enters_the_pool_once", "counts pool entries"),
     ("gemma2_metal_quality_gate", "a real checkpoint on Metal"),
     ("gemma4_real_contract", "a real checkpoint at the defaults"),
@@ -61,6 +62,7 @@ const LOADERS: &[&str] = &[
     "load_deepseek4_engine_from_path(",
     "load_nemochonk_engine_from_path(",
     "load_qwen4exp_engine_from_path(",
+    "load_glm5_next_engine_from_path(",
     "DFlashDraft::load(",
 ];
 

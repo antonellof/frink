@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/glm5_next_tiny.gguf
+config: REFUSED: architecture 'glm5-next' cannot use the generic Decoder: use load_glm5_next_engine_from_path / ServedEngine::Glm5Next (frink_models::models::glm5_next): Kimi's delta attention and unrotated latent attention over indexed blocks, on DeepSeek-V4's residual streams, which the generic GQA Decoder has no form of

@@ -211,9 +211,9 @@ bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.
 cargo test --release -p frink-core --lib kv_q8 -- --nocapture || status=1
-# Qwen4's F32 goldens to the bit, which takes this image's `log1pf`
-# (`tol` in the test).
-cargo test --release -p frink-models --test qwen4exp_graphs || status=1
+# Qwen4's and GLM-5.3-Flash's F32 goldens to the bit, which takes this image's
+# `log1pf` (`on_the_oracles_host`).
+cargo test --release -p frink-models --test qwen4exp_graphs --test glm5_next_graphs || status=1
 bash tools/oracle/mul_mat_vectors.sh "$WORK" || status=1
 bash tools/oracle/gelu_vectors.sh "$WORK" || status=1
 cargo test --release -p frink-quant -p frink-core --lib -- --nocapture libggml || status=1

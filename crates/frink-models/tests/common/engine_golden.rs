@@ -7,9 +7,39 @@ use frink_models::Engine;
 /// Steps per golden.
 pub const STEPS: usize = 32;
 
+/// Whether this host rounds as the oracle's does: x86 with AVX2 and FMA,
+/// and a C library whose `log1pf` is glibc 2.39's (Ubuntu 24.04), told by
+/// one of the inputs that one does not round correctly. glibc 2.43 (26.04)
+/// does.
+pub fn on_the_oracles_host() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let x = std::hint::black_box(f32::from_bits(0x3f5b_a876));
+        std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+            && x.ln_1p().to_bits() == 0x3f1e_98fa
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// `long_prompt()` in `tools/oracle/goldens.py`.
 pub fn long_prompt() -> Vec<usize> {
     (0..230).map(|i| 3 + (i * 7919 + 13) % 45).collect()
+}
+
+/// `aperiodic_prompt()` in `tools/oracle/goldens.py`, as long as
+/// [`long_prompt`], which repeats after 45 tokens: in a history that
+/// forgets, two equal blocks then score the same, and rounding alone
+/// chooses between them.
+pub fn aperiodic_prompt() -> Vec<usize> {
+    let mut x = 1u64;
+    (0..230)
+        .map(|_| {
+            x = (x * 1_103_515_245 + 12_345) % (1 << 31);
+            3 + (x >> 16) as usize % 45
+        })
+        .collect()
 }
 
 pub struct Golden {
