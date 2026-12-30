@@ -18,6 +18,14 @@ test("a short prompt, or one mostly read before, says nothing", () => {
   assert.equal(readingLine(null), null);
 });
 
+test("a wait of some seconds is explained, however short the prompt", () => {
+  assert.equal(readingLine(prompt(0, 900), 2), null);
+  assert.equal(readingLine(prompt(0, 900), 3)?.text, "Reading 900 tokens");
+  assert.equal(readingLine(prompt(512, 900), 9)?.text, "Reading 512 of 900 tokens");
+  assert.equal(readingLine(null, 2), null);
+  assert.equal(readingLine(null, 3)?.text, "Waiting for the model");
+});
+
 test("a speed is told after a few tokens", () => {
   assert.equal(rateOf({ predicted_n: 2, predicted_per_second: 900 }), null);
   assert.equal(rateOf({ predicted_n: 20, predicted_per_second: 42.4 }), 42.4);

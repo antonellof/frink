@@ -23,6 +23,8 @@ export function useModels(onSwitched: () => Promise<void>) {
   const [unsupported, setUnsupported] = useState(false);
   /** The id a load was accepted for, until the server reports a verdict. */
   const [loading, setLoading] = useState<string | null>(null);
+  /** The id a load is being asked for: the server may take its time to accept. */
+  const [asking, setAsking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const waiting = useRef<((loaded: boolean) => void) | null>(null);
 
@@ -76,19 +78,21 @@ export function useModels(onSwitched: () => Promise<void>) {
     };
   }, [loading, refresh, onSwitched]);
 
-  /** Load `id`. `accepted` runs when the server has taken the request; the
-   * promise tells whether the model is in and is the one answering. */
+  /** Load `id`. The promise tells whether the model is in and is the one
+   * answering. */
   const swap = useCallback(
-    async (id: string, accepted?: () => void): Promise<boolean> => {
+    async (id: string): Promise<boolean> => {
       setError(null);
+      setAsking(id);
       try {
         await postJson(routes.adminModelsLoad, loadBody(id, inventory?.models ?? []));
       } catch (e) {
         setError((e as Error).message);
         return false;
+      } finally {
+        setAsking(null);
       }
       setLoading(id);
-      accepted?.();
       return new Promise((resolve) => {
         waiting.current?.(false);
         waiting.current = resolve;
@@ -97,7 +101,7 @@ export function useModels(onSwitched: () => Promise<void>) {
     [inventory],
   );
 
-  return { inventory, unsupported, loading, error, refresh, swap };
+  return { inventory, unsupported, loading: loading ?? asking, error, refresh, swap };
 }
 
 export type Models = ReturnType<typeof useModels>;
