@@ -43,5 +43,5 @@ the CPU are behind it on some work. The
 - [Install](install.md) it, or build it with another backend.
 - [Quickstart](quickstart.md): a prompt, a chat, a server and a request.
 - [Choosing a model](choosing-a-model.md): what fits in your memory.
-- [Agents and editors](../AGENTS_COOKBOOK.md): point a coding agent at it.
+- [Agents and editors](../AGENTS_COOKBOOK.md): open a coding agent on it.
 - [Commands](../reference/commands.md) and the [HTTP API](../reference/http.md), in full.

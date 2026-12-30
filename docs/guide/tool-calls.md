@@ -62,6 +62,6 @@ template the call stays in the text of the answer.
 
 ## Agents
 
-Coding agents use tools all the time. See
-[Agents and editors](../AGENTS_COOKBOOK.md). The server does not run tools or MCP
+Coding agents use tools all the time. `frink start claude` opens one on a local model;
+see [Agents and editors](../AGENTS_COOKBOOK.md). The server does not run tools or MCP
 servers itself.

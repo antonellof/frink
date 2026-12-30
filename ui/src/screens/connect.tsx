@@ -25,6 +25,7 @@ import { Field, Input } from "@/components/ui/field";
 import { Page, PageHeader, SectionTitle } from "@/components/page";
 import { AgentsCard } from "@/screens/connect/agents-card";
 import { McpCard } from "@/screens/connect/mcp-card";
+import { StartCard } from "@/screens/connect/start-card";
 import {
   apiBase,
   apiKey,
@@ -321,6 +322,8 @@ curl -s ${base}${routes.adminStats} | jq '.recent[-1]'`,
           The key stays in this browser and is sent only to that address, as a header.
         </CardFooter>
       </Card>
+
+      {modelId ? <StartCard base={base} model={modelId} hasKey={savedKey !== ""} /> : null}
 
       <AgentsCard base={base} model={modelId || "frink"} apiKey={savedKey} />
 

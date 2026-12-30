@@ -134,7 +134,8 @@ Hugging Face, which sees the words and nothing of your chats.
 ## Activity and Connect
 
 Activity lists the requests this server has answered, from any client. Connect has
-the settings for Claude Code, Codex, OpenCode and other tools, and ready-made code,
+the command that opens each coding agent on the loaded model, ready to copy, the settings
+for Claude Code, Codex, OpenCode and other tools, and ready-made code,
 filled in with this server's address and model.
 
 ![The Activity screen](../assets/studio-activity.webp)

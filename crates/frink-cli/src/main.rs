@@ -35,6 +35,8 @@ mod quantize;
 mod run;
 mod serve_bench;
 mod splice_pooler;
+#[cfg(feature = "serve")]
+mod start;
 mod verify;
 mod verify_engine;
 
@@ -113,6 +115,14 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         args: Vec<String>,
     },
+    /// Open a coding agent on a local model.
+    ///
+    /// Run it in the project's folder. It joins the frink server on the
+    /// port, or starts one for as long as an agent uses it. The server's
+    /// options are those of `frink serve`; what follows `--` goes to the
+    /// agent as it is.
+    #[cfg(feature = "serve")]
+    Start(start::StartArgs),
     /// Measure this host's CPU/PCIe bandwidths and write the profile
     /// `qstar` reads to decide the MoE fetch split.
     ///
@@ -538,8 +548,14 @@ fn init_rayon_threads() {
         let n = frink_core::threads::resolve_cpu_threads();
         // SAFETY: single-threaded init before worker threads spawn.
         unsafe { std::env::set_var("RAYON_NUM_THREADS", n.to_string()) };
+        RAYON_THREADS_SET_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+/// Whether [`init_rayon_threads`] wrote the variable, and not the user: it
+/// is about this process, and not for a program that this one starts.
+static RAYON_THREADS_SET_HERE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// What `frink serve` says when the binary was built without the
 /// `serve` feature.
@@ -732,6 +748,8 @@ fn main() -> anyhow::Result<()> {
         // deliberately leaves `serve` alone.
         #[cfg(feature = "serve")]
         Commands::Serve(args) => frink_server::run_server(args)?,
+        #[cfg(feature = "serve")]
+        Commands::Start(args) => std::process::exit(start::run(args)?),
         #[cfg(not(feature = "serve"))]
         Commands::Serve { .. } => anyhow::bail!(SERVE_FEATURE_MISSING),
         Commands::Pull(args) => pull::run_pull(args)?,

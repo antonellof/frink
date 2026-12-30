@@ -1,8 +1,8 @@
-//! The CLI's minimal HTTP/1.1 client, shared by `frink chat` and
-//! `frink serve-bench`.
+//! The CLI's minimal HTTP/1.1 client, shared by `frink chat`,
+//! `frink serve-bench` and `frink start`.
 //!
 //! Hand-rolled on `TcpStream` on purpose: the CLI links no HTTP stack,
-//! and pulling one in for two commands that talk to one local server
+//! and pulling one in for commands that talk to one local server
 //! over plain `http://` would add a TLS stack, an async runtime and
 //! their dependency trees to every `frink` build.
 //!
@@ -86,14 +86,29 @@ pub fn parse_url(url: &str) -> Result<Url> {
 /// the reader as they arrive, which is the whole reason the response is
 /// handed back unread rather than buffered.
 pub fn open(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u16, BufReader<TcpStream>)> {
+    open_with(method, url, body, None, READ_TIMEOUT)
+}
+
+/// [`open`], with a key for a server that wants one, giving up on a
+/// silent peer after `patience`.
+fn open_with(
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    key: Option<&str>,
+    patience: Duration,
+) -> Result<(u16, BufReader<TcpStream>)> {
     let Url { host, port, path } = parse_url(url)?;
     let mut stream = TcpStream::connect((host.as_str(), port))
         .with_context(|| format!("connect {host}:{port}"))?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(patience))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
 
     let mut req =
         format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n");
+    if let Some(key) = key {
+        req.push_str(&format!("Authorization: Bearer {key}\r\n"));
+    }
     match body {
         Some(b) => {
             req.push_str("Content-Type: application/json\r\n");
@@ -122,6 +137,17 @@ pub fn exchange(method: &str, url: &str, body: Option<&[u8]>) -> Result<Response
 
 pub fn get(url: &str) -> Result<Response> {
     exchange("GET", url, None)
+}
+
+/// A question to a port that may be anything: not a wait of minutes for
+/// one that never answers.
+#[cfg(feature = "serve")]
+pub fn ask(url: &str, key: Option<&str>) -> Result<Response> {
+    let (status, reader) = open_with("GET", url, None, key, Duration::from_secs(5))?;
+    let mut body = Vec::new();
+    // No answer to these questions is near this long.
+    reader.take(16 << 20).read_to_end(&mut body)?;
+    Ok(Response { status, body })
 }
 
 /// Reads the status line and discards headers, leaving the reader at

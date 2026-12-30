@@ -40,7 +40,7 @@ pub fn cache_dir() -> PathBuf {
 const HELPERS: [&str; 6] = ["imatrix", "mmproj", "mtp-", "dflash-", "eagle3-", "dspark-"];
 
 /// Whether the file at `path` in a repo can be a model.
-pub(super) fn is_model(path: &str) -> bool {
+pub fn is_model(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     is_gguf(path) && !HELPERS.iter().any(|helper| name.contains(helper))
 }

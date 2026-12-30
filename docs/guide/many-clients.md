@@ -44,7 +44,7 @@ Clients that must not learn about each other's prompts send a different
 
 | Clients | Setting |
 |---|---|
-| One agent or person | `FRINK_PREFIX_CACHE_ENTRIES=2` |
+| One agent or person | `FRINK_PREFIX_CACHE_ENTRIES=2`, which [`frink start`](../reference/start.md) sets |
 | Several, with different prompts | `-np N` |
 | Several, with the same system prompt | `FRINK_PAGED_KV_BLOCKS` and `-np N` |
 
