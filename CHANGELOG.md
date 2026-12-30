@@ -36,6 +36,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   three ran on the GPU (#1144).
 - The mask token of the vocabularies that llama.cpp gives an `lstrip` takes the
   spaces before it, in every model that has one (#1144).
+- An encoder file whose rotation is scaled (`rope.scaling`) is refused by name. The
+  scaling was not applied (#1144).
 - A piece that a GPT-2 vocabulary has no token for is spelled by its ASCII letters and
   the rest is dropped, as in llama.cpp. It was token 0 (#1144).
 

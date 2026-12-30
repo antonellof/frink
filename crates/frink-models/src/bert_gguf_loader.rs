@@ -678,4 +678,29 @@ mod tests {
         }
         assert!(check_arch(BERT_ARCH).is_ok());
     }
+
+    /// llama.cpp would scale the rotation. A factor of one does nothing.
+    #[test]
+    fn a_scaled_rotation_is_refused() {
+        use crate::test_source::StubSource;
+        use frink_gguf::GgufValue;
+        let file = |kind: &str, factor: f32| {
+            StubSource::default()
+                .with_key(
+                    "nomic-bert.rope.scaling.type",
+                    GgufValue::String(kind.into()),
+                )
+                .with_key("nomic-bert.rope.scaling.factor", GgufValue::F32(factor))
+        };
+        for (kind, factor, ok) in [
+            ("none", 4.0, true),
+            ("linear", 1.0, true),
+            ("linear", 4.0, false),
+            ("yarn", 4.0, false),
+        ] {
+            let got = check_rope_scaling(&file(kind, factor), "nomic-bert");
+            assert_eq!(got.is_ok(), ok, "{kind} {factor}");
+        }
+        assert!(check_rope_scaling(&StubSource::default(), "nomic-bert").is_ok());
+    }
 }

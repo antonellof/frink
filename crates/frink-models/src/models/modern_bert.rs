@@ -102,3 +102,47 @@ pub(crate) fn check(file: &impl TensorSource) -> Result<(), LoadError> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_source::StubSource;
+    use frink_gguf::GgufValue;
+
+    fn with(key: &str, value: GgufValue) -> StubSource {
+        StubSource::default().with_key(&format!("{ARCH}.{key}"), value)
+    }
+
+    #[test]
+    fn a_decision_model_is_refused_by_name() {
+        assert!(check(&with("decision.block_count", GgufValue::U32(0))).is_ok());
+        let err = check(&with("decision.block_count", GgufValue::U32(3))).unwrap_err();
+        assert!(err.to_string().contains("decision model"), "{err}");
+    }
+
+    #[test]
+    fn the_activation_is_the_files_and_the_exact_gelu_without_one() {
+        let named = |s: &str| read_ffn(&with("hidden_activation", GgufValue::String(s.into())));
+        assert_eq!(read_ffn(&StubSource::default()), BertFfn::GegluErfFusedUp);
+        for (name, ffn) in [
+            ("gelu", BertFfn::GegluErfFusedUp),
+            ("gelu_new", BertFfn::GegluFusedUp),
+            ("silu", BertFfn::SwigluFusedUp),
+            ("relu", BertFfn::RegluFusedUp),
+            ("mish", BertFfn::GegluErfFusedUp),
+        ] {
+            assert_eq!(named(name), ffn, "{name}");
+        }
+    }
+
+    /// Without `rope.freq_base_swa` the window's layers turn by 10000,
+    /// whatever the others do (`llama-model.cpp`).
+    #[test]
+    fn the_window_brings_its_layers_and_their_rotation() {
+        assert!(read_sliding(&StubSource::default(), 4).unwrap().is_none());
+        let file = with("attention.sliding_window", GgufValue::U32(8))
+            .with_key(&format!("{ARCH}.rope.freq_base"), GgufValue::F32(5.0));
+        let s = read_sliding(&file, 4).unwrap().unwrap();
+        assert_eq!((s.window, s.rope_theta), (8, 10_000.0));
+    }
+}

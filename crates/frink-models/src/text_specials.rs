@@ -131,4 +131,31 @@ mod tests {
         assert_eq!(bare.text(&[7]), [1, 7]);
         assert_eq!(bare.pair(&[7], &[9]), None);
     }
+
+    /// The flags' defaults: a separator for the RoBERTa pre-tokenizers, an
+    /// EOS for Unigram, and the server's SEP where there is no EOS.
+    #[test]
+    fn a_file_without_flags_has_llama_cpps() {
+        use crate::test_source::StubSource;
+        use frink_gguf::GgufValue;
+        let file = |model: &str, pre: &str, ids: &[(&str, u32)]| {
+            let key = |k: &str| format!("tokenizer.ggml.{k}");
+            let text = |s: &str| GgufValue::String(s.into());
+            let mut f = StubSource::default()
+                .with_key(&key("model"), text(model))
+                .with_key(&key("pre"), text(pre));
+            for (name, id) in ids {
+                f = f.with_key(&key(&format!("{name}_token_id")), GgufValue::U32(*id));
+            }
+            match TextSpecials::from_gguf(&f) {
+                TextSpecials::Flagged { eos, sep, .. } => (eos, sep),
+                other => panic!("{other:?}"),
+            }
+        };
+        let ids = [("eos", 2), ("seperator", 3)];
+        assert_eq!(file("gpt2", "roberta-bpe", &ids), (None, Some(3)));
+        assert_eq!(file("gpt2", "modern-bert", &ids), (None, None));
+        assert_eq!(file("t5", "default", &ids), (Some(2), None));
+        assert_eq!(file("t5", "default", &ids[1..]), (Some(3), None));
+    }
 }
