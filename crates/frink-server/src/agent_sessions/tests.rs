@@ -768,6 +768,10 @@ async fn what_cannot_run_is_refused_by_name() {
     for agent in ["codex", "../pi", "sh", ""] {
         assert_eq!(start(agent, 32_768).await.unwrap_err().kind, "agents_start");
     }
+    let codex = start("codex", 32_768).await.unwrap_err().why;
+    assert!(codex.contains("frink start codex"), "{codex}");
+    let listed = rig.sessions.view().agents;
+    assert!(listed.iter().all(|agent| agent.id != "codex"));
     for (agent, context) in [("pi", 1_000), ("claude", 16_384)] {
         let small = start(agent, context).await.unwrap_err();
         assert_eq!(small.kind, "agents_context");

@@ -73,8 +73,9 @@ a link that leaves it. There is no "always".
   empty makes a new file.
 - With an empty new text Claude Code takes out the line end after the old text too. In a file
   where some lines end in CRLF and some in LF, the lines it edits get LF. The question says
-  so. For a file outside the folder it says only that the first may be, since nothing about
-  such a file is told before your answer.
+  so. For a file outside the folder it says only that the first may be, since the server
+  does not look into such a file before your answer. Claude Code itself does, see
+  [below](#claude-code).
 - A call that the agent's program finds wrong itself, such as one for a tool it does not
   have, fails without a question. Nothing runs.
 - An answer is good once, for one question. If a path leads elsewhere by the time you say
@@ -196,6 +197,14 @@ file, and closed to every web page.
   command that you allowed. What they set does not reach the command.
 - An `@name` in a message is not replaced by the file, and a message that starts with `/` is
   for the model like any other.
+- It checks an edit itself before it asks, also one of a file outside the folder, and what
+  fails there comes back to the model without a question. Nothing is changed, but the model
+  learns whether the file is there, whether it is a folder or a notebook, whether you may
+  read it, and whether it changed since it was read. It learns nothing of a file's text,
+  unless you have allowed a read of that file: then also whether a text it guesses is in the
+  file, the part that it was not shown included. A read of a file outside always asks first,
+  but for a path that leads nowhere certain, such as a link to nothing, which is refused.
+  Hooks do not run in this mode, and no setting was found that puts the question first.
 - A stop ends the program as well. The next message starts it again, in the same
   conversation.
 - It writes a log of its connection to the server in its usual cache folder in your home
@@ -241,6 +250,18 @@ noticed.
 
 Only pi 1.10.0 is accepted, the version this was tried with. Another one is refused by name.
 
+### Codex
+
+Codex does not run in a session, and asking for `codex` is refused with the reason. It was
+tried as 0.167.2, by its app-server protocol, with a home folder of the session's own and
+the project marked as `untrusted`. It asks before each command and each change to a file
+then. It does not ask before it types into a terminal that an allowed command left open, so
+in an open shell further commands run without a question, reads outside the folder included.
+
+The tool that does this is `write_stdin`. By Codex's documentation only an administrator's
+`requirements.toml` turns it off, and a hook does not see it. `frink start codex` runs Codex
+in your terminal, with its own rules.
+
 ## Routes
 
 | Route | What it does |
@@ -254,7 +275,7 @@ Only pi 1.10.0 is accepted, the version this was tried with. Another one is refu
 | `POST /admin/agents/sessions/{session_id}/delete` | Deletes a session whose program has ended |
 | `POST /admin/agents/sessions/{session_id}/ask` | For the agent's program, not for a page: where [Claude Code](#claude-code) asks before a tool runs |
 
-The `agent` is `claude` or `pi`.
+The `agent` is `claude` or `pi`. `codex` is [refused](#codex).
 
 An event has a number `n`, a time `at` in milliseconds, and a `type`:
 
