@@ -1,4 +1,4 @@
-//! GLM-5.2 and DeepSeek-V3.2 whole on Metal (`frink_metal::mla_dsa`), held
+//! GLM-5.2, DeepSeek-V3.2 and dots3-note whole on Metal (`frink_metal::mla_dsa`), held
 //! to libllama's own Metal build at the pin over the same files: `-ngl 99`,
 //! its f16 cache and flash attention (`fixtures/decode_steps/*_metal*.txt`,
 //! `tools/oracle/goldens.tsv`).
@@ -52,7 +52,12 @@ const TOL: f32 = 1e-3;
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
     let _alone = alone();
-    for name in ["glm_dsa_topk", "deepseek32", "deepseek32_plain"] {
+    for name in [
+        "glm_dsa_topk",
+        "deepseek32",
+        "deepseek32_plain",
+        "dots3note",
+    ] {
         let engine = load(name);
         assert_eq!(engine.device_refusal(), None);
         assert!(engine.new_state().on_device());

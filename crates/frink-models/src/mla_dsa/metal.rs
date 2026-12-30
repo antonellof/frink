@@ -122,6 +122,9 @@ pub(crate) fn latent<'a>(
         v_b: heads(&plan.v_b, n_head),
         wo: m(&a.wo)?,
         turn: a.shape.rope.as_ref().map(|r| turn(r, factors)),
+        rope_norm: a.rope_norm.as_ref(),
+        gate: a.gate.as_ref().map(m).transpose()?,
+        window: a.shape.window,
         indexer: a
             .indexer
             .as_ref()

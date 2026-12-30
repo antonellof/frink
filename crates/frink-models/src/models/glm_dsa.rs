@@ -12,7 +12,7 @@ use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, Trunk};
+use crate::mla_dsa::header::{Family, Layers, Trunk};
 use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
@@ -29,6 +29,7 @@ pub const GLM_DSA: Family = Family {
          (glm-dsa.cpp:202-207), and no golden holds that for this architecture yet",
     ),
     gating_optional: true,
+    bias_optional: true,
 };
 
 /// `GLM_5_2_DEFAULT_INDEXER_TYPES` (`:10-30`): layers 0 and 1, then one in
@@ -46,6 +47,7 @@ fn own_indexers(
     &Trunk {
         n_layer,
         n_ctx_train,
+        ..
     }: &Trunk,
 ) -> Result<Vec<bool>, LoadError> {
     let no = |why: String| GLM_DSA.no(why);
@@ -78,7 +80,9 @@ fn own_indexers(
 
 /// `load_arch_hparams` (`:32-91`).
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
-    GLM_DSA.read(file, |trunk| own_indexers(file, trunk))
+    GLM_DSA.read(file, |trunk| {
+        Layers::alike(GLM_DSA, trunk, own_indexers(file, trunk)?)
+    })
 }
 
 /// Reads a `glm-dsa` file into its engine.
@@ -119,8 +123,11 @@ mod tests {
     #[test]
     fn the_head_widths_come_from_the_mla_keys() {
         let h = read(&[]).expect("a converter-written file loads");
-        let n_rot = h.attn.shape.rope.unwrap().n_rot;
-        assert_eq!((h.attn.k_head - n_rot, n_rot, h.attn.v_head), (8, 4, 8));
+        let n_rot = h.attn[0].shape.rope.as_ref().unwrap().n_rot;
+        assert_eq!(
+            (h.attn[0].k_head - n_rot, n_rot, h.attn[0].v_head),
+            (8, 4, 8)
+        );
         assert_eq!((h.index.head_dim, h.index.kept), (64, 64));
         assert_eq!(h.own_indexer, [true, false, true]);
         assert_eq!(h.n_dense, 1);

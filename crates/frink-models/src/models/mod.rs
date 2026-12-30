@@ -32,6 +32,7 @@ pub mod deepseek4;
 pub mod deepseek41;
 pub mod domynedge;
 pub mod dots1;
+pub mod dots3note;
 pub mod ergo;
 pub mod ernie4_5;
 pub mod ernie4_5_moe;

@@ -394,7 +394,7 @@ fn load_engine_checkpoint<E>(
     })
 }
 
-/// GLM-5.2 or DeepSeek-V3.2, on the host, whole on Metal, or on the host with its matrix
+/// An architecture of `frink_models::mla_dsa::SERVED`, on the host, whole on Metal, or on the host with its matrix
 /// products on a device.
 pub(crate) fn load_mla_dsa_checkpoint(
     path: &str,

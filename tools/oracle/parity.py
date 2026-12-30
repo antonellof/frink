@@ -57,7 +57,7 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "qwen4exp_tiny", "qwen4exp_merged_tiny", "qwen4exp_dense_tiny",
         "qwen4exp_q8_tiny",
         "glm5_next_tiny", "glm5_next_dense_tiny", "glm5_next_q8_tiny",
-        "glm_dsa_topk_tiny", "deepseek32_tiny")
+        "glm_dsa_topk_tiny", "deepseek32_tiny", "dots3note_tiny")
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
 # What a run sets on both sides: FRINK_CTK is K's type and FRINK_CTV V's,
 # and frink and the dumper read both. LLAMA_LOGITS_FLASH_ATTN=0 is -fa off.

@@ -36,6 +36,7 @@ use crate::gpu::{
     mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, MetalError, MulMmSgLaunch,
 };
 use crate::hadamard::FoldPlan;
+use crate::head_gate::encode_head_gate;
 use crate::rope::{encode_rope_batch, MetalRope};
 use crate::rope_positions::EncodedPositions;
 use crate::row_store::{store_rows, RowStore};
@@ -150,6 +151,12 @@ pub struct LatentMetal<'a> {
     pub wo: MulMmSgLaunch<'a>,
     /// `None` rotates nothing, and the row is the latent alone.
     pub turn: Option<TurnMetal<'a>>,
+    /// `attn_k_norm`, of a row's rotated channels before they are.
+    pub rope_norm: Option<&'a Arc<[f32]>>,
+    /// `attn_gate`: a sigmoid a head on its answer.
+    pub gate: Option<MulMmSgLaunch<'a>>,
+    /// The positions a token reads where no indexer chooses them.
+    pub window: Option<usize>,
     /// `None` reads what the last layer with one kept.
     pub indexer: Option<IndexerMetal<'a>>,
 }
@@ -181,6 +188,12 @@ impl LatentMetal<'_> {
             && cols_of(&self.kv_a) == d
             && self.n_rot() < self.k_head_dim
             && self.turn.is_none_or(|t| t.fits())
+            && self.rope_norm.is_none_or(|w| w.len() == self.n_rot())
+            && self.window.is_none_or(|w| w > 0 && self.indexer.is_none())
+            && self
+                .gate
+                .as_ref()
+                .is_none_or(|g| g.rows == nh && cols_of(g) == d)
             && self.k_b.fits(nh, latent, self.k_head_dim - self.n_rot())
             && self.v_b.fits(nh, self.v_b.rows, latent)
             && self.wo.rows == d
@@ -196,7 +209,7 @@ pub(crate) fn check<'m, 'a: 'm>(
     d: usize,
 ) -> Result<(), MetalError> {
     // The choice in force: a layer without an indexer reads the last.
-    let (mut chosen, mut heads) = (false, None);
+    let (mut chosen, mut heads) = (false, HeadCounts::default());
     for a in layers {
         let no = |why| Err(MetalError::Unsupported(why));
         if a.row() > MAX_ROW {
@@ -205,15 +218,29 @@ pub(crate) fn check<'m, 'a: 'm>(
         if !a.fits(d) {
             return no("the latent attention's shape, or attn_k_b's or attn_v_b's kind");
         }
-        if *heads.get_or_insert(a.n_head) != a.n_head {
-            return no("latent attention layers of several head counts");
+        if heads.add(a.n_head).is_none() {
+            return no("latent attention layers of more than two head counts");
         }
         chosen |= a.indexer.is_some();
-        if !chosen {
+        if !chosen && a.window.is_none() {
             return no("a layer that shares an indexer before there is one");
         }
     }
     Ok(())
+}
+
+/// The head counts of a model's layers, each with slots of its own in the
+/// scratch ([`slot::HEADS`]).
+#[derive(Clone, Copy, Default)]
+struct HeadCounts([usize; 2]);
+
+impl HeadCounts {
+    /// Where `heads` is, put there if it is new. `None` without room.
+    fn add(&mut self, heads: usize) -> Option<usize> {
+        let at = self.0.iter().position(|&h| h == heads || h == 0)?;
+        self.0[at] = heads;
+        Some(at)
+    }
 }
 
 /// Positions a sequence's stores hold before they first grow.
@@ -305,10 +332,9 @@ mod slot {
     pub const ATTENDED: usize = 9;
     pub const READ: usize = 10;
     pub const HEAD_V: usize = 11;
-    /// Every token's slot of every head, and the GEMM's tiles over them.
-    pub const HEAD_IDS: usize = 12;
-    pub const TILES: usize = 13;
-    pub const LISTS: usize = 14;
+    /// By head count: every token's slot of every head, the GEMM's tiles
+    /// over them and its lists.
+    pub const HEADS: [[usize; 3]; 2] = [[12, 13, 14], [23, 24, 25]];
     /// The indexer: a key before and after its norm, a pool gate, the keys
     /// of the blocks this batch finishes, the queries, the heads' weights,
     /// the scores and the keys kept.
@@ -320,7 +346,12 @@ mod slot {
     pub const WEIGHTS: usize = 20;
     pub const SCORES: usize = 21;
     pub const KEPT: usize = 22;
-    pub const COUNT: usize = 23;
+    /// A row's rotated channels before and after their norm, and the heads'
+    /// gates.
+    pub const RAW_ROPE: usize = 26;
+    pub const ROPE: usize = 27;
+    pub const GATE: usize = 28;
+    pub const COUNT: usize = 29;
 }
 
 /// The latent layers of one batch: `n` tokens after `start`.
@@ -329,6 +360,7 @@ pub(crate) struct LatentPass {
     n: usize,
     start: usize,
     rms_eps: f32,
+    heads: HeadCounts,
     /// What the last layer with an indexer chose in `slot::KEPT`, `None`
     /// while its tokens read every position.
     chosen: Option<Blocks>,
@@ -343,20 +375,23 @@ impl LatentPass {
         (n, start): (usize, usize),
         rms_eps: f32,
     ) -> Result<Self, MetalError> {
-        let (mut lens, mut heads) = ([1; slot::COUNT], None);
+        let (mut lens, mut heads) = ([1; slot::COUNT], HeadCounts::default());
         for a in layers {
-            heads = Some(a.n_head);
-            raise_lens(&mut lens, a, n, start);
+            let at = heads.add(a.n_head).ok_or(MetalError::Unsupported(
+                "layers that did not pass the check",
+            ))?;
+            raise_lens(&mut lens, a, slot::HEADS[at], n, start);
         }
         let pass = Self {
             sc: Scratch::take(device, &lens).ok_or(MetalError::BufferAllocFailed)?,
             n,
             start,
             rms_eps,
+            heads,
             chosen: None,
         };
-        if let Some(heads) = heads {
-            pass.head_slots().write(n, heads);
+        for (at, &heads) in heads.0.iter().enumerate().filter(|(_, &h)| h > 0) {
+            pass.head_slots(at).write(n, heads);
         }
         Ok(pass)
     }
@@ -365,12 +400,10 @@ impl LatentPass {
         self.sc.buf(i)
     }
 
-    fn head_slots(&self) -> HeadSlots<'_> {
-        HeadSlots {
-            ids: self.buf(slot::HEAD_IDS),
-            tiles: self.buf(slot::TILES),
-            lists: self.buf(slot::LISTS),
-        }
+    /// Of the head count at `at` in [`HeadCounts`].
+    fn head_slots(&self, at: usize) -> HeadSlots<'_> {
+        let [ids, tiles, lists] = slot::HEADS[at].map(|i| self.buf(i));
+        HeadSlots { ids, tiles, lists }
     }
 
     /// `n` rows of slot `x` normed by `gamma` into `out`.
@@ -405,7 +438,11 @@ impl LatentPass {
         let bound = resident_weight_buffer(dev, w.weights)?;
         let encoder = enc.span("mla_by_head")?;
         let bufs = slots.map(|i| self.buf(i));
-        encode_by_head(encoder, dev, w, &bound, bufs, self.head_slots(), self.n)
+        let mut counts = self.heads;
+        let at = counts.add(w.heads).ok_or(MetalError::Unsupported(
+            "a head count the batch did not begin with",
+        ))?;
+        encode_by_head(encoder, dev, w, &bound, bufs, self.head_slots(at), self.n)
     }
 
     /// `each` heads a token of `dim` in slot `x`, turned from channel
@@ -490,7 +527,7 @@ impl LatentPass {
         a: &LatentMetal<'_>,
         x: &Buffer,
     ) -> Result<usize, MetalError> {
-        use slot::{LATENT, LOW, RAW, ROW};
+        use slot::{LATENT, LOW, RAW, RAW_ROPE, ROPE, ROW};
         let low = self.buf(LOW);
         encode_gemm(enc.span("mla_project")?, dev, &a.kv_a, x, low, self.n)?;
         let Some(t) = a.turn else {
@@ -501,7 +538,15 @@ impl LatentPass {
         self.copy(enc, dev, [(LOW, 0, w), (RAW, 0, latent)], latent, n)?;
         self.norm(enc, dev, [RAW, LATENT], a.kv_a_norm)?;
         self.copy(enc, dev, [(LATENT, 0, latent), (ROW, 0, w)], latent, n)?;
-        self.copy(enc, dev, [(LOW, latent, w), (ROW, latent, w)], t.n_rot, n)?;
+        let (rot, tail) = (t.n_rot, (ROW, latent, w));
+        match a.rope_norm {
+            None => self.copy(enc, dev, [(LOW, latent, w), tail], rot, n)?,
+            Some(gamma) => {
+                self.copy(enc, dev, [(LOW, latent, w), (RAW_ROPE, 0, rot)], rot, n)?;
+                self.norm(enc, dev, [RAW_ROPE, ROPE], gamma)?;
+                self.copy(enc, dev, [(ROPE, 0, rot), tail], rot, n)?;
+            }
+        }
         self.turn(enc, dev, t, ROW, (1, w, latent))?;
         Ok(ROW)
     }
@@ -539,11 +584,15 @@ impl LatentPass {
         let elems = (n * a.n_head * w) as u32;
         crate::elem::encode_scale(encoder, dev, self.buf(q), scale, elems)?;
         let mask = AttnMask {
-            blocks: self.chosen.map(|b| KeptBlocks {
-                ids: self.buf(slot::KEPT),
-                kept: b.kept as u32,
-                block: b.block as u32,
-            }),
+            window: a.window.map_or(0, |w| w as u32),
+            blocks: self
+                .chosen
+                .filter(|_| a.window.is_none())
+                .map(|b| KeptBlocks {
+                    ids: self.buf(slot::KEPT),
+                    kept: b.kept as u32,
+                    block: b.block as u32,
+                }),
             ..AttnMask::default()
         };
         encode_gqa_prefill(
@@ -573,6 +622,12 @@ impl LatentPass {
         };
         self.by_head(enc, dev, &a.v_b, [read, slot::HEAD_V])?;
         let v = self.buf(slot::HEAD_V);
+        if let Some(w) = &a.gate {
+            let gates = self.buf(slot::GATE);
+            encode_gemm(enc.span("mla_project")?, dev, w, x, gates, n)?;
+            let (v, gates, heads) = (At::of(v), At::of(gates), n * a.n_head);
+            encode_head_gate(enc.span("mla_gate")?, dev, v, gates, a.v_b.rows, heads)?;
+        }
         encode_gemm(enc.span("mla_project")?, dev, &a.wo, v, out, n)
     }
 
@@ -683,7 +738,13 @@ impl LatentPass {
 }
 
 /// Raises the scratch to what `a` takes for `n` tokens after `start`.
-fn raise_lens(lens: &mut [usize; slot::COUNT], a: &LatentMetal<'_>, n: usize, start: usize) {
+fn raise_lens(
+    lens: &mut [usize; slot::COUNT],
+    a: &LatentMetal<'_>,
+    [ids, tiles, lists]: [usize; 3],
+    n: usize,
+    start: usize,
+) {
     let (heads, latent, w) = (a.n_head, a.latent(), a.row());
     let mut rows = |slots: &[usize], width: usize| {
         slots.iter().for_each(|&s| raise(lens, s, n * width));
@@ -702,8 +763,14 @@ fn raise_lens(lens: &mut [usize; slot::COUNT], a: &LatentMetal<'_>, n: usize, st
         rows(&[slot::READ], heads * latent);
     }
     rows(&[slot::HEAD_V], heads * a.v_b.rows);
-    rows(&[slot::HEAD_IDS, slot::LISTS], heads);
-    raise(lens, slot::TILES, mm_id_tpe_words(n * heads, heads));
+    rows(&[ids, lists], heads);
+    if a.rope_norm.is_some() {
+        rows(&[slot::RAW_ROPE, slot::ROPE], a.n_rot());
+    }
+    if a.gate.is_some() {
+        rows(&[slot::GATE], heads);
+    }
+    raise(lens, tiles, mm_id_tpe_words(n * heads, heads));
     let Some(ix) = &a.indexer else { return };
     let b = ix.blocks();
     let finished = (start + n) / b.block;

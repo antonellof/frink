@@ -35,6 +35,8 @@ pub struct AttnDims {
     pub k_head: usize,
     /// `attention.value_length_mla`.
     pub v_head: usize,
+    /// Whether there is an `attn_k_norm` and an `attn_gate`.
+    pub normed_and_gated: bool,
     pub shape: LatentShape,
 }
 
@@ -83,6 +85,7 @@ pub fn load_attn(
         kv_lora,
         k_head,
         v_head,
+        normed_and_gated,
         ref shape,
     } = *dims;
     let nh = shape.n_head;
@@ -110,6 +113,13 @@ pub fn load_attn(
         k_b: by_head("attn_k_b", [k_head - n_rot, kv_lora, nh])?,
         v_b: by_head("attn_v_b", [kv_lora, v_head, nh])?,
         wo: r.mat("attn_output", &[nh * v_head, d])?,
+        rope_norm: normed_and_gated
+            .then(|| r.vec("attn_k_norm", &[n_rot]))
+            .transpose()?
+            .map(Into::into),
+        gate: normed_and_gated
+            .then(|| r.mat("attn_gate", &[d, nh]))
+            .transpose()?,
         indexer: index.map(|ix| load_indexer(&r, dims, ix)).transpose()?,
     })
 }

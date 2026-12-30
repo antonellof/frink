@@ -92,6 +92,9 @@ dflash2_draft_tiny                       both-fail                    make_dflas
 dflash2_softcap_draft_tiny               both-fail                    make_dflash_fixture.py OUT --softcap-after 5  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash2_swa_draft_tiny                   both-fail                    make_dflash_fixture.py OUT --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash_target_tiny                       match                        make_dflash_fixture.py OUT --target
+dots3note_mtp_tiny                       match                        make_dots3note_fixture.py OUT --mtp
+dots3note_tied_tiny                      match                        make_dots3note_fixture.py OUT --tied
+dots3note_tiny                           match                        make_dots3note_fixture.py OUT
 dspark_bonus_draft_tiny                  both-fail                    make_dflash_fixture.py OUT --dspark bonus  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dspark_confidence_draft_tiny             both-fail                    make_dflash_fixture.py OUT --dspark confidence  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dspark_masks_draft_tiny                  both-fail                    make_dflash_fixture.py OUT --dspark masks --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp

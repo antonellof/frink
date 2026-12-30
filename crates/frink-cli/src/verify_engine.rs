@@ -410,7 +410,7 @@ fn forced_logits(
         engine.apply_runtime_context(runtime_ctx);
         return Ok(engine_rows(&engine, prompt, forced)?);
     }
-    // GLM-5.2 and DeepSeek-V3.2.
+    // GLM-5.2, DeepSeek-V3.2 and dots3-note.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::MlaDsa)) {
         let served = load_mla_dsa_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::MlaDsa(engine) = served else {
@@ -622,6 +622,7 @@ mod tests {
             ("deepseek2", f32s, true, Attention::Own, FlashAttn::Auto),
             ("glm-dsa", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek32", f32s, true, Attention::MulMat, FlashAttn::Off),
+            ("dots3note", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek4", f32s, true, Attention::MulMat, FlashAttn::Off),
         ] {
             let got = Attention::of(arch, types, off);

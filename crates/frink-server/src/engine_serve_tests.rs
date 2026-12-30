@@ -266,14 +266,18 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
     .await;
 }
 
-/// A `glm-dsa` or `deepseek32` GGUF is served with its engine's own
+/// A `glm-dsa`, `deepseek32` or `dots3note` GGUF is served with its engine's own
 /// tokens, and a batch that fails ends its own request.
 ///
 /// Sabotage: drop the `SelectedEngineKind::MlaDsa` branch in
 /// `model::load_gguf_file`.
 #[tokio::test]
 async fn a_gguf_of_indexed_latent_attention_is_served_with_the_engines_own_tokens() {
-    for (name, family) in [("glm_dsa_topk", "GLM-5.2"), ("deepseek32", "DeepSeek-V3.2")] {
+    for (name, family) in [
+        ("glm_dsa_topk", "GLM-5.2"),
+        ("deepseek32", "DeepSeek-V3.2"),
+        ("dots3note", "dots3-note"),
+    ] {
         serves_indexed_latent_attention(name, family).await;
     }
 }

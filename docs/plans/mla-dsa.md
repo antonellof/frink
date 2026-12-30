@@ -2,20 +2,21 @@
 
 Tracked in [#1152](https://github.com/antonellof/frink/issues/1152). Read
 against `src/models/glm-dsa.cpp`, `src/models/deepseek32.cpp`,
-`src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/dots3note.cpp`, `src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
-highest. `frink_models::mla_dsa` has it once. Three models use it:
+highest. `frink_models::mla_dsa` has it once. Four models use it:
 
 | Model | What is its own | State |
 |---|---|---|
 | GLM-5.3-Flash (`glm5-next`) | no rotation; keys that stand for blocks; its streams, delta attention and body ([`glm5-next.md`](glm5-next.md)) | CPU and Metal |
 | GLM-5.2 (`glm-dsa`) | which layers have an indexer (`models/glm_dsa.rs`) | CPU and Metal |
 | DeepSeek-V3.2 (`deepseek32`) | an indexer on every layer, whose heads rotate split halves where the attention's rotate neighbours; an epsilon of 1e-6 in the index key's LayerNorm; YaRN on both rotations and, squared, on the scores (`models/deepseek32.rs`) | CPU and Metal |
+| dots3-note (`dots3note`, text) | layers that read a sliding window beside layers with an indexer, each kind with heads, widths and a rope base of its own; a norm of a row's rotated channels before the rotation; a sigmoid a head on its answer (`models/dots3note.rs`) | CPU and Metal |
 
-The last two are one engine (`engine.rs`) and one header reader (`header.rs`).
-`dots3note`, `mistral-large4` and `glm-loop` are the same
+All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
+`mistral-large4` and `glm-loop` are the same
 attention with more parameters, and are refused by name until they are added.
 
 **No real checkpoint has been run**, and no speed measured.
@@ -28,15 +29,16 @@ attention with more parameters, and are refused by name until they are added.
 | Query | Each head's unrotated channels go through its own `attn_k_b` into the latent's space, beside its rotated channels. The answer comes back through `attn_v_b` | `attn.rs` |
 | Index key | One a position: `indexer.attn_k`, a LayerNorm, the rotation of the first channels, then a Walsh-Hadamard rotation of the whole key | `index.rs` |
 | Choice | A position's score is the sum over the indexer's heads of the positive part of query times key, times the head's weight, which is the token's own. A token keeps the best `indexer.top_k`. Below that many positions it reads all | `index.rs` |
-| Layers without an indexer | read what the last layer with one kept (`indexer.types`) | `engine.rs` |
+| Layers without an indexer | read what the last layer with one kept (`indexer.types`), or, in dots3-note, a window of the last `attention.sliding_window` positions | `engine.rs`, `attn.rs` |
 
-The body of GLM-5.2 and DeepSeek-V3.2 (`engine.rs`) is pre-norm residual blocks with dense layers
+The body of the models on `engine.rs` is pre-norm residual blocks with dense layers
 first and then routed experts beside a shared one, `deepseek4::moe`'s. The block
 past the trunk (MTP) is not run.
 
 **The cache** is f16 by default, as in llama.cpp, and f32 with `-ctk f32 -ctv
 f32`, where `-fa off` also works on the CPU. Beside the rows it has the index
-keys, in the same type. `q8_0` and K and V of two types are refused by name.
+keys, in the same type. A layer with a window keeps every row, where llama.cpp
+drops those the window has left: the same answer for more memory. `q8_0` and K and V of two types are refused by name.
 
 **Gap: a `q8_0` cache, for the whole family.** From the source at the pin
 (`llama-context.cpp`), llama.cpp runs these models with K and V both `q8_0` when
@@ -49,16 +51,16 @@ read, not run.
 `-ngl all` runs a request whole on the GPU (`frink_metal::mla_dsa`): a batch of
 up to 512 tokens, or one token, is one command buffer and one wait. The rows and
 the index keys stay on the device between batches, a set a sequence. The
-attention is `frink_metal::latent_attn`, the same for both models: a row is
+attention is `frink_metal::latent_attn`, the same for every model: a row is
 bound as K and as V, the attention kernel answers in the row's whole width, and
 the rotated channels of the answer are dropped before `attn_v_b`. The choice is
 `block_index.rs`'s with blocks of one position.
 
 On the host: the tokens' embedding rows and sampling.
 
-GLM-5.2 or DeepSeek-V3.2 that cannot run whole runs on the host, and its larger
-matrix products go to the device. The run says so
-once on stderr, with the reason:
+A model on `engine.rs` that cannot run whole runs on the host, and its larger
+matrix products go to the device. The run says so once on stderr, with the
+reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
 - a router that is a softmax, or experts chosen by group;
@@ -67,10 +69,10 @@ once on stderr, with the reason:
 
 GLM-5.3-Flash refuses the offload instead
 ([its page](glm5-next.md#on-metal)). `-ngl` above 0 and below the block count is
-refused for both. With CUDA, ROCm or Vulkan, GLM-5.2 and DeepSeek-V3.2 have single
-products on the device; that has not been run since they share this engine.
+refused for both. With CUDA, ROCm or Vulkan, the models on `engine.rs` have single
+products on the device; that has not been run since they share it.
 
-`FRINK_EXPERT_CACHE_BYTES` has no effect on these two, whose experts are
+`FRINK_EXPERT_CACHE_BYTES` has no effect on them: their experts are
 resident, and a run with it set says so.
 
 ## How it is held
@@ -88,11 +90,14 @@ resident, and a run with it set says so.
   file without YaRN, `exp_probs_b` and an output matrix; an MTP block that
   changes nothing; and each thing of its own taken out, which moves the answer
   by 5 logits or more.
-- `models/glm_dsa.rs`, `models/deepseek32.rs`: the headers' refusals.
+- `tests/dots3note_graphs.rs`: the same of `dots3note_tiny`, whose window is 5
+  positions, with a tied head and with an MTP block.
+- `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`: the
+  headers' refusals.
 - `tests/device_flags.rs` of the CLI: the cache types, the offload and the two
   notes.
-- `frink parity` on every fixture, and on `glm_dsa_topk_tiny` and
-  `deepseek32_tiny` at 100 tokens.
+- `frink parity` on every fixture, and on `glm_dsa_topk_tiny`,
+  `deepseek32_tiny` and `dots3note_tiny` at 100 tokens.
 
 **How close it is**, as the worst distance of a logit on an M5 Max:
 
@@ -109,6 +114,13 @@ resident, and a run with it set says so.
 | 230 tokens, 32 steps | f32, no flash attention | 4.3e-6 | |
 | 6 tokens, 32 steps | f16, flash attention | 2.9e-6 | 4.1e-6 |
 | 230 tokens, 32 steps | f16, flash attention | 6.8e-5 | 3.4e-5 |
+
+| Golden (`dots3note`) | Cache | CPU | Metal |
+|---|---|---|---|
+| 6 tokens, 32 steps | f32, no flash attention | 2.1e-6 | |
+| 230 tokens, 32 steps | f32, no flash attention | 4.9e-6 | |
+| 6 tokens, 32 steps | f16, flash attention | 1.6e-5 | 7.9e-6 |
+| 230 tokens, 32 steps | f16, flash attention | 5.1e-5 | 3.6e-4 |
 
 The Metal column is against libllama's Metal, the CPU column against its CPU. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
@@ -129,6 +141,11 @@ and frink each keep others
 - YaRN on GLM-5.2, which llama.cpp runs and no golden holds here yet. On
   DeepSeek-V3.2, YaRN without its original context, or with an extrapolation
   factor of 0.
-- DeepSeek-V3.2 without `expert_gating_func`, which its graph requires.
+- DeepSeek-V3.2 and dots3-note without `expert_gating_func`, which their graphs
+  require.
+- dots3-note with YaRN; without a key of its window layers or `exp_probs_b`; with
+  a layer that has both a window and an indexer, or neither; or with a
+  `rope.dimension_count_swa` or `attention.key_length_swa` other than its
+  tensors'. Its images and audio (`dots3note_v`, `dots3note_a`).
 - On the command line and the server: `--lora`, drafts, `--mmproj`, a `q8_0`
   cache or K and V of two types, and RoPE overrides. One request at a time.

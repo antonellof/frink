@@ -33,6 +33,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and its dense layers. On Metal the second one's attention stays on the CPU. Held to
   libllama on synthetic files; no real checkpoint has been run (#1144).
 
+- dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1152).
 - DeepSeek-V3.2 (`deepseek32`) runs, on the CPU and whole on Metal, with its sparse
   attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
   run (#1152).
