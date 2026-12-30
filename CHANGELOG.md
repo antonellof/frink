@@ -34,6 +34,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Before a streamed model runs, the load says how much of it is in memory, how
   much is read from disk and how many experts fit (#406).
 
+### Changed
+
+- `frink run`'s `--repeat-penalty` is 1.0 (off) by default, as in llama.cpp. It
+  was 1.1, which gave other tokens than llama.cpp for the same command. Pass
+  `--repeat-penalty 1.1` for the old behaviour.
+
 ### Fixed
 
 - On Metal, an expert cache larger than the device's largest buffer was put in
