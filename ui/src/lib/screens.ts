@@ -16,6 +16,12 @@ export const SCREENS = [
     blurb: "Stream a completion",
   },
   {
+    to: "/ui/sessions",
+    label: "Coding agents",
+    icon: SquareTerminal,
+    blurb: "Run one in a project",
+  },
+  {
     to: "/ui/models",
     label: "Models",
     icon: Boxes,
@@ -26,12 +32,6 @@ export const SCREENS = [
     label: "Activity",
     icon: Activity,
     blurb: "Live request log",
-  },
-  {
-    to: "/ui/sessions",
-    label: "Coding agents",
-    icon: SquareTerminal,
-    blurb: "Run one in a project",
   },
   {
     to: "/ui/connect",
