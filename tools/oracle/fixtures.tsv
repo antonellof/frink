@@ -274,9 +274,9 @@ llama_longrope_no_orig_tiny              match                        make_longr
 llama_longrope_orig_long_tiny            match                        make_longrope_fixture.py OUT --orig-long
 llama_longrope_short_missing_tiny        match                        make_longrope_fixture.py OUT --short-missing
 llama_nextn_tiny                         both-fail                    make_proj_bias_fixture.py llama OUT --nextn  # refusal evidence: llama's tensor loader creates only the trunk, libllama fails on the MTP block (#441)
-llama_nvfp4_moe_tiny                     match                        make_kquant_fixture.py OUT --kind NVFP4 --experts 5
+llama_nvfp4_moe_tiny                     match                        make_kquant_fixture.py OUT --kind NVFP4 --experts 5 --seed 0x8a3
 llama_nvfp4_tied_tiny                    match                        make_kquant_fixture.py OUT --kind NVFP4 --tied
-llama_nvfp4_tiny                         match                        make_kquant_fixture.py OUT --kind NVFP4
+llama_nvfp4_tiny                         match                        make_kquant_fixture.py OUT --kind NVFP4 --seed 0x89e
 llama_q1_0_tiny                          match                        make_kquant_fixture.py OUT --kind Q1_0
 llama_q2_0_tiny                          match                        make_kquant_fixture.py OUT --kind Q2_0
 llama_q2k_tiny                           match                        make_kquant_fixture.py OUT --kind Q2_K

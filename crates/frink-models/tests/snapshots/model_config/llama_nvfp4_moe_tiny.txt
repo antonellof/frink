@@ -111,25 +111,25 @@ cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 decoder: LOADED
 dec.embedding: 44x256 F32 None
-dec.final_norm: Rms(len=256 sum=250.57875752449036 fnv=bccdf93a67d0e61a)
-dec.output_head: 44x256 Quantized Some(Nvfp4) * 0.7623978
+dec.final_norm: Rms(len=256 sum=256.2716243863106 fnv=7ab5ff71ea098416)
+dec.output_head: 44x256 Quantized Some(Nvfp4) * 2.3742824
 dec.lora_adapters: 0
 dec.layers: 2
-dec.layer[0].attn.q_proj: 32x256 Quantized Some(Nvfp4) * 2.3037586
-dec.layer[0].attn.k_proj: 16x256 Quantized Some(Nvfp4) * 0.78541046
-dec.layer[0].attn.v_proj: 16x256 Quantized Some(Nvfp4) * 2.1336212
-dec.layer[0].attn.o_proj: 256x32 F32 None * 2.1028295
-dec.layer[0].attn.norm_weight: Rms(len=256 sum=252.71443408727646 fnv=7853b75e176f9981)
+dec.layer[0].attn.q_proj: 32x256 Quantized Some(Nvfp4) * 2.5169373
+dec.layer[0].attn.k_proj: 16x256 Quantized Some(Nvfp4) * 2.8079083
+dec.layer[0].attn.v_proj: 16x256 Quantized Some(Nvfp4) * 2.9291866
+dec.layer[0].attn.o_proj: 256x32 F32 None * 2.537067
+dec.layer[0].attn.norm_weight: Rms(len=256 sum=253.78649204969406 fnv=8e6e582c2693eb0d)
 dec.layer[0].moe.router: 5x256 F32 None
-dec.layer[0].moe.experts: Resident(n=5 [gate 64x256 Quantized Some(Nvfp4) * 2.1919625 up 64x256 Quantized Some(Nvfp4) * 0.81316525 down 256x64 Quantized Some(Nvfp4) * 0.6574321; gate 64x256 Quantized Some(Nvfp4) * 1.5720077 up 64x256 Quantized Some(Nvfp4) * 0.37616768 down 256x64 Quantized Some(Nvfp4) * 2.0600033; gate 64x256 Quantized Some(Nvfp4) * 0.6261186 up 64x256 Quantized Some(Nvfp4) * 1.3384048 down 256x64 Quantized Some(Nvfp4) * 1.4972965; gate 64x256 Quantized Some(Nvfp4) * 2.8104682 up 64x256 Quantized Some(Nvfp4) * 0.70376617 down 256x64 Quantized Some(Nvfp4) * 1.0440937; gate 64x256 Quantized Some(Nvfp4) * 1.3495374 up 64x256 Quantized Some(Nvfp4) * 2.0933194 down 256x64 Quantized Some(Nvfp4) * 2.0900264])
-dec.layer[0].moe.norm_weight: Rms(len=256 sum=245.5605143904686 fnv=57f858f1bebf5f71)
+dec.layer[0].moe.experts: Resident(n=5 [gate 64x256 Quantized Some(Nvfp4) * 1.3253094 up 64x256 Quantized Some(Nvfp4) * 2.1884882 down 256x64 Quantized Some(Nvfp4) * 1.4543645; gate 64x256 Quantized Some(Nvfp4) * 0.8520695 up 64x256 Quantized Some(Nvfp4) * 0.8565339 down 256x64 Quantized Some(Nvfp4) * 2.3368769; gate 64x256 Quantized Some(Nvfp4) * 2.365943 up 64x256 Quantized Some(Nvfp4) * 1.0847535 down 256x64 Quantized Some(Nvfp4) * 1.4488631; gate 64x256 Quantized Some(Nvfp4) * 2.9055328 up 64x256 Quantized Some(Nvfp4) * 2.5219817 down 256x64 Quantized Some(Nvfp4) * 2.043229; gate 64x256 Quantized Some(Nvfp4) * 0.79399824 up 64x256 Quantized Some(Nvfp4) * 1.810849 down 256x64 Quantized Some(Nvfp4) * 2.1218743])
+dec.layer[0].moe.norm_weight: Rms(len=256 sum=254.1132351756096 fnv=1e7ea70847e63c33)
 dec.layer[0].moe.activation_counts: len=5
-dec.layer[1].attn.q_proj: 32x256 Quantized Some(Nvfp4) * 0.63074315
-dec.layer[1].attn.k_proj: 16x256 Quantized Some(Nvfp4) * 2.3246212
-dec.layer[1].attn.v_proj: 16x256 Quantized Some(Nvfp4) * 1.628379
-dec.layer[1].attn.o_proj: 256x32 F32 None * 0.8471084
-dec.layer[1].attn.norm_weight: Rms(len=256 sum=253.08598345518112 fnv=7119663a78d177bf)
+dec.layer[1].attn.q_proj: 32x256 Quantized Some(Nvfp4) * 1.5779049
+dec.layer[1].attn.k_proj: 16x256 Quantized Some(Nvfp4) * 1.0147978
+dec.layer[1].attn.v_proj: 16x256 Quantized Some(Nvfp4) * 0.8854029
+dec.layer[1].attn.o_proj: 256x32 F32 None * 1.1247604
+dec.layer[1].attn.norm_weight: Rms(len=256 sum=254.29164654016495 fnv=d6a89cb7cb14adb7)
 dec.layer[1].moe.router: 5x256 F32 None
-dec.layer[1].moe.experts: Resident(n=5 [gate 64x256 Quantized Some(Nvfp4) * 1.3108796 up 64x256 Quantized Some(Nvfp4) * 1.1776689 down 256x64 Quantized Some(Nvfp4) * 2.3661053; gate 64x256 Quantized Some(Nvfp4) * 2.730218 up 64x256 Quantized Some(Nvfp4) * 2.4082599 down 256x64 Quantized Some(Nvfp4) * 0.8041995; gate 64x256 Quantized Some(Nvfp4) * 2.006971 up 64x256 Quantized Some(Nvfp4) * 1.0821023 down 256x64 Quantized Some(Nvfp4) * 1.1792397; gate 64x256 Quantized Some(Nvfp4) * 1.0242349 up 64x256 Quantized Some(Nvfp4) * 1.4498237 down 256x64 Quantized Some(Nvfp4) * 1.2657284; gate 64x256 Quantized Some(Nvfp4) * 2.6360245 up 64x256 Quantized Some(Nvfp4) * 2.8412626 down 256x64 Quantized Some(Nvfp4) * 1.9076667])
-dec.layer[1].moe.norm_weight: Rms(len=256 sum=253.97289299964905 fnv=56c5cae7f354217c)
+dec.layer[1].moe.experts: Resident(n=5 [gate 64x256 Quantized Some(Nvfp4) * 1.6501815 up 64x256 Quantized Some(Nvfp4) * 1.9894649 down 256x64 Quantized Some(Nvfp4) * 1.1297364; gate 64x256 Quantized Some(Nvfp4) * 2.4139578 up 64x256 Quantized Some(Nvfp4) * 2.561168 down 256x64 Quantized Some(Nvfp4) * 1.7998282; gate 64x256 Quantized Some(Nvfp4) * 2.9347537 up 64x256 Quantized Some(Nvfp4) * 1.6766809 down 256x64 Quantized Some(Nvfp4) * 0.74558496; gate 64x256 Quantized Some(Nvfp4) * 1.0824848 up 64x256 Quantized Some(Nvfp4) * 2.1009798 down 256x64 Quantized Some(Nvfp4) * 2.5653207; gate 64x256 Quantized Some(Nvfp4) * 1.6050763 up 64x256 Quantized Some(Nvfp4) * 0.90635514 down 256x64 Quantized Some(Nvfp4) * 2.3717005])
+dec.layer[1].moe.norm_weight: Rms(len=256 sum=255.75426226854324 fnv=0df52608c96ffe24)
 dec.layer[1].moe.activation_counts: len=5

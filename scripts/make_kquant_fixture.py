@@ -118,8 +118,8 @@ def nvfp4(rng, shape: tuple[int, ...], std: float, scales: np.ndarray) -> np.nda
     return raw.reshape(*shape[:-1], -1)
 
 
-def main(out_path: str, kind: str, suppress: list[int], tied: bool, experts: int) -> None:
-    rng = np.random.default_rng(0x0895)
+def main(out_path: str, kind: str, suppress: list[int], tied: bool, experts: int, seed: int) -> None:
+    rng = np.random.default_rng(seed)
 
     def f32(*shape: int, std: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * std).astype(np.float32)
@@ -218,8 +218,14 @@ if __name__ == "__main__":
     args.add_argument("--kind", required=True, choices=[*KINDS, "NVFP4", "F16"])
     args.add_argument("--tied", action="store_true", help="no output.weight")
     args.add_argument("--experts", type=int, default=0, help="route the FFN (NVFP4 only)")
+    # Half of all seeds put some activation within a last bit of a Q8_0
+    # rounding tie, where a host's summation order picks the code and libllama
+    # and frink may part by 1e-4 in KL (#901). The NVFP4 files take the first
+    # seed on which frink's NEON, AVX2 and generic orders agree over the
+    # oracle's 32 steps and libllama's top two are 0.05 apart at each.
+    args.add_argument("--seed", type=lambda s: int(s, 0), default=0x0895)
     args.add_argument("--suppress", default="", help="ids for tokenizer.ggml.suppress_tokens, 3,7")
     a = args.parse_args()
     if a.experts and a.kind != "NVFP4":
         args.error("--experts is written for NVFP4")
-    main(a.out, a.kind, [int(i) for i in a.suppress.split(",") if i], a.tied, a.experts)
+    main(a.out, a.kind, [int(i) for i in a.suppress.split(",") if i], a.tied, a.experts, a.seed)
