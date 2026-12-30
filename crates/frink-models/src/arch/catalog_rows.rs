@@ -595,11 +595,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
              and audio codes built by mtmd; deferred",
     ),
     ArchProfile::deferred("yi-vl", DeferredMultimodal, "Yi vision-language; deferred"),
-    ArchProfile::deferred(
-        "qwen3vlmoe",
-        DeferredMultimodal,
-        "vision-language; deferred",
-    ),
     ArchProfile::deferred("cogvlm", DeferredMultimodal, "vision-language; deferred"),
     ArchProfile::deferred("chameleon", DeferredMultimodal, "multimodal; deferred"),
     ArchProfile::deferred(

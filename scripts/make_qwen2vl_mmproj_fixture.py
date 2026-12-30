@@ -14,8 +14,12 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --projector qwen2.5o              # the refused negative fixture
     ... OUT.gguf --text                            # the qwen2vl text model
     ... OUT.gguf --text-qwen3vl                    # the qwen3vl text model
+    ... OUT.gguf --text-qwen3vlmoe                 # the qwen3vlmoe text model
+    ... OUT.gguf --text-qwen3vlmoe --q8            # the same in Q8_0, 64 wide with 64
+                                                   # wide experts, for Metal
     ... OUT.gguf --text --sections 1,2,1,1 --freq-base 100
     ... OUT.gguf --text-qwen3vl --sections 3,1,1,0 --freq-base 100
+    ... OUT.gguf --text-qwen3vlmoe --sections 3,1,1,0 --freq-base 100 --no-expert-width
                                                    # text models whose sections put
                                                    # bands on the fourth stream
     ... --images DIR                               # small, large, wide, grid, tall, strip and square .ppm
@@ -414,7 +418,21 @@ TEXT_SECTIONS = [2, 2, 2, 0]
 TEXT_FREQ_BASE = 10000.0
 
 
-def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BASE):
+# `qwen3vlmoe`'s experts: five, two a token, narrower than
+# `feed_forward_length` says (40), so an expert sized by either that or its
+# default, 40 / 2 = 20, does not load where the file gives a width.
+N_EXPERT = 5
+N_EXPERT_USED = 2
+N_FF_EXP = 28
+# Weights that do not blow up a small difference in an image's rows. With a
+# router at 1.0 and experts at `rnd`'s 0.25, the Metal encoder's own
+# rounding (tests/mmproj_metal_graphs.rs) moved the logits by 0.043.
+ROUTER_SCALE = 0.5
+EXPERT_SCALE = 0.15
+
+
+def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BASE,
+                       moe=False, q8=False, expert_width=True):
     """`qwen3vl`: `n_deepstack_layers` makes `llama_model_n_embd_inp`
     `n_embd * (1 + 2)`, the width mtmd checks the mmproj's rows
     against (the main merger's 24 and one 24 per deepstack layer).
@@ -423,42 +441,73 @@ def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BAS
     deepstack slice `il + 1` after layer `il`, and after the last layer
     the rows are already reduced to the output ids, so libllama asserts
     `ggml_can_repeat` in `llm_build_qwen3vl` when every layer, the last
-    included, takes a deepstack add."""
-    rnd = rng_for(0x7E53)
+    included, takes a deepstack add.
+
+    `moe` writes `qwen3vlmoe`: the same model with `N_EXPERT` routed
+    experts for the FFN. `expert_width=False` leaves
+    `expert_feed_forward_length` out, which makes an expert
+    `feed_forward_length / expert_used_count` wide."""
+    # The experts' seed: one whose greedy answers, through text and through
+    # images, have no two top logits a build's rounding could swap.
+    rnd = rng_for(482 if moe else 0x7E53)
+    arch = "qwen3vlmoe" if moe else "qwen3vl"
+    n_embd = 64 if q8 else N_EMBD_TEXT
     n_head = 2
-    head_dim = N_EMBD_TEXT // n_head
+    head_dim = n_embd // n_head
     n_ff = 40
-    w = gguf.GGUFWriter(out_path, "qwen3vl")
-    w.add_name("frink-qwen3vl-text-fixture")
+    n_ff_exp = 64 if q8 else N_FF_EXP if expert_width else n_ff // N_EXPERT_USED
+    w = gguf.GGUFWriter(out_path, arch)
+    w.add_name(f"frink-{arch}-text-fixture")
+
+    def mat(name, data):
+        """A weight, in Q8_0 with `q8`."""
+        if q8:
+            kind = gguf.GGMLQuantizationType.Q8_0
+            w.add_tensor(name, gguf.quants.quantize(data, kind), raw_dtype=kind)
+        else:
+            w.add_tensor(name, data)
+
     n_layer = len(DEEPSTACK) + 1
     w.add_block_count(n_layer)
     w.add_context_length(256)
-    w.add_embedding_length(N_EMBD_TEXT)
+    w.add_embedding_length(n_embd)
     w.add_feed_forward_length(n_ff)
     w.add_head_count(n_head)
     w.add_head_count_kv(n_head)
     w.add_layer_norm_rms_eps(1e-6)
     w.add_rope_freq_base(freq_base)
     w.add_rope_dimension_sections(sections)
-    w.add_uint32("qwen3vl.n_deepstack_layers", len(DEEPSTACK))
-    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    w.add_uint32(f"{arch}.n_deepstack_layers", len(DEEPSTACK))
+    if moe:
+        w.add_expert_count(N_EXPERT)
+        w.add_expert_used_count(N_EXPERT_USED)
+        if expert_width:
+            w.add_expert_feed_forward_length(n_ff_exp)
+    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
     add_vocab(w)
 
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+    w.add_tensor("token_embd.weight", rnd(N_VOCAB, n_embd))
     for il in range(n_layer):
         p = f"blk.{il}."
-        w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+        w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(n_embd)).astype(np.float32))
         for m in ("q", "k", "v"):
-            w.add_tensor(p + f"attn_{m}.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT))
+            mat(p + f"attn_{m}.weight", rnd(n_embd, n_embd))
         w.add_tensor(p + "attn_q_norm.weight", (1.0 + rnd(head_dim)).astype(np.float32))
         w.add_tensor(p + "attn_k_norm.weight", (1.0 + rnd(head_dim)).astype(np.float32))
-        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT))
-        w.add_tensor(p + "ffn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
-        w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, N_EMBD_TEXT))
-        w.add_tensor(p + "ffn_up.weight", rnd(n_ff, N_EMBD_TEXT))
-        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD_TEXT, n_ff))
-    w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+        mat(p + "attn_output.weight", rnd(n_embd, n_embd))
+        w.add_tensor(p + "ffn_norm.weight", (1.0 + rnd(n_embd)).astype(np.float32))
+        if moe:
+            # The router wide, so the two chosen experts are far apart.
+            w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, n_embd, scale=ROUTER_SCALE))
+            mat(p + "ffn_gate_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd, scale=EXPERT_SCALE))
+            mat(p + "ffn_up_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd, scale=EXPERT_SCALE))
+            mat(p + "ffn_down_exps.weight", rnd(N_EXPERT, n_embd, n_ff_exp, scale=EXPERT_SCALE))
+        else:
+            w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, n_embd))
+            w.add_tensor(p + "ffn_up.weight", rnd(n_ff, n_embd))
+            w.add_tensor(p + "ffn_down.weight", rnd(n_embd, n_ff))
+    w.add_tensor("output_norm.weight", (1.0 + rnd(n_embd)).astype(np.float32))
+    w.add_tensor("output.weight", rnd(N_VOCAB, n_embd))
     finish(w, out_path)
 
 
@@ -584,6 +633,10 @@ def main(argv):
         rope["freq_base"] = float(argv[argv.index("--freq-base") + 1])
     if "--text" in argv:
         write_text(out, **rope)
+        return
+    if "--text-qwen3vlmoe" in argv:
+        write_qwen3vl_text(out, moe=True, q8="--q8" in argv,
+                           expert_width="--no-expert-width" not in argv, **rope)
         return
     if "--text-qwen3vl" in argv:
         write_qwen3vl_text(out, **rope)

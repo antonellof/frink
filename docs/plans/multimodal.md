@@ -575,6 +575,11 @@ On the M5 Max, against libllama built there at the pin:
 
 The committed goldens are CI's (ADR 0011).
 
+`qwen3vlmoe` (`frink_models::models::qwen3vlmoe`) is `qwen3vl` with
+`qwen3moe`'s routed FFN, one row in `MROPE_READERS` and no code of its own.
+Its two fixtures (`--text-qwen3vlmoe`, one with a band on `e`) match on the
+first token and over 32 steps (worst 1.4e-6).
+
 The divisor is a text-only device: an image row's `t`, `h` and `w`
 differ. Step 4b rotates those rows per stream from the same table.
 
@@ -1247,6 +1252,14 @@ the table shows is the arm64 against x86 spread.
   | `qwen3vl_three` | 6.1e-4 | 3.3e-8 | MATCH |
   | `qwen3vl_three_b5` | 6.1e-4 | 3.3e-8 | MATCH |
   | `qwen3vl_same_adjacent` | 6.6e-4 | 2.7e-8 | MATCH |
+
+  Through the routed `qwen3vlmoe` tower: `qwen3vlmoe_large` 3.3e-4, and
+  `qwen3vlmoe_three_b5` (three images in batches of five) 5.1e-4, tokens
+  MATCH. On Metal 9.9e-3 at worst, with the encoder there too. The
+  fixture's router and experts are drawn small on purpose: with a sharper
+  router the Metal encoder's own rounding moved the logits by 0.043, past
+  `METAL_ENCODER_TOL`. `tests/metal_image_stack.rs` runs a Q8_0 routed tower
+  against the host.
 
   `a_later_image_starts_after_the_earlier_ones_longer_side`: the text
   resumed `nx * ny` or `nx` past each image misses by 0.71 to 1.56 on

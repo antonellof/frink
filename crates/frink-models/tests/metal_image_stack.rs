@@ -40,6 +40,9 @@ const N_LAYER: usize = 4;
 const N_HEAD: usize = 2;
 const HEAD_DIM: usize = N_EMBD / N_HEAD;
 const N_DEEPSTACK: usize = 2;
+/// `qwen3vlmoe_text_tiny`'s count; it picks two of them.
+const N_EXPERT: usize = 5;
+
 /// A prompt: text chunks and image grids (`nx`, `ny`), in order.
 #[derive(Clone, Copy)]
 enum Piece {
@@ -51,12 +54,15 @@ enum Piece {
 /// started on the same test).
 struct Layout {
     test: &'static str,
+    /// `qwen3vlmoe`'s routed FFN in place of the dense one.
+    moe: bool,
     pieces: &'static [Piece],
 }
 
 /// One 4 by 3 image after three text tokens.
 const ONE: Layout = Layout {
     test: "metal_image_rows_through_the_fused_arms_match_the_host",
+    moe: false,
     pieces: &[
         Piece::Text(&[1, 5, 7]),
         Piece::Image(4, 3),
@@ -70,6 +76,7 @@ const ONE: Layout = Layout {
 /// the sum of three (8 + 5 + 5).
 const THREE: Layout = Layout {
     test: "metal_rows_of_several_images_through_the_fused_arms_match_the_host",
+    moe: false,
     pieces: &[
         Piece::Text(&[1, 5, 7]),
         Piece::Image(4, 3),
@@ -78,6 +85,13 @@ const THREE: Layout = Layout {
         Piece::Image(5, 2),
         Piece::Text(&[11, 13]),
     ],
+};
+
+/// [`THREE`]'s prompt through `qwen3vlmoe`: the image rows route.
+const ROUTED: Layout = Layout {
+    test: "metal_image_rows_through_routed_layers_match_the_host",
+    moe: true,
+    pieces: THREE.pieces,
 };
 /// The tokens decoded after the prompt, the same on both engines, so a
 /// near tie at one step cannot part the sequences.
@@ -95,10 +109,11 @@ fn fill(seed: u64, n: usize, scale: f32) -> Vec<f32> {
     common::synthetic_llama::fill(seed, n, scale)
 }
 
-/// The tower: `qwen3vl_text_tiny`'s metadata and vocabulary, at the
-/// shape above.
-fn write_fixture() -> PathBuf {
-    let src = GgufFile::open(common::graph_fixture_path("qwen3vl_text")).unwrap();
+/// The tower: `qwen3vl_text_tiny`'s metadata and vocabulary
+/// (`qwen3vlmoe_text_tiny`'s for a routed one), at the shape above.
+fn write_fixture(moe: bool) -> PathBuf {
+    let arch = if moe { "qwen3vlmoe" } else { "qwen3vl" };
+    let src = GgufFile::open(common::graph_fixture_path(&format!("{arch}_text"))).unwrap();
     let mut md: BTreeMap<String, GgufValue> = src
         .metadata
         .iter()
@@ -106,25 +121,28 @@ fn write_fixture() -> PathBuf {
         .collect();
     let u = |n: usize| GgufValue::U32(n as u32);
     for (k, v) in [
-        ("qwen3vl.block_count", u(N_LAYER)),
-        ("qwen3vl.embedding_length", u(N_EMBD)),
-        ("qwen3vl.feed_forward_length", u(N_FF)),
-        ("qwen3vl.attention.head_count", u(N_HEAD)),
-        ("qwen3vl.attention.head_count_kv", u(N_HEAD)),
-        ("qwen3vl.n_deepstack_layers", u(N_DEEPSTACK)),
+        ("block_count", u(N_LAYER)),
+        ("embedding_length", u(N_EMBD)),
+        ("feed_forward_length", u(N_FF)),
+        ("attention.head_count", u(N_HEAD)),
+        ("attention.head_count_kv", u(N_HEAD)),
+        ("n_deepstack_layers", u(N_DEEPSTACK)),
         // 16 bands over `t h w`: IMROPE interleaves them, so every
         // stream turns some band.
         (
-            "qwen3vl.rope.dimension_sections",
+            "rope.dimension_sections",
             GgufValue::Array(vec![u(6), u(5), u(5), u(0)]),
         ),
     ] {
-        md.insert(k.to_string(), v);
+        md.insert(format!("{arch}.{k}"), v);
     }
     let n_vocab = match &md["tokenizer.ggml.tokens"] {
         GgufValue::Array(tokens) => tokens.len(),
         other => panic!("tokenizer.ggml.tokens is {other:?}"),
     };
+    if moe {
+        md.insert(format!("{arch}.expert_feed_forward_length"), u(N_FF));
+    }
     let mut seed = 0u64;
     let mut tensors: Vec<(String, Vec<u64>, GgmlType, Vec<u8>)> = Vec::new();
     let f32_tensor = |name: String, values: Vec<f32>| {
@@ -132,14 +150,18 @@ fn write_fixture() -> PathBuf {
         let bytes = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         (name, shape, GgmlType::F32, bytes)
     };
-    let mut q8 = |name: String, rows: usize, cols: usize| {
+    // `experts` matrices of `rows` by `cols`; 0 is one, not an expert's.
+    let mut q8 = |name: String, rows: usize, cols: usize, experts: usize| {
+        let all = rows * experts.max(1);
         seed += 1;
-        let w = fill(seed, rows * cols, 1.0 / (cols as f32).sqrt());
+        let w = fill(seed, all * cols, 1.0 / (cols as f32).sqrt());
         let mut bytes = Vec::new();
         for row in w.chunks(cols) {
             frink_quant::encode::encode_row_q8_0(row, &mut bytes).unwrap();
         }
-        (name, vec![cols as u64, rows as u64], GgmlType::Q8_0, bytes)
+        let mut shape = vec![cols as u64, rows as u64];
+        shape.extend((experts > 0).then_some(experts as u64));
+        (name, shape, GgmlType::Q8_0, bytes)
     };
     let norm = |seed: u64, n: usize| {
         fill(1000 + seed, n, 0.2)
@@ -157,7 +179,7 @@ fn write_fixture() -> PathBuf {
             norm(s, N_EMBD),
         ));
         for name in ["attn_q", "attn_k", "attn_v", "attn_output"] {
-            tensors.push(q8(format!("blk.{l}.{name}.weight"), N_EMBD, N_EMBD));
+            tensors.push(q8(format!("blk.{l}.{name}.weight"), N_EMBD, N_EMBD, 0));
         }
         tensors.push(f32_tensor(
             format!("blk.{l}.attn_q_norm.weight"),
@@ -171,12 +193,24 @@ fn write_fixture() -> PathBuf {
             format!("blk.{l}.ffn_norm.weight"),
             norm(s + 3, N_EMBD),
         ));
-        tensors.push(q8(format!("blk.{l}.ffn_gate.weight"), N_FF, N_EMBD));
-        tensors.push(q8(format!("blk.{l}.ffn_up.weight"), N_FF, N_EMBD));
-        tensors.push(q8(format!("blk.{l}.ffn_down.weight"), N_EMBD, N_FF));
+        let (kind, experts) = if moe { ("_exps", N_EXPERT) } else { ("", 0) };
+        for (name, rows, cols) in [
+            ("ffn_gate", N_FF, N_EMBD),
+            ("ffn_up", N_FF, N_EMBD),
+            ("ffn_down", N_EMBD, N_FF),
+        ] {
+            let name = format!("blk.{l}.{name}{kind}.weight");
+            tensors.push(q8(name, rows, cols, experts));
+        }
+        if moe {
+            let router = fill(500 + s, N_EXPERT * N_EMBD, 1.0);
+            let mut t = f32_tensor(format!("blk.{l}.ffn_gate_inp.weight"), router);
+            t.1 = vec![N_EMBD as u64, N_EXPERT as u64];
+            tensors.push(t);
+        }
     }
     tensors.push(f32_tensor("output_norm.weight".into(), norm(99, N_EMBD)));
-    tensors.push(q8("output.weight".into(), n_vocab, N_EMBD));
+    tensors.push(q8("output.weight".into(), n_vocab, N_EMBD, 0));
 
     let plan = tensors
         .iter()
@@ -189,7 +223,7 @@ fn write_fixture() -> PathBuf {
         .collect();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("qwen3vl_wide_q8-{}.gguf", std::process::id()));
+    let path = dir.join(format!("{arch}_wide_q8-{}.gguf", std::process::id()));
     let mut w = GgufWriter::create(std::fs::File::create(&path).unwrap(), &md, plan).unwrap();
     for (name, _, _, bytes) in &tensors {
         w.write_tensor(name, bytes).unwrap();
@@ -314,8 +348,18 @@ fn metal_rows_of_several_images_through_the_fused_arms_match_the_host() {
     against_the_host(&THREE);
 }
 
+/// [`ROUTED`]: `qwen3vlmoe`, whose layers route on the device between the
+/// deepstack adds.
+///
+/// Sabotage: the same as for [`ONE`]; red.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn metal_image_rows_through_routed_layers_match_the_host() {
+    against_the_host(&ROUTED);
+}
+
 fn against_the_host(layout: &Layout) {
-    let path = write_fixture();
+    let path = write_fixture(layout.moe);
     if std::env::var(CHILD).is_ok() {
         common::pin_backend(common::Backend::Cpu);
         let (rows, _) = decode(&load(&path), layout, 16);
