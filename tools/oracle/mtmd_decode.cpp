@@ -42,8 +42,13 @@
 // and V types (`f32`, the default here, or `f16`), `MTMD_FLASH_ATTN=1`
 // leaves flash attention on AUTO, and `MTMD_THREADS=T` sets the thread
 // count, which llama.cpp's answer follows from 512 cells up (ADR 0009,
-// split-KV). The mtmd context is
-// `mtmd_context_params_default()` on the CPU, as tools/oracle/
+// split-KV). `REF_NGL=N` offloads the text model, in a libllama built with
+// a GPU backend, and `MTMD_FEED="<id> ..."` feeds those tokens instead of
+// each step's argmax, so that two builds whose choices part still answer
+// for the same sequence: how docs/plans/qwen4exp.md measures Metal. Such a
+// build at `REF_NGL=0` is no CPU reference: ggml still runs a product of 32
+// rows or more on the GPU. The mtmd context is
+// always `mtmd_context_params_default()` on the CPU, as tools/oracle/
 // mtmd_embd.cpp builds it, so the image rows are the ones the mtmd
 // goldens hold.
 
@@ -57,6 +62,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -104,7 +110,7 @@ int main(int argc, char ** argv) {
     llama_backend_init();
 
     llama_model_params mp = llama_model_default_params();
-    mp.n_gpu_layers = 0;
+    mp.n_gpu_layers = env_int("REF_NGL", 0);
     mp.progress_callback = [](float, void *) { return true; };
     llama_model * model = llama_model_load_from_file(argv[2], mp);
     if (!model) {
@@ -217,6 +223,7 @@ int main(int argc, char ** argv) {
     const float * logits = llama_get_logits_ith(lctx, -1);
     std::vector<std::vector<float>> rows;
     std::vector<llama_token> picked;
+    std::istringstream feed(std::getenv("MTMD_FEED") ? std::getenv("MTMD_FEED") : "");
     llama_batch_ext_ptr one(llama_batch_ext_init(lctx));
     for (int step = 0; step < n_steps; ++step) {
         rows.emplace_back(logits, logits + n_vocab);
@@ -230,8 +237,13 @@ int main(int argc, char ** argv) {
         if (step + 1 == n_steps) {
             break;
         }
+        llama_token next = best;
+        feed >> next;
+        if (feed.fail()) {
+            next = best;
+        }
         llama_batch_ext_clear(one.get());
-        const int32_t idx = llama_batch_ext_add_token(one.get(), 0, best);
+        const int32_t idx = llama_batch_ext_add_token(one.get(), 0, next);
         const llama_pos pos = n_past + step;
         if (idx < 0 || !llama_batch_ext_set_pos(one.get(), idx, &pos) ||
             !llama_batch_ext_set_output_logits(one.get(), idx, true) ||

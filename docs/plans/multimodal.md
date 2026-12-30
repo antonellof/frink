@@ -822,7 +822,8 @@ Refused by name, and why:
 An image prompt skips the response cache (its text carries a marker
 drawn for the request; the prefix cache knows its images by their files,
 see "Images in the prefix cache") and does not draft (a rejected draft is rolled back to a position, and after an image the
-positions run behind the rows), none of which changes its tokens.
+positions run behind the rows; llama.cpp does draft there, a gap listed in
+[`qwen4exp.md`](qwen4exp.md#next)), none of which changes its tokens.
 
 ### Proof
 
