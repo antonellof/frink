@@ -861,7 +861,10 @@ impl ModelConfig {
     /// ordinary dense FFN rather than this model's MoE topology: the
     /// leading-dense prefix, and, where the loader honours the
     /// interleave step (`crate::moe_interleave`, `llama4.cpp:64`), a
-    /// layer with `(il + 1) % step != 0`.
+    /// layer with `(il + 1) % step != 0`. Not the layers a file makes
+    /// dense by leaving their router out (`jamba`, `hy_v3`): those the
+    /// loader reads off the tensors
+    /// (`crate::moe_interleave::dense_by_router_absence`).
     pub fn layer_is_dense(&self, layer_idx: usize) -> bool {
         layer_idx < self.n_dense_leading_layers
             || self
