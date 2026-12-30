@@ -180,6 +180,8 @@ pub(crate) struct AppState {
     /// The keys a request must present one of, the same ring
     /// [`limits::require_api_key`] checks. `None`: no key is needed.
     pub(crate) api_keys: Option<Arc<api_keys::KeyRing>>,
+    /// The coding agents of a server started with `--agent-dir`.
+    pub(crate) agents: Option<Arc<agent_sessions::AgentSessions>>,
 }
 
 /// How long a memory reading is served before it is taken again.

@@ -36,6 +36,11 @@
 
 mod activate;
 mod admin;
+#[cfg(unix)]
+mod agent_sessions;
+#[cfg(not(unix))]
+#[path = "agent_sessions/elsewhere.rs"]
+mod agent_sessions;
 pub mod agents;
 mod answer_tokens;
 mod anthropic;
@@ -126,6 +131,7 @@ mod served_model;
 mod server_draft;
 mod serving;
 mod session;
+mod shutdown;
 mod slots;
 mod srvlog;
 mod sse;

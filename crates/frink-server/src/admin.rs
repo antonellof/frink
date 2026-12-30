@@ -52,7 +52,7 @@ pub(crate) use discover::{discover, model_dirs, Discovered};
 use crate::tasks::{Task, TaskGuard};
 use crate::{ActiveModel, AppState};
 
-fn json_error(status: StatusCode, message: &str, kind: &str) -> Response {
+pub(crate) fn json_error(status: StatusCode, message: &str, kind: &str) -> Response {
     (
         status,
         Json(serde_json::json!({"error": {"message": message, "type": kind}})),

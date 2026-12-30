@@ -14,6 +14,7 @@ Look something up here. To learn how to do something, start from the
 | The Anthropic, Responses or llama.cpp routes | [Other text routes](text-routes.md) |
 | Embeddings, reranking and scores | [Embeddings and reranking](embeddings.md) |
 | How to load a model, cancel a request or read metrics | [Managing the server](managing.md) |
+| How a page runs a coding agent, and what that allows | [Agent sessions](agent-sessions.md) |
 | What an error means | [Errors](errors.md) |
 | An environment variable | [Environment variables](environment.md) |
 | Whether a model runs | [Supported models](models.md) |

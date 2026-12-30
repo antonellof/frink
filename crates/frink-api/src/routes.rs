@@ -202,6 +202,20 @@ pub const ADMIN_HOST: &str = "/admin/host";
 /// changes, as server-sent events.
 pub const ADMIN_EXPERTS: &str = "/admin/experts";
 
+/// Coding agents the server runs for Studio: `GET` lists the sessions, `POST`
+/// starts one. Off unless the server was started with `--agent-dir`.
+pub const ADMIN_AGENT_SESSIONS: &str = "/admin/agents/sessions";
+/// One session's history, then what is added to it, as server-sent events.
+pub const ADMIN_AGENT_EVENTS: &str = "/admin/agents/sessions/{session_id}/events";
+/// A message to the agent. It starts the program again when it has ended.
+pub const ADMIN_AGENT_MESSAGE: &str = "/admin/agents/sessions/{session_id}/message";
+/// Yes or no to one question.
+pub const ADMIN_AGENT_ANSWER: &str = "/admin/agents/sessions/{session_id}/answer";
+/// Ends the turn, or the program when it is idle.
+pub const ADMIN_AGENT_STOP: &str = "/admin/agents/sessions/{session_id}/stop";
+/// Removes an ended session's own folder.
+pub const ADMIN_AGENT_DELETE: &str = "/admin/agents/sessions/{session_id}/delete";
+
 /// Counters, uptime, and the recent-request ring buffer.
 pub const ADMIN_STATS: &str = "/admin/stats";
 
@@ -333,6 +347,7 @@ pub const ALL: &[&str] = &[
     ADMIN_TASKS,
     ADMIN_HOST,
     ADMIN_EXPERTS,
+    ADMIN_AGENT_SESSIONS,
     ADMIN_STATS,
     V1_RESPONSES,
     V1_STATS,

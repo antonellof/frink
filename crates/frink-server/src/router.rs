@@ -32,7 +32,7 @@ use super::*;
 /// `/health` is deliberately NOT here. It is the one route that must
 /// stay reachable without a key, and it is registered separately for
 /// that reason.
-pub(crate) fn protected_routes() -> Router<Arc<AppState>> {
+pub(crate) fn protected_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     use frink_api::routes;
 
     Router::new()
@@ -142,6 +142,7 @@ pub(crate) fn protected_routes() -> Router<Arc<AppState>> {
         // the same key gate as the endpoint that generated the text it
         // stores. Routes and store both live in `conversations`.
         .merge(conversations::router())
+        .merge(agent_sessions::routes(state))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BYTES))
 }
 

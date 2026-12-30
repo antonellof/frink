@@ -1,6 +1,7 @@
 //! From the command line to a listening server.
 
 use super::*;
+use shutdown::shutdown_signal;
 
 /// The `/admin/models` id of the checkpoint `FRINK_MODEL_PATH` names,
 /// when discovery finds it. Matching on the resolved path rather than
@@ -66,43 +67,6 @@ pub(crate) fn announce_ready(addr: SocketAddr, scheme: &str) {
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "{}", ready.to_line());
     let _ = stdout.flush();
-}
-
-/// Resolves when the server should stop serving.
-///
-/// Stdin-close is the one orphan-prevention mechanism that behaves
-/// identically on macOS, Windows and Linux and survives a parent that
-/// dies rather than exiting cleanly: the kernel closes the pipe either
-/// way. The POSIX alternative -- a signal handler plus an exit hook plus
-/// a reaper -- has no Windows equivalent at all, since there is no
-/// SIGTERM there.
-///
-/// When disabled this future never resolves, which is exactly the
-/// previous behaviour: serve until the process is stopped externally.
-pub(crate) async fn shutdown_signal(exit_on_stdin_close: bool) {
-    if !exit_on_stdin_close {
-        std::future::pending::<()>().await;
-        return;
-    }
-    let _ = tokio::task::spawn_blocking(|| {
-        use std::io::Read;
-        let mut sink = [0u8; 256];
-        let mut stdin = std::io::stdin().lock();
-        loop {
-            match stdin.read(&mut sink) {
-                // EOF: the parent is gone, or closed the pipe.
-                Ok(0) => break,
-                // Input on stdin is not a protocol here; drain it.
-                Ok(_) => continue,
-                Err(e) => {
-                    tracing::warn!("stdin read failed ({e}); treating it as closed");
-                    break;
-                }
-            }
-        }
-    })
-    .await;
-    tracing::info!("stdin closed; shutting down");
 }
 
 /// Tokio worker threads. The default is one per logical core, which on a
@@ -190,6 +154,7 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     journal::install_panic_hook(journal.clone());
 
     let mcp_config_path = args.mcp_config.clone();
+    let agent_dirs = args.agent_dir.clone();
     let exit_on_stdin_close = args.exit_on_stdin_close
         || std::env::var("FRINK_EXIT_ON_STDIN_CLOSE")
             .map(|v| v == "1")
@@ -204,7 +169,7 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
         .worker_threads(tokio_worker_threads())
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run(mcp_config_path, exit_on_stdin_close));
+    let result = runtime.block_on(run(mcp_config_path, agent_dirs, exit_on_stdin_close));
 
     // The process ends here without dropping its model.
     frink_models::expert_profile::write_all();
@@ -226,6 +191,7 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
 
 pub(crate) async fn run(
     mcp_config_path: Option<PathBuf>,
+    agent_dirs: Vec<PathBuf>,
     exit_on_stdin_close: bool,
 ) -> anyhow::Result<()> {
     // `try_init`, not `init`. As a library this runs inside a process
@@ -255,6 +221,12 @@ pub(crate) async fn run(
         security::check_bind_authorization(&addr, api_keys.is_some(), allow_unauthenticated_remote)
     {
         anyhow::bail!(msg);
+    }
+
+    let agents = agent_sessions::from_startup(&agent_dirs, &addr, api_keys.clone())
+        .map_err(anyhow::Error::msg)?;
+    if let Some(agents) = &agents {
+        agent_sessions::end_at_signal(agents)?;
     }
 
     // Loaded before the generation model, so a bad path fails the
@@ -842,6 +814,7 @@ pub(crate) async fn run(
         detection,
     );
     state.api_keys = api_keys.clone();
+    state.agents = agents.clone();
     let state = Arc::new(state);
 
     // Paths come from `frink_api::routes` rather than string literals
@@ -855,7 +828,7 @@ pub(crate) async fn run(
     // is nothing to mount here and `/` stays a 404.
     let public = Router::new().route(routes::HEALTH, get(health));
 
-    let mut protected = protected_routes();
+    let mut protected = protected_routes(&state);
 
     // Both off by default; set the corresponding env var to enable.
     // route_layer (not layer) so these apply only to the routes above,
@@ -910,6 +883,7 @@ pub(crate) async fn run(
                 // this API needs POST and a bearer token. Same
                 // consequence if it is missing.
                 axum::http::HeaderName::from_static("last-event-id"),
+                axum::http::HeaderName::from_static(frink_api::agents::AGENT_SECRET_HEADER),
             ]);
         protected = protected.route_layer(cors);
     }
@@ -985,12 +959,18 @@ pub(crate) async fn run(
             crate::srvlog::srv("model loaded");
             crate::srvlog::srv(&format!("listening on http://{bound}"));
             announce_ready(bound, "http");
+            if let Some(agents) = &agents {
+                agents.listen(bound);
+            }
             axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     shutdown_signal(exit_on_stdin_close).await;
                     // It waits for open answers, and these have no end of
                     // their own.
                     watchers.close();
+                    if let Some(agents) = agents {
+                        agents.close().await;
+                    }
                 })
                 .await?;
         }

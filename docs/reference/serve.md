@@ -139,6 +139,7 @@ have on [`frink run`](run.md#speculative-decoding):
 | `--slots` / `--no-slots` | Whether `GET /slots` answers | on |
 | `--slot-save-path` DIR | Lets [`/slots`](managing.md#saved-prompts) write prompts here and read them back | off |
 | `--spm-infill` | Puts the suffix first in `/infill` | |
+| `--agent-dir` DIR | Lets a page run coding agents in this folder and below, see [Agent sessions](agent-sessions.md). Several times for several folders | off |
 | `--exit-on-stdin-close` | Stops when the program that started it goes away | |
 | `--allow-multiple-instances` | Starts beside another Frink that holds a model | |
 

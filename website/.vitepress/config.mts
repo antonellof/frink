@@ -134,6 +134,7 @@ const reference: DefaultTheme.SidebarItem[] = [
       { text: "frink run", link: "/reference/run" },
       { text: "frink serve", link: "/reference/serve" },
       { text: "frink start", link: "/reference/start" },
+      { text: "Agent sessions", link: "/reference/agent-sessions" },
       { text: "Tools", link: "/reference/tools" },
     ],
   },

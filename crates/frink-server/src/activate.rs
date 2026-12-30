@@ -459,6 +459,7 @@ pub(crate) fn build_app_state(
         expert_watchers: Default::default(),
         // `run` sets the server's, read before the model loads.
         api_keys: None,
+        agents: None,
     }
 }
 

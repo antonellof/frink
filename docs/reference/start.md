@@ -12,7 +12,8 @@ The guide is [Agents and editors](../AGENTS_COOKBOOK.md).
 frink start <claude|pi|opencode|codex> [options] [-- <the agent's arguments>]
 ```
 
-Run it in the project's folder.
+Run it in the project's folder. To have the server run an agent for a web page instead,
+see [Agent sessions](agent-sessions.md).
 
 ## Options
 

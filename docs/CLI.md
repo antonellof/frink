@@ -1337,6 +1337,19 @@ a table and pure functions in `frink_server::agents`: an agent is one entry.
 standalone `frink-server` are the same server and parse identical
 arguments.
 
+### Agent sessions
+
+`--agent-dir DIR`, repeatable, lets a page run coding agents in that folder and
+below it. It is frink's own flag: llama.cpp has `--agent`, which is something
+else. Without it the routes are a 404. With it the server listens on loopback
+only and prints a link with a secret to its terminal.
+[The reference page](reference/agent-sessions.md) has the rules and the limits.
+
+The code is `frink_server::agent_sessions`. An agent is one implementation of
+its `Protocol` trait, in its own file, that turns lines into events and holds no
+process and no clock; which calls need an answer, the deadlines and the bounds
+are the same for all.
+
 ### LoRA adapters
 
 `--lora adapter.gguf` and `--lora-scaled adapter.gguf:0.5` load the

@@ -46,9 +46,10 @@ pub(crate) async fn require_api_key(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let known = presented_key(req.headers()).and_then(|key| keys.cap_of(key));
+    let known = presented_key(req.headers())
+        .is_some_and(|key| keys.cap_of(key).is_some() || (for_guests(&req) && keys.is_guest(key)));
 
-    if known.is_some() {
+    if known {
         next.run(req).await
     } else {
         (
@@ -57,6 +58,16 @@ pub(crate) async fn require_api_key(
         )
             .into_response()
     }
+}
+
+/// All that a coding agent which this server runs asks of it. Its word
+/// ([`crate::api_keys::Guest`]) opens nothing else.
+fn for_guests(req: &Request<Body>) -> bool {
+    use axum::http::Method;
+    use frink_api::routes;
+    let asked = (req.method(), req.uri().path());
+    asked == (&Method::POST, routes::V1_CHAT_COMPLETIONS)
+        || asked == (&Method::GET, routes::V1_MODELS)
 }
 
 struct Bucket {

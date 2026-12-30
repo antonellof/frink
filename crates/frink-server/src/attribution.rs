@@ -92,11 +92,12 @@ pub(crate) struct Attribution {
 impl Attribution {
     /// What `headers` say, with the limit the server sets on their key.
     pub(crate) fn of(state: &crate::AppState, headers: &HeaderMap) -> Self {
-        let cap = state.api_keys.as_ref().and_then(|keys| {
-            // No key gets here unaccepted: `limits::require_api_key`
-            // runs first, off this same ring.
-            crate::limits::presented_key(headers).and_then(|key| keys.cap_of(key))
-        });
+        // `limits::require_api_key` has let the request in, off this same
+        // ring: with one of the server's keys, or with a guest's word.
+        let cap = state
+            .api_keys
+            .as_ref()
+            .map(|keys| keys.limit_of(crate::limits::presented_key(headers)));
         Attribution {
             priority_cap: cap.unwrap_or_default(),
             ..Self::from_headers(headers)
