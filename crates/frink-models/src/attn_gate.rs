@@ -36,8 +36,8 @@
 //! the moved pin it is FIFTEEN of 155, and the nine new ones all
 //! landed upstream in one six-week window -- `bailingmoe3`,
 //! `dots3note`, `hrm-text`, `hy-v4`, `kimi-k3`, `minimax-01`,
-//! `muse-glimmer`, `qwen4exp`, `spark2-5`. Every one of the nine is a
-//! refusal today (`capability::NORM_ROPE_TRIAGED` /
+//! `muse-glimmer`, `qwen4exp`, `spark2-5`. Every one of the nine was a
+//! refusal then (`capability::NORM_ROPE_TRIAGED` /
 //! `NEOX_ROPE_TRIAGED` / the `dedicated` rows), and `spark2_5` is the
 //! cheapest row in the tree because it needs ONE line of the table
 //! below: sigmoid, per head, required, `src/models/spark2-5.cpp:41,

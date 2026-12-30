@@ -13,7 +13,7 @@ use frink_core::host_memory::{available_bytes, FIT_HEADROOM_BYTES};
 use frink_gguf::ShardedGguf;
 
 use crate::loader::is_streamable_expert;
-use crate::models::deepseek41::is_read_by_row;
+use crate::row_table::is_read_by_row;
 
 /// The cache under `FRINK_SSD_STREAMING=1` with no size given, and the
 /// least the automatic choice takes: one too small to hold a decode
@@ -29,8 +29,8 @@ pub struct Weights {
 }
 
 impl Weights {
-    /// Every shard of `file`, less what is never loaded: `deepseek41`'s
-    /// Engram table, hundreds of gigabytes read from disk by the row.
+    /// Every shard of `file`, less what is never loaded: the n-gram
+    /// table, up to hundreds of gigabytes read from disk by the row.
     pub fn of(file: &ShardedGguf) -> Self {
         let mut w = Weights {
             total: 0,

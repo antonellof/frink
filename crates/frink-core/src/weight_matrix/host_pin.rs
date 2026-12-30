@@ -41,7 +41,8 @@ thread_local! {
 ///
 /// Only gates read on the calling thread see it, so a path that picks
 /// its backend from inside a rayon task is not held by this. A step
-/// moved to a worker keeps it (`crate::par`'s `Carry`).
+/// moved to a worker and the branches of a join keep it (`crate::par`'s
+/// `Carry`).
 #[must_use = "the thread is on the host only while this lives"]
 pub struct HostScope {
     previous: bool,

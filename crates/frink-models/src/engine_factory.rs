@@ -16,6 +16,7 @@ use crate::mla_gguf_loader;
 use crate::models::deepseek4::{is_deepseek4_arch, Deepseek4Engine, DEEPSEEK4_ARCH};
 use crate::models::inkling2::Inkling2Engine;
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
+use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
 use thiserror::Error;
 
 /// Why a GGUF cannot be served by the currently compiled engine set.
@@ -54,6 +55,9 @@ pub enum SelectedEngineKind {
     /// Mistral 5 (`nemochonk`): three residual streams, gated delta
     /// products beside indexed attention, latent experts; host only.
     Nemochonk,
+    /// Qwen4 (`qwen4exp`): Qwen3.5's layers under gated residual
+    /// streams, block-sparse attention and an n-gram table; host only.
+    Qwen4exp,
 }
 
 /// Resolve which engine kind a GGUF `general.architecture` should use.
@@ -76,6 +80,7 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
         ArchPath::DedicatedOnly { .. } if arch == NEMOCHONK_ARCH => {
             Ok(SelectedEngineKind::Nemochonk)
         }
+        ArchPath::DedicatedOnly { .. } if arch == QWEN4EXP_ARCH => Ok(SelectedEngineKind::Qwen4exp),
         ArchPath::DedicatedOnly { reason } => match profile.family {
             DecoderFamily::Dedicated => Ok(SelectedEngineKind::DedicatedStack),
             DecoderFamily::Mla => Ok(SelectedEngineKind::Mla),
@@ -125,6 +130,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_nemochonk_engine_from_path / ServedEngine::Nemochonk — not generic Decoder",
         )),
+        SelectedEngineKind::Qwen4exp => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_qwen4exp_engine_from_path / ServedEngine::Qwen4exp — not generic Decoder",
+        )),
         SelectedEngineKind::RecurrentHybrid => {
             let _ = crate::recurrent_engine::RecurrentEngine::reject(arch);
             let _ = crate::hybrid_engine::HybridEngine::reject(arch);
@@ -156,6 +165,7 @@ pub enum ServedEngine {
     Inkling2(Box<Inkling2Engine>),
     Deepseek4(Box<Deepseek4Engine>),
     Nemochonk(Box<NemochonkEngine>),
+    Qwen4exp(Box<Qwen4expEngine>),
 }
 
 impl ServedEngine {
@@ -169,6 +179,7 @@ impl ServedEngine {
             Self::Inkling2(e) => Engine::vocab_size(e.as_ref()),
             Self::Deepseek4(e) => Engine::vocab_size(e.as_ref()),
             Self::Nemochonk(e) => Engine::vocab_size(e.as_ref()),
+            Self::Qwen4exp(e) => Engine::vocab_size(e.as_ref()),
         }
     }
 }
@@ -193,6 +204,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not MLA",
                     SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not MLA",
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not MLA",
+                    SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not MLA",
                     SelectedEngineKind::Mla => unreachable!(),
                 },
             ));
@@ -249,7 +261,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    is_deepseek4_arch(arch) || arch == NEMOCHONK_ARCH
+    is_deepseek4_arch(arch) || [NEMOCHONK_ARCH, QWEN4EXP_ARCH].contains(&arch)
 }
 
 fn is_gemma4_arch(arch: &str) -> bool {
@@ -282,6 +294,7 @@ pub fn load_glm52_engine_from_path(path: &std::path::Path) -> Result<ServedEngin
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not GLM DSA",
                     SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not GLM DSA",
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not GLM DSA",
+                    SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not GLM DSA",
                     SelectedEngineKind::DedicatedStack => unreachable!(),
                 },
             ));
@@ -329,6 +342,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not Gemma4",
                     SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not Gemma4",
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not Gemma4",
+                    SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not Gemma4",
                     SelectedEngineKind::Gemma4 => unreachable!(),
                 },
             ));
@@ -412,6 +426,23 @@ pub fn load_nemochonk_engine_from_path(
     engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
         .map_err(|e| LoadError::UnsupportedFeature(NEMOCHONK_ARCH.to_string(), e))?;
     Ok(ServedEngine::Nemochonk(Box::new(engine)))
+}
+
+/// Open a `qwen4exp` GGUF and build [`ServedEngine::Qwen4exp`], its
+/// routed experts streamed through a store of `expert_cache_bytes` when
+/// given.
+pub fn load_qwen4exp_engine_from_path(
+    path: &std::path::Path,
+    expert_cache_bytes: Option<u64>,
+) -> Result<ServedEngine, LoadError> {
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let mut engine = crate::models::qwen4exp::load_qwen4exp_engine(&file, expert_cache_bytes)?;
+    engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype("Qwen4", types))
+        .map_err(|e| LoadError::UnsupportedFeature(QWEN4EXP_ARCH.to_string(), e))?;
+    engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
+        .map_err(|e| LoadError::UnsupportedFeature(QWEN4EXP_ARCH.to_string(), e))?;
+    Ok(ServedEngine::Qwen4exp(Box::new(engine)))
 }
 
 #[cfg(test)]

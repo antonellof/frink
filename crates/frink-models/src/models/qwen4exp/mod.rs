@@ -1,0 +1,278 @@
+//! `qwen4exp` (Qwen4-35B-A3B): `src/models/qwen4exp.cpp` at the pin
+//! (`447c7e64`), as a text model on its own engine, on the host CPU.
+//!
+//! The layers are Qwen3.5's (a gated delta net on most, full attention on
+//! the rest, routed experts beside a gated shared one), and three things
+//! no decoder body here has a form of:
+//!
+//! - several residual streams in place of every layer norm, reduced to
+//!   one vector in front of each sublayer by a gate per stream AND
+//!   element, and written back with one weight per stream ([`hc`]);
+//! - on the full-attention layers, an indexer that keeps the best blocks
+//!   of `attention.compress_ratios` positions, scored by one pooled key a
+//!   block ([`index`], QSA);
+//! - on one layer, what a hashed n-gram table holds for the last tokens
+//!   ([`ple`], PLE).
+//!
+//! One module per part, the layer walk in [`graph`], the keys and tensors
+//! in [`load`]. The delta net is [`crate::gdn`]'s, the experts
+//! [`crate::routed_batch`]'s, the table [`crate::row_table`]'s.
+//!
+//! Plan, evidence and what is refused: `docs/plans/qwen4exp.md`.
+
+mod attend;
+mod ffn;
+mod graph;
+mod hc;
+mod index;
+mod load;
+mod ple;
+#[cfg(test)]
+mod tests;
+
+use frink_core::attention::{AttnGraph, FlashAttn};
+use frink_core::kernel_registry as reg;
+use frink_core::kv_store::KvDtype;
+use frink_core::recurrent_state::RecurrentState;
+use frink_core::weight_matrix::{HostScope, WeightMatrix};
+
+use crate::decoder::ExpertBacking;
+use crate::engine::Engine;
+use crate::gdn::Gdn;
+use crate::models::deepseek4::graph::N_UBATCH;
+
+pub use load::load_qwen4exp_engine;
+
+/// The architecture this engine serves.
+pub const QWEN4EXP_ARCH: &str = "qwen4exp";
+
+/// `qwen4exp.*` as `load_arch_hparams` (`:47-233`) and the common loader
+/// read it.
+#[derive(Debug, Clone)]
+pub struct Qwen4expHparams {
+    /// The trunk, without the MTP block.
+    pub n_layer: usize,
+    pub n_embd: usize,
+    pub n_vocab: usize,
+    pub rms_eps: f32,
+    /// `hyper_connection.count`: the residual streams.
+    pub streams: usize,
+    /// `hyper_connection.low_rank`.
+    pub low_rank: usize,
+    pub n_head: usize,
+    pub n_head_kv: usize,
+    pub head_dim: usize,
+    pub rope: Rope,
+    pub index_heads: usize,
+    pub index_head_dim: usize,
+    /// `attention.indexer.top_k / compress ratio`: the blocks kept.
+    pub index_blocks: usize,
+    /// 0 without experts, and then `ffn` is the width of the dense layers.
+    pub n_expert: usize,
+    pub n_expert_used: usize,
+    /// One entry per trunk layer.
+    pub layers: Vec<LayerKind>,
+}
+
+/// A layer's token mixer, as the header states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    /// The gated delta net.
+    Linear,
+    /// Attention over every position, or with `block` over the kept
+    /// blocks of that many and the unfinished one.
+    Full { block: Option<usize> },
+}
+
+/// The rotation of the attention's queries and keys and the indexer's:
+/// IMROPE on text positions ([`crate::mrope`]).
+#[derive(Debug, Clone)]
+pub struct Rope {
+    pub theta: f32,
+    pub n_rot: usize,
+    /// `None` when no band sits on the fourth stream.
+    pub divisors: Option<Vec<f32>>,
+}
+
+/// A layer's token mixer.
+pub enum Mixer {
+    Linear(Box<Gdn>),
+    Full(Box<attend::Attention>),
+}
+
+/// One layer's tensors.
+pub struct Qwen4expLayer {
+    pub hc_attn: hc::Site,
+    pub mixer: Mixer,
+    pub hc_ffn: hc::Site,
+    pub ffn: ffn::Ffn,
+}
+
+pub struct Qwen4expWeights {
+    pub tok_embd: WeightMatrix,
+    pub layers: Vec<Qwen4expLayer>,
+    pub ple: Option<ple::Ple>,
+    /// `output_hc_*`: the output's norm.
+    pub head: hc::Reduce,
+    /// `None` when the file has no `output.weight`: the embedding.
+    pub output: Option<WeightMatrix>,
+}
+
+/// The Qwen4 engine.
+pub struct Qwen4expEngine {
+    pub hp: Qwen4expHparams,
+    pub weights: Qwen4expWeights,
+    /// The K, V and indexer-key element width (`--ctk`, f16 by default
+    /// as upstream). The recurrent states are f32 whatever it is.
+    pub kv_dtype: KvDtype,
+    /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
+    pub flash_attn: FlashAttn,
+}
+
+/// One layer's history.
+enum LayerState {
+    Linear(RecurrentState),
+    Full(attend::LayerCache),
+}
+
+/// One sequence's history.
+pub struct Qwen4expState {
+    n_past: usize,
+    layers: Vec<LayerState>,
+    ple: Option<ple::PleState>,
+}
+
+impl Qwen4expEngine {
+    /// The attention graph of a ubatch of `n_tokens`.
+    pub(crate) fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
+        self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
+    }
+
+    fn routed(&self) -> impl Iterator<Item = &crate::decoder::MoeWeights> {
+        self.weights.layers.iter().filter_map(|l| l.ffn.routed())
+    }
+
+    /// The bytes of every routed expert.
+    pub fn routed_expert_bytes(&self) -> usize {
+        self.routed()
+            .flat_map(|m| (0..self.hp.n_expert).map(|e| m.expert_bytes(e)))
+            .sum()
+    }
+
+    /// The store the routed experts stream through, when they do.
+    pub fn expert_store(
+        &self,
+    ) -> Option<&frink_core::expert_store::ExpertStore<crate::loader::GgufExpertSource>> {
+        self.routed().find_map(|m| match &m.experts {
+            ExpertBacking::Stored { store, .. } => Some(store.as_ref()),
+            ExpertBacking::Resident(_) => None,
+        })
+    }
+
+    /// Rows of the n-gram table read from disk so far, `None` when the
+    /// file has none.
+    pub fn table_rows_read(&self) -> Option<u64> {
+        self.weights.ple.as_ref().map(|p| p.table.rows_read())
+    }
+
+    fn output(&self) -> &WeightMatrix {
+        self.weights
+            .output
+            .as_ref()
+            .unwrap_or(&self.weights.tok_embd)
+    }
+
+    /// Resolves every kernel the engine will take, before the registry is
+    /// sealed. Call under a [`HostScope`]: the engine runs nowhere else.
+    fn probe_kernels(&self) {
+        if !reg::enabled() {
+            return;
+        }
+        let w = &self.weights;
+        w.tok_embd.probe_kernels("token_embd");
+        self.output().probe_kernels("output");
+        let mut matrices = w.head.matrices();
+        for l in &w.layers {
+            matrices.extend(l.hc_attn.matrices());
+            matrices.extend(l.mixer.matrices());
+            matrices.extend(l.hc_ffn.matrices());
+            matrices.extend(l.ffn.matrices());
+        }
+        matrices.extend(w.ple.iter().flat_map(|p| p.matrices()));
+        for (m, role) in matrices {
+            m.probe_kernels(role);
+        }
+    }
+}
+
+impl Mixer {
+    fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
+        match self {
+            Mixer::Full(a) => a.matrices(),
+            Mixer::Linear(g) => vec![
+                (&g.qkv, "attn_qkv"),
+                (&g.z_proj, "attn_gate"),
+                (&g.beta_alpha.beta, "ssm_beta"),
+                (&g.beta_alpha.alpha, "ssm_alpha"),
+                (&g.out_proj, "ssm_out"),
+            ],
+        }
+    }
+}
+
+impl Engine for Qwen4expEngine {
+    type State = Qwen4expState;
+
+    fn new_state(&self) -> Qwen4expState {
+        Qwen4expState {
+            n_past: 0,
+            layers: self
+                .weights
+                .layers
+                .iter()
+                .map(|l| match &l.mixer {
+                    Mixer::Linear(g) => LayerState::Linear(g.zero_state()),
+                    Mixer::Full(_) => LayerState::Full(attend::LayerCache::new(self.kv_dtype)),
+                })
+                .collect(),
+            ple: self.weights.ple.as_ref().map(|p| p.zero_state()),
+        }
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.hp.n_vocab
+    }
+
+    fn widest_layer_macs(&self) -> Option<usize> {
+        self.weights
+            .layers
+            .iter()
+            .flat_map(|l| l.mixer.matrices())
+            .map(|(m, _)| m.rows() * m.cols())
+            .max()
+    }
+
+    fn forward_token_on_worker(
+        &self,
+        token_id: usize,
+        pos: usize,
+        state: &mut Qwen4expState,
+    ) -> Vec<f32> {
+        let _host = HostScope::new();
+        graph::forward(self, &[token_id], pos, state, true)
+    }
+
+    /// The prompt in llama.cpp's ubatches.
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Qwen4expState) -> Vec<f32> {
+        let _host = HostScope::new();
+        let n_chunks = tokens.len().div_ceil(N_UBATCH);
+        let mut last = Vec::new();
+        for (i, chunk) in tokens.chunks(N_UBATCH).enumerate() {
+            let pos = start_pos + i * N_UBATCH;
+            last = frink_core::par::decode_step(self.widest_layer_macs(), || {
+                graph::forward(self, chunk, pos, state, i + 1 == n_chunks)
+            });
+        }
+        last
+    }
+}

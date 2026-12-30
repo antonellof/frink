@@ -1,7 +1,7 @@
 //! The lightning indexer's two halves as `ggml_lightning_indexer` and
 //! `ggml_top_k` compute them: a score per cached key, and the keys kept.
-//! DeepSeek-V4 and V4.1 score compressed blocks with it, NemoChonk
-//! positions.
+//! DeepSeek-V4 and V4.1 score compressed blocks with it, Qwen4 blocks of
+//! pooled keys, NemoChonk positions.
 
 use frink_core::ggml_f32::{running_sum, vec_dot};
 use frink_core::kv_store::KvBuf;

@@ -28,6 +28,8 @@ become ADRs and the plan is deleted; git history is the archive
 - **[`nemochonk.md`](nemochonk.md)**, Mistral 5 on its own engine (#885,
   #538, #406): the graph, how it is held to libllama, and what running
   Flash takes.
+- **[`qwen4exp.md`](qwen4exp.md)**, Qwen4 on its own engine (#1086): the
+  graph, how it is held to libllama, and the Metal, MTP and image steps left.
 - **[`amd.md`](amd.md)**, ROCm on RDNA and CDNA, the Ryzen AI NPU spike,
   and Vulkan for every Radeon (#494).
 - **[`multimodal.md`](multimodal.md)**, image input through an mmproj

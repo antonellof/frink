@@ -20,6 +20,7 @@ pub mod iq_encode;
 pub mod mmproj;
 pub mod nemochonk;
 pub mod quant_encode;
+pub mod qwen4exp;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;
 #[allow(unused_imports)]

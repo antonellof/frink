@@ -91,7 +91,7 @@ Up to four answers are written at the same time, and instructions they have in c
 kept once. [Many clients](guide/many-clients.md) explains the choice.
 
 Some models have an engine of their own and are always served one at a time: DeepSeek V2 to
-V4.1, Gemma 4, GLM-5.2, Inkling 2 and Mistral 5.
+V4.1, Gemma 4, GLM-5.2, Inkling 2, Mistral 5 and Qwen4.
 
 ## Free the memory for a while
 

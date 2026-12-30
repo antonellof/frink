@@ -25,8 +25,7 @@ impl Gdn {
         rms_eps: f32,
         ffn: &LayerFfnParts<'a>,
     ) -> Option<frink_metal::gdn_prefill::PrefillGdnLayer<'a>> {
-        // One epsilon for the norms and the l2 norms (`crate::gdn_l2_eps`).
-        if !self.h.l2_eps.device_agrees(rms_eps) {
+        if !self.h.device_agrees(rms_eps) {
             return None;
         }
         let BetaAlpha { beta, alpha } = &self.beta_alpha;
@@ -133,6 +132,7 @@ mod tests {
             n_v_heads: 4,
             map: HeadMap::Grouped,
             l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+            out_gate: crate::gdn_out_gate::OutGate::Silu,
         };
         let (n_embd, ffn_dim, branch_w, rows) = (256usize, 512usize, 384usize, 40usize);
         let eps = 1e-6f32;

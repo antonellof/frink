@@ -351,6 +351,16 @@ pub(super) const ROWS: &[ArchProfile] = &[
          nemochonk): three residual streams, gated delta products and indexed attention, which \
          the generic GQA Decoder has no form of",
     ),
+    // In llama.cpp's NEOX group: IMROPE on text (`crate::mrope`).
+    ArchProfile {
+        rope: RopeLayout::Neox,
+        ..ArchProfile::dedicated(
+            "qwen4exp",
+            "use load_qwen4exp_engine_from_path / ServedEngine::Qwen4exp (frink_models::models::\
+             qwen4exp): Qwen3.5's layers under gated residual streams, block-sparse attention \
+             and an n-gram table, which the generic GQA Decoder has no form of",
+        )
+    },
     // `zaya1` is in llama.cpp's NEOX group (`llama_model_rope_type`).
     ArchProfile {
         rope: RopeLayout::Neox,

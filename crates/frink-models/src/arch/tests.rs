@@ -156,8 +156,9 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 3,
-        "every unaudited generic architecture is triaged; found {seen}. \
+        seen == 2,
+        "every unaudited generic architecture is triaged; found {seen}. It was 3 until \
+         `qwen4exp` went to its own engine (`crate::models::qwen4exp`). \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
          generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
          rows -- deepseek, bailingmoe, seed_oss, maincoder, hunyuan-moe -- were admitted \

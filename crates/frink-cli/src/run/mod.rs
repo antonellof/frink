@@ -24,7 +24,7 @@ mod speculation;
 pub use args::*;
 use engines::{
     refuse_what_dedicated_engines_ignore, run_deepseek4_infer, run_gemma4_infer, run_glm52_infer,
-    run_inkling2_infer, run_mla_infer, run_nemochonk_infer,
+    run_inkling2_infer, run_mla_infer, run_nemochonk_infer, run_qwen4exp_infer,
 };
 use frink_models::text_loop::{TextLoop, TextOut};
 use frink_models::tokenizer::StopTokens;
@@ -541,7 +541,8 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
             | SelectedEngineKind::Gemma4
             | SelectedEngineKind::Inkling2
             | SelectedEngineKind::Deepseek4
-            | SelectedEngineKind::Nemochonk)
+            | SelectedEngineKind::Nemochonk
+            | SelectedEngineKind::Qwen4exp)
     ) || arch_early == "glm-dsa"
     {
         refuse_what_dedicated_engines_ignore(&args, &arch_early, &file)?;
@@ -563,6 +564,12 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         Ok(SelectedEngineKind::Nemochonk)
     ) {
         return run_nemochonk_infer(args, path, &file);
+    }
+    if matches!(
+        select_engine_kind(&arch_early),
+        Ok(SelectedEngineKind::Qwen4exp)
+    ) {
+        return run_qwen4exp_infer(args, path, &file);
     }
     if matches!(select_engine_kind(&arch_early), Ok(SelectedEngineKind::Mla)) {
         return run_mla_infer(args, path, &file);
