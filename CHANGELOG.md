@@ -19,6 +19,24 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
+  model; it is a text one. Held to libllama on synthetic files; no real
+  checkpoint has been run (#1121).
+- MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
+  by the context. On Metal its attention stays on the CPU. Held to libllama on
+  synthetic files; no real checkpoint has been run (#1121).
+
+### Fixed
+
+- The MLA engine (`deepseek2`, `mistral4`, `plm`) refuses by name a file without
+  `attn_q_a_norm` or `attn_kv_a_norm`, which libllama refuses too and which ran
+  with norms of one, and a `rope.scaling.factor` with no `rope.scaling.type`,
+  which llama.cpp scales by and frink ignored. A file with no
+  `attention.value_length` takes `embedding_length / head_count` for it, as
+  llama.cpp does, where the width of the unrotated key part was used (#1121).
+
 ## [0.92.0] - 2026-12-30
 
 ### Added
@@ -51,12 +69,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `FRINK_EXPERT_PROFILE=0` turns it off and `reset` deletes it (#406).
 - The memory that holds streamed experts is locked, as far as the machine can
   spare it, so it is not swapped out. `-lm mmap` turns that off (#406).
-- HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
-  model; it is a text one. Held to libllama on synthetic files; no real
-  checkpoint has been run (#1121).
-- MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
-  by the context. On Metal its attention stays on the CPU. Held to libllama on
-  synthetic files; no real checkpoint has been run (#1121).
 - Before a streamed model runs, the load says how much of it is in memory, how
   much is read from disk and how many experts fit (#406).
 - The automatic expert cache of DeepSeek-V4 leaves room for the sequence's history
@@ -85,12 +97,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - On Metal, an expert cache larger than the device's largest buffer was put in
   host memory, from which the GPU copied every expert. It is now cut to what the
   device holds, and the load says so (#406).
-- The MLA engine (`deepseek2`, `mistral4`, `plm`) refuses by name a file without
-  `attn_q_a_norm` or `attn_kv_a_norm`, which libllama refuses too and which ran
-  with norms of one, and a `rope.scaling.factor` with no `rope.scaling.type`,
-  which llama.cpp scales by and frink ignored. A file with no
-  `attention.value_length` takes `embedding_length / head_count` for it, as
-  llama.cpp does, where the width of the unrotated key part was used (#1121).
 
 ## [0.91.0] - 2026-12-30
 
