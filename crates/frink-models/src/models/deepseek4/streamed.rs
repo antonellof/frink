@@ -243,8 +243,7 @@ impl<'e, 'd, 'a> Batch<'e, 'd, 'a> {
         }
         let experts = self.moe(il).routed.n_experts();
         let held = store.held((0..experts).map(|e| key(il, e)));
-        let slot = |l: &Option<ExpertLease>| l.as_ref().and_then(ExpertLease::slot);
-        let slot_of: Vec<u32> = held.iter().map(|l| slot(l).unwrap_or(NO_SLOT)).collect();
+        let slot_of = self.pin(held);
         if slot_of.iter().all(|&s| s == NO_SLOT) {
             return Ok(false);
         }
@@ -254,8 +253,20 @@ impl<'e, 'd, 'a> Batch<'e, 'd, 'a> {
             held: slot_of.iter().map(|&s| s != NO_SLOT).collect(),
             known,
         });
-        self.pins.extend(held.into_iter().flatten());
         Ok(true)
+    }
+
+    /// The slots of `leases`, [`NO_SLOT`] for one without, which are the
+    /// batch's to let go from here on: after a wait, whatever returns early
+    /// in between. A launch gets the slots it names from here, so it names
+    /// none that is not pinned.
+    fn pin(&mut self, leases: impl IntoIterator<Item = Option<ExpertLease>>) -> Vec<u32> {
+        let pin = |lease: Option<ExpertLease>| {
+            let slot = lease.as_ref().and_then(ExpertLease::slot);
+            self.pins.extend(lease.filter(|_| slot.is_some()));
+            slot.unwrap_or(NO_SLOT)
+        };
+        leases.into_iter().map(pin).collect()
     }
 
     /// What layer `il` chose, `[n][top_k]`.
@@ -372,13 +383,12 @@ impl<'e, 'd, 'a> Batch<'e, 'd, 'a> {
         let held = store.held(eids.iter().map(|&e| key(il, e)));
         let mut slots: BTreeMap<usize, u32> = BTreeMap::new();
         let (mut here, mut missing) = (Vec::new(), Vec::new());
-        for (&e, lease) in eids.iter().zip(&held) {
-            match lease.as_ref().and_then(ExpertLease::slot) {
-                Some(slot) => {
-                    slots.insert(e, slot);
-                    here.push(e);
-                }
-                None => missing.push(e),
+        for (&e, slot) in eids.iter().zip(self.pin(held)) {
+            if slot == NO_SLOT {
+                missing.push(e);
+            } else {
+                slots.insert(e, slot);
+                here.push(e);
             }
         }
         let spare: Vec<_> = std::mem::take(&mut self.spare);
@@ -402,7 +412,6 @@ impl<'e, 'd, 'a> Batch<'e, 'd, 'a> {
             let hits = moe.routed.stored_leases(&here, Admission::Ranked);
             hits.map_err(|e| unread(il, &e))?;
         }
-        self.pins.extend(held.into_iter().flatten());
         let mut rows = Vec::new();
         for ((_, e), lease) in spare
             .into_iter()
@@ -472,10 +481,7 @@ impl<'e, 'd, 'a> Batch<'e, 'd, 'a> {
             let mut on_gpu = Vec::new();
             for (&e, lease) in lot.iter().zip(leases) {
                 match lease.slot() {
-                    Some(slot) => {
-                        on_gpu.push((e, slot));
-                        self.pins.push(lease);
-                    }
+                    Some(_) => on_gpu.push((e, self.pin([Some(lease)])[0])),
                     // Other sequences hold every slot. The CPU's product is
                     // not the GEMM's, which rounds to half, and an answer
                     // must not depend on who else runs.

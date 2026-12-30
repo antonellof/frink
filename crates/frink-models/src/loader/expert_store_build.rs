@@ -10,7 +10,7 @@ use frink_core::host_memory::available_bytes;
 use frink_core::load_mode::LoadMode;
 
 use super::expert_source::{GgufExpertSource, StoredExpertLayout};
-use crate::expert_fit::{lock_reserve, StreamingPlan, Weights};
+use crate::expert_fit::{cache_reserve, StreamingPlan, Weights};
 use crate::expert_profile::Keeper;
 use crate::routing_counts::RoutingCounts;
 
@@ -142,7 +142,7 @@ pub(crate) fn build_expert_store(
     match slot_memory(num_layers, slots, slot_bytes) {
         Ok(memory) => {
             plan.memory = memory.kind();
-            let reserve = lock_reserve(weights.total);
+            let reserve = cache_reserve(weights.total);
             if LoadMode::from_env().is_ok_and(LoadMode::locks_expert_slots) {
                 let committed = committed_expert_bytes();
                 plan.locked = Some(plan.lockable(available_bytes(), committed, reserve));

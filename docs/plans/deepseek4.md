@@ -174,14 +174,15 @@ and what runs where (`DeepSeek-V4 runs on metal; the CPU computes ...`).
 there whether or not somebody watches.
 
 **What fits.** With `FRINK_EXPERT_CACHE_BYTES` unset, the cache is what is left
-once the other weights, a sequence's history at the run's context (`-c`) and
-4 GiB of headroom have their share of the smaller of the free memory and the
-GPU's recommended working set, and no more than the GPU's largest buffer
-(`expert_fit::Beside`). A budget set by hand is cut to what the GPU holds. The
+of the free memory once the other weights, a sequence's history at the run's
+context (`-c`) and the system's reserve have their share: 4 GiB, or an eighth of
+the machine's memory where that is more, which is what the lock leaves too. It
+is also no more than the GPU's recommended working set leaves beside the same,
+less 4 GiB, and than the GPU's largest buffer (`expert_fit`). A budget set by hand is cut to what the GPU holds. The
 history is priced from the header (`deepseek4/history.rs`), and a test holds that
 price to the buffers a sequence comes to. By that arithmetic the 155 GB file on
-an idle Mac with 128 GiB gets a cache of 80.6 GiB, the largest buffer; no run has
-used that much. Only the tensors that stay resident are mapped for the GPU, each
+a Mac with 128 GiB gets a cache of 80.6 GiB, the largest buffer, with 104 GiB or
+more of memory free, and 36.6 GiB with 60 GiB free; no run has used the larger. Only the tensors that stay resident are mapped for the GPU, each
 shard on its own, so the size of the file is not bound by a buffer's.
 
 ## On a real file
@@ -199,6 +200,10 @@ graph is the pin's but for renames and MTP. No run was a measurement of speed.
   length, the large ones on very unlikely tokens.
 - Six tokens written after the 624 have the odds, to 0.003, that they have when
   they are part of the prompt.
+- 160 greedy tokens after the 624, on Metal: the text is llama.cpp's for the
+  first 565 of about 800 characters. There one word differs ("graphics card" for
+  "graphics processor"), cause not yet measured, and both go on with the same
+  sentence.
 - The footprint stays at 40 GB on Metal; on the CPU it peaked at 46 GB.
 
 ## What refuses

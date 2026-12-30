@@ -158,7 +158,9 @@ Off by default; `frink` and `frink-server` turn it on only when the
 weights will not fit (every shard's tensors against available memory,
 less 4 GiB for KV and activations, or less the model's own size when
 that is smaller), and print both figures and the cache size they chose:
-what is left beside the tensors that stay resident, at least 2 GiB. For
+what is left beside the tensors that stay resident and a reserve for
+everything else, at least 2 GiB. The reserve is 4 GiB, or an eighth of the
+machine's memory where that is more, the same as the lock's. For
 DeepSeek-V4 the history of a sequence at the run's context counts too, and on
 Metal what the GPU can hold. It is
 slower than running resident. `FRINK_SSD_STREAMING=1` streams through
