@@ -60,7 +60,7 @@ pub(crate) use routes::routes;
 
 use self::bounds::Bounds;
 use self::folders::Folders;
-use self::protocol::{Opening, Runs, PROTOCOLS, STARTED};
+use self::protocol::{Opening, Runs, NOT_RUN, PROTOCOLS, STARTED};
 use self::secret::{random_hex, Secret};
 use self::session::{no, order, No, Order, Session};
 use self::store::{About, Store};
@@ -246,6 +246,9 @@ impl AgentSessions {
 
     async fn start(&self, served: Served, ask: AgentStart) -> Result<AgentSession, No> {
         let bad = |why: String| no(StatusCode::BAD_REQUEST, "agents_start", why);
+        if let Some((_, why)) = NOT_RUN.iter().find(|(id, _)| *id == ask.agent) {
+            return Err(bad((*why).into()));
+        }
         if !PROTOCOLS.iter().any(|runs| runs.id == ask.agent) {
             let known: Vec<_> = PROTOCOLS.iter().map(|runs| runs.id).collect();
             return Err(bad(format!(

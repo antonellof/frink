@@ -6,6 +6,10 @@
 //! says in two cases only. A path may lead elsewhere through a link, and a
 //! text that is not in a file may be taken for one with other quotes, which
 //! changes the new text's quotes too.
+//!
+//! Its own check comes before the question, so it tells the model whether a
+//! file is there, also outside the folder. So does the refusal here of a path
+//! that leads nowhere certain.
 
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;

@@ -167,6 +167,21 @@ pub(super) struct Runs {
 
 type Open = fn(&Opening) -> Result<Opened, String>;
 
+/// The agents that `frink start` runs and a session does not, and why.
+///
+/// Codex, tried as 0.167.2 with its app-server protocol: a project that is
+/// marked `untrusted` has it ask before each command and patch, but not
+/// before `write_stdin`, the model's input to a terminal that an allowed
+/// command left open. A shell in that terminal then runs commands unasked.
+/// Its documentation leaves the switch for that tool (`unified_exec`) to an
+/// administrator's `requirements.toml`, and has no hook run before it.
+pub(super) const NOT_RUN: &[(&str, &str)] = &[(
+    "codex",
+    "Codex does not run in a session: it types into a terminal that is already open without \
+     asking first, and has no setting of the user's against it. Use `frink start codex` in a \
+     terminal.",
+)];
+
 pub(super) const PROTOCOLS: &[Runs] = &[
     Runs {
         id: "pi",
