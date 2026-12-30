@@ -16,6 +16,12 @@ fn architectures() -> Vec<String> {
         .chain(mla)
         .chain(frink_models::INKLING2_ARCHES.iter().copied())
         .chain(["gemma4", "glm-dsa"])
+        .chain([
+            frink_models::DEEPSEEK4_ARCH,
+            frink_models::DEEPSEEK41_ARCH,
+            frink_models::NEMOCHONK_ARCH,
+            frink_models::QWEN4EXP_ARCH,
+        ])
         .map(str::to_string)
         .collect();
     all.sort_unstable();
@@ -70,6 +76,10 @@ mod tests {
             "deepseek2",
             "glm-dsa",
             "inkling2",
+            "deepseek4",
+            "deepseek41",
+            "nemochonk",
+            "qwen4exp",
         ] {
             assert!(has(served), "{served}");
         }

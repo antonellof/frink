@@ -122,13 +122,17 @@ pub(crate) fn protected_routes() -> Router<Arc<AppState>> {
         .route(routes::ADMIN_MODELS, get(admin::models))
         .route(routes::ADMIN_MODELS_LOAD, post(admin::load_model))
         .route(routes::ADMIN_MODELS_UNLOAD, post(admin::unload_model))
+        .route(
+            routes::ADMIN_MODELS_DELETE,
+            post(admin::delete::delete_model),
+        )
         // Not under `/admin`: a scheduler that puts a server to sleep
         // between jobs is not administering it, and the clients that
         // call these routes expect them at the root.
         .route(routes::SLEEP, post(admin::sleep))
         .route(routes::WAKE_UP, post(admin::wake_up))
         .route(routes::IS_SLEEPING, get(admin::is_sleeping))
-        .route(routes::ADMIN_DOWNLOAD, post(admin::download))
+        .route(routes::ADMIN_DOWNLOAD, post(admin::download::download))
         .route(routes::ADMIN_TASKS, get(admin::tasks))
         .route(&admin::cancel_route(), post(admin::cancel_task))
         .route(routes::ADMIN_HOST, get(host::host))

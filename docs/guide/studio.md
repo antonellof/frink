@@ -83,13 +83,17 @@ saved with the chat.
 ![The Models screen](../assets/studio-models.webp)
 
 **Your models** are the ones in the server's folder. Load one, or unload it to give
-the memory back.
+the memory back. Press its name for what is known of it, and to delete its files, which
+takes a second press. A model that is loaded cannot be deleted.
 
 **Explore** searches Hugging Face, or takes a link to a model there. Each model shows
 its size, whether it fits in the server's memory, and the best build for it. *Est.
 tok/s* appears once a model has answered on this machine: it is judged by that speed
 and the size of the file, so it is a rough guide. Press a model for its builds and
-the description its publisher wrote. The search goes from your browser to
+the description its publisher wrote. A build in several files is one download, listed
+among your models when all of it is there. One that was cancelled goes on where it
+stopped when you download it again; to give up on it, delete what ends in `.part` in the
+server's folder. The search goes from your browser to
 Hugging Face, which sees the words and nothing of your chats.
 
 ## Activity and Connect

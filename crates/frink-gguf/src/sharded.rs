@@ -121,7 +121,8 @@ impl ShardName {
         if stem.len() < 15 {
             return None;
         }
-        let (rest, count_str) = stem.split_at(stem.len() - 5);
+        // Another script's letter may straddle the cut.
+        let (rest, count_str) = stem.split_at_checked(stem.len() - 5)?;
         let count: u64 = count_str.parse().ok()?;
         if !count_str.chars().all(|c| c.is_ascii_digit()) {
             return None;
@@ -130,7 +131,7 @@ impl ShardName {
         if rest.len() < 6 {
             return None;
         }
-        let (prefix_dash, no_str) = rest.split_at(rest.len() - 5);
+        let (prefix_dash, no_str) = rest.split_at_checked(rest.len() - 5)?;
         if !no_str.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
@@ -665,6 +666,14 @@ mod tests {
             "m-00002-of-00017.bin",
             "m-00002_of_00017.gguf",
             "-00002-of-00017.gguf", // empty prefix would need a leading '-'
+        ] {
+            assert!(ShardName::parse(Path::new(bad)).is_none(), "{bad}");
+        }
+        // Either cut can fall within a letter of more than one byte.
+        for bad in [
+            "/x/modéééééééé.gguf",
+            "/x/modeéééééééé1.gguf",
+            "/x/éééééé1-of-00002.gguf",
         ] {
             assert!(ShardName::parse(Path::new(bad)).is_none(), "{bad}");
         }

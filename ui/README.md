@@ -84,7 +84,7 @@ the model changes; the system prompt stays.
 <img src="../docs/assets/studio-chat.webp" alt="Chat" width="100%" />
 
 **Models.** *Your models* are the ones the server can see, the loaded one first and
-those that read images named. Press a name for its details. A star puts a model
+those that read images named. Press a name for its details, and to delete its files. A star puts a model
 first in the chat's menu and the eye takes it out; both are kept in this browser.
 
 *Explore* lists models on Hugging Face, asked for by the browser and only while the
@@ -92,8 +92,8 @@ page is open. The picks are the largest of the popular ones that this server has
 engine for and room for (`GET /admin/host`). The best build is the finest that fits,
 up to 8 bits. A speed is an estimate from the fastest answers this machine has given:
 the bytes read per second on the model nearest in size, over the bytes a token reads.
-Without an answer there is none. Files inside a folder of a repo cannot be
-downloaded, since the server saves by bare name.
+Without an answer there is none. A build in several files, or in a folder of its repo,
+is one download; one with a part missing is not listed.
 
 <img src="../docs/assets/studio-models.webp" alt="Models" width="100%" />
 
