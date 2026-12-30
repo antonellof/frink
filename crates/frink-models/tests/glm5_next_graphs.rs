@@ -40,7 +40,7 @@ fn tol() -> f32 {
 
 /// Off the oracle's host, and for another cut of the prompt than the
 /// golden's. libllama parts from itself by up to 3e-5 when only the cut
-/// changes, frink on an i8mm Mac by as much from the goldens.
+/// changes, frink on an i8mm Mac by up to 9e-5 from the goldens.
 const TOL: f32 = 2e-4;
 
 /// The bounded decay with shared indexers, dense layers and clamps; the

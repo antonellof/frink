@@ -277,7 +277,7 @@ fixtures/decode_steps/glm5_next_open_long.txt decode REF_DECODE_STEPS=32 REF_LAS
 fixtures/decode_steps/glm5_next_dense.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/glm5_next_dense_tiny.gguf @GRAPH
 fixtures/decode_steps/glm5_next_dense_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/glm5_next_dense_tiny.gguf @APERIODIC
 fixtures/decode_steps/glm5_next_long_cut.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=227,3 REF_N_CTX=512 $F/glm5_next_tiny.gguf @APERIODIC
-fixtures/decode_steps/glm5_next_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/glm5_next_q8_tiny.gguf 47 37 8 22 46 23
+fixtures/decode_steps/glm5_next_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/glm5_next_q8_tiny.gguf 19 15 45 3 4 28
 fixtures/decode_steps/deepseek41.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek41_tiny.gguf @GRAPH
 fixtures/decode_steps/deepseek41_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG
 fixtures/decode_steps/deepseek41_long_by_one.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG

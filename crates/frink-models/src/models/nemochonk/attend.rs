@@ -122,6 +122,7 @@ impl Attention {
                 hd,
                 n,
                 start,
+                Score::per_head_width(None),
                 &held,
             )
         } else {

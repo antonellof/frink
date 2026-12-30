@@ -48,11 +48,11 @@ thoughts are recognised by its text, as for every GLM.
 There every logit of the F32 fixtures is libllama's to the bit, and
 `scripts/oracle.sh` holds that. Elsewhere libllama moves too, as with
 [Qwen4](qwen4exp.md#how-it-is-held): an ARM host sums an F32 product in
-another order, and `log1pf` in the softplus is another C library's. Against
-the pin's own build on the same i8mm Mac the F32 fixtures are within 3e-5 and
-the Q8_0 one is exact.
+another order, and `log1pf` in the softplus is another C library's. An i8mm
+Mac is up to 9e-5 from the goldens. Against the pin's own build on that Mac the
+F32 fixtures are within 3e-5 and the Q8_0 one is exact.
 
-Two things about the fixtures were found while writing them:
+Four things were found while writing them:
 
 - **The long prompt must not repeat.** The other engines' repeats after 45
   tokens. Nothing in this index knows a position, and the delta state
@@ -61,6 +61,14 @@ Two things about the fixtures were found while writing them:
   only the batches changed. `aperiodic_prompt` has no repeat.
 - **The clamps must not be tight.** With limits under 1, libllama's answer
   moved by 3e-4 with where a batch is cut, against 1e-5 without clamps.
+- **A prompt of 64 tokens or more takes ggml's tiled flash attention.** The
+  selection reaches the kernel as an ordinary mask, where Qwen4 may hand over
+  a list of cells and stay on the one-query kernel. Taking Qwen4's rule here
+  was a last-bit difference in F32, and with Q8_0 weights another token at
+  step 30 on x86 alone. The oracle's parity run found it.
+- **The Q8_0 golden's prompt must choose its blocks by a wide margin too.** On
+  one with two blocks 0.018 apart, libllama's own x86 and arm64 builds decode
+  different tokens (logits 22 apart).
 
 ## What refuses
 
