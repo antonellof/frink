@@ -294,21 +294,21 @@ mod tests {
     #[test]
     #[ignore = "needs a real Metal GPU"]
     fn a_failed_launch_keeps_its_buffers_out_of_the_pool() {
-        // A width no other test uses, so the pool entry is this test's.
         const N: usize = 72;
-        let ptr = |s: &MoeDecodeStep| s.scratch.as_ref().unwrap().h.contents().as_ptr() as usize;
-        let pooled = |at: usize| {
+        let mut failed = MoeDecodeStep::seeded(&[0.0; N]).expect("metal");
+        // Held to the end: once it is freed, a test that runs beside this one
+        // may get its address, and put that in the pool.
+        let held = failed.scratch.as_ref().unwrap().h.clone();
+        let pooled = || {
             idle()
                 .iter()
-                .any(|s| s.h.contents().as_ptr() as usize == at)
+                .any(|s| s.h.contents().as_ptr() == held.contents().as_ptr())
         };
-        let mut failed = MoeDecodeStep::seeded(&[0.0; N]).expect("metal");
-        let at = ptr(&failed);
         let _: Result<(), _> = failed.launch(N, |_| Err(MetalError::CommandFailed));
         failed
             .launch(N, |_| Ok(()))
             .expect("a later launch may still succeed");
         drop(failed);
-        assert!(!pooled(at), "a failed step's buffers were handed on");
+        assert!(!pooled(), "a failed step's buffers were handed on");
     }
 }
