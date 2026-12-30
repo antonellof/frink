@@ -424,6 +424,11 @@ TEXT_FREQ_BASE = 10000.0
 N_EXPERT = 5
 N_EXPERT_USED = 2
 N_FF_EXP = 28
+# Weights that do not blow up a small difference in an image's rows. With a
+# router at 1.0 and experts at `rnd`'s 0.25, the Metal encoder's own
+# rounding (tests/mmproj_metal_graphs.rs) moved the logits by 0.043.
+ROUTER_SCALE = 0.5
+EXPERT_SCALE = 0.15
 
 
 def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BASE,
@@ -444,7 +449,7 @@ def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BAS
     `feed_forward_length / expert_used_count` wide."""
     # The experts' seed: one whose greedy answers, through text and through
     # images, have no two top logits a build's rounding could swap.
-    rnd = rng_for(3 if moe else 0x7E53)
+    rnd = rng_for(482 if moe else 0x7E53)
     arch = "qwen3vlmoe" if moe else "qwen3vl"
     n_embd = 64 if q8 else N_EMBD_TEXT
     n_head = 2
@@ -493,10 +498,10 @@ def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BAS
         w.add_tensor(p + "ffn_norm.weight", (1.0 + rnd(n_embd)).astype(np.float32))
         if moe:
             # The router wide, so the two chosen experts are far apart.
-            w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, n_embd, scale=1.0))
-            mat(p + "ffn_gate_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd))
-            mat(p + "ffn_up_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd))
-            mat(p + "ffn_down_exps.weight", rnd(N_EXPERT, n_embd, n_ff_exp))
+            w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, n_embd, scale=ROUTER_SCALE))
+            mat(p + "ffn_gate_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd, scale=EXPERT_SCALE))
+            mat(p + "ffn_up_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd, scale=EXPERT_SCALE))
+            mat(p + "ffn_down_exps.weight", rnd(N_EXPERT, n_embd, n_ff_exp, scale=EXPERT_SCALE))
         else:
             w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, n_embd))
             w.add_tensor(p + "ffn_up.weight", rnd(n_ff, n_embd))

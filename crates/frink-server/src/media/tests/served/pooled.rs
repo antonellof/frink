@@ -34,7 +34,7 @@ fn pooled(case: Case, short: usize) -> (axum::Router, String, Pool, Arc<crate::A
 
 async fn every_golden_on_a_pool_of_its_size() {
     for case in [
-        ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV,
+        ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV, QWEN3VLMOE,
     ] {
         let (app, want, pool, _) = pooled(case, 0);
         every_route_of((app, want), case).await;
