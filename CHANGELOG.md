@@ -19,6 +19,26 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
+  (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
+  `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load
+  with them (#1144).
+- The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
+  `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
+  built from the file's flags as llama-server does it (#1144).
+
+### Fixed
+
+- **Wrong vectors** on a quantized `neo-bert` file: its fused Q, K and V were widened
+  to f32, so their activations were not quantized as llama.cpp's are, and none of the
+  three ran on the GPU (#1144).
+- The mask token of the vocabularies that llama.cpp gives an `lstrip` takes the
+  spaces before it, in every model that has one (#1144).
+- A piece that a GPT-2 vocabulary has no token for is spelled by its ASCII letters and
+  the rest is dropped, as in llama.cpp. It was token 0 (#1144).
+
 ## [0.93.0] - 2026-12-30
 
 ### Added

@@ -7,16 +7,16 @@ use super::*;
 use frink_api::routes;
 use frink_models::pooling::{l2_normalize, pool, PoolingType};
 
-fn fixture(name: &str) -> String {
+pub(super) fn fixture(name: &str) -> String {
     format!(
-        "{}/../frink-models/tests/fixtures/llama_embed_{name}_tiny.gguf",
+        "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
         env!("CARGO_MANIFEST_DIR")
     )
 }
 
-/// A server whose loaded model is `llama_embed_<name>`, through the
+/// A server whose loaded model is the fixture `name`, through the
 /// `FRINK_MODEL_PATH` loader.
-fn app(name: &str) -> Router {
+pub(super) fn app(name: &str) -> Router {
     let loaded = model::load_from_path(&fixture(name)).expect("loads").model;
     let (loaded, batcher, ceiling) = activate_loaded_model(loaded, true, None, None, None, None);
     let state = test_state(
@@ -35,11 +35,11 @@ fn app(name: &str) -> Router {
     test_app_with_state(Arc::new(state))
 }
 
-fn vector(body: &serde_json::Value, i: usize) -> Vec<f32> {
+pub(super) fn vector(body: &serde_json::Value, i: usize) -> Vec<f32> {
     serde_json::from_value(body["data"][i]["embedding"].clone()).expect("a vector")
 }
 
-fn far(a: &[f32], b: &[f32]) -> f32 {
+pub(super) fn far(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len());
     a.iter()
         .zip(b)
@@ -48,7 +48,7 @@ fn far(a: &[f32], b: &[f32]) -> f32 {
 
 #[tokio::test]
 async fn embeddings_pool_as_the_file_says_and_have_length_one() {
-    let app = app("mean");
+    let app = app("llama_embed_mean");
     let ask = |extra: serde_json::Value| {
         let mut body = serde_json::json!({ "input": ["l t p u", "a"] });
         body.as_object_mut()
@@ -64,7 +64,8 @@ async fn embeddings_pool_as_the_file_says_and_have_length_one() {
     let got = vector(&body, 0);
     let length: f32 = got.iter().map(|x| x * x).sum();
     assert!((length - 1.0).abs() < 1e-5, "{length}");
-    let encoder = frink_models::EmbeddingModel::from_gguf_path(fixture("mean")).unwrap();
+    let encoder =
+        frink_models::EmbeddingModel::from_gguf_path(fixture("llama_embed_mean")).unwrap();
     let raw = encoder.hidden_states("l t p u").unwrap();
     let mut mean = pool(&raw, encoder.n_embd(), PoolingType::Mean).unwrap();
     l2_normalize(&mut mean);
@@ -86,7 +87,7 @@ async fn embeddings_pool_as_the_file_says_and_have_length_one() {
 /// pools nothing: a row for every token is not the text's vector.
 #[tokio::test]
 async fn a_model_that_pools_nothing_needs_the_pooling_named() {
-    let app = app("none");
+    let app = app("llama_embed_none");
     let input = serde_json::json!({ "input": "l t p u" });
     let (status, body) = post_json_uri(&app, routes::V1_EMBEDDINGS, input).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -108,7 +109,7 @@ async fn a_model_that_pools_nothing_needs_the_pooling_named() {
 
 #[tokio::test]
 async fn the_other_routes_treat_it_as_an_embedding_model() {
-    let app = app("mean");
+    let app = app("llama_embed_mean");
     let pair = serde_json::json!({ "text_1": "l t", "text_2": ["l t", "p u"] });
     let (status, body) = post_json_uri(&app, routes::V1_SCORE, pair).await;
     assert_eq!(status, StatusCode::OK, "{body}");

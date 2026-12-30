@@ -788,9 +788,11 @@ a no-op there (the encoder wraps its own `[CLS]`/`[SEP]`, the tokens
 
 Encoder architectures that load
 (`frink_models::bert_gguf_loader::ENCODER_ARCHS`): `bert`, `nomic-bert`,
-`jina-bert-v2`, `jina-bert-v3`, `neo-bert` and `eurobert`. Only a
-WordPiece tokenizer (`tokenizer.ggml.model = "bert"`) is supported for
-them; another is refused by name. `llama-embed`, Llama's layers without an
+`nomic-bert-moe`, `jina-bert-v2`, `jina-bert-v3`, `modern-bert`,
+`neo-bert` and `eurobert`. Their tokenizer may be WordPiece or any other a
+decoder may have here, such as the Unigram one of the XLM-RoBERTa models;
+the tokens around a text are then the ones the file's flags ask for.
+`llama-embed`, Llama's layers without an
 output head, loads as well, with any tokenizer a Llama model may have. Its
 tokens see the text both ways or only back, as the file's
 `attention.causal` says, and its BOS and EOS are added as llama.cpp adds
@@ -801,7 +803,7 @@ none for the text. `/v1/embeddings` answers `400` until the request names
 an `embedding_type`, and `/v1/score` answers `400`.
 
 The other embedding architectures upstream
-builds (`nomic-bert-moe`, `modern-bert`, `t5encoder`, `gemma-embedding`,
+builds (`t5encoder`, `gemma-embedding`,
 `gemma-embedding2` and the decision-head scorers) refuse
 by name; `frink_models::embedding_model::NOT_YET` is that list.
 
@@ -824,7 +826,15 @@ Request `{"model"?, "query", "documents": [...], "top_n"?,
 - `/v1/embeddings` against a rank-head checkpoint refuses and points
   here.
 
-The pair is encoded as `[CLS] query [SEP] document [SEP]`, query in
+The head reads the CLS row, or the mean of the rows for `modern-bert` and
+for a file whose `classifier.pooling_type` says so.
+
+With any tokenizer but WordPiece the pair is what llama-server builds
+where the file has no `rerank` chat template: BOS, query, EOS, SEP,
+document, EOS, each one if the file's flag for it is on, and all of it in
+segment 0.
+
+With WordPiece the pair is encoded as `[CLS] query [SEP] document [SEP]`, query in
 segment 0 and document in segment 1, as HuggingFace does. llama.cpp
 sets every token type to zero, which reorders results (on "How many
 people live in Berlin?" the population document ranks first with

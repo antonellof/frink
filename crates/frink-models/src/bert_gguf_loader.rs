@@ -170,7 +170,7 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
         .map(|(_, s)| *s)
         .expect("check_arch admitted this architecture");
     // `modern-bert.cpp` creates no token types table.
-    let hp_has_no_types = arch == modern_bert::ARCH;
+    let types_are_optional = arch == modern_bert::ARCH;
     let ffn = if arch == modern_bert::ARCH {
         modern_bert::check(file)?;
         modern_bert::read_ffn(file)
@@ -212,7 +212,7 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
     // `n_token_types` is required by upstream's own loader, which
     // throws "model needs to define token type count". `modern-bert`
     // has no such table and no such key.
-    let n_token_types = match hp_has_no_types {
+    let n_token_types = match types_are_optional {
         true => 1,
         false => meta_u64(file, "tokenizer.ggml.token_type_count")? as usize,
     };

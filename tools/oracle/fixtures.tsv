@@ -397,6 +397,7 @@ nemotron_h_moe_tiny                      match                        make_nemot
 nemotron_h_output_tiny                   match                        make_nemotron_h_fixture.py OUT --output
 nemotron_h_tiny                          match                        make_nemotron_h_fixture.py OUT
 nemotron_tiny                            match                        make_nemotron_fixture.py OUT
+neo_bert_q8_tiny                         refused                      make_neo_bert_fixture.py OUT --q8
 neo_bert_tiny                            refused                      make_neo_bert_fixture.py OUT
 nomic_bert_moe_cls_tiny                  refused                      make_nomic_bert_moe_fixture.py OUT --cls
 nomic_bert_moe_last_tiny                 refused                      make_nomic_bert_moe_fixture.py OUT --last

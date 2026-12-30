@@ -1,5 +1,4 @@
-//! The two encoders of `modern_bert_graphs.rs` and
-//! `nomic_bert_moe_graphs.rs` with Q8_0 matrices, on the int-dot kernels
+//! `modern-bert`, `neo-bert` and `nomic-bert-moe` with Q8_0 matrices, on the int-dot kernels
 //! `frink` ships, against libllama's CPU: the fused QKV, the experts and
 //! the FFNs quantize their activations as ggml's do.
 //!
@@ -79,6 +78,41 @@ const MODERN_GOLDEN: [f32; 64] = [
     0.5052561,
 ];
 
+const NEO_GOLDEN: [f32; 32] = [
+    0.026914908,
+    -0.20435593,
+    0.041534863,
+    -1.3491472,
+    -1.1869943,
+    -1.0897763,
+    -0.072199695,
+    0.01000953,
+    -1.4105364,
+    -0.31258047,
+    -0.82851076,
+    0.6011569,
+    -0.34894803,
+    0.44873375,
+    0.18732792,
+    1.0294235,
+    0.5466771,
+    0.44103712,
+    -1.9266217,
+    0.74525636,
+    -0.080055475,
+    0.8480532,
+    0.78619,
+    0.61758107,
+    1.0229118,
+    -0.27766556,
+    -0.94236743,
+    0.6498288,
+    -0.58709913,
+    0.19498457,
+    -0.2141328,
+    -0.50479364,
+];
+
 const MOE_GOLDEN: [f32; 64] = [
     -1.3345742,
     0.61350524,
@@ -155,12 +189,13 @@ fn quantized_encoders_match_llama_cpp() {
         frink_core::weight_matrix::cpu_int_dot_enabled(),
         "the switch was read before this test set it"
     );
-    for (name, golden) in [
-        ("modern_bert_q8", &MODERN_GOLDEN),
-        ("nomic_bert_moe_q8", &MOE_GOLDEN),
+    for (name, text, golden) in [
+        ("modern_bert_q8", LONG, &MODERN_GOLDEN[..]),
+        ("neo_bert_q8", "hello hello [PAD]", &NEO_GOLDEN),
+        ("nomic_bert_moe_q8", LONG, &MOE_GOLDEN),
     ] {
         let m = EmbeddingModel::from_gguf_path(graph_fixture_path(name)).expect("loads");
-        let worst = worst_vs(&m.embed(LONG, false).expect("embeds"), golden);
+        let worst = worst_vs(&m.embed(text, false).expect("embeds"), golden);
         println!("{name}: max |delta| {worst:.3e}");
         assert!(worst < GELU_STEP_TOL, "{name}: {worst}");
     }

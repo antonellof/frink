@@ -33,7 +33,12 @@ nomic_bert_moe_graphs.rs:XLMR_GOLDEN embed $F/bert_xlmr_mean_tiny.gguf "ab c d a
 nomic_bert_moe_graphs.rs:XLMR_LONG_GOLDEN embed $F/bert_xlmr_mean_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m"
 nomic_bert_moe_graphs.rs:XLMR_RANK_GOLDEN embed $F/bert_xlmr_rank_tiny.gguf "ab c</s></s>d e ab"
 encoder_int_dot.rs:MODERN_GOLDEN embed $F/modern_bert_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m"
+encoder_int_dot.rs:NEO_GOLDEN embed $F/neo_bert_q8_tiny.gguf "hello hello [PAD]"
 encoder_int_dot.rs:MOE_GOLDEN embed $F/nomic_bert_moe_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m"
+encoder_metal.rs:MODERN metal LLAMA_LOGITS_NGL=99 --embed $F/modern_bert_q8_tiny.gguf "ab c d ab  e"
+encoder_metal.rs:MODERN_LONG metal LLAMA_LOGITS_NGL=99 --embed $F/modern_bert_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m"
+encoder_metal.rs:MOE metal LLAMA_LOGITS_NGL=99 --embed $F/nomic_bert_moe_q8_tiny.gguf "ab c d ab  e"
+encoder_metal.rs:MOE_LONG metal LLAMA_LOGITS_NGL=99 --embed $F/nomic_bert_moe_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m"
 biased_layer_norm_graphs.rs:ORION_GOLDEN logits $F/orion_tiny.gguf @GRAPH
 biased_layer_norm_graphs.rs:NEMOTRON_GOLDEN logits $F/nemotron_tiny.gguf @GRAPH
 biased_layer_norm_graphs.rs:NEMOTRON_BIASES_GOLDEN logits $F/nemotron_biases_tiny.gguf @GRAPH

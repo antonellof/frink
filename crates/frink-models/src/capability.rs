@@ -507,8 +507,8 @@ pub(crate) fn default_swa_layout_from_table(arch: &str) -> Option<SwaPattern> {
         // LIVE, and was wrong: the triage row predates the comment.
         // src/models/laguna.cpp:39-41 (its own comment: "XS.2: FULL at
         // il%4==0"). LIVE: `laguna` is on the generic GQA path.
-        // src/models/modern-bert.cpp:8-10. Deferred (encoder scope), so
-        // latent.
+        // src/models/modern-bert.cpp:8-10. `crate::models::modern_bert`
+        // reads its period here.
         "modern-bert" => dense_first(3),
         _ => None,
     }
