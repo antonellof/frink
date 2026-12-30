@@ -75,6 +75,7 @@ pub mod lfm3;
 pub mod limite;
 pub mod llama;
 pub mod llama4;
+pub mod llama_embed;
 pub mod maincoder;
 pub mod maion_coder;
 pub mod mamba;

@@ -230,6 +230,13 @@ fixtures/decode_steps/k2_horizon.txt decode REF_DECODE_STEPS=32 $F/k2_horizon_ti
 minicpm5_moe_graphs.rs:MINICPM5_GOLDEN logits $F/minicpm5_moe_tiny.gguf @GRAPH
 minicpm5_moe_graphs.rs:MINICPM5_SOFTMAX_GOLDEN logits $F/minicpm5_moe_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm5_moe.txt decode REF_DECODE_STEPS=32 $F/minicpm5_moe_tiny.gguf @GRAPH
+llama_embed_graphs.rs:MEAN_GOLDEN embed $F/llama_embed_mean_tiny.gguf "l t p u"
+llama_embed_graphs.rs:CLS_GOLDEN embed $F/llama_embed_cls_tiny.gguf "l t p u"
+llama_embed_graphs.rs:CAUSAL_GOLDEN embed $F/llama_embed_causal_tiny.gguf "l t p u"
+llama_embed_graphs.rs:LONG_GOLDEN embed $F/llama_embed_mean_tiny.gguf "a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i"
+llama_embed_graphs.rs:CAUSAL_LONG_GOLDEN embed $F/llama_embed_causal_tiny.gguf "a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i"
+llama_embed_metal.rs:GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/llama_embed_q8_tiny.gguf "l t p u"
+llama_embed_metal.rs:LONG_GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/llama_embed_q8_tiny.gguf "a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i a q m k k m q a i s i"
 hy_v3_graphs.rs:HY_V3_GOLDEN logits $F/hy_v3_tiny.gguf @GRAPH
 hy_v3_graphs.rs:HY_V3_SOFTMAX_GOLDEN logits $F/hy_v3_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/hy_v3.txt decode REF_DECODE_STEPS=32 $F/hy_v3_tiny.gguf @GRAPH
