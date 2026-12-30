@@ -46,6 +46,7 @@ pub(crate) trait EngineSequence: DecodeEngine {
 /// [`super::generate`] for the dedicated engines. Deliberately simpler: no
 /// KV block pool, no prefix restoration and one choice. Every request
 /// processes its full prompt from scratch.
+#[allow(clippy::too_many_arguments)] // `generate`'s, less its stores
 pub(crate) fn generate_engine<T: TextTokenizer>(
     sequence: &mut dyn EngineSequence,
     tokenizer: &T,
