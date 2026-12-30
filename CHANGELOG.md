@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- `frink start claude`, and the same for `pi`, `opencode` and `codex`: opens a coding
+  agent on a local model. It joins the running server or starts one that stops with
+  the last agent, tells the agent for this session only, and passes no cloud key on.
+  Studio's Connect screen shows the commands (#1111).
 - **`GET /admin/experts`**: which experts of a mixture-of-experts model are used,
   how often, and which of them are in memory when they are streamed from disk.
   `?stream=true` goes on with what changes. Every engine with routed experts

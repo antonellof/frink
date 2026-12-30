@@ -133,6 +133,7 @@ const reference: DefaultTheme.SidebarItem[] = [
       { text: "All commands", link: "/reference/commands" },
       { text: "frink run", link: "/reference/run" },
       { text: "frink serve", link: "/reference/serve" },
+      { text: "frink start", link: "/reference/start" },
       { text: "Tools", link: "/reference/tools" },
     ],
   },

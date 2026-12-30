@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use frink_models::gpu_layers::GpuLayers;
 
+pub(crate) mod asked;
 mod sampling;
 
 // `PartialEq` so frink-cli's serve tests can assert that both front

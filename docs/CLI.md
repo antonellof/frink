@@ -1307,6 +1307,29 @@ FRINK_MODEL_PATH=model.gguf FRINK_ADDR=127.0.0.1:8383 ./target/release/frink-ser
 | `--max-tokens` / `--temperature` / `--top-p` | Sampling (defaults 256, 0.7, 0.95) |
 | `--stream` / `--no-stream` | The reply streams over SSE by default; `--no-stream` waits for the full JSON |
 
+## A coding agent (`start`)
+
+```bash
+frink start claude -m model.gguf          # or pi, opencode, codex
+frink start codex -- exec "Fix the test"  # after `--`, the agent's own arguments
+frink start pi --join --port 8401         # only a server that is there
+```
+
+Joins the Frink server on `--port` (8383), or starts `frink serve` with the
+options given, on `127.0.0.1`. The options are parsed by the server's own
+parser, so a flag means what it means there, `LLAMA_ARG_*` included. An option
+that a running server was not started with is an error and not ignored.
+
+A started server runs with `--exit-on-stdin-close`, and its standard input is a
+named pipe that every session holds open. It stops when the last one closes,
+which the kernel also does for a session that crashed. `--keep` starts it
+without. The log, the pipe and a note of the server's process and options are in
+`start/<port>/` in the cache (`FRINK_CACHE`).
+
+Which program is run, with which arguments, environment and temporary files, is
+a table and pure functions in `frink_server::agents`: an agent is one entry.
+[The reference page](reference/start.md) says what each is told.
+
 ## Server
 
 `frink serve` (built in by default, the `serve` feature) and the

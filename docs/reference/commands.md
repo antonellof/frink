@@ -9,6 +9,7 @@ without a command is `frink run`.
 |---|---|
 | [`frink run`](run.md) | Answers one prompt. Also `frink cli` |
 | [`frink serve`](serve.md) | Starts the HTTP server. Also a program of its own, `frink-server` |
+| [`frink start`](start.md) | Opens a coding agent on a local model |
 | [`frink chat`](tools.md#chat) | A conversation in the terminal, with a running server |
 | [`frink download`](tools.md#download) | Gets a GGUF file from Hugging Face |
 

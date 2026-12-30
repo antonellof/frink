@@ -82,6 +82,13 @@ curl http://127.0.0.1:8383/v1/chat/completions \
   -d '{"model": "local", "messages": [{"role": "user", "content": "Hi"}]}'
 ```
 
+Or open a coding agent on it, in your project's folder. `pi`, `opencode`
+and `codex` work [the same way](docs/AGENTS_COOKBOOK.md):
+
+```bash
+frink start claude
+```
+
 Use `-m model.gguf` for a local file and `-ngl 0` to stay on the CPU.
 Every option is under [frink run](docs/reference/run.md) and
 [frink serve](docs/reference/serve.md).

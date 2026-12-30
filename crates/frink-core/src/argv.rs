@@ -171,7 +171,7 @@ pub fn with_usage_alias(mut cmd: Command) -> Command {
 ///
 /// An optional value (`num_args(0..=1)`, `--flash-attn [MODE]`) does
 /// not: the next token is then classified like any other.
-fn consumes_next(arg: &Arg) -> bool {
+pub fn consumes_next(arg: &Arg) -> bool {
     arg.get_action().takes_values() && arg.get_num_args().is_some_and(|r| r.min_values() > 0)
 }
 

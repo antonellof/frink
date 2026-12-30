@@ -64,7 +64,7 @@ its variable. llama.cpp's `LLAMA_ARG_*` variables work too, for the
 
 | Variable | What it does | Default |
 |---|---|---|
-| `FRINK_CACHE` | Where `-hf` keeps downloads, and `expert-profiles/` | `~/.cache/frink` |
+| `FRINK_CACHE` | Where `-hf` keeps downloads, `expert-profiles/`, and `frink start` its servers' logs | `~/.cache/frink` |
 | `FRINK_CONVERSATIONS_DIR` | Where conversations are kept | `./frink-conversations` |
 | `FRINK_SLOT_SAVE_PATH` | Where [saved prompts](managing.md#saved-prompts) go | off |
 

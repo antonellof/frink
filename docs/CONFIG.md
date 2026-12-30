@@ -39,7 +39,7 @@ are declared on; see [CLI.md](CLI.md#server-flags).
 | `FRINK_LOGICAL_BATCH` | The `n_batch` `/infill` budgets its prompt with. Set by `-b`; default 2048 |
 | `FRINK_EXIT_ON_STDIN_CLOSE` | `1`, exit on stdin EOF (`--exit-on-stdin-close`). Off by default so a `/dev/null` stdin does not stop the server |
 | `FRINK_TOKIO_WORKERS` | `frink-server` async worker threads (default `2`). `--threads-http` sets it |
-| `FRINK_CACHE` | Where `-hf` puts downloads. Default `$XDG_CACHE_HOME/frink`, else `~/.cache/frink`; models go under `hub/<owner>__<repo>/`. llama.cpp spells this `LLAMA_CACHE` |
+| `FRINK_CACHE` | Where `-hf` puts downloads. Default `$XDG_CACHE_HOME/frink`, else `~/.cache/frink`; models go under `hub/<owner>__<repo>/`. `frink start` keeps its servers' logs and state under `start/<port>/`. llama.cpp spells this `LLAMA_CACHE` |
 
 ## Hugging Face
 
