@@ -18,6 +18,8 @@ pub(crate) struct Discovered {
     pub(crate) param_count: Option<u64>,
     /// Where it was downloaded from, when it has a folder that says so.
     pub(crate) source: Option<HubSource>,
+    /// Which parts of a split model are not here, so that it cannot load.
+    pub(crate) incomplete: Option<String>,
 }
 
 /// The directories `/admin/models` scans: the directory holding
@@ -191,6 +193,7 @@ fn dir_size(dir: &Path) -> u64 {
 fn describe_gguf(id: String, path: &Path) -> Discovered {
     let mut size_bytes = file_size(path);
     let mut siblings: Vec<PathBuf> = Vec::new();
+    let mut incomplete = None;
     if let Some(name) = ShardName::parse(path) {
         for no in 2..=name.count {
             let sibling = name.sibling(no);
@@ -199,6 +202,14 @@ fn describe_gguf(id: String, path: &Path) -> Discovered {
                 siblings.push(sibling);
             }
         }
+        // A stopped download, or files copied by hand.
+        let missing = name.count.saturating_sub(1 + siblings.len() as u64);
+        incomplete = (missing > 0).then(|| {
+            format!(
+                "incomplete: {missing} of its {} files are missing",
+                name.count
+            )
+        });
     }
 
     let Ok(file) = GgufFile::open(path) else {
@@ -214,6 +225,7 @@ fn describe_gguf(id: String, path: &Path) -> Discovered {
             context_length: None,
             param_count: None,
             source: None,
+            incomplete,
         };
     };
 
@@ -225,6 +237,8 @@ fn describe_gguf(id: String, path: &Path) -> Discovered {
         .and_then(|a| file.metadata_u64(&format!("{a}.context_length")));
     let param_count = match file.metadata_u64("general.parameter_count") {
         Some(n) => Some(n),
+        // The tensors of the missing files are not counted.
+        None if incomplete.is_some() => None,
         None => {
             let mut total: u64 = file.tensors.iter().map(|t| t.n_elements() as u64).sum();
             for sibling in &siblings {
@@ -248,6 +262,7 @@ fn describe_gguf(id: String, path: &Path) -> Discovered {
                             context_length,
                             param_count: None,
                             source: None,
+                            incomplete,
                         }
                     }
                 }
@@ -265,6 +280,7 @@ fn describe_gguf(id: String, path: &Path) -> Discovered {
         context_length,
         param_count,
         source: None,
+        incomplete,
     }
 }
 
@@ -327,6 +343,7 @@ fn checkpoint_entry(path: &Path) -> Option<Discovered> {
         context_length: None,
         param_count: None,
         source: None,
+        incomplete: None,
     })
 }
 
@@ -472,6 +489,31 @@ mod tests {
         // Both shards contribute their bytes and their tensors.
         assert_eq!(found[0].size_bytes, 2 * header.len() as u64);
         assert_eq!(found[0].param_count, Some(64));
+        assert_eq!(found[0].incomplete, None);
+    }
+
+    #[test]
+    fn a_split_model_with_a_file_missing_says_so() {
+        let dir = TempDir::new("missing-shards");
+        let header = build_gguf(
+            &[("general.architecture", Kv::Str("llama"))],
+            &[("blk.0.attn_q.weight", 32)],
+        );
+        let put = |name: &str| std::fs::write(dir.0.join(name), &header).unwrap();
+        put("big-00001-of-00003.gguf");
+        put("big-00002-of-00003.gguf");
+        // What a stopped download leaves is not the file.
+        put("big-00003-of-00003.gguf.part");
+
+        let found = discover(std::slice::from_ref(&dir.0));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let why = found[0].incomplete.as_deref().unwrap();
+        assert!(why.contains("1 of its 3 files"), "{why}");
+        assert_eq!(found[0].param_count, None);
+        assert_eq!(found[0].arch.as_deref(), Some("llama"));
+
+        put("big-00003-of-00003.gguf");
+        assert_eq!(discover(std::slice::from_ref(&dir.0))[0].incomplete, None);
     }
 
     #[test]
@@ -518,6 +560,7 @@ mod tests {
             context_length: None,
             param_count: None,
             source: None,
+            incomplete: None,
         };
         let second = Discovered {
             path: PathBuf::from("/b/model.gguf"),

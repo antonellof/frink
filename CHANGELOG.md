@@ -19,6 +19,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- A split model with files missing was listed as ready to load. It is now marked
+  as incomplete in `GET /admin/models` and in Studio, is not offered in the chat's
+  menu, a load of it is refused before the serving model is touched, and deleting
+  it removes the pieces that a stopped download left.
+
 ### Added
 
 - Images for Qwen4 with its mmproj (`--mmproj`, `--image`, and the server's

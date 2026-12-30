@@ -80,6 +80,8 @@ fn files_of(path: &Path, dir: &Path) -> Result<(Vec<PathBuf>, Option<PathBuf>), 
     let files = match ShardName::parse(path) {
         Some(name) => (1..=name.count)
             .map(|no| name.sibling(no))
+            // With what a stopped download left of each.
+            .flat_map(|part| [part.with_extension("gguf.part"), part])
             .filter(|part| part.symlink_metadata().is_ok())
             .collect(),
         None => vec![path.to_path_buf()],
