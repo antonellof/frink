@@ -8,28 +8,32 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLDevice,
+    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
 };
 
-use super::kernels::{self, GateParams, MIX, STREAMS};
+use super::kernels;
 use super::{
     Buf, Glm5NextDevice, Glm5NextMetal, HeadsMetal, IndexStore, IndexerMetal, KdaMetal,
-    LatentMetal, LayerDevice, MixerMetal, RowStore, SiteMetal,
+    LatentMetal, LayerDevice, MixerMetal, SiteMetal,
 };
 use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, PrefillAttnKernel};
 use crate::bind::At;
 use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
+use crate::block_pool::{encode_pool, Pool};
+use crate::by_head::{encode_by_head, HeadSlots};
 use crate::gdn::GateAct;
 use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
 use crate::gdn_head::{encode_conv_silu_strided, encode_l2_norm_heads_rows, ConvRows};
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, raise, slot, stream_lens, Enc};
 use crate::gpu::{
-    mm_id_tiles, mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, shared_metal,
-    MetalError, MulMmSgLaunch,
+    mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, shared_metal, MetalError,
+    MulMmSgLaunch,
 };
-use crate::moe_matmul::{encode_id_product, Feed, IdPlane, IdSlots};
+use crate::row_store::store_rows;
 use crate::scratch_pool::Scratch;
+use crate::streams::{
+    encode_reduce, encode_site_read, encode_site_write, StreamBufs, MIX, STREAMS,
+};
 
 /// `build_gdn_l2_norm`'s epsilon (`glm5-next.cpp:832`).
 const L2_EPS: f32 = 1e-6;
@@ -141,7 +145,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             own.write(i, data).ok_or(MetalError::CommandFailed)?;
         }
         if let Some(heads) = latent_layers(model).map(|a| a.n_head).next() {
-            write_head_slots(&own, n, heads);
+            head_slots(&own).write(n, heads);
         }
         let cmd = shared
             .queue
@@ -180,34 +184,9 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
     /// The streams reduced in front of a sublayer and normed, into
     /// `slot::XN`; its gates stay for [`Self::write`].
     fn read(&mut self, site: &SiteMetal<'_>) -> Result<(), MetalError> {
-        let (m, n, d) = (self.model, self.n, self.model.n_embd);
-        let ones = resident_f32_shared(&self.device, m.ones)?;
-        let base = resident_f32_shared(&self.device, site.base)?;
-        let encoder = self.enc.span("g5n_hc_mix")?;
-        let (dev, own) = (&self.device, &self.own);
-        let at = |i: usize| At::of(own.buf(i));
-        crate::norm::encode_rms_norm_batch(
-            encoder,
-            dev,
-            own.buf(own::STREAMS),
-            &ones.buffer,
-            own.buf(own::NORMED),
-            m.width() as u32,
-            n as u32,
-            m.rms_eps,
-        )?;
-        let (normed, mixes) = (own.buf(own::NORMED), own.buf(own::MIXES));
-        encode_gemm(encoder, dev, &site.fun, normed, mixes, n)?;
-        let params = GateParams {
-            iters: m.sinkhorn_iters,
-            eps: m.hc_eps,
-            scale: site.scale,
-        };
-        let (base, gates) = (At::of(&base.buffer), at(own::GATES));
-        kernels::encode_gates(encoder, dev, at(own::MIXES), base, gates, n, params)?;
-        let (from, to) = (at(own::STREAMS), at(own::REDUCED));
-        kernels::encode_reduce(encoder, dev, from, gates, to, n, d, MIX)?;
-        self.norm(own::REDUCED, site.norm, None, n)
+        let (bufs, out) = (stream_bufs(&self.own), self.sc.buf(slot::XN));
+        let p = self.model.streams();
+        encode_site_read(&mut self.enc, &self.device, p, site, bufs, out, self.n)
     }
 
     /// `n` rows of `own` slot `x` normed by `gamma` into `out`, `None` for
@@ -235,19 +214,9 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
 
     /// The sublayer's answer in `slot::OUT` given to the streams.
     fn write(&mut self) -> Result<(), MetalError> {
-        let encoder = self.enc.span("g5n_hc_write")?;
-        let at = |i: usize| At::of(self.own.buf(i));
-        let out = At::of(self.sc.buf(slot::OUT));
-        let (x, gates) = (at(own::STREAMS), at(own::GATES));
-        kernels::encode_write(
-            encoder,
-            &self.device,
-            x,
-            out,
-            gates,
-            self.n,
-            self.model.n_embd,
-        )
+        let (bufs, out) = (stream_bufs(&self.own), self.sc.buf(slot::OUT));
+        let d = self.model.n_embd;
+        encode_site_write(&mut self.enc, &self.device, bufs, out, self.n, d)
     }
 
     /// Layer `il`'s token mixer, inside its hyper-connection.
@@ -382,7 +351,8 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             &self.device,
             w,
             &bound,
-            [x, out, own::HEAD_IDS, own::TILES, own::LISTS].map(buf),
+            [x, out].map(buf),
+            head_slots(&self.own),
             self.n,
         )
     }
@@ -489,7 +459,16 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         if finished > had {
             let from = [&*keys.buf, &*gates.buf, &*ape.buffer].map(At::of);
             let (to, new) = (buf(own::POOLED), finished - had);
-            kernels::encode_pool(encoder, dev, from, At::of(to), new, had, b.block, b.dim)?;
+            let pool = Pool {
+                first: had,
+                blocks: new,
+                block: b.block,
+                dim: b.dim,
+                overlap: false,
+                base: 0,
+                half: true,
+            };
+            encode_pool(encoder, dev, from, At::of(to), pool)?;
             store_rows(encoder, dev, to, pooled, had, new)?;
         }
         if finished <= b.kept {
@@ -523,7 +502,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         let streams = At::row(self.own.buf(own::STREAMS), self.n - 1, m.width());
         let at = |i: usize| At::of(self.own.buf(i));
         let (quarters, to) = (at(own::QUARTERS), at(own::REDUCED));
-        kernels::encode_reduce(encoder, &self.device, streams, quarters, to, 1, d, 0)?;
+        encode_reduce(encoder, &self.device, streams, quarters, to, 1, d, 0)?;
         self.norm(own::REDUCED, m.output_norm, None, 1)?;
         let (x, logits) = (self.sc.buf(slot::XN), self.own.buf(own::LOGITS));
         encode_gemm(&self.enc.encoder, &self.device, &m.output, x, logits, 1)
@@ -564,70 +543,22 @@ impl Drop for Glm5NextRun<'_, '_> {
     }
 }
 
-/// `n` f32 rows of `rows` into `store` as half, from row `at` on.
-fn store_rows(
-    encoder: &crate::bind::Enc,
-    dev: &crate::bind::Dev,
-    rows: &ProtocolObject<dyn MTLBuffer>,
-    store: &RowStore,
-    at: usize,
-    n: usize,
-) -> Result<(), MetalError> {
-    let (at, elems) = (at * store.width, (n * store.width) as u32);
-    crate::elem::encode_f32_to_f16_at(encoder, dev, rows, &store.buf, at, elems)
+fn stream_bufs(own: &Scratch) -> StreamBufs<'_> {
+    StreamBufs {
+        streams: own.buf(own::STREAMS),
+        normed: own.buf(own::NORMED),
+        mixes: own.buf(own::MIXES),
+        gates: own.buf(own::GATES),
+        reduced: own.buf(own::REDUCED),
+    }
 }
 
-/// `out[t][h] = w[h] · x[t][h]` for `n` tokens, over the slots
-/// [`write_head_slots`] wrote.
-pub(super) fn encode_by_head(
-    encoder: &crate::bind::Enc,
-    dev: &crate::bind::Dev,
-    w: &HeadsMetal<'_>,
-    bound: &crate::gpu::ResidentWeightBuffer,
-    [x, out, ids, tiles, lists]: [&ProtocolObject<dyn MTLBuffer>; 5],
-    n: usize,
-) -> Result<(), MetalError> {
-    let plane = IdPlane {
-        kind: w.kind,
-        w: bound,
-        stride: w.stride(),
-        row_bytes: w.row_bytes(),
-        rows: w.rows,
-        n: w.heads,
-        scales: w.scales,
-        x_per_slot: true,
-    };
-    let feed = match crate::few_row::plane_takes_gemm(w.kind, w.cols(), n) {
-        true => Feed::GemmF32(x),
-        false => Feed::PerSlot(x),
-    };
-    let slots = IdSlots {
-        n_tokens: n,
-        top_k: w.heads,
-        ids,
-        tiles,
-        lists,
-    };
-    encode_id_product(encoder, dev, &plane, feed, out, &slots)
-}
-
-/// The slots of a product by head: token `t`'s slot `h` is head `h`, and
-/// the GEMM lists each head's slots as `moe_mm_id_map0` does an expert's.
-fn write_head_slots(own: &Scratch, n: usize, heads: usize) {
-    let (ids, tiles, lists) = head_slots(n, heads);
-    crate::host_copy::write(own.buf(own::HEAD_IDS), &ids);
-    crate::host_copy::write(own.buf(own::TILES), &tiles);
-    crate::host_copy::write(own.buf(own::LISTS), &lists);
-}
-
-/// Each slot's head, the GEMM's tiles, and each head's slots.
-pub(super) fn head_slots(n: usize, heads: usize) -> (Vec<i32>, Vec<u32>, Vec<i32>) {
-    let ids = (0..n).flat_map(|_| 0..heads as i32).collect();
-    let tiles = mm_id_tiles(&vec![n as u32; heads]);
-    let lists = (0..heads)
-        .flat_map(|h| (0..n).map(move |t| (t * heads + h) as i32))
-        .collect();
-    (ids, tiles, lists)
+fn head_slots(own: &Scratch) -> HeadSlots<'_> {
+    HeadSlots {
+        ids: own.buf(own::HEAD_IDS),
+        tiles: own.buf(own::TILES),
+        lists: own.buf(own::LISTS),
+    }
 }
 
 fn latent_layers<'m, 'a>(

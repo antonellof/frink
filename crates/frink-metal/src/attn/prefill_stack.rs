@@ -344,6 +344,7 @@ fn encode_prefill_dense_layer(
             window: window_u32(layer.window),
             visible: None,
             blocks: None,
+            more: None,
         },
     )?;
 

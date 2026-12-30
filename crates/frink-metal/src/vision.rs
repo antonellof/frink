@@ -952,6 +952,7 @@ impl VisionSession {
                 window: 0,
                 visible: Some(&ranges),
                 blocks: None,
+                more: None,
             },
             PrefillAttnKernel::Auto,
             false,

@@ -338,10 +338,11 @@ pub(crate) fn encode_moe_topk_softmax_batch(
     Ok(())
 }
 
-/// [`encode_moe_topk_softmax_batch`] for [`RouteGate::Sigmoid`]:
-/// `least_sum` is `Some` where the weights are divided by their sum.
+/// [`encode_moe_topk_softmax_batch`] for [`RouteGate::Scored`]:
+/// `least_sum` is `Some` where the weights are divided by their sum, and
+/// with `given` the experts are in `ids` already.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_moe_topk_sigmoid_batch(
+pub(crate) fn encode_moe_topk_score_batch(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     logits: &ProtocolObject<dyn MTLBuffer>,
@@ -353,9 +354,11 @@ pub(crate) fn encode_moe_topk_sigmoid_batch(
     selection_bias: Option<&Arc<[f32]>>,
     least_sum: Option<f32>,
     scale: f32,
+    func: ScoreFunc,
+    given: bool,
 ) -> Result<(), MetalError> {
     use crate::bind::{bind, size, u, At};
-    let pipe = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "moe_topk_sigmoid_batch")?;
+    let pipe = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "moe_topk_score_batch")?;
     enc.setComputePipelineState(&pipe.0);
     let bias = match selection_bias {
         Some(b) => Some(resident_f32_shared(device, b)?),
@@ -368,6 +371,7 @@ pub(crate) fn encode_moe_topk_sigmoid_batch(
     );
     let mut has_bias = u32::from(bias.is_some());
     let mut norm = [least_sum.unwrap_or(0.0), scale];
+    let mut how = [func as u32, u32::from(given)];
     // SAFETY: arguments bound as `crate::host_copy` says; with no bias the
     // logits stand in for it, which the kernel then never reads.
     unsafe {
@@ -375,6 +379,9 @@ pub(crate) fn encode_moe_topk_sigmoid_batch(
         enc.setBuffer_offset_atIndex(Some(b), 0, 7);
         enc.setBytes_length_atIndex(NonNull::from(&mut has_bias).cast(), 4, 8);
         enc.setBytes_length_atIndex(NonNull::from(&mut norm).cast(), 8, 9);
+        for (i, v) in how.iter_mut().enumerate() {
+            enc.setBytes_length_atIndex(NonNull::from(v).cast(), 4, 10 + i);
+        }
         enc.setThreadgroupMemoryLength_atIndex((n * 4).next_multiple_of(16), 0);
     }
     dispatch_counted(enc, size(n_tokens, 1), size(32, 1));
@@ -452,7 +459,19 @@ pub(crate) fn encode_moe_prefill_ffn(
         let scratch = cell.borrow();
         let scratch = scratch.as_ref().ok_or(MetalError::CommandFailed)?;
         let logits = scratch.router_logits.as_ref();
-        let route_ids = scratch.route_ids.as_ref();
+        // The scratch is every layer's: ids the host gives have a buffer of
+        // their own, or the next layer's would be there before this one ran.
+        let given = match moe.gate {
+            RouteGate::Scored { given, .. } => given,
+            RouteGate::Softmax => None,
+        };
+        if given.is_some_and(|ids| ids.len() != n_slots) {
+            return Err(MetalError::Unsupported("experts given for another batch"));
+        }
+        let given = given
+            .map(|ids| crate::host_copy::upload(device, ids))
+            .transpose()?;
+        let route_ids = given.as_deref().unwrap_or(scratch.route_ids.as_ref());
         let route_w = scratch.route_w.as_ref();
         let tpe = scratch.mm_id_tpe.as_ref();
         let mm_ids = scratch.mm_id_ids.as_ref();
@@ -495,11 +514,13 @@ pub(crate) fn encode_moe_prefill_ffn(
                 // gpt-oss: `ffn_gate_inp.bias` on every token's logits.
                 oai.map(|o| &*o.router_bias.buffer),
             )?,
-            RouteGate::Sigmoid {
+            RouteGate::Scored {
+                func,
                 selection_bias,
                 least_sum,
                 scale,
-            } => encode_moe_topk_sigmoid_batch(
+                given,
+            } => encode_moe_topk_score_batch(
                 enc,
                 device,
                 logits,
@@ -511,6 +532,8 @@ pub(crate) fn encode_moe_prefill_ffn(
                 selection_bias,
                 moe.renormalize.then_some(least_sum),
                 scale,
+                func,
+                given.is_some(),
             )?,
         }
         mrs.end_op(&[logits], &[route_ids, route_w]);

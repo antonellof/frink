@@ -60,8 +60,9 @@ pub enum RouteGate<'a> {
     /// A softmax over the experts.
     #[default]
     Softmax,
-    /// A sigmoid each (`expert_gating_func` 2).
-    Sigmoid {
+    /// A score each, that no other expert's logit moves.
+    Scored {
+        func: ScoreFunc,
         /// `exp_probs_b`, `[n_experts]`: added to the score an expert is
         /// chosen by and not to its weight.
         selection_bias: Option<&'a std::sync::Arc<[f32]>>,
@@ -70,7 +71,17 @@ pub enum RouteGate<'a> {
         least_sum: f32,
         /// `expert_weights_scale`, 1 for none.
         scale: f32,
+        /// The batch's experts where the router does not choose them
+        /// (`ffn_gate_tid2eid`), `[n_tokens][top_k]`: it weighs them alone.
+        given: Option<&'a [i32]>,
     },
+}
+
+/// `expert_gating_func` of [`RouteGate::Scored`], by its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreFunc {
+    Sigmoid = 2,
+    SqrtSoftplus = 4,
 }
 
 /// Routed-expert FFN description for one fused-prefill-stack layer
@@ -128,8 +139,14 @@ impl PrefillMoeMetal<'_> {
             && mul_mm_id_f16_meta(self.packed.down_kind).is_some()
             && match self.gate {
                 RouteGate::Softmax => true,
-                RouteGate::Sigmoid { selection_bias, .. } => {
-                    self.oai.is_none()
+                RouteGate::Scored {
+                    selection_bias,
+                    given,
+                    ..
+                } => {
+                    let experts = 0..self.n_router_experts() as i32;
+                    given.is_none_or(|ids| ids.iter().all(|e| experts.contains(e)))
+                        && self.oai.is_none()
                         && self.n_router_experts() >= self.top_k
                         && selection_bias.is_none_or(|b| b.len() == self.n_router_experts())
                 }

@@ -49,6 +49,24 @@ pub(crate) struct AttnMask<'a> {
     /// (Qwen4's sparse attention). [`Self::visible`]'s kernel alone reads
     /// it too.
     pub blocks: Option<KeptBlocks<'a>>,
+    /// Rows each query reads after those of the store, from another one
+    /// (DeepSeek-V4's compressed history). The same kernel's alone, and not
+    /// with [`Self::blocks`].
+    pub more: Option<MoreRows<'a>>,
+}
+
+/// A second store, K and V in one row, of which a query at position `p`
+/// reads the first `(p + 1) / ratio` rows, or with `kept` and more of them
+/// than that its own `kept`.
+#[derive(Clone, Copy)]
+pub(crate) struct MoreRows<'a> {
+    /// Half, as the first store.
+    pub rows: &'a ProtocolObject<dyn MTLBuffer>,
+    /// `[n_q][kept]` u32, and `kept`.
+    pub kept: Option<(&'a ProtocolObject<dyn MTLBuffer>, u32)>,
+    pub ratio: u32,
+    /// The first query's position.
+    pub start: u32,
 }
 
 /// What a query of a block-sparse layer reads: the `kept` blocks of
@@ -76,6 +94,12 @@ impl AttnMask<'_> {
         bind_sinks(encoder, self.sinks, dummy, 10, 11);
         bind_sinks(encoder, self.visible, dummy, 13, 14);
         let mut blocks = self.blocks.map_or([0u32; 2], |b| [b.kept, b.block]);
+        let picked = self.more.and_then(|m| m.kept);
+        let ids = self.blocks.map(|b| b.ids).or(picked.map(|k| k.0));
+        // A `uint3` takes 16 bytes.
+        let mut more = self.more.map_or([0u32; 4], |m| {
+            [m.ratio, picked.map_or(0, |k| k.1), m.start, 0]
+        });
         let mut w = self.window;
         // SAFETY: as in `bind_sinks`.
         unsafe {
@@ -84,7 +108,13 @@ impl AttnMask<'_> {
                 4,
                 12,
             );
-            encoder.setBuffer_offset_atIndex(Some(self.blocks.map_or(dummy, |b| b.ids)), 0, 15);
+            encoder.setBuffer_offset_atIndex(Some(ids.unwrap_or(dummy)), 0, 15);
+            encoder.setBuffer_offset_atIndex(Some(self.more.map_or(dummy, |m| m.rows)), 0, 17);
+            encoder.setBytes_length_atIndex(
+                NonNull::new(more.as_mut_ptr() as *mut _).unwrap(),
+                16,
+                18,
+            );
             encoder.setBytes_length_atIndex(
                 NonNull::new(blocks.as_mut_ptr() as *mut _).unwrap(),
                 8,
@@ -795,9 +825,9 @@ pub(crate) fn encode_gqa_prefill<'a>(
     let (q, out) = (q.into(), out.into());
     let softcap = attn_softcap.filter(|&c| c > 0.0).unwrap_or(0.0);
     // Only `gqa_prefill` reads per-query keys (`AttnMask::visible`,
-    // `AttnMask::blocks`): any other kernel would attend causally and
+    // `AttnMask::blocks`, `AttnMask::more`): any other kernel would attend causally and
     // answer fluently wrong.
-    let per_query = mask.visible.is_some() || mask.blocks.is_some();
+    let per_query = mask.visible.is_some() || mask.blocks.is_some() || mask.more.is_some();
     let kernel = match (per_query, kernel) {
         (true, PrefillAttnKernel::Auto | PrefillAttnKernel::Legacy) => PrefillAttnKernel::Legacy,
         (true, _) => {

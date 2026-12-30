@@ -6,11 +6,13 @@
 
 use std::sync::Arc;
 
-use super::kernels::{self, GateParams, MIX, STREAMS};
+use super::kernels;
 use super::HeadsMetal;
 use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, Blocks, HeadWeights};
+use crate::block_pool::{encode_pool, Pool};
+use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, MIX, STREAMS};
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -75,7 +77,7 @@ fn the_gates_and_the_mix_are_the_hosts() {
         run(|enc, dev| {
             let (m, b) = (buf(dev, &mixes), buf(dev, &base));
             let out = buf(dev, &vec![9.0; n * MIX]);
-            kernels::encode_gates(enc, dev, At::of(&m), At::of(&b), At::of(&out), n, p).unwrap();
+            encode_gates(enc, dev, At::of(&m), At::of(&b), At::of(&out), n, MIX, p).unwrap();
             got = vec![out];
         });
         close(&read(&got[0], n * MIX), &want, 2e-6, "gates");
@@ -111,9 +113,9 @@ fn streams_are_reduced_mixed_and_averaged() {
         let quarters = buf(dev, &[0.25; 4]);
         let (r, m) = (buf(dev, &vec![9.0; n * d]), buf(dev, &vec![9.0; n * d]));
         let [xa, ga, oa, qa, ra, ma] = [&xb, &gb, &o, &quarters, &r, &m].map(|b| At::of(b));
-        kernels::encode_reduce(enc, dev, xa, ga, ra, n, d, MIX).unwrap();
-        kernels::encode_reduce(enc, dev, xa, qa, ma, n, d, 0).unwrap();
-        kernels::encode_write(enc, dev, xa, oa, ga, n, d).unwrap();
+        encode_reduce(enc, dev, xa, ga, ra, n, d, MIX).unwrap();
+        encode_reduce(enc, dev, xa, qa, ma, n, d, 0).unwrap();
+        encode_write(enc, dev, xa, oa, ga, n, d).unwrap();
         got = vec![r, m, xb];
     });
     close(&read(&got[0], n * d), &reduced, 2e-6, "reduced");
@@ -243,7 +245,16 @@ fn a_blocks_key_is_its_members_weighed_by_a_softmax() {
         let (k, g, a) = (half_buf(dev, &keys), half_buf(dev, &gates), buf(dev, &ape));
         let out = buf(dev, &vec![9.0; want.len()]);
         let from = [&k, &g, &a].map(|b| At::of(b));
-        kernels::encode_pool(enc, dev, from, At::of(&out), blocks, first, block, dim).unwrap();
+        let pool = Pool {
+            first,
+            blocks,
+            block,
+            dim,
+            overlap: false,
+            base: 0,
+            half: true,
+        };
+        encode_pool(enc, dev, from, At::of(&out), pool).unwrap();
         got = vec![out];
     });
     close(&read(&got[0], want.len()), &want, 2e-6, "block keys");
@@ -311,7 +322,7 @@ fn a_head_may_count_against_a_block() {
 #[test]
 #[ignore = "needs Metal"]
 fn each_head_has_a_matrix_of_its_own() {
-    use super::run::{encode_by_head, head_slots};
+    use crate::by_head::{encode_by_head, HeadSlots};
     let (heads, rows, cols) = (4usize, 24usize, 32usize);
     let w = noise(heads * rows * cols, 21, 1.0);
     let scales = [1.0, 0.5, -2.0, 3.0];
@@ -356,19 +367,20 @@ fn each_head_has_a_matrix_of_its_own() {
             }
             let gemm = crate::few_row::plane_takes_gemm(kind, cols, n);
             assert_eq!(gemm, n == 40, "{kind}");
-            let (ids, tiles, lists) = head_slots(n, heads);
             let mut got = Vec::new();
             run(|enc, dev| {
                 let bound = crate::gpu::resident_weight_buffer(dev, bytes).unwrap();
                 let (xb, out) = (buf(dev, &x), buf(dev, &vec![9.0; want.len()]));
-                let words = |v: Vec<u32>| {
-                    let b = buf(dev, &vec![0.0; v.len()]);
-                    crate::host_copy::write(&b, &v);
-                    b
+                let words = |len: usize| buf(dev, &vec![0.0; len]);
+                let tiles = crate::gpu::mm_id_tpe_words(n * heads, heads);
+                let (i, t, l) = (words(n * heads), words(tiles), words(n * heads));
+                let slots = HeadSlots {
+                    ids: &i,
+                    tiles: &t,
+                    lists: &l,
                 };
-                let signed = |v: Vec<i32>| words(v.into_iter().map(|v| v as u32).collect());
-                let (i, t, l) = (signed(ids), words(tiles), signed(lists));
-                encode_by_head(enc, dev, &plane, &bound, [&xb, &out, &i, &t, &l], n).unwrap();
+                slots.write(n, heads);
+                encode_by_head(enc, dev, &plane, &bound, [&xb, &out], slots, n).unwrap();
                 got = vec![out, i, t, l];
             });
             let what = format!("{kind}, {n} tokens");
@@ -407,30 +419,48 @@ fn a_clamped_swiglu_clamps_before_the_silu() {
     close(&half, &want, 1e-3, "half");
 }
 
-/// A sigmoid of the router: the bias moves the choice and not the weight,
-/// a tie keeps the lower expert, and the sum they are divided by has a
-/// floor.
+/// A sigmoid of the router, and DeepSeek-V4's root of a softplus: the bias
+/// moves the choice and not the weight, a tie keeps the lower expert, and
+/// the sum they are divided by has a floor. Experts the host names are
+/// weighed and no other is.
 #[test]
 #[ignore = "needs Metal"]
-fn experts_are_gated_by_a_sigmoid_and_chosen_with_a_bias() {
+fn experts_are_scored_each_and_chosen_with_a_bias() {
     let (n, k, tokens) = (40usize, 3usize, 4usize);
     let mut logits = noise(n * tokens, 25, 4.0);
     // Equal scores, and gates so small that the floor holds.
     logits[n..2 * n].fill(0.5);
     logits[2 * n..3 * n].fill(-14.0);
+    // Past the softplus's linear end, and where `1 + e^x` is 1.
+    (logits[3 * n], logits[3 * n + 1]) = (30.0, -30.0);
     let bias: Arc<[f32]> = noise(n, 26, 1.5).iter().map(|b| b - 1.5).collect();
-    for (bias, floor, scale) in [
-        (Some(&bias), Some(6.103_515_6e-5f32), 2.5f32),
-        (None, Some(6.103_515_6e-5), 1.0),
-        (Some(&bias), None, 1.0),
+    use crate::gpu::ScoreFunc::{self, Sigmoid, SqrtSoftplus};
+    let score = |f: ScoreFunc, x: f32| match f {
+        Sigmoid => sigmoid(x),
+        SqrtSoftplus if x > 20.0 => x.sqrt(),
+        SqrtSoftplus => x.exp().ln_1p().sqrt(),
+    };
+    let mut named: Vec<i32> = (0..tokens * k).map(|i| (i * 13 % n) as i32).collect();
+    named[3 * k] = 1;
+    let floor = Some(6.103_515_6e-5f32);
+    for (func, bias, floor, scale, given) in [
+        (Sigmoid, Some(&bias), floor, 2.5f32, None),
+        (Sigmoid, None, floor, 1.0, None),
+        (Sigmoid, Some(&bias), None, 1.0, None),
+        (SqrtSoftplus, Some(&bias), floor, 1.5, None),
+        (SqrtSoftplus, None, floor, 1.5, Some(&named)),
+        (SqrtSoftplus, None, None, 1.0, Some(&named)),
     ] {
         let (mut ids, mut weights) = (Vec::new(), Vec::new());
-        for row in logits.chunks_exact(n) {
-            let p: Vec<f32> = row.iter().map(|&l| sigmoid(l)).collect();
-            let score = |e: usize| p[e] + bias.map_or(0.0, |b| b[e]);
+        for (t, row) in logits.chunks_exact(n).enumerate() {
+            let p: Vec<f32> = row.iter().map(|&l| score(func, l)).collect();
+            let rank = |e: usize| p[e] + bias.map_or(0.0, |b| b[e]);
             let mut order: Vec<usize> = (0..n).collect();
-            order.sort_by(|&a, &b| score(b).total_cmp(&score(a)).then(a.cmp(&b)));
+            order.sort_by(|&a, &b| rank(b).total_cmp(&rank(a)).then(a.cmp(&b)));
             order.truncate(k);
+            if let Some(given) = given {
+                order = given[t * k..][..k].iter().map(|&e| e as usize).collect();
+            }
             let sum: f32 = order.iter().map(|&e| p[e]).sum();
             let by = floor.map_or(1.0, |f| sum.max(f));
             weights.extend(order.iter().map(|&e| p[e] / by * scale));
@@ -440,14 +470,32 @@ fn experts_are_gated_by_a_sigmoid_and_chosen_with_a_bias() {
         run(|enc, dev| {
             let l = buf(dev, &logits);
             let (i, w) = (buf(dev, &[0.0; 12]), buf(dev, &[9.0; 12]));
-            crate::gpu::encode_moe_topk_sigmoid_batch(
-                enc, dev, &l, &i, &w, n, k, tokens, bias, floor, scale,
+            if let Some(given) = given {
+                crate::host_copy::write(&i, given);
+            }
+            crate::gpu::encode_moe_topk_score_batch(
+                enc,
+                dev,
+                &l,
+                &i,
+                &w,
+                n,
+                k,
+                tokens,
+                bias,
+                floor,
+                scale,
+                func,
+                given.is_some(),
             )
             .unwrap();
             got = vec![i, w];
         });
         let chosen: Vec<i32> = crate::host_copy::read(&got[0], ids.len());
-        assert_eq!(chosen, ids);
-        close(&read(&got[1], weights.len()), &weights, 2e-6, "weights");
+        assert_eq!(chosen, ids, "{func:?}");
+        // Relative: a weight may be 1e-7.
+        for (g, w) in read(&got[1], weights.len()).iter().zip(&weights) {
+            assert!((g - w).abs() <= 4e-6 * w.abs(), "{func:?}: {g} and {w}");
+        }
     }
 }

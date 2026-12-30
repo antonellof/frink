@@ -24,7 +24,7 @@ use frink_metal::glm5_next::{
     Glm5NextDevice, Glm5NextMetal, Glm5NextRun, HeadsMetal, IndexerMetal, KdaMetal, LatentMetal,
     LayerMetal, MixerMetal, SiteMetal,
 };
-use frink_metal::gpu::{MetalError, PrefillMoeMetal, RouteGate};
+use frink_metal::gpu::{MetalError, PrefillMoeMetal, RouteGate, ScoreFunc};
 use frink_moe::{GatingFunction, WeightNorm};
 
 use super::graph::{walk, BatchExec};
@@ -112,7 +112,9 @@ fn routed<'a>(m: &'a Moe, plan: &'a RoutedPlan) -> Result<PrefillFfnBlock<'a>, R
         router_w: plan.router(&m.routed)?,
         top_k: m.routing.n_expert_used,
         renormalize: least_sum.is_some(),
-        gate: RouteGate::Sigmoid {
+        gate: RouteGate::Scored {
+            func: ScoreFunc::Sigmoid,
+            given: None,
             selection_bias: plan.selection_bias.as_ref(),
             least_sum: least_sum.unwrap_or(0.0),
             scale: match m.routing.scale {
