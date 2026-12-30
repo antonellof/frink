@@ -107,6 +107,12 @@ the dense fixture, layer 5 keeps block 6 over block 40 by 0.060 on libllama's
 CPU, by 0.0021 on its Metal (0.0007 with its flash attention), and loses it by
 0.0021 here. With f32 tiles frink keeps it by 0.066.
 
+A second one depends on the chip: two steps later the CPU golden's best two
+logits are 0.063 apart. libllama's Metal still has 0.056 between them on the M5
+Max, frink 0.0011, and on the GPU of CI's Mac runner frink takes the other. No
+libllama has been run on that GPU. The test leaves these two steps out of its
+count, by name.
+
 ## How it is held
 
 - `tests/glm5_next_graphs.rs`: libllama's first token and 32-step greedy
@@ -124,7 +130,7 @@ CPU, by 0.0021 on its Metal (0.0007 with its flash attention), and loses it by
   tokens and logits for every layout from 6 tokens and from 230 in batches of 1,
   7 and 8, and its own Metal build's for the Q8_0 file; one batch of 230 no
   further from the goldens than twice that build's median, with no more other
-  choices but that tie; two sequences fed in turns, one dropped half way, stores that grow,
+  choices outside those two steps; two sequences fed in turns, one dropped half way, stores that grow,
   a failed batch that ends its own sequence alone, one submission a batch, and
   the refusals.
 - `tests/glm5_next_metal_f32_tiles.rs`, in the same job: one batch of 230, and

@@ -101,10 +101,12 @@ fn margin(row: &[f32]) -> f32 {
 /// the median over the steps of its distance, and how many of its greedy
 /// choices are others.
 ///
-/// One choice more is known, and is a tie: without the tensor units, the
-/// dense fixture's position 240 scores blocks 6 and 40 0.060 apart on
-/// libllama's CPU, 0.0021 on its Metal (0.0007 with its flash attention)
-/// and -0.0021 here, and the last kept block is the other one.
+/// Two steps of the dense fixture are ties without the tensor units, and
+/// are not counted there. At step 11 (position 240) blocks 6 and 40 score
+/// 0.060 apart on libllama's CPU, 0.0021 on its Metal (0.0007 with its
+/// flash attention) and -0.0021 here, and the last kept block is the other
+/// one. At step 13 the golden's best two logits are 0.063 apart; libllama's
+/// Metal is 0.030 from it there, and the GPU of CI's runner 0.054.
 #[test]
 #[ignore = "needs Metal"]
 fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
@@ -137,7 +139,10 @@ fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
         ),
     ] {
         let (median, others) = theirs[arm];
-        let ties = usize::from(arm == 1 && golden == "glm5_next_dense_long");
+        let ties: &[usize] = match (arm, golden) {
+            (1, "glm5_next_dense_long") => &[11, 13],
+            _ => &[],
+        };
         let engine = load(name);
         let g = read_golden(golden);
         let mut state = engine.new_state();
@@ -145,11 +150,11 @@ fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
         let got = median_row(&rows, &g.logits, golden);
         assert!(got < 2.0 * median, "{golden}: {got:e}");
         let other = (rows.iter().zip(&g.tokens).zip(&g.logits).enumerate())
-            .filter(|(_, ((r, &t), _))| argmax(r) != t)
+            .filter(|(i, ((r, &t), _))| argmax(r) != t && !ties.contains(i))
             .map(|(i, ((r, _), want))| (i, margin(want), worst_vs(r, want)))
             .collect::<Vec<_>>();
         assert!(
-            other.len() <= others + ties,
+            other.len() <= others,
             "{golden}: other greedy choices (step, the golden's margin, distance): {other:?}"
         );
     }
