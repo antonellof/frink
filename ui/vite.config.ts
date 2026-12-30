@@ -1,5 +1,5 @@
 import { fileURLToPath, URL } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -20,6 +20,23 @@ const BACKEND = process.env.FRINK_BACKEND ?? "http://127.0.0.1:8383";
  */
 const API_PREFIXES = ["/v1", "/admin", "/health", "/metrics", "/cache", "/props"];
 
+/** The backend, for every path of its API. */
+const proxy: Record<string, ProxyOptions> = Object.fromEntries(
+  API_PREFIXES.map((prefix) => [
+    prefix,
+    {
+      target: BACKEND,
+      changeOrigin: true,
+      // A backend that dies in the middle of a stream: without this the
+      // browser is never told and waits for good.
+      configure: (server) =>
+        server.on("proxyRes", (answer, _request, response) => {
+          answer.on("close", () => answer.complete || response.destroy());
+        }),
+    },
+  ]),
+);
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -28,20 +45,10 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: Object.fromEntries(
-      API_PREFIXES.map((prefix) => [
-        prefix,
-        { target: BACKEND, changeOrigin: true },
-      ]),
-    ),
+    proxy,
   },
   preview: {
-    proxy: Object.fromEntries(
-      API_PREFIXES.map((prefix) => [
-        prefix,
-        { target: BACKEND, changeOrigin: true },
-      ]),
-    ),
+    proxy,
   },
   build: {
     // `ui/dist/` is gitignored: the frontend is a standalone app now, so
