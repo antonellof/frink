@@ -5,9 +5,9 @@ Qwen4-35B-A3B and Qwen3.8-Flash-Next are one architecture. Read against
 `src/models/qwen4exp.cpp`, `delta-net-base.cpp`, `llama-graph.cpp` and
 `conversion/qwen4exp.py` at the pin (`447c7e64`).
 
-**State.** Steps 1 and 2 of three: served as a text model on the host CPU and
-whole on Metal, held to libllama on five synthetic fixtures. No real checkpoint
-has been run, and no speed measured.
+**State.** Served as a text model on the host CPU and whole on Metal, with its
+MTP block as a drafter (`--mtp`), held to libllama on synthetic fixtures. Images
+are the step left. No real checkpoint has been run, and no speed measured.
 
 ## What the graph needs
 
@@ -16,10 +16,10 @@ has been run, and no speed measured.
 | Residual | `hyper_connection.count` streams per token and no layer norm. In front of a sublayer each stream is RMS-normed on its own, a low-rank projection of all of them makes a gate for every element of every stream, and the gated streams are averaged. The sublayer's answer is added to each stream times `2 * sigmoid(w)`, `w` a number per stream read from the same normed streams. The output's norm is the same reduction. Not `deepseek4`'s hyper-connection: no Sinkhorn step, and the streams do not mix | `hc.rs` |
 | Linear layers | Qwen3.5's gated delta net with a sigmoid on the output gate where that has a silu | `frink_models::gdn`, the gate in `gdn_out_gate.rs` |
 | Full-attention layers (every fourth) | grouped-query attention under IMROPE, the query projection holding `[q \| gate]` head by head, the gate a sigmoid on the output | `attend.rs` |
-| QSA (Qwen's sparse attention) | the sequence is cut into blocks of `attention.compress_ratios` positions. A finished block has one key, the mean of its positions' index keys, normed and rotated to the block's first position. A token keeps the best `indexer.top_k / ratio` finished blocks and always reads the unfinished one it is in; a token that finishes its block has none, so its own block competes. A layer with a ratio of 0 reads every position | `index.rs`, over `sparse_index.rs` |
+| QSA (Qwen's sparse attention) | the sequence is cut into blocks of `attention.compress_ratios` positions. A finished block has one key, the mean of its positions' index keys, normed and rotated to the block's first position. A token keeps the best `indexer.top_k / ratio` finished blocks and always reads the unfinished one it is in; a token that finishes its block has none, so its own block competes. A layer with a ratio of 0 reads every position | `index.rs`, over `pooled_index.rs`, which GLM-5.3-Flash shares |
 | PLE (the n-gram table) | on one linear layer, the last `ple.ngram_size` tokens are hashed into rows of `per_layer_token_embd`. What they hold is added to every stream, gated by how well it matches the stream, and again after a causal depthwise convolution dilated by the n-gram size | `ple.rs`; the rows are read from disk one by one, by `row_table.rs`, which DeepSeek-V4.1's Engram shares |
 | FFN | routed SwiGLU experts, softmax over the selected ones, beside a shared expert under its own sigmoid gate; dense SwiGLU in a file without experts | `ffn.rs`, over `routed_batch.rs` |
-| MTP | one block past the trunk, which the text graph does not run | `load.rs` |
+| MTP | one block past the trunk, which the text graph does not run and which drafts for it ([below](#the-mtp-block-as-a-drafter)) | `mtp.rs` |
 
 **The hash.** Going back from a token, the first place that holds
 `ple.eos_token_id` or lies before the sequence reads as that token, and so
@@ -27,10 +27,11 @@ does every older one. The token's own being the end token cuts nothing.
 DeepSeek-V4.1's hash has a token map in place of this rule.
 
 **What carries over between batches**: the delta nets' state, K and V, the
-finished blocks' keys and the raw keys of the unfinished one, the last
+finished blocks' keys and the raw key of every position, the last
 `ngram_size - 1` tokens, and `(kernel - 1) * ngram_size` rows of the
 convolution's input. The delta state cannot be rewound, so the engine takes
-tokens in order and has no prefix reuse.
+tokens in order and has no prefix reuse; a rejected draft is undone from a
+[checkpoint](#taking-a-draft-back).
 
 **Tensors.** The converter writes `[down | inject]`, `[qkv | gate]` and
 `[beta | alpha]` as one tensor each; a file may have them apart. Both load.
@@ -120,6 +121,48 @@ in one batch each was compared on this M5 Max as it ships: the same 32 tokens,
 0.18 apart at the first, 0.033 in the median and 0.22 at worst. libllama's own
 wide and narrow batches part after four tokens on this file.
 
+## The MTP block as a drafter
+
+`--mtp` (`--spec-type draft-mtp`) drafts with the block in the model's own file,
+and `-md` with one in a file of its own, which the converter's `--mtp` writes.
+The graph is `graph_mtp` (`qwen4exp.cpp:669-770`):
+
+```text
+x_s    = eh_proj([enorm(embedding of token p) | hnorm(h of p - 1)_s])   every stream s
+h_p    = layer(x)          full attention with an indexer, the trunk's kind
+logits = output(hc_head(h_p))
+```
+
+It differs from the heads of `qwen35`, `qwen3next` and `glm4moe`
+(`frink_models::mtp`) in what passes between target and head. There `h` is one
+row after the final norm. Here it is every residual stream after the last layer,
+before any norm or reduction: `hnorm` is one RMS over all of them, and the
+embedding is repeated for each. The block has a reduction of its own in front of
+the shared output, never reads the n-gram table, and keeps K, V and index keys
+of its own. The loop around it is the other heads' (`stream_head.rs`): the first
+token is paired with zeros, each later one with the target's streams of the token
+before it, and a drafted one with the block's own.
+
+It runs where the target runs, whole on Metal or on the host. On Metal each batch
+of the block is one command buffer, and its output for a drafted token another.
+
+### Taking a draft back
+
+K, V and the index keys are cut to any length. For that an indexer keeps the raw
+key of every position, not only of the unfinished block, and a block cut into is
+pooled again when it fills. A delta net's state and the convolution's history hold
+every token at once and cannot be cut. They are copied before a block is
+verified. On a rejection the copy is put back and the tokens that stay are run
+again, one more forward (`rewind.rs`), as frink does for every recurrent target.
+On Metal the copy is of the device's buffers and the replay is a batch there.
+libllama replays inside the op, from inputs it keeps (`rs_replay`), and arrives at
+the same state. Because a rejection costs a forward, the server drafts for Qwen4
+only when it was told what with, not by prompt lookup as for other models.
+
+The n-gram types (`--spec-type ngram-*`) run on the same loop, alone or in front
+of the block. Refused by name for Qwen4: `draft-simple`, DFlash, DSpark and
+EAGLE-3 drafts, a head of another family or width, and a file without the block.
+
 ## How it is held
 
 - `tests/qwen4exp_graphs.rs`: libllama's first token and 32-step greedy
@@ -129,6 +172,20 @@ wide and narrow batches part after four tokens on this file.
   inside a block and four more cuts; the f16 cache on both of ggml's
   attention kernels; an MTP file equal to the plain one; a store smaller
   than one layer's experts equal to resident, to the bit.
+- `tests/qwen4exp_mtp.rs`: the block's drafts and their scores equal
+  libllama's (`tools/oracle/mtp_reference.cpp`) over six rounds, for separate
+  tensors with three streams and merged ones with four, whether a block is shown
+  to the head before or after it is verified; greedy decoding is the same with
+  and without the drafter over 24 prompts, some drafts accepted and some not,
+  past the indexer's budget; after a rejection at every length the next eight
+  tokens' logits are those of a sequence that never saw it, to the bit; the
+  block's own file drafts the same.
+- `tests/qwen4exp_mtp_metal.rs`, in CI's Metal job: the same with target and
+  block on the device, and a batch that fails in a round, or in the replay, ends
+  the sequence.
+- `frink-server`'s `engine_serve_tests.rs` and `frink-cli`'s
+  `tests/qwen4exp_drafts.rs`: the answers with the block, with its own file and
+  with n-grams are those without, greedy and, on the server, sampled.
 - `tests/qwen4exp_int_dot.rs`: Q8_0 experts, projections and table with a
   `.scale`, on the int-dot kernels, resident and streamed.
 - `models/qwen4exp/tests.rs`: every header upstream throws on, refused by
@@ -173,7 +230,8 @@ heads of both signs, so none ties at 0 where the choice is cut.
   the file sizes an allocation. Also a scaled rotation, grouped experts,
   an expert width or count that differs by layer, and
   `attention.recurrent_layers` as one value.
-- A file that holds the MTP head alone.
+- A file that holds the MTP head alone, as a model; `-md` takes it.
+- More than one MTP block, and the drafts named [above](#taking-a-draft-back).
 - `attn_qkv` on a full-attention layer and `ffn_gate_up_exps`, two merged
   forms upstream takes and its converter for this model does not write.
 - Any tensor used element by element that is not F32, by its type: ggml
@@ -182,12 +240,12 @@ heads of both signs, so none ties at 0 where the choice is cut.
 - FP8 weights (`F8_E4M3`), which `convert_hf_to_gguf.py` keeps from an
   FP8 checkpoint by default. frink has no FP8 kernels for any model.
 - On the command line and the server: an offload Metal cannot do whole
-  ([above](#on-metal)), `--lora`, drafts, `--mmproj`, a `q8_0` cache or K and V of two types,
+  ([above](#on-metal)), `--lora`, `--mmproj`, a `q8_0` cache or K and V of two types,
   RoPE overrides, and `FRINK_EXPERT_GATE_AHEAD=1`. One request at a time.
 
 ## Next
 
-3. The MTP block as a drafter, and images.
+Images.
 
 A real file is needed before a speed or a quality claim. `frink parity -m
 <gguf> --dumper target/llama_logits` compares it with libllama.

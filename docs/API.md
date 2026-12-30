@@ -401,7 +401,9 @@ Every timing is omitted, not nulled or zeroed, when it was not measured
 ### Speculative decoding
 
 Every generic GGUF decode drafts, on the private loop and in the
-continuous batch. The default drafter is prompt lookup (an n-gram match
+continuous batch. Qwen4 drafts on its own engine when the server was started
+with `--mtp`, an MTP `-md` or an n-gram `--spec-type`, and the other dedicated
+engines never. The default drafter is prompt lookup (an n-gram match
 over the request's own history, no second checkpoint). A server started
 with `-md` drafts with that model (plain, DFlash, DSpark or EAGLE-3) instead, with KV of
 the request's own; [`CLI.md`](CLI.md#server-flags) says where that is

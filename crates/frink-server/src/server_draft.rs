@@ -30,6 +30,12 @@
 //! except under a sliding window, where that request decodes without
 //! drafting. A recurrent target is served: its caches are checkpointed
 //! before each verify batch and restored and replayed on a rejection.
+//!
+//! Qwen4 (`qwen4exp`) runs on an engine of its own and drafts with its MTP
+//! head and the n-gram types, on that engine's loop
+//! (`crate::generate::Drafted`). Without a flag it drafts nothing: a
+//! rejection there costs a forward to replay. The other dedicated engines
+//! are refused with every drafter.
 
 use std::sync::Arc;
 
@@ -41,7 +47,7 @@ use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
 use frink_models::ngram_draft::{NgramDrafter, NgramSpec};
 use frink_models::rope_overrides::RopeOverrides;
 use frink_models::tapped_drafter::TappedDrafter;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::{Decoder, Qwen4expDrafter, Qwen4expEngine, Qwen4expHead};
 
 use crate::model::LoadedModel;
 
@@ -74,6 +80,48 @@ pub(crate) enum DraftKind {
         head: Arc<MtpHead>,
         own: bool,
     },
+    /// The same of a Qwen4, whose block runs on that engine.
+    Qwen4expMtp {
+        head: Arc<Qwen4expHead>,
+        own: bool,
+    },
+}
+
+impl DraftKind {
+    /// Whether it is read from the served model's own file.
+    fn own(&self) -> bool {
+        matches!(
+            self,
+            Self::Mtp { own: true, .. } | Self::Qwen4expMtp { own: true, .. }
+        )
+    }
+}
+
+/// The served model, as a drafter is paired with it.
+#[derive(Clone, Copy)]
+pub(crate) enum DraftTarget<'a> {
+    Decoder(&'a Decoder),
+    Qwen4exp(&'a Qwen4expEngine),
+    /// Any other engine, which no drafter serves.
+    Dedicated,
+}
+
+impl<'a> DraftTarget<'a> {
+    pub(crate) fn of(loaded: &'a LoadedModel) -> Self {
+        match loaded {
+            LoadedModel::Gguf(g) => Self::Decoder(&g.decoder),
+            LoadedModel::Qwen4exp(m) => Self::Qwen4exp(&m.engine),
+            _ => Self::Dedicated,
+        }
+    }
+
+    /// The generic decoder, which the paged store serves too.
+    pub(crate) fn decoder(self) -> Option<&'a Decoder> {
+        match self {
+            Self::Decoder(decoder) => Some(decoder),
+            _ => None,
+        }
+    }
 }
 
 /// The drafters the server was told to use. One with neither is
@@ -137,7 +185,7 @@ impl ModelDraft {
         target: T,
     ) -> Option<TappedDrafter<T>> {
         match &self.kind {
-            DraftKind::Model(_) => None,
+            DraftKind::Model(_) | DraftKind::Qwen4expMtp { .. } => None,
             DraftKind::DFlash(draft) => {
                 let draft = Arc::clone(draft);
                 DFlashDrafter::new(draft, target, self.max, self.p_min)
@@ -157,6 +205,16 @@ impl ModelDraft {
         }
     }
 
+    /// One Qwen4 request's drafter, empty until it is shown the prompt.
+    pub(crate) fn qwen4exp(&self) -> Option<Qwen4expDrafter> {
+        match &self.kind {
+            DraftKind::Qwen4expMtp { head, .. } => {
+                Some(Qwen4expDrafter::new(Arc::clone(head), self.max, self.p_min))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether this drafter can serve `target`. A DFlash draft must fit
     /// the target's widths, token table and layers, as must an EAGLE-3
     /// one, and an MTP head its width and vocabulary. A model draft needs
@@ -164,8 +222,20 @@ impl ModelDraft {
     /// rejected block can be rolled back: one warm-up proposal finds
     /// out, as `frink run -md` does, since a backend that keeps KV on
     /// the device leaves the host caches empty.
-    pub(crate) fn check(&self, target: &Decoder) -> anyhow::Result<()> {
+    pub(crate) fn check(&self, target: DraftTarget<'_>) -> anyhow::Result<()> {
         use frink_models::speculative::Drafter;
+        let target = match (target, &self.kind) {
+            (DraftTarget::Qwen4exp(engine), DraftKind::Qwen4expMtp { head, .. }) => {
+                return Ok(head.check_target(engine)?)
+            }
+            (DraftTarget::Decoder(decoder), kind)
+                if !matches!(kind, DraftKind::Qwen4expMtp { .. }) =>
+            {
+                decoder
+            }
+            (DraftTarget::Dedicated, _) => bail!("it runs on a dedicated engine"),
+            _ => bail!("a Qwen4 drafts with a Qwen4's MTP head, and that head for no other model"),
+        };
         let weights = match &self.kind {
             DraftKind::DFlash(draft) => {
                 DFlashDrafter::new(Arc::clone(draft), target, 1, self.p_min)?;
@@ -173,6 +243,7 @@ impl ModelDraft {
             }
             DraftKind::Eagle3(draft) => return Ok(draft.check_target(target)?),
             DraftKind::Mtp { head, .. } => return Ok(head.check_target(&target.config)?),
+            DraftKind::Qwen4expMtp { .. } => unreachable!("paired above"),
             DraftKind::Model(weights) => weights,
         };
         let target = &target.config;
@@ -199,7 +270,6 @@ pub(crate) fn from_env(
     paged_kv: bool,
     prefix_cache: bool,
 ) -> anyhow::Result<Option<ServerDraft>> {
-    let target = generic_decoder(target);
     let var = |name| std::env::var(name).ok();
     configure(
         Asked {
@@ -210,21 +280,12 @@ pub(crate) fn from_env(
             sizes: var(SPEC_NGRAM_ENV),
         },
         var("FRINK_MODEL_PATH").as_deref(),
-        target,
+        DraftTarget::of(target),
         Deployment {
             paged_kv,
             prefix_cache,
         },
     )
-}
-
-/// The decoder a drafter is checked against: the generic GGUF one, or
-/// `None` for a model on a dedicated engine, which no drafter serves.
-pub(crate) fn generic_decoder(loaded: &LoadedModel) -> Option<&Decoder> {
-    match loaded {
-        LoadedModel::Gguf(g) => Some(&g.decoder),
-        _ => None,
-    }
 }
 
 /// What the flags, or their variables, say about drafting.
@@ -251,64 +312,65 @@ pub(crate) struct Deployment {
 /// started for.
 pub(crate) fn for_swap(
     draft: Option<&ServerDraft>,
-    target: Option<&Decoder>,
+    target: DraftTarget<'_>,
     id: &str,
     path: &str,
 ) -> anyhow::Result<Option<ServerDraft>> {
     let Some(draft) = draft else {
         return Ok(None);
     };
-    match (target, &draft.model) {
-        (Some(target), Some(model)) if matches!(model.kind, DraftKind::Mtp { own: true, .. }) => {
-            let head = own_head(Some(path), &target.config).with_context(|| {
-                format!("'{id}' cannot be served with this server's --spec-type draft-mtp")
-            })?;
-            let model = ModelDraft {
-                kind: head,
-                ..model.clone()
-            };
-            return Ok(Some(ServerDraft {
-                model: Some(model),
-                ..draft.clone()
-            }));
+    let Some(model) = &draft.model else {
+        if draft.ngram.is_some() && matches!(target, DraftTarget::Dedicated) {
+            bail!("--spec-type drafts for the generic GGUF decoder and Qwen4, and '{id}' runs on another engine");
         }
-        (Some(target), Some(model)) => model
+        return Ok(Some(draft.clone()));
+    };
+    if !model.kind.own() {
+        model
             .check(target)
-            .with_context(|| format!("'{id}' cannot be served with this server's --model-draft"))?,
-        (None, Some(_)) => bail!(
-            "--model-draft drafts for the generic GGUF decoder, and '{id}' runs on a dedicated \
-             engine"
-        ),
-        (None, None) if draft.ngram.is_some() => bail!(
-            "--spec-type drafts for the generic GGUF decoder, and '{id}' runs on a dedicated \
-             engine"
-        ),
-        (_, None) => {}
+            .with_context(|| format!("'{id}' cannot be served with this server's --model-draft"))?;
+        return Ok(Some(draft.clone()));
     }
-    Ok(Some(draft.clone()))
+    let kind = own_head(Some(path), target).with_context(|| {
+        format!("'{id}' cannot be served with this server's --spec-type draft-mtp")
+    })?;
+    Ok(Some(ServerDraft {
+        model: Some(ModelDraft {
+            kind,
+            ..model.clone()
+        }),
+        ..draft.clone()
+    }))
 }
 
 /// The MTP head in the served model's own file.
-fn own_head(path: Option<&str>, target: &ModelConfig) -> anyhow::Result<DraftKind> {
+fn own_head(path: Option<&str>, target: DraftTarget<'_>) -> anyhow::Result<DraftKind> {
     let path = path.context(
         "--spec-type draft-mtp drafts with the MTP head of a model file, and the synthetic demo \
          has none",
     )?;
-    Ok(DraftKind::Mtp {
-        head: Arc::new(MtpHead::load(path, target, &RopeOverrides::NONE)?),
-        own: true,
+    Ok(match target {
+        DraftTarget::Decoder(decoder) => DraftKind::Mtp {
+            head: Arc::new(MtpHead::load(path, &decoder.config, &RopeOverrides::NONE)?),
+            own: true,
+        },
+        DraftTarget::Qwen4exp(engine) => DraftKind::Qwen4expMtp {
+            head: Arc::new(Qwen4expHead::load(path, engine)?),
+            own: true,
+        },
+        DraftTarget::Dedicated => bail!("it runs on a dedicated engine"),
     })
 }
 
 /// Refuses, naming the conflict, every deployment that would accept
 /// the flag and not draft: a model that runs on a dedicated engine
-/// (`target` is `None`), and for a drafter that reads the target's stream
+/// that no drafter serves, and for a drafter that reads the target's stream
 /// the paged store and the prefix cache. Then loads and checks the drafter.
 /// `target_path` is the file `target` was read from.
 pub(crate) fn configure(
     asked: Asked,
     target_path: Option<&str>,
-    target: Option<&Decoder>,
+    target: DraftTarget<'_>,
     deployment: Deployment,
 ) -> anyhow::Result<Option<ServerDraft>> {
     let choice = SpecChoice::parse(
@@ -319,10 +381,12 @@ pub(crate) fn configure(
     .map_err(|why| anyhow!(why))?;
     let said_nothing = choice.is_none() && asked.path.is_none();
     let choice = choice.unwrap_or_default();
-    if (choice.ngram.is_some() || choice.model.is_some()) && target.is_none() {
+    if (choice.ngram.is_some() || choice.model.is_some())
+        && matches!(target, DraftTarget::Dedicated)
+    {
         bail!(
-            "--spec-type drafts for the generic GGUF decoder, and the loaded model runs on a \
-             dedicated engine"
+            "--spec-type drafts for the generic GGUF decoder and Qwen4, and the loaded model runs \
+             on another dedicated engine"
         );
     }
     let model = model_draft(asked, &choice, target_path, target, deployment)?;
@@ -337,7 +401,7 @@ fn model_draft(
     asked: Asked,
     choice: &SpecChoice,
     target_path: Option<&str>,
-    target: Option<&Decoder>,
+    target: DraftTarget<'_>,
     deployment: Deployment,
 ) -> anyhow::Result<Option<ModelDraft>> {
     let Asked {
@@ -346,12 +410,12 @@ fn model_draft(
     if path.is_none() && choice.model.is_none() {
         return Ok(None);
     }
-    let Some(target) = target else {
+    if matches!(target, DraftTarget::Dedicated) {
         bail!(
-            "--model-draft drafts for the generic GGUF decoder, and the loaded model runs on \
-             a dedicated engine"
+            "--model-draft drafts for the generic GGUF decoder and Qwen4, and the loaded model \
+             runs on another dedicated engine"
         );
-    };
+    }
     let max = match max {
         Some(v) => v
             .trim()
@@ -374,13 +438,25 @@ fn model_draft(
             })?,
         None => DEFAULT_DRAFT_P_MIN,
     };
-    let kind = match &path {
-        None => {
+    let kind = match (&path, target) {
+        (None, _) => {
             refuse_untapped("--spec-type draft-mtp", deployment)?;
-            own_head(target_path, &target.config)?
+            own_head(target_path, target)?
         }
-        Some(path) => file_draft(path, choice, target, deployment)
+        (Some(path), DraftTarget::Decoder(target)) => file_draft(path, choice, target, deployment)
             .with_context(|| format!("--model-draft {path}"))?,
+        // The paged store and the prefix cache were refused with this
+        // engine, whoever drafts.
+        (Some(path), DraftTarget::Qwen4exp(target)) => {
+            let head = Qwen4expHead::chosen(choice, Some(path), path, target)
+                .map_err(|why| anyhow!(why))?
+                .context("--model-draft names a model")?;
+            DraftKind::Qwen4expMtp {
+                head: Arc::new(head),
+                own: false,
+            }
+        }
+        (_, DraftTarget::Dedicated) => unreachable!("refused above"),
     };
     let what = match &kind {
         DraftKind::Model(_) => "draft model",
@@ -390,7 +466,7 @@ fn model_draft(
             DFlashHead::DSpark => "DSpark draft",
         },
         DraftKind::Eagle3(_) => "EAGLE-3 draft",
-        DraftKind::Mtp { .. } => "MTP head",
+        DraftKind::Mtp { .. } | DraftKind::Qwen4expMtp { .. } => "MTP head",
     };
     let draft = ModelDraft { kind, max, p_min };
     draft.check(target)?;
@@ -467,7 +543,7 @@ mod tests {
     fn refusal(
         max: Option<&str>,
         p_min: Option<&str>,
-        target: Option<&Decoder>,
+        target: DraftTarget<'_>,
         paged: bool,
     ) -> String {
         configure(
@@ -498,7 +574,7 @@ mod tests {
         assert!(configure(
             Asked::default(),
             None,
-            Some(&t),
+            DraftTarget::Decoder(&t),
             Deployment {
                 paged_kv: true,
                 prefix_cache: true
@@ -507,13 +583,19 @@ mod tests {
         .unwrap()
         .is_none());
         // Continuous batching speculates: what fails is the missing file.
-        assert!(refusal(None, None, Some(&t), false).contains("/no/such/draft.gguf"));
+        assert!(
+            refusal(None, None, DraftTarget::Decoder(&t), false).contains("/no/such/draft.gguf")
+        );
         // The paged store speculates: what fails is the missing file.
-        assert!(refusal(None, None, Some(&t), true).contains("/no/such/draft.gguf"));
-        assert!(refusal(None, None, None, false).contains("dedicated engine"));
-        assert!(refusal(Some("0"), None, Some(&t), false).contains("--draft-max"));
-        assert!(refusal(None, Some("1.5"), Some(&t), false).contains("--draft-p-min"));
-        assert!(refusal(None, None, Some(&t), false).contains("/no/such/draft.gguf"));
+        assert!(refusal(None, None, DraftTarget::Decoder(&t), true).contains("/no/such/draft.gguf"));
+        assert!(refusal(None, None, DraftTarget::Dedicated, false).contains("dedicated engine"));
+        assert!(refusal(Some("0"), None, DraftTarget::Decoder(&t), false).contains("--draft-max"));
+        assert!(
+            refusal(None, Some("1.5"), DraftTarget::Decoder(&t), false).contains("--draft-p-min")
+        );
+        assert!(
+            refusal(None, None, DraftTarget::Decoder(&t), false).contains("/no/such/draft.gguf")
+        );
     }
 
     fn fixture(name: &str) -> String {
@@ -545,7 +627,7 @@ mod tests {
                     ..Asked::default()
                 },
                 None,
-                Some(&t),
+                DraftTarget::Decoder(&t),
                 Deployment {
                     prefix_cache,
                     paged_kv,
@@ -570,7 +652,7 @@ mod tests {
                 ..Asked::default()
             },
             None,
-            Some(&t),
+            DraftTarget::Decoder(&t),
             Deployment::default(),
         )
         .expect("loads")
@@ -583,7 +665,7 @@ mod tests {
                 types: types.map(str::to_string),
                 ..Asked::default()
             };
-            configure(asked, None, Some(&t), deployment)
+            configure(asked, None, DraftTarget::Decoder(&t), deployment)
         };
         let named = Some("draft-eagle3");
         let loaded = eagle3(named, Deployment::default()).unwrap().unwrap();
@@ -610,7 +692,7 @@ mod tests {
                 p_min: p_min.map(str::to_string),
                 ..Asked::default()
             };
-            configure(asked, None, Some(&t), Deployment::default())
+            configure(asked, None, DraftTarget::Decoder(&t), Deployment::default())
         };
         assert!(dspark(None)
             .unwrap()
@@ -624,10 +706,14 @@ mod tests {
 
         // A target of another width is refused, at startup and on a swap.
         let other = target();
-        assert!(format!("{:#}", draft.check(&other).unwrap_err()).contains("does not fit"));
         assert!(format!(
             "{:#}",
-            for_swap(Some(&server), Some(&other), "m", "m.gguf")
+            draft.check(DraftTarget::Decoder(&other)).unwrap_err()
+        )
+        .contains("does not fit"));
+        assert!(format!(
+            "{:#}",
+            for_swap(Some(&server), DraftTarget::Decoder(&other), "m", "m.gguf")
                 .err()
                 .expect("refused")
         )
@@ -644,7 +730,12 @@ mod tests {
                 types: Some("draft-mtp".into()),
                 ..Asked::default()
             };
-            configure(asked, path, Some(&fixture_decoder(name)), deployment)
+            configure(
+                asked,
+                path,
+                DraftTarget::Decoder(&fixture_decoder(name)),
+                deployment,
+            )
         };
         let refusal = |name: &str, path: Option<&str>, deployment| {
             let refused = configured(name, path, deployment).err().expect("refused");
@@ -661,14 +752,14 @@ mod tests {
         };
 
         let (next, path) = (fixture_decoder("qwen35_mtp"), fixture("qwen35_mtp"));
-        let swapped = for_swap(Some(&server), Some(&next), "m", &path)
+        let swapped = for_swap(Some(&server), DraftTarget::Decoder(&next), "m", &path)
             .unwrap()
             .unwrap();
         assert!(!Arc::ptr_eq(&head(&server), &head(&swapped)));
         assert!(swapped.model.unwrap().tapped(&next).is_some());
 
         let (bare, path) = (fixture_decoder("qwen35"), fixture("qwen35"));
-        let refused = for_swap(Some(&server), Some(&bare), "m", &path)
+        let refused = for_swap(Some(&server), DraftTarget::Decoder(&bare), "m", &path)
             .err()
             .expect("refused");
         let refused = format!("{refused:#}");
@@ -704,19 +795,25 @@ mod tests {
             max: 4,
             p_min: 0.0,
         };
-        draft.check(&t).expect("same vocabulary, host KV");
+        draft
+            .check(DraftTarget::Decoder(&t))
+            .expect("same vocabulary, host KV");
         let mut other_cfg = t.config.clone();
         other_cfg.vocab_size = 512;
         let other = Decoder::new_random_small(other_cfg, 2, 512);
-        assert!(format!("{:#}", draft.check(&other).unwrap_err()).contains("vocabulary"));
+        assert!(format!(
+            "{:#}",
+            draft.check(DraftTarget::Decoder(&other)).unwrap_err()
+        )
+        .contains("vocabulary"));
 
         let draft = ServerDraft::from(draft);
         // The same rule on a model swap, and a swap with no drafter
         // configured is never refused.
-        for_swap(Some(&draft), Some(&t), "m", "m.gguf").expect("matching swap");
+        for_swap(Some(&draft), DraftTarget::Decoder(&t), "m", "m.gguf").expect("matching swap");
         let swap = format!(
             "{:#}",
-            for_swap(Some(&draft), Some(&other), "m", "m.gguf")
+            for_swap(Some(&draft), DraftTarget::Decoder(&other), "m", "m.gguf")
                 .err()
                 .expect("refused")
         );
@@ -726,11 +823,11 @@ mod tests {
         );
         assert!(format!(
             "{:#}",
-            for_swap(Some(&draft), None, "m", "m.gguf")
+            for_swap(Some(&draft), DraftTarget::Dedicated, "m", "m.gguf")
                 .err()
                 .expect("refused")
         )
         .contains("dedicated engine"));
-        for_swap(None, None, "m", "m.gguf").expect("no drafter, no refusal");
+        for_swap(None, DraftTarget::Dedicated, "m", "m.gguf").expect("no drafter, no refusal");
     }
 }

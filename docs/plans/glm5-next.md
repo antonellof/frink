@@ -20,7 +20,7 @@ libllama on five synthetic fixtures. No real checkpoint has been run.
 
 **What carries over between batches**: a linear layer's convolution inputs
 and delta state, a latent layer's latents, the finished blocks' keys, and the
-index keys and gates of the unfinished one. The delta state cannot be
+index key and gate of every position. The delta state cannot be
 rewound, so the engine takes tokens in order and has no prefix reuse.
 
 **Tokenizer and chat.** The converter writes the `glm4` pre-tokenizer, and

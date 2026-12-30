@@ -772,19 +772,16 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     // drafter. The loop is `frink_models::speculative`'s and every token is a
     // draw of `step`, as below; this is only the wiring.
     if let Some(choice) = &speculation::drafters(&args)? {
-        return speculation::run_infer_speculative(
-            &args,
-            &model,
-            &decoder,
-            choice,
-            &tokenizer,
-            &tokens,
+        let answer = speculation::Answer {
+            args: &args,
+            tokenizer: &tokenizer,
+            tokens: &tokens,
             max_new,
-            &sampling,
+            sampling: &sampling,
             step,
-            &stop_tokens,
-            &mut caches,
-        );
+            stop_tokens: &stop_tokens,
+        };
+        return speculation::run_infer_speculative(&model, &decoder, choice, &mut caches, answer);
     }
 
     let prefill_t = Instant::now();

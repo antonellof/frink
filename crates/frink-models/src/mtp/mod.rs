@@ -23,6 +23,9 @@
 //! (`nextn.shared_head_norm`), the output head (`nextn.shared_head_head`)
 //! and the token table (`nextn.embed_tokens`).
 //!
+//! `qwen4exp`'s head reads the target's residual streams and runs on that
+//! model's engine (`crate::models::qwen4exp`).
+//!
 //! Refused by name: a family whose graph llama.cpp does not have or frink
 //! does not run yet, more than one block (`step35`, `mimo2` and `hy-v3`
 //! chain theirs), and a trimmed draft vocabulary (`d2t`).
@@ -183,7 +186,7 @@ impl StreamHead for Arc<MtpHead> {
         before: impl Iterator<Item = &'a [f32]>,
         start_pos: usize,
         kv: &mut Vec<KvCache>,
-    ) -> Vec<Vec<f32>> {
+    ) -> Option<Vec<Vec<f32>>> {
         let eps = self.layer.config.rms_norm_eps;
         let mut pairs = Vec::with_capacity(tokens.len() * self.input.proj.cols());
         for (&token, h) in tokens.iter().zip(before) {
@@ -192,12 +195,11 @@ impl StreamHead for Arc<MtpHead> {
             pairs.extend(self.input.hidden_norm.apply(h, eps));
         }
         let rows = self.input.proj.apply_batch(&pairs, tokens.len());
-        self.layer
-            .forward_token_rows(&rows, start_pos, kv)
-            .expect("the rows were admitted when the head was loaded")
+        let rows = self.layer.forward_token_rows(&rows, start_pos, kv);
+        Some(rows.expect("the rows were admitted when the head was loaded"))
     }
 
-    fn logits(&self, h: &[f32]) -> Vec<f32> {
-        self.layer.project(h)
+    fn logits(&self, h: &[f32]) -> Option<Vec<f32>> {
+        Some(self.layer.project(h))
     }
 }

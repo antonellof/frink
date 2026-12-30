@@ -204,8 +204,11 @@ pub(crate) fn run_generation_emit(
     // all of them, so an engine cannot be wired to stream differently.
     macro_rules! on_engine {
         ($m:expr, $bos:expr) => {
+            on_engine!($m, $bos, generate::Stepper::new(&$m.engine))
+        };
+        ($m:expr, $bos:expr, $sequence:expr) => {
             generate::generate_engine(
-                &$m.engine,
+                &mut $sequence,
                 &$m.tokenizer,
                 &$m.stop_tokens,
                 $bos,
@@ -350,7 +353,14 @@ pub(crate) fn run_generation_emit(
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
         Model::Nemochonk(m) => on_engine!(m, m.bos_id),
-        Model::Qwen4exp(m) => on_engine!(m, m.bos_id),
+        Model::Qwen4exp(Qwen4expModel { loaded: m, draft }) => {
+            match draft.as_ref().filter(|d| d.max() > 0) {
+                Some(draft) => {
+                    on_engine!(m, m.bos_id, generate::Drafted::new(&m.engine, draft))
+                }
+                None => on_engine!(m, m.bos_id),
+            }
+        }
         Model::Glm5Next(m) => on_engine!(m, m.bos_id),
     };
 

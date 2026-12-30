@@ -13,7 +13,7 @@
 //! | `q4x_pool`   | `build_qsa_sel`: the mean of a block's raw keys               |
 //! | `q4x_score`  | `ggml_lightning_indexer` over the block keys                 |
 //! | `q4x_top`    | `ggml_top_k` over each token's finished blocks               |
-//! | `q4x_take`   | `crop_before_nextn`: the rows that give an answer            |
+//! | `q4x_take`   | `ggml_get_rows`: rows kept or dropped, `crop_before_nextn`   |
 
 use crate::bind::{bind, elementwise, f, row_threads, size, u, At, Dev, Enc};
 use crate::dispatch::dispatch_counted;
@@ -248,14 +248,14 @@ kernel void q4x_top(
     }
 }
 
-// `x[i] = x[from + i]`, the two ranges apart.
+// `to[i] = from[i]`, the two ranges apart.
 kernel void q4x_take(
-    device float* x [[buffer(0)]],
-    constant uint& from [[buffer(1)]],
+    const device float* from [[buffer(0)]],
+    device float* to [[buffer(1)]],
     constant uint& n [[buffer(2)]],
     uint i [[thread_position_in_grid]]
 ) {
-    if (i < n) x[i] = x[from + i];
+    if (i < n) to[i] = from[i];
 }
 "#;
 
@@ -427,19 +427,16 @@ pub(crate) fn encode_select(
     Ok(())
 }
 
-/// The last of `rows` rows of `width` floats moved to the front.
-pub(crate) fn encode_take_last(
+/// `n` floats copied to a range apart from theirs, in one buffer or two.
+pub(crate) fn encode_take(
     enc: &Enc,
     dev: &Dev,
-    x: At<'_>,
-    rows: usize,
-    width: usize,
+    from: At<'_>,
+    to: At<'_>,
+    n: usize,
 ) -> Result<(), MetalError> {
-    if rows < 2 {
-        return Ok(());
-    }
     pipe(enc, dev, "q4x_take")?;
-    bind(enc, &[x], &[u((rows - 1) * width), u(width)]);
-    elementwise(enc, width);
+    bind(enc, &[from, to], &[u(n)]);
+    elementwise(enc, n);
     Ok(())
 }

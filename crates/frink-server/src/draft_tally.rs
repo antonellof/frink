@@ -63,6 +63,13 @@ pub(crate) struct Rounds {
 }
 
 impl Rounds {
+    /// One verified round of `drafted` tokens, the first `accepted` kept.
+    pub(crate) fn observe(&mut self, accepted: usize, drafted: usize) {
+        self.accepted += accepted;
+        self.drafted += drafted;
+        self.positions.record(drafted, accepted);
+    }
+
     /// Adds another choice's rounds to these.
     pub(crate) fn merge(&mut self, other: &Self) {
         self.forwards += other.forwards;

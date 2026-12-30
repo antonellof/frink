@@ -68,6 +68,26 @@ pub(super) enum ServerDrafter<'t> {
     Tapped(Box<TappedDrafter<&'t Decoder>>),
 }
 
+/// What `--spec-type`'s n-gram drafters make of the whole sequence.
+pub(super) fn ngram_draft(
+    ngram: &mut Option<frink_models::ngram_draft::NgramDrafter>,
+    prompt: &[usize],
+    history: &[usize],
+    max: usize,
+) -> Vec<usize> {
+    ngram.as_mut().map_or(Vec::new(), |ngram| {
+        ngram.propose_tokens(&[prompt, history].concat(), max)
+    })
+}
+
+/// The token a tapped drafter drafts after, and its position: the last
+/// committed one, already fed. The draft reads the context BEFORE it, as
+/// llama.cpp's does.
+pub(super) fn anchor(prompt: &[usize], history: &[usize]) -> Option<(usize, usize)> {
+    let &anchor = history.last().or(prompt.last())?;
+    Some((anchor, prompt.len() + history.len() - 1))
+}
+
 pub(super) struct ServerEngine<'a, 't> {
     pub(super) decoder: &'t Decoder,
     pub(super) kv: &'a mut Kv,
@@ -159,11 +179,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
     fn draft(&mut self, prompt: &[usize], history: &[usize], max: usize) -> Vec<usize> {
         // A longer block could not be undone, and `batch` would refuse it.
         let max = max.min(self.kv.undoable(self.decoder));
-        if let Some(ngram) = self.ngram.as_mut() {
-            let proposal = ngram.propose_tokens(&[prompt, history].concat(), max);
-            if !proposal.is_empty() {
-                return proposal;
-            }
+        let proposal = ngram_draft(&mut self.ngram, prompt, history, max);
+        if !proposal.is_empty() {
+            return proposal;
         }
         let mut proposal = match self.drafter.as_mut() {
             None => return Vec::new(),
@@ -176,15 +194,10 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
                 sequence.extend_from_slice(history);
                 d.propose(&sequence, &[], max)
             }
-            // The anchor is the last committed token, already fed: the
-            // draft reads the context BEFORE it, as llama.cpp's does.
-            Some(ServerDrafter::Tapped(d)) => {
-                let len = prompt.len() + history.len();
-                let Some(&anchor) = history.last().or(prompt.last()) else {
-                    return Vec::new();
-                };
-                d.draft_after(anchor, len - 1, max)
-            }
+            Some(ServerDrafter::Tapped(d)) => match anchor(prompt, history) {
+                Some((anchor, at)) => d.draft_after(anchor, at, max),
+                None => return Vec::new(),
+            },
         };
         proposal.truncate(max);
         proposal
@@ -227,11 +240,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
     }
 
     fn observe(&mut self, accepted: usize, drafted: usize) {
-        self.rounds.accepted += accepted;
-        self.rounds.drafted += drafted;
+        self.rounds.observe(accepted, drafted);
         if let Some(ngram) = self.ngram.as_mut() {
             ngram.accepted(accepted);
         }
-        self.rounds.positions.record(drafted, accepted);
     }
 }
