@@ -169,6 +169,9 @@ pub(crate) enum Visible<'a> {
     /// (strictly increasing, the last one the row count), and query `b`
     /// is in the first block that ends after it.
     Blocks { ends: &'a [usize] },
+    /// Query `b` sits at row `b` of `n_kv` and sees the rows at most
+    /// `half` away on either side.
+    Near { n_kv: usize, half: usize },
     /// Query `b` sits at row `kv_prefix + b` and sees the rows up to it
     /// that `held[b * (kv_prefix + n_q) + row]` keeps: a causal mask with
     /// a top-k mask on it (`build_top_k_mask`).
@@ -184,7 +187,7 @@ impl<'a> Visible<'a> {
                 assert_eq!(held.len(), n_q * (kv_prefix + n_q), "one mask row a query");
                 kv_prefix + n_q
             }
-            Self::All { n_kv } => n_kv,
+            Self::All { n_kv } | Self::Near { n_kv, .. } => n_kv,
             Self::Blocks { ends } => ends.last().copied().unwrap_or(0),
         }
     }
@@ -198,6 +201,7 @@ impl<'a> Visible<'a> {
             }
             Self::Chosen { kv_prefix, .. } => (0, kv_prefix + b + 1),
             Self::All { n_kv } => (0, n_kv),
+            Self::Near { n_kv, half } => (b.saturating_sub(half), n_kv.min(b + half + 1)),
             Self::Blocks { ends } => {
                 let i = ends.partition_point(|&e| e <= b);
                 (if i == 0 { 0 } else { ends[i - 1] }, ends[i])
@@ -211,7 +215,7 @@ impl<'a> Visible<'a> {
     pub(crate) fn distance(self, b: usize, row: usize) -> f32 {
         match self {
             Self::Causal { .. } | Self::Chosen { .. } => row as f32 - (self.range(b).1 - 1) as f32,
-            Self::All { .. } | Self::Blocks { .. } => -(row.abs_diff(b) as f32),
+            Self::All { .. } | Self::Blocks { .. } | Self::Near { .. } => -(row.abs_diff(b) as f32),
         }
     }
 
@@ -220,7 +224,9 @@ impl<'a> Visible<'a> {
     fn held(self, b: usize, kv_len: usize) -> Option<&'a [bool]> {
         match self {
             Self::Chosen { held, .. } => Some(&held[b * kv_len..(b + 1) * kv_len]),
-            Self::Causal { .. } | Self::All { .. } | Self::Blocks { .. } => None,
+            Self::Causal { .. } | Self::All { .. } | Self::Blocks { .. } | Self::Near { .. } => {
+                None
+            }
         }
     }
 }
