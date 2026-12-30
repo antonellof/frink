@@ -34,7 +34,7 @@ async fn qwen4_images_reach_libmtmds_tokens_through_every_chat_route() {
 async fn a_drafter_sits_out_an_image() {
     let (mut state, want) = state_with(QWEN4, CONTENT, None);
     let active = Arc::get_mut(state.active.get_mut().unwrap().as_mut().unwrap()).unwrap();
-    let crate::loaded::Loaded::Generative(model) = &mut active.model else {
+    let crate::loaded::Loaded::Generative(model) = &mut active.loaded else {
         panic!("a generative model");
     };
     let Some(Model::Qwen4exp(m)) = Arc::get_mut(model) else {

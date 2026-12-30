@@ -49,7 +49,7 @@
 //!   its place; upstream has no limit on the count and neither does this.
 //! - **No audio or video** (#855).
 //! - **CPU and Metal builds only** until the rest of step 6, on the
-//!   private decode loop and the batch scheduler: `--mmproj` is refused
+//!   private decode loop, the batch scheduler and Qwen4's engine: `--mmproj` is refused
 //!   at startup beside a draft model. On Metal the encoder runs on the
 //!   device unless
 //!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host

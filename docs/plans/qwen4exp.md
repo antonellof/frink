@@ -5,9 +5,9 @@ Qwen4-35B-A3B and Qwen3.8-Flash-Next are one architecture. Read against
 `src/models/qwen4exp.cpp`, `delta-net-base.cpp`, `llama-graph.cpp` and
 `conversion/qwen4exp.py` at the pin (`447c7e64`).
 
-**State.** Served as a text model on the host CPU and whole on Metal, with its
-MTP block as a drafter (`--mtp`), held to libllama on synthetic fixtures. Images
-are the step left. No real checkpoint has been run, and no speed measured.
+**State.** Served on the host CPU and whole on Metal, with its MTP block as a
+drafter (`--mtp`) and with images (`--mmproj`), held to libllama and libmtmd on
+synthetic fixtures. No real checkpoint has been run, and no speed measured.
 
 ## What the graph needs
 
@@ -224,6 +224,46 @@ Positions with equal block scores are ordered by position here and by
 `std::partial_sort` upstream (ADR 0009). The fixtures have sixteen indexer
 heads of both signs, so none ties at 0 where the choice is cut.
 
+## Images
+
+The converter writes the projector as `qwen3vl_merger`
+(`Qwen4ExpVisionModel`, `conversion/qwen4exp.py`), the tower frink already runs
+for Qwen3-VL, without deepstack: a row is one embedding, as wide as a token's.
+What is new is the text model's side (`images.rs`, `placed.rs`):
+
+- **Rows and positions part.** An image's rows share one `t` and have their
+  place in its grid as `y` and `x`; the text resumes past the grid's longer side.
+  K, V, the indexer's blocks, the delta nets and the convolution go by rows. The
+  rotations go by positions, under the bands [11, 11, 10].
+- **Block keys.** A block is cut from the rows, so it may hold the end of the text
+  and the start of an image. Its key is rotated to its first row's position, with
+  `t` for the fourth stream, where the row itself has 0.
+- **The n-gram hash.** Every row of an image counts as `ple.image_token_id`, or as
+  the end token in a file without one. A token looks back by position and finds
+  the image at every position it spans. An image's row looks back by row, but
+  only inside its ubatch: before that it reads the text in front of the image. So
+  where an image is cut, every 512 rows as upstream's `n_ubatch`, is part of the
+  answer.
+- **Streams.** A row starts every residual stream, as a token's embedding does.
+
+On Metal an image's rows go through the same command buffer as a prompt's, with
+the positions uploaded once a batch. An image of more than eight rows meets the
+half-precision tiles [above](#on-metal): on the random fixtures some of its tokens
+are then other than libmtmd's, and with f32 tiles they are the same.
+
+A prompt with an image is not drafted for. The CLI refuses the pair, the server
+refuses `--mmproj` beside a draft model at startup and leaves an n-gram drafter
+out of an image's answer: a sequence is taken back by rows and a draft goes by
+position.
+
+Held to libmtmd and libllama (`tools/oracle/mtmd_decode`), on synthetic files of
+both tensor layouts, by `tests/mtmd_decode_graphs.rs`: one image, two side by
+side, one whose file names no image token, with the image whole and in batches of
+five. The projector's rows are checked against libmtmd's and the decode then takes
+libmtmd's own, because the random text model amplifies the tower's rounding. The
+CLI's `image_cli.rs` and the server's `media/tests` run it end to end with frink's
+own rows, through every chat route.
+
 ## What refuses
 
 - Every header upstream throws on, by the key's name, before a size in
@@ -240,12 +280,10 @@ heads of both signs, so none ties at 0 where the choice is cut.
 - FP8 weights (`F8_E4M3`), which `convert_hf_to_gguf.py` keeps from an
   FP8 checkpoint by default. frink has no FP8 kernels for any model.
 - On the command line and the server: an offload Metal cannot do whole
-  ([above](#on-metal)), `--lora`, `--mmproj`, a `q8_0` cache or K and V of two types,
+  ([above](#on-metal)), `--lora`, a `q8_0` cache or K and V of two types,
   RoPE overrides, and `FRINK_EXPERT_GATE_AHEAD=1`. One request at a time.
 
 ## Next
-
-Images.
 
 A real file is needed before a speed or a quality claim. `frink parity -m
 <gguf> --dumper target/llama_logits` compares it with libllama.

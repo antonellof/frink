@@ -254,16 +254,23 @@ mod tests {
 
     const EOS: usize = 9;
 
-    fn rows(history: &[usize]) -> Vec<u32> {
-        let hash = Hash {
+    /// What an image's rows count as in [`hash`].
+    const IMAGE: usize = 8;
+
+    fn hash() -> Hash {
+        Hash {
             n_gram: 3,
             heads_per_ngram: 2,
             multipliers: vec![3, 5, (1 << 61) + 7],
             buckets: vec![101, 103, 107, 109],
             offsets: vec![0, 101, 204, 311],
             eos: EOS,
-            image: EOS,
-        };
+            image: IMAGE,
+        }
+    }
+
+    fn rows(history: &[usize]) -> Vec<u32> {
+        let hash = hash();
         assert_eq!(hash.n_rows(), 420);
         let mut out = Vec::new();
         hash.rows(history, &mut out);
@@ -295,6 +302,55 @@ mod tests {
         assert_ne!(rows(&[13, 6, 4]), rows(&[EOS, 6, 4]));
         assert_ne!(rows(&[13, 6, EOS]), rows(&[EOS, EOS, EOS]));
         assert_eq!(rows(&[1, 13, 6, 4]), rows(&[2, 13, 6, 4]), "3 tokens count");
+    }
+
+    /// Two tokens, an image of four rows at position 2 whose longer side
+    /// is 2, and two tokens from position 4. The image's rows see each
+    /// other, and the text in front of it from its first rows; cut in two,
+    /// so do the first rows after the cut. The tokens after it find it at
+    /// both of its positions.
+    #[test]
+    fn a_hash_looks_back_through_an_image_by_position() {
+        let hash = hash();
+        let ids = |cuts: &[usize]| {
+            let mut recent = Vec::new();
+            let mut ids = hash.ids(&mut recent, Fed::Tokens(&[13, 6], 0));
+            for &n in cuts {
+                ids.extend(hash.ids(&mut recent, Fed::Image(n, 2)));
+            }
+            ids.extend(hash.ids(&mut recent, Fed::Tokens(&[4, 5], 4)));
+            ids
+        };
+        let want = |histories: &[&[usize]]| -> Vec<u32> {
+            histories.iter().flat_map(|h| rows(h)).collect()
+        };
+        const I: usize = IMAGE;
+        assert_eq!(
+            ids(&[4]),
+            want(&[
+                &[13],
+                &[13, 6],
+                &[13, 6, I],
+                &[6, I, I],
+                &[I, I, I],
+                &[I, I, I],
+                &[I, I, 4],
+                &[I, 4, 5]
+            ])
+        );
+        assert_eq!(
+            ids(&[3, 1]),
+            want(&[
+                &[13],
+                &[13, 6],
+                &[13, 6, I],
+                &[6, I, I],
+                &[I, I, I],
+                &[13, 6, I],
+                &[I, I, 4],
+                &[I, 4, 5]
+            ])
+        );
     }
 
     #[test]
