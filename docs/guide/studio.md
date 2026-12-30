@@ -51,6 +51,8 @@ changes between light and dark.
 
 ### Experts at work
 
+![DeepSeek-V4-Flash answering, with its experts beside the chat](../assets/studio-experts.webp)
+
 A mixture-of-experts model is made of many small networks, called experts, and uses a
 few of them in each layer for each piece of text. The grid icon at the top right
 opens a panel that shows them while the model answers: a row for each layer, a square
@@ -137,6 +139,8 @@ Activity lists the requests this server has answered, from any client. Connect h
 the command that opens each coding agent on the loaded model, ready to copy, the settings
 for Claude Code, Codex, OpenCode and other tools, and ready-made code,
 filled in with this server's address and model.
+
+![The Connect screen](../assets/studio-connect.webp)
 
 ![The Activity screen](../assets/studio-activity.webp)
 

@@ -517,7 +517,8 @@ export function Thread({
           // A new chat has its box in the middle of the page.
           className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", isEmpty && "justify-center")}
         >
-          <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-3 px-4", !isEmpty && "flex-1 pb-6")}>
+          <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-3 px-4", // Under the experts' button where the column is as wide as the chat.
+            !isEmpty && "flex-1 pt-14 pb-6 xl:pt-0")}>
             {note}
             {isEmpty ? <Greeting sees={!composer.imageRefusal} /> : null}
             <ThreadPrimitive.Messages

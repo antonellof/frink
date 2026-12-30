@@ -170,7 +170,7 @@ function ChatInner({
     <TurnContext value={transcript.turns}>
     <div className="flex h-full min-h-0">
     <div className="relative flex min-w-0 flex-1 flex-col">
-      <ExpertsButton offer={offer} open={experts.open} onOpen={experts.setOpen} />
+      <ExpertsButton offer={offer} open={experts.open} onOpen={() => experts.setOpen(true)} />
       <ChatSystemDialog
         open={editSystem}
         onOpenChange={setEditSystem}

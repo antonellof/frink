@@ -9,7 +9,8 @@ import type { Offer } from "@/lib/experts";
 import { useExpertsFeed } from "@/lib/use-experts";
 import { cn } from "@/lib/utils";
 
-/** At the top right of the chat, where the panel opens. */
+/** At the top right of the chat, where the panel opens. The open panel has its
+ * own way to close, so the button goes, and covers no message beside it. */
 export function ExpertsButton({
   offer,
   open,
@@ -17,24 +18,22 @@ export function ExpertsButton({
 }: {
   offer: Offer;
   open: boolean;
-  onOpen: (open: boolean) => void;
+  onOpen: () => void;
 }) {
-  if (offer.state === "unknown") return null;
+  if (open || offer.state === "unknown") return null;
   const off = offer.state === "none";
-  const label = off ? offer.why : open ? "Hide the experts at work" : "Show the experts at work";
+  const label = off ? offer.why : "Show the experts at work";
   return (
     <button
       type="button"
       // Not `disabled`: its reason has to be reachable.
       aria-disabled={off}
-      aria-pressed={off ? undefined : open}
       aria-label={off ? `Experts at work: ${label}` : label}
-      onClick={() => !off && onOpen(!open)}
+      onClick={() => !off && onOpen()}
       className={cn(
         // Clear of the scroll bar, and readable over a message on a narrow window.
         "absolute top-2 right-4 z-10 grid size-8 place-items-center rounded-full bg-bg/85",
         off ? "cursor-default text-faint" : "text-muted hover:bg-inset hover:text-fg",
-        open && "bg-inset text-fg",
       )}
     >
       <Grid3x3 className="size-4" />

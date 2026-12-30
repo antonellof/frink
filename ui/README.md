@@ -13,7 +13,7 @@ breaking first and showing you.
 ## Screens
 
 Captured in the dark theme at 2160 by 1350 from a real `frink-server` on Apple Metal,
-serving Gemma 4 E2B Q4_0. Nothing is mocked; the timings
+serving Gemma 4 E2B Q4_0, and DeepSeek-V4-Flash where its experts are shown. Nothing is mocked; the timings
 under each answer are the server's own usage numbers.
 
 **Chat.** The layout is llama.cpp's web UI's: the logo opens the
@@ -48,6 +48,8 @@ mixture-of-experts model: which experts each layer uses, live, and where the mod
 held. `/ui/experts` is the same view as a page. It reads `GET /admin/experts?stream=true`,
 and only while it is open and the page is visible. The grid is a canvas, drawn only
 while a square is lit or fading; with `prefers-reduced-motion` nothing lights up and only the greys change.
+
+<img src="../docs/assets/studio-experts.webp" alt="Experts at work" width="100%" />
 
 While a model thinks, **Answer now** ends the thought and has it answer.
 
