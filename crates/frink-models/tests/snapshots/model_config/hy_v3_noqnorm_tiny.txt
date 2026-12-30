@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/hy_v3_noqnorm_tiny.gguf
+config: REFUSED: architecture 'hy_v3' requires unimplemented feature: blk.1.attn_q_norm.weight is absent; hy-v3.cpp:52 creates it REQUIRED for `hy_v3`, so libllama refuses the file rather than run without it

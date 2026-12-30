@@ -494,34 +494,23 @@ fn the_remaining_work_is_counted() {
     assert_eq!(triaged + TRIAGE_PENDING.len(), 2);
 }
 
-/// `minicpm3` is refused as an MLA model, not as an unaudited one.
+/// `minicpm3` is served by the MLA engine, not listed as unaudited.
 ///
-/// The triage found the catalog claimed `StandardGqa`/`KvGqa` for a
-/// model whose every checkpoint carries `attn_q_a`/`attn_kv_a_mqa` and
-/// no `attn_q.weight` (`src/models/minicpm3.cpp:41-46`), so the generic
-/// path could never have loaded one. Being told "unaudited" for that is
-/// telling the user the wrong thing about their model.
-///
-/// A message-quality fix rather than a correctness one -- the old
-/// failure was already a clean missing-tensor error -- which is why the
-/// reason has to name BOTH blockers, the MLA tensor set and the
-/// hardcoded MiniCPM multipliers.
+/// The catalog once claimed `StandardGqa`/`KvGqa` for a model whose every
+/// checkpoint carries `attn_q_a`/`attn_kv_a_mqa` and no `attn_q.weight`
+/// (`src/models/minicpm3.cpp:35-42`), so the generic path could never have
+/// loaded one.
 #[test]
-fn minicpm3_is_refused_as_mla_not_as_unaudited() {
+fn minicpm3_is_served_by_the_mla_engine() {
     assert!(
         unaudited_triage("minicpm3").is_none(),
         "minicpm3 left the unaudited generic set"
     );
     match frink_models::capability::resolve_architecture("minicpm3") {
-        Some(ArchPath::DedicatedOnly { reason }) => {
-            assert!(reason.contains("MLA"), "{reason}");
-            assert!(
-                reason.contains("scale_depth"),
-                "the multipliers are the second blocker and must be named: {reason}"
-            );
-        }
+        Some(ArchPath::DedicatedOnly { reason }) => assert!(reason.contains("MLA"), "{reason}"),
         other => panic!("minicpm3 must be DedicatedOnly, got {other:?}"),
     }
+    assert!(frink_models::mla_arch::mla_arch("minicpm3").is_some());
 }
 
 /// The untriaged message still works, and still claims no class.
@@ -576,8 +565,8 @@ fn batch_two_verdicts_are_pinned_to_what_was_read() {
         // is what removed it: reading `minicpm3.cpp:5-6,41-46` showed an
         // MLA tensor set on a row the catalog called `StandardGqa`, so
         // it moved to `DedicatedOnly` rather than staying an unaudited
-        // generic architecture. Its refusal is now asserted by
-        // `minicpm3_is_refused_as_mla_not_as_unaudited` below.
+        // generic architecture. It runs on the MLA engine now
+        // (`minicpm3_is_served_by_the_mla_engine` below).
         // `openelm` was HERE, NEW CODE on per-layer head counts, and is
         // audited now with `deci` on one seam
         // (`frink_models::layer_shapes`, tests/per_layer_shape_graphs.rs).

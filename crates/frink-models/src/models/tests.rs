@@ -296,7 +296,7 @@ fn the_registry_leading_dense_inert_and_interleave_required_rows_are_pinned() {
             facts.moe.leading_dense_key_is_inert,
             matches!(
                 name,
-                "bailingmoe" | "bienenelfe1" | "kolibri1" | "maion-coder" | "muse-spark"
+                "bailingmoe" | "bienenelfe1" | "hy_v3" | "kolibri1" | "maion-coder" | "muse-spark"
             ),
             "{name}"
         );

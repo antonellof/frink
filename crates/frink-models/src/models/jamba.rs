@@ -9,7 +9,7 @@
 //!   `norm_w = false` (`:170`) and the converter writes no
 //!   `expert_weights_norm`.
 //! - Dense or MoE per layer by the router's presence
-//!   (`crate::moe_interleave`, keyed on the name there).
+//!   (`MoeFacts::dense_by_router_absence`, `crate::moe_interleave`).
 //!
 //! Evidence: `tests/mamba_graphs.rs`, against libllama.
 //!
@@ -34,6 +34,7 @@ use crate::arch::{ArchProfile, DecoderFamily, MemoryKind};
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
         no_topk_renormalize: true,
+        dense_by_router_absence: Some("src/models/jamba.cpp:89-101,152"),
         ..ArchFacts::DEFAULT.moe
     },
     topology: TopologyFacts {
@@ -55,7 +56,7 @@ pub const DEF: ModelDef = ModelDef {
     // (`ZeroKvLayer::Mamba1`), attention with NO RoPE elsewhere
     // (`jamba.cpp:98`; `rope_layers` answers `Never`, the NEOX layout is a
     // filler as `gpt2`'s), dense or MoE per layer by the router's presence
-    // (`moe_interleave::DENSE_LAYER_BY_ROUTER_ABSENCE`). Audited on
+    // (`MoeFacts::dense_by_router_absence`). Audited on
     // tests/mamba_graphs.rs.
     profile: ArchProfile::gqa_neox("jamba")
         .with_family(DecoderFamily::Hybrid)

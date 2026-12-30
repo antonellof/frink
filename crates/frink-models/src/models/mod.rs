@@ -59,6 +59,7 @@ pub mod grok;
 pub mod hrm_text;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
+pub mod hy_v3;
 pub mod inkling2;
 pub mod inkling2_loop;
 pub mod internlm2;
@@ -81,6 +82,7 @@ pub mod maple;
 pub mod mellum;
 pub mod mimo2;
 pub mod minicpm;
+pub mod minicpm3;
 pub mod minicpm5_moe;
 pub mod minimax_01;
 pub mod minimax_m2;
@@ -280,6 +282,8 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen35moe::DEF,
     qwen3next::DEF,
     clover_moe::DEF,
+    hy_v3::DEF,
+    minicpm3::DEF,
 ];
 
 /// How many names [`AUDITED`] holds: every name of every definition with

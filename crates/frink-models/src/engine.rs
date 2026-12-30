@@ -176,7 +176,7 @@ impl Engine for Glm52Engine {
     }
 }
 
-/// Multi-layer MLA stack for DeepSeek-2 / Mistral-4-style GGUF serve.
+/// Multi-layer MLA stack for the architectures of `crate::mla_arch`.
 ///
 /// Uses [`crate::mla::mla_forward_token`] with asymmetric K/V caches
 /// (plain `Vec<f32>`, not [`KvCache`]). Layers
@@ -193,9 +193,32 @@ pub struct MlaEngine {
     pub hidden_dim: usize,
     /// Present when any layer uses [`MlaLayerFfn::Moe`].
     pub moe: Option<MlaMoeRuntime>,
-    /// YaRN, when the file declares it (`crate::mla_yarn`): the `pe`
-    /// frequency rewrite, its magnitude and the softmax scale.
-    pub yarn: Option<crate::mla_yarn::MlaYarn>,
+    /// The RoPE scaling the run applies: YaRN when the file declares it
+    /// (`crate::mla_yarn`), or the set [`Self::long_rope`] picks.
+    pub pe_scaling: Option<crate::mla_yarn::PeScaling>,
+    /// LongRoPE's two factor sets, where the graph creates them and the
+    /// file has them ([`Engine::apply_runtime_context`] picks one).
+    pub long_rope: Option<crate::mla_longrope::MlaLongRope>,
+    pub multipliers: MlaMultipliers,
+}
+
+/// The graph's `ggml_scale` literals (`crate::mla_arch::MlaArch::
+/// multipliers`, resolved for the file's sizes); 1 where it has none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MlaMultipliers {
+    /// The token embedding.
+    pub embedding: f32,
+    /// Each branch's output, before it is added to the stream.
+    pub residual: f32,
+    /// The normed stream, before the LM head.
+    pub pre_head: f32,
+}
+
+/// `ggml_scale`, skipped where the graph has none.
+fn scale(v: &mut [f32], by: f32) {
+    if by != 1.0 {
+        v.iter_mut().for_each(|x| *x *= by);
+    }
 }
 
 /// MoE routing knobs shared by every MoE layer (DeepSeek-2 / Mistral-4):
@@ -325,6 +348,12 @@ impl Engine for MlaEngine {
         map
     }
 
+    fn apply_runtime_context(&mut self, ctx: usize) {
+        if let Some(sets) = &self.long_rope {
+            self.pe_scaling = sets.scaling(ctx, &self.mla_cfg);
+        }
+    }
+
     fn forward_token_on_worker(
         &self,
         token_id: usize,
@@ -332,31 +361,36 @@ impl Engine for MlaEngine {
         state: &mut Self::State,
     ) -> Vec<f32> {
         use frink_core::matmul::rms_norm;
+        let by = self.multipliers;
         let mut hidden = self.embedding.dequant_row(token_id);
+        scale(&mut hidden, by.embedding);
         for (layer, (k_cache, v_cache)) in self.layers.iter().zip(state.layers.iter_mut()) {
             let normed = rms_norm(&hidden, &layer.attn_norm, self.rms_norm_eps);
-            let attn_out = crate::mla::mla_forward_token(
+            let mut attn_out = crate::mla::mla_forward_token(
                 &layer.attn,
                 &self.mla_cfg,
-                self.yarn.as_ref(),
+                self.pe_scaling.as_ref(),
                 &normed,
                 self.rms_norm_eps,
                 k_cache,
                 v_cache,
             );
+            scale(&mut attn_out, by.residual);
             for (h, a) in hidden.iter_mut().zip(attn_out.iter()) {
                 *h += a;
             }
             let ffn_in = rms_norm(&hidden, &layer.ffn_norm, self.rms_norm_eps);
-            let down = match &layer.ffn {
+            let mut down = match &layer.ffn {
                 MlaLayerFfn::Dense(d) => frink_moe::run_expert(&ffn_in, &d.weights, d.act),
                 MlaLayerFfn::Moe(m) => self.moe_ffn_forward(m, &ffn_in),
             };
+            scale(&mut down, by.residual);
             for (h, d) in hidden.iter_mut().zip(down.iter()) {
                 *h += d;
             }
         }
-        let final_normed = rms_norm(&hidden, &self.final_norm, self.rms_norm_eps);
+        let mut final_normed = rms_norm(&hidden, &self.final_norm, self.rms_norm_eps);
+        scale(&mut final_normed, by.pre_head);
         self.output_head.apply(&final_normed)
     }
 }

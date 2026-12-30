@@ -398,16 +398,17 @@ fn forced_logits(
         engine.flash_attn = flash_attn;
         return Ok(engine_rows(&engine, prompt, forced)?);
     }
-    // The MLA engine (`deepseek2` / `mistral4` / `plm`) has one body,
+    // The MLA engine (`frink_models::mla_arch`) has one body,
     // token by token, so its prefill is a decode loop; the distribution
     // at the last prompt position is the same question. This is what
     // puts a real DeepSeek or PLM file in front of `frink parity`, where
     // the generic-only dispatch used to refuse it as `DedicatedOnly`.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla)) {
         let served = load_mla_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let ServedEngine::Mla(engine) = served else {
+        let ServedEngine::Mla(mut engine) = served else {
             anyhow::bail!("expected MlaEngine for an MLA checkpoint");
         };
+        engine.apply_runtime_context(runtime_ctx);
         return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // GLM-5.2 (`glm-dsa`) on its own engine, token by token like the
