@@ -66,9 +66,14 @@ Four things were found while writing them:
   a list of cells and stay on the one-query kernel. Taking Qwen4's rule here
   was a last-bit difference in F32, and with Q8_0 weights another token at
   step 30 on x86 alone. The oracle's parity run found it.
-- **The Q8_0 golden's prompt must choose its blocks by a wide margin too.** On
-  one with two blocks 0.018 apart, libllama's own x86 and arm64 builds decode
-  different tokens (logits 22 apart).
+- **The Q8_0 golden's prompt must survive a last-bit difference.** Activations
+  are rounded to int8 before each Q8_0 product, and a flipped rounding can
+  change which block is read. On two earlier prompts libllama's own x86 and
+  arm64 builds were 22 and 0.17 apart. Perturbing every matmul input by one
+  ulp moves both by more than 20 here too, and wide margins on the tokens and
+  blocks did not predict it. Of 1502 prompts, 35 did not move over 64 seeds;
+  the golden's is the steadiest of those, unmoved at 2 ulps over 256 seeds.
+  `frink parity` holds any other prompt to the host's own libllama.
 
 ## What refuses
 

@@ -5,10 +5,12 @@
 //! A binary of its own, holding one test, because `FRINK_CPU_INT_DOT` is
 //! read once per process (`streaming_int_dot.rs`).
 //!
-//! The prompt is one whose 32 greedy tokens libllama chooses by a wide
-//! margin, and whose blocks the indexer does (ADR 0009, "One golden for
-//! every host"). On one with wide tokens alone, a pair of blocks 0.018
-//! apart, libllama's x86 and arm64 builds decode different tokens.
+//! The prompt is chosen (ADR 0009, "One golden for every host").
+//! Activations are rounded to int8 in front of the quantized weights, so a
+//! last-bit difference between two ISAs can flip one: on other prompts
+//! libllama's own x86 and arm64 answers are 0.17 and 22 apart. This one's
+//! answer does not move when every matmul input is perturbed by up to 2
+//! ulps (256 seeds), the steadiest of 1502 prompts tried.
 
 mod common;
 use common::engine_golden::assert_engine_matches_golden;
@@ -26,7 +28,7 @@ fn q8_0_experts_match_llama_cpp_resident_and_streamed() {
         assert_engine_matches_golden(
             &load("glm5_next_q8", budget),
             "glm5_next_q8",
-            &[19, 15, 45, 3, 4, 28],
+            &[45, 36, 14, 13, 40, 15],
             &[6],
             2e-4,
         );
