@@ -229,7 +229,7 @@ jobs:
       # The delta net's kernels, the fused layers and the state-space
       # prefill against the host's code. These are unit tests of the
       # library, which no `--test` list above reaches (#927).
-      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill inkling2::metal gemma4_metal metal_kv
+      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill inkling2::metal gemma4_metal metal_kv routed_report
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # Steps launched before the last one's tokens are read (#1083).
       - run: cargo test -p frink-server --features metal --lib batch::tests::ahead -- --ignored
