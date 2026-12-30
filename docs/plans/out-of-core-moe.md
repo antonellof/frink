@@ -12,14 +12,14 @@ todos:
     content: "One device-side slab holds streamed experts, read straight from the file, with no host byte tier beneath it, so unified memory holds one copy of each hot expert."
     status: completed
   - id: metal-slot-device
-    content: "A Metal `SlotDevice` (one Shared `MTLBuffer` per bank) implementing the existing `expert_slots.rs` trait, as `CudaExpertPool` does. Remaining refinements: one size class with off-size layers rejected, `mlock` on the slab, and halving the allocation on failure."
+    content: "A Metal `SlotDevice` (one Shared `MTLBuffer` per bank) implementing the existing `expert_slots.rs` trait, as `CudaExpertPool` does. The slab is locked in RAM as it fills (`expert_store/slot_lock.rs`) and cut to the device's largest buffer and working set. Remaining refinements: one size class with off-size layers rejected, and halving the allocation on failure."
     status: completed
   - id: byte-budget-to-expert-count
     content: "Wire `expert_budget::plan_cache_budget` and `net_cache_budget_bytes`, which already turn bytes into a slot count with two layers of prefill headroom and have no caller. Add an auto mode beside `FRINK_EXPERT_CACHE_BYTES`, where a bare number is an exact slot count and a `GB` suffix a byte budget, and record why the auto fraction stops where it does."
     status: pending
   - id: shipped-profile-and-runtime-learning
-    content: "Seed hotness from a shipped profile for the cold start and learn at runtime after it. The runtime half is done: selections count even on a miss and fade every 16 tokens (`routing_counts.rs`). Ship the profile as data keyed to the checkpoint hash, produced by frink from `routing_skew`; a mismatched profile is ignored with a line saying so."
-    status: pending
+    content: "Learned at runtime and kept between runs: `expert_profile.rs` saves each streamed layer's selections in the cache directory, keyed to the checkpoint, and the next load seeds the ranking and warms the empty slots with them. No profile is shipped with a checkpoint; the first run of a model still starts cold."
+    status: completed
   - id: metal-routing-readback-off-the-encode-thread
     content: "The GPU-routed Metal decode stack logs every layer's top-k in one buffer (`crates/frink-metal/src/moe_ids.rs`), read once after the wait the stack already has, so activation counts are the real selections."
     status: completed
@@ -42,7 +42,7 @@ todos:
     content: "Add a `--simulate-used-memory N` that mmaps, touches and `mlock`s N GiB in 256 MiB chunks before load, so the oversubscription ratio is testable on the dev machine. Extend `gguf_roundtrip.rs`'s bit-identical store test to Metal and to a 2x, 3x and 5x curve on a model that fits."
     status: pending
   - id: tell-the-user-the-cost-first
-    content: "Before the run, extend `run.rs`'s budget report with the oversubscription ratio, the slot count and layers it covers, and an expected tok/s range from this host's own curve, behind the existing `--strict-budget`. The reference numbers: streaming costs ~3.5x on decode and 20-30x on prefill at 1.47x oversubscription."
+    content: "Done: the load says how much of the model is in memory, how much is read from disk, how many experts the cache holds, and that it is slower (`expert_fit::StreamingPlan`). Remaining: an expected tok/s range from this host's own curve, once there is one, and `--strict-budget` over it."
     status: pending
   - id: deepseek4-is-not-the-prerequisite-and-must-not-become-one
     content: "`deepseek4` runs on its own engine through this same store, held to libllama on synthetic files only (`deepseek4.md`). Build and verify everything here on MoEs with real checkpoints at hand (OLMoE, Qwen1.5-MoE) and `test_moe_fixture`."
@@ -201,6 +201,32 @@ already ships this, kept under `.scratch/ds4`.
   a layer, and so the last bits of its logits, can depend on the other
   sequences (within the 4e-3 above), while separate stores are bit for
   bit.
+- **Kept between runs, locked, and announced (2026-12-30).**
+  - *Profile* (`expert_profile.rs`, `expert_store/warm.rs`). The next load
+    seeds each expert's recent score with the one its share of the tokens
+    leads to in the steady state (`RoutingCounts::seed_recent`), so a
+    restart ranks as one long run would, and fills the empty slots with
+    the hottest. Warm-up reads are no third class of the reader pool: a
+    pool with one reader would then make a step wait for one. They have
+    their own thread, start only while the pool is idle, and are placed
+    only in slots nothing holds and never while a launch reads the slab. One such
+    read can still share the disk with a step's; what that costs is not
+    measured.
+  - *No profile for a resident model.* It would cost little, but nothing
+    of that model is read from disk, so only a later streamed run could
+    use it, and that run writes its own.
+  - *Lock* (`expert_store/slot_lock.rs`, `expert_fit::lock_reserve`). Not
+    at load, where it would make every page of the slab present at once,
+    but behind the slots as they fill, in pieces, asking for free memory
+    before each.
+  - *Evidence.* `tests/expert_profile.rs`: at the full, half, quarter and
+    one-slot budgets, with a warm profile (racing the decode and
+    finished), none, a damaged one and another file's, the host's logits
+    are the resident ones bit for bit, and Metal's are within the 4e-3
+    above; a split model, a profile that cannot be written, and a run
+    ended by a signal. `expert_store/warm_tests.rs` holds warm-up reads
+    and slabs open and shows that no demand read waits. Not measured (ADR
+    0006), and not run on a model larger than memory.
 - **Not done:** a shipped hotlist, `--simulate-used-memory`, a run on
   Qwen1.5-MoE (shared experts), a measurement of what step 2 and
   gate-ahead bought (for a person, ADR 0006), and a run on a model that
@@ -285,7 +311,7 @@ for. The fade's 7/8 and 16 tokens want the same runs.
 |---|---|
 | **Layout** | Stock GGUF, read positionally at raw offsets (`loader/expert_source.rs`), as the reference engine does. A repack would turn 3 seeks per expert into 1; only worth it if seeks prove binding. |
 | **Budget** | Bytes in, expert slot count out. `expert_budget::plan_cache_budget` (`pool.rs:170`) already computes it with two layers of prefill headroom. Nothing calls it. |
-| **Policy** | Both: a shipped profile seeds the cold start, fading runtime counts take over, through one counter. |
+| **Policy** | Earlier runs' counts seed the start, fading runtime counts take over, through one counter. |
 | **Prefetch** | Within a layer: start the load after the router, overlap the rest of the layer (done on the host bodies, `MoeWeights::prefetch_experts`). Prefill streams whole layers, double-buffered (the host's bucketed prefill reads one expert ahead; whole layers remain). |
 | **Cost** | ~4.8 tok/s decode and ~3-5 tok/s prefill at 1.47x oversubscription on a 128 GB M5 Max (reference engine's README). |
 | **Verification** | Small MoE, tiny budget (`gguf_roundtrip.rs:446`, `out_of_core_moe.rs`), plus a harness that locks RAM away so the ratio is testable on hardware we own. |
@@ -309,8 +335,9 @@ counts every selection once and reads two ways. The lifetime totals feed
 the recent score, of which 7/8 is kept every 16 tokens the layer routes,
 so an expert the text has moved on from stops outranking the current
 ones after a few fades instead of after as many tokens as made it hot.
-The clock is tokens, so the same prompt leaves the same experts resident
-on any machine.
+The clock is tokens, so without a profile the same prompt leaves the
+same experts resident on any machine. With one, what is resident also
+depends on how far the warm-up had come.
 
 The counts are real on Metal too. The GPU-routed decode stack used to
 overwrite one `top_k` buffer per layer and return no ids, so its counts
@@ -318,12 +345,10 @@ were zeros; `crates/frink-metal/src/moe_ids.rs` now logs a slot per
 layer, read once after the wait the stack already has. Streamed layers
 route on the host and count there.
 
-A shipped profile owns the cold start, which on a 4x-oversubscribed
-model is every first token. Runtime learning owns the rest, since a
-profile is per checkpoint and per workload. `routing_histogram`
-(`expert_cache.rs`) is the profiler and `ExpertStore::acquire_many` the
-seed applicator; ship the profile as data keyed to the checkpoint hash, and
-ignore a mismatched one with a line saying so.
+The profile of earlier runs owns the cold start, which on a
+4x-oversubscribed model is every first token. Runtime learning owns the
+rest, since what is hot depends on the text. Only the very first run of a
+checkpoint has nothing to go by.
 
 ## mmap
 
@@ -401,8 +426,9 @@ Prefill is the disaster, not decode. The target here is 4.8x
 oversubscribed; the reference engine offers no 32 GB recipe for any
 DeepSeek V4 model, and its smallest Flash quant (~81 GB, ~2.5x here) is
 the reachable target. `run.rs` already prints a budget report and
-suggests `FRINK_EXPERT_CACHE_BYTES` when nothing fits; add the ratio,
-slot count and an expected tok/s range from this host's own curve.
+suggests `FRINK_EXPERT_CACHE_BYTES` when nothing fits, and the load says
+what is in memory, what is on disk and how many experts the cache holds.
+An expected tok/s range from this host's own curve remains.
 
 ## deepseek4 is a consumer, not a gate
 
@@ -434,7 +460,7 @@ then  metal mapping             done: weight_mmap.rs wraps resident ranges only
       priorities, gate-ahead    done, host and Metal, opt-in
       byte budget to slot count
       prefill double buffer     already built in frink-core, unwired
-      shipped profile + runtime
+      profile between runs      done: expert_profile.rs; none is shipped
 ```
 
 `no-repack` stays closed unless step 1 reopens it.

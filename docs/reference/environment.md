@@ -58,12 +58,13 @@ its variable. llama.cpp's `LLAMA_ARG_*` variables work too, for the
 | `FRINK_DEVICE_BUDGET_BYTES` | Memory to plan with, for a container or a shared GPU | what is free |
 | `FRINK_SSD_STREAMING` | `1` reads the experts of a large model from disk as needed, `0` never | decided at load |
 | `FRINK_EXPERT_CACHE_BYTES` | Memory for those experts | decided at load |
+| `FRINK_EXPERT_PROFILE` | `0` does not remember which experts were used for the next start, `reset` forgets them first | `1` |
 
 ## Files
 
 | Variable | What it does | Default |
 |---|---|---|
-| `FRINK_CACHE` | Where `-hf` keeps downloads, and `frink start` its servers' logs | `~/.cache/frink` |
+| `FRINK_CACHE` | Where `-hf` keeps downloads, `expert-profiles/`, and `frink start` its servers' logs | `~/.cache/frink` |
 | `FRINK_CONVERSATIONS_DIR` | Where conversations are kept | `./frink-conversations` |
 | `FRINK_SLOT_SAVE_PATH` | Where [saved prompts](managing.md#saved-prompts) go | off |
 
