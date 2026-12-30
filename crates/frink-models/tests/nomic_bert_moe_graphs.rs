@@ -1,4 +1,5 @@
-//! `nomic-bert-moe`, and `bert` over the same XLM-RoBERTa vocabulary,
+//! `nomic-bert-moe`, and `bert` and `jina-bert-v3` over the same
+//! XLM-RoBERTa vocabulary,
 //! against llama.cpp's own embedding (`src/models/nomic-bert-moe.cpp` and
 //! `bert.cpp` at `447c7e64`; `crate::models::nomic_bert_moe` for the facts),
 //! through [`EmbeddingModel`], the type `/v1/embeddings` and `/v1/rerank`
@@ -227,6 +228,76 @@ const XLMR_LONG_GOLDEN: [f32; 32] = [
     -2.2417035,
 ];
 
+const JINA_V3_GOLDEN: [f32; 32] = [
+    -0.4633003,
+    1.8319144,
+    1.4218985,
+    0.81534594,
+    0.19755486,
+    1.6860539,
+    1.0314435,
+    -0.56547487,
+    -0.21447773,
+    2.4669216,
+    0.047766965,
+    -0.31552216,
+    0.3344812,
+    -1.3794228,
+    0.35084516,
+    -1.2166114,
+    -1.5239972,
+    0.3496423,
+    -0.94984525,
+    -0.019917186,
+    -0.7703406,
+    0.25328562,
+    -0.25721675,
+    -1.1728973,
+    1.2406167,
+    -0.22326455,
+    -2.6800168,
+    0.40796027,
+    0.027417384,
+    -0.5430657,
+    0.4674988,
+    -3.0074313,
+];
+
+const JINA_V3_LONG_GOLDEN: [f32; 32] = [
+    -0.23255457,
+    1.6926306,
+    1.5815635,
+    0.6371945,
+    0.55453277,
+    2.1275563,
+    0.42967057,
+    -0.29955584,
+    -0.23519121,
+    1.5191112,
+    -0.20080815,
+    -0.60389477,
+    0.84718585,
+    -1.4715569,
+    0.4047295,
+    -0.9763167,
+    -1.4003924,
+    0.73335123,
+    -1.1250474,
+    -0.20370045,
+    -0.79872495,
+    0.21899861,
+    -0.17072776,
+    -1.6206338,
+    1.0175971,
+    -0.1697503,
+    -2.4180574,
+    0.60223436,
+    0.056497894,
+    -0.6079804,
+    -0.100736685,
+    -3.0238144,
+];
+
 const XLMR_RANK_GOLDEN: [f32; 1] = [-0.09387231];
 
 fn load(name: &str) -> EmbeddingModel {
@@ -254,6 +325,8 @@ fn the_pooled_vector_is_llama_cpps() {
         ("nomic_bert_moe_last", TEXT, &LAST_GOLDEN),
         ("bert_xlmr_mean", TEXT, &XLMR_GOLDEN),
         ("bert_xlmr_mean", LONG, &XLMR_LONG_GOLDEN),
+        ("jina_bert_v3_xlmr", TEXT, &JINA_V3_GOLDEN),
+        ("jina_bert_v3_xlmr", LONG, &JINA_V3_LONG_GOLDEN),
     ] {
         let ours = load(name).embed(text, false).expect("embeds");
         assert_near(name, &ours, golden);
@@ -296,7 +369,24 @@ fn the_tokens_are_llama_cpps() {
             &[0, 49, 51, 10, 3, 11, 14, 51, 16, 2][..],
         ),
         ("nomic_bert_moe_mean", bytes, &[0, 6, 3, 8, 4, 3, 18, 2][..]),
+        (
+            "jina_bert_v3_xlmr",
+            mask,
+            &[0, 49, 51, 10, 3, 11, 14, 51, 16, 2][..],
+        ),
+        ("jina_bert_v3_xlmr", bytes, &[0, 6, 3, 8, 4, 3, 18, 2][..]),
     ] {
         assert_eq!(load(name).token_ids(text), ids, "{name}: {text:?}");
     }
+}
+
+/// llama-server renders such a file's own template for the pair, and frink
+/// does not, so its scores would be others.
+#[test]
+fn a_reranker_with_its_own_template_is_refused_by_name() {
+    let path = graph_fixture_path("bert_xlmr_rank_template");
+    let Err(err) = EmbeddingModel::from_gguf_path(path) else {
+        panic!("loaded")
+    };
+    assert!(err.to_string().contains("chat_template.rerank"), "{err}");
 }

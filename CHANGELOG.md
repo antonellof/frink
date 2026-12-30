@@ -36,6 +36,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   three ran on the GPU (#1144).
 - The mask token of the vocabularies that llama.cpp gives an `lstrip` takes the
   spaces before it, in every model that has one (#1144).
+- A reranker file with a chat template of its own for the query and the document
+  (`tokenizer.chat_template.rerank`) is refused by name. The template was ignored, so the
+  scores were others than llama-server's (#1149).
 - An encoder file whose rotation is scaled (`rope.scaling`) is refused by name. The
   scaling was not applied (#1144).
 - A piece that a GPT-2 vocabulary has no token for is spelled by its ASCII letters and

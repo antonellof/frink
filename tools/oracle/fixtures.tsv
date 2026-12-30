@@ -39,6 +39,7 @@ beam_nogatebias_tiny                     both-fail                    make_beam_
 beam_tiny                                match                        make_beam_fixture.py OUT
 beam_zerotempscale_tiny                  both-fail                    make_beam_fixture.py OUT --zero-temp-scale  # refusal evidence: beam.cpp:43-45 throws on attention.temperature_scale = 0
 bert_xlmr_mean_tiny                      refused                      make_nomic_bert_moe_fixture.py OUT --bert
+bert_xlmr_rank_template_tiny             refused                      make_nomic_bert_moe_fixture.py OUT --bert-rank-template
 bert_xlmr_rank_tiny                      refused                      make_nomic_bert_moe_fixture.py OUT --bert-rank
 bienenelfe1_no_bias_tiny                 both-fail                    make_bienenelfe1_fixture.py OUT --no-bias  # refusal evidence: exp_probs_b is REQUIRED upstream (bienenelfe1.cpp:54)
 bienenelfe1_softmax_tiny                 match                        make_bienenelfe1_fixture.py OUT --softmax
@@ -268,6 +269,7 @@ jais2_tiny                               match                        make_proj_
 jais_tiny                                match                        make_alibi_fixture.py OUT --arch jais
 jamba_tiny                               match                        make_mamba_fixture.py OUT
 jina_bert_v2_tiny                        refused                      make_jina_bert_v2_fixture.py OUT
+jina_bert_v3_xlmr_tiny                   refused                      make_jina_bert_v3_fixture.py OUT --xlmr
 jina_bert_v3_tiny                        refused                      make_jina_bert_v3_fixture.py OUT
 k2_horizon_groups3_tiny                  both-fail                    make_k2_horizon_fixture.py OUT --groups 3  # refusal evidence: k2-horizon.cpp:123 asserts group_norm_groups divides n_embd
 k2_horizon_novexps_tiny                  both-fail                    make_k2_horizon_fixture.py OUT --no-v-exps  # refusal evidence: k2-horizon.cpp:79 creates attn_v_exps.weight REQUIRED on a routed layer

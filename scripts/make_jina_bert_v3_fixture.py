@@ -28,7 +28,9 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \
-        python3 scripts/make_nomic_bert_fixture.py OUT.gguf
+        python3 scripts/make_jina_bert_v3_fixture.py OUT.gguf [--xlmr]
+
+`--xlmr` gives it XLM-RoBERTa's vocabulary, the one of the real model.
 
 The golden values that go with it come from llama.cpp itself
 (`tools/llama_logits.c --embed`), not from this script.
@@ -39,6 +41,7 @@ import sys
 import numpy as np
 
 import gguf
+from make_nomic_bert_moe_fixture import vocabulary as xlmr_vocabulary
 
 ARCH = "jina-bert-v3"
 
@@ -53,28 +56,7 @@ ROPE_BASE = 1000.0
 N_LAYER = 3
 
 
-def main(out_path: str) -> None:
-    rng = np.random.default_rng(0x7E01C)
-
-    def rnd(*shape: int) -> np.ndarray:
-        return (rng.standard_normal(shape) * 0.25).astype(np.float32)
-
-    w = gguf.GGUFWriter(out_path, ARCH)
-    w.add_name("frink-jina-bert-v3-fixture")
-    w.add_block_count(N_LAYER)
-    w.add_context_length(CTX)
-    w.add_embedding_length(N_EMBD)
-    w.add_feed_forward_length(N_FF)
-    w.add_head_count(N_HEAD)
-    w.add_head_count_kv(N_HEAD)
-    w.add_layer_norm_eps(LAYER_NORM_EPS)
-    w.add_rope_freq_base(ROPE_BASE)
-    w.add_rope_dimension_count(HEAD_DIM)
-    w.add_token_type_count(2)
-    w.add_pooling_type(gguf.PoolingType.MEAN)
-    w.add_causal_attention(False)
-    w.add_file_type(gguf.LlamaFileType.ALL_F32)
-
+def wordpiece_vocabulary(w: gguf.GGUFWriter) -> int:
     # A WordPiece vocabulary, as every BERT-family export carries.
     # Real words, because the parity harness feeds TEXT: a WordPiece
     # vocabulary of `tok7` pieces cannot tokenize anything and
@@ -100,9 +82,36 @@ def main(out_path: str) -> None:
     w.add_sep_token_id(3)
     w.add_add_bos_token(True)
     w.add_add_eos_token(True)
+    return N_VOCAB
 
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
-    w.add_tensor("token_types.weight", rnd(2, N_EMBD))
+
+def main(out_path: str, xlmr: bool) -> None:
+    n_types = 1 if xlmr else 2
+    rng = np.random.default_rng(0x7E01C)
+
+    def rnd(*shape: int) -> np.ndarray:
+        return (rng.standard_normal(shape) * 0.25).astype(np.float32)
+
+    w = gguf.GGUFWriter(out_path, ARCH)
+    w.add_name("frink-jina-bert-v3-fixture")
+    w.add_block_count(N_LAYER)
+    w.add_context_length(256 if xlmr else CTX)
+    w.add_embedding_length(N_EMBD)
+    w.add_feed_forward_length(N_FF)
+    w.add_head_count(N_HEAD)
+    w.add_head_count_kv(N_HEAD)
+    w.add_layer_norm_eps(LAYER_NORM_EPS)
+    w.add_rope_freq_base(ROPE_BASE)
+    w.add_rope_dimension_count(HEAD_DIM)
+    w.add_token_type_count(n_types)
+    w.add_pooling_type(gguf.PoolingType.MEAN)
+    w.add_causal_attention(False)
+    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+
+    n_vocab = xlmr_vocabulary(w) if xlmr else wordpiece_vocabulary(w)
+
+    w.add_tensor("token_embd.weight", rnd(n_vocab, N_EMBD))
+    w.add_tensor("token_types.weight", rnd(n_types, N_EMBD))
     w.add_tensor("token_embd_norm.weight", rnd(N_EMBD) + 1.0)
     w.add_tensor("token_embd_norm.bias", rnd(N_EMBD))
 
@@ -133,4 +142,7 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "nomic-bert-fixture.gguf")
+    main(
+        sys.argv[1] if len(sys.argv) > 1 else "jina-bert-v3-fixture.gguf",
+        "--xlmr" in sys.argv[2:],
+    )

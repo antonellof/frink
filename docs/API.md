@@ -829,8 +829,11 @@ Request `{"model"?, "query", "documents": [...], "top_n"?,
 The head reads the CLS row, or the mean of the rows for `modern-bert` and
 for a file whose `classifier.pooling_type` says so.
 
-With any tokenizer but WordPiece the pair is what llama-server builds
-where the file has no `rerank` chat template: BOS, query, EOS, SEP,
+A file with a rank head and a chat template of its own for the pair
+(`tokenizer.chat_template.rerank`) is refused at load, since frink does not
+render it (#1149).
+
+With any tokenizer but WordPiece the pair is what llama-server builds: BOS, query, EOS, SEP,
 document, EOS, each one if the file's flag for it is on, and all of it in
 segment 0.
 

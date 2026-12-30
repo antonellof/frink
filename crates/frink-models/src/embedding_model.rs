@@ -175,7 +175,17 @@ pub enum EmbedError {
         arch: String,
         rows: usize,
     },
+    #[error(
+        "the reranker checkpoint {name:?} ({arch}) carries `{RERANK_TEMPLATE}`, a template of \
+         its own for the query and the document, which frink cannot render yet. Without it the \
+         scores would be others than llama-server's (#1149)"
+    )]
+    RerankTemplate { name: String, arch: String },
 }
+
+/// The template llama-server builds a rerank prompt from in place of the
+/// tokens around the pair (`server-common.cpp:2340-2357`).
+const RERANK_TEMPLATE: &str = "tokenizer.chat_template.rerank";
 
 /// The one condition under which a checkpoint that HAS a classification
 /// head still cannot serve `/v1/rerank`: its token-type table has no
@@ -299,6 +309,10 @@ impl EmbeddingModel {
         let rank_head = load_rank_head(&file, &hp.arch, hp.n_embd, hp.layer_norm_eps)?;
         let encoder = load_bert_encoder(&file)?;
 
+        let template = frink_gguf::TensorSource::metadata_str(&file, RERANK_TEMPLATE);
+        if rank_head.is_some() && template.is_some() {
+            return Err(EmbedError::RerankTemplate { name, arch });
+        }
         // Only WordPiece puts the document on a segment of its own.
         let has_two_segments = match &tokenizer {
             EmbedTokenizer::WordPiece(_) => rank_head.is_some(),

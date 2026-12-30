@@ -13,6 +13,7 @@ space before it), which its converter writes for this model and for many
     --q8         the matrices as Q8_0, for the kernels of a real file
     --bert       `bert`, with its position table and no experts
     --bert-rank  the same with a head over the CLS row
+    --bert-rank-template   and a chat template for the pair, which frink refuses
 
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
@@ -35,7 +36,7 @@ N_EXPERT = 5
 CTX = 256
 EPS = 1e-5
 LETTERS = "abcdefghijklmnopqrstuv"
-VARIANTS = ("", "--cls", "--last", "--none", "--q8", "--bert", "--bert-rank")
+VARIANTS = ("", "--cls", "--last", "--none", "--q8", "--bert", "--bert-rank", "--bert-rank-template")
 
 
 def vocabulary(w: gguf.GGUFWriter) -> int:
@@ -96,6 +97,7 @@ def main(out_path: str, variant: str) -> None:
         "--last": gguf.PoolingType.LAST,
         "--none": None,
         "--bert-rank": gguf.PoolingType.RANK,
+        "--bert-rank-template": gguf.PoolingType.RANK,
     }.get(variant, gguf.PoolingType.MEAN)
     if pooling is not None:
         w.add_pooling_type(pooling)
@@ -138,7 +140,9 @@ def main(out_path: str, variant: str) -> None:
             w.add_tensor(p + "ffn_down.bias", rnd(n_embd))
         w.add_tensor(p + "layer_output_norm.weight", rnd(n_embd) + 1.0)
         w.add_tensor(p + "layer_output_norm.bias", rnd(n_embd))
-    if variant == "--bert-rank":
+    if variant == "--bert-rank-template":
+        w.add_chat_template([{"name": "rerank", "template": "{query} x {document}"}])
+    if variant.startswith("--bert-rank"):
         # `a</s></s>b`, as the converter reads it out of the pair template.
         w.add_add_sep_token(True)
         w.add_classifier_output_labels(["relevance"])
