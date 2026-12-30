@@ -51,7 +51,7 @@ flag of its tool.
 | Tool | Flag | frink | Why |
 |---|---|---|---|
 | cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
-| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-md`, and on a dedicated engine; serves the model the server started with; one that `/admin/models/load` swaps in has the projector named in that request. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
+| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-md`, and on a dedicated engine other than Qwen4; serves the model the server started with; one that `/admin/models/load` swaps in has the projector named in that request. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -553,7 +553,7 @@ Images are PNG or JPEG, decoded to the bytes llama.cpp's decoder
 (Wuffs) gives. Refused by name: GIF, BMP, Netpbm, TGA, WebP, video,
 audio, CMYK JPEGs, an image over 8192 x 8192 pixels, `--image`
 without `--mmproj`, an image with a draft model or on
-a dedicated engine, a projector whose rows are not the model's width,
+a dedicated engine other than Qwen4, a projector whose rows are not the model's width,
 and any image on a CUDA, ROCm or Vulkan build until their part of step
 6 of [`plans/multimodal.md`](plans/multimodal.md). A Metal build
 decodes the text tower through the image on the device with `-ngl`

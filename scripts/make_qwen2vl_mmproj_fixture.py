@@ -9,6 +9,8 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --bf16                            # the same tower as --outtype bf16 writes it
     ... OUT.gguf --qwen25vl                        # the Qwen2.5-VL mmproj
     ... OUT.gguf --qwen3vl                         # the Qwen3-VL mmproj
+    ... OUT.gguf --qwen3vl --plain                 # the same without deepstack, 32 wide:
+                                                   # what the converter writes for Qwen4
     ... OUT.gguf --projector qwen2.5o              # the refused negative fixture
     ... OUT.gguf --text                            # the qwen2vl text model
     ... OUT.gguf --text-qwen3vl                    # the qwen3vl text model
@@ -316,7 +318,11 @@ DEEPSTACK = [0, 2]
 MERGER_SCALE = 0.1
 
 
-def write_qwen3vl(out_path):
+# `qwen4exp`'s fixture width (make_qwen4exp_fixture.py).
+N_EMBD_QWEN4 = 32
+
+
+def write_qwen3vl(out_path, deepstack=DEEPSTACK, n_text=N_EMBD_TEXT):
     rnd = rng_for(0x53C3)
     w = gguf.GGUFWriter(out_path, "clip")
     w.add_type(gguf.GGUFType.MMPROJ)
@@ -324,7 +330,7 @@ def write_qwen3vl(out_path):
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
     w.add_clip_has_vision_encoder(True)
     w.add_clip_projector_type("qwen3vl_merger")
-    w.add_vision_projection_dim(N_EMBD_TEXT)
+    w.add_vision_projection_dim(n_text)
     # What the converter computes: sqrt(num_position_embeddings) * patch.
     w.add_vision_image_size(N_POS_SIDE * PATCH)
     w.add_vision_patch_size(PATCH)
@@ -339,7 +345,7 @@ def write_qwen3vl(out_path):
     # What conversion/qwen3vl.py writes.
     w.add_vision_use_gelu(True)
     w.add_vision_spatial_merge_size(MERGE)
-    w.add_vision_is_deepstack_layers([il in DEEPSTACK for il in range(N_LAYER_3)])
+    w.add_vision_is_deepstack_layers([il in deepstack for il in range(N_LAYER_3)])
 
     def norm_w(n):
         return (1.0 + rnd(n, scale=0.4)).astype(np.float32)
@@ -377,16 +383,16 @@ def write_qwen3vl(out_path):
     # (docs/plans/multimodal.md, step 3).
     w.add_tensor("mm.0.weight", rnd(hidden, hidden, scale=MERGER_SCALE))
     w.add_tensor("mm.0.bias", rnd(hidden))
-    w.add_tensor("mm.2.weight", rnd(N_EMBD_TEXT, hidden, scale=MERGER_SCALE))
-    w.add_tensor("mm.2.bias", rnd(N_EMBD_TEXT))
-    for il in DEEPSTACK:
+    w.add_tensor("mm.2.weight", rnd(n_text, hidden, scale=MERGER_SCALE))
+    w.add_tensor("mm.2.bias", rnd(n_text))
+    for il in deepstack:
         p = f"v.deepstack.{il}."
         w.add_tensor(p + "norm.weight", norm_w(hidden))
         w.add_tensor(p + "norm.bias", rnd(hidden))
         w.add_tensor(p + "fc1.weight", rnd(hidden, hidden, scale=MERGER_SCALE))
         w.add_tensor(p + "fc1.bias", rnd(hidden))
-        w.add_tensor(p + "fc2.weight", rnd(N_EMBD_TEXT, hidden, scale=MERGER_SCALE))
-        w.add_tensor(p + "fc2.bias", rnd(N_EMBD_TEXT))
+        w.add_tensor(p + "fc2.weight", rnd(n_text, hidden, scale=MERGER_SCALE))
+        w.add_tensor(p + "fc2.bias", rnd(n_text))
     finish(w, out_path)
 
 
@@ -586,7 +592,8 @@ def main(argv):
         write_qwen25vl(out)
         return
     if "--qwen3vl" in argv:
-        write_qwen3vl(out)
+        plain = {"deepstack": [], "n_text": N_EMBD_QWEN4} if "--plain" in argv else {}
+        write_qwen3vl(out, **plain)
         return
     projector = "qwen2vl_merger"
     if "--projector" in argv:

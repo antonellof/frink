@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use common::engine_golden::{
     aperiodic_prompt, cut, forced, greedy, median_row, read_golden, worst_rows, STEPS,
 };
-use common::{argmax, pin_backend, Backend, GRAPH_PROMPT};
+use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Engine, Glm5NextEngine};
@@ -87,6 +87,13 @@ fn every_layout_is_llama_cpps_on_metal() {
     check(&load("glm5_next_mtp"), "glm5_next", &[6], 2e-2);
 }
 
+/// How far a row's best logit is above the next.
+fn margin(row: &[f32]) -> f32 {
+    let mut row = row.to_vec();
+    row.sort_by(|a, b| b.total_cmp(a));
+    row[0] - row[1]
+}
+
 /// The half-staged GEMM, and its block choices for 230 tokens at once,
 /// feeding the golden's tokens. Beside each golden is what libllama's own
 /// Metal build at the pin does with the same tokens and an f16 cache, on
@@ -137,11 +144,13 @@ fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
         let rows = forced(&engine, &mut state, &g.prompt, batches, &g.tokens);
         let got = median_row(&rows, &g.logits, golden);
         assert!(got < 2.0 * median, "{golden}: {got:e}");
-        let other = rows.iter().zip(&g.tokens).filter(|(r, &t)| argmax(r) != t);
-        let other = other.count();
+        let other = (rows.iter().zip(&g.tokens).zip(&g.logits).enumerate())
+            .filter(|(_, ((r, &t), _))| argmax(r) != t)
+            .map(|(i, ((r, _), want))| (i, margin(want), worst_vs(r, want)))
+            .collect::<Vec<_>>();
         assert!(
-            other <= others + ties,
-            "{golden}: {other} other greedy choices"
+            other.len() <= others + ties,
+            "{golden}: other greedy choices (step, the golden's margin, distance): {other:?}"
         );
     }
 }

@@ -81,7 +81,8 @@ pub(crate) fn run_generation_emit(
             let seat = continuous_batcher
                 .map(|batcher| batcher.reserve(rows, true, max, params.choices()))
                 .transpose()?;
-            // Any other model was refused with its image already.
+            // Qwen4's engine, the other one that takes images, answers one
+            // request at a time, with no ceiling and nothing stored.
             let Some(decoder) = model.gguf_decoder() else {
                 return Ok((seat, media::Stored::default()));
             };
@@ -353,8 +354,13 @@ pub(crate) fn run_generation_emit(
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
         Model::Nemochonk(m) => on_engine!(m, m.bos_id),
-        Model::Qwen4exp(Qwen4expModel { loaded: m, draft }) => {
-            match draft.as_ref().filter(|d| d.max() > 0) {
+        Model::Qwen4exp(Qwen4expModel {
+            loaded: m, draft, ..
+        }) => {
+            // N-grams would draft after an image too, but an engine's
+            // sequence is taken back by rows and the drafts go by position.
+            let drafts = |d: &&server_draft::ServerDraft| d.max() > 0 && image_prompt.is_none();
+            match draft.as_ref().filter(drafts) {
                 Some(draft) => {
                     on_engine!(m, m.bos_id, generate::Drafted::new(&m.engine, draft))
                 }

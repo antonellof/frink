@@ -52,6 +52,7 @@ pub mod qwen2vl;
 pub mod qwen3vl;
 mod reader;
 pub mod siglip;
+pub mod target;
 pub mod tiles;
 
 use std::path::{Path, PathBuf};

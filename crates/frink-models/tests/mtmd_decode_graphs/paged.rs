@@ -6,6 +6,7 @@
 use super::*;
 use frink_core::cache::{PagedKvCache, SharedPagedKv};
 use frink_models::mmproj::cursor::{Batch, ChunkRun, Cursor};
+use frink_models::mmproj::target::CachedDecoder;
 
 /// No image of the goldens is a whole number of these.
 const BLOCK: usize = 5;
@@ -37,8 +38,13 @@ impl Pages {
                 }
                 Batch::Image(slice) => decoder
                     .on_contiguous_copy(slice.rows(), &mut self.caches, &self.store, |copy| {
-                        run.decode_image(decoder, chunks, slice, true, copy)
-                            .map_err(Failed)
+                        let mut target = CachedDecoder {
+                            decoder,
+                            caches: copy,
+                            host_kv: true,
+                        };
+                        run.decode_image(&mut target, chunks, slice)
+                            .map_err(|e| Failed(e.to_string()))
                     })
                     .unwrap(),
             }

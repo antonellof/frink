@@ -1801,7 +1801,7 @@ not know is skipped, as upstream.
 
 At startup
 `--mmproj` is refused on a CUDA, ROCm
-or Vulkan build, on a dedicated engine, beside a draft model, and
+or Vulkan build, on a dedicated engine other than Qwen4, beside a draft model, and
 when the projector's rows are not the model's width. An image prompt
 skips the response cache and does not draft, which leaves its tokens
 unchanged.

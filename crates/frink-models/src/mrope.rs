@@ -192,7 +192,7 @@ pub const MROPE_READERS: &[MropeReader] = &[
         arch: "qwen4exp",
         on_text: MropeOnText::Neox(MultiRope::Imrope),
         sections: SectionsRead::Required,
-        embedding_rows: EmbeddingRowsRule::Refused,
+        embedding_rows: EmbeddingRowsRule::Plain,
         lines: "src/models/qwen4exp.cpp:52,1099,1165,1410; llama-model.cpp:4073-4082",
     },
     // Qwen2-VL and Qwen2.5-VL: one text graph (`conversion/qwenvl.py:
@@ -721,10 +721,10 @@ mod tests {
     }
 
     /// The embedding-row rule rides the reader's row: a Qwen-VL text
-    /// tower decodes rows, `qwen3vl`'s as wide as its deepstack, and
-    /// every other reader refuses them.
+    /// tower decodes rows, `qwen3vl`'s as wide as its deepstack, Qwen4 does
+    /// with no deepstack, and every other reader refuses them.
     #[test]
-    fn only_the_qwen_vl_towers_take_embedding_rows() {
+    fn only_the_qwen_vl_towers_and_qwen4_take_embedding_rows() {
         let file = |arch: &str| {
             StubSource::with_tensors(&[])
                 .with_key(
@@ -739,12 +739,14 @@ mod tests {
                 .expect("M-RoPE")
                 .embedding_rows
         };
-        assert_eq!(
-            rows("qwen2vl"),
-            Some(EmbeddingRows {
-                n_deepstack_layers: 0
-            })
-        );
+        for arch in ["qwen2vl", "qwen4exp"] {
+            assert_eq!(
+                rows(arch),
+                Some(EmbeddingRows {
+                    n_deepstack_layers: 0
+                })
+            );
+        }
         assert_eq!(
             rows("qwen3vl"),
             Some(EmbeddingRows {

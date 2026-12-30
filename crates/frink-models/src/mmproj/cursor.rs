@@ -16,11 +16,9 @@
 //! only where upstream cuts it, at `n_batch`
 //! (`mtmd_helper_decode_image_chunk`), and never at a caller's budget.
 
-use frink_core::cache::KvCache;
-
 use super::decode::{image_backend_refusal, Chunk, ImageRows};
+use super::target::{EvalError, ImageTarget};
 use crate::decoder::{EmbdPositions, RowAttention, RowLayout};
-use crate::Decoder;
 
 /// Rows of KV: what a cache holds, what a reservation covers, what a
 /// truncation cuts to, and what a request is billed for.
@@ -165,32 +163,25 @@ impl ChunkRun {
         self.at.advance_tokens(n);
     }
 
-    /// Decodes `slice` into `kv_caches` and moves past it: the one image
+    /// Decodes `slice` into `target` and moves past it: the one image
     /// step, `mtmd_helper_decode_image_chunk`'s body. Once the image's
-    /// last row is in, the caches are told where the text resumes
-    /// ([`KvCache::resume_at`]).
-    ///
-    /// `host_kv` leaves real rows in the host caches on a Metal build, as
-    /// [`Decoder::forward_batch_last_host_kv`] does, for a caller that
-    /// attends on the host afterwards.
+    /// last row is in, the target is told where the text resumes.
     ///
     /// Refused on a build with the CUDA, ROCm or Vulkan backend compiled
     /// in ([`image_backend_refusal`]), and for rows that are not this
     /// model's width.
     pub fn decode_image(
         &mut self,
-        decoder: &Decoder,
+        target: &mut dyn ImageTarget,
         chunks: &[Chunk],
         slice: ImageSlice<'_>,
-        host_kv: bool,
-        kv_caches: &mut [KvCache],
-    ) -> Result<(), String> {
+    ) -> Result<(), EvalError> {
         if let Some(why) = image_backend_refusal() {
             return Err(why.into());
         }
         let ImageSlice { image, from, len } = slice;
         let n_rows = image.nx * image.ny;
-        let spec = decoder.embedding_rows()?;
+        let spec = target.embedding_rows()?;
         let width = spec.width;
         if image.width != width || image.data.len() != n_rows * width {
             return Err(format!(
@@ -198,7 +189,8 @@ impl ChunkRun {
                  are {width} wide: the mmproj is not this model's",
                 image.width,
                 image.data.len()
-            ));
+            )
+            .into());
         }
         let RopePos(p0) = self.at.next;
         let streams;
@@ -210,18 +202,12 @@ impl ChunkRun {
             RowLayout::Text => EmbdPositions::Run(p0 + from),
         };
         let data = &image.data[from * width..(from + len) * width];
-        if host_kv {
-            decoder.forward_embd_batch_host_kv(data, pos, image.attention, kv_caches)?;
-        } else {
-            decoder.forward_embd_batch(data, pos, image.attention, kv_caches)?;
-        }
+        target.image(data, pos, image.attention)?;
         self.pass(chunks, len);
         self.at.rows.0 += len;
         if from + len == n_rows {
             self.at.next.0 += image.n_pos(spec.layout);
-            for cache in kv_caches.iter_mut() {
-                cache.resume_at(self.at.next.0);
-            }
+            target.resume_at(self.at.next.0);
         }
         Ok(())
     }

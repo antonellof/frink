@@ -12,20 +12,17 @@ use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::index::Indexer;
+use super::placed::Span;
 use super::{Qwen4expHparams, Rope};
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::deepseek4::hc::sigmoid;
 use crate::pooled_index::{self, PooledIndex};
 
 impl Rope {
-    /// Turns one head's row at `pos`.
-    pub fn apply(&self, row: &mut [f32], pos: usize) {
-        use frink_core::attention::{apply_rope, apply_rope_with_freq_factors};
+    /// Turns one head's row at `[t, y, x, z]`.
+    pub fn apply(&self, row: &mut [f32], pos: [usize; 4]) {
         let row = &mut row[..self.n_rot];
-        match &self.divisors {
-            Some(d) => apply_rope_with_freq_factors(row, pos, self.theta, d),
-            None => apply_rope(row, pos, self.theta),
-        }
+        frink_core::attention::apply_mrope(row, pos, &self.band_stream, self.theta, None);
     }
 }
 
@@ -81,26 +78,26 @@ impl Attention {
         }
     }
 
-    /// The tokens at `start..start + n`, `x` their reduced streams.
+    /// The rows of `at`, `x` their reduced streams.
     pub fn forward(
         &self,
         hp: &Qwen4expHparams,
         cache: &mut LayerCache,
         x: &[f32],
-        n: usize,
-        start: usize,
+        at: &Span,
         graph: AttnGraph,
     ) -> Vec<f32> {
         let (nh, nkv, hd) = (hp.n_head, hp.n_head_kv, hp.head_dim);
+        let (n, start) = (at.len(), at.start);
         let kept = self
             .indexer
             .as_ref()
-            .map(|ix| ix.select(hp, &mut cache.index, x, n, start));
+            .map(|ix| ix.select(hp, &mut cache.index, x, at));
         let heads = |rows: &[f32], stride: usize, norm: &[f32], per_token: usize| -> Vec<f32> {
             let rows = rows.chunks_exact(stride).enumerate();
             rows.flat_map(|(i, row)| {
                 let mut head = rms_norm(&row[..hd], norm, hp.rms_eps);
-                hp.rope.apply(&mut head, start + i / per_token);
+                hp.rope.apply(&mut head, at.rows[i / per_token]);
                 head
             })
             .collect()

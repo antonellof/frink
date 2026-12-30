@@ -20,9 +20,9 @@ use crate::speculative::target::{Answered, Seen, TargetRows, VerifySequence};
 /// the last layer, before the output reduces them.
 pub const STREAMS_TAP: usize = usize::MAX - 1;
 
-/// What of a sequence cannot be cut, as it was at `n_past`.
+/// What of a sequence cannot be cut, as it was after `rows`.
 struct Checkpoint {
-    n_past: usize,
+    rows: usize,
     linear: Vec<RecurrentState>,
     ple: Option<ple::PleState>,
     #[cfg(feature = "metal")]
@@ -36,7 +36,7 @@ impl Qwen4expState {
             LayerState::Full(_) => None,
         });
         Checkpoint {
-            n_past: self.n_past,
+            rows: self.placed.len(),
             linear: linear.collect(),
             ple: self.ple.clone(),
             #[cfg(feature = "metal")]
@@ -56,7 +56,7 @@ impl Qwen4expState {
         if let (Some(device), Some(at)) = (&mut self.device, &at.device) {
             device.restore(at);
         }
-        self.cut(engine, at.n_past);
+        self.cut(engine, at.rows);
     }
 
     /// Leaves the first `len` positions of every full-attention layer,
@@ -71,7 +71,7 @@ impl Qwen4expState {
         if let Some(device) = &mut self.device {
             device.cut(len);
         }
-        self.n_past = len;
+        self.placed.cut(len);
     }
 }
 
@@ -114,7 +114,7 @@ impl<'e> Qwen4expSequence<'e> {
 
 impl VerifySequence for Qwen4expSequence<'_> {
     fn positions(&self) -> usize {
-        self.state.n_past
+        self.state.placed.len()
     }
 
     fn rollback_limit(&self) -> usize {
@@ -127,7 +127,7 @@ impl VerifySequence for Qwen4expSequence<'_> {
         taps: &[usize],
         seen: Seen<'_>,
     ) -> Result<Answered, StepFailed> {
-        let (engine, start) = (self.engine, self.state.n_past);
+        let (engine, start) = (self.engine, self.state.placed.next());
         self.note(tokens);
         let seen = Self::streams(taps).then_some(seen);
         let logits = engine.prompt(tokens, start, &mut self.state, seen);
@@ -138,7 +138,7 @@ impl VerifySequence for Qwen4expSequence<'_> {
     }
 
     fn verify(&mut self, tokens: &[usize], taps: &[usize]) -> Result<TargetRows, StepFailed> {
-        let (engine, start) = (self.engine, self.state.n_past);
+        let (engine, start) = (self.engine, self.state.placed.next());
         self.note(tokens);
         let want = Want {
             logits: Rows::Every,
@@ -159,7 +159,7 @@ impl VerifySequence for Qwen4expSequence<'_> {
 
     fn undo(&mut self, len: usize) -> Result<bool, StepFailed> {
         let (at, since) = self.mark.as_mut().expect("a batch was marked before it");
-        let kept = len.checked_sub(at.n_past);
+        let kept = len.checked_sub(at.rows);
         since.truncate(kept.expect("a block is not undone past its mark"));
         self.state.restore(self.engine, at);
         if since.is_empty() {
@@ -169,7 +169,7 @@ impl VerifySequence for Qwen4expSequence<'_> {
             logits: Rows::None,
             streams: false,
         };
-        let (engine, start) = (self.engine, at.n_past);
+        let (engine, start) = (self.engine, self.state.placed.next());
         engine.batch(Input::Tokens(since), start, &mut self.state, want);
         self.checked(true)
     }

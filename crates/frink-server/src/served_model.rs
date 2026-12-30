@@ -60,6 +60,8 @@ pub(crate) struct Qwen4expModel {
     /// Checked against this model when it was activated, as
     /// [`GgufModel::draft`].
     pub(crate) draft: Option<server_draft::ServerDraft>,
+    /// As [`GgufModel::mmproj`].
+    pub(crate) mmproj: Option<Arc<media::ImageEncoder>>,
 }
 
 /// Everything a route reads from a dedicated engine's model except the
@@ -117,15 +119,21 @@ impl Model {
     /// Whether an image reaches this model: a projector was
     /// loaded with it (`/props`' `modalities.vision`).
     pub(crate) fn has_vision(&self) -> bool {
-        self.mmproj_path().is_some()
+        self.mmproj().is_some()
     }
 
-    /// The file of the projector this model was loaded with.
-    pub(crate) fn mmproj_path(&self) -> Option<&std::path::Path> {
+    /// The projector this model was loaded with.
+    pub(crate) fn mmproj(&self) -> Option<&media::ImageEncoder> {
         match self {
-            Model::Gguf(m) => m.mmproj.as_ref().map(|encoder| encoder.path.as_path()),
+            Model::Gguf(m) => m.mmproj.as_deref(),
+            Model::Qwen4exp(m) => m.mmproj.as_deref(),
             _ => None,
         }
+    }
+
+    /// The file of [`Self::mmproj`].
+    pub(crate) fn mmproj_path(&self) -> Option<&std::path::Path> {
+        self.mmproj().map(|encoder| encoder.path.as_path())
     }
 
     pub(crate) fn chat_template(&self) -> chat_template::PromptTemplate {

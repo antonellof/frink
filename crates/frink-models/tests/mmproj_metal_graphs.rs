@@ -21,6 +21,7 @@ use frink_models::mmproj::metal::MetalOps;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
 include!("common/mmproj_qwen3vl_goldens.rs");
+include!("common/mmproj_qwen4exp_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
 include!("common/mmproj_llava_goldens.rs");
@@ -110,7 +111,7 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 /// (every tile and the overview): name, mmproj, image,
 /// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 51] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 54] {
     [
         (
             "qwen2vl_small",
@@ -165,6 +166,24 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 51]
             "qwen3vl_mmproj_tiny.gguf",
             "large.ppm",
             &QWEN3VL_LARGE_GOLDEN,
+        ),
+        (
+            "qwen4exp_small",
+            "qwen4exp_mmproj_tiny.gguf",
+            "small.ppm",
+            &QWEN4EXP_SMALL_GOLDEN,
+        ),
+        (
+            "qwen4exp_large",
+            "qwen4exp_mmproj_tiny.gguf",
+            "large.ppm",
+            &QWEN4EXP_LARGE_GOLDEN,
+        ),
+        (
+            "qwen4exp_tall",
+            "qwen4exp_mmproj_tiny.gguf",
+            "tall.ppm",
+            &QWEN4EXP_TALL_GOLDEN,
         ),
         (
             "gemma3_small",

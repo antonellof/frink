@@ -5,9 +5,9 @@ Qwen4-35B-A3B and Qwen3.8-Flash-Next are one architecture. Read against
 `src/models/qwen4exp.cpp`, `delta-net-base.cpp`, `llama-graph.cpp` and
 `conversion/qwen4exp.py` at the pin (`447c7e64`).
 
-**State.** Served as a text model on the host CPU and whole on Metal, with its
-MTP block as a drafter (`--mtp`), held to libllama on synthetic fixtures. Images
-are the step left. No real checkpoint has been run, and no speed measured.
+**State.** Served on the host CPU and whole on Metal, with its MTP block as a
+drafter (`--mtp`) and with images (`--mmproj`), held to libllama and libmtmd on
+synthetic fixtures. No real checkpoint has been run, and no speed measured.
 
 ## What the graph needs
 
@@ -224,6 +224,79 @@ Positions with equal block scores are ordered by position here and by
 `std::partial_sort` upstream (ADR 0009). The fixtures have sixteen indexer
 heads of both signs, so none ties at 0 where the choice is cut.
 
+## Images
+
+The converter writes the projector as `qwen3vl_merger`
+(`Qwen4ExpVisionModel`, `conversion/qwen4exp.py`), the tower frink already runs
+for Qwen3-VL, without deepstack: a row is one embedding, as wide as a token's.
+What is new is the text model's side (`images.rs`, `placed.rs`):
+
+- **Rows and positions part.** An image's rows share one `t` and have their
+  place in its grid as `y` and `x`; the text resumes past the grid's longer side.
+  K, V, the indexer's blocks, the delta nets and the convolution go by rows. The
+  rotations go by positions, under the bands [11, 11, 10].
+- **Block keys.** A block is cut from the rows, so it may hold the end of the text
+  and the start of an image. Its key is rotated to its first row's position, with
+  `t` for the fourth stream, where the row itself has 0.
+- **The n-gram hash.** Every row of an image counts as `ple.image_token_id`, or as
+  the end token in a file without one. A token looks back by position and finds
+  the image at every position it spans. An image's row looks back by row, but
+  only inside its ubatch: before that it reads the text in front of the image. So
+  where an image is cut, every 512 rows as upstream's `n_ubatch`, is part of the
+  answer.
+- **Streams.** A row starts every residual stream, as a token's embedding does.
+
+On Metal an image's rows go through the same command buffer as a prompt's, with
+the positions uploaded once a batch. An image of more than eight rows meets the
+half-precision tiles [above](#on-metal), and so it does in libllama's own Metal
+build. Both were measured on an M5 Max with an f16 cache, on the committed
+goldens' prompts, from the committed rows of libmtmd (`MTMD_ROWS`) and fed the
+goldens' tokens (`MTMD_FEED`). Distance to libllama's CPU over the 32 steps, and
+how many of the 32 greedy choices are other than the CPU's:
+
+| Case, rows a batch | libllama Metal: first, median, worst, other | frink Metal: first, median, worst, other | frink Metal, f32 tiles: worst, other | frink from libllama, both on Metal: median, worst, other |
+|---|---|---|---|---|
+| `qwen4exp_large`, 16 | 0.16, 0.16, 1.4, 2 | 0.16, 0.17, 1.4, 2 | 0.0023, 0 | 0.0024, 0.0066, 0 |
+| `qwen4exp_large_b5`, 5 | 0.0006, 0.0005, 0.0020, 0 | 0.0006, 0.0005, 0.0020, 0 | 0.0020, 0 | 0.0001, 0.0001, 0 |
+| `qwen4exp_two`, whole | 0.15, 0.14, 1.0, 0 | 0.14, 0.14, 1.0, 0 | 0.0032, 0 | 0.0039, 0.022, 0 |
+| `qwen4exp_apart`, whole | 0.015, 0.013, 0.63, 1 | 0.012, 0.010, 0.63, 1 | 0.0054, 0 | 0.0046, 0.066, 0 |
+| `qwen4exp_merged_small`, whole | 0.098, 0.021, 0.19, 0 | 0.13, 0.023, 0.19, 0 | 0.0068, 0 | 0.0058, 0.037, 0 |
+| `qwen4exp_merged_two_b5`, 5 | 0.0008, 0.0007, 0.0037, 0 | 0.0008, 0.0007, 0.0037, 0 | 0.0037, 0 | 0.00004, 0.0002, 0 |
+| `qwen4exp_large`, whole | 0.79, 0.30, 2.3, 6 | 0.69, 0.37, 2.3, 7 | 0.0068, 0 | 0.016, 0.78, 2 |
+| `qwen4exp_large_b5`, whole | 0.53, 0.30, 3.3, 6 | 0.54, 0.31, 3.2, 7 | 0.0014, 0 | 0.0045, 1.1, 1 |
+| `qwen4exp_merged_two_b5`, whole | 0.13, 0.029, 0.38, 0 | 0.13, 0.017, 0.13, 0 | 0.0028, 0 | 0.0079, 0.39, 0 |
+
+The last three are the cut cases run whole, against libllama's CPU at that batch.
+On the goldens the two Metal builds choose the same token at every step. Whole,
+they part at three of 96 steps, and with f32 tiles frink has the CPU's token at
+all of them.
+
+**How much a row's rounding moves.** libmtmd's own rows are up to 0.0023 apart
+between CI's x86 host and an Arm Mac. libllama, given the one or the other,
+answered three of the first six prompts with other tokens, one from the first
+step, and random changes of that size do the same. From CI's rows frink's CPU
+gave CI's tokens on all six, within 0.00023. So those three prompts were changed
+to ones that both hosts' rows answer alike, the logits within 0.021. Out of 12000
+tried for each, none for `qwen4exp_large` or `qwen4exp_large_b5` also stood six
+random changes of up to 0.0023: the ones taken stand five. An oracle on a third
+kind of host may still give those two other tokens.
+
+A prompt with an image is not drafted for. The CLI refuses the pair, the server
+refuses `--mmproj` beside a draft model at startup and leaves an n-gram drafter
+out of an image's answer: a sequence is taken back by rows and a draft goes by
+position. llama.cpp does draft there, so this is a gap ([Next](#next)).
+
+Held to libmtmd and libllama (`tools/oracle/mtmd_decode`), on synthetic files of
+both tensor layouts, by `tests/mtmd_decode_graphs.rs`: one image, two side by
+side or apart, one whose file names no image token, with the image whole and in
+batches of five. The projector's rows are checked against libmtmd's and the
+decode then takes libmtmd's own, because the random text model amplifies the
+tower's rounding. On Metal every logit is within 0.007 of libmtmd's in batches of
+five, and whole with f32 tiles (`tests/qwen4exp_metal_f32_tiles.rs`); the tower
+there is within 0.016 (`tests/mmproj_metal_graphs.rs`). The CLI's `image_cli.rs`
+and the server's `media/tests` run it end to end with frink's own rows, through
+every chat route, the text decoded on the host.
+
 ## What refuses
 
 - Every header upstream throws on, by the key's name, before a size in
@@ -240,12 +313,19 @@ heads of both signs, so none ties at 0 where the choice is cut.
 - FP8 weights (`F8_E4M3`), which `convert_hf_to_gguf.py` keeps from an
   FP8 checkpoint by default. frink has no FP8 kernels for any model.
 - On the command line and the server: an offload Metal cannot do whole
-  ([above](#on-metal)), `--lora`, `--mmproj`, a `q8_0` cache or K and V of two types,
+  ([above](#on-metal)), `--lora`, a `q8_0` cache or K and V of two types,
   RoPE overrides, and `FRINK_EXPERT_GATE_AHEAD=1`. One request at a time.
 
 ## Next
 
-Images.
+**Drafting after an image** (#1086). llama.cpp's server takes `--mmproj` with a
+drafter and drafts for the answer. It hands every image batch to the drafter
+(`process_mtmd_chunk`, `server-context.cpp:1073`): the MTP block reads the image's
+rows in place of token embeddings, each beside the target's streams of the row
+before (`common/speculative.cpp`, `qwen4exp.cpp:669`), a draft model reads them if
+its width is the same and zeros if not, and the n-gram types go by the text
+tokens. frink needs a rewind by row where positions repeat, and the MTP block fed
+with rows. The refusal is the same for every model with images here.
 
 A real file is needed before a speed or a quality claim. `frink parity -m
 <gguf> --dumper target/llama_logits` compares it with libllama.

@@ -52,6 +52,7 @@ use super::cursor::{Batch, CacheRows, ChunkRun, Cursor, RopePos};
 pub use super::markers::{ImageMarkers, TileBegin, TileMarkers};
 pub use super::placement::EncoderDevice;
 use super::preprocess::{normalize, NormalizedImage, RgbImage};
+use super::target::{CachedDecoder, EvalError, ImageTarget};
 pub use super::tiles::ImageParts;
 use crate::decoder::{RowAttention, RowLayout};
 use crate::prefix_cache::{ImageId, ImageKey, PromptKey};
@@ -646,10 +647,10 @@ pub struct Evaluated {
 
 /// `mtmd_helper_eval_chunks(..., n_past, seq_id 0, n_batch, logits_last
 /// = true, ...)`: every chunk decoded into `kv_caches` in order, from
-/// position `n_past`, on whichever of the host and Metal bodies serve
-/// each layer. One running position across every chunk: each image
-/// starts at it and advances it by its longer side
-/// (`mtmd-helper.cpp:146-149`, `:201-202`). After each image the caches
+/// position `n_past`, through the generic decoder, on whichever of the
+/// host and Metal bodies serve each layer. One running position across
+/// every chunk: each image starts at it and advances it by its longer
+/// side (`mtmd-helper.cpp:146-149`, `:201-202`). After each image the caches
 /// are told where the text resumes ([`ChunkRun::decode_image`]), which
 /// sets the lag to every slot past that position, so after several
 /// images it is the sum of what each image's rows ran ahead (as
@@ -664,24 +665,27 @@ pub fn eval_chunks(
     n_past: usize,
     n_batch: usize,
     kv_caches: &mut [KvCache],
-) -> Result<Evaluated, String> {
+) -> Result<Evaluated, EvalError> {
     let run = ChunkRun::from_start(Cursor {
         rows: CacheRows(kv_caches.first().map_or(0, KvCache::positions)),
         next: RopePos(n_past),
     });
-    eval_run(decoder, chunks, run, n_batch, false, kv_caches)
+    let mut target = CachedDecoder {
+        decoder,
+        caches: kv_caches,
+        host_kv: false,
+    };
+    eval_run(&mut target, chunks, run, n_batch)
 }
 
-/// [`eval_chunks`] of what `run` has left. `host_kv` is
-/// [`ChunkRun::decode_image`]'s, for every chunk.
+/// [`eval_chunks`] of what `run` has left, through any text model that
+/// takes images.
 pub fn eval_run(
-    decoder: &Decoder,
+    target: &mut dyn ImageTarget,
     chunks: &[Chunk],
     mut run: ChunkRun,
     n_batch: usize,
-    host_kv: bool,
-    kv_caches: &mut [KvCache],
-) -> Result<Evaluated, String> {
+) -> Result<Evaluated, EvalError> {
     if n_batch == 0 {
         return Err("n_batch must be positive".into());
     }
@@ -689,16 +693,12 @@ pub fn eval_run(
     while let Some(batch) = run.next(chunks, n_batch, n_batch) {
         logits = match batch {
             Batch::Text(ids) => {
-                let pos = run.at().next.0;
-                let out = match host_kv {
-                    true => decoder.forward_batch_last_host_kv(ids, pos, kv_caches),
-                    false => decoder.forward_batch_last(ids, pos, kv_caches),
-                };
+                let out = target.text(ids, run.at().next.0)?;
                 run.text_decoded(chunks, ids.len());
                 Some(out)
             }
             Batch::Image(slice) => {
-                run.decode_image(decoder, chunks, slice, host_kv, kv_caches)?;
+                run.decode_image(target, chunks, slice)?;
                 None
             }
         };

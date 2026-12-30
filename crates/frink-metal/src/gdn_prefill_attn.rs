@@ -31,6 +31,7 @@ use crate::gdn_prefill::{
 };
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
 use crate::hadamard::FoldPlan;
+use crate::rope::EncodedPositions;
 
 /// `qwen35.cpp:191-199`: each head of the double-width `wq` output is
 /// `[q (head_dim) | gate (head_dim)]`. One thread per element of Q;
@@ -244,7 +245,16 @@ pub(crate) fn encode_attn_layer(
         crate::ssm_prefill::encode_mamba2_block(enc, device, m, sc, b(slot::SSM_OUT), rows)?;
     }
     let mask = crate::attn::AttnMask::default();
-    encode_attn_block(enc, device, &w.block, kv, sc, rows, start_pos, mask)?;
+    encode_attn_block(
+        enc,
+        device,
+        &w.block,
+        kv,
+        sc,
+        rows,
+        EncodedPositions::Run(start_pos as u32),
+        mask,
+    )?;
     if beside.is_some() {
         // `falcon-h1.cpp:160`: `attn_out + ssm_out`, before the one
         // residual add.
@@ -261,8 +271,8 @@ pub(crate) fn encode_attn_layer(
 }
 
 /// The block over `rows` rows of `slot::XN` into `slot::OUT`, appending
-/// them to `kv` as [`encode_attn_layer`] does. `mask` is what each query
-/// may read of the cache.
+/// them to `kv` as [`encode_attn_layer`] does. `at` is where they are for
+/// the rotation, and `mask` what each query may read of the cache.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_attn_block(
     enc: &mut Enc,
@@ -271,7 +281,7 @@ pub(crate) fn encode_attn_block(
     kv: &MetalKvBuffers,
     sc: &crate::scratch_pool::Scratch,
     rows: usize,
-    start_pos: usize,
+    at: EncodedPositions<'_>,
     mask: crate::attn::AttnMask<'_>,
 ) -> Result<(), MetalError> {
     let b = |i: usize| sc.buf(i);
@@ -341,7 +351,7 @@ pub(crate) fn encode_attn_block(
                 heads as u32,
                 hd as u32,
                 r.theta,
-                crate::rope::EncodedPositions::Run(start_pos as u32),
+                at,
                 rows as u32,
                 ff,
             )?;

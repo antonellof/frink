@@ -318,7 +318,11 @@ async fn a_failed_batch_fails_its_request<E: frink_models::Engine>(
 
 fn undrafted(loaded: model::EngineLoaded<frink_models::Qwen4expEngine>) -> Model {
     let draft = None;
-    Model::Qwen4exp(Qwen4expModel { loaded, draft })
+    Model::Qwen4exp(Qwen4expModel {
+        loaded,
+        draft,
+        mmproj: None,
+    })
 }
 
 /// Qwen4 with its own MTP head, with the head's own file and with n-grams
@@ -335,7 +339,11 @@ async fn a_drafted_qwen4exp_serves_the_undrafted_answers() {
         let draft = asked.and_then(|asked| {
             configure(asked, Some(&path), target, Deployment::default()).expect("loads")
         });
-        let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+        let model = Model::Qwen4exp(Qwen4expModel {
+            loaded,
+            draft,
+            mmproj: None,
+        });
         let cache = ResponseCache::new(4, Duration::ZERO);
         test_app_with_state(Arc::new(test_state(model, cache)))
     };
@@ -400,7 +408,11 @@ async fn a_failed_drafted_batch_fails_its_request() {
         let target = DraftTarget::Qwen4exp(&loaded.engine);
         let draft = configure(asked, Some(&path), target, Deployment::default()).unwrap();
         loaded.engine.fail_batch.store(failing, Relaxed);
-        let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+        let model = Model::Qwen4exp(Qwen4expModel {
+            loaded,
+            draft,
+            mmproj: None,
+        });
         let cache = ResponseCache::new(4, Duration::ZERO);
         let app = test_app_with_state(Arc::new(test_state(model, cache)));
         let request = serde_json::json!({

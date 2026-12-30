@@ -24,12 +24,13 @@ use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::gdn_prefill_attn::PrefillAttnBlock;
 use frink_metal::gpu::{MetalError, PrefillMoeMetal};
 use frink_metal::qwen4exp::{
-    IndexerMetal, InputRows, LayerMetal, MixerMetal, PleMetal, Qwen4expDevice, Qwen4expMetal,
-    Qwen4expRun, ReduceMetal, SiteMetal, Wanted,
+    IndexerMetal, InputRows, LayerMetal, MixerMetal, PleMetal, Positions, Qwen4expDevice,
+    Qwen4expMetal, Qwen4expRun, ReduceMetal, SiteMetal, Wanted,
 };
 use frink_moe::GluAct;
 
 use super::graph::{walk, Answer, BatchExec, Rows, Want};
+use super::placed::Span;
 use super::{attend, ffn::Ffn, hc, Mixer, Qwen4expEngine};
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
 use crate::metal_launch::gemm;
@@ -116,7 +117,7 @@ impl Qwen4expEngine {
                 },
                 layer_rope: Some(LayerRope {
                     theta: hp.rope.theta,
-                    freq_factors: hp.rope.divisors.as_ref(),
+                    freq_factors: None,
                 }),
                 q_scale: None,
                 o_proj: launch(&a.wo, what)?,
@@ -266,22 +267,28 @@ pub(super) fn forward(
     device: &mut Qwen4expDevice,
     rows: &[f32],
     found: &[f32],
+    at: &Span,
     want: Want,
 ) -> Result<Answer, String> {
     let model = engine.describe(engine.plan()?)?;
-    let (input, n) = match engine.weights.pair {
-        None => (InputRows::Embedded(rows), rows.len() / engine.hp.n_embd),
-        Some(_) => (InputRows::Pairs(rows), rows.len() / 2 / engine.hp.width()),
+    let input = match engine.weights.pair {
+        None => InputRows::Embedded(rows),
+        Some(_) => InputRows::Pairs(rows),
+    };
+    let positions = Positions {
+        rows: &at.rows,
+        blocks: &at.blocks,
+        band_stream: &engine.hp.rope.band_stream,
     };
     let wanted = Wanted {
         logit_rows: match want.logits {
             Rows::None => 0,
             Rows::Last => 1,
-            Rows::Every => n,
+            Rows::Every => at.len(),
         },
         streams: want.streams,
     };
-    let run = Qwen4expRun::begin(device, &model, input, found, wanted);
+    let run = Qwen4expRun::begin(device, &model, input, found, positions, wanted);
     let run = run.map_err(|e| e.to_string())?;
     let answer = walk(&engine.weights, run, want).map_err(|e| e.to_string())?;
     Ok(Answer {

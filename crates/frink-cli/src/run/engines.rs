@@ -189,6 +189,7 @@ fn run_engine<E: Engine>(
         .unwrap_or(4096);
     let ctx_size = resolve_ctx_size(&args, path, gguf_ctx)?;
 
+    let media = media::load(&args)?;
     let prompt = final_prompt(&args, file)?;
 
     eprintln!(
@@ -200,23 +201,17 @@ fn run_engine<E: Engine>(
     let engine = load(path, &args)?;
     eprintln!("frink: loaded in {:.2}s", load_t.elapsed().as_secs_f64());
 
-    let mut tokens = tokenizer.encode(&prompt, SpecialTokens::Parse);
-    frink_models::tokenizer::prepend_bos(
-        &mut tokens,
-        bos_id.filter(|_| frink_models::tokenizer::should_add_bos_token(file)),
-    );
+    let (tokens, with_images) =
+        prompt_tokens(media.as_ref(), &prompt, &tokenizer, file, bos_id, ctx_size)?;
+    // An image's rows count, though they advance the position by less.
+    let prompt_rows = with_images.as_ref().map_or(tokens.len(), |t| t.rows);
     let vocab_size = Engine::vocab_size(&engine);
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
     }
-    if tokens.len() >= ctx_size {
-        anyhow::bail!(
-            "prompt length {} >= context size {ctx_size}; raise -c or shorten prompt",
-            tokens.len()
-        );
-    }
+    super::prompt::check_fits(prompt_rows, ctx_size)?;
 
-    let room = ctx_size - tokens.len();
+    let room = ctx_size - prompt_rows;
     let max_new = if args.n_predict < 0 {
         room
     } else {
@@ -252,17 +247,18 @@ fn run_engine<E: Engine>(
     }
     let mut state = Engine::new_state(&engine);
     let prefill_t = Instant::now();
-    let mut pos = 0usize;
-    let logits = if tokens.is_empty() {
-        let l = engine.try_forward_token(0, 0, &mut state)?;
-        pos = 1;
-        l
+    let (logits, pos) = if let Some(prompt) = with_images {
+        let mut target = engine
+            .image_target(&mut state)
+            .ok_or_else(|| anyhow::anyhow!("--image: the {label} engine takes no images"))?;
+        let done = media::prefill(&mut *target, prompt)?;
+        (done.logits, done.n_past)
+    } else if tokens.is_empty() {
+        (engine.try_forward_token(0, 0, &mut state)?, 1)
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.try_prefill(&tokens, pos, &mut state)?;
-        pos += tokens.len();
-        last
+        (engine.try_prefill(&tokens, 0, &mut state)?, tokens.len())
     };
     let prefill_secs = prefill_t.elapsed().as_secs_f64();
 
@@ -286,12 +282,10 @@ fn run_engine<E: Engine>(
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 
-    let prompt_n = tokens.len();
-    let gen_n = generated.len();
     crate::cli_output::Timings {
-        prompt_tokens: prompt_n,
+        prompt_tokens: prompt_rows,
         prompt_secs: prefill_secs,
-        predicted_tokens: gen_n,
+        predicted_tokens: generated.len(),
         predicted_secs: decode_secs,
     }
     .print(&mut io::stderr())?;
@@ -576,7 +570,7 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         mmproj,
         image,
         // Where a projector's encoder runs: read only with `--mmproj`,
-        // which these engines refuse below.
+        // which is refused below but for Qwen4 (`media::load`).
         mmproj_offload: _,
         no_mmproj_offload: _,
         n_predict: _,
@@ -659,11 +653,12 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         ctv: _,
         rope,
     } = args;
-    if mmproj.is_some() || !image.is_empty() {
+    let qwen4 = arch == frink_models::QWEN4EXP_ARCH;
+    if (mmproj.is_some() || !image.is_empty()) && !qwen4 {
         anyhow::bail!(
             "--mmproj / --image: the {arch} engine has no multimodal projector (image input is \
-             served for the Qwen-VL and Gemma 3 text towers on the generic decoder, \
-             docs/plans/multimodal.md); refusing rather than dropping the image"
+             served on the generic decoder and for Qwen4, docs/plans/multimodal.md); \
+             refusing rather than dropping the image"
         );
     }
     let rope = rope.overrides()?;
@@ -682,11 +677,10 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
     }
     // Qwen4 drafts, and refuses by name what does not draft for it
     // (`Qwen4expHead::chosen`).
-    let drafts = arch == frink_models::QWEN4EXP_ARCH;
     let asked = model_draft.is_some()
         || spec.types().is_some_and(|t| t != "none")
         || spec.sizes().is_some();
-    if asked && !drafts {
+    if asked && !qwen4 {
         anyhow::bail!(
             "--model-draft and --spec-type are not implemented for the {arch} engine (only the \
              generic decoder and Qwen4 speculate); refusing rather than decoding without the draft"
