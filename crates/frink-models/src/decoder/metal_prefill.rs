@@ -288,10 +288,7 @@ impl Decoder {
             )
         };
         let h_out = match self.expert_store() {
-            // Under the slab lend: no slot is written while it runs.
-            Some(store) if pins.iter().any(Option::is_some) => {
-                store.with_slab(|view| launch(Some(&view)))??
-            }
+            Some(store) if pins.iter().any(Option::is_some) => launch(Some(&store.slab()?))?,
             _ => launch(None)?,
         };
         self.note_stack_streamed(&pins);

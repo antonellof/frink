@@ -20,8 +20,10 @@ pub(super) struct SlotPool {
 // (`SlotMemory::slot_ptr`'s contract). A slot is written only through
 // `device`, under its mutex, and only while no `ExpertBytes` for that
 // slot exists (it is on the free list, being claimed); reads go through
-// an `ExpertBytes`, whose existence keeps the slot off the free list.
-// So no read races a write.
+// an `ExpertBytes`, whose existence keeps the slot off the free list, and
+// a GPU launch reads only slots whose `ExpertBytes` its caller holds until
+// it has completed (`ExpertStore::slab`). So no read races a write, and
+// writes to other slots need not wait for a launch.
 unsafe impl Send for SlotPool {}
 // SAFETY: as `Send`.
 unsafe impl Sync for SlotPool {}

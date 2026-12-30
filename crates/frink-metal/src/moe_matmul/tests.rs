@@ -70,9 +70,9 @@ impl Layer {
             _ => None,
         };
         MoePackedQ4 {
-            gate: &self.weights,
-            up: &self.weights,
-            down: &self.weights,
+            gate: self.weights[..].into(),
+            up: self.weights[..].into(),
+            down: self.weights[..].into(),
             gate_stride: stride,
             up_stride: stride,
             down_stride: stride,

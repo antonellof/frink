@@ -88,6 +88,7 @@ mod moe_topk_src;
 mod mul_mm_encode;
 mod mul_mm_launch;
 mod mul_mm_sg_src;
+mod plane_bytes;
 mod q4_src;
 mod resident;
 pub use gemm_src::*;
@@ -103,6 +104,7 @@ use moe_topk_src::*;
 pub use mul_mm_encode::*;
 pub use mul_mm_launch::*;
 use mul_mm_sg_src::*;
+pub use plane_bytes::PlaneBytes;
 pub use q4_src::*;
 pub use resident::*;
 

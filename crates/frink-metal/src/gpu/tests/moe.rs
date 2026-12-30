@@ -151,9 +151,9 @@ fn launch_moe_prefill_q4_0_matches_per_token_packed() {
     let gate_stride = ffn * gu_row_bytes;
     let down_stride = hidden * down_row_bytes;
     let packed = MoePackedQ4 {
-        gate: &gate,
-        up: &up,
-        down: &down,
+        gate: gate[..].into(),
+        up: up[..].into(),
+        down: down[..].into(),
         gate_stride,
         up_stride: gate_stride,
         down_stride,
@@ -265,9 +265,9 @@ fn launch_moe_prefill_mixed_q4_k_q8_0_matches_per_token_packed() {
     let gate_stride = ffn * gu_row_bytes;
     let down_stride = hidden * down_row_bytes;
     let packed = MoePackedQ4 {
-        gate: &gate,
-        up: &up,
-        down: &down,
+        gate: gate[..].into(),
+        up: up[..].into(),
+        down: down[..].into(),
         gate_stride,
         up_stride: gate_stride,
         down_stride,
@@ -381,9 +381,9 @@ fn launch_moe_prefill_qwen15_moe_scale_host_routed() {
     let gate_stride = ffn * gu_row_bytes;
     let down_stride = hidden * down_row_bytes;
     let packed = MoePackedQ4 {
-        gate: &gate,
-        up: &up,
-        down: &down,
+        gate: gate[..].into(),
+        up: up[..].into(),
+        down: down[..].into(),
         gate_stride,
         up_stride: gate_stride,
         down_stride,
@@ -644,9 +644,9 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         let gate_stride = ffn * gu_row_bytes;
         let down_stride = hidden * down_row_bytes;
         let packed = MoePackedQ4 {
-            gate: &gate,
-            up: &up,
-            down: &down,
+            gate: gate[..].into(),
+            up: up[..].into(),
+            down: down[..].into(),
             gate_stride,
             up_stride: gate_stride,
             down_stride,

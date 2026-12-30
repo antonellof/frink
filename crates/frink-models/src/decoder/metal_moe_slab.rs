@@ -16,9 +16,9 @@
 //! # Pinning covers the launch
 //!
 //! A kernel may only read slots pinned for as long as it runs. Each
-//! launch pins first (`ExpertStore::acquire_many_with`) and reads under
-//! `ExpertStore::with_slab`, which also holds off every slot write while
-//! the plane is borrowed. Per launch:
+//! launch pins first (`ExpertStore::acquire_many_with`), holds the pins
+//! until it has completed, and reads the slab as one plane
+//! (`ExpertStore::slab`). Per launch:
 //!
 //! - **Decode** (host-routed phase 2): the host routes, the top-k is
 //!   pinned under the store's RANKED admission, and if every pin landed
@@ -50,7 +50,7 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use frink_core::expert_store::{Admission, ExpertLease, SlabView};
-use frink_metal::gpu::MoePackedQ4;
+use frink_metal::gpu::{MoePackedQ4, PlaneBytes};
 
 use super::{Decoder, ExpertBacking, LayerWeights, MoeWeights};
 use crate::loader::{StoredExpertLayout, StoredMatrixSpec};
@@ -211,7 +211,10 @@ pub(super) fn slab_planes<'a>(
     if !shapes || !aligned || layout.total_bytes() > view.slot_bytes {
         return None;
     }
-    let plane = |m: &StoredMatrixSpec| view.bytes.get(m.offset..);
+    let plane = |m: &StoredMatrixSpec| {
+        let (start, len) = view.from(m.offset)?;
+        Some(PlaneBytes::in_slab(start, len))
+    };
     Some(MoePackedQ4 {
         gate: plane(g)?,
         up: plane(u)?,
@@ -219,7 +222,7 @@ pub(super) fn slab_planes<'a>(
         gate_stride: view.slot_bytes,
         up_stride: view.slot_bytes,
         down_stride: view.slot_bytes,
-        n_experts: view.bytes.len() / view.slot_bytes,
+        n_experts: view.slots(),
         ffn_rows: ffn,
         hidden_rows: hidden,
         gate_row_bytes: row(g)?,
@@ -330,7 +333,7 @@ impl Decoder {
         if let (Some(slots), Some(layout), Some("metal")) =
             (slots, layer.moe.slab_layout(), store.slot_memory_kind())
         {
-            let ran = store.with_slab(|view| {
+            let ran = store.slab().and_then(|view| {
                 let planes = slab_planes_id(&view, layout)?;
                 frink_metal::attn::launch_moe_decode_experts_id(
                     step,
@@ -341,7 +344,7 @@ impl Decoder {
                 .map_err(|e| eprintln!("frink: Metal streamed MoE experts failed: {e}"))
                 .ok()
             });
-            if ran.flatten().is_some() {
+            if ran.is_some() {
                 bump(store, |r| r.decode_packed_layers += 1);
                 return Some(());
             }
@@ -420,11 +423,11 @@ impl Decoder {
                 .map(|&e| pins.slot_of(e as usize) as i32)
                 .collect();
             let x = &normed2_batch[r.start * hidden..r.end * hidden];
-            let rows = store.with_slab(|view| {
+            let rows = store.slab().and_then(|view| {
                 let planes = slab_planes_id(&view, layout)?;
                 launch(&planes, x, r.len(), &slot_ids, &route[k.clone()])
             });
-            match rows.flatten() {
+            match rows {
                 Some(rows) => out.extend_from_slice(&rows),
                 None => return declined(),
             }
@@ -490,16 +493,14 @@ impl Decoder {
             return false;
         };
         let placeholder = vec![0u32; layer.moe.n_experts()];
-        store
-            .with_slab(|view| {
-                let slab = StackSlab {
-                    view: &view,
-                    slot_of: &placeholder,
-                };
-                self.metal_prefill_moe(l, layer, &self.config, self.lora_attached(), Some(&slab))
-                    .is_some()
-            })
-            .unwrap_or(false)
+        store.slab().is_some_and(|view| {
+            let slab = StackSlab {
+                view: &view,
+                slot_of: &placeholder,
+            };
+            self.metal_prefill_moe(l, layer, &self.config, self.lora_attached(), Some(&slab))
+                .is_some()
+        })
     }
 
     /// Counts the streamed layers a fused prefill stack just ran.

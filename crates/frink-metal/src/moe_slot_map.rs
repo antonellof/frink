@@ -230,9 +230,9 @@ mod tests {
             .collect();
         let packed = |g: &'static [u8], u: &'static [u8], d: &'static [u8], n: usize| {
             crate::gpu::MoePackedQ4 {
-                gate: g,
-                up: u,
-                down: d,
+                gate: g[..].into(),
+                up: u[..].into(),
+                down: d[..].into(),
                 gate_stride,
                 up_stride: gate_stride,
                 down_stride,

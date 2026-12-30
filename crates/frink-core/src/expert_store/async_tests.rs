@@ -1,15 +1,14 @@
 //! The reader pool and prefetch: reads that run at once, errors that
-//! surface, pins that hold while reads are in flight, slot writes that
-//! never overlap a lent slab, and a prefetched expert read once.
+//! surface, pins that hold while reads are in flight, slot writes beside a
+//! launch, and a prefetched expert read once.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::expert_slab::HostSlotSlab;
-use crate::expert_slots::{SlotDevice, SlotGeometry};
 
 fn key(layer: u32, expert: u32) -> ExpertKey {
     ExpertKey { layer, expert }
@@ -402,85 +401,82 @@ fn guesses_have_their_own_byte_bound_and_a_dropped_one_counts_until_it_ends() {
     assert_eq!(small.prefetch_predicted(&keys).started(), 1);
 }
 
-/// Host slots that record a write landing while the slab is lent.
-struct WatchedSlots {
-    inner: HostSlotSlab,
-    lent: Arc<AtomicBool>,
-    overlaps: Arc<AtomicUsize>,
-    writes: Arc<AtomicUsize>,
-}
-
-impl SlotDevice for WatchedSlots {
-    fn write_slot(&mut self, bank: usize, dst_slot: u32, src: &[u8]) -> Result<(), String> {
-        if self.lent.load(Ordering::SeqCst) {
-            self.overlaps.fetch_add(1, Ordering::SeqCst);
-        }
-        self.writes.fetch_add(1, Ordering::SeqCst);
-        self.inner.write_slot(bank, dst_slot, src)
-    }
-
-    fn copy_slot(&mut self, bank: usize, dst_slot: u32, src_slot: u32) -> Result<(), String> {
-        self.inner.copy_slot(bank, dst_slot, src_slot)
-    }
-}
-
-// SAFETY: every method forwards to `inner`, a `HostSlotSlab`, which
-// holds `SlotMemory`'s promise itself; the geometry and pointers are
-// its own.
-unsafe impl SlotMemory for WatchedSlots {
-    fn geometry(&self) -> &SlotGeometry {
-        self.inner.geometry()
-    }
-    fn kind(&self) -> &'static str {
-        self.inner.kind()
-    }
-    fn slot_ptr(&self, slot: u32) -> std::ptr::NonNull<u8> {
-        self.inner.slot_ptr(slot)
-    }
-}
-
-/// No slot is written while `with_slab` lends the pool, however many
-/// reads finish meanwhile: a GPU launch reading the slab must never see
-/// a slot change under it. Reads land in heap buffers and wait; the
-/// slot writes come after the lend ends.
+/// A launch holds its pins and reads the slab; reads go on landing beside
+/// them. The launch here is held until the store has placed as many
+/// experts as it has slots left, twice over, so every other slot is
+/// written while it "runs", and the last placements have to evict. None
+/// of them waits for it, takes a slot it pinned or writes one.
 #[test]
-fn no_slot_is_written_while_the_slab_is_lent() {
-    let lent = Arc::new(AtomicBool::new(false));
-    let overlaps = Arc::new(AtomicUsize::new(0));
-    let writes = Arc::new(AtomicUsize::new(0));
-    let slots = WatchedSlots {
-        inner: HostSlotSlab::host(8, 4, 64).unwrap(),
-        lent: Arc::clone(&lent),
-        overlaps: Arc::clone(&overlaps),
-        writes: Arc::clone(&writes),
+fn reads_land_beside_a_launch_and_never_in_its_slots() {
+    let slab = HostSlotSlab::host(8, 4, 64).unwrap();
+    let s = ExpertStore::with_slots(Scripted::new(64), Box::new(slab)).with_readers(4);
+    let read = |view: &SlabView<'_>, lease: &ExpertLease| {
+        let at = lease.slot().expect("admitted") as usize * view.slot_bytes;
+        let (start, len) = view.from(at).expect("inside");
+        assert!(len >= 64);
+        // SAFETY: a slot whose lease the caller holds: 64 bytes nobody
+        // writes, inside a pool that `s` keeps.
+        unsafe { std::slice::from_raw_parts(start.as_ptr(), 64) }.to_vec()
     };
-    let s = ExpertStore::with_slots(Scripted::new(64), Box::new(slots)).with_readers(4);
-    let keys: Vec<ExpertKey> = (0..4).map(|e| key(7, e)).collect();
+    let (launched, running) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel();
     std::thread::scope(|t| {
-        let (in_lend, lend_started) = std::sync::mpsc::channel();
-        let (s, lent, writes) = (&s, &lent, &writes);
-        let lender = t.spawn(move || {
-            s.with_slab(|_view| {
-                lent.store(true, Ordering::SeqCst);
-                in_lend.send(()).unwrap();
-                // Long enough for every read below to finish and try
-                // to place.
-                std::thread::sleep(Duration::from_millis(200));
-                let during = writes.load(Ordering::SeqCst);
-                lent.store(false, Ordering::SeqCst);
-                during
-            })
-            .expect("slot mode lends a slab")
+        let s = &s;
+        let launch = t.spawn(move || {
+            let keys = [key(7, 0), key(7, 1)];
+            let pins = s.acquire_many_with(&keys, Admission::Required).unwrap();
+            let view = s.slab().expect("slot mode");
+            launched.send(pins[0].slot().zip(pins[1].slot())).unwrap();
+            let in_time = finished.recv_timeout(Duration::from_secs(10)).is_ok();
+            let got: Vec<_> = pins.iter().map(|l| read(&view, l)).collect();
+            (in_time, got)
         });
-        lend_started.recv().unwrap();
-        let leases = s.acquire_many(&keys).unwrap();
-        let during = lender.join().unwrap();
-        assert_eq!(during, 0, "a slot was written during the lend");
-        for (k, l) in keys.iter().zip(&leases) {
-            assert_eq!(l.bytes(), expected_bytes(*k, 64));
-            assert!(l.slot().is_some());
+        let pinned = running.recv().unwrap().expect("both in slots");
+        for e in 0..4 {
+            let lease = s
+                .acquire_many_with(&[key(3, e)], Admission::Required)
+                .unwrap();
+            let slot = lease[0].slot().expect("a free or evictable slot");
+            assert!(slot != pinned.0 && slot != pinned.1, "a pinned slot");
+            let view = s.slab().unwrap();
+            assert_eq!(read(&view, &lease[0]), expected_bytes(key(3, e), 64));
+        }
+        finish.send(()).unwrap();
+        let (in_time, got) = launch.join().unwrap();
+        assert!(in_time, "a read waited for the launch");
+        for (e, got) in got.iter().enumerate() {
+            assert_eq!(*got, expected_bytes(key(7, e as u32), 64));
         }
     });
-    assert_eq!(overlaps.load(Ordering::SeqCst), 0);
-    assert_eq!(writes.load(Ordering::SeqCst), 4);
+    assert_eq!(s.stats().evictions, 2);
+    // With every slot pinned a miss has nowhere to land, and does not wait.
+    let keys: Vec<ExpertKey> = (0..4).map(|e| key(5, e)).collect();
+    let pins = s.acquire_many_with(&keys, Admission::Required).unwrap();
+    assert!(pins.iter().all(|l| l.slot().is_some()));
+    let beside = s.acquire_many_with(&[key(6, 0)], Admission::Required);
+    assert_eq!(beside.unwrap()[0].slot(), None);
+}
+
+/// [`reads_land_beside_a_launch_and_never_in_its_slots`] with a command
+/// buffer in flight over one Shared buffer: the slots it did not pin are all
+/// rewritten before it runs, and it reads what it pinned.
+#[cfg(feature = "metal")]
+#[test]
+#[ignore = "needs Metal"]
+fn a_metal_launch_reads_its_pins_while_every_other_slot_is_written() {
+    const LEN: usize = 1 << 16;
+    let slab = crate::expert_slab::MetalSlotSlab::metal(8, 4, LEN).unwrap();
+    let s = ExpertStore::with_slots(Scripted::new(LEN), Box::new(slab)).with_readers(4);
+    s.acquire_many(&(0..4).map(|e| key(1, e)).collect::<Vec<_>>())
+        .unwrap();
+    let pin = s.acquire(key(1, 2)).unwrap();
+    let at = pin.slot().unwrap() as usize * LEN;
+    let (start, _) = s.slab().unwrap().from(at).unwrap();
+    let launch = frink_metal::expert_slab::HeldRead::start(start, LEN).unwrap();
+    for e in 0..6 {
+        let lease = s.acquire_many_with(&[key(3, e)], Admission::Required);
+        let slot = lease.unwrap()[0].slot().expect("evicts an unpinned one");
+        assert_ne!(Some(slot), pin.slot());
+    }
+    assert_eq!(launch.finish(), expected_bytes(key(1, 2), LEN));
 }

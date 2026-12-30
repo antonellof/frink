@@ -23,13 +23,17 @@
 //! while a command buffer reading it is in flight; the store enforces it
 //! by refusing to evict a slot any live lease still points into, and
 //! every launch that reads a streamed expert waits for completion while
-//! the lease is held.
+//! the lease is held. Slots nobody leases are written at any time, beside
+//! a launch that reads the others.
 
 use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLDevice, MTLResourceOptions, MTLSharedEvent,
+};
 
 use crate::gpu::{shared_metal, MetalError};
 use crate::weight_mmap::{register_owned_region, unregister_owned_region};
@@ -61,7 +65,7 @@ pub struct MetalSlab {
 // into its contents and stays valid for as long as `buffer` is retained,
 // which is the lifetime of this value. Concurrent access to the bytes
 // is governed by the owner (the expert store writes a slot only when no
-// lease points into it), so sharing the handle across threads adds no
+// lease points into it, and a launch reads leased slots only), so sharing the handle across threads adds no
 // access the owner does not already serialise.
 unsafe impl Send for MetalSlab {}
 // SAFETY: as for `Send`.
@@ -121,6 +125,58 @@ impl MetalSlab {
 impl Drop for MetalSlab {
     fn drop(&mut self) {
         unregister_owned_region(self.base.as_ptr() as usize);
+    }
+}
+
+/// For tests: a launch that reads part of a slab, in flight until it is let
+/// go, so that a test can do things beside it.
+#[doc(hidden)]
+pub struct HeldRead {
+    cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    go: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+    out: Retained<ProtocolObject<dyn MTLBuffer>>,
+}
+
+impl HeldRead {
+    /// Commits a copy of the `len` bytes at `start`, inside a live slab.
+    pub fn start(start: NonNull<u8>, len: usize) -> Result<Self, MetalError> {
+        let shared = shared_metal()?;
+        let device = &shared.device;
+        let (region, at) = crate::weight_mmap::find_alias(device, start.as_ptr() as usize, len)
+            .ok_or(MetalError::Unsupported("no slab there"))?;
+        let out = device
+            .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
+            .ok_or(MetalError::BufferAllocFailed)?;
+        let go = device.newSharedEvent().ok_or(MetalError::CommandFailed)?;
+        let cmd = shared
+            .queue
+            .commandBuffer()
+            .ok_or(MetalError::CommandFailed)?;
+        cmd.encodeWaitForEvent_value(ProtocolObject::from_ref(&*go), 1);
+        let blit = cmd.blitCommandEncoder().ok_or(MetalError::CommandFailed)?;
+        // SAFETY: `find_alias` found the `len` bytes inside the region, `out`
+        // is `len` long, and the command buffer retains both buffers.
+        unsafe {
+            blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                &region.buffer,
+                at,
+                &out,
+                0,
+                len,
+            );
+        }
+        blit.endEncoding();
+        cmd.commit();
+        Ok(Self { cmd, go, out })
+    }
+
+    /// Lets it run, and gives what it read.
+    pub fn finish(self) -> Vec<u8> {
+        let held = self.cmd.status() != MTLCommandBufferStatus::Completed;
+        assert!(held, "the launch did not wait");
+        self.go.setSignaledValue(1);
+        self.cmd.waitUntilCompleted();
+        crate::host_copy::read(&self.out, self.out.length())
     }
 }
 

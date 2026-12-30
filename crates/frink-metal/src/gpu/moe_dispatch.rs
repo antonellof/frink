@@ -23,9 +23,9 @@ impl MoeExpertLaunch<'_> {
 /// Contiguous packed expert tensors for llama-style `mul_mv_id` MoE.
 #[derive(Clone, Copy)]
 pub struct MoePackedQ4<'a> {
-    pub gate: &'a [u8],
-    pub up: &'a [u8],
-    pub down: &'a [u8],
+    pub gate: PlaneBytes<'a>,
+    pub up: PlaneBytes<'a>,
+    pub down: PlaneBytes<'a>,
     pub gate_stride: usize,
     pub up_stride: usize,
     pub down_stride: usize,
@@ -644,7 +644,7 @@ pub(super) fn moe_prefill_scratch_ex(
 /// Pre-bound packed expert planes (llama: experts stay in one MTLBuffer
 /// after load; encode only rebinds ids/scratch). Keyed by the gate
 /// plane's address and length, and a hit is only a hit while each of
-/// the three entries still holds its plane (`Resident::still_holds`):
+/// the three entries still holds its plane (`PlaneBytes::is_held_by`):
 /// an owned plane freed and another allocated at its address would
 /// otherwise be served the first one's weights (#449).
 pub(crate) struct MoePackedResident {
@@ -665,14 +665,14 @@ pub(crate) fn moe_packed_resident(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     packed: &MoePackedQ4<'_>,
 ) -> Result<MoePackedResident, MetalError> {
-    let key = (packed.gate.as_ptr() as usize, packed.gate.len());
+    let key = packed.gate.key();
     if let Some(hit) = TL_MOE_PACKED.with(|c| {
         c.borrow()
             .get(&key)
             .filter(|r| {
-                r.gate.still_holds(packed.gate)
-                    && r.up.still_holds(packed.up)
-                    && r.down.still_holds(packed.down)
+                packed.gate.is_held_by(&r.gate)
+                    && packed.up.is_held_by(&r.up)
+                    && packed.down.is_held_by(&r.down)
             })
             .map(|r| MoePackedResident {
                 key: r.key,
@@ -683,9 +683,9 @@ pub(crate) fn moe_packed_resident(
     }) {
         return Ok(hit);
     }
-    let gate = resident_weight_buffer(device, packed.gate)?;
-    let up = resident_weight_buffer(device, packed.up)?;
-    let down = resident_weight_buffer(device, packed.down)?;
+    let gate = packed.gate.resident(device)?;
+    let up = packed.up.resident(device)?;
+    let down = packed.down.resident(device)?;
     let bound = MoePackedResident {
         key,
         gate,

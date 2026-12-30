@@ -102,8 +102,10 @@ already ships this, kept under `.scratch/ds4`.
   binding, the same kernels a resident layer runs
   (`decoder/metal_moe_slab.rs`, `frink_metal::moe_slot_map`). Each
   launch pins what it reads first (`ExpertStore::acquire_many_with`)
-  and reads under `ExpertStore::with_slab`, which holds off every slot
-  write while the plane is lent:
+  and holds the pins until it has completed. The plane it binds is the
+  whole slab (`ExpertStore::slab`), so slots nobody has pinned are written
+  beside a launch in flight: a pinned slot is never on the free list, and
+  an expert is found in a slot only after the slot was written whole:
   - decode routes on the host (`launch_moe_decode_pre`), pins the
     top-k under the ranked policy, and runs `mul_mv_id` over the slab
     (`launch_moe_decode_experts_id`); a miss the policy refused lives
@@ -136,8 +138,7 @@ already ships this, kept under `.scratch/ds4`.
   acquire of an in-flight key takes its read over, and dropping the
   handle forgets reads nobody took. A reader only fills a heap buffer.
   The acquiring thread places the reads in key order under the store
-  lock and writes slots under the device lock `with_slab` holds, as
-  before, so admission and eviction do not depend on which read
+  lock, as before, so admission and eviction do not depend on which read
   finished first, and an in-flight read holds no slot to evict or hand
   out twice. A failed read is that acquire's `io::Error` and admits
   nothing. Prefetch bytes in flight are capped at the budget. Wired:
