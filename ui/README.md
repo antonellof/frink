@@ -1,6 +1,6 @@
 # Frink Studio
 
-The web frontend for `frink-server`: Chat, Models, Activity, Connect, Settings.
+The web frontend for `frink-server`: Chat, Models, Activity, Coding agents, Connect, Settings.
 It knows no model by name: what it offers for one (images, think levels, tool
 calls, the context) is what the server reports for it.
 
@@ -110,6 +110,10 @@ id the response carried, with the counters and sparklines above it.
 
 <img src="../docs/assets/studio-activity.webp" alt="Activity" width="100%" />
 
+**Coding agents.** Agents the server runs in a project's folder (`--agent-dir`), at
+`/ui/sessions` and `/ui/sessions/<id>`. The page and its rules are under
+[Agent sessions](#agent-sessions) below.
+
 **Connect.** The base URL and key this app uses, the `frink start` commands, the settings that point
 Claude Code, Codex, OpenCode and other tools at this server, and snippets for
 curl and the OpenAI SDK, all filled in from the model the server reports right
@@ -175,7 +179,7 @@ npm run build       # -> dist/, gitignored
 npm run check       # typecheck + lint + test
 ```
 
-`npm test` runs `node --test` over `src/lib/*.test.ts`, node strips the
+`npm test` runs `node --test` over `src/lib/*.test.ts` and `src/screens/sessions/*.test.ts`, node strips the
 types itself, so there is no test framework in the dependency tree and
 nothing for the licence check to weigh. It covers what a browser
 cannot show you:
@@ -226,7 +230,9 @@ yourself before opening a PR that touches `lib/`.
 
 `dist/` is **not committed**. Nothing built here ships inside a Rust
 crate, so there is no artefact to keep in sync. Serve `dist/` with any
-static file server, or bundle it into a desktop shell.
+static file server, or bundle it into a desktop shell. Have it send
+`Content-Security-Policy: frame-ancestors 'none'`, as `vite` and `vite preview` do, so that
+no other page can show Studio inside itself.
 
 Opened from this computer or over HTTPS, a built Studio registers a service
 worker (`public/sw.js`), so the browser can install it as an app. The worker keeps
@@ -295,7 +301,18 @@ src/
                         Run button (run-code-block) and the sandbox
                         iframes (code-sandbox, loaded on first Run)
   components/experts/   the grid of experts and where the model is
-  screens/{models,activity,connect,experts}.tsx
+  lib/event-line.ts     a stream of server-sent events, read until it is silent
+  lib/agent-secret.ts   the secret of the agents' link: taken, kept, dropped
+  lib/agent-sessions.ts the agents' routes, and whether the server has them
+  lib/agent-transcript  a session's events to its conversation and open questions
+  lib/session-feed.ts   one session's stream: catching up, trying again
+  lib/agent-ask.ts      everything a question's card has to show
+  lib/line-diff.ts      two texts compared by lines, and what is folded
+  lib/press-guard.ts    which presses on a card count
+  lib/read-to-end.ts    whether the end of a card has been in view
+  lib/link-target.ts    where a link goes when its text says another address
+  screens/sessions/     the list, the conversation, the card
+  screens/{models,activity,connect,experts,sessions}.tsx
 ```
 
 ## The look, in four rules
@@ -690,6 +707,39 @@ Python worker is therefore classic, imports `pyodide.asm.mjs` itself
 `loadPyodide` as `createPyodideModule`, and hides `importScripts`,
 which is how Pyodide tells the two kinds apart. `input()` raises
 `OSError` rather than blocking.
+
+## Agent sessions
+
+[The reference](../docs/reference/agent-sessions.md) has the server's side and what a
+reader is told. For whoever changes the page:
+
+- **The secret** is read by `takeAgentSecret` before the router exists, and again on
+  `popstate`, since a link opened over the page changes only the fragment. Requests get it
+  as a header, in `lib/agent-sessions.ts` and nowhere else, and not when the API is on
+  another machine or Studio is in a frame. Such a request follows no redirect. The page
+  cannot see past the proxy in `vite.config.ts`, which drops the header itself when
+  `FRINK_BACKEND` is not on this machine. The secret is no prop, no state, and in no message.
+- **What is to be judged** (a command, a path, a changed line) has the class `exact`. The
+  class goes on the element that holds the text, since a block inside it would not inherit
+  `unicode-bidi`. Such text is never shortened without a count and a way to the rest, and
+  is never markdown.
+- **The card** stands over the message box and not in the conversation, where text that
+  arrives would move it. Its buttons go through `useSettledPresses`, which counts from the
+  time of the event and not of its handler. Notes stay out of the box that scrolls, and Yes
+  is off until `readOn` says that the box, and the notes' own if they are long, was read.
+- **What an agent says** goes through `QuietMarkdown`: the chat's renderer without
+  pictures, drawings and Run. An agent has read files nobody chose to send, and the address
+  of a picture would carry them out without a question.
+- **Streams.** A browser has six connections to a server for all tabs together. A visible
+  tab follows its session. Out of sight, one tab for each session does, by a Web Lock, and
+  only while the agent is at work: a question that no page hears of is a no after 30
+  seconds. `pagehide` closes the stream, or a page kept for the Back button would count as
+  someone who is there.
+- **A server that was killed** leaves a history with a question open. `heldTo` ends the
+  session when the list, asked for later than the last event, says that it ended.
+
+To try it, the server's stderr has to be a terminal, and the link names port 5173. For
+another port start the server with `--cors-origins` and that address.
 
 ## Think level
 

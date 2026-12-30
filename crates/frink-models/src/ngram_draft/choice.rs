@@ -2,6 +2,7 @@
 //! once for both front ends.
 
 use crate::dflash::DFlashHead;
+use crate::models::gemma4_assistant::GEMMA4_ASSISTANT_ARCH;
 
 use super::{MapSizes, ModSizes, NgramKind, NgramParams, NgramSpec};
 
@@ -42,6 +43,8 @@ pub enum DraftFile {
     Eagle3,
     /// A model whose last block is an MTP head.
     Mtp,
+    /// Gemma 4's drafter ([`crate::models::gemma4_assistant`]).
+    Gemma4Assistant,
 }
 
 impl DraftFile {
@@ -51,6 +54,9 @@ impl DraftFile {
         }
         if file.metadata_str("general.architecture") == Some(crate::eagle3::EAGLE3_ARCH) {
             return Self::Eagle3;
+        }
+        if file.metadata_str("general.architecture") == Some(GEMMA4_ASSISTANT_ARCH) {
+            return Self::Gemma4Assistant;
         }
         let blocks = file
             .metadata_str("general.architecture")
@@ -163,12 +169,17 @@ impl SpecChoice {
                 )),
                 _ => Ok(DraftModelType::DFlash(asked)),
             },
-            (None | Some(DraftModelType::Mtp), DraftFile::Mtp) => Ok(DraftModelType::Mtp),
+            (None | Some(DraftModelType::Mtp), DraftFile::Mtp)
+            | (Some(DraftModelType::Mtp), DraftFile::Gemma4Assistant) => Ok(DraftModelType::Mtp),
             (Some(DraftModelType::Eagle3), DraftFile::Eagle3) => Ok(DraftModelType::Eagle3),
             // `common_speculative_types_from_gguf` does not tell one either.
             (None | Some(DraftModelType::Simple), DraftFile::Eagle3) => Err(format!(
                 "{path} is an EAGLE-3 draft, which llama.cpp does not pick from the file; add \
                  --spec-type draft-eagle3"
+            )),
+            (None | Some(DraftModelType::Simple), DraftFile::Gemma4Assistant) => Err(format!(
+                "{path} is a Gemma 4 assistant, which llama.cpp does not pick from the file; add \
+                 --spec-type draft-mtp"
             )),
             (Some(DraftModelType::Eagle3), _) => Err(format!(
                 "--spec-type draft-eagle3 needs an EAGLE-3 draft (general.architecture \
@@ -186,7 +197,7 @@ impl SpecChoice {
             )),
             (Some(DraftModelType::Mtp), _) => Err(format!(
                 "--spec-type draft-mtp needs an MTP head (blk.N.nextn.eh_proj.weight in the last \
-                 block), and {path} has none; leave out -md to use the head of the model itself"
+                 block) or a Gemma 4 assistant, and {path} has none; leave out -md to use the head of the model itself"
             )),
         }
     }

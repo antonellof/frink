@@ -76,6 +76,7 @@ fn what(folder: &Path, question: &Question, notes: &mut Vec<String>) -> Option<A
             path,
             content: visible(field("content")?),
             before: before(folder, question, notes),
+            new_file: is_new(question),
         },
         "edit" => AskWhat::Edit {
             path,
@@ -111,6 +112,14 @@ fn edit(edit: &Value) -> Option<AskEdit> {
     Some(AskEdit {
         old: visible(edit.get("oldText")?.as_str()?),
         new: visible(edit.get("newText")?.as_str()?),
+    })
+}
+
+/// Whether nothing is there now. Any doubt is a no.
+fn is_new(question: &Question) -> bool {
+    question.real.as_ref().is_some_and(|real| {
+        std::fs::symlink_metadata(real)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     })
 }
 
@@ -179,6 +188,38 @@ mod tests {
             assert!(asks("read", Some(&real)), "{}", real.display());
         }
         assert!(asks("read", None));
+    }
+
+    #[test]
+    fn only_a_path_with_nothing_at_it_is_a_new_file() {
+        let root = crate::agent_sessions::tests::scratch("new-file");
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("small"), "x").unwrap();
+        std::fs::write(app.join("long"), "x".repeat(BEFORE_BYTES as usize + 1)).unwrap();
+        std::fs::write(root.join("outside"), "x").unwrap();
+        let written = |real: Option<&Path>| {
+            let input = json!({"path": "a", "content": "y"});
+            let card = card("id".into(), &app, &question("write", input, real));
+            match card.what {
+                AskWhat::Write {
+                    before, new_file, ..
+                } => (before.is_some(), new_file),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(written(Some(&app.join("none"))), (false, true));
+        assert_eq!(written(Some(&app.join("small"))), (true, false));
+        for real in [app.join("long"), root.join("outside"), app.join("small/x")] {
+            assert_eq!(written(Some(&real)), (false, false), "{}", real.display());
+        }
+        assert_eq!(written(None), (false, false));
+        // A history from before the field does not claim it.
+        let old = json!({"kind": "write", "path": "a", "content": "y", "before": null});
+        let AskWhat::Write { new_file, .. } = serde_json::from_value(old).unwrap() else {
+            panic!()
+        };
+        assert!(!new_file);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use frink_models::ngram_draft::{NgramFirst, NgramSpec};
 use frink_models::speculative::target::{DecoderSequence, VerifySequence};
 use frink_models::speculative::{Drafter, Drawn, MinDraft};
 use frink_models::tapped_drafter::TappedDrafter;
+use frink_models::{Gemma4Assistant, Gemma4AssistantDrafter, Gemma4Engine, Gemma4Sequence};
 use frink_models::{Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expSequence};
 
 /// The drafters the command line names, the `-md` model and the model's own
@@ -59,6 +60,28 @@ pub(super) fn run_qwen4exp_speculative(
     });
     let head = head.as_mut().map(|head| head as &mut dyn Drafter);
     answer.speculate(&mut Qwen4expSequence::new(engine), choice, head)
+}
+
+/// Gemma 4 with its assistant (`-md FILE --spec-type draft-mtp`), or the
+/// n-gram types.
+pub(super) fn run_gemma4_speculative(
+    engine: &Gemma4Engine,
+    choice: &SpecChoice,
+    answer: Answer,
+) -> anyhow::Result<()> {
+    let args = answer.args;
+    let path = args.model_draft.as_deref();
+    let head = Gemma4Assistant::chosen(choice, path, engine).map_err(|why| anyhow::anyhow!(why))?;
+    let mut head = head.map(|head| {
+        eprintln!(
+            "frink: Gemma 4 assistant {}, drafting up to {}",
+            path.unwrap_or_default(),
+            args.draft_max
+        );
+        Gemma4AssistantDrafter::new(head.into(), engine, args.draft_max, args.draft_p_min)
+    });
+    let head = head.as_mut().map(|head| head as &mut dyn Drafter);
+    answer.speculate(&mut Gemma4Sequence::new(engine), choice, head)
 }
 
 fn announce_mtp(path: &str, args: &InferArgs) {

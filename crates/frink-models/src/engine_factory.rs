@@ -355,7 +355,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
     if !is_gemma4_arch(arch) {
         return Err(LoadError::DedicatedArchitectureRequired(
             arch.to_string(),
-            "not a gemma4 / gemma4-assistant architecture",
+            "not a gemma4 architecture",
         ));
     }
     match select_engine_kind(arch) {
@@ -582,10 +582,10 @@ mod tests {
             select_engine_kind("gemma4").unwrap(),
             SelectedEngineKind::Gemma4
         );
-        assert_eq!(
-            select_engine_kind("gemma4-assistant").unwrap(),
-            SelectedEngineKind::Gemma4
-        );
+        assert!(matches!(
+            select_engine_kind("gemma4-assistant"),
+            Err(EngineSelectError::OutOfScope(_, why)) if why.contains("--spec-type draft-mtp")
+        ));
         assert!(ensure_generic_decoder("gemma4").is_err());
     }
 }

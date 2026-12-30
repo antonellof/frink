@@ -57,6 +57,9 @@ export const routes = {
   adminExperts: "/admin/experts",
   adminTaskCancel: (taskId: string) =>
     `/admin/tasks/${encodeURIComponent(taskId)}/cancel`,
+  adminAgents: "/admin/agents/sessions",
+  adminAgent: (id: string, what: "events" | "message" | "answer" | "stop" | "delete") =>
+    `/admin/agents/sessions/${encodeURIComponent(id)}/${what}`,
 } as const;
 
 const KEY_STORAGE = "frink.studio.apiKey";
@@ -233,13 +236,18 @@ function isAbort(cause: unknown): boolean {
   return cause instanceof Error && cause.name === "AbortError";
 }
 
-export async function getJson<T = unknown>(
-  path: string,
-  { signal }: { signal?: AbortSignal } = {},
-): Promise<T> {
+/** `extra` are headers of one route's own. They are for this server alone, so
+ * such a request does not follow a redirect. */
+type Sent = { signal?: AbortSignal; extra?: Record<string, string> };
+const own = (extra: Sent["extra"]): RequestInit => ({
+  headers: headers(extra),
+  redirect: extra ? "error" : "follow",
+});
+
+export async function getJson<T = unknown>(path: string, { signal, extra }: Sent = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url(path), { headers: headers(), signal });
+    response = await fetch(url(path), { ...own(extra), signal });
   } catch (cause) {
     if (isAbort(cause)) throw cause;
     throw new ApiError(0, `cannot reach ${baseUrl()}: ${reason(cause)}`, null);
@@ -248,10 +256,10 @@ export async function getJson<T = unknown>(
 }
 
 /** The body of an answer that goes on. */
-export async function openStream(path: string, signal: AbortSignal) {
+export async function openStream(path: string, signal: AbortSignal, extra?: Sent["extra"]) {
   let response: Response;
   try {
-    response = await fetch(url(path), { headers: headers(), signal });
+    response = await fetch(url(path), { ...own(extra), signal });
   } catch (cause) {
     if (isAbort(cause)) throw cause;
     throw new ApiError(0, `cannot reach ${baseUrl()}: ${reason(cause)}`, null);
@@ -263,13 +271,14 @@ export async function openStream(path: string, signal: AbortSignal) {
 export async function postJson<T = unknown>(
   path: string,
   payload?: unknown,
-  { signal }: { signal?: AbortSignal } = {},
+  { signal, extra }: Sent = {},
 ): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url(path), {
+      ...own(extra),
       method: "POST",
-      headers: headers({ "Content-Type": "application/json" }),
+      headers: headers({ ...extra, "Content-Type": "application/json" }),
       body: payload === undefined ? "{}" : JSON.stringify(payload),
       signal,
     });

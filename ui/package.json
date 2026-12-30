@@ -14,7 +14,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit --pretty false",
     "lint": "eslint .",
-    "test": "node --test src/lib/*.test.ts",
+    "test": "node --test src/lib/*.test.ts src/screens/sessions/*.test.ts",
     "check": "npm run typecheck && npm run lint && npm run test",
     "licenses": "node scripts/check-licenses.mjs"
   },

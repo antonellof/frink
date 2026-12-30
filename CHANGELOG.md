@@ -24,7 +24,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - `--agent-dir DIR` on the server: it can run Claude Code (2.1.358) or pi (1.10.0) in a
   project's folder for a web page, and each command, change to a file and read outside
   the folder waits for the page's answer. Off by default, on loopback only, and behind a
-  secret that is new at each start. Studio's page for it is not there yet (#1113).
+  secret that is new at each start (#1113).
+- Studio has a page for these sessions, **Coding agents**: start one in a folder the
+  server names, follow it, answer its questions with the whole command or change in
+  view, stop it, and go on with an earlier one. `GET /admin/agents/sessions` says how
+  long a question waits (#1113).
 - HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
   model; it is a text one. Held to libllama on synthetic files; no real
   checkpoint has been run (#1121).
@@ -45,9 +49,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   Metal, through text and, with the same `qwen3vl_merger` mmproj as the dense
   one, through images, from the CLI and the server. Held to libllama and
   libmtmd on synthetic files; no real checkpoint has been run (#1121).
+- Gemma 4 drafts with its assistant (`gemma4-assistant`): `frink run -m gemma4.gguf
+  -md assistant.gguf --spec-type draft-mtp`, on the CPU, and with the n-gram types.
+  The drafts are libllama's on synthetic files; no real checkpoint has been run. It
+  saves no time yet, because the engine verifies a block one token at a time. On
+  Metal and on the server a Gemma 4 is not drafted for, by name (#1121).
 
 ### Fixed
 
+- A Gemma 4 file without `rope.freq_base` or `attention.head_count_kv` reads
+  llama.cpp's defaults, 10000 and the number of heads. Frink took 1000000 and 1.
+- A `gemma4-assistant` file given as `-m` is refused by name. Frink took it for a
+  whole Gemma 4.
 - The MLA engine (`deepseek2`, `mistral4`, `plm`) refuses by name a file without
   `attn_q_a_norm` or `attn_kv_a_norm`, which libllama refuses too and which ran
   with norms of one, and a `rope.scaling.factor` with no `rope.scaling.type`,

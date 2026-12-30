@@ -185,7 +185,7 @@ EAGLE-3 drafts, a head of another family or width, and a file without the block.
   block on the device, and a batch that fails in a round, or in the replay, ends
   the sequence.
 - `frink-server`'s `engine_serve_tests.rs` and `frink-cli`'s
-  `tests/qwen4exp_drafts.rs`: the answers with the block, with its own file and
+  `tests/engine_drafts.rs`: the answers with the block, with its own file and
   with n-grams are those without, greedy and, on the server, sampled.
 - `tests/qwen4exp_int_dot.rs`: Q8_0 experts, projections and table with a
   `.scale`, on the int-dot kernels, resident and streamed.

@@ -824,19 +824,14 @@ mod tests {
                 rope: RopeLayout::Neox
             })
         );
-        for arch in ["gemma4", "gemma4-assistant"] {
-            assert!(
-                matches!(
-                    resolve_architecture(arch),
-                    Some(ArchPath::DedicatedOnly { .. })
-                ),
-                "{arch} uses dedicated Gemma4 engine"
-            );
-            assert_eq!(
-                resolve_profile(arch).map(|p| p.family),
-                Some(DecoderFamily::GemmaFamily)
-            );
-        }
+        assert!(matches!(
+            resolve_architecture("gemma4"),
+            Some(ArchPath::DedicatedOnly { .. })
+        ));
+        assert_eq!(
+            resolve_profile("gemma4").map(|p| p.family),
+            Some(DecoderFamily::GemmaFamily)
+        );
         assert!(matches!(
             resolve_architecture("gemma3n"),
             Some(ArchPath::DedicatedOnly { .. })

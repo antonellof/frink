@@ -1,11 +1,14 @@
 //! What the tests of the drafters that read the target's stream share
-//! (`mtp_graphs.rs`, `eagle3_graphs.rs`, `qwen4exp_mtp.rs`): libllama's drafting rounds, and
+//! (`mtp_graphs.rs`, `eagle3_graphs.rs`, `qwen4exp_mtp.rs`, `gemma4_assistant_graphs.rs`): libllama's drafting rounds, and
 //! the speculative loop beside plain greedy decoding.
 
 use frink_models::speculative::target::{DecoderSequence, TargetRows, VerifySequence};
 use frink_models::speculative::{speculative_decode_drawn, Drafter, Drawn};
 use frink_models::stream_head::{HeadDrafter, StreamHead};
-use frink_models::{Decoder, Engine, Qwen4expEngine, Qwen4expSequence, StepFailed};
+use frink_models::{
+    Decoder, Engine, Gemma4AssistantDrafter, Gemma4Engine, Gemma4Sequence, Qwen4expEngine,
+    Qwen4expSequence, StepFailed,
+};
 
 use crate::common::{argmax, graph_caches, tolerance, GRAPH_PROMPT};
 
@@ -79,6 +82,44 @@ impl Target for Qwen4expEngine {
     }
 }
 
+impl Target for Gemma4Engine {
+    fn sequence<R>(&self, f: impl FnOnce(&mut dyn VerifySequence) -> R) -> R {
+        f(&mut Gemma4Sequence::new(self))
+    }
+
+    fn plain(&self, prompt: &[usize], n: usize) -> Vec<usize> {
+        let mut state = self.new_state();
+        let last = self.prefill(prompt, 0, &mut state);
+        greedy(n, prompt.len(), last, |t, pos| {
+            Engine::forward_token(self, t, pos, &mut state)
+        })
+    }
+}
+
+/// A drafter that is shown what the target decodes.
+pub trait Follower: Drafter {
+    fn after(&mut self, anchor: usize, anchor_pos: usize) -> Vec<(usize, f32)>;
+    fn take_back(&mut self, len: usize);
+}
+
+impl<H: StreamHead> Follower for HeadDrafter<H> {
+    fn after(&mut self, anchor: usize, anchor_pos: usize) -> Vec<(usize, f32)> {
+        self.draft_after(anchor, anchor_pos, usize::MAX)
+    }
+    fn take_back(&mut self, len: usize) {
+        self.rollback(len);
+    }
+}
+
+impl Follower for Gemma4AssistantDrafter<'_> {
+    fn after(&mut self, anchor: usize, anchor_pos: usize) -> Vec<(usize, f32)> {
+        self.draft_after(anchor, anchor_pos, usize::MAX)
+    }
+    fn take_back(&mut self, len: usize) {
+        self.rollback(len);
+    }
+}
+
 /// Tokens a round drafts.
 pub const N_MAX: usize = 3;
 
@@ -113,10 +154,10 @@ fn golden(name: &str) -> Vec<Round> {
 /// The loop of `mtp_reference.cpp` and `eagle3_reference.cpp`. With `shown` the drafter sees the anchor and
 /// the whole block before the rejected end is taken back, as the server's
 /// loop does; without, only what is committed, as `frink run`'s does.
-pub fn assert_rounds_are_libllamas<H: StreamHead>(
+pub fn assert_rounds_are_libllamas(
     name: &str,
     target: &impl Target,
-    mut drafter: HeadDrafter<H>,
+    mut drafter: impl Follower,
     score_tol: f32,
     shown: bool,
 ) {
@@ -136,7 +177,7 @@ pub fn assert_rounds_are_libllamas<H: StreamHead>(
             let seen = decode(&[&committed[..], &[anchor]].concat());
             drafter.observe_target(pos, &[anchor], &seen.features[pos..]);
         }
-        let got = drafter.draft_after(anchor, pos, usize::MAX);
+        let got = drafter.after(anchor, pos);
         let tokens: Vec<usize> = got.iter().map(|&(t, _)| t).collect();
         assert_eq!(tokens, want.draft, "{name} round {r}: drafted tokens");
         for (i, (&(_, a), b)) in got.iter().zip(&want.scores).enumerate() {
@@ -152,7 +193,7 @@ pub fn assert_rounds_are_libllamas<H: StreamHead>(
         if shown {
             let seen = decode(&committed);
             drafter.observe_target(pos + 1, &committed[pos + 1..], &seen.features[pos + 1..]);
-            drafter.rollback(kept);
+            drafter.take_back(kept);
         }
         committed.truncate(kept);
         let seen = decode(&committed);
@@ -165,9 +206,9 @@ pub fn assert_rounds_are_libllamas<H: StreamHead>(
 
 /// Plain greedy decoding of `n` tokens and the loop of `frink run` with the
 /// head: both answers, and how many drafts the target kept.
-pub fn plain_and_drafted<H: StreamHead>(
+pub fn plain_and_drafted(
     target: &impl Target,
-    mut drafter: HeadDrafter<H>,
+    mut drafter: impl Drafter,
     prompt: &[usize],
     n: usize,
 ) -> (Vec<usize>, Vec<usize>, usize) {

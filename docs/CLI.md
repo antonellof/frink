@@ -176,8 +176,9 @@ frink's own:
 
 The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft`,
-`--spec-type` and the RoPE overrides by name. Qwen4 alone drafts, with its MTP head (`--mtp`, or
-`-md` with a file that holds one) and the n-gram types; the other drafts are refused by name.
+`--spec-type` and the RoPE overrides by name. Two of them draft: Qwen4 with its MTP head (`--mtp`, or
+`-md` with a file that holds one), and Gemma-4, off Metal, with its assistant (`-md` and
+`--spec-type draft-mtp`). Both take the n-gram types; the other drafts are refused by name.
 DeepSeek-V4.1 and Mistral 5 run on the CPU only: `-ngl` above 0 and `-dev` naming
 a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSeek-V4 run on the CPU or
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
@@ -388,6 +389,17 @@ alone. It runs for `cohere2moe`, `glm4moe`, `mellum`, `qwen35`, `qwen35moe`,
 Refused by name: another family's head, a file with more than one MTP block,
 and a head with a reduced vocabulary (`d2t`). `--mtp` does not download a head
 that a `-hf` repository keeps in a separate file; give it with `-md`.
+
+**Drafting for Gemma 4.** `--spec-type draft-mtp -md FILE` drafts with the
+target's assistant (`gemma4-assistant`), on `frink run`. It is a small model
+with no cache: it reads the target's token table, its last hidden row and the
+K/V of its last two layers. The type has to be named, as for EAGLE-3. The
+drafts are held to libllama's (`tests/gemma4_assistant_graphs.rs`).
+`--spec-draft-n-max` and `--spec-draft-p-min` apply. It changes no answer and
+saves no time yet: the engine has no batched forward on the CPU, so a block is
+verified one token at a time. Refused by name: a target on Metal, whose K/V
+and hidden rows stay on the device, an assistant made for another target, and
+the server.
 
 **Drafting with EAGLE-3.** `--spec-type draft-eagle3 -md FILE` drafts with a
 one-layer model trained for one target. It reads the input of three of the
