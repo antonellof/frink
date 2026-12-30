@@ -140,7 +140,7 @@ fn rows_min(name: &str) -> Option<usize> {
         "TQ1_0" | "PTQ1_0" => None,
         "F32" => Some(6),
         "TQ2_0" => Some(5),
-        "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" => Some(3),
+        "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => Some(3),
         "Q4_0" | "Q4_1" | "Q8_0" | "Q5_K" | "Q6_K" | "Q3_K" | "IQ2_XXS" | "IQ2_XS" | "IQ2_S"
         | "IQ3_XXS" | "IQ3_S" | "IQ1_S" | "IQ1_M" | "IQ4_XS" | "Q1_0" => Some(2),
         _ => None,
@@ -334,7 +334,7 @@ fn encode_few_row(
             depth: 1,
         },
     );
-    Ok(())
+    crate::gpu::encode_product_scale(enc, device, l.scale, out, 0, l.rows * rows)
 }
 
 /// Encodes `out = x · Wᵀ` as one decode matvec a row. The outputs are
@@ -360,6 +360,7 @@ fn encode_per_row(
         rows: l.rows,
         row_bytes: l.row_bytes,
         rows_per_tg,
+        scale: l.scale,
     };
     for r in 0..rows {
         encode_matvec_with_offsets(

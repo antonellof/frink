@@ -5,7 +5,7 @@
 //! test asserts which kernel each case took.
 
 use super::*;
-use crate::gpu::{launch_moe_prefill_q4_0, mul_mm_id_meta, MoePackedQ4};
+use crate::gpu::{launch_moe_prefill_q4_0, mul_mm_id_meta, MoePackedQ4, PlaneScales};
 
 /// Every entry point [`dispatch`] names is generated in the source it
 /// names, from the `MOE_MV_ID_ENTRIES` line for its prefix. Runs
@@ -99,6 +99,7 @@ fn kind(name: &str) -> Kind {
         "Q1_0" => (18, 128, |b| dequant_codes(b, LowBit::Q1_0)),
         "Q2_0" => (18, 64, |b| dequant_codes(b, LowBit::Q2_0)),
         "TQ2_0" => (66, 256, |b| dequant_codes(b, LowBit::Tq2_0)),
+        "NVFP4" => (36, 64, frink_quant::nvfp4::dequant_nvfp4),
         other => panic!("{other}"),
     }
 }
@@ -152,6 +153,8 @@ struct Pack {
     gate: Vec<u8>,
     up: Vec<u8>,
     down: Vec<u8>,
+    /// Per expert, for gate, up and down.
+    scales: [Option<Vec<f32>>; 3],
     n_experts: usize,
     ffn: usize,
     hidden: usize,
@@ -165,6 +168,11 @@ impl Pack {
             gate: blocks(name, gu_blocks, 3),
             up: blocks(name, gu_blocks, 5),
             down: blocks(name, n_experts * hidden * ffn / be, 7),
+            // Every other kind's experts are scaled, no two alike.
+            scales: [0.5f32, 1.3, 0.8].map(|s| {
+                let scaled = KINDS.iter().rev().position(|k| *k == name)? % 2 == 0;
+                scaled.then(|| (0..n_experts).map(|e| s + 0.3 * e as f32).collect())
+            }),
             n_experts,
             ffn,
             hidden,
@@ -191,6 +199,11 @@ impl Pack {
             gate_kind: name,
             up_kind: name,
             down_kind: name,
+            scales: PlaneScales {
+                gate: self.scales[0].as_deref(),
+                up: self.scales[1].as_deref(),
+                down: self.scales[2].as_deref(),
+            },
         }
     }
 
@@ -214,6 +227,7 @@ impl Pack {
         let dot = |w: &[f32], v: &[f64]| -> f64 {
             w.iter().zip(v).map(|(&a, &b)| f64::from(a) * b).sum()
         };
+        let scale = |of: usize, e: usize| self.scales[of].as_ref().map_or(1.0, |s| f64::from(s[e]));
         let mut out = Vec::new();
         for (t, xt) in x.chunks_exact(h).enumerate() {
             let xt: Vec<f64> = xt.iter().map(|&v| f64::from(v)).collect();
@@ -223,12 +237,14 @@ impl Pack {
                 let act: Vec<f64> = (0..f)
                     .map(|r| {
                         let row = (e * f + r) * h;
-                        silu(dot(&g[row..row + h], &xt)) * dot(&u[row..row + h], &xt)
+                        silu(scale(0, e) * dot(&g[row..row + h], &xt))
+                            * (scale(1, e) * dot(&u[row..row + h], &xt))
                     })
                     .collect();
                 for (r, a) in acc.iter_mut().enumerate() {
                     let row = (e * h + r) * f;
-                    *a += f64::from(route[t * top_k + k]) * dot(&d[row..row + f], &act);
+                    *a +=
+                        f64::from(route[t * top_k + k]) * scale(2, e) * dot(&d[row..row + f], &act);
                 }
             }
             out.extend(acc);

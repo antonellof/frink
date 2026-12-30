@@ -50,6 +50,8 @@ struct Layer {
     n_experts: usize,
     rows: usize,
     cols: usize,
+    /// One plane's, a value an expert.
+    scales: Option<(Plane, Vec<f32>)>,
 }
 
 impl Layer {
@@ -62,6 +64,10 @@ impl Layer {
         let (ffn_rows, hidden_rows) = match plane {
             Plane::Down => (self.cols, self.rows),
             _ => (self.rows, self.cols),
+        };
+        let scales = |of: Plane| match &self.scales {
+            Some((p, s)) if *p == of => Some(s.as_slice()),
+            _ => None,
         };
         MoePackedQ4 {
             gate: &self.weights,
@@ -79,6 +85,11 @@ impl Layer {
             gate_kind: self.name,
             up_kind: self.name,
             down_kind: self.name,
+            scales: crate::gpu::PlaneScales {
+                gate: scales(Plane::Gate),
+                up: scales(Plane::Up),
+                down: scales(Plane::Down),
+            },
         }
     }
 }
@@ -150,6 +161,7 @@ fn every_kind_matches_the_exact_product_on_both_sides_of_the_rule() {
                 n_experts,
                 rows,
                 cols,
+                scales: None,
             };
             // The batch's dequant and the matvec's differ for Q4_K and
             // Q4_1 where `d / 16` leaves half's normals.
@@ -217,4 +229,45 @@ fn every_kind_matches_the_exact_product_on_both_sides_of_the_rule() {
     }
     assert!(seen[0] > 0 && seen[1] > 0, "one side was never run");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A scaled plane's slot is multiplied by its own expert's scale on both
+/// sides of the rule, bit for bit the unscaled answer times it.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn every_slot_is_multiplied_by_its_experts_scale() {
+    let (rows, cols, n_tokens, top_k) = (70, 64, 33, 2);
+    let scales = [0.5f32, 1.25, 0.7, 3.0, 0.9];
+    let n_experts = scales.len();
+    let ids: Vec<i32> = (0..n_tokens * top_k)
+        .map(|s| ((s / top_k + 3 * (s % top_k)) % n_experts) as i32)
+        .collect();
+    let mut keep = Vec::new();
+    for plane in [Plane::Gate, Plane::Up, Plane::Down] {
+        let mut layer = Layer {
+            weights: blocks("NVFP4", 9, n_experts * rows * cols / 64),
+            name: "NVFP4",
+            n_experts,
+            rows,
+            cols,
+            scales: None,
+        };
+        let n_x = if plane == Plane::Down {
+            ids.len()
+        } else {
+            n_tokens
+        };
+        let x = activations(4, n_x * cols);
+        for path in [IdPath::Gemm, IdPath::PerSlot] {
+            layer.scales = None;
+            let base = run(&layer, plane, path, &x, &ids, top_k);
+            layer.scales = Some((plane, scales.to_vec()));
+            let got = run(&layer, plane, path, &x, &ids, top_k);
+            for (at, (g, b)) in got.iter().zip(&base).enumerate() {
+                let want = b * scales[ids[at / rows] as usize];
+                assert_eq!(g.to_bits(), want.to_bits(), "{plane:?} {path:?} {at}");
+            }
+        }
+        keep.push(layer);
+    }
 }

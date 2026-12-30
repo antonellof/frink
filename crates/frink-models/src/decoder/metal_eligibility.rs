@@ -632,9 +632,7 @@ impl Decoder {
     #[cfg(feature = "metal")]
     pub(super) fn layer_supports_metal_dense_ffn(layer: &LayerWeights) -> bool {
         Self::is_dense_layer(layer)
-            // No fused FFN kernel scales after `down` (`crate::weight_scales`)
-            // or adds a bias anywhere (`crate::proj_bias`).
-            && layer.moe.down_scale.is_none()
+            // No fused FFN kernel adds a bias (`crate::proj_bias`).
             && layer.moe.dense_bias.is_none()
             && layer.moe.with_expert(0, |ex| {
                 Self::metal_matvec_launch(&ex.gate).is_some()

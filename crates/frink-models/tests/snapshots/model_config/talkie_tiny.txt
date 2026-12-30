@@ -128,39 +128,33 @@ dec.layers: 3
 dec.layer[0].attn.q_proj: 32x32 F32 None
 dec.layer[0].attn.k_proj: 16x32 F32 None
 dec.layer[0].attn.v_proj: 16x32 F32 None
-dec.layer[0].attn.o_proj: 32x32 F32 None
+dec.layer[0].attn.o_proj: 32x32 F32 None * 1.7
 dec.layer[0].attn.norm_weight: RmsNoParams
 dec.layer[0].attn.q_norm: len=4 sum=6.365836501121521 fnv=5c63d9f13685a52a
-dec.layer[0].attn.o_scale: Some(1.7)
 dec.layer[0].moe.router: 1x32 F32 None
-dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None * 0.5])
 dec.layer[0].moe.norm_weight: RmsNoParams
-dec.layer[0].moe.down_scale: Some(0.5)
 dec.layer[0].moe.activation_counts: len=1
 dec.layer[0].out_scale: Some(0.6)
 dec.layer[1].attn.q_proj: 32x32 F32 None
 dec.layer[1].attn.k_proj: 16x32 F32 None
 dec.layer[1].attn.v_proj: 16x32 F32 None
-dec.layer[1].attn.o_proj: 32x32 F32 None
+dec.layer[1].attn.o_proj: 32x32 F32 None * 1.5
 dec.layer[1].attn.norm_weight: RmsNoParams
 dec.layer[1].attn.q_norm: len=4 sum=5.709646701812744 fnv=bd5dd51351967f92
-dec.layer[1].attn.o_scale: Some(1.5)
 dec.layer[1].moe.router: 1x32 F32 None
-dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None * 0.8])
 dec.layer[1].moe.norm_weight: RmsNoParams
-dec.layer[1].moe.down_scale: Some(0.8)
 dec.layer[1].moe.activation_counts: len=1
 dec.layer[1].out_scale: Some(0.8)
 dec.layer[2].attn.q_proj: 32x32 F32 None
 dec.layer[2].attn.k_proj: 16x32 F32 None
 dec.layer[2].attn.v_proj: 16x32 F32 None
-dec.layer[2].attn.o_proj: 32x32 F32 None
+dec.layer[2].attn.o_proj: 32x32 F32 None * 1.3
 dec.layer[2].attn.norm_weight: RmsNoParams
 dec.layer[2].attn.q_norm: len=4 sum=4.25504070520401 fnv=3c3de9c267f4b05d
-dec.layer[2].attn.o_scale: Some(1.3)
 dec.layer[2].moe.router: 1x32 F32 None
-dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None * 1.1])
 dec.layer[2].moe.norm_weight: RmsNoParams
-dec.layer[2].moe.down_scale: Some(1.1)
 dec.layer[2].moe.activation_counts: len=1
 dec.layer[2].out_scale: Some(1.0)

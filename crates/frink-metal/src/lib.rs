@@ -102,8 +102,8 @@ pub mod codebook4;
 #[cfg(feature = "metal")]
 pub mod iq;
 
-/// Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0: the decode matvec built on each kind's GEMM
-/// dequant functor.
+/// Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0, TQ2_0 and NVFP4: the decode matvec built on
+/// each kind's GEMM dequant functor.
 #[cfg(feature = "metal")]
 pub mod dq_mv;
 

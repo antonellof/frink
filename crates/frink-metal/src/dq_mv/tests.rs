@@ -96,6 +96,15 @@ dq_check!(
     launch_tq2_0_mul_mm_sg
 );
 
+dq_check!(
+    "NVFP4",
+    nvfp4,
+    nvfp4_matvec_and_gemm_match_the_cpu_dequant,
+    frink_quant::nvfp4::dequant_nvfp4,
+    launch_nvfp4_matvec,
+    launch_nvfp4_mul_mm_sg
+);
+
 /// Each functor declares the block size its table row names, and the
 /// GEMM unit defines it once. Runs without a device.
 #[test]

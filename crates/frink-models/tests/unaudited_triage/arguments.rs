@@ -293,8 +293,8 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // the weightless norms are `NormOp::RmsNoParams`, the per-head
 // scalar Q gain and weightless K norm are `QkNormStyle::
 // PerHeadScalar`, the embedding skip stream is `crate::skip_stream`,
-// and the two projection gains its converter writes are the two
-// `crate::weight_scales` serves. `tests/skip_stream_graphs.rs`
+// and the two projection gains its converter writes are
+// `crate::weight_scales`'s. `tests/skip_stream_graphs.rs`
 // carries two fixtures. See `AUDITED_GENERIC_GQA`.
 // `mimo2` was HERE, NEW CODE on the split K/V head width, and is
 // audited now: `crate::kv_head_dims` is the seam,
@@ -396,8 +396,7 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // (`bitnet.cpp:24,36`), and is audited now: `crate::sub_norms` is
 // the seam and `tests/sub_norm_graphs.rs` carries the fixture. Its
 // verdict's third sentence, the per-projection `.scale` tensors, is
-// a refusal by name now (`crate::weight_scales`) rather than an
-// unread-tensor error, and its fourth (no `output` tensor) was
+// served by `crate::weight_scales`, and its fourth (no `output` tensor) was
 // already served by the tied lm_head. See `AUDITED_GENERIC_GQA`.
 // `openelm` was HERE, NEW CODE on PER-LAYER SHAPES, and is audited
 // now with `deci` (`crate::layer_shapes`,

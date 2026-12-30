@@ -28,6 +28,7 @@ pub use encode::{encode_block_q8_0, encode_row_q8_0};
 pub mod iq4_xs_q8;
 /// ggml's one- and two-bit formats, `Q1_0`, `Q2_0` and `TQ2_0`.
 pub mod low_bit;
+pub mod nvfp4;
 /// The base-3 trit formats, ggml's `TQ1_0` and PrismML's `PTQ1_0`.
 pub mod ternary;
 pub use iq4_xs_q8::{dot_iq4_xs_q8_k, dot_iq4_xs_q8_k_scalar};

@@ -55,7 +55,8 @@
 use crate::dispatch::dispatch_counted;
 use crate::few_row::IdPath;
 use crate::moe_ids::IdsBinding;
-use crate::moe_matmul::{encode_id_plane, Feed, IdPaths, IdSlots, Plane};
+pub use crate::moe_matmul::MAX_SCALED_EXPERTS;
+use crate::moe_matmul::{encode_id_plane, encode_plane_scale, Feed, IdPaths, IdSlots, Plane};
 use crate::resident_cache::{get_or_build, HostKey, Resident};
 use crate::timing::mm_timing_add;
 use crate::weight_mmap::{find_alias, AliasRegion};

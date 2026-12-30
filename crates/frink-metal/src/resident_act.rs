@@ -295,6 +295,7 @@ mod tests {
             rows: ROWS,
             row_bytes: COLS * 4,
             rows_per_tg: 1,
+            scale: None,
         };
         crate::gpu::launch_matvec_fused(x, std::slice::from_ref(&launch))
             .expect("matvec launch")

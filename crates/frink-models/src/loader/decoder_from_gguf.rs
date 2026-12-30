@@ -99,14 +99,6 @@ impl Decoder {
         if let Some(why) = config.kv_dtype_refusal() {
             return Err(LoadError::UnsupportedFeature(arch, why));
         }
-        // A `<projection>.scale` companion is a multiply llama.cpp
-        // applies and frink does not; refused by name here, before
-        // the unread-tensor gate can be talked past
-        // (`crate::weight_scales`).
-        crate::weight_scales::refuse_weight_scale_tensors(
-            &arch,
-            file.tensors().map(|(_, t)| t.name.as_str()),
-        )?;
         // Which tensor each of the five norm sites is stored under and
         // which FUNCTION norms it, resolved ONCE. Four shapes reach this
         // loader -- the plain pre-norm layer, the post-norm-only
@@ -359,12 +351,6 @@ impl Decoder {
                         // checked where its side table loads.
                         sinks: load_attn_sinks(file, l, n_heads)?,
                         attn_sub_norm: sub_norms.as_ref().map(|n| n.attn.clone()),
-                        o_scale: crate::weight_scales::load_projection_gain(
-                            file,
-                            &arch,
-                            l,
-                            "attn_output",
-                        )?,
                         o_bias: crate::proj_bias::load_attn_out_bias(
                             file,
                             &arch,
@@ -741,21 +727,6 @@ impl Decoder {
                     None
                 },
                 ffn_sub_norm: sub_norms.map(|n| n.ffn),
-                down_scale: {
-                    let gain =
-                        crate::weight_scales::load_projection_gain(file, &arch, l, "ffn_down")?;
-                    if gain.is_some() && !is_dense_layer {
-                        return Err(LoadError::UnsupportedFeature(
-                            arch.clone(),
-                            format!(
-                                "blk.{l}.ffn_down.scale on a MoE layer: the routed experts' \
-                                 scales are `ffn_down_exps.scale`, one per expert, which is \
-                                 not applied here"
-                            ),
-                        ));
-                    }
-                    gain
-                },
                 // The same table as the attention slot, so the two
                 // pre-norms cannot disagree about the function, and the
                 // pre-FFN tensor's NAME comes from the same row that

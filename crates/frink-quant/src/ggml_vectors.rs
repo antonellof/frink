@@ -28,7 +28,7 @@ pub(crate) const AARCH64_I8MM: &str = include_str!("ggml_vectors/aarch64_i8mm.tx
 
 /// The kinds the harness draws: name, block bytes, elements, and the
 /// offsets of the block's f16 fields, in its own table's order.
-const KINDS: [(&str, u32, usize, usize, &[usize]); 12] = [
+const KINDS: [(&str, u32, usize, usize, &[usize]); 13] = [
     ("q2_K", 10, 84, 256, &[80, 82]),
     ("q3_K", 11, 110, 256, &[108]),
     ("q4_K", 12, 144, 256, &[0, 2]),
@@ -40,6 +40,7 @@ const KINDS: [(&str, u32, usize, usize, &[usize]); 12] = [
     ("q1_0", 41, 18, 128, &[0]),
     ("q2_0", 42, 18, 64, &[0]),
     ("tq2_0", 35, 66, 256, &[64]),
+    ("nvfp4", 40, 36, 64, &[]),
     ("f32", 0, 4, 1, &[]),
 ];
 
@@ -52,6 +53,9 @@ pub(crate) struct Case {
     pub(crate) rows: usize,
     pub(crate) cols: usize,
     pub(crate) n: usize,
+    /// What `ggml_mul_mat_ext` multiplies the product by: the harness's
+    /// `WEIGHT_SCALE` for `nvfp4`, whose files always hold one, else 1.
+    pub(crate) scale: f32,
     /// `ggml_mul_mat_id` over one expert, rather than `ggml_mul_mat`.
     pub(crate) routed: bool,
     /// `rows` quantized rows.
@@ -253,6 +257,9 @@ fn draw(header: &str) -> Case {
             }
             block[o..o + 2].copy_from_slice(&h.to_le_bytes());
         }
+        if kind == "nvfp4" {
+            block[..4].fill_with(|| 0x20 + (next() % 0x20) as u8);
+        }
         weight.extend_from_slice(&block);
     }
     let mut x: Vec<f32> = (0..MAX_N * cols).map(|_| unit(next())).collect();
@@ -262,6 +269,7 @@ fn draw(header: &str) -> Case {
         rows,
         cols,
         n,
+        scale: if kind == "nvfp4" { 0.7 } else { 1.0 },
         routed: op == "mul_mat_id",
         weight,
         x,

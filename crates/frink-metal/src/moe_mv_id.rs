@@ -5,8 +5,8 @@
 //! `_impl`: slot `tgpig.z` reads its expert id, offsets the weights to
 //! that expert, the activation to its token and the output to its slot,
 //! and runs the same body. The Q2_K, Q3_K, IQ4_NL, MXFP4, Q5_K, Q6_K,
-//! IQ4_XS, IQ1/IQ2/IQ3, Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0 matvecs are written as
-//! such an `_impl` (`crate::q2_k`, `crate::q3_k`, `crate::codebook4`,
+//! IQ4_XS, IQ1/IQ2/IQ3, Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0, TQ2_0 and NVFP4 matvecs are
+//! written as such an `_impl` (`crate::q2_k`, `crate::q3_k`, `crate::codebook4`,
 //! `crate::k_quant_mv`, `crate::iq`, `crate::dq_mv`), so their id kernels are generated
 //! here from that one function: the dequant and the dot exist once per kind, and
 //! the decode matvec's own kernel-vs-CPU tests cover the body the id
@@ -135,10 +135,10 @@ fn kind_entry(kind: &str) -> Option<(&'static str, &'static str)> {
 
 /// The kinds [`dispatch`] answers for.
 #[cfg(test)]
-pub(crate) const KINDS: [&str; 21] = [
+pub(crate) const KINDS: [&str; 22] = [
     "F32", "Q2_K", "Q3_K", "IQ4_NL", "MXFP4", "Q5_K", "Q6_K", "IQ4_XS", "IQ2_XXS", "IQ2_XS",
     "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ1_S", "IQ1_M", "Q4_1", "Q5_1", "TQ1_0", "Q1_0", "Q2_0",
-    "TQ2_0",
+    "TQ2_0", "NVFP4",
 ];
 
 /// One generated id kernel's launch: source, entry point, rows per

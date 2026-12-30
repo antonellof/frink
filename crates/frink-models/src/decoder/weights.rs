@@ -87,14 +87,7 @@ pub struct AttnWeights {
     /// through `metal_can_serve_model` and the layer through the
     /// exhaustive destructure in `Decoder::metal_attn_view`.
     pub attn_sub_norm: Option<Vec<f32>>,
-    /// `blk.N.attn_output.scale`, the `{1}` companion `build_lora_mm`
-    /// multiplies the attention branch by right after `wo`
-    /// (`llama-graph.cpp:1492-1494`; `talkie` writes it on every export,
-    /// `crate::weight_scales`). The fused Metal launches refuse a layer
-    /// that has one through the destructure in `metal_attn_view`.
-    pub o_scale: Option<f32>,
-    /// `blk.N.attn_output.bias`, added right after `wo` (and after
-    /// `o_scale`, the order `build_attn` has). Loaded for the
+    /// `blk.N.attn_output.bias`, added right after `wo`. Loaded for the
     /// architectures whose graph creates the tensor
     /// (`crate::proj_bias::attn_out_presence`, from `crate::models`),
     /// which includes
@@ -238,10 +231,6 @@ pub struct MoeWeights {
     /// two dense FFN bodies; the fused kernels never see it because
     /// `metal_can_serve_model` refuses the model.
     pub ffn_sub_norm: Option<Vec<f32>>,
-    /// `blk.N.ffn_down.scale`, the `{1}` companion multiplied onto the
-    /// dense FFN's output right after `down` (`crate::weight_scales`);
-    /// refused on a routed layer, whose experts carry their own.
-    pub down_scale: Option<f32>,
     /// The dense FFN's `blk.N.ffn_{up,gate,down}.bias`
     /// (`crate::proj_bias`), on a dense layer whose architecture's
     /// graph creates them and whose file carries at least one; `None`
@@ -325,6 +314,8 @@ pub struct MoePackedQ4Planes {
     pub(super) gate_kind: &'static str,
     pub(super) up_kind: &'static str,
     pub(super) down_kind: &'static str,
+    /// Gate, up and down (`Self::with_scales`).
+    scales: [Option<Vec<f32>>; 3],
 }
 
 #[cfg(feature = "metal")]
@@ -360,7 +351,15 @@ impl MoePackedQ4Planes {
             gate_kind,
             up_kind,
             down_kind,
+            scales: [None, None, None],
         }
+    }
+
+    /// The planes with what each expert's gate, up and down products are
+    /// multiplied by, a value an expert (`<tensor>.scale`).
+    pub(crate) fn with_scales(mut self, scales: [Option<Vec<f32>>; 3]) -> Self {
+        self.scales = scales;
+        self
     }
 
     /// The same planes, every role labelled `kind`. No loader builds a
@@ -391,6 +390,11 @@ impl MoePackedQ4Planes {
             gate_kind: self.gate_kind,
             up_kind: self.up_kind,
             down_kind: self.down_kind,
+            scales: frink_metal::gpu::PlaneScales {
+                gate: self.scales[0].as_deref(),
+                up: self.scales[1].as_deref(),
+                down: self.scales[2].as_deref(),
+            },
         }
     }
 }

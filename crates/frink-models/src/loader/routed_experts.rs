@@ -90,7 +90,7 @@ impl RoutedExperts {
                     }
                     self.segments
                         .insert(key, [gate_segment, segment(u), segment(d)]);
-                    let (mut gate, mut up, mut down) = (g.spec, u.spec, d.spec);
+                    let (mut gate, mut up, mut down) = (g.expert(e), u.expert(e), d.expert(e));
                     gate.offset = 0;
                     up.offset = gate_segment.2;
                     down.offset = up.offset + up.len;

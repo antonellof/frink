@@ -100,13 +100,14 @@ pub(super) fn try_build_moe_packed_q4_planes(
     experts: &[ExpertWeights],
 ) -> Option<MoePackedQ4Planes> {
     let sg_kind = metal_packed_kind;
-    let gate = contiguous_plane(experts.iter().map(|e| &e.gate))?;
-    let up = contiguous_plane(experts.iter().map(|e| &e.up))?;
-    let down = contiguous_plane(experts.iter().map(|e| &e.down))?;
+    let gate = contiguous_plane(experts.iter().map(|e| e.gate.scale_parts().0))?;
+    let up = contiguous_plane(experts.iter().map(|e| e.up.scale_parts().0))?;
+    let down = contiguous_plane(experts.iter().map(|e| e.down.scale_parts().0))?;
+    let scales = expert_scales(experts)?;
     if up.rows != gate.rows {
         return None;
     }
-    Some(MoePackedQ4Planes::new(
+    let planes = MoePackedQ4Planes::new(
         gate.bytes,
         up.bytes,
         down.bytes,
@@ -119,7 +120,25 @@ pub(super) fn try_build_moe_packed_q4_planes(
         sg_kind(gate.kind)?,
         sg_kind(up.kind)?,
         sg_kind(down.kind)?,
-    ))
+    );
+    Some(planes.with_scales(scales))
+}
+
+/// What each expert's gate, up and down products are multiplied by, for
+/// [`MoePackedQ4Planes::with_scales`]. The outer `None` is a layer with
+/// more scaled experts than the kernel takes.
+#[cfg(feature = "metal")]
+fn expert_scales(experts: &[ExpertWeights]) -> Option<[Option<Vec<f32>>; 3]> {
+    let role = |of: fn(&ExpertWeights) -> &WeightMatrix| {
+        let scales: Vec<_> = experts.iter().map(|e| of(e).scale_parts().1).collect();
+        scales
+            .iter()
+            .any(Option::is_some)
+            .then(|| scales.iter().map(|s| s.unwrap_or(1.0)).collect::<Vec<_>>())
+    };
+    let scales = [role(|e| &e.gate), role(|e| &e.up), role(|e| &e.down)];
+    let fits = experts.len() <= frink_metal::gpu::MAX_SCALED_EXPERTS;
+    (fits || scales.iter().all(Option::is_none)).then_some(scales)
 }
 
 /// The planes a dedicated engine's Metal run indexes: the file's own when
@@ -133,7 +152,9 @@ pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Plane
     ) -> Option<(WeightBytes, usize, usize)> {
         let (mut bytes, mut shape, mut n) = (Vec::new(), None, 0);
         for m in experts {
-            let WeightMatrix::F32(t) = m else { return None };
+            let WeightMatrix::F32(t) = m.scale_parts().0 else {
+                return None;
+            };
             if *shape.get_or_insert((t.shape[0], t.shape[1])) != (t.shape[0], t.shape[1]) {
                 return None;
             }
@@ -149,6 +170,7 @@ pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Plane
     let (gate, ffn, gate_stride) = f32_plane(experts.iter().map(|e| &e.gate))?;
     let (up, up_rows, up_stride) = f32_plane(experts.iter().map(|e| &e.up))?;
     let (down, hidden, down_stride) = f32_plane(experts.iter().map(|e| &e.down))?;
+    let scales = expert_scales(experts)?;
     (up_rows == ffn).then(|| {
         MoePackedQ4Planes::new(
             gate,
@@ -164,6 +186,7 @@ pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Plane
             "F32",
             "F32",
         )
+        .with_scales(scales)
     })
 }
 

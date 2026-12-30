@@ -144,7 +144,8 @@ impl SlabPins {
 
 impl MoeWeights {
     /// The one layout every expert of a stored layer has, or `None`
-    /// (resident, or a layer whose experts differ, which no GGUF
+    /// (resident, a layer with weight scales, since the ids a slab's
+    /// kernels see are slots and a scale is an expert's, or a layer whose experts differ, which no GGUF
     /// writes: an expert tensor is one shape and kind).
     fn slab_layout(&self) -> Option<&StoredExpertLayout> {
         let ExpertBacking::Stored { layouts, .. } = &self.experts else {
@@ -153,6 +154,7 @@ impl MoeWeights {
         let first = layouts.first()?;
         let same = |a: &StoredMatrixSpec, b: &StoredMatrixSpec| {
             (a.offset, a.len, a.rows, a.cols, a.kind) == (b.offset, b.len, b.rows, b.cols, b.kind)
+                && a.scale.is_none()
         };
         layouts
             .iter()
@@ -226,6 +228,8 @@ pub(super) fn slab_planes<'a>(
         gate_kind: crate::loader::metal_packed_kind(g.kind)?,
         up_kind: crate::loader::metal_packed_kind(u.kind)?,
         down_kind: crate::loader::metal_packed_kind(d.kind)?,
+        // `MoeWeights::slab_layout` answers for no scaled expert.
+        scales: Default::default(),
     })
 }
 

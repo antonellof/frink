@@ -244,7 +244,7 @@ impl Decoder {
                 // An F32 or BF16 expert takes `ggml_mul_mat_id`'s cell for
                 // one token as for a batch (`moe_ffn_batch`); `apply`'s dot
                 // rounds apart from it.
-                let plain = |m: &WeightMatrix| m.f32_rows().is_some();
+                let plain = |m: &WeightMatrix| m.scale_parts().0.f32_rows().is_some();
                 if placement == ExpertPlacement::Cpu
                     && [&ex.gate, &ex.up, &ex.down].into_iter().all(plain)
                 {

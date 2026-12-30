@@ -395,7 +395,6 @@ fn load_moe(
             norm_weight: NormOp::None,
             exp_probs_bias: Some(r.vec("exp_probs_b.bias", &[ne])?),
             ffn_sub_norm: None,
-            down_scale: None,
             dense_bias: None,
             exps_norm: None,
             latent: None,

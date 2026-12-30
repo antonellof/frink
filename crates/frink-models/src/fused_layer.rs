@@ -274,7 +274,6 @@ impl<'a> LayerFfnParts<'a> {
             norm_weight,
             exp_probs_bias,
             ffn_sub_norm,
-            down_scale,
             dense_bias,
             exps_norm,
             latent,
@@ -293,7 +292,6 @@ impl<'a> LayerFfnParts<'a> {
         } = &layer.moe;
         if exp_probs_bias.is_some()
             || ffn_sub_norm.is_some()
-            || down_scale.is_some()
             || dense_bias.is_some()
             || exps_norm.is_some()
             // No fused launch has the two projections (`crate::moe_latent`).
@@ -724,6 +722,7 @@ mod tests {
             gate_kind: "Q8_0",
             up_kind: "Q8_0",
             down_kind: "Q8_0",
+            scales: Default::default(),
         };
         LayerFfnParts::from_parts_routed(
             &c.ffn_norm,

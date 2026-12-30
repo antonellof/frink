@@ -51,13 +51,13 @@
 //! kind rather than guessing.
 
 use frink_core::tensor::Tensor;
-use frink_core::weight_matrix::quant_kind_for;
-use frink_core::weight_matrix::{WeightBytes, WeightMatrix};
+use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgmlType, TensorSource};
 
 use crate::glm_dsa::{Glm52AttnWeights, Glm52MlaConfig, IndexerConfig, IndexerWeights};
 use crate::loader::LoadError;
 use crate::loader::{find_info, load_f32_vec, load_weight_matrix, split_expert_tensor};
+use crate::weight_scales::WeightScales;
 
 pub(crate) mod hparams;
 pub use hparams::{read_glm52_hparams, Glm52FileMeta, Glm52GgufHparams};
@@ -89,6 +89,7 @@ fn load_wk_b_transposed(
         return Err(LoadError::UnsupportedDtype(name.to_string(), info.dtype));
     }
     let all = load_f32_vec(file, name)?;
+    let scales = WeightScales::read(file, name, info.dtype, 1)?;
     let per_head = kv_lora_rank * qk_nope_head_dim;
     Ok((0..n_head)
         .map(|h| {
@@ -99,10 +100,8 @@ fn load_wk_b_transposed(
                     transposed[col * kv_lora_rank + row] = head_raw[row * qk_nope_head_dim + col];
                 }
             }
-            crate::loader::plain_float_matrix(
-                info.dtype,
-                Tensor::new(transposed, vec![qk_nope_head_dim, kv_lora_rank]),
-            )
+            let head = Tensor::new(transposed, vec![qk_nope_head_dim, kv_lora_rank]);
+            scales.on(0, crate::loader::plain_float_matrix(info.dtype, head))
         })
         .collect())
 }
@@ -128,42 +127,7 @@ fn load_wv_b(
             info.dtype,
         ));
     }
-    match info.dtype {
-        GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 => {
-            let all = load_f32_vec(file, name)?;
-            let per_head = kv_lora_rank * v_head_dim;
-            Ok((0..n_head)
-                .map(|h| {
-                    crate::loader::plain_float_matrix(
-                        info.dtype,
-                        Tensor::new(
-                            all[h * per_head..(h + 1) * per_head].to_vec(),
-                            vec![v_head_dim, kv_lora_rank],
-                        ),
-                    )
-                })
-                .collect())
-        }
-        other => match quant_kind_for(other) {
-            Some(kind) => {
-                let (mmap, full_range) = crate::loader::resident_range(file, name)?;
-                let bytes_per_head = (full_range.end - full_range.start) / n_head;
-                Ok((0..n_head)
-                    .map(|h| WeightMatrix::Quantized {
-                        data: WeightBytes::Mapped {
-                            mmap: std::sync::Arc::clone(&mmap),
-                            range: (full_range.start + h * bytes_per_head)
-                                ..(full_range.start + (h + 1) * bytes_per_head),
-                        },
-                        rows: v_head_dim,
-                        cols: kv_lora_rank,
-                        kind,
-                    })
-                    .collect())
-            }
-            None => Err(LoadError::UnsupportedDtype(name.to_string(), other)),
-        },
-    }
+    split_expert_tensor(file, name, n_head)
 }
 
 /// Loads one GLM-5.2 attention layer's weights. `is_full_indexer_layer`

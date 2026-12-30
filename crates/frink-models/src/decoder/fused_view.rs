@@ -175,7 +175,6 @@ impl Decoder {
             output_gate,
             sinks,
             attn_sub_norm,
-            o_scale,
             o_bias,
             shortconv,
             ssm,
@@ -187,7 +186,7 @@ impl Decoder {
             mudd,
         } = attn;
         // No fused attention kernel gates, routes V, norms between the V
-        // sum and `wo`, scales after it, or runs a convolution or a state
+        // sum and `wo`, or runs a convolution or a state
         // space in its place, and only the backends whose caps say so apply
         // sinks or a bias on `wo`; a layer with any other runs on the
         // host.
@@ -205,7 +204,6 @@ impl Decoder {
             || mudd.is_some()
             || (sinks.is_some() && !caps.sinks)
             || attn_sub_norm.is_some()
-            || o_scale.is_some()
             || (o_bias.is_some() && !caps.o_bias)
             || shortconv.is_some()
             || (ssm.is_some() && !ssm_beside)
@@ -364,8 +362,7 @@ impl Decoder {
     }
 
     /// A dense layer a fused prefill stack may take, on either backend:
-    /// one expert and no shared experts, nothing scaled after `down`
-    /// (`crate::weight_scales`) or added at any FFN site
+    /// one expert and no shared experts, nothing added at any FFN site
     /// (`crate::proj_bias`), on a model the fence admits.
     #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub(crate) fn fused_prefill_dense_layer_eligible(
@@ -379,11 +376,9 @@ impl Decoder {
     /// The layer's half of [`Self::fused_prefill_dense_layer_eligible`],
     /// for a stack that fences the model itself (the Vulkan stack, which
     /// serves per-layer shapes): one expert and no shared experts,
-    /// nothing scaled after `down` or added at any FFN site.
+    /// nothing added at any FFN site.
     pub(crate) fn dense_ffn_layer_ok(layer: &LayerWeights) -> bool {
-        Self::is_dense_layer(layer)
-            && layer.moe.down_scale.is_none()
-            && layer.moe.dense_bias.is_none()
+        Self::is_dense_layer(layer) && layer.moe.dense_bias.is_none()
     }
 }
 
@@ -411,7 +406,6 @@ mod tests {
             output_gate: None,
             sinks: sinks.then(|| vec![0.5; 2].into()),
             attn_sub_norm: None,
-            o_scale: None,
             o_bias: o_bias.then(|| vec![0.25; 8].into()),
             shortconv: None,
             ssm: None,

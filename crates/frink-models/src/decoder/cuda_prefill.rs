@@ -362,7 +362,6 @@ impl Decoder {
         if !moe.shared_experts.is_empty()
             || moe.shared_expert_gate.is_some()
             || moe.ffn_sub_norm.is_some()
-            || moe.down_scale.is_some()
             || moe.dense_bias.is_some()
             || moe.parallel_sum_scale.is_some()
             || self.config.moe.routed_weight_before_ffn

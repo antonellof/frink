@@ -276,6 +276,8 @@ pub struct MulMmSgLaunch<'a> {
     pub fn_name: &'static str,
     pub block_bytes: usize,
     pub block_elems: usize,
+    /// As [`MatvecLaunch::scale`].
+    pub scale: Option<f32>,
 }
 
 impl MulMmSgLaunch<'_> {
@@ -363,5 +365,6 @@ pub fn f32_mul_mm_sg_launch(
         fn_name: "f32_mul_mm_sg",
         block_bytes: block_elems * 4,
         block_elems,
+        scale: None,
     })
 }

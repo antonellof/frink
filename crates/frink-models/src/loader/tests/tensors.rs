@@ -633,28 +633,38 @@ const IQ3_XXS_TEST_BLOCK: [u8; 98] = [
 const MXFP4_GGUF_TEST_BLOCKS: [u8; 68] = [0x79, 0xb4, 0x8d, 0xe2, 0x62, 0x5d, 0xbb, 0x9d, 0x54, 0xe6, 0xdb, 0x94, 0x59, 0x7d, 0x28, 0xf9, 0x79, 0x7a, 0xfc, 0xc1, 0xfa, 0x1e, 0x53, 0x5b, 0x0e, 0xc2, 0x5a, 0x2f, 0x0c, 0x82, 0x4d, 0xcb, 0x11, 0x28, 0x7b, 0x7c, 0xb6, 0x45, 0xe0, 0xb0, 0x52, 0x40, 0x51, 0xec, 0x30, 0x1a, 0xd2, 0x17, 0xf3, 0xbb, 0xfc, 0x7c, 0x8f, 0xf0, 0x67, 0x83, 0x88, 0x9d, 0x79, 0xdb, 0xf4, 0x45, 0x29, 0x78, 0xe6, 0xf4, 0x99, 0xea];
 
 /// A live ggml type this build has no kernel for must be REFUSED BY
-/// NAME at execution, having been sized correctly at parse: 36 bytes a
-/// block of 64 for `NVFP4`, and 34 a block of 128 for PrismML's `PQ2_0`.
+/// NAME at execution, having been sized correctly at parse: 34 bytes a
+/// block of 128 for PrismML's `PQ2_0`.
 #[test]
 fn a_recognized_but_unimplemented_ggml_type_refuses_by_name_after_sizing_correctly() {
-    for (tag, dtype, cols, bytes) in [
-        (40, GgmlType::NVFP4, 64, 36),
-        (142, GgmlType::PQ2_0, 128, 34),
-    ] {
-        let file = open_single_block(tag, cols, &pseudo_iq_block(bytes, 0x0720_5eed));
-        let info = file.find_tensor("test.weight").expect("tensor present");
-        assert_eq!(info.dtype, dtype);
-        assert_eq!(info.byte_len(), Some(bytes));
-        let read = file.tensor_bytes("test.weight").map(<[u8]>::len).ok();
-        assert_eq!(read, Some(bytes));
-        match load_weight_matrix(&file, "test.weight") {
-            Err(LoadError::UnsupportedDtype(name, got)) => {
-                assert_eq!((name.as_str(), got), ("test.weight", dtype));
-            }
-            Err(other) => panic!("{dtype:?} must be refused by name, got {other:?}"),
-            Ok(_) => panic!("{dtype:?} must be refused, not loaded as some other kind"),
+    let (dtype, bytes) = (GgmlType::PQ2_0, 34);
+    let file = open_single_block(142, 128, &pseudo_iq_block(bytes, 0x0720_5eed));
+    let info = file.find_tensor("test.weight").expect("tensor present");
+    assert_eq!(info.dtype, dtype);
+    assert_eq!(info.byte_len(), Some(bytes));
+    let read = file.tensor_bytes("test.weight").map(<[u8]>::len).ok();
+    assert_eq!(read, Some(bytes));
+    match load_weight_matrix(&file, "test.weight") {
+        Err(LoadError::UnsupportedDtype(name, got)) => {
+            assert_eq!((name.as_str(), got), ("test.weight", dtype));
         }
+        Err(other) => panic!("{dtype:?} must be refused by name, got {other:?}"),
+        Ok(_) => panic!("{dtype:?} must be refused, not loaded as some other kind"),
     }
+}
+
+/// An `NVFP4` tensor is sized, and refused without its `.scale`
+/// (`tests/nvfp4_int_dot.rs` loads whole models that have them).
+#[test]
+fn an_nvfp4_tensor_without_its_scale_is_refused_by_name() {
+    let file = open_single_block(40, 64, &pseudo_iq_block(36, 0x0720_5eed));
+    let info = file.find_tensor("test.weight").expect("tensor present");
+    assert_eq!((info.dtype, info.byte_len()), (GgmlType::NVFP4, Some(36)));
+    let Err(e) = load_weight_matrix(&file, "test.weight") else {
+        panic!("a weight at an unknown magnitude was loaded")
+    };
+    let e = e.to_string();
+    assert!(e.contains("test.weight") && e.contains(".scale"), "{e}");
 }
 
 /// `Q1_0`, `Q2_0` and `TQ2_0` load as their own kind, reading what

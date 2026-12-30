@@ -229,6 +229,7 @@ fn take_rows(m: &WeightMatrix, rows: &[usize]) -> Option<WeightMatrix> {
                 kind: *kind,
             })
         }
+        WeightMatrix::Scaled { base, .. } => take_rows(base, rows).map(|part| m.scaled_like(part)),
         _ => None,
     }
 }

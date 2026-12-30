@@ -9,6 +9,7 @@ const parts = (id: string) => {
 
 test("a file's name and a model's own name read the same", () => {
   assert.deepEqual(parts("Llama-3.2-1B-Instruct-Q4_K_M"), ["Llama-3.2", "1B", "Instruct", "Q4_K_M"]);
+  assert.equal(parts("M-9B-NVFP4").at(-1), "NVFP4");
   assert.deepEqual(parts("Llama 3.2 1B Instruct"), ["Llama-3.2", "1B", "Instruct", null]);
 });
 

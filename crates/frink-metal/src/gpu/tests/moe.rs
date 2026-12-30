@@ -70,6 +70,7 @@ fn launch_q4_0_moe_topk_batched_matches_cpu_reference() {
                 rows: ffn,
                 row_bytes: gu_row_bytes,
                 rows_per_tg,
+                scale: None,
             },
             up: MatvecLaunch {
                 kernel_src: src,
@@ -80,6 +81,7 @@ fn launch_q4_0_moe_topk_batched_matches_cpu_reference() {
                 rows: ffn,
                 row_bytes: gu_row_bytes,
                 rows_per_tg,
+                scale: None,
             },
             down: MatvecLaunch {
                 kernel_src: src,
@@ -90,6 +92,7 @@ fn launch_q4_0_moe_topk_batched_matches_cpu_reference() {
                 rows: hidden,
                 row_bytes: down_row_bytes,
                 rows_per_tg,
+                scale: None,
             },
             weight: route[e],
         })
@@ -163,6 +166,7 @@ fn launch_moe_prefill_q4_0_matches_per_token_packed() {
         gate_kind: "Q4_0",
         up_kind: "Q4_0",
         down_kind: "Q4_0",
+        scales: Default::default(),
     };
     let mut x_batch = Vec::with_capacity(n_tokens * hidden);
     let mut ids = Vec::with_capacity(n_tokens * top_k);
@@ -276,6 +280,7 @@ fn launch_moe_prefill_mixed_q4_k_q8_0_matches_per_token_packed() {
         gate_kind: "Q4_K",
         up_kind: "Q4_K",
         down_kind: "Q8_0",
+        scales: Default::default(),
     };
     let mut x_batch = Vec::with_capacity(n_tokens * hidden);
     let mut ids = Vec::with_capacity(n_tokens * top_k);
@@ -391,6 +396,7 @@ fn launch_moe_prefill_qwen15_moe_scale_host_routed() {
         gate_kind: "Q4_K",
         up_kind: "Q4_K",
         down_kind: "Q8_0",
+        scales: Default::default(),
     };
 
     let mut x_batch = Vec::with_capacity(n_tokens * hidden);
@@ -653,6 +659,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             gate_kind: "Q4_0",
             up_kind: "Q4_0",
             down_kind: "Q4_0",
+            scales: Default::default(),
         };
         // Router rows are well separated so top-k never sits on a tie.
         let router_w: Vec<f32> = (0..n_experts * hidden)
