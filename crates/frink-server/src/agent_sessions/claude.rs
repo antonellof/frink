@@ -54,6 +54,9 @@ const KEPT: &str = "claude";
 
 const FIXED: &[(&str, &str)] = &[
     ("DISABLE_UPDATES", "1"),
+    // It would load the system's certificates, and needs none: it talks to
+    // this server only.
+    ("CLAUDE_CODE_CERT_STORE", "bundled"),
     ("CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "1"),
     // An `@name` in a message would be read without a question.
     ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"),
@@ -73,6 +76,7 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
         text.ok_or_else(|| "the cache folder's name is not UTF-8".to_string())
     };
     let kept = path(KEPT)?;
+    let runner = runner_path(path(RUNNER)?)?;
     let old = opening.resume.map(conversation).transpose()?;
     let continued = old.as_ref().is_some_and(|id| has(Path::new(&kept), id));
     let id = match old {
@@ -150,7 +154,7 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
         ("ANTHROPIC_API_KEY", opening.target.key_or_none().into()),
         ("CLAUDE_CONFIG_DIR", kept.clone()),
         ("CLAUDE_CODE_TMPDIR", path("tmp")?),
-        ("CLAUDE_CODE_SHELL_PREFIX", path(RUNNER)?),
+        ("CLAUDE_CODE_SHELL_PREFIX", runner),
     ]);
     env.extend(FIXED.iter().map(|(name, value)| (*name, value.to_string())));
     let runner = SessionFile {
@@ -174,6 +178,18 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
         calls: true,
         runner: Some(runner),
     })
+}
+
+/// Claude Code takes what follows a space and a hyphen for the arguments of
+/// the program that it runs commands with, and has no way to quote them.
+fn runner_path(path: String) -> Result<String, String> {
+    if !path.contains(" -") {
+        return Ok(path);
+    }
+    Err(format!(
+        "{NAME} cannot run commands from {path:?}: it cuts a path at a space that a hyphen \
+         follows. Start the server with FRINK_CACHE set to a folder whose path has none."
+    ))
 }
 
 /// A conversation's name, which goes into an argument and a file's name.

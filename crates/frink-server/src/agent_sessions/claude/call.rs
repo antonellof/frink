@@ -17,6 +17,10 @@ use crate::agent_sessions::folders;
 
 /// More than Claude Code takes for a changed input is refused by it.
 const CHANGED_BYTES: usize = 30_000;
+const LINE_END: &str = "If this text is at the end of a line, Claude Code takes out the line end \
+                        as well.";
+const MIXED: &str = "Some lines of this file end in CRLF and some in LF. Those that this edit \
+                     touches will end in LF.";
 /// A file that is longer is not edited here.
 const FILE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -95,14 +99,20 @@ pub(super) fn look(folder: &Path, tool: &str, input: &Value) -> Result<Looked, S
         }
     } else {
         let old = field("old_string")?;
+        let whole_line = field("new_string")?.is_empty() && !old.ends_with('\n');
         if inside {
             let held = exact(&real, old)?;
-            let line = format!("{}\n", lines(old));
-            if field("new_string")?.is_empty() && !old.ends_with('\n') && held.contains(&line) {
+            if whole_line && held.text.contains(&format!("{}\n", lines(old))) {
                 looked.notes.push(
                     "Claude Code takes out the end of the line after this text as well.".into(),
                 );
             }
+            if held.mixed {
+                looked.notes.push(MIXED.into());
+            }
+        } else if whole_line {
+            // Whether it is, is not told before the user has said yes.
+            looked.notes.push(LINE_END.into());
         }
         looked.old = Some(old.to_string());
     }
@@ -129,11 +139,22 @@ fn lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+/// A file's text.
+struct Held {
+    /// With LF at the end of each line.
+    text: String,
+    /// Its lines do not all end alike.
+    mixed: bool,
+}
+
 /// What the file holds, when `old` is in it just as it is written. No text
 /// at all is for a file that is not there yet, or is empty.
-fn exact(real: &Path, old: &str) -> Result<String, String> {
+fn exact(real: &Path, old: &str) -> Result<Held, String> {
     if old.is_empty() && real.symlink_metadata().is_err() {
-        return Ok(String::new());
+        return Ok(Held {
+            text: String::new(),
+            mixed: false,
+        });
     }
     let cannot = |why: String| format!("{} cannot be edited: {why}", real.display());
     let file = std::fs::OpenOptions::new()
@@ -148,13 +169,15 @@ fn exact(real: &Path, old: &str) -> Result<String, String> {
     let mut held = String::new();
     let read = file.take(FILE_BYTES).read_to_string(&mut held);
     read.map_err(|_| cannot("it is not text in UTF-8".into()))?;
-    let held = lines(&held);
-    if (old.is_empty() && !held.is_empty()) || !held.contains(&lines(old)) {
+    let crlf = held.matches("\r\n").count();
+    let mixed = crlf > 0 && crlf < held.matches('\n').count();
+    let text = lines(&held);
+    if (old.is_empty() && !text.is_empty()) || !text.contains(&lines(old)) {
         return Err(format!(
             "old_string is not in {} exactly as written, so nothing was changed. Read the file \
              again and copy the text as it is there, with its own dashes, quotes and spaces.",
             real.display()
         ));
     }
-    Ok(held)
+    Ok(Held { text, mixed })
 }

@@ -77,6 +77,18 @@ async fn a_message_is_answered_and_the_conversation_goes_on_after_a_stop() {
     assert!(!args.contains("--session-id"));
 }
 
+/// Claude Code would run what the path is cut to.
+#[tokio::test]
+async fn a_cache_path_that_it_would_cut_is_refused() {
+    let cut = rig("cut", |s| s.cache = s.cache.join("my -files")).await;
+    let no = cut.try_start("Hello").await.unwrap_err();
+    assert_eq!(no.kind, "agents_open");
+    assert!(no.why.contains("FRINK_CACHE"), "{}", no.why);
+    assert!(cut.left("args").is_none(), "it was started");
+    let whole = rig("whole", |s| s.cache = s.cache.join("my files-x")).await;
+    whole.start("Hello").await;
+}
+
 /// Every argument, and not one that lets a tool run unasked. A command has
 /// less than the program: not even the word for the model.
 #[tokio::test]
@@ -130,6 +142,7 @@ async fn the_program_and_its_commands_get_this_and_nothing_of_the_servers() {
     };
     assert_eq!(value("CLAUDE_CONFIG_DIR"), format!("{dir}/claude"));
     assert_eq!(value("CLAUDE_CODE_TMPDIR"), format!("{dir}/tmp"));
+    assert_eq!(value("CLAUDE_CODE_CERT_STORE"), "bundled");
     for on in [
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
         "DISABLE_TELEMETRY",

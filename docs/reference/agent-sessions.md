@@ -71,6 +71,10 @@ a link that leaves it. There is no "always".
   text, the edit is refused without a question and the agent is told to read the file again.
   For a file outside the folder this is checked after your answer. An edit whose old text is
   empty makes a new file.
+- With an empty new text Claude Code takes out the line end after the old text too. In a file
+  where some lines end in CRLF and some in LF, the lines it edits get LF. The question says
+  so. For a file outside the folder it says only that the first may be, since nothing about
+  such a file is told before your answer.
 - A call that the agent's program finds wrong itself, such as one for a tool it does not
   have, fails without a question. Nothing runs.
 - An answer is good once, for one question. If a path leads elsewhere by the time you say
@@ -193,7 +197,17 @@ file, and closed to every web page.
 - A stop ends the program as well. The next message starts it again, in the same
   conversation.
 - It writes a log of its connection to the server in its usual cache folder in your home
-  (`~/Library/Caches/claude-cli-nodejs` on macOS). No message or command is in it.
+  (`~/Library/Caches/claude-cli-nodejs` on macOS). No message or command is in it. It keeps
+  lock files in `~/.local/state/claude/locks`.
+- On macOS it runs `security find-generic-password` once, to look in your keychain for a
+  login of this session's own folder. There is none, since nobody logs in there, and your own
+  login has another name. No documented setting leaves the look-up out. It uses no login in
+  this mode, by its documentation and as tried: a made-up one that it was given there was not sent.
+  `CLAUDE_CODE_CERT_STORE=bundled` keeps it from loading the system's certificates.
+
+The path of the server's cache (`FRINK_CACHE`) must not have a space followed by a hyphen:
+Claude Code would cut the path of the script that runs its commands there. Such a session is
+refused.
 
 The model needs a context of more than 24,000 tokens (`-c 32768`, say). With less, Claude
 Code makes a summary of the conversation before every answer, so the session is refused.

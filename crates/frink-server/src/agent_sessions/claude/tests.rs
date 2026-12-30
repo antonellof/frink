@@ -220,7 +220,7 @@ fn a_question_is_about_the_file_that_is_really_meant() {
     let root = crate::agent_sessions::tests::scratch("claude-files");
     let app = root.join("app");
     std::fs::create_dir(&app).unwrap();
-    std::fs::write(app.join("a"), "say “hi”\r\nend\n").unwrap();
+    std::fs::write(app.join("a"), "say “hi”\r\nend\r\n").unwrap();
     std::fs::write(root.join("b"), "say “hi”\n").unwrap();
     for (link, to) in [("in", "a"), ("out", "../b"), ("gone", "nowhere")] {
         std::os::unix::fs::symlink(to, app.join(link)).unwrap();
@@ -279,11 +279,36 @@ fn a_question_is_about_the_file_that_is_really_meant() {
         "it is not empty"
     );
     let (_, heard) = edit(&at("a"), "end", "");
-    assert!(asked(&heard)[0].notes[0].contains("end of the line"));
+    let note = "Claude Code takes out the end of the line after this text as well.";
+    assert_eq!(asked(&heard)[0].notes, [note]);
     let (_, heard) = edit(&at("sub/new"), "", "x");
     assert_eq!(asked(&heard)[0].real, Some(app.join("sub/new")));
 
-    // Of a file elsewhere the model learns nothing before a yes.
+    let mixed = |text: &str, old: &str| {
+        std::fs::write(app.join("ends"), text).unwrap();
+        let (_, heard) = edit(&at("ends"), old, "x");
+        asked(&heard)[0].notes.clone()
+    };
+    assert_eq!(mixed("a\r\nb\nc\n", "a").len(), 1);
+    assert!(mixed("a\r\nb\nc\n", "a")[0].contains("CRLF and some in LF"));
+    assert!(mixed("a\r\nb\r\n", "a\nb").is_empty(), "all CRLF");
+    assert!(mixed("a\nb\n", "a\nb").is_empty(), "all LF");
+
+    // Of a file elsewhere the model learns nothing before a yes, and the
+    // question says what may be, whatever the file holds.
+    for (file, old, new, noted) in [
+        ("b", "secret", "", true),
+        ("not-there", "secret", "", true),
+        ("b", "secret\n", "", false),
+        ("b", "secret", "x", false),
+    ] {
+        let (_, heard) = edit(root.join(file).to_str().unwrap(), old, new);
+        let notes = &asked(&heard)[0].notes;
+        let says = notes
+            .iter()
+            .any(|n| n.starts_with("If this text is at the end"));
+        assert_eq!((says, notes.len()), (noted, noted.into()), "{file} {old:?}");
+    }
     let (mut claude, heard) = edit(real.to_str().unwrap(), "say \"hi\"", "x");
     assert_eq!(asked(&heard).len(), 1);
     assert_eq!(claude.answer("k", true).len(), 1);
