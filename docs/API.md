@@ -466,7 +466,8 @@ behind the same key.
    "path": "/models/Qwen3-0.6B-Q4_K_M.gguf", "size_bytes": 396705472,
    "arch": "qwen3", "quant": "Q4_K_M", "context_length": 40960, "param_count": 596049920,
    "state": "available",               // loaded | loading | available | error
-   "error": null,                      // why the last load attempt failed
+   "error": null,                      // why the last load failed, or which files are missing
+   "incomplete": false,                // true for a split model with files missing
    "resident_bytes": null,
    "source": null}]}                   // {"repo","file"} of a download that has a folder
 ```
@@ -481,7 +482,9 @@ Discovery scans `FRINK_MODEL_DIR` and the directory holding
 `FRINK_MODEL_PATH`, non-recursively, for `*.gguf`, safetensors-index
 checkpoint directories, and the folders that [downloads](#download) of
 more than one file are kept in. Split checkpoints fold into one entry named
-for the shard prefix, with the size of all their parts.
+for the shard prefix, with the size of all their parts. One with files missing,
+as a stopped download by an older version can leave, is `incomplete` with the
+state `error`: a load answers `409`, and a delete takes its `.part` files too.
 
 ### Model swap
 
