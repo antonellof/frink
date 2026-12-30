@@ -1,8 +1,6 @@
 //! Per-layer parts with a loader of their own: gpt-oss's side table,
 //! attention sinks, and a dense FFN as one expert.
 
-use frink_core::tensor::Tensor;
-use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 use frink_moe::ExpertWeights;
 
@@ -235,24 +233,18 @@ pub(super) fn load_dense_expert(
             ),
         ));
     }
-    let cols = fused.cols();
-    // Quantized fused gate+up: split by rows, no dequant (Metal-capable).
-    if let (Some(gate), Some(up)) = (
-        slice_quantized_rows(&fused, 0, ff),
-        slice_quantized_rows(&fused, ff, ff),
-    ) {
-        return Ok(ExpertWeights {
-            gate,
-            up,
-            down: load_weight_matrix(file, &down_name)?,
-        });
-    }
-    let mut full = Vec::with_capacity(fused.rows() * cols);
-    for r in 0..fused.rows() {
-        full.extend_from_slice(&fused.dequant_row(r));
-    }
-    let gate = WeightMatrix::F32(Tensor::new(full[..ff * cols].to_vec(), vec![ff, cols]));
-    let up = WeightMatrix::F32(Tensor::new(full[ff * cols..].to_vec(), vec![ff, cols]));
+    // Split by rows, no dequant (Metal-capable).
+    let half = |start| {
+        slice_quantized_rows(&fused, start, ff)
+            .or_else(|| fused.plain_float_rows(start, ff))
+            .ok_or_else(|| {
+                LoadError::UnsupportedFeature(
+                    config.name.to_string(),
+                    format!("{up_name} is stored in a type whose rows cannot be split"),
+                )
+            })
+    };
+    let (gate, up) = (half(0)?, half(ff)?);
     Ok(ExpertWeights {
         gate,
         up,

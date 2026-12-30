@@ -486,14 +486,7 @@ impl Decoder {
         // `granite-switch.cpp:378`: `wo x + B[slot] (A[slot] x)`
         // (`crate::adapter_switch`).
         Self::add_switched_o(layer, attn_out, slots, rows, &mut projected);
-        // `build_lora_mm(wo, cur, wo_s)`: the `{1}` companion multiplied
-        // onto the projection's output (`crate::weight_scales`)...
-        if let Some(scale) = layer.attn.o_scale {
-            for x in projected.iter_mut() {
-                *x *= scale;
-            }
-        }
-        // ...and THEN `wo_b`, the order `build_attn` has
+        // `wo_b` after the product, the order `build_attn` has
         // (`crate::proj_bias`; gpt-oss's, starcoder2's, every graph
         // that creates the tensor).
         if let Some(b) = &layer.attn.o_bias {

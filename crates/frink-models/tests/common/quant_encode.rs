@@ -281,6 +281,7 @@ pub fn encode(dtype: GgmlType, cols: usize, w: &[f32]) -> Vec<u8> {
         }
         GgmlType::Q1_0 => out = low_bit::quantize_low_bit(w, LowBit::Q1_0),
         GgmlType::Q2_0 => out = low_bit::quantize_low_bit(w, LowBit::Q2_0),
+        GgmlType::NVFP4 => out = frink_quant::nvfp4::quantize_nvfp4(w),
         GgmlType::TQ2_0 => out = low_bit::quantize_low_bit(w, LowBit::Tq2_0),
         GgmlType::Q8_0 => w.chunks_exact(cols).for_each(|r| {
             frink_quant::encode_row_q8_0(r, &mut out).expect("whole blocks");

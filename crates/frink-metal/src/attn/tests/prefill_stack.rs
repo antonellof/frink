@@ -56,6 +56,7 @@ fn q8_0_mul_mm_sg(bytes: &[u8], rows: usize, cols: usize) -> MulMmSgLaunch<'_> {
         fn_name,
         block_bytes,
         block_elems,
+        scale: None,
     }
 }
 

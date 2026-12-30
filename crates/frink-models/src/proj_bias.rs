@@ -50,8 +50,8 @@
 //!
 //! # Where the arithmetic is
 //!
-//! `AttnWeights::o_bias` in `Decoder::attn_out_to_residual_rows`, after
-//! `o_scale` and before `attn_value_scale` and `post_attn_norm`, the
+//! `AttnWeights::o_bias` in `Decoder::attn_out_to_residual_rows`, before
+//! `attn_value_scale` and `post_attn_norm`, the
 //! order `build_attn` has. `MoeWeights::dense_bias`
 //! (`frink_moe::DenseBias`) in `Decoder::run_dense_expert`
 //! (`frink_moe::run_expert_biased`) and `Decoder::dense_ffn_batch`,

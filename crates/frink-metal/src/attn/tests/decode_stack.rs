@@ -103,6 +103,7 @@ pub(super) fn f32_matvec(bytes: &[u8], rows: usize, cols: usize) -> MatvecLaunch
         rows,
         row_bytes: cols * 4,
         rows_per_tg,
+        scale: None,
     }
 }
 

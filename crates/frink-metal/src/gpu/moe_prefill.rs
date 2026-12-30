@@ -95,6 +95,15 @@ pub(crate) fn encode_q4_0_moe_id(
         n_tokens,
         n_slots,
     )?;
+    encode_plane_scale(
+        encoder,
+        device,
+        packed,
+        Plane::Down,
+        expert_out_buf,
+        ids,
+        n_slots,
+    )?;
     memory_barrier_resources(encoder, &[expert_out_buf]);
     // One token's sum takes `down`'s expert bias itself; a batch adds it
     // in its own pass first.

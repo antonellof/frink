@@ -551,6 +551,7 @@ impl VisionSession {
             fn_name,
             block_bytes,
             block_elems: K_BLOCK,
+            scale: None,
         };
         let (enc, device) = self.encoder()?;
         encode_mul_mm_sg_f16(&enc, &device, &launch, &resident, &x_h, &out.buf, n)?;

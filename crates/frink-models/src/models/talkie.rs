@@ -42,9 +42,8 @@
 //! add at the end of BOTH FFN bodies. And the two `{1}` companions
 //! its converter writes (`conversion/talkie.py:26-31`),
 //! `attn_output.scale` / `ffn_down.scale`, multiplied onto `wo` and
-//! `down` as `build_lora_mm` multiplies them -- `AttnWeights::o_scale`
-//! / `MoeWeights::down_scale`, the two `crate::weight_scales` serves
-//! for any architecture, the rest still refused. `logit_scale`
+//! `down` as `build_lora_mm` multiplies them (`crate::weight_scales`,
+//! for any architecture). `logit_scale`
 //! REQUIRED and multiplied (`:5,141`; `MultiplierSupport::TALKIE`, the
 //! `grok` use). Every fused Metal launch refuses the model. Two
 //! fixtures: the converter's shape with the gains, and the same file

@@ -143,6 +143,7 @@ fn wm(m: &WeightMatrix) -> String {
         WeightMatrix::Mxfp4 { .. } => "Mxfp4",
         WeightMatrix::Adapted { .. } => "Adapted",
         WeightMatrix::Folded { .. } => "Folded",
+        WeightMatrix::Scaled { base, scale } => return format!("{} * {scale:?}", wm(base)),
     };
     format!("{}x{} {storage} {:?}", m.rows(), m.cols(), m.quant_kind())
 }
@@ -214,7 +215,6 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         output_gate,
         sinks,
         attn_sub_norm,
-        o_scale,
         o_bias,
         shortconv,
         ssm,
@@ -240,7 +240,6 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
     let _ = writeln!(out, "{p}.output_gate: {output_gate:?}");
     let _ = writeln!(out, "{p}.sinks: {}", opt_vec(sinks));
     let _ = writeln!(out, "{p}.attn_sub_norm: {}", opt_vec(attn_sub_norm));
-    let _ = writeln!(out, "{p}.o_scale: {o_scale:?}");
     let _ = writeln!(out, "{p}.o_bias: {}", opt_vec(o_bias));
     let sc = match shortconv {
         Some(s) => format!(
@@ -310,7 +309,6 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
         norm_weight,
         exp_probs_bias,
         ffn_sub_norm,
-        down_scale,
         dense_bias,
         exps_norm,
         latent,
@@ -354,7 +352,6 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
     let _ = writeln!(out, "{p}.norm_weight: {}", norm(norm_weight));
     let _ = writeln!(out, "{p}.exp_probs_bias: {}", opt_vec(exp_probs_bias));
     let _ = writeln!(out, "{p}.ffn_sub_norm: {}", opt_vec(ffn_sub_norm));
-    let _ = writeln!(out, "{p}.down_scale: {down_scale:?}");
     let db = match dense_bias {
         Some(b) => format!(
             "Some(gate {} up {} down {})",

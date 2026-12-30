@@ -31,6 +31,7 @@ pub mod lora;
 #[cfg(test)]
 mod q8_0_rows_tests;
 mod repack_cache;
+pub mod scaled;
 mod unpacked;
 
 #[cfg(any(
@@ -192,6 +193,11 @@ pub enum QuantKind {
     Q1_0,
     Q2_0,
     Tq2_0,
+    /// ggml `NVFP4`: MXFP4's codes under an 8-bit scale a sixteen
+    /// weights (`frink_quant::nvfp4`). Its files hold one more factor a
+    /// projection, which is [`WeightMatrix::Scaled`]'s and not the
+    /// block's.
+    Nvfp4,
 }
 
 impl QuantKind {
@@ -231,6 +237,7 @@ impl QuantKind {
             QuantKind::Q1_0 => Some("Q1_0"),
             QuantKind::Q2_0 => Some("Q2_0"),
             QuantKind::Tq2_0 => Some("TQ2_0"),
+            QuantKind::Nvfp4 => Some("NVFP4"),
             // ggml's activation format: no weight path in the reference
             // to match (`QuantKind::is_activation_format`).
             QuantKind::Q8_1 => None,
@@ -270,6 +277,7 @@ impl QuantKind {
         QuantKind::Q1_0,
         QuantKind::Q2_0,
         QuantKind::Tq2_0,
+        QuantKind::Nvfp4,
     ];
 
     /// A kind ggml defines only as the activation side of an integer dot
@@ -315,6 +323,7 @@ impl QuantKind {
             QuantKind::Q1_0 => "Q1_0",
             QuantKind::Q2_0 => "Q2_0",
             QuantKind::Tq2_0 => "TQ2_0",
+            QuantKind::Nvfp4 => "NVFP4",
         }
     }
 }
@@ -380,6 +389,7 @@ pub fn quant_kind_for(dtype: GgmlType) -> Option<QuantKind> {
         GgmlType::Q1_0 => Some(QuantKind::Q1_0),
         GgmlType::Q2_0 => Some(QuantKind::Q2_0),
         GgmlType::TQ2_0 => Some(QuantKind::Tq2_0),
+        GgmlType::NVFP4 => Some(QuantKind::Nvfp4),
         _ => None,
     }
 }
@@ -450,6 +460,7 @@ pub(crate) fn q8_row_dot(kind: QuantKind) -> Option<Q8RowDot> {
         QuantKind::Ptq1_0 => Some(frink_quant::ternary::dot_ptq1_0_q8),
         QuantKind::Q1_0 => Some(frink_quant::low_bit::dot_q1_0_q8),
         QuantKind::Q2_0 => Some(frink_quant::low_bit::dot_q2_0_q8),
+        QuantKind::Nvfp4 => Some(frink_quant::nvfp4::dot_nvfp4_q8),
         _ => None,
     }
 }
@@ -582,7 +593,7 @@ pub fn vulkan_dense_enabled() -> bool {
 }
 
 /// Whether CPU matmuls quantize their activations to the weight kind's
-/// ggml `vec_dot_type` (Q8_0 for Q8_0, Q4_0, Q5_0, IQ4_NL, MXFP4, Q1_0 and Q2_0;
+/// ggml `vec_dot_type` (Q8_0 for Q8_0, Q4_0, Q5_0, IQ4_NL, MXFP4, NVFP4, Q1_0 and Q2_0;
 /// Q8_1-style for Q4_1 and Q5_1; Q8_K for the K-quants, the IQ grids and
 /// TQ1_0 and TQ2_0) and run the integer `vec_dot`, as ggml's CPU backend always
 /// does. Q8_0, Q4_0 and the K-quants also lazy-repack into their
@@ -835,6 +846,14 @@ pub enum WeightMatrix {
         base: Box<WeightMatrix>,
         fold: std::sync::Arc<hadamard::HadamardFold>,
     },
+    /// A weight whose file holds a factor for its product, `<tensor>.scale`
+    /// (see [`scaled`]): the innermost wrapper, so a fold transforms the
+    /// input before it and an adapter's delta is added after it, unscaled,
+    /// as `build_lora_mm` orders them.
+    Scaled {
+        base: Box<WeightMatrix>,
+        scale: f32,
+    },
 }
 
 impl WeightMatrix {
@@ -926,9 +945,9 @@ impl WeightMatrix {
     pub fn bytes_len(&self) -> usize {
         match self {
             WeightMatrix::Quantized { data, .. } => data.len(),
-            WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => {
-                base.bytes_len()
-            }
+            WeightMatrix::Adapted { base, .. }
+            | WeightMatrix::Folded { base, .. }
+            | WeightMatrix::Scaled { base, .. } => base.bytes_len(),
             _ => 0,
         }
     }
@@ -943,6 +962,10 @@ impl WeightMatrix {
             (WeightMatrix::Quantized { data: a, .. }, WeightMatrix::Quantized { data: b, .. }) => {
                 a.as_slice() == b.as_slice()
             }
+            (
+                WeightMatrix::Scaled { base: a, scale: s },
+                WeightMatrix::Scaled { base: b, scale: t },
+            ) => s == t && a.bytes_eq(b),
             _ => false,
         }
     }
@@ -952,7 +975,9 @@ impl WeightMatrix {
             WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t.rows(),
             WeightMatrix::Quantized { rows, .. } => *rows,
             WeightMatrix::Mxfp4 { rows, .. } => *rows,
-            WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => base.rows(),
+            WeightMatrix::Adapted { base, .. }
+            | WeightMatrix::Folded { base, .. }
+            | WeightMatrix::Scaled { base, .. } => base.rows(),
         }
     }
 
@@ -963,9 +988,9 @@ impl WeightMatrix {
         match self {
             WeightMatrix::Quantized { kind, .. } => Some(*kind),
             WeightMatrix::F32(_) | WeightMatrix::Bf16(_) | WeightMatrix::Mxfp4 { .. } => None,
-            WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => {
-                base.quant_kind()
-            }
+            WeightMatrix::Adapted { base, .. }
+            | WeightMatrix::Folded { base, .. }
+            | WeightMatrix::Scaled { base, .. } => base.quant_kind(),
         }
     }
 
@@ -995,7 +1020,9 @@ impl WeightMatrix {
             WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t.cols(),
             WeightMatrix::Quantized { cols, .. } => *cols,
             WeightMatrix::Mxfp4 { cols, .. } => *cols,
-            WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => base.cols(),
+            WeightMatrix::Adapted { base, .. }
+            | WeightMatrix::Folded { base, .. }
+            | WeightMatrix::Scaled { base, .. } => base.cols(),
         }
     }
 
@@ -1083,6 +1110,10 @@ impl WeightMatrix {
             QuantKind::Tq2_0 => {
                 (cols / frink_quant::low_bit::TQ2_0_BLOCK_ELEMS)
                     * frink_quant::low_bit::TQ2_0_BLOCK_BYTES
+            }
+            QuantKind::Nvfp4 => {
+                (cols / frink_quant::nvfp4::NVFP4_BLOCK_ELEMS)
+                    * frink_quant::nvfp4::NVFP4_BLOCK_BYTES
             }
         }
     }
@@ -1314,6 +1345,7 @@ impl WeightMatrix {
             QuantKind::Q1_0 => low_bit::dot_codes_f32(row, LowBit::Q1_0, x),
             QuantKind::Q2_0 => low_bit::dot_codes_f32(row, LowBit::Q2_0, x),
             QuantKind::Tq2_0 => low_bit::dot_codes_f32(row, LowBit::Tq2_0, x),
+            QuantKind::Nvfp4 => frink_quant::nvfp4::dot_nvfp4_f32(row, x),
         }
     }
 
@@ -1351,6 +1383,7 @@ impl WeightMatrix {
             QuantKind::Q1_0 => low_bit::dequant_codes(bytes, LowBit::Q1_0),
             QuantKind::Q2_0 => low_bit::dequant_codes(bytes, LowBit::Q2_0),
             QuantKind::Tq2_0 => low_bit::dequant_codes(bytes, LowBit::Tq2_0),
+            QuantKind::Nvfp4 => frink_quant::nvfp4::dequant_nvfp4(bytes),
         };
         out.expect("row byte length is block-aligned by construction (block_bytes_per_row)")
     }
@@ -1403,6 +1436,11 @@ impl WeightMatrix {
                 }
                 row
             }
+            WeightMatrix::Scaled { base, scale } => {
+                let mut row = base.dequant_row(r);
+                scaled::scale_output(&mut row, *scale);
+                row
+            }
         }
     }
 
@@ -1422,12 +1460,13 @@ impl WeightMatrix {
     /// of one launch each.
     #[cfg(feature = "metal")]
     pub fn mul_mm_sg_launch(&self) -> Option<frink_metal::gpu::MulMmSgLaunch<'_>> {
+        let (base, scale) = self.scale_parts();
         let WeightMatrix::Quantized {
             data,
             rows,
             cols,
             kind,
-        } = self
+        } = base
         else {
             return None;
         };
@@ -1442,6 +1481,7 @@ impl WeightMatrix {
             fn_name,
             block_bytes,
             block_elems,
+            scale,
         })
     }
 
@@ -1520,7 +1560,7 @@ impl WeightMatrix {
     /// `false` and keeps the per-position path.
     #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub fn prefers_gpu_batch(&self) -> bool {
-        let WeightMatrix::Quantized { kind, .. } = self.base() else {
+        let WeightMatrix::Quantized { kind, .. } = self.base().scale_parts().0 else {
             return true;
         };
         // Derived from `frink_cuda::mul_mm::KINDS`, which since #405
@@ -1559,6 +1599,9 @@ impl WeightMatrix {
         }
         if let WeightMatrix::Folded { base, fold } = self {
             return base.apply(&fold.transform_input(x));
+        }
+        if let WeightMatrix::Scaled { base, scale } = self {
+            return scaled::scale_owned(base.apply(x), *scale);
         }
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
@@ -1958,6 +2001,10 @@ impl WeightMatrix {
         batch_size: usize,
         shared: Option<&BatchActs>,
     ) -> Vec<f32> {
+        if let WeightMatrix::Scaled { base, scale } = self {
+            let out = base.apply_batch_routed(x_batch, batch_size, shared);
+            return scaled::scale_owned(out, *scale);
+        }
         if let WeightMatrix::F32(t) | WeightMatrix::Bf16(t) = self {
             assert_eq!(
                 x_batch.len(),
@@ -2100,6 +2147,9 @@ impl WeightMatrix {
                 out
             }
             WeightMatrix::Folded { base, fold } => base.apply_cpu_inner(&fold.transform_input(x)),
+            WeightMatrix::Scaled { base, scale } => {
+                scaled::scale_owned(base.apply_cpu_inner(x), *scale)
+            }
         }
     }
 
@@ -2110,6 +2160,9 @@ impl WeightMatrix {
     /// gate and up projections are the widest matvecs in a decode step,
     /// so they are the ones the scheduler rule is deciding about.
     pub fn apply_cpu_q8(&self, act: &frink_quant::Q8Activations) -> Option<Vec<f32>> {
+        if let WeightMatrix::Scaled { base, scale } = self {
+            return Some(scaled::scale_owned(base.apply_cpu_q8(act)?, *scale));
+        }
         crate::par::with_op_work(self.rows(), self.cols(), || self.apply_cpu_q8_inner(act))
     }
 
@@ -2326,6 +2379,10 @@ impl WeightMatrix {
             // f32 batch itself.
             return base.quantize_batch_acts(x_batch, batch_size);
         }
+        if let WeightMatrix::Scaled { base, .. } = self {
+            // The scale is the product's; the base reads the same batch.
+            return base.quantize_batch_acts(x_batch, batch_size);
+        }
         if let WeightMatrix::Folded { .. } = self {
             // The base consumes the TRANSFORMED batch, which no sibling
             // matrix shares unless it shares the fold; `apply_batch`
@@ -2507,6 +2564,10 @@ impl WeightMatrix {
         if let WeightMatrix::Folded { base, fold } = self {
             let transformed = fold.transform_rows(x_batch, batch_size);
             return base.apply_batch_as(&transformed, batch_size, None, routed);
+        }
+        if let WeightMatrix::Scaled { base, scale } = self {
+            let out = base.apply_batch_as(x_batch, batch_size, shared, routed);
+            return scaled::scale_owned(out, *scale);
         }
 
         #[cfg(feature = "metal")]
@@ -3389,7 +3450,9 @@ impl WeightMatrix {
                 });
                 out
             }
-            WeightMatrix::Adapted { .. } | WeightMatrix::Folded { .. } => {
+            WeightMatrix::Adapted { .. }
+            | WeightMatrix::Folded { .. }
+            | WeightMatrix::Scaled { .. } => {
                 unreachable!("handled before dispatch")
             }
         }
@@ -3404,7 +3467,9 @@ impl WeightMatrix {
             WeightMatrix::Quantized { data, .. } => data.len(),
             WeightMatrix::Mxfp4 { packed, scale, .. } => packed.len() + scale.len(),
             WeightMatrix::Adapted { base, lora } => base.resident_bytes() + lora.resident_bytes(),
-            WeightMatrix::Folded { base, .. } => base.resident_bytes(),
+            WeightMatrix::Folded { base, .. } | WeightMatrix::Scaled { base, .. } => {
+                base.resident_bytes()
+            }
         }
     }
 
@@ -3451,6 +3516,9 @@ impl WeightMatrix {
                 }
             }
             return base.apply_gpu(&fold.transform_input(x));
+        }
+        if let WeightMatrix::Scaled { base, scale } = self {
+            return Some(scaled::scale_owned(base.apply_gpu(x)?, *scale));
         }
 
         // F32 stays on CPU in apply_gpu: a lone small router matvec is
@@ -3624,6 +3692,18 @@ impl WeightMatrix {
         if mats.iter().any(|m| m.hadamard_fold().is_some()) {
             return None;
         }
+        if mats.iter().any(|m| m.scale_parts().1.is_some()) {
+            // As the adapters above: the bases launch together, and each
+            // output is on the host to be scaled.
+            let bases: Vec<&WeightMatrix> = mats.iter().map(|m| m.scale_parts().0).collect();
+            let mut outs = Self::apply_gpu_multi_folded(&bases, x, fold)?;
+            for (m, out) in mats.iter().zip(&mut outs) {
+                if let Some(scale) = m.scale_parts().1 {
+                    scaled::scale_output(out, scale);
+                }
+            }
+            return Some(outs);
+        }
 
         // Try CUDA first if enabled.
         #[cfg(any(feature = "cuda", feature = "rocm"))]
@@ -3684,6 +3764,7 @@ impl WeightMatrix {
                     rows: *rows,
                     row_bytes: *row_bytes,
                     rows_per_tg,
+                    scale: None,
                 });
             }
             match frink_metal::gpu::launch_matvec_fused_folded(
@@ -3750,19 +3831,17 @@ impl WeightMatrix {
         {
             if metal_dense_enabled() {
                 fn metal_launch(m: &WeightMatrix) -> Option<frink_metal::gpu::MatvecLaunch<'_>> {
+                    // Through the fold, which travels as a plan beside
+                    // the launch rather than as a transformed vector.
+                    // `base()` unwraps a LoRA only, deliberately: an
+                    // adapter is arithmetic this kernel cannot do.
+                    let (base, scale) = m.launch_parts().0.scale_parts();
                     let WeightMatrix::Quantized {
                         data,
                         rows,
                         cols: _,
                         kind,
-                        // Through the fold, which travels as a plan beside
-                        // the launch rather than as a transformed vector.
-                        // `base()` unwraps a LoRA only, deliberately: an
-                        // adapter is arithmetic this kernel cannot do.
-                    } = (match m {
-                        WeightMatrix::Folded { base, .. } => base.as_ref(),
-                        other => other,
-                    })
+                    } = base
                     else {
                         return None;
                     };
@@ -3787,6 +3866,7 @@ impl WeightMatrix {
                         rows: *rows,
                         row_bytes,
                         rows_per_tg,
+                        scale,
                     })
                 }
                 // A folded FFN reads TWO rotated activations: `x`
@@ -3864,6 +3944,10 @@ impl WeightMatrix {
             // reps each, which is why `apply_gpu_batch` takes no fold.
             let transformed = fold.transform_rows(x_batch, batch_size);
             return base.apply_gpu_batch(&transformed, batch_size);
+        }
+        if let WeightMatrix::Scaled { base, scale } = self {
+            let out = base.apply_gpu_batch(x_batch, batch_size)?;
+            return Some(scaled::scale_owned(out, *scale));
         }
         let WeightMatrix::Quantized {
             data,
@@ -3973,6 +4057,7 @@ impl WeightMatrix {
             rows: *rows,
             row_bytes,
             rows_per_tg,
+            scale: None,
         };
         match frink_metal::gpu::launch_matvec_batch(&launch, x_batch, batch_size) {
             Ok(out) => Some(out),
@@ -5591,7 +5676,7 @@ pub(crate) mod tests {
         names.dedup();
         assert_eq!(names.len(), total, "QuantKind::ALL has a duplicate");
         assert_eq!(
-            total, 26,
+            total, 27,
             "a QuantKind variant was added without updating ALL"
         );
     }

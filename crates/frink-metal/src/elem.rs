@@ -471,12 +471,24 @@ pub(crate) fn encode_scale(
     a: f32,
     n: u32,
 ) -> Result<(), MetalError> {
+    encode_scale_at(encoder, device, y, 0, a, n)
+}
+
+/// [`encode_scale`] from byte `offset` of `y`.
+pub(crate) fn encode_scale_at(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    y: &ProtocolObject<dyn MTLBuffer>,
+    offset: usize,
+    a: f32,
+    n: u32,
+) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, AXPY_KERNEL_SRC, "scale_f32")?;
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: `y` outlives the caller's command buffer; the two
     // constants are copied by `setBytes`.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(y), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(y), offset, 0);
         let mut a_f = a;
         encoder.setBytes_length_atIndex(
             NonNull::new(&mut a_f as *mut f32 as *mut _).unwrap(),

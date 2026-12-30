@@ -80,7 +80,7 @@ test("builds in folders are listed whole, and helpers in folders are not", () =>
     file("MTP/mtp-M-Q8_0.gguf", 2),
     file("MTP/M-Q8_0.gguf", 2),
     file("mmproj/M-F16.gguf", 1),
-    file("NVFP4/model.gguf", 20),
+    file("PQ2_0/model.gguf", 20),
     file("Q5_K_M/model.gguf", 25),
     file("Q6_K/model.gguf", 28),
     file("plain/other.gguf", 40),
@@ -100,7 +100,7 @@ test("builds in folders are listed whole, and helpers in folders are not", () =>
     "UD-Q4_K_M/M-UD-Q4_K_M-00001-of-00002.gguf",
     "UD-Q4_K_M/M-UD-Q4_K_M-00002-of-00002.gguf",
   ]);
-  assert.deepEqual([files.draft, files.unread], ["MTP", ["NVFP4"]]);
+  assert.deepEqual([files.draft, files.unread], ["MTP", ["PQ2_0"]]);
 });
 
 test("a build is here by what the server says of it, or by its name", () => {
@@ -156,8 +156,8 @@ test("a repo that is known by its draft is not judged by it", () => {
     file("M-9B-NVFP4.gguf", 5),
     file("M-9B-mmproj-Q8_0.gguf", 0.6),
   ]);
-  assert.deepEqual(files.quants.map((q) => q.name), ["Q1_0", "PTQ1_0", "TQ2_0", "Q2_0"]);
-  assert.deepEqual([files.draft, files.unread], ["DFlash 2", ["PQ2_0", "NVFP4"]]);
+  assert.deepEqual(files.quants.map((q) => q.name), ["Q1_0", "PTQ1_0", "TQ2_0", "Q2_0", "NVFP4"]);
+  assert.deepEqual([files.draft, files.unread], ["DFlash 2", ["PQ2_0"]]);
 });
 
 test("the best build is the finest that fits, up to 8 bits", () => {

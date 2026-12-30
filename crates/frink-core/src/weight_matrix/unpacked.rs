@@ -11,7 +11,7 @@
 
 use frink_quant::ggml_q8_0_mul_mat;
 
-use super::{cpu_int_dot_enabled, q8k_row_dot, Q8KRowDot, WeightMatrix};
+use super::{cpu_int_dot_enabled, q8k_row_dot, scaled, Q8KRowDot, WeightMatrix};
 use crate::{ggml_bf16, ggml_f32, QuantKind};
 
 /// The `vec_dot` of a K-quant that [`WeightMatrix::apply`] interleaves,
@@ -57,6 +57,9 @@ impl WeightMatrix {
                     }
                     None => self.apply_cpu(x),
                 }
+            }
+            WeightMatrix::Scaled { base, scale } => {
+                scaled::scale_owned(base.apply_unpacked(x, n), *scale)
             }
             _ => self.apply_cpu(x),
         }

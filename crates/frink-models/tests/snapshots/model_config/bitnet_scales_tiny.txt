@@ -116,4 +116,42 @@ cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, f
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
 cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (2, 8, 8)
-decoder: REFUSED: architecture 'bitnet' requires unimplemented feature: per-tensor weight scales (15 tensor(s): blk.0.attn_k.scale, blk.0.attn_q.scale, blk.0.attn_v.scale, blk.0.ffn_gate.scale, … (+11 more)): llama.cpp multiplies each projection's output by its `.scale` / `.input_scale` companion (`build_lora_mm`, llama-graph.cpp:1492-1494), which frink does not apply; running the file without them would put every scaled projection at the wrong magnitude. Re-export without per-tensor scales (the current BitNet converter folds them into the weights)
+decoder: LOADED
+dec.embedding: 48x32 F32 None
+dec.final_norm: Rms(len=32 sum=1.1728490083478391 fnv=34a7378d22bf01ef)
+dec.output_head: 48x32 F32 None
+dec.lora_adapters: 0
+dec.layers: 3
+dec.layer[0].attn.q_proj: 32x32 F32 None * 2.0
+dec.layer[0].attn.k_proj: 16x32 F32 None * 2.0
+dec.layer[0].attn.v_proj: 16x32 F32 None * 2.0
+dec.layer[0].attn.o_proj: 32x32 F32 None * 2.0
+dec.layer[0].attn.norm_weight: Rms(len=32 sum=2.6805405085906386 fnv=8315af0b2d02d86d)
+dec.layer[0].attn.attn_sub_norm: len=32 sum=44.7305144071579 fnv=4e9a5662a773e11c
+dec.layer[0].moe.router: 1x32 F32 None
+dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None * 2.0 up 48x32 F32 None * 2.0 down 32x48 F32 None * 2.0])
+dec.layer[0].moe.norm_weight: Rms(len=32 sum=0.5011127681937069 fnv=ce5223b923aa9e87)
+dec.layer[0].moe.ffn_sub_norm: len=48 sum=70.0605360865593 fnv=7a7c399909c1468b
+dec.layer[0].moe.activation_counts: len=1
+dec.layer[1].attn.q_proj: 32x32 F32 None * 2.0
+dec.layer[1].attn.k_proj: 16x32 F32 None * 2.0
+dec.layer[1].attn.v_proj: 16x32 F32 None * 2.0
+dec.layer[1].attn.o_proj: 32x32 F32 None * 2.0
+dec.layer[1].attn.norm_weight: Rms(len=32 sum=0.5510233087697998 fnv=e88e73d6c83b1351)
+dec.layer[1].attn.attn_sub_norm: len=32 sum=52.562015414237976 fnv=1ef895402b3d04e3
+dec.layer[1].moe.router: 1x32 F32 None
+dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None * 2.0 up 48x32 F32 None * 2.0 down 32x48 F32 None * 2.0])
+dec.layer[1].moe.norm_weight: Rms(len=32 sum=-0.7916095480322838 fnv=6398aebcba6bc6f7)
+dec.layer[1].moe.ffn_sub_norm: len=48 sum=70.56087304651737 fnv=5df92a4d92c1bf12
+dec.layer[1].moe.activation_counts: len=1
+dec.layer[2].attn.q_proj: 32x32 F32 None * 2.0
+dec.layer[2].attn.k_proj: 16x32 F32 None * 2.0
+dec.layer[2].attn.v_proj: 16x32 F32 None * 2.0
+dec.layer[2].attn.o_proj: 32x32 F32 None * 2.0
+dec.layer[2].attn.norm_weight: Rms(len=32 sum=2.4617117940215394 fnv=41fcaee242572ae1)
+dec.layer[2].attn.attn_sub_norm: len=32 sum=47.67103689908981 fnv=f2963a9e3f3b4814
+dec.layer[2].moe.router: 1x32 F32 None
+dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None * 2.0 up 48x32 F32 None * 2.0 down 32x48 F32 None * 2.0])
+dec.layer[2].moe.norm_weight: Rms(len=32 sum=0.7166629713028669 fnv=9ba4dce11314b574)
+dec.layer[2].moe.ffn_sub_norm: len=48 sum=71.02086526155472 fnv=5c4fc517cfa8766e
+dec.layer[2].moe.activation_counts: len=1

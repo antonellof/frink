@@ -120,13 +120,7 @@ impl FusedProjections {
 /// quantized weight as a sub-range of its bytes (zero-copy when
 /// mapped), an f32 one copied. Anything else is `None`.
 fn split_rows(m: &WeightMatrix, start: usize, n: usize) -> Option<WeightMatrix> {
-    if let Some(part) = slice_quantized_rows(m, start, n) {
-        return Some(part);
-    }
-    let t = m.f32_rows()?;
-    let cols = t.shape[1];
-    let data = t.data.get(start * cols..(start + n) * cols)?.to_vec();
-    Some(m.plain_float_like(frink_core::Tensor::new(data, vec![n, cols])))
+    slice_quantized_rows(m, start, n).or_else(|| m.plain_float_rows(start, n))
 }
 
 #[cfg(test)]

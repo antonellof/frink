@@ -11,6 +11,7 @@ use frink_gguf::{GgmlType, GgufError, MmapHandle, TensorInfo, TensorSource};
 use std::sync::Arc;
 
 use super::LoadError;
+use crate::weight_scales::WeightScales;
 
 pub(crate) fn find_info<'a>(
     file: &'a impl TensorSource,
@@ -48,6 +49,9 @@ pub(crate) fn slice_quantized_rows(
         let mut part = slice_quantized_rows(base, start, n)?;
         part.fold_hadamard(fold.clone());
         return Some(part);
+    }
+    if let (base, Some(_)) = m.scale_parts() {
+        return slice_quantized_rows(base, start, n).map(|part| m.scaled_like(part));
     }
     let WeightMatrix::Quantized {
         data,
@@ -218,7 +222,7 @@ pub(crate) fn load_mode() -> Result<LoadMode, LoadError> {
 /// Metal aliases them (`frink_metal::weight_mmap`). Every loader that
 /// builds a `WeightBytes::Mapped` matrix from a GGUF goes through here; a
 /// tensor it misses is copied to the GPU on first use.
-pub(crate) fn resident_range(
+fn resident_range(
     file: &impl TensorSource,
     name: &str,
 ) -> Result<(Arc<MmapHandle>, std::ops::Range<usize>), LoadError> {
@@ -230,7 +234,8 @@ pub(crate) fn resident_range(
     Ok((mmap, range))
 }
 
-/// Loads a 2D weight matrix, keeping Q8_0/Q4_0 tensors quantized (raw
+/// Loads a 2D weight matrix and its `.scale`
+/// (`crate::weight_scales`), keeping Q8_0/Q4_0 tensors quantized (raw
 /// bytes copied out, never dequantized) and only expanding truly F32
 /// tensors. This is the memory- and bandwidth-saving path: for a
 /// multi-billion-parameter checkpoint the difference between this and
@@ -293,29 +298,31 @@ pub(super) fn load_weight_matrix_unfolded(
     // is. They differ exactly in the 1-D case above, and the `Tensor`
     // must carry the matrix shape or `apply` reads it as a vector.
     let shape = vec![rows, cols];
+    let scales = WeightScales::read(file, name, info.dtype, 1)?;
 
-    match info.dtype {
+    let m = match info.dtype {
         // The plain floats are widened to an owned f32 Tensor. BF16
         // keeps its own variant: ggml's CPU product rounds the
         // activations of a BF16 weight to bf16 and not those of an F32
         // or F16 one (`vec_dot_type`, #726).
         GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 => {
             let data = load_f32_vec(file, name)?;
-            Ok(plain_float_matrix(info.dtype, Tensor::new(data, shape)))
+            plain_float_matrix(info.dtype, Tensor::new(data, shape))
         }
         other => match quant_kind_for(other) {
             Some(kind) => {
                 let (mmap, range) = resident_range(file, name)?;
-                Ok(WeightMatrix::Quantized {
+                WeightMatrix::Quantized {
                     data: WeightBytes::Mapped { mmap, range },
                     rows,
                     cols,
                     kind,
-                })
+                }
             }
-            None => Err(LoadError::UnsupportedDtype(name.to_string(), other)),
+            None => return Err(LoadError::UnsupportedDtype(name.to_string(), other)),
         },
-    }
+    };
+    Ok(scales.on(0, m))
 }
 
 /// Splits a packed 3D MoE expert tensor `blk.N.ffn_{gate,up,down}_exps.weight`
@@ -323,7 +330,8 @@ pub(super) fn load_weight_matrix_unfolded(
 /// slicing raw bytes directly (quantized tensors stay quantized; block
 /// boundaries never cross expert boundaries since `in_dim` is a whole
 /// number of quantization blocks). Matches llama.cpp/ik_llama.cpp layout
-/// confirmed on real OLMoE and Qwen2-MoE GGUF checkpoints.
+/// confirmed on real OLMoE and Qwen2-MoE GGUF checkpoints. Each expert
+/// takes its own `.scale` with it.
 pub(crate) fn split_expert_tensor(
     file: &impl TensorSource,
     name: &str,
@@ -345,6 +353,7 @@ pub(crate) fn split_expert_tensor(
         ));
     }
     let raw = file.tensor_bytes(name)?;
+    let scales = WeightScales::read(file, name, info.dtype, n_experts)?;
 
     match info.dtype {
         GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 => {
@@ -352,13 +361,9 @@ pub(crate) fn split_expert_tensor(
             let per_expert = out_dim * in_dim;
             Ok((0..n_experts)
                 .map(|e| {
-                    plain_float_matrix(
-                        info.dtype,
-                        Tensor::new(
-                            all[e * per_expert..(e + 1) * per_expert].to_vec(),
-                            vec![out_dim, in_dim],
-                        ),
-                    )
+                    let part = all[e * per_expert..(e + 1) * per_expert].to_vec();
+                    let part = Tensor::new(part, vec![out_dim, in_dim]);
+                    scales.on(e, plain_float_matrix(info.dtype, part))
                 })
                 .collect())
         }
@@ -367,15 +372,18 @@ pub(crate) fn split_expert_tensor(
                 let (mmap, full_range) = resident_range(file, name)?;
                 let bytes_per_expert = raw.len() / n_experts;
                 Ok((0..n_experts)
-                    .map(|e| WeightMatrix::Quantized {
-                        data: WeightBytes::Mapped {
-                            mmap: Arc::clone(&mmap),
-                            range: (full_range.start + e * bytes_per_expert)
-                                ..(full_range.start + (e + 1) * bytes_per_expert),
-                        },
-                        rows: out_dim,
-                        cols: in_dim,
-                        kind,
+                    .map(|e| {
+                        let part = WeightMatrix::Quantized {
+                            data: WeightBytes::Mapped {
+                                mmap: Arc::clone(&mmap),
+                                range: (full_range.start + e * bytes_per_expert)
+                                    ..(full_range.start + (e + 1) * bytes_per_expert),
+                            },
+                            rows: out_dim,
+                            cols: in_dim,
+                            kind,
+                        };
+                        scales.on(e, part)
                     })
                     .collect())
             }

@@ -69,11 +69,11 @@ pub(crate) fn mix(blocks: &[Vec<f32>], cur: &[f32], queries: &[f32], n_embd: usi
 /// ([`ggml_f32::mul_mat_col`], [`ggml_bf16::mul_mat_col`]); any other
 /// through its own kernel.
 pub(crate) fn f32_mul_mat(w: &WeightMatrix, x: &[f32], batch: usize) -> Vec<f32> {
-    match w {
+    w.scaled_product(|w| match w {
         WeightMatrix::F32(t) => ggml_f32::mul_mat_col(&t.data, t.cols(), x, batch),
         WeightMatrix::Bf16(t) => ggml_bf16::mul_mat_col(&t.data, t.cols(), x, batch),
         _ => w.apply(x),
-    }
+    })
 }
 
 /// `clip` (`:164-172`): each `width`-wide row times its optional

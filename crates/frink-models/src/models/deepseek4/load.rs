@@ -5,7 +5,6 @@
 use frink_core::attention::Yarn;
 use frink_core::ggml_f32::contracted;
 use frink_core::kv_store::KvDtype;
-use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_gguf::{GgmlType, GgufValue, ShardedGguf, TensorSource};
 use frink_moe::{ExpertWeights, GatingFunction, WeightNorm};
@@ -457,24 +456,15 @@ fn split_rows(arch: &str, m: &WeightMatrix, parts: usize) -> Result<Vec<WeightMa
     let n = m.rows() / parts;
     (0..parts)
         .map(|g| {
-            let dense = |t: &Tensor| {
-                let cols = t.cols();
-                Tensor::new(
-                    t.data[g * n * cols..(g + 1) * n * cols].to_vec(),
-                    vec![n, cols],
-                )
-            };
-            match m {
-                WeightMatrix::F32(t) => Ok(WeightMatrix::F32(dense(t))),
-                WeightMatrix::Bf16(t) => Ok(WeightMatrix::Bf16(dense(t))),
-                _ => slice_quantized_rows(m, g * n, n).ok_or_else(|| {
+            slice_quantized_rows(m, g * n, n)
+                .or_else(|| m.plain_float_rows(g * n, n))
+                .ok_or_else(|| {
                     refuse(
                         arch,
                         "`attn_output_a` is stored in a type whose rows cannot be split into \
                         head groups",
                     )
-                }),
-            }
+                })
         })
         .collect()
 }
@@ -607,7 +597,6 @@ pub(in crate::models) fn load_moe(
             norm_weight: NormOp::None,
             exp_probs_bias,
             ffn_sub_norm: None,
-            down_scale: None,
             dense_bias: None,
             exps_norm: None,
             latent: None,

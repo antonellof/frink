@@ -10,7 +10,18 @@ pub struct MoeExpertLaunch<'a> {
     pub weight: f32,
 }
 
+impl MoeExpertLaunch<'_> {
+    /// Whether a matrix of this expert has a [`MatvecLaunch::scale`],
+    /// which the Q4_0 top-k kernels do not take.
+    pub(crate) fn scaled(&self) -> bool {
+        [&self.gate, &self.up, &self.down]
+            .iter()
+            .any(|m| m.scale.is_some())
+    }
+}
+
 /// Contiguous packed expert tensors for llama-style `mul_mv_id` MoE.
+#[derive(Clone, Copy)]
 pub struct MoePackedQ4<'a> {
     pub gate: &'a [u8],
     pub up: &'a [u8],
@@ -30,6 +41,17 @@ pub struct MoePackedQ4<'a> {
     pub gate_kind: &'static str,
     pub up_kind: &'static str,
     pub down_kind: &'static str,
+    pub scales: PlaneScales<'a>,
+}
+
+/// What each expert's products are multiplied by (`<tensor>.scale`), one
+/// value an expert of the plane, or `None` for a plane without scales.
+/// At most [`crate::moe_matmul::MAX_SCALED_EXPERTS`].
+#[derive(Clone, Copy, Default)]
+pub struct PlaneScales<'a> {
+    pub gate: Option<&'a [f32]>,
+    pub up: Option<&'a [f32]>,
+    pub down: Option<&'a [f32]>,
 }
 
 /// Routed-expert FFN description for one fused-prefill-stack layer
@@ -691,6 +713,9 @@ pub(crate) fn encode_q4_0_moe_gate_up_id(
         x_stride,
         n_slots,
     )?;
+    for (plane, out) in [(Plane::Gate, gate_buf), (Plane::Up, up_buf)] {
+        encode_plane_scale(encoder, device, packed, plane, out, ids, n_slots)?;
+    }
     Ok(())
 }
 
@@ -723,6 +748,15 @@ pub(crate) fn encode_moe_down_id_planes(
         top_k,
         packed.down_stride as u32,
         1,
+        top_k as usize,
+    )?;
+    encode_plane_scale(
+        encoder,
+        device,
+        packed,
+        Plane::Down,
+        expert_out_buf,
+        ids,
         top_k as usize,
     )
 }

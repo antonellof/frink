@@ -191,7 +191,7 @@ split_kv_head_dim_graphs.rs:MIMO2_NOVSCALE_GOLDEN logits $F/mimo2_novscale_tiny.
 stablelm_graphs.rs:STABLELM_GOLDEN logits $F/stablelm_tiny.gguf @GRAPH
 stablelm_graphs.rs:STABLELM_PARALLEL_GOLDEN logits $F/stablelm_parallel_tiny.gguf @GRAPH
 sub_norm_graphs.rs:BITNET_GOLDEN logits $F/bitnet_tiny.gguf @GRAPH
-sub_norm_graphs.rs:BITNET_SCALES_GOLDEN_HEAD logits $F/bitnet_scales_tiny.gguf @GRAPH
+sub_norm_graphs.rs:BITNET_SCALES_GOLDEN logits $F/bitnet_scales_tiny.gguf @GRAPH
 ungated_ffn_graphs.rs:ARCEE_GOLDEN logits $F/arcee_tiny.gguf @GRAPH
 window_array_graphs.rs:EXAONE_MOE_MTP_GOLDEN logits $F/exaone_moe_mtp_tiny.gguf @GRAPH
 window_array_graphs.rs:MELLUM_GOLDEN logits $F/mellum_tiny.gguf @GRAPH
@@ -260,6 +260,9 @@ fixtures/decode_steps/nemochonk_logit.txt decode REF_DECODE_STEPS=32 $F/nemochon
 fixtures/decode_steps/nemochonk_logit_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/nemochonk_logit_tiny.gguf @LONG
 fixtures/decode_steps/llama_q1_0.txt decode REF_DECODE_STEPS=32 $F/llama_q1_0_tiny.gguf @GRAPH
 fixtures/decode_steps/llama_q2_0.txt decode REF_DECODE_STEPS=32 $F/llama_q2_0_tiny.gguf @GRAPH
+fixtures/decode_steps/llama_nvfp4.txt decode REF_DECODE_STEPS=32 $F/llama_nvfp4_tiny.gguf @GRAPH
+fixtures/decode_steps/llama_nvfp4_tied.txt decode REF_DECODE_STEPS=32 $F/llama_nvfp4_tied_tiny.gguf @GRAPH
+fixtures/decode_steps/llama_nvfp4_moe.txt decode REF_DECODE_STEPS=32 $F/llama_nvfp4_moe_tiny.gguf @GRAPH
 fixtures/decode_steps/llama_tq2_0.txt decode REF_DECODE_STEPS=32 $F/llama_tq2_0_tiny.gguf @GRAPH
 fixtures/decode_steps/nemochonk_mxfp4.txt decode REF_DECODE_STEPS=32 $F/nemochonk_mxfp4_tiny.gguf 36 39 28 16 12 11
 fixtures/decode_steps/qwen4exp.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/qwen4exp_tiny.gguf @GRAPH

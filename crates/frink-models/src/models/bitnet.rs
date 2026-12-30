@@ -10,8 +10,8 @@
 //!   created at all, and a file carrying one is refused (#670). The row's
 //!   citation string predates the pin's line numbers and is kept as the
 //!   refusal text states it.
-//! - The per-tensor scale companions its converter can write are refused
-//!   by name (`crate::weight_scales`).
+//! - The per-tensor scales its converter used to write are applied
+//!   (`crate::weight_scales`).
 //!
 //! Evidence: `tests/sub_norm_graphs.rs`, against libllama.
 //!
@@ -37,9 +37,8 @@
 //! (`conversion/bitnet.py:19-20`), NEOX RoPE (llama-model.cpp:2625),
 //! plain SwiGLU, `1/sqrt(head_dim)`. Its optional per-projection
 //! `.scale` tensors (`:27-43`), which llama.cpp multiplies in and the
-//! current converter no longer writes, are REFUSED by name
-//! (`crate::weight_scales`) from a fixture that carries them and
-//! whose libllama logits differ from the unscaled file's (measured).
+//! current converter no longer writes, run as well
+//! (`crate::weight_scales`), on a fixture that carries them.
 
 use super::facts::{ArchFacts, NormFacts, TensorFacts};
 use super::ModelDef;

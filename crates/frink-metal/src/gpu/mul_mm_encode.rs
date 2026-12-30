@@ -170,7 +170,7 @@ pub(crate) fn encode_mul_mm_sg_f16(
             },
         );
     }
-    Ok(())
+    encode_product_scale(enc, device, l.scale, out_buf, 0, l.rows * batch_size)
 }
 
 /// The half-staged GEMM over f32 activations, whatever the batch.
@@ -218,7 +218,7 @@ pub(crate) fn encode_gemm_tiles(
             },
         );
     }
-    Ok(())
+    encode_product_scale(enc, device, l.scale, out_buf, 0, l.rows * batch_size)
 }
 
 /// Whole dense FFN for a batch of positions in **one** command buffer:
@@ -365,6 +365,8 @@ pub(super) fn launch_k_quant_mul_mm_sg(
         fn_name,
         block_bytes,
         block_elems,
+        // A caller of this one has the product on the host to scale.
+        scale: None,
     };
     let setup_us = t_setup.elapsed().as_micros();
 

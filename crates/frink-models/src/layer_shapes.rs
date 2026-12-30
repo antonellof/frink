@@ -903,7 +903,6 @@ pub(crate) fn load_non_gqa_attention(
         // No attention, no attention output to norm; the table row
         // that has these (`bitnet`) has a uniform GQA shape.
         attn_sub_norm: None,
-        o_scale: None,
         o_bias: None,
         shortconv,
         ssm,
@@ -1489,7 +1488,6 @@ mod tests {
             output_gate: None,
             sinks: None,
             attn_sub_norm: None,
-            o_scale: None,
             o_bias: None,
             shortconv: None,
             ssm: None,

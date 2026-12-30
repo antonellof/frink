@@ -235,6 +235,7 @@ fn metal_matvec_launch(kind: QuantKind) -> Option<MetalMatvecLaunchFn> {
         QuantKind::Q1_0 => Some(frink_metal::dq_mv::launch_q1_0_matvec),
         QuantKind::Q2_0 => Some(frink_metal::dq_mv::launch_q2_0_matvec),
         QuantKind::Tq2_0 => Some(frink_metal::dq_mv::launch_tq2_0_matvec),
+        QuantKind::Nvfp4 => Some(frink_metal::dq_mv::launch_nvfp4_matvec),
         QuantKind::Q8_1 => None,
     }
 }
@@ -271,7 +272,11 @@ pub(crate) fn cuda_matvec_launch(kind: QuantKind) -> Option<CudaMatvecLaunchFn> 
         QuantKind::IQ3S => Some(frink_cuda::gpu::launch_iq3_s_matvec),
         QuantKind::IQ1S => Some(frink_cuda::gpu::launch_iq1_s_matvec),
         QuantKind::IQ1M => Some(frink_cuda::gpu::launch_iq1_m_matvec),
-        QuantKind::Q8_1 | QuantKind::Q1_0 | QuantKind::Q2_0 | QuantKind::Tq2_0 => None,
+        QuantKind::Q8_1
+        | QuantKind::Q1_0
+        | QuantKind::Q2_0
+        | QuantKind::Tq2_0
+        | QuantKind::Nvfp4 => None,
     }
 }
 
@@ -305,7 +310,11 @@ fn vulkan_matvec_launch(kind: QuantKind) -> Option<VulkanMatvecLaunchFn> {
         QuantKind::IQ3S => Some(d::iq3_s_matvec),
         QuantKind::IQ1S => Some(d::iq1_s_matvec),
         QuantKind::IQ1M => Some(d::iq1_m_matvec),
-        QuantKind::Q8_1 | QuantKind::Q1_0 | QuantKind::Q2_0 | QuantKind::Tq2_0 => None,
+        QuantKind::Q8_1
+        | QuantKind::Q1_0
+        | QuantKind::Q2_0
+        | QuantKind::Tq2_0
+        | QuantKind::Nvfp4 => None,
     }
 }
 
@@ -448,8 +457,8 @@ impl BackendCaps for Vulkan {
 
     /// The kinds with a shader in `frink_vulkan::shaders`: the K-quants,
     /// the legacy 32-value kinds, the IQ kinds, MXFP4, TQ1_0 and PTQ1_0:
-    /// every weight kind but Q1_0, Q2_0 and TQ2_0, each run against its `frink_quant` scalar twin
-    /// on a real device.
+    /// every weight kind but Q1_0, Q2_0, TQ2_0 and NVFP4, each run
+    /// against its `frink_quant` scalar twin on a real device.
     ///
     /// Everything else must report `None` rather than something
     /// plausible. A capability table that over-claims is how a kind ends

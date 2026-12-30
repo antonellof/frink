@@ -166,7 +166,6 @@ impl Decoder {
                 output_gate: None,
                 sinks: None,
                 attn_sub_norm: None,
-                o_scale: None,
                 o_bias: None,
                 shortconv: None,
                 ssm: None,
@@ -209,7 +208,6 @@ impl Decoder {
             let moe = MoeWeights {
                 exp_probs_bias: None,
                 ffn_sub_norm: None,
-                down_scale: None,
                 exps_norm: None,
                 latent: None,
                 expert_norms: None,

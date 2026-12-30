@@ -245,6 +245,7 @@ mod tests {
                 gate_kind: "Q4_0",
                 up_kind: "Q4_0",
                 down_kind: "Q4_0",
+                scales: Default::default(),
             }
         };
         // Leaked so both planes outlive every cache that keys on them.

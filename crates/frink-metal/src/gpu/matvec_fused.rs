@@ -15,6 +15,10 @@ pub struct MatvecLaunch<'a> {
     pub row_bytes: usize,
     /// Output rows owned by one threadgroup (`1` = legacy; `2` = Q5_K; `4` = Q4_K/Q6_K).
     pub rows_per_tg: usize,
+    /// What the file multiplies the finished product by
+    /// (`<tensor>.scale`), or `None`. The encoders apply it, so whoever
+    /// binds these bytes has it.
+    pub scale: Option<f32>,
 }
 
 /// What runs over every output vector after the matvecs, in the same
@@ -58,6 +62,7 @@ pub fn launch_matvec_kind_with(
         rows,
         row_bytes,
         rows_per_tg,
+        scale: None,
     };
     Some(launch_matvec_fused_with(x, &[launch], epilogue).map(|mut outs| outs.pop().unwrap()))
 }

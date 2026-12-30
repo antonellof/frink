@@ -337,6 +337,13 @@ frink uses.
   Its AVX2 body dots the codes one too high and subtracts `bsums`, whose
   lanes are not the products' own, so its f32 lanes differ from a plain
   dot's though their total does not.
+- NVFP4 products add as each host's ggml does (#1093,
+  `frink_quant::nvfp4`): a block's four integer sums are exact, and NEON,
+  AVX2 and the generic C add them in f32 in three orders, held to libggml's
+  answers in the same files. A weight's `.scale` is multiplied into the
+  finished f32 product and not into the block scales, as `ggml_mul_mat_ext`
+  does on the CPU and ggml-metal in a kernel after the product. The two
+  round apart, so `WeightMatrix::Scaled` holds the factor beside the matrix.
 - That Q4_K GEMM has three x86 bodies at the pin, and all add in one
   order, so frink's one AVX2 kernel stands for each (#895, read in
   `arch/x86/repack.cpp`; only the AVX2 body was run). The AVX-512 body

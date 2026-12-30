@@ -62,18 +62,12 @@
 //! graph has one (`build_moe_ffn` has no such site), and the loader
 //! refuses the pair on a MoE layer by construction of the table.
 //!
-//! # What frink does NOT do that llama.cpp does on a BitNet file
+//! # The weight scales of an older export
 //!
 //! `bitnet.cpp:27-43` also create OPTIONAL per-tensor `blk.N.<proj>.scale`
-//! tensors that `build_lora_mm` multiplies each projection's output by
-//! (`llama-graph.cpp:1492-1494`), and since `llama-model.cpp:1355-1400`
-//! every architecture's loader picks them up. The current converter
-//! writes none (`conversion/bitnet.py:23-32` folds the scale into the
-//! ternary weights); older exports carry them, and libllama's logits
-//! MOVE when they are present (measured: the two fixtures differ at the
-//! first logit). frink does not apply them and refuses such a file by
-//! name (`crate::weight_scales`), rather than running it at the wrong
-//! scale under the unread-tensor gate's `FRINK_ALLOW_UNKNOWN_TENSORS`.
+//! tensors. The current converter writes none (`conversion/bitnet.py:23-32`
+//! folds the scale into the ternary weights); a file that has them runs
+//! with them (`crate::weight_scales`).
 
 use crate::loader::load_f32_vec;
 use crate::LoadError;

@@ -201,7 +201,7 @@ pub(super) mod tests {
 
     /// Quantizations llama.cpp dots against Q8_0 activations instead.
     pub(in crate::parity) const Q8_0_DOTTED: &[&str] =
-        &["Q8_0", "Q4_0", "Q5_0", "IQ4NL", "Q1_0", "Q2_0"];
+        &["Q8_0", "Q4_0", "Q5_0", "IQ4NL", "Q1_0", "Q2_0", "NVFP4"];
 
     pub(super) fn tensor(name: &str, dtype: frink_gguf::GgmlType) -> frink_gguf::TensorInfo {
         frink_gguf::TensorInfo {

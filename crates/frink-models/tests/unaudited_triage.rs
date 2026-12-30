@@ -138,9 +138,8 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          `bitnet` closed on the two norms INSIDE the blocks (`frink_models::sub_norms`, \
          tests/sub_norm_graphs.rs) -- one graph of 155 creates either tensor, measured, \
          so the seam is a `bool` on `ModelConfig` and the row closed alone; its optional \
-         per-projection `.scale` tensors are a refusal by name now \
-         (`frink_models::weight_scales`) from a fixture whose libllama logits differ \
-         from the unscaled file's, and 7 until `mimo2` closed on the split K/V head \
+         per-projection `.scale` tensors run too (`frink_models::weight_scales`), \
+         and 7 until `mimo2` closed on the split K/V head \
          width (`frink_models::kv_head_dims`, tests/split_kv_head_dim_graphs.rs) -- \
          three converters of fourteen write `value_length` apart from `key_length`, one \
          on this engine; `KvCache`, `PagedKvStore`, the one row kernel the three \
@@ -154,7 +153,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          logical, and one mapping serves the three bodies, and 5 until `talkie` closed \
          on its four things at once (`frink_models::skip_stream`, `NormOp::RmsNoParams`, \
          `QkNormStyle::PerHeadScalar`, and the two `.scale` companions \
-         `frink_models::weight_scales` now serves; tests/skip_stream_graphs.rs), and 4 \
+         `frink_models::weight_scales` serves; tests/skip_stream_graphs.rs), and 4 \
          until `plm` closed on the MLA engine (`frink_models::mla_arch`, \
          `frink_models::mla_q_proj`, tests/plm_graphs.rs) -- the reach measured first: \
          six graphs of 155 create `attn_kv_a_mqa` and three have a direct `attn_q` \
@@ -656,8 +655,8 @@ fn smallthinker_is_audited_and_carries_no_stale_verdict() {
 
 /// `bitnet`'s verdict named four things: the two inner norms, the
 /// per-projection `.scale` tensors, and the missing `output` tensor.
-/// The norms landed (`frink_models::sub_norms`), the scales are a
-/// refusal by name (`frink_models::weight_scales`), the tied lm_head
+/// The norms landed (`frink_models::sub_norms`), the scales are on the
+/// matrices (`frink_models::weight_scales`), the tied lm_head
 /// was already served, and the row is audited on a libllama-golden
 /// fixture (tests/sub_norm_graphs.rs), so it carries no verdict.
 #[test]
@@ -692,8 +691,7 @@ fn nanbeige_is_audited_and_carries_no_stale_verdict() {
 /// weightless norms (`NormOp::RmsNoParams`), the per-head scalar Q gain
 /// with the weightless K norm (`QkNormStyle::PerHeadScalar`), the
 /// embedding skip stream (`frink_models::skip_stream`), and the two
-/// projection gains its converter writes (`frink_models::weight_scales`
-/// serves exactly those two). Audited on two libllama-golden fixtures
+/// projection gains its converter writes (`frink_models::weight_scales`). Audited on two libllama-golden fixtures
 /// (tests/skip_stream_graphs.rs), so it carries no verdict.
 #[test]
 fn talkie_is_audited_and_carries_no_stale_verdict() {
@@ -706,10 +704,6 @@ fn talkie_is_audited_and_carries_no_stale_verdict() {
     assert!(frink_models::capability::uses_per_head_scalar_qk_gain(
         "talkie"
     ));
-    assert_eq!(
-        frink_models::weight_scales::SERVED_SCALE_TENSORS,
-        ["attn_output.scale", "ffn_down.scale"]
-    );
 }
 
 /// `grok` and `dbrx` are audited, and neither carries a verdict any

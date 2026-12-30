@@ -12,15 +12,15 @@ const PINNED: &[(Backend, Op, usize)] = &[
     (Backend::Cpu, Op::Matvec, 1),
     (Backend::Cpu, Op::Gemm, 1),
     (Backend::Cpu, Op::GetRows, 0),
-    (Backend::Cuda, Op::Matvec, 3),
-    (Backend::Cuda, Op::Gemm, 3),
-    (Backend::Cuda, Op::GetRows, 3),
+    (Backend::Cuda, Op::Matvec, 4),
+    (Backend::Cuda, Op::Gemm, 4),
+    (Backend::Cuda, Op::GetRows, 4),
     (Backend::Metal, Op::Matvec, 0),
     (Backend::Metal, Op::Gemm, 0),
     (Backend::Metal, Op::GetRows, 0),
-    (Backend::Vulkan, Op::Matvec, 3),
-    (Backend::Vulkan, Op::Gemm, 3),
-    (Backend::Vulkan, Op::GetRows, 3),
+    (Backend::Vulkan, Op::Matvec, 4),
+    (Backend::Vulkan, Op::Gemm, 4),
+    (Backend::Vulkan, Op::GetRows, 4),
 ];
 
 /// `n/a` is exactly the activation formats' accelerator cells: it can
@@ -429,6 +429,7 @@ fn every_kind_is_reached_from_its_tensor_type() {
             QuantKind::Q1_0 => GgmlType::Q1_0,
             QuantKind::Q2_0 => GgmlType::Q2_0,
             QuantKind::Tq2_0 => GgmlType::TQ2_0,
+            QuantKind::Nvfp4 => GgmlType::NVFP4,
         };
         assert_eq!(quant_kind_for(dtype), Some(kind), "{dtype:?}");
         // The file's block layout is the one the kernels walk.

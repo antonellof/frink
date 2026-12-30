@@ -47,8 +47,10 @@ use common::{
     assert_all_three_paths_match, assert_kl, graph_caches, kl_vs_golden, load_graph_fixture,
     worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
+use frink_core::weight_matrix::WeightMatrix;
 use frink_models::capability::QkNormStyle;
 use frink_models::config::RopeLayout;
+use frink_models::decoder::{ExpertBacking, LayerWeights};
 use frink_models::norm::NormOp;
 use frink_models::Decoder;
 
@@ -214,19 +216,19 @@ fn the_loader_resolves_the_row_the_way_llama_cpp_does() {
             "layer {il} out_scale"
         );
         assert!(
-            near(layer.attn.o_scale, 1.7 - 0.2 * il as f32),
-            "layer {il} o_scale"
+            near(layer.attn.o_proj.scale_parts().1, 1.7 - 0.2 * il as f32),
+            "layer {il} attn_output.scale"
         );
         assert!(
-            near(layer.moe.down_scale, 0.5 + 0.3 * il as f32),
-            "layer {il} down_scale"
+            near(down_scale(layer), 0.5 + 0.3 * il as f32),
+            "layer {il} ffn_down.scale"
         );
     }
     let plain = load_graph_fixture(NO_GAINS);
     assert!(plain
         .layers
         .iter()
-        .all(|l| l.attn.o_scale.is_none() && l.moe.down_scale.is_none()));
+        .all(|l| l.attn.o_proj.scale_parts().1.is_none() && down_scale(l).is_none()));
 }
 
 /// Each thing dropped in turn diverges from llama.cpp: the skip stream
@@ -258,8 +260,11 @@ fn each_dropped_piece_is_visible() {
 
     let mut d = load_graph_fixture(WITH_GAINS);
     for layer in d.layers.iter_mut() {
-        layer.attn.o_scale = None;
-        layer.moe.down_scale = None;
+        unscale(&mut layer.attn.o_proj);
+        let ExpertBacking::Resident(experts) = &mut layer.moe.experts else {
+            panic!("a dense layer is resident")
+        };
+        unscale(&mut experts[0].down);
     }
     let worst_vs_own = decode_worst(&d, golden);
     let worst_vs_nogains = decode_worst(&d, &TALKIE_NOGAINS_GOLDEN);
@@ -291,6 +296,18 @@ fn the_prefill_body_agrees_with_the_row_body() {
     }
     let worst = worst_vs(&batched, &rowwise);
     assert!(worst < GRAPH_TOL, "batched vs row-wise differ by {worst}");
+}
+
+fn down_scale(layer: &LayerWeights) -> Option<f32> {
+    layer.moe.with_expert(0, |e| e.down.scale_parts().1)
+}
+
+fn unscale(m: &mut WeightMatrix) {
+    let empty = WeightMatrix::F32(frink_core::Tensor::zeros(vec![0, 1]));
+    let WeightMatrix::Scaled { base, .. } = std::mem::replace(m, empty) else {
+        panic!("a scaled projection")
+    };
+    *m = *base;
 }
 
 fn decode_worst(d: &Decoder, golden: &[f32]) -> f32 {

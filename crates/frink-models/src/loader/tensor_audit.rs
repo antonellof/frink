@@ -32,7 +32,8 @@ pub(super) const IGNORED_TENSOR_PREFIXES: &[&str] =
 /// `FRINK_ALLOW_UNKNOWN_TENSORS=1` downgrades it to a warning, for the
 /// case where a human has decided the missing term does not matter (a
 /// bias tensor of zeros, an auxiliary head that never runs). The default
-/// is refusal: a wrong answer is worse than no answer.
+/// is refusal: a wrong answer is worse than no answer. A weight's unread
+/// `.scale` is refused either way (`crate::weight_scales`).
 pub fn assert_every_tensor_consumed(file: &ShardedGguf) -> Result<(), LoadError> {
     let mut left: Vec<String> = file
         .unconsumed_tensors()
@@ -43,6 +44,7 @@ pub fn assert_every_tensor_consumed(file: &ShardedGguf) -> Result<(), LoadError>
         return Ok(());
     }
     left.sort();
+    crate::weight_scales::refuse_unread(&left)?;
     let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
     let listing = if left.len() > 8 {
         format!("{shown}, … (+{} more)", left.len() - 8)

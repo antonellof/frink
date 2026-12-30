@@ -1,5 +1,6 @@
 //! Q2_K, Q3_K, IQ1/IQ2/IQ3, Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0 models decode on Metal
-//! as they do on the CPU (#405).
+//! as they do on the CPU (#405), and so do the committed NVFP4 fixtures,
+//! dense, tied and routed, with their weight scales (#1093).
 //!
 //! The committed graph fixtures are all F32, so the Metal decode sweep
 //! in `decode_step_graphs` never reaches a quantized kernel. This suite
@@ -113,15 +114,13 @@ fn the_fixture_encoders_round_trip_through_the_cpu_dequant() {
 
 /// The continuation both engines feed: [`STEPS`] distinct ids, none of
 /// them a prompt token.
-fn replay() -> Vec<usize> {
-    (0..STEPS)
-        .map(|i| (7 + 31 * i) % synthetic_llama::N_VOCAB)
-        .collect()
+fn replay(vocab: usize) -> Vec<usize> {
+    (0..STEPS).map(|i| (7 + 31 * i) % vocab).collect()
 }
 
 #[test]
 fn the_replayed_continuation_is_distinct_and_off_the_prompt() {
-    let r = replay();
+    let r = replay(synthetic_llama::N_VOCAB);
     let mut d = r.clone();
     d.sort_unstable();
     d.dedup();
@@ -132,7 +131,7 @@ fn the_replayed_continuation_is_distinct_and_off_the_prompt() {
 /// Prefill, then [`STEPS`] decodes of `tokens` (greedy when `None`).
 /// Returns the tokens fed and the logits before each.
 fn run(d: &Decoder, tokens: Option<&[usize]>) -> (Vec<usize>, Vec<Vec<f32>>) {
-    let prompt = synthetic_llama::PROMPT;
+    let prompt = synthetic_llama::PROMPT.map(|t| t % d.config.vocab_size);
     let mut kv = d.config.new_kv_caches();
     let mut logits = d.forward_batch_last(&prompt, 0, &mut kv);
     let (mut fed, mut rows) = (Vec::new(), Vec::new());
@@ -160,7 +159,8 @@ fn prints_cpu_rows_for_the_parent() {
         return;
     };
     common::pin_backend(common::Backend::Cpu);
-    let (fed, rows) = run(&load(Path::new(&path)), Some(&replay()));
+    let d = load(Path::new(&path));
+    let (fed, rows) = run(&d, Some(&replay(d.config.vocab_size)));
     let ids: Vec<String> = fed.iter().map(|t| t.to_string()).collect();
     println!("FRINK-ROWS tokens {}", ids.join(" "));
     for row in rows {
@@ -203,6 +203,15 @@ fn metal_decode_of_q1_0_q2_0_and_tq2_0_matches_cpu() {
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
     metal::run_kinds(&[GgmlType::Q1_0, GgmlType::Q2_0, GgmlType::TQ2_0]);
+}
+
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
+fn metal_decode_of_scaled_nvfp4_matches_cpu() {
+    #[cfg(not(feature = "metal"))]
+    eprintln!("skip: built without --features metal");
+    #[cfg(feature = "metal")]
+    metal::run_nvfp4();
 }
 
 #[cfg(feature = "metal")]
@@ -271,48 +280,88 @@ mod metal {
         assert!(misses.is_empty(), "{kind:?} left Metal: {misses:#?}");
     }
 
-    pub fn run_kinds(kinds: &[GgmlType]) {
+    fn on_metal() -> bool {
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
-            return;
+            return false;
         }
         common::pin_backend(common::Backend::Metal);
         frink_models::set_metal_greedy_argmax(false);
-        for &dtype in kinds {
-            let kind = frink_core::weight_matrix::quant_kind_for(dtype).expect("a quant kind");
-            let path = synthetic_llama::write("metal_low_k_decode", dtype, encode);
-            let (tokens, cpu) = cpu_rows(&path);
-            let before = frink_metal::metal_encode_stats().dispatches;
-            let (_, gpu) = run(&load(&path), Some(&tokens));
-            let dispatched = frink_metal::metal_encode_stats().dispatches - before;
-            std::fs::remove_file(&path).ok();
-            assert!(dispatched > 0, "{dtype:?}: nothing was dispatched on Metal");
-            assert_ran_on_metal(kind);
+        true
+    }
 
-            assert_eq!(
-                tokens,
-                replay(),
-                "{dtype:?}: the CPU child fed another continuation"
-            );
-            let mut worst = 0f32;
-            for (step, (g, c)) in gpu.iter().zip(&cpu).enumerate() {
-                let delta = common::worst_vs(g, c);
-                assert!(
-                    delta <= TOL,
-                    "{dtype:?} step {step}: max |metal - cpu| = {delta} > {TOL}"
-                );
-                worst = worst.max(delta);
-                let (picked, want) = (common::argmax(g), common::argmax(c));
-                let lead = c[want] - c[picked];
-                assert!(
-                    picked == want || lead <= 2.0 * TOL,
-                    "{dtype:?} step {step}: Metal picks {picked}, the CPU {want} by {lead}"
-                );
+    pub fn run_kinds(kinds: &[GgmlType]) {
+        if !on_metal() {
+            return;
+        }
+        for &dtype in kinds {
+            let path = synthetic_llama::write("metal_low_k_decode", dtype, encode);
+            compare(&path, dtype, load(&path));
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    /// The routed fixture's experts run from one packed plane, a scale an
+    /// expert.
+    pub fn run_nvfp4() {
+        if !on_metal() {
+            return;
+        }
+        for name in ["llama_nvfp4", "llama_nvfp4_tied", "llama_nvfp4_moe"] {
+            let path = common::graph_fixture_path(name);
+            let path = Path::new(&path);
+            compare(path, GgmlType::NVFP4, load(path));
+            for layer in &load(path).layers {
+                let Some(planes) = &layer.moe.packed_q4 else {
+                    assert!(!name.ends_with("moe"), "the experts were not packed");
+                    continue;
+                };
+                let up = planes.view().scales.up.expect("a scale an expert");
+                assert_eq!(up.len(), layer.moe.n_experts());
             }
-            eprintln!(
-                "metal-low-k {dtype:?}: {dispatched} dispatches, worst |metal - cpu| = {worst:.3e} \
-                 over the prefill and {STEPS} steps"
+        }
+        // Streamed, an expert keeps its scale outside the slab.
+        let path = common::graph_fixture_path("llama_nvfp4_moe");
+        let path = Path::new(&path);
+        let config = ModelConfig::from_gguf(&ShardedGguf::open(path).unwrap()).unwrap();
+        let d = Decoder::from_gguf_with_expert_cache(path, config, Some(1 << 20));
+        compare(path, GgmlType::NVFP4, d.expect("streamed"));
+    }
+
+    /// `d`, loaded from `path`, whose matrices are `dtype`, on Metal
+    /// against the CPU.
+    fn compare(path: &Path, dtype: GgmlType, d: Decoder) {
+        let kind = frink_core::weight_matrix::quant_kind_for(dtype).expect("a quant kind");
+        let (tokens, cpu) = cpu_rows(path);
+        let before = frink_metal::metal_encode_stats().dispatches;
+        let (_, gpu) = run(&d, Some(&tokens));
+        let dispatched = frink_metal::metal_encode_stats().dispatches - before;
+        assert!(dispatched > 0, "{dtype:?}: nothing was dispatched on Metal");
+        assert_ran_on_metal(kind);
+
+        assert_eq!(
+            tokens,
+            replay(d.config.vocab_size),
+            "{dtype:?}: the CPU child fed another continuation"
+        );
+        let mut worst = 0f32;
+        for (step, (g, c)) in gpu.iter().zip(&cpu).enumerate() {
+            let delta = common::worst_vs(g, c);
+            assert!(
+                delta <= TOL,
+                "{dtype:?} step {step}: max |metal - cpu| = {delta} > {TOL}"
+            );
+            worst = worst.max(delta);
+            let (picked, want) = (common::argmax(g), common::argmax(c));
+            let lead = c[want] - c[picked];
+            assert!(
+                picked == want || lead <= 2.0 * TOL,
+                "{dtype:?} step {step}: Metal picks {picked}, the CPU {want} by {lead}"
             );
         }
+        eprintln!(
+            "metal-low-k {dtype:?}: {dispatched} dispatches, worst |metal - cpu| = {worst:.3e} \
+             over the prefill and {STEPS} steps"
+        );
     }
 }
