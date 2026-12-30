@@ -147,6 +147,27 @@ fn no_warm_up_read_starts_while_a_step_is_reading() {
     assert_eq!(held.started(), [5, 20]);
 }
 
+/// Who looks on during a warm-up sees an expert held once it is, not
+/// before, and no read: neither announced nor counted.
+///
+/// Sabotage: leave the entries out of `try_residents`' keys.
+#[test]
+fn an_onlooker_sees_a_warmed_expert_once_it_is_held() {
+    let (store, held) = store(4, 1);
+    held.hold(2);
+    let warm = store.warm(vec![key(1), key(2)]).expect("a warmer");
+    until("the second read", || held.started() == [1, 2]);
+    let seen = store.try_residents().expect("a read holds no lock");
+    assert_eq!((seen.keys, seen.reading), (vec![key(1)], vec![]));
+    assert_eq!(seen.bytes, SLOT as u64);
+    held.release(2);
+    warm.join().unwrap();
+    let mut seen = store.try_residents().unwrap();
+    seen.keys.sort_unstable();
+    assert_eq!((seen.keys, seen.reading), (vec![key(1), key(2)], vec![]));
+    assert_eq!(StoreWatch::counters(&*store), StoreCounters::default());
+}
+
 /// A model dropped while it warms goes at once, and the warmer after it.
 #[test]
 fn dropping_the_store_does_not_wait_for_the_warm_up() {

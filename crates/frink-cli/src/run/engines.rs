@@ -70,7 +70,7 @@ pub(super) fn run_deepseek4_infer(
         if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
             engine.require_device().map_err(anyhow::Error::msg)?;
         }
-        eprintln!("frink: {}", engine.placement());
+        eprintln!("frink: DeepSeek-V4 runs on {}", engine.placement());
         Ok(engine)
     })
 }

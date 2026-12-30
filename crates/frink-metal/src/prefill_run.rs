@@ -40,6 +40,22 @@ pub enum PrefillRunLayer<'a, 'k> {
     ),
 }
 
+impl<'a> PrefillRunLayer<'a, '_> {
+    /// Has a layer with routed experts write what it chose to `slot`.
+    pub fn report(&mut self, slot: crate::routed_log::RoutedSlot<'a>) {
+        let ffn = match self {
+            Self::Gdn(g, _) => Some(&mut g.ffn),
+            Self::Attn(a, _) | Self::Parallel(a, ..) => Some(&mut a.ffn),
+            Self::Conv(c, _) => c.ffn.as_mut(),
+            Self::Mamba1(m) => m.ffn.as_mut(),
+            Self::Mamba2(m) => m.ffn.as_mut(),
+        };
+        if let Some(routed) = ffn.and_then(|f| f.block.routed.as_mut()) {
+            routed.moe.report = Some(slot);
+        }
+    }
+}
+
 impl PrefillRunLayer<'_, '_> {
     fn hidden(&self) -> usize {
         match self {

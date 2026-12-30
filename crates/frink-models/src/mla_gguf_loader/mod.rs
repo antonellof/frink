@@ -495,6 +495,7 @@ fn load_moe_ffn(
     let exp_probs_bias = load_f32_vec_optional(file, &format!("blk.{l}.exp_probs_b.bias"))?;
     Ok(MlaMoeFfn {
         router: load_weight_matrix(file, &format!("blk.{l}.ffn_gate_inp.weight"))?,
+        routed: crate::routing_counts::RoutingCounts::for_onlookers(hp.n_expert),
         experts,
         shared_expert,
         exp_probs_bias,

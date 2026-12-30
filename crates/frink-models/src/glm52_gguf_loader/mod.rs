@@ -406,6 +406,7 @@ pub fn load_glm52_engine(
             Glm52LayerFfn::Moe(Box::new(DecMoeFfn {
                 router_weight: m.router_weight,
                 e_score_correction_bias: m.e_score_correction_bias,
+                routed: crate::routing_counts::RoutingCounts::for_onlookers(m.experts.len()),
                 experts: m.experts,
                 shared_expert: m.shared_expert,
             }))

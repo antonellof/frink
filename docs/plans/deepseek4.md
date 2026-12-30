@@ -168,6 +168,11 @@ experts are not a kind the store takes.
 
 A cache below one slot is refused with `-ngl`.
 
+The start says what a run of the context `-c` may hold, what the cache came to,
+and what runs where (`DeepSeek-V4 runs on metal; the CPU computes ...`).
+`GET /admin/experts` says the same, and every choice of the routers is counted
+there whether or not somebody watches.
+
 **What fits.** With `FRINK_EXPERT_CACHE_BYTES` unset, the cache is what is left
 once the other weights, a sequence's history at the run's context (`-c`) and
 4 GiB of headroom have their share of the smaller of the free memory and the

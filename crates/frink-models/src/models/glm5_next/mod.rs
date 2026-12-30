@@ -40,7 +40,7 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_moe::{ExpertWeights, GluAct};
 
 use crate::decoder::{ExpertBacking, MoeWeights, StepFailed};
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek4::graph::N_UBATCH;
 use crate::models::deepseek4::hc::{HcParams, HcSite};
 use crate::models::deepseek4::moe::Moe;
@@ -261,14 +261,18 @@ impl Glm5NextEngine {
         })
     }
 
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
+        #[cfg(feature = "metal")]
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
+    }
+
     /// Refuses, by what is missing, an offload that was asked for and
     /// that a sequence would not get. Ask after `kv_dtype` is set.
     pub fn require_device(&self) -> Result<(), String> {
-        #[cfg(feature = "metal")]
-        let refusal = || self.device_refusal();
-        #[cfg(not(feature = "metal"))]
-        let refusal = || None;
-        crate::offload::whole_on_metal("GLM-5.3-Flash", refusal)
+        crate::offload::whole_on_metal("GLM-5.3-Flash", || self.refused())
     }
 
     /// Counts a batch towards `fail_batch`, and whether this is the one.
@@ -325,6 +329,11 @@ impl Engine for Glm5NextEngine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let blocks = self.weights.layers.iter().map(|l| l.ffn.routed());
+        ExpertMap::of(blocks, Placement::whole_or_host(|| self.refused()))
     }
 
     fn failure<'s>(&self, state: &'s Glm5NextState) -> Option<&'s StepFailed> {

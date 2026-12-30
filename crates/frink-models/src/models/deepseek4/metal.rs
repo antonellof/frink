@@ -31,6 +31,7 @@ use frink_metal::deepseek4::{
 use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::glm5_next::{HeadsMetal, SiteMetal};
 use frink_metal::gpu::{PrefillMoeMetal, RouteGate, ScoreFunc};
+use frink_metal::routed_log::RoutedSlot;
 use frink_moe::{GatingFunction, WeightNorm};
 
 use super::attend::{Attention, IndexKeys, Rope};
@@ -121,11 +122,13 @@ pub(in crate::models) fn heads(p: &HeadPlane, n: usize) -> HeadsMetal<'_> {
 }
 
 /// A routed layer and its shared expert, `hashed` the batch's experts where
-/// the token's id names them ([`Selection::ByToken`]).
+/// the token's id names them ([`Selection::ByToken`]). A watched layer's
+/// choices go to `report`; DeepSeek-V4 reads them itself and has none.
 pub(in crate::models) fn routed<'a>(
     m: &'a Moe,
     plan: &'a RoutedPlan,
     hashed: Option<&'a [i32]>,
+    report: Option<RoutedSlot<'a>>,
 ) -> Result<PrefillFfnBlock<'a>, Refused> {
     let [shared] = &m.routed.shared_experts[..] else {
         return Err("a routed layer with other than one shared expert's tensors");
@@ -162,6 +165,7 @@ pub(in crate::models) fn routed<'a>(
         packed: plan.planes(&m.routed)?,
         oai: None,
         experts_at: plan.experts_at(&m.routed),
+        report: report.filter(|_| m.routed.activation_counts.is_watched()),
     };
     if !moe.is_supported() {
         return Err("no Metal routing for this expert count or kind");
@@ -298,7 +302,7 @@ impl Deepseek4Engine {
                 hc_attn: site(&l.hc_attn, &l.attn_norm)?,
                 attn: self.attention(&l.attn, il, plan)?,
                 hc_ffn: site(&l.hc_ffn, &l.ffn_norm)?,
-                ffn: routed(&l.moe, &plan_l.routed, hashed.as_deref())?,
+                ffn: routed(&l.moe, &plan_l.routed, hashed.as_deref(), None)?,
             })
         });
         let head = w.hc_head.as_ref().ok_or("no output_hc_fn")?;

@@ -507,12 +507,17 @@ impl<'d> InklingRun<'d> {
             Some(b) => Some(f32_buf(dev, b)?),
             None => None,
         };
+        let own = match &l.report {
+            Some(slot) => Some(slot.buffer(dev, k)?),
+            None => None,
+        };
+        let ids_buf = own.as_ref().unwrap_or(&sc.ids);
         kernels::encode_route(
             enc,
             dev,
             At::of(&sc.logits_e),
             bias.as_deref().map(at),
-            At::of(&sc.ids),
+            At::of(ids_buf),
             At::of(&sc.w),
             spec.n_expert,
             k,
@@ -521,7 +526,7 @@ impl<'d> InklingRun<'d> {
         let e = &l.experts;
         let gu_w = resident_weight_buffer(dev, e.gate_up)?;
         let down_w = resident_weight_buffer(dev, e.down)?;
-        let ids = IdsBinding::whole(&sc.ids);
+        let ids = IdsBinding::whole(ids_buf);
         crate::gpu::encode_moe_matvec_id(
             enc,
             dev,
@@ -556,7 +561,7 @@ impl<'d> InklingRun<'d> {
             &down_w,
             &sc.act,
             &sc.eo,
-            IdsBinding::whole(&sc.ids),
+            ids,
             e.down_row_bytes as u32,
             crate::gpu::moe_row_blocks(e.down_row_bytes, e.down_kind)?,
             n as u32,

@@ -136,6 +136,7 @@ pub(crate) fn protected_routes() -> Router<Arc<AppState>> {
         .route(routes::ADMIN_TASKS, get(admin::tasks))
         .route(&admin::cancel_route(), post(admin::cancel_task))
         .route(routes::ADMIN_HOST, get(host::host))
+        .route(routes::ADMIN_EXPERTS, get(admin::experts::experts))
         .route(routes::ADMIN_STATS, get(admin::stats))
         // Server-side conversation storage, mounted here so it inherits
         // the same key gate as the endpoint that generated the text it

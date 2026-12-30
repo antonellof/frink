@@ -24,6 +24,7 @@ use frink_metal::glm5_next::{
     MixerMetal,
 };
 use frink_metal::gpu::MetalError;
+use frink_metal::routed_log::RoutedLog;
 
 use super::{dsa::Dsa, index::Indexer, kda::Kda, Ffn, Glm5NextEngine, Mixer};
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
@@ -87,7 +88,7 @@ impl Glm5NextEngine {
                 ones: vec![1.0; HC_MULT * self.hp.n_embd].into(),
                 layers: layers.collect::<Result<_, Refused>>()?,
             };
-            self.describe(&plan)?.check().map_err(unsupported)?;
+            self.describe(&plan, None)?.check().map_err(unsupported)?;
             Ok(plan)
         });
         built.as_ref().map_err(|e| *e)
@@ -156,9 +157,16 @@ impl Glm5NextEngine {
         })
     }
 
-    fn describe<'a>(&'a self, plan: &'a DevicePlan) -> Result<Glm5NextMetal<'a>, Refused> {
+    /// With `chosen`, a watched layer's routing goes there, under the
+    /// layer's index.
+    fn describe<'a>(
+        &'a self,
+        plan: &'a DevicePlan,
+        chosen: Option<&'a RoutedLog>,
+    ) -> Result<Glm5NextMetal<'a>, Refused> {
         let (hp, w) = (&self.hp, &self.weights);
-        let layers = w.layers.iter().zip(&plan.layers).map(|(l, plan)| {
+        let layers = w.layers.iter().zip(&plan.layers).enumerate();
+        let layers = layers.map(|(il, (l, plan))| {
             Ok(LayerMetal {
                 hc_attn: site(&l.hc_attn, &l.attn_norm)?,
                 mixer: match (&l.mixer, &plan.mixer) {
@@ -173,7 +181,9 @@ impl Glm5NextEngine {
                 hc_ffn: site(&l.hc_ffn, &l.ffn_norm)?,
                 ffn: match (&l.ffn, &plan.routed) {
                     (Ffn::Dense(w, act), _) => glu(w, *act)?,
-                    (Ffn::Routed(m), Some(plan)) => routed(m, plan, None)?,
+                    (Ffn::Routed(m), Some(plan)) => {
+                        routed(m, plan, None, chosen.map(|log| log.slot(il)))?
+                    }
                     (Ffn::Routed(_), None) => return Err("a routed layer without its experts"),
                 },
             })
@@ -227,7 +237,7 @@ pub(super) fn new_device(engine: &Glm5NextEngine) -> Result<Option<Glm5NextDevic
         eprintln!("frink: GLM-5.3-Flash runs on the host, not on Metal: {why}");
         return Ok(None);
     }
-    let model = engine.describe(engine.plan()?)?;
+    let model = engine.describe(engine.plan()?, None)?;
     let device = Glm5NextDevice::new(&model);
     let device =
         device.map_err(|e| format!("GLM-5.3-Flash's state was not allocated on Metal: {e}"))?;
@@ -241,10 +251,17 @@ pub(super) fn forward(
     rows: &[f32],
     want_logits: bool,
 ) -> Result<Vec<f32>, String> {
-    let model = engine.describe(engine.plan()?)?;
+    let chosen = RoutedLog::new();
+    let model = engine.describe(engine.plan()?, Some(&chosen))?;
     let run = Glm5NextRun::begin(device, &model, rows, want_logits);
     let run = run.map_err(|e| e.to_string())?;
-    walk(engine.hp.n_layer, run).map_err(|e| e.to_string())
+    let logits = walk(engine.hp.n_layer, run).map_err(|e| e.to_string())?;
+    for (il, experts) in chosen.read() {
+        if let Some(m) = engine.weights.layers[il].ffn.routed() {
+            m.activation_counts.observe(experts);
+        }
+    }
+    Ok(logits)
 }
 
 impl BatchExec for Glm5NextRun<'_, '_> {

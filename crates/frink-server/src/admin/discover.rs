@@ -184,6 +184,24 @@ fn dir_size(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// The parts of a split model after the one at `path`, those that exist.
+fn later_parts(path: &Path) -> Vec<PathBuf> {
+    let name = ShardName::parse(path);
+    let parts = name
+        .iter()
+        .flat_map(|n| (2..=n.count).map(|no| n.sibling(no)));
+    parts.filter(|part| part.exists()).collect()
+}
+
+/// The model at `path` on disk: a file, every part of a split one, or a
+/// checkpoint directory.
+pub(crate) fn model_size(path: &Path) -> u64 {
+    if path.is_dir() {
+        return dir_size(path);
+    }
+    file_size(path) + later_parts(path).iter().map(|p| file_size(p)).sum::<u64>()
+}
+
 /// Reads one `.gguf`'s header into a [`Discovered`].
 ///
 /// For a split checkpoint this is called on shard 1 only; sibling
@@ -191,26 +209,18 @@ fn dir_size(dir: &Path) -> u64 {
 /// else -- every metadata key is required to agree across shards
 /// anyway (see `frink_gguf::ShardedGguf`).
 fn describe_gguf(id: String, path: &Path) -> Discovered {
-    let mut size_bytes = file_size(path);
-    let mut siblings: Vec<PathBuf> = Vec::new();
-    let mut incomplete = None;
-    if let Some(name) = ShardName::parse(path) {
-        for no in 2..=name.count {
-            let sibling = name.sibling(no);
-            if sibling.exists() {
-                size_bytes += file_size(&sibling);
-                siblings.push(sibling);
-            }
-        }
-        // A stopped download, or files copied by hand.
+    let siblings = later_parts(path);
+    let size_bytes = model_size(path);
+    // A stopped download, or files copied by hand.
+    let incomplete = ShardName::parse(path).and_then(|name| {
         let missing = name.count.saturating_sub(1 + siblings.len() as u64);
-        incomplete = (missing > 0).then(|| {
+        (missing > 0).then(|| {
             format!(
                 "incomplete: {missing} of its {} files are missing",
                 name.count
             )
-        });
-    }
+        })
+    });
 
     let Ok(file) = GgufFile::open(path) else {
         // Unreadable header: the file is listed (it exists, and hiding

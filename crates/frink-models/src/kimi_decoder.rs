@@ -35,6 +35,7 @@
 //! own attention state (`kda::KdaState` or MLA's growable K/V buffers),
 //! not any block-residual bookkeeping across positions.
 
+use frink_core::expert_store::StoreWatch;
 use frink_core::matmul::{rms_norm, situ_and_mul};
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
@@ -96,17 +97,27 @@ pub struct KimiDecoderWeights {
 }
 
 impl KimiDecoderWeights {
-    /// The shared expert store's live counters when this model streams
-    /// routed experts -- `None` when fully resident. Every store-backed
-    /// layer shares one store, so the first found speaks for the model.
-    pub fn expert_store_stats(&self) -> Option<frink_core::expert_store::ExpertStoreStats> {
-        self.layers.iter().find_map(|l| match &l.ffn {
-            KimiLayerFfn::Moe(moe) => match &moe.experts {
-                crate::latent_moe::KimiExpertBacking::Stored { store, .. } => Some(store.stats()),
-                crate::latent_moe::KimiExpertBacking::Resident(_) => None,
-            },
-            KimiLayerFfn::Dense(_) => None,
-        })
+    /// The layers that route and the one store they share when they stream
+    /// ([`crate::Engine::expert_map`]).
+    pub(crate) fn expert_map(&self, moe: &KimiMoeConfig) -> crate::ExpertMap {
+        use crate::latent_moe::KimiExpertBacking;
+        let mut map = crate::ExpertMap::none(crate::engine::Placement::products());
+        for (block, l) in self.layers.iter().enumerate() {
+            let KimiLayerFfn::Moe(m) = &l.ffn else {
+                continue;
+            };
+            map.layers.push(crate::engine::RoutedLayer {
+                block,
+                used: moe.n_experts_active,
+                counts: std::sync::Arc::clone(&m.routed),
+            });
+            if let KimiExpertBacking::Stored { store, .. } = &m.experts {
+                map.store.get_or_insert_with(|| {
+                    std::sync::Arc::clone(store) as std::sync::Arc<dyn StoreWatch>
+                });
+            }
+        }
+        map
     }
 }
 

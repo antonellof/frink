@@ -483,7 +483,7 @@ pub(crate) fn load_deepseek4_checkpoint(
     if crate::cli::offload_ask().is_explicit() {
         loaded.engine.require_device().map_err(anyhow::Error::msg)?;
     }
-    tracing::info!("{}", loaded.engine.placement());
+    tracing::info!("DeepSeek-V4 runs on {}", loaded.engine.placement());
     // V4.1's last layers run only the end of a batch, so `-b` is part of
     // the answer.
     loaded.engine.n_batch = n_batch;

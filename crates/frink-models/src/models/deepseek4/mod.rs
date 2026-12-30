@@ -40,7 +40,7 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::{ExpertBacking, StepFailed};
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek41::engram::Engram;
 pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
@@ -192,28 +192,28 @@ impl Deepseek4Engine {
     /// Refuses, by what is missing, an offload that was asked for and
     /// that a sequence would not get. Ask after `kv_dtype` is set.
     pub fn require_device(&self) -> Result<(), String> {
-        #[cfg(feature = "metal")]
-        let refusal = || self.device_refusal();
-        #[cfg(not(feature = "metal"))]
-        let refusal = || None;
-        crate::offload::whole_on_metal("DeepSeek-V4", refusal)
+        crate::offload::whole_on_metal("DeepSeek-V4", || self.refused())
     }
 
-    /// What computes what, for whoever starts the engine. Ask after
-    /// `kv_dtype` is set.
-    pub fn placement(&self) -> &'static str {
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
         #[cfg(feature = "metal")]
-        if frink_core::metal_dense_enabled() && self.device_refusal().is_none() {
-            return match self.expert_store() {
-                None => "DeepSeek-V4 runs whole on Metal",
-                Some(_) => {
-                    "DeepSeek-V4 runs on Metal, experts from the cache included. An expert that \
-                     is not there is read from disk, and computed on the CPU in batches of up to \
-                     8 tokens"
-                }
-            };
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
+    }
+
+    /// Where a sequence started now would run. Ask after `kv_dtype` is set.
+    pub fn placement(&self) -> Placement {
+        let mut placement = Placement::whole_or_host(|| self.refused());
+        if placement.device.is_accelerator() && self.expert_store().is_some() {
+            placement.on_cpu = Some(
+                "the CPU computes the experts that are not in the cache, in batches of up to 8 \
+                 tokens"
+                    .to_string(),
+            );
         }
-        "DeepSeek-V4 runs on the CPU"
+        placement
     }
 
     /// Counts a batch towards `fail_batch`, and whether this is the one.
@@ -312,6 +312,11 @@ impl Engine for Deepseek4Engine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let blocks = self.weights.layers.iter().map(|l| Some(&l.moe.routed));
+        ExpertMap::of(blocks, self.placement())
     }
 
     fn failure<'s>(&self, state: &'s Deepseek4State) -> Option<&'s StepFailed> {

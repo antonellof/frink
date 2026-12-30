@@ -396,7 +396,15 @@ pub(crate) fn encode_moe_prefill_ffn(
         )),
         ExpertsAt::Index => None,
     };
-    let route_ids = given.as_deref().unwrap_or(scratch.route_ids.as_ref());
+    let reported = match &moe.report {
+        Some(_) if given.is_some() => {
+            return Err(MetalError::Unsupported("a report of experts the host gave"))
+        }
+        Some(slot) => Some(slot.buffer(device, n_slots)?),
+        None => None,
+    };
+    let own = given.as_deref().or(reported.as_deref());
+    let route_ids = own.unwrap_or(scratch.route_ids.as_ref());
     let routes = Routes {
         ids: IdsBinding::whole(route_ids),
         weights: At::of(&scratch.route_w),

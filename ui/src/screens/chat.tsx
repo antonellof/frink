@@ -28,6 +28,8 @@ import {
 import { ChatSystemDialog, ChatSystemNote } from "@/screens/chat/chat-system";
 import { useChatSystem } from "@/screens/chat/use-chat-system";
 import { ContextGauge } from "@/screens/chat/context-gauge";
+import { ExpertsButton, ExpertsPanel } from "@/screens/chat/experts-panel";
+import { useExpertsPanel } from "@/screens/chat/use-experts-panel";
 import { TurnContext } from "@/screens/chat/turn-context";
 import { ModelSwitcher } from "@/screens/chat/model-switcher";
 import { ThinkControl } from "@/screens/chat/think-control";
@@ -55,6 +57,7 @@ import { NEW_CHAT } from "@/lib/drafts";
 import { onChatCommand } from "@/lib/chat-commands";
 import { currentLevel, rememberLevel, thinkLevels, type ThinkLevel } from "@/lib/think-gears";
 import { describeAway, RESUME_WINDOW_MS } from "@/lib/entry-state";
+import { useExpertsOffer } from "@/lib/use-experts";
 import { useTabActivity } from "@/lib/use-tab-activity";
 
 /** Why the served model cannot be shown an image, or null when it can. */
@@ -129,6 +132,8 @@ function ChatInner({
   useEffect(() => onChatCommand((command) => command === "models" && setModelMenu(true)), []);
   const navigate = useNavigate();
   const images = useSyncExternalStore(onImageServerChange, imageServer);
+  const offer = useExpertsOffer(serving.modelId);
+  const experts = useExpertsPanel(offer);
   const [imageMode, setImageMode] = useState<ImageRequest | null>(null);
   useModelTitle(transcript.current, serving.modelId, serving.gears);
   const title = transcript.current ? conversationLabel(transcript.current) : null;
@@ -163,7 +168,8 @@ function ChatInner({
   return (
     <ModelsContext value={models}>
     <TurnContext value={transcript.turns}>
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0">
+    <div className="flex min-w-0 flex-1 flex-col">
       <ChatSystemDialog
         open={editSystem}
         onOpenChange={setEditSystem}
@@ -250,6 +256,7 @@ function ChatInner({
             samplingChanged: changedSampling(sampling),
             controls: (
               <>
+                <ExpertsButton offer={offer} open={experts.open} onOpen={experts.setOpen} />
                 <ContextGauge size={serving.context} onCompact={compact} />
                 <ModelSwitcher
                   active={serving.label}
@@ -291,6 +298,14 @@ function ChatInner({
           }
         />
       </div>
+    </div>
+    {experts.open ? (
+      <ExpertsPanel
+        beside={experts.beside}
+        modelId={serving.modelId}
+        onClose={() => experts.setOpen(false)}
+      />
+    ) : null}
     </div>
     </TurnContext>
     </ModelsContext>

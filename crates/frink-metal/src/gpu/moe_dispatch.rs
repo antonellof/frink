@@ -102,6 +102,9 @@ pub struct PrefillMoeMetal<'a> {
     /// is the plain SwiGLU MoE.
     pub oai: Option<crate::moe_oai::MoeOaiMetal<'a>>,
     pub experts_at: ExpertsAt<'a>,
+    /// Where the layer's choices go when somebody wants them, the experts'
+    /// own numbers also on a streamed layer (`crate::routed_log`).
+    pub report: Option<crate::routed_log::RoutedSlot<'a>>,
 }
 
 /// Where the router's experts sit in [`PrefillMoeMetal::packed`].

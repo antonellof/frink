@@ -173,6 +173,9 @@ pub struct InklingLayerMetal<'a> {
     pub exp_probs_b: Option<&'a [f32]>,
     pub experts: InklingExperts<'a>,
     pub top_k: usize,
+    /// Where the layer's choices go when somebody wants them
+    /// (`crate::routed_log`), a pass at a time.
+    pub report: Option<crate::routed_log::RoutedSlot<'a>>,
 }
 
 /// A looped core layer's message query and its four controllers (Q, K,

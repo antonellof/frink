@@ -266,6 +266,15 @@ impl Gemma4Engine {
         false
     }
 
+    /// Where a request started now would run.
+    fn placement(&self) -> crate::engine::Placement {
+        #[cfg(feature = "metal")]
+        if self.batched_prefill_here() {
+            return crate::engine::Placement::whole();
+        }
+        crate::engine::Placement::products()
+    }
+
     pub fn new_state(&self) -> Gemma4DecodeState {
         let kv = (0..self.hp.n_layer)
             .map(|il| {
@@ -529,6 +538,10 @@ impl Engine for Gemma4Engine {
 
     fn vocab_size(&self) -> usize {
         self.weights.output_head.rows()
+    }
+
+    fn expert_map(&self) -> crate::ExpertMap {
+        crate::ExpertMap::none(self.placement())
     }
 
     fn forward_token_on_worker(

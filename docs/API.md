@@ -50,6 +50,7 @@ implement it), with a message that names the field or the problem.
 | `POST /admin/download` | Fetch one `.gguf` from the Hugging Face Hub into the model directory, as a background task |
 | `GET /admin/tasks` · `POST /admin/tasks/{task_id}/cancel` | List background tasks, or ask one to stop |
 | `GET /admin/host` | The machine, and the model families this build serves |
+| `GET /admin/experts` | A mixture-of-experts model at work: which experts are used and where they are held |
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
@@ -450,6 +451,7 @@ are defined in the `frink-api` crate.
 | `GET /admin/tasks` | every task, newest last |
 | `POST /admin/tasks/{task_id}/cancel` | `200 {"ok":true}` |
 | `GET /admin/host` | `processor`, `gpu`, `memory_bytes`, `gpu_memory_bytes` (what Metal is willing to hold, a share of the memory; null on other builds), `free_disk_bytes` where downloads go, and `architectures`, every text family with an engine by its `general.architecture`. What the platform does not say is null |
+| `GET /admin/experts` | the routed experts, how often each was used and where they are held ([below](#experts)) |
 | `GET /admin/stats` | counters and the recent-request ring |
 
 `POST /sleep`, `POST /wake_up` and `GET /is_sleeping` sit at the root,
@@ -616,6 +618,80 @@ Set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) for gated repos, and
   requests and servers without `FRINK_API_KEY`).
 - `client` is the unauthenticated `X-Frink-Client` header, kept to 32
   label characters. Frink Studio sends `frink-studio`.
+
+### Experts
+
+A mixture-of-experts model has many small networks, the experts, in most of
+its layers, and a router that picks a few of them for each token.
+`GET /admin/experts` says which it picked. Without a query it answers once:
+
+```jsonc
+{"model": "LFM2.5 8B A1B", "load_id": 0,     // another number at every load
+ "layers": [{"block": 2,                     // the layer's index in the file
+   "experts": 32, "used": 4,                 // how many it has, how many a token uses
+   "uses": [118, 0, 41 /* … */],             // one an expert, since the load
+   "partial": true}],                        // some choices were not counted
+ "placement": {"device": "metal",            // cpu, metal, cuda, …
+   "on_cpu": null,                           // what stays on the CPU, or why it is all there
+   "shared_memory": true},                   // CPU and GPU use the same memory
+ "file_bytes": 5042339840,                   // every part of a split file
+ "store": {                                  // null when the experts are not streamed
+   "budget_bytes": 1073741824, "experts_bytes": 4731174912,
+   "counters": {"hits": 91, "misses": 37, "evictions": 0, "bytes_read": 230686720},
+   "held": {"bytes": 230686720,
+     "layers": [[0, "0500a010"]],            // [index into layers, bitmap]
+     "reading": [[1, 7]]}}}                  // [index into layers, expert]
+```
+
+A bitmap has two hex digits a byte, and expert 0 is the lowest bit of the
+first byte. `reading` holds the reads that were started ahead of their use; a
+read nobody announced does not show. `held` is null while the store is busy.
+
+After a start with a saved profile (`FRINK_EXPERT_PROFILE`) the empty room is
+filled in the background with the experts earlier runs used most. They appear in
+`held` as each arrives. Their reads are in neither `reading` nor the counters,
+which hold only what answers asked for, so `held` can grow while `bytes_read`
+stays at 0. `uses` starts at 0 all the same: it counts this load alone.
+
+A model without routed experts has no `layers`. When the experts are not
+streamed (`FRINK_EXPERT_CACHE_BYTES`) there is no `store`: the weights are mapped
+from the file or copied whole, and which pages of a mapped file are in memory
+at a moment only the system knows.
+
+`?stream=true` answers with server-sent events. The first has `"type":"view"`
+and the object above. After it, at most ten a second and only when something
+moved:
+
+```jsonc
+{"type": "change", "at_ms": 1200,            // since the stream began
+ "uses": [[0, [3, 2, 17, 1]]],               // layer, [expert, more uses, expert, more uses]
+ "counters": null,                           // or all four again
+ "held": {"bytes": 236978176, "layers": [[0, "0500a014"]], "reading": []}} // or null
+{"type": "idle"}                             // after 15 s without news
+{"type": "end", "reason": "swapped"}         // swapped | unloaded | asleep | shutdown
+```
+
+`held` comes at most twice a second and names only the layers whose bitmap
+changed.
+
+- The counts are the whole server's. Requests that run at once are counted
+  together, and a drafted token that is thrown away counts too. An answer from
+  the response cache counts nothing: the model did not run.
+- Watching changes no token, and neither what the expert store evicts nor
+  where experts are placed.
+- `partial` is set once some choices went uncounted. The paths that route a
+  whole batch on the device report their choices only while a stream is open:
+  Metal prompt processing, batches of requests on Metal, greedy steps chosen
+  on the device, Qwen4 and GLM-5.3-Flash on Metal, and the Inkling 2, Kimi,
+  GLM-5.2 and DeepSeek-V2 family engines everywhere. K2-Horizon's value experts,
+  a second router, are not reported at all. What CUDA, ROCm and Vulkan report was not checked.
+- A stream is not a request to the server's statistics, and does not keep a
+  model in memory. It ends when its model goes. `shutdown` is said by a server
+  that stops in order (`--exit-on-stdin-close`); one that is killed just cuts
+  the line.
+- Eight streams may be open at once; the next is a `429` of type
+  `too_many_watchers`. A stream of a model without routed experts is a `409` of
+  type `no_routed_experts`. Without a model both forms are a `503`.
 
 ## Cache pools and a clean stop
 

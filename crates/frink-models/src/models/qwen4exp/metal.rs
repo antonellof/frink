@@ -27,6 +27,7 @@ use frink_metal::qwen4exp::{
     IndexerMetal, InputRows, LayerMetal, MixerMetal, PleMetal, Positions, Qwen4expDevice,
     Qwen4expMetal, Qwen4expRun, ReduceMetal, SiteMetal, Wanted,
 };
+use frink_metal::routed_log::{RoutedLog, RoutedSlot};
 use frink_moe::GluAct;
 
 use super::graph::{walk, Answer, BatchExec, Rows, Want};
@@ -70,7 +71,7 @@ impl Qwen4expEngine {
             let plan = DevicePlan {
                 routed: routed.collect::<Result<_, _>>()?,
             };
-            self.describe(&plan)?.check().map_err(unsupported)?;
+            self.describe(&plan, None)?.check().map_err(unsupported)?;
             Ok(plan)
         });
         built.as_ref().map_err(|e| *e)
@@ -133,6 +134,7 @@ impl Qwen4expEngine {
         &'a self,
         ffn: &'a Ffn,
         plan: Option<&'a RoutedPlan>,
+        report: Option<RoutedSlot<'a>>,
     ) -> Result<PrefillFfnBlock<'a>, Refused> {
         let (m, plan) = match (ffn, plan) {
             (Ffn::Dense(w), _) => return glu(w, GluAct::Swiglu),
@@ -151,6 +153,7 @@ impl Qwen4expEngine {
             packed: plan.planes(&m.routed)?,
             oai: None,
             experts_at: ExpertsAt::Index,
+            report: report.filter(|_| m.routed.activation_counts.is_watched()),
         };
         if !moe.is_supported() {
             return Err("no Metal routing for this expert count or kind");
@@ -164,9 +167,17 @@ impl Qwen4expEngine {
         })
     }
 
-    fn describe<'a>(&'a self, plan: &'a DevicePlan) -> Result<Qwen4expMetal<'a>, Refused> {
+    /// With `chosen`, a watched layer's routing goes there, under the
+    /// layer's index.
+    fn describe<'a>(
+        &'a self,
+        plan: &'a DevicePlan,
+        chosen: Option<&'a RoutedLog>,
+    ) -> Result<Qwen4expMetal<'a>, Refused> {
         let (hp, w) = (&self.hp, &self.weights);
-        let layers = w.layers.iter().zip(&plan.routed).map(|(l, routed)| {
+        let layers = w.layers.iter().zip(&plan.routed).enumerate();
+        let layers = layers.map(|(il, (l, routed))| {
+            let report = chosen.map(|log| log.slot(il));
             Ok(LayerMetal {
                 hc_attn: site(&l.hc_attn)?,
                 mixer: match &l.mixer {
@@ -177,7 +188,7 @@ impl Qwen4expEngine {
                     Mixer::Full(a) => self.attention(a)?,
                 },
                 hc_ffn: site(&l.hc_ffn)?,
-                ffn: self.feed_forward(&l.ffn, routed.as_ref())?,
+                ffn: self.feed_forward(&l.ffn, routed.as_ref(), report)?,
             })
         });
         let table = "the n-gram embedding's weights have no Metal kernel";
@@ -239,7 +250,7 @@ pub(super) fn runs(engine: &Qwen4expEngine) -> bool {
 
 /// The logits after one row of streams.
 pub(super) fn project(engine: &Qwen4expEngine, streams: &[f32]) -> Result<Vec<f32>, String> {
-    let model = engine.describe(engine.plan()?)?;
+    let model = engine.describe(engine.plan()?, None)?;
     Qwen4expRun::project(&model, streams).map_err(|e| e.to_string())
 }
 
@@ -254,7 +265,7 @@ pub(super) fn new_device(engine: &Qwen4expEngine) -> Result<Option<Qwen4expDevic
         eprintln!("frink: Qwen4 runs on the host, not on Metal: {why}");
         return Ok(None);
     }
-    let model = engine.describe(engine.plan()?)?;
+    let model = engine.describe(engine.plan()?, None)?;
     let device = Qwen4expDevice::new(&model);
     let device = device.map_err(|e| format!("Qwen4's state was not allocated on Metal: {e}"))?;
     Ok(Some(device))
@@ -270,7 +281,8 @@ pub(super) fn forward(
     at: &Span,
     want: Want,
 ) -> Result<Answer, String> {
-    let model = engine.describe(engine.plan()?)?;
+    let chosen = RoutedLog::new();
+    let model = engine.describe(engine.plan()?, Some(&chosen))?;
     let input = match engine.weights.pair {
         None => InputRows::Embedded(rows),
         Some(_) => InputRows::Pairs(rows),
@@ -291,6 +303,11 @@ pub(super) fn forward(
     let run = Qwen4expRun::begin(device, &model, input, found, positions, wanted);
     let run = run.map_err(|e| e.to_string())?;
     let answer = walk(&engine.weights, run, want).map_err(|e| e.to_string())?;
+    for (il, experts) in chosen.read() {
+        if let Some(m) = engine.weights.layers[il].ffn.routed() {
+            m.activation_counts.observe(experts);
+        }
+    }
     Ok(Answer {
         logits: answer.logits,
         streams: answer.streams,

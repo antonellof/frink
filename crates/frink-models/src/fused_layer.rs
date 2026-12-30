@@ -487,6 +487,8 @@ impl<'a> LayerFfnParts<'a> {
                     oai: None,
                     // The hybrid layers' experts are resident.
                     experts_at: frink_metal::gpu::ExpertsAt::Index,
+                    // Set by whoever launches it for an onlooker.
+                    report: None,
                 };
                 if !moe.is_supported() {
                     return None;
@@ -786,13 +788,16 @@ mod tests {
         let c = case(rows);
         let p = planes(&c);
         let parts = parts(&c, &p);
-        let tail = frink_metal::gdn_prefill::PrefillAttnTail {
+        let log = frink_metal::routed_log::RoutedLog::new();
+        let mut tail = frink_metal::gdn_prefill::PrefillAttnTail {
             branch: &c.branch,
             o_proj: c.wo.mul_mm_sg_launch().expect("Q8_0 has a GEMM"),
             fold: None,
             ffn: parts.prefill_launches().expect("every plane has a kernel"),
             eps: c.eps,
         };
+        let routed = tail.ffn.block.routed.as_mut().expect("a routed tail");
+        routed.moe.report = Some(log.slot(3));
         // SAFETY: no recurrent layer, so no state pointer is handed over.
         let got = unsafe {
             frink_metal::prefill_run::launch_prefill_run(
@@ -807,5 +812,9 @@ mod tests {
         .expect("the run launches");
         // The GEMMs round their activation tiles to half.
         close("out", &got, &c.want, 3e-3);
+        let (tag, mut chosen) = log.read().pop().expect("the layer reported");
+        let top_k = c.ids[0].len();
+        chosen.chunks_mut(top_k).for_each(<[usize]>::sort_unstable);
+        assert_eq!((tag, chosen), (3, c.ids.concat()));
     }
 }

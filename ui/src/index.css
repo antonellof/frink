@@ -18,7 +18,8 @@
  * Four rules the rest of the app is built on. They are written down
  * because a rule nobody can quote is a rule that drifts:
  *
- *   COLOUR. Greys, in both themes, and three states. `ok`, `warn` and
+ *   COLOUR. Greys, in both themes, three states, and `live` for what is at
+ *     work this moment. `ok`, `warn` and
  *     `err` each name a STATE and are never decoration, so nothing else in
  *     the chrome has a hue. The words of a code block do.
  *
@@ -75,6 +76,9 @@
   --err: oklch(0.55 0.22 27);
   --err-soft: oklch(0.955 0.028 20);
 
+  /* What is at work this moment, and nothing else. */
+  --live: oklch(0.55 0.17 255);
+
   /* Code: the colours of GitHub's highlight.js theme. */
   --code-key: #d73a49;
   --code-name: #6f42c1;
@@ -112,6 +116,8 @@
   --warn-soft: oklch(0.293 0.045 79);
   --err: oklch(0.7 0.18 25);
   --err-soft: oklch(0.293 0.06 25);
+
+  --live: oklch(0.74 0.14 245);
 
   --code-key: #ff7b72;
   --code-name: #d2a8ff;
@@ -153,6 +159,7 @@
   --color-warn-soft: var(--warn-soft);
   --color-err: var(--err);
   --color-err-soft: var(--err-soft);
+  --color-live: var(--live);
 
   --font-sans:
     system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
