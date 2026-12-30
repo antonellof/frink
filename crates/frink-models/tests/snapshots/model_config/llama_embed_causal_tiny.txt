@@ -1,2 +1,2 @@
 fixture: crates/frink-models/tests/fixtures/llama_embed_causal_tiny.gguf
-config: REFUSED: architecture 'llama-embed' requires unimplemented feature: architecture deferred from Frink text-generation scope: embedding model: llama.cpp builds no output head for it (llama-embed.cpp:3-5 -> llama.cpp:238-244), so there are no logits to generate from; its pooled embedding is not yet checked against llama.cpp
+config: REFUSED: architecture 'llama-embed' requires unimplemented feature: architecture deferred from Frink text-generation scope: embedding model: llama.cpp builds no output head for it (llama-embed.cpp:3-5 -> llama.cpp:238-244), so there are no logits to generate from -- served by frink_models::EmbeddingModel on /v1/embeddings

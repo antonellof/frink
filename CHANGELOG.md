@@ -59,6 +59,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   experts. Frink refused it because llama.cpp's graph was not the original
   model's; llama.cpp has since fixed both places. Held to libllama on synthetic
   files; no real checkpoint has been run (#1121).
+- `llama-embed`, Llama's layers as an embedding model, is served on
+  `/v1/embeddings` and `/v1/score`, on the CPU and Metal: masked as the file's
+  `attention.causal` says, pooled as its `pooling_type` says. Held to libllama's
+  vectors on synthetic files; no real checkpoint has been run (#1121).
 - Before a streamed model runs, the load says how much of it is in memory, how
   much is read from disk and how many experts fit (#406).
 - The automatic expert cache of DeepSeek-V4 leaves room for the sequence's history
