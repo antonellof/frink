@@ -1,6 +1,6 @@
 # Frink Studio
 
-The web frontend for `frink-server`: Chat, Models, Activity, Coding agents, Connect, Settings.
+The web frontend for `frink-server`: Chat, Coding agents, Models, Activity, Connect, Settings.
 It knows no model by name: what it offers for one (images, think levels, tool
 calls, the context) is what the server reports for it.
 

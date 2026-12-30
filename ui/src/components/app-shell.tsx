@@ -62,6 +62,30 @@ function NewChatLink({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
+/** `off`: why there is nothing on it yet. Dimmed and not dead: the page says
+ * the same, where there is no pointer. */
+function ScreenLink({
+  screen: { to, label, icon: Icon },
+  onNavigate,
+  off,
+}: {
+  screen: (typeof SCREENS)[number];
+  onNavigate: () => void;
+  off?: string;
+}) {
+  return (
+    <NavLink
+      to={to}
+      onClick={onNavigate}
+      title={off}
+      className={({ isActive }) => cn(ROW, isActive && "bg-inset", off !== undefined && "text-faint")}
+    >
+      <Icon />
+      {label}
+    </NavLink>
+  );
+}
+
 const SIDEBAR_KEY = "frink.studio.sidebar";
 
 function sidebarHidden(): boolean {
@@ -202,23 +226,19 @@ export function AppShell() {
       </div>
       <div className="mt-4 px-2">
         <NewChatLink onNavigate={closeDrawer} />
+        {SCREENS.filter((s) => s.to === "/ui/sessions").map((screen) => (
+          <ScreenLink
+            key={screen.to}
+            screen={screen}
+            onNavigate={closeDrawer}
+            off={agents.state === "off" ? agents.why : undefined}
+          />
+        ))}
       </div>
       <ConversationRail onNavigate={closeDrawer} />
       <nav aria-label="Screens" className="px-2 pt-2">
-        {SCREENS.filter((s) => s.to !== "/ui/chat").map(({ to, label, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            onClick={closeDrawer}
-            // Dimmed and not dead: the page says the same, where there is no pointer.
-            title={to === "/ui/sessions" && agents.state === "off" ? agents.why : undefined}
-            className={({ isActive }) =>
-              cn(ROW, isActive && "bg-inset", to === "/ui/sessions" && agents.state === "off" && "text-faint")
-            }
-          >
-            <Icon />
-            {label}
-          </NavLink>
+        {SCREENS.filter((s) => s.to !== "/ui/chat" && s.to !== "/ui/sessions").map((screen) => (
+          <ScreenLink key={screen.to} screen={screen} onNavigate={closeDrawer} />
         ))}
         <div className="flex items-center gap-1">
           <button
