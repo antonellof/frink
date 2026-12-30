@@ -751,4 +751,26 @@ mod tests {
         assert_eq!(runs("qwen3", "Aion 8B"), vec!["\n \thi", "\nok"]);
         assert_eq!(runs("aion", "Phi3-aion"), vec!["\n \thi", "\nok"]);
     }
+
+    /// Which mask token takes the spaces before it is told by the
+    /// pre-tokenizer, the architecture or the model's name
+    /// (`llama-vocab.cpp:3805-3850`).
+    #[test]
+    fn the_mask_that_eats_its_spaces_is_told_three_ways() {
+        use crate::test_source::StubSource;
+        let of = |key: &str, value: &str| {
+            let file = StubSource::default().with_key(key, GgufValue::String(value.into()));
+            strip_texts(&file).0
+        };
+        for (key, value) in [
+            ("tokenizer.ggml.pre", "mmbert"),
+            ("general.architecture", "nomic-bert-moe"),
+            ("general.architecture", "jina-bert-v3"),
+        ] {
+            assert!(of(key, value).contains(&"<mask>"), "{key} {value}");
+        }
+        assert!(of("general.name", "ModernBERT-base").is_empty());
+        assert_eq!(of("general.name", "A Modern-BERT"), ["[MASK]"]);
+        assert!(of("general.architecture", "bert").is_empty());
+    }
 }
