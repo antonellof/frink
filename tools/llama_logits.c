@@ -698,8 +698,12 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
     }
     // An encoder-decoder reads the prompt with its encoder, and its decoder
     // starts from a token of its own (tools/completion/completion.cpp:527).
+    // By name: `llama_model_has_encoder` is also true of the EAGLE-3 and
+    // DFlash draft heads, whose encoder reads features and not a prompt.
+    char arch[64] = {0};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
     int prompt_rc = 0;
-    if (llama_model_has_encoder(model)) {
+    if (strcmp(arch, "t5") == 0) {
         prompt_rc = llama_encode(ctx, batch);
         llama_token start = llama_model_decoder_start_token(model);
         if (start == LLAMA_TOKEN_NULL) {
