@@ -2396,6 +2396,15 @@ impl WeightMatrix {
         self.apply_batch_with_acts(x_batch, batch_size, None)
     }
 
+    /// [`Self::apply`] of one row, [`Self::apply_batch`] of several: for a
+    /// caller that takes both and wants each one's kernels.
+    pub fn apply_rows(&self, x_rows: &[f32]) -> Vec<f32> {
+        match x_rows.len() / self.cols() {
+            1 => self.apply(x_rows),
+            n => self.apply_batch(x_rows, n),
+        }
+    }
+
     /// Quantize `x_batch` once, in the activation format this matrix's
     /// INT_DOT batch path consumes, for sharing across every projection
     /// that reads the same input (q/k/v on one normed batch; gate/up on

@@ -130,7 +130,10 @@ fn a_target_it_was_not_made_for_is_refused_by_name() {
             "a target width of 32, and the target's is 40",
         ),
         (|t| t.hp.sliding_window = 5, "a sliding window of 4"),
-        (|t| t.hp.n_kv_heads = 2, "a number of K/V heads of 1"),
+        (
+            |t| t.hp.n_kv_heads[2] = 2,
+            "a number of K/V heads of [1, 1, 1], and the target's is [1, 2]",
+        ),
         (|t| t.hp.head_dim_swa = 16, "a sliding head width of 8"),
         (|t| t.hp.head_dim_full = 8, "a full head width of 16"),
         (|t| t.hp.is_swa[4] = false, "does not end in them"),

@@ -54,6 +54,7 @@ fixture_away_graphs.rs:BAILINGMOE2_GOLDEN logits $F/bailingmoe2_tiny.gguf @GRAPH
 fixture_away_graphs.rs:PLAMO3_GOLDEN logits $F/plamo3_tiny.gguf @GRAPH
 fixtures/decode_steps/gemma4.txt decode REF_DECODE_STEPS=32 $F/gemma4_tiny.gguf @GRAPH
 fixtures/decode_steps/gemma4_kv_as_v.txt decode REF_DECODE_STEPS=32 $F/gemma4_kv_as_v_tiny.gguf @GRAPH
+fixtures/decode_steps/gemma4_kv_heads.txt decode REF_DECODE_STEPS=32 $F/gemma4_kv_heads_tiny.gguf @GRAPH
 fixtures/decode_steps/gemma4_partial_rope.txt decode REF_DECODE_STEPS=32 $F/gemma4_partial_rope_tiny.gguf @GRAPH
 gated_attention_graphs.rs:AFMOE_GOLDEN logits $F/afmoe_tiny.gguf @GRAPH
 gated_attention_graphs.rs:LAGUNA_GOLDEN logits $F/laguna_tiny.gguf @GRAPH
@@ -237,6 +238,19 @@ llama_embed_graphs.rs:LONG_GOLDEN embed $F/llama_embed_mean_tiny.gguf "a q q a m
 llama_embed_graphs.rs:CAUSAL_LONG_GOLDEN embed $F/llama_embed_causal_tiny.gguf "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a"
 llama_embed_metal.rs:GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/llama_embed_q8_tiny.gguf "l t p u"
 llama_embed_metal.rs:LONG_GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/llama_embed_q8_tiny.gguf "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a"
+gemma_embedding_graphs.rs:MEAN_GOLDEN embed $F/gemma_embedding_mean_tiny.gguf "l t p u a k m b"
+gemma_embedding_graphs.rs:CLS_GOLDEN embed $F/gemma_embedding_cls_tiny.gguf "l t p u a k m b"
+gemma_embedding_graphs.rs:LAST_GOLDEN embed $F/gemma_embedding_last_tiny.gguf "l t p u a k m b"
+gemma_embedding_graphs.rs:DENSE_GOLDEN embed $F/gemma_embedding_dense_tiny.gguf "l t p u a k m b"
+gemma_embedding_graphs.rs:LONG_GOLDEN embed $F/gemma_embedding_mean_tiny.gguf "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a"
+gemma_embedding2_graphs.rs:MEAN_GOLDEN embed $F/gemma_embedding2_mean_tiny.gguf "l t p u a k m b"
+gemma_embedding2_graphs.rs:CLS_GOLDEN embed $F/gemma_embedding2_cls_tiny.gguf "l t p u a k m b"
+gemma_embedding2_graphs.rs:LAST_GOLDEN embed $F/gemma_embedding2_last_tiny.gguf "l t p u a k m b"
+gemma_embedding2_graphs.rs:LONG_GOLDEN embed $F/gemma_embedding2_mean_tiny.gguf "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a"
+gemma_embedding_metal.rs:GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/gemma_embedding_q8_tiny.gguf "l t p u a k m b"
+gemma_embedding_metal.rs:LONG_GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/gemma_embedding_q8_tiny.gguf "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a"
+gemma_embedding2_metal.rs:GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/gemma_embedding2_q8_tiny.gguf "l t p u a k m b"
+gemma_embedding2_metal.rs:LONG_GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/gemma_embedding2_q8_tiny.gguf "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a"
 hy_v3_graphs.rs:HY_V3_GOLDEN logits $F/hy_v3_tiny.gguf @GRAPH
 hy_v3_graphs.rs:HY_V3_SOFTMAX_GOLDEN logits $F/hy_v3_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/hy_v3.txt decode REF_DECODE_STEPS=32 $F/hy_v3_tiny.gguf @GRAPH

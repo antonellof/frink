@@ -28,6 +28,26 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   context of more than 24,000 tokens (#1113).
 - A coding-agent session with `codex` is refused with the reason: Codex types into an open
   terminal without asking first. `frink start codex` runs it in a terminal (#1113).
+- EmbeddingGemma (`gemma-embedding`) and EmbeddingGemma 2 (`gemma-embedding2`, text)
+  are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
+  and its dense layers. On Metal the second one's attention stays on the CPU. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1144).
+
+### Changed
+
+- Studio lists **Coding agents** right under New chat (#1145).
+
+### Fixed
+
+- A question's card on Studio's Coding agents page keeps its buttons in reach in a low
+  window. Yes locks again when folded lines are opened or the width changes, until the
+  new end has been in view (#1145).
+- **Wrong answers from some Gemma 4 files.** A file with a number of K/V heads for each
+  layer, as the converter writes it for a checkpoint with `num_global_key_value_heads`,
+  was read as having as many K/V heads as query heads (#1144).
+- **A prompt without its BOS on some Gemma 4 files.** With Gemma 4's vocabulary a prompt
+  now starts with the BOS also when `add_bos_token` is false or absent, as in llama.cpp.
+  The answers of such a file change (#1144).
 
 ## [0.93.0] - 2026-12-30
 

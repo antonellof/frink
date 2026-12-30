@@ -34,7 +34,9 @@ pub struct Gemma4Hparams {
     /// Per-layer FFN intermediate sizes (`feed_forward_length` array or scalar).
     pub ffn_dims: Vec<usize>,
     pub n_heads: usize,
-    pub n_kv_heads: usize,
+    /// K/V heads of each layer (`head_count_kv`, one number or one a
+    /// layer); length == `n_layer`.
+    pub n_kv_heads: Vec<usize>,
     pub head_dim_full: usize,
     pub head_dim_swa: usize,
     /// RoPE width of a full layer (llama.cpp `n_rot_full`, GGUF
@@ -61,6 +63,10 @@ pub struct Gemma4Hparams {
 impl Gemma4Hparams {
     pub fn is_swa_layer(&self, il: usize) -> bool {
         self.is_swa.get(il).copied().unwrap_or(false)
+    }
+
+    pub fn kv_heads(&self, il: usize) -> usize {
+        self.n_kv_heads[il]
     }
 
     pub fn head_dim(&self, il: usize) -> usize {
@@ -115,8 +121,8 @@ impl Gemma4Hparams {
         }
     }
 
-    /// `ggml_rope_ext` (NeoX) on each of the `n` heads in `x` for layer
-    /// `il`: the first [`Self::rot_dim`] channels rotate, the rest pass
+    /// `ggml_rope_ext` (NeoX) on each of the `n` heads of every row in `x`,
+    /// row `b` at `pos + b`, for layer `il`: the first [`Self::rot_dim`] channels rotate, the rest pass
     /// through (`gemma4.cpp`, `n_rot_l`). Full layers divide by
     /// `rope_freqs`, of which ggml reads the first `n_rot/2` bands.
     fn rope_heads(
@@ -133,8 +139,8 @@ impl Gemma4Hparams {
         let freq = rope_freqs
             .filter(|_| !self.is_swa_layer(il))
             .map(|f| &f[..rot / 2]);
-        for h in 0..n {
-            let slice = &mut x[h * head_dim..h * head_dim + rot];
+        for (h, head) in x.chunks_exact_mut(head_dim).enumerate() {
+            let (slice, pos) = (&mut head[..rot], pos + h / n);
             match freq {
                 Some(f) => apply_rope_with_freq_factors(slice, pos, theta, f),
                 None => apply_rope(slice, pos, theta),
@@ -153,13 +159,13 @@ impl Gemma4Hparams {
         graph: AttnGraph,
     ) -> Vec<f32> {
         let head_dim = self.head_dim(il);
-        let rows = k.len() / (self.n_kv_heads * head_dim);
+        let rows = k.len() / (self.kv_heads(il) * head_dim);
         causal_gqa_attention_row(
             q,
             k,
             v,
             self.n_heads,
-            self.n_kv_heads,
+            self.kv_heads(il),
             head_dim,
             head_dim,
             rows,
@@ -196,8 +202,20 @@ pub struct Gemma4LayerWeights {
     pub out_scale: Option<f32>,
 }
 
+/// Every `weight.len()` floats of `rows` through [`rms_norm`].
+pub(crate) fn norm_rows(rows: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
+    rms_norm_per_head(rows, weight, weight.len(), eps)
+}
+
+fn add_rows(to: &mut [f32], from: &[f32]) {
+    for (a, b) in to.iter_mut().zip(from) {
+        *a += b;
+    }
+}
+
 /// The halves of a layer on either side of its attention, which the
-/// drafter's layers have too.
+/// drafter's layers and the embedding model's have too. Each takes any
+/// number of rows, the first at `pos`.
 impl Gemma4LayerWeights {
     /// The normed input, and its queries normed and rotated.
     pub(crate) fn queries(
@@ -208,11 +226,38 @@ impl Gemma4LayerWeights {
         il: usize,
         pos: usize,
     ) -> (Vec<f32>, Vec<f32>) {
-        let attn_in = rms_norm(hidden, &self.attn_norm, hp.rms_norm_eps);
-        let q = self.attn.q_proj.apply(&attn_in);
+        let attn_in = norm_rows(hidden, &self.attn_norm, hp.rms_norm_eps);
+        let q = self.attn.q_proj.apply_rows(&attn_in);
         let mut q = rms_norm_per_head(&q, &self.attn.q_norm, hp.head_dim(il), hp.rms_norm_eps);
         hp.rope_heads(rope_freqs, &mut q, hp.n_heads, il, pos);
         (attn_in, q)
+    }
+
+    /// The keys and values of the normed input, of a layer that has its own.
+    pub(crate) fn keys_values(
+        &self,
+        hp: &Gemma4Hparams,
+        rope_freqs: Option<&[f32]>,
+        attn_in: &[f32],
+        il: usize,
+        pos: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let head_dim = hp.head_dim(il);
+        let (Some(k_proj), Some(k_norm)) = (&self.attn.k_proj, &self.attn.k_norm) else {
+            panic!("layer {il} owns a cache, so the loader gave it attn_k and its norm");
+        };
+        let k_raw = k_proj.apply_rows(attn_in);
+        let mut k = rms_norm_per_head(&k_raw, k_norm, head_dim, hp.rms_norm_eps);
+        hp.rope_heads(rope_freqs, &mut k, hp.kv_heads(il), il, pos);
+        // Without `attn_v`, V is K's projection before K's norm
+        // and RoPE (`gemma4.cpp`: `Vcur = Kcur` ahead of both).
+        let v = match &self.attn.v_proj {
+            Some(v_proj) => v_proj.apply_rows(attn_in),
+            None => k_raw,
+        };
+        // ggml_rms_norm without weight on V
+        let v = norm_rows(&v, &vec![1.0; head_dim], hp.rms_norm_eps);
+        (k, v)
     }
 
     /// From the attention's answer to the residual after the feed-forward.
@@ -222,22 +267,35 @@ impl Gemma4LayerWeights {
         hidden: Vec<f32>,
         attn_out: &[f32],
     ) -> Vec<f32> {
-        let attn_proj = self.attn.o_proj.apply(attn_out);
-        let attn_proj = rms_norm(&attn_proj, &self.attn.post_attn_norm, hp.rms_norm_eps);
+        let attn_proj = self.attn.o_proj.apply_rows(attn_out);
         let mut cur = hidden;
-        for (a, p) in cur.iter_mut().zip(attn_proj.iter()) {
-            *a += p;
-        }
+        add_rows(
+            &mut cur,
+            &norm_rows(&attn_proj, &self.attn.post_attn_norm, hp.rms_norm_eps),
+        );
 
-        let ffn_in = rms_norm(&cur, &self.ffn_norm, hp.rms_norm_eps);
-        let gate = self.ffn_gate.apply(&ffn_in);
-        let up = self.ffn_up.apply(&ffn_in);
-        let ffn_out = self.ffn_down.apply(&geglu(&gate, &up));
-        let ffn_out = rms_norm(&ffn_out, &self.ffn_post_norm, hp.rms_norm_eps);
-        for (c, f) in cur.iter_mut().zip(ffn_out.iter()) {
-            *c += f;
-        }
+        let ffn_in = norm_rows(&cur, &self.ffn_norm, hp.rms_norm_eps);
+        let gate = self.ffn_gate.apply_rows(&ffn_in);
+        let up = self.ffn_up.apply_rows(&ffn_in);
+        let ffn_out = self.ffn_down.apply_rows(&geglu(&gate, &up));
+        add_rows(
+            &mut cur,
+            &norm_rows(&ffn_out, &self.ffn_post_norm, hp.rms_norm_eps),
+        );
         cur
+    }
+
+    /// The per-layer embedding's residual, `input` being this layer's
+    /// share of it for each row, where the layer has the three tensors.
+    pub(crate) fn add_per_layer(&self, hp: &Gemma4Hparams, cur: &mut [f32], input: &[f32]) {
+        if let (Some(gate), Some(proj), Some(norm)) = (
+            &self.per_layer_inp_gate,
+            &self.per_layer_proj,
+            &self.per_layer_post_norm,
+        ) {
+            let pe = proj.apply_rows(&per_layer_gate(gate.apply_rows(cur), input));
+            add_rows(cur, &norm_rows(&pe, norm, hp.rms_norm_eps));
+        }
     }
 
     /// `layer_output_scale`, the last thing a layer does.
@@ -403,7 +461,7 @@ impl Gemma4Engine {
             .map(|il| {
                 if self.hp.has_kv(il) {
                     let hd = self.hp.head_dim(il);
-                    Some(KvCache::new(self.hp.n_kv_heads, hd).with_dtype(self.kv_dtype))
+                    Some(KvCache::new(self.hp.kv_heads(il), hd).with_dtype(self.kv_dtype))
                 } else {
                     None
                 }
@@ -512,33 +570,10 @@ impl Gemma4Engine {
 
         for (il, layer) in self.weights.layers.iter().enumerate() {
             let head_dim = hp.head_dim(il);
-            let n_kv = hp.n_kv_heads;
             let (attn_in, q) = layer.queries(hp, rope_freqs, &hidden, il, pos);
 
             if hp.has_kv(il) {
-                let k_proj = layer
-                    .attn
-                    .k_proj
-                    .as_ref()
-                    .expect("has_kv layer missing attn_k");
-                let k_raw = k_proj.apply(&attn_in);
-                let k_norm = layer
-                    .attn
-                    .k_norm
-                    .as_ref()
-                    .expect("has_kv layer missing attn_k_norm");
-                let mut k = rms_norm_per_head(&k_raw, k_norm, head_dim, hp.rms_norm_eps);
-                hp.rope_heads(rope_freqs, &mut k, n_kv, il, pos);
-
-                // Without `attn_v`, V is K's projection before K's norm
-                // and RoPE (`gemma4.cpp`: `Vcur = Kcur` ahead of both).
-                let mut v = match layer.attn.v_proj.as_ref() {
-                    Some(vp) => vp.apply(&attn_in),
-                    None => k_raw,
-                };
-                // ggml_rms_norm without weight on V
-                v = rms_norm_per_head(&v, &vec![1.0; head_dim], head_dim, hp.rms_norm_eps);
-
+                let (k, v) = layer.keys_values(hp, rope_freqs, &attn_in, il, pos);
                 let cache = state.kv[il].as_mut().expect("kv slot");
                 cache
                     .push(&k, &v)
@@ -560,20 +595,9 @@ impl Gemma4Engine {
 
             let mut cur = layer.after_attention(hp, hidden, &attn_out);
 
-            if let (Some(gate_w), Some(proj_w), Some(post_n), Some(pl_in)) = (
-                layer.per_layer_inp_gate.as_ref(),
-                layer.per_layer_proj.as_ref(),
-                layer.per_layer_post_norm.as_ref(),
-                per_layer_in.as_ref(),
-            ) {
-                let g = per_layer_gate(gate_w.apply(&cur), &pl_in[il]);
-                let mut pe = proj_w.apply(&g);
-                pe = rms_norm(&pe, post_n, hp.rms_norm_eps);
-                for (c, p) in cur.iter_mut().zip(pe.iter()) {
-                    *c += p;
-                }
+            if let Some(input) = &per_layer_in {
+                layer.add_per_layer(hp, &mut cur, &input[il]);
             }
-
             layer.scale_output(&mut cur);
             hidden = cur;
         }
@@ -656,7 +680,7 @@ mod tests {
             hidden_dim: 64,
             ffn_dims: vec![128; n_layer],
             n_heads: 4,
-            n_kv_heads: 1,
+            n_kv_heads: vec![1; n_layer],
             head_dim_full: 32,
             head_dim_swa: 16,
             rot_dim_full: 32,
