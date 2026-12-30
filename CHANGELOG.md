@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-30
+
 ### Added
 
 - `frink start claude`, and the same for `pi`, `opencode` and `codex`: opens a coding
