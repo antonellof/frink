@@ -84,6 +84,9 @@ const ENCODER_GOLDEN: [f32; 64] = [
 ];
 
 const TOL: f32 = 1e-3;
+/// Past eight rows both sides multiply in f16 (`kernel_mul_mm<half, half>`
+/// upstream): exact products are 3.0e-3 from this golden, frink's 1.4e-3.
+const BATCH_TOL: f32 = 3e-3;
 
 /// How many batches the device ran for `f`.
 fn sent(f: impl FnOnce()) -> u64 {
@@ -100,15 +103,16 @@ fn t5_products_on_metal_match_llama_cpps_metal() {
     let n = sent(|| {
         assert_engine_matches_golden(&engine, "t5_q8_metal", &GRAPH_PROMPT, &[], TOL);
     });
-    // Ten products in each of the two decoder layers, and the head.
-    assert!(n >= STEPS as u64 * 21, "{n} dispatches");
+    // Six in each of the encoder's three layers, K and V of the memory in the
+    // decoder's two, then per token eight in each of those and the head.
+    assert_eq!(n, 3 * 6 + 2 * 2 + STEPS as u64 * (2 * 8 + 1));
 
     let path = graph_fixture_path("t5encoder_q8");
     let encoder = EmbeddingModel::from_gguf_path(path).expect("loads");
     let n = sent(|| {
         let worst = worst_vs(&encoder.embed(LONG, false).unwrap(), &ENCODER_GOLDEN);
         println!("t5encoder_q8 on Metal: max |delta| {worst:.3e}");
-        assert!(worst < TOL, "{worst}");
+        assert!(worst < BATCH_TOL, "{worst}");
     });
-    assert!(n >= 3 * 6, "{n} dispatches");
+    assert_eq!(n, 3 * 6);
 }
