@@ -279,6 +279,9 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
         return load_encoder_checkpoint(path)
             .map(|e| Checkpoint::flags_only(LoadedModel::Encoder(e)));
     }
+    if let Some(refusal) = arch.and_then(refuse_encoder_decoder) {
+        anyhow::bail!("{path}: {refusal}");
+    }
     // Read before the weights, so a default this server cannot serve
     // refuses the checkpoint before the expensive part of the load.
     let sampling =
@@ -355,6 +358,22 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
         }
     }
     load_real_gguf_checkpoint(path, &file).map(|m| with(LoadedModel::Gguf(m)))
+}
+
+/// Why this server does not serve an encoder-decoder. llama-server loads
+/// one, forced to one slot (`server-context.cpp:1461-1465`), but every text
+/// batch of its goes to `llama_decode` (`:5148`): it runs the encoder for the audio
+/// of a speech model alone (`mtmd-helper.cpp:178-180`). T5's answer would then
+/// have been written without its prompt.
+pub(crate) fn refuse_encoder_decoder(arch: &str) -> Option<String> {
+    let kind = select_engine_kind(arch);
+    matches!(kind, Ok(SelectedEngineKind::EncoderDecoder)).then(|| {
+        format!(
+            "architecture {arch:?} is an encoder-decoder, which this server does not serve: \
+             llama-server never runs the encoder over a text prompt. `frink -m` runs it, as \
+             llama-completion does"
+        )
+    })
 }
 
 /// Opens a GGUF on one of the dedicated engines. `load` builds the

@@ -170,6 +170,22 @@ int main(int argc, char ** argv) {
         return 2;
     }
 
+    // An encoder-decoder reads the prompt with its encoder, and its decoder
+    // starts from a token of its own (tools/completion/completion.cpp:527).
+    const std::vector<llama_token> prompt = toks;
+    if (llama_model_has_encoder(model)) {
+        if (llama_encode(ctx, llama_batch_get_one(toks.data(), (int32_t) toks.size())) != 0) {
+            fprintf(stderr, "llama_encode failed\n");
+            return 1;
+        }
+        llama_token start = llama_model_decoder_start_token(model);
+        if (start == LLAMA_TOKEN_NULL) {
+            start = llama_vocab_bos(llama_model_get_vocab(model));
+        }
+        toks  = { start };
+        sizes = { 1 };
+    }
+
     llama_batch batch = llama_batch_init((int32_t) toks.size(), 0, 1);
     size_t first = 0;
     for (size_t size : sizes) {
@@ -230,7 +246,7 @@ int main(int argc, char ** argv) {
         printf("# llama.cpp greedy decode: the prompt as one batch, then one-token batches\n");
         printf("# scripts/gptoss_reference_logits.cpp with REF_DECODE_STEPS=%d\n", n_steps);
         printf("prompt");
-        for (llama_token t : toks) printf(" %d", (int) t);
+        for (llama_token t : prompt) printf(" %d", (int) t);
         printf("\ntokens");
         for (llama_token t : picked) printf(" %d", (int) t);
         printf("\n");

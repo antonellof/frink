@@ -60,6 +60,7 @@ mod gdn_prefill;
 pub mod fused_layer;
 
 /// The `-ctk` and `-ctv` value vocabulary, which is llama.cpp's.
+pub mod cross_attention;
 pub mod ctk;
 /// What `--list-devices` prints, shared by both front ends.
 pub mod devices;
@@ -178,7 +179,6 @@ pub mod sub_norms;
 pub mod swa_geometry;
 pub mod swa_head_dims;
 pub mod swa_layers;
-pub mod t5_engine;
 pub mod tapped_drafter;
 pub mod template_flags;
 pub mod tensor_dump;
@@ -220,8 +220,8 @@ pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm52_engine_from_path, load_glm5_next_engine_from_path,
     load_inkling2_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
-    load_qwen4exp_engine_from_path, metal_only_engine_issue, select_engine_kind, EngineSelectError,
-    SelectedEngineKind, ServedEngine,
+    load_qwen4exp_engine_from_path, load_t5_engine_from_path, metal_only_engine_issue,
+    select_engine_kind, EngineSelectError, SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use gemma4_sequence::Gemma4Sequence;
@@ -245,6 +245,7 @@ pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use models::qwen4exp::{
     Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expHparams, Qwen4expSequence, QWEN4EXP_ARCH,
 };
+pub use models::t5::T5Engine;
 pub use norm::NormOp;
 pub use penalty_window::PenaltyWindow;
 pub use pooling::{l2_normalize, pool, PoolingError, PoolingType};

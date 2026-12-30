@@ -98,6 +98,23 @@ pub(super) fn run_nemochonk_infer(
     })
 }
 
+/// T5 (`t5`) via [`frink_models::T5Engine`]: the prompt goes to the
+/// encoder, and the decoder answers from its own start token.
+pub(super) fn run_t5_infer(args: InferArgs, path: &Path, file: &ShardedGguf) -> anyhow::Result<()> {
+    run_token_engine(args, path, file, "T5", |path, args| {
+        let served =
+            frink_models::load_t5_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::T5(engine) = served else {
+            anyhow::bail!("expected ServedEngine::T5");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype = frink_models::engine_kv_dtype("T5", super::host_kv_types_for(args)?)
+            .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
+        Ok(engine)
+    })
+}
+
 /// Qwen4 (`qwen4exp`) via [`frink_models::Qwen4expEngine`], on the host
 /// or whole on Metal, its experts streamed when the budget says so, which
 /// the host alone does.
@@ -259,6 +276,11 @@ fn run_engine<E: Engine>(
     }
     let mut state = Engine::new_state(&engine);
     let prefill_t = Instant::now();
+    // An encoder-decoder answers from a start token, which is then all that
+    // the penalties and the grammar see of a prompt
+    // (`completion.cpp:527-541`).
+    let decoder_start = engine.encode_prompt(&tokens, &mut state);
+    let tokens = decoder_start.map_or(tokens, |start| vec![start]);
     let (logits, pos) = if let Some(prompt) = with_images {
         let mut target = engine
             .image_target(&mut state)

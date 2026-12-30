@@ -47,6 +47,7 @@ supported stops at load with the reason.
 | TII | Falcon, Falcon-H1, FalconMamba | `falcon`, `falcon-h1`, `mamba` |
 | xAI | Grok 1, Grok 2 | `grok` |
 | AI21 | Jamba | `jamba` |
+| Google | T5, Flan-T5 (`frink -m`, not the server) | `t5` |
 | Preferred Networks | PLaMo, PLaMo 2, PLaMo 3 | `plamo`, `plamo2`, `plamo3` |
 
 ::: details More models
@@ -129,6 +130,7 @@ These need their projector file and a CPU or Metal build. See
 | Jina Embeddings 2 and 3 | `jina-bert-v2`, `jina-bert-v3` |
 | NeoBERT, EuroBERT | `neo-bert`, `eurobert` |
 | llama-embed-nemotron | `llama-embed` |
+| T5 encoders | `t5encoder` |
 
 The tokenizer can be WordPiece, Unigram (XLM-RoBERTa) or BPE.
 
@@ -139,7 +141,7 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa) or BPE.
 | GLM-5.2 | Runs on test files only; no published file has been tried |
 | Kimi K3, Kimi K3.1 | Not finished |
 | MiniMax M3 | Need parts Frink does not have yet |
-| DeepSeek V3.2, Gemma 3n, MiniCPM 3, RWKV, T5 | The same |
+| DeepSeek V3.2, Gemma 3n, RWKV | The same |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |
 | Speech and audio models | Audio is not supported |
 

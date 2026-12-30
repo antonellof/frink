@@ -127,6 +127,15 @@ pub trait Engine: Sync {
         })
     }
 
+    /// Reads the whole prompt with the model's encoder, into a `state` that
+    /// starts anew, and gives the token its decoder starts from: what
+    /// `llama_encode` and `llama_model_decoder_start_token` do. `None`,
+    /// which every engine but an encoder-decoder says, when the prompt goes
+    /// to the decoder itself.
+    fn encode_prompt(&self, _tokens: &[usize], _state: &mut Self::State) -> Option<usize> {
+        None
+    }
+
     /// Runs a prompt: `tokens` at positions `start_pos..`, returning the
     /// logits after the last one (empty for no tokens).
     ///

@@ -309,6 +309,7 @@ fn forced_logits(
                 | SelectedEngineKind::Nemochonk
                 | SelectedEngineKind::Qwen4exp
                 | SelectedEngineKind::Glm5Next
+                | SelectedEngineKind::EncoderDecoder
                 | SelectedEngineKind::Mla)
         );
     if !rope.is_empty() && dedicated {
@@ -386,6 +387,20 @@ fn forced_logits(
         engine.flash_attn = flash_attn;
         return Ok(engine_rows(&engine, prompt, forced)?);
     }
+    // And T5, whose encoder takes the prompt.
+    if matches!(
+        select_engine_kind(arch),
+        Ok(SelectedEngineKind::EncoderDecoder)
+    ) {
+        let served =
+            frink_models::load_t5_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::T5(engine) = served else {
+            anyhow::bail!("expected T5Engine for a t5 checkpoint");
+        };
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return Ok(engine_rows(&engine, prompt, forced)?);
+    }
     // And GLM-5.3-Flash.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Glm5Next)) {
         let budget = crate::run::expert_cache_budget(file, None)?;
@@ -453,6 +468,8 @@ fn engine_rows<E: Engine + ?Sized>(
 ) -> Result<Vec<Vec<f32>>, StepFailed> {
     let mut state = engine.new_state();
     let mut rows = Vec::with_capacity(forced.len() + 1);
+    let decoder_start = engine.encode_prompt(prompt, &mut state);
+    let prompt = decoder_start.as_ref().map_or(prompt, std::slice::from_ref);
     rows.push(engine.try_prefill(prompt, 0, &mut state)?);
     for (pos, &tok) in (prompt.len()..).zip(forced) {
         rows.push(engine.try_forward_token(tok, pos, &mut state)?);

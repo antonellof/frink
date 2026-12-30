@@ -79,6 +79,37 @@ pub enum EncodeError {
     Pooling(#[from] PoolingError),
 }
 
+/// What an encoder without a token-type table and without a position table
+/// asks of its input.
+pub(crate) fn check_text(
+    tokens: &[u32],
+    segments: Option<&[u32]>,
+    n_ctx_train: usize,
+    vocab_size: usize,
+) -> Result<(), EncodeError> {
+    if tokens.is_empty() {
+        return Err(EncodeError::EmptySequence);
+    }
+    if tokens.len() > n_ctx_train {
+        return Err(EncodeError::PastContext {
+            got: tokens.len(),
+            max: n_ctx_train,
+        });
+    }
+    let mut segments = segments.unwrap_or_default().iter().enumerate();
+    if let Some((pos, &id)) = segments.find(|(_, &id)| id != 0) {
+        return Err(EncodeError::SegmentOutOfRange {
+            id,
+            pos,
+            n_segments: 1,
+        });
+    }
+    match tokens.iter().find(|&&t| t as usize >= vocab_size) {
+        Some(&id) => Err(EncodeError::TokenOutOfRange { id, vocab_size }),
+        None => Ok(()),
+    }
+}
+
 /// One two-segment encoder input: the token ids and, for each of them,
 /// which half of the pair it belongs to.
 ///

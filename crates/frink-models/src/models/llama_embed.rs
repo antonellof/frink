@@ -135,27 +135,8 @@ impl TextEncoder for LlamaEmbed {
         tokens: &[u32],
         segments: Option<&[u32]>,
     ) -> Result<Vec<f32>, EncodeError> {
-        if tokens.is_empty() {
-            return Err(EncodeError::EmptySequence);
-        }
-        if tokens.len() > self.n_ctx_train {
-            return Err(EncodeError::PastContext {
-                got: tokens.len(),
-                max: self.n_ctx_train,
-            });
-        }
-        // There is one segment: the graph has no token-type table.
-        if let Some(pos) = segments.and_then(|s| s.iter().position(|&id| id != 0)) {
-            return Err(EncodeError::SegmentOutOfRange {
-                id: segments.map_or(0, |s| s[pos]),
-                pos,
-                n_segments: self.n_segments(),
-            });
-        }
         let vocab_size = self.decoder.config.vocab_size;
-        if let Some(&id) = tokens.iter().find(|&&t| t as usize >= vocab_size) {
-            return Err(EncodeError::TokenOutOfRange { id, vocab_size });
-        }
+        crate::encoder::check_text(tokens, segments, self.n_ctx_train, vocab_size)?;
         let ids: Vec<usize> = tokens.iter().map(|&t| t as usize).collect();
         self.decoder
             .hidden_rows(&ids, self.attention)

@@ -17,6 +17,7 @@ use crate::bert_gguf_loader::{load_bert_encoder, read_bert_hparams, ENCODER_ARCH
 use crate::encoder::{EncodeError, PairSequence, TextEncoder};
 use crate::loader::LoadError;
 use crate::models::llama_embed::{self, LlamaEmbed};
+use crate::models::t5encoder::{self, T5TextEncoder};
 use crate::pooling::{l2_normalize, pool, PoolingType};
 use crate::rank_head::{load_rank_head, RankHead};
 use crate::tokenizer::{GgufWordPieceTokenizer, SpecialTokens, TokenizerLoadError};
@@ -52,7 +53,8 @@ const NOT_YET: &[(&str, &str)] = &[
     // (`tests/nomic_bert_graphs.rs`).
     // `llama-embed` was HERE until 2026-12-30: llama's layers with no
     // head and no cache are `crate::models::llama_embed`.
-    ("t5encoder", "the T5 encoder stack"),
+    // `t5encoder` was HERE until 2026-12-30: T5's encoder is
+    // `crate::models::t5encoder`.
     (
         "gemma-embedding",
         "a decoder embedding path, not an encoder",
@@ -95,7 +97,7 @@ fn served_archs() -> impl Iterator<Item = &'static str> {
     ENCODER_ARCHS
         .iter()
         .map(|(arch, _)| *arch)
-        .chain([llama_embed::ARCH])
+        .chain([llama_embed::ARCH, t5encoder::ARCH])
 }
 
 /// True when `general.architecture` names an encoder / embedding model
@@ -287,9 +289,14 @@ impl EmbeddingModel {
         crate::refuse_flash_attn_off(&arch)
             .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
         let tokenizer = EmbedTokenizer::from_gguf(&file)?;
-        if arch == llama_embed::ARCH {
+        let headless: Option<Box<dyn TextEncoder + Send + Sync>> = match arch.as_str() {
+            llama_embed::ARCH => Some(Box::new(LlamaEmbed::load(&file)?)),
+            t5encoder::ARCH => Some(Box::new(T5TextEncoder::load(&file)?)),
+            _ => None,
+        };
+        if let Some(encoder) = headless {
             return Ok(Self {
-                encoder: Box::new(LlamaEmbed::load(&file)?),
+                encoder,
                 tokenizer,
                 rank_head: None,
                 arch,

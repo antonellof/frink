@@ -27,6 +27,7 @@ pub mod quant_encode;
 pub mod qwen4exp;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;
+pub mod t5;
 #[allow(unused_imports)]
 pub use backend::{assert_kl, backend, pin_backend, tolerance, Backend, METAL_GOLDEN_TOL};
 

@@ -1,2 +1,2 @@
 fixture: crates/frink-models/tests/fixtures/unigram-prefix-test-vocab.gguf
-config: REFUSED: architecture 't5' cannot use the generic Decoder: T5 encoder-decoder engine not yet on the serve path
+config: REFUSED: architecture 't5' cannot use the generic Decoder: use load_t5_engine_from_path / ServedEngine::T5 (frink_models::models::t5)

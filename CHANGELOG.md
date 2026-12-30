@@ -21,6 +21,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- T5 and Flan-T5 (`t5`) run with `frink -m`: the prompt goes through the encoder and the
+  answer starts from the file's start token, as in llama-completion. The server refuses
+  them by name, because llama-server never runs the encoder over text. Held to libllama
+  on synthetic files; no published file has run (#1144).
+- `t5encoder` files on `/v1/embeddings`. As in llama.cpp, a token does not see the ones
+  after it unless the file says so, which the converter does not write (#1144).
 - `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
   (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
   `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load

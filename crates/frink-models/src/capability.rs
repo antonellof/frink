@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn unknown_architecture_is_none() {
         assert_eq!(resolve_architecture("totally-unknown-arch"), None);
-        // t5 is registered as dedicated encoder-decoder stub
+        // An encoder-decoder, on an engine of its own.
         assert!(matches!(
             resolve_architecture("t5"),
             Some(ArchPath::DedicatedOnly { .. })

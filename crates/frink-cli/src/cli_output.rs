@@ -169,7 +169,8 @@ pub fn warm_up_engine<E: Engine>(
         return Ok(());
     }
     let mut scratch = engine.new_state();
-    engine.try_forward_token(0, 0, &mut scratch).map(drop)
+    let first = engine.encode_prompt(&[0], &mut scratch).unwrap_or(0);
+    engine.try_forward_token(first, 0, &mut scratch).map(drop)
 }
 
 /// What a finished run reports.
