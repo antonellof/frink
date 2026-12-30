@@ -21,6 +21,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- Images for Qwen4 with its mmproj (`--mmproj`, `--image`, and the server's
+  image parts), on the CPU and Metal, held to libmtmd on synthetic files (#1086).
 - `--mtp` drafts for Qwen4 with its MTP block, on the CPU and Metal, in
   `frink run` and the server. `-md` takes the block in a file of its own, and the
   n-gram types of `--spec-type` work too. The answer is the one without a

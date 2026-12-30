@@ -49,7 +49,7 @@
 //!   its place; upstream has no limit on the count and neither does this.
 //! - **No audio or video** (#855).
 //! - **CPU and Metal builds only** until the rest of step 6, on the
-//!   private decode loop and the batch scheduler: `--mmproj` is refused
+//!   private decode loop, the batch scheduler and Qwen4's engine: `--mmproj` is refused
 //!   at startup beside a draft model. On Metal the encoder runs on the
 //!   device unless
 //!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host
@@ -61,7 +61,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frink_core::cache::KvCache;
-use frink_models::decoder::RowLayout;
+use frink_models::decoder::{EmbeddingRowSpec, RowLayout};
 use frink_models::mmproj::config::{MmprojError, VisionTower};
 use frink_models::mmproj::cursor::{CacheRows, ChunkRun, Cursor};
 use frink_models::mmproj::decode::{
@@ -70,6 +70,7 @@ use frink_models::mmproj::decode::{
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
 use frink_models::mmproj::preprocess::RgbImage;
+use frink_models::mmproj::target::{CachedDecoder, ImageTarget};
 use frink_models::tokenizer::SpecialTokens;
 use frink_models::{Decoder, HeldPrefix, ImageId, PromptKey};
 
@@ -147,8 +148,11 @@ fn check(
     if let Some(why) = image_backend_refusal() {
         anyhow::bail!("--mmproj: {why}");
     }
-    let decoder = match loaded {
-        crate::model::LoadedModel::Gguf(g) if !g.is_synthetic && model_path.is_some() => &g.decoder,
+    let rows = match loaded {
+        crate::model::LoadedModel::Gguf(g) if !g.is_synthetic && model_path.is_some() => {
+            g.decoder.embedding_rows()
+        }
+        crate::model::LoadedModel::Qwen4exp(m) => Ok(m.engine.embedding_rows()),
         crate::model::LoadedModel::Gguf(_) => anyhow::bail!(
             "--mmproj needs a model (-m / FRINK_MODEL_PATH): the projector feeds a text \
              model's embedding rows, and the synthetic demo has none"
@@ -159,7 +163,7 @@ fn check(
         ),
         other => anyhow::bail!(
             "--mmproj: the {} engine has no multimodal projector (an image is decoded \
-             through the generic decoder only; see {PLAN})",
+             through the generic decoder and Qwen4's engine; see {PLAN})",
             crate::dedicated_engine_name(other).unwrap_or("dedicated")
         ),
     };
@@ -171,9 +175,9 @@ fn check(
         );
     }
     let tower = VisionTower::open(path).map_err(|e| anyhow::anyhow!("--mmproj {path}: {e}"))?;
-    let width = decoder
-        .embedding_row_width()
-        .map_err(|e| anyhow::anyhow!("--mmproj {path}: {e}"))?;
+    let width = rows
+        .map_err(|e| anyhow::anyhow!("--mmproj {path}: {e}"))?
+        .width;
     if tower.n_embd_out() != width {
         anyhow::bail!(
             "--mmproj {path}: the projector writes rows of {} floats and the text model's \
@@ -634,13 +638,14 @@ pub(crate) struct TextSide<'a> {
 }
 
 impl<'a> TextSide<'a> {
-    /// Refused for a model that decodes no image rows.
+    /// `rows` is what the model says of an image's, refused where it
+    /// decodes none.
     pub(crate) fn of(
-        decoder: &Decoder,
+        rows: Result<EmbeddingRowSpec, String>,
         tokenizer: &'a crate::ServerTokenizer,
         bos_id: Option<usize>,
     ) -> Result<Self, DecodeError> {
-        let spec = decoder.embedding_rows().map_err(DecodeError::Unsupported)?;
+        let spec = rows.map_err(DecodeError::Unsupported)?;
         Ok(TextSide {
             tokenizer,
             bos_id,
@@ -726,7 +731,7 @@ pub(crate) enum ImagePrompt<T> {
 }
 
 /// The chunks of a prompt that holds an image. Refused by name: a model
-/// with no projector and a dedicated engine. `admit` is [`chunks`]'s.
+/// with no projector and an engine that takes none. `admit` is [`chunks`]'s.
 pub(crate) fn prompt_chunks<T>(
     model: &crate::Model,
     prompt: Prompt<'_>,
@@ -739,28 +744,28 @@ pub(crate) fn prompt_chunks<T>(
     let Some(media) = rendered.media() else {
         return Ok(ImagePrompt::None);
     };
-    let (m, encoder) = projector(model)?;
-    chunks(
-        encoder,
-        &TextSide::of(&m.decoder, &m.tokenizer, m.bos_id)?,
-        rendered,
-        media,
-        cancel,
-        admit,
-    )
+    let (text, encoder) = projector(model)?;
+    chunks(encoder, &text, rendered, media, cancel, admit)
 }
 
-/// `model` and the projector that reads images for it, or the refusal
-/// naming why it has none.
-fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &ImageEncoder), DecodeError> {
-    let crate::Model::Gguf(m) = model else {
-        return Err(DecodeError::Unsupported(
-            "image input: the loaded model runs on a dedicated engine, which has no \
-             multimodal projector"
-                .into(),
-        ));
+/// `model`'s text side and the projector that reads images for it, or the
+/// refusal naming why it has none.
+fn projector(model: &crate::Model) -> Result<(TextSide<'_>, &ImageEncoder), DecodeError> {
+    let (rows, tokenizer, bos_id) = match model {
+        crate::Model::Gguf(m) => (m.decoder.embedding_rows(), &*m.tokenizer, m.bos_id),
+        crate::Model::Qwen4exp(m) => {
+            let rows = Ok(m.loaded.engine.embedding_rows());
+            (rows, &m.loaded.tokenizer, m.loaded.bos_id)
+        }
+        _ => {
+            return Err(DecodeError::Unsupported(
+                "image input: the loaded model runs on a dedicated engine, which has no \
+                 multimodal projector"
+                    .into(),
+            ))
+        }
     };
-    let Some(encoder) = m.mmproj.as_deref() else {
+    let Some(encoder) = model.mmproj() else {
         return Err(DecodeError::Unsupported(match image_backend_refusal() {
             Some(why) => format!("image input is not supported: {why}"),
             None => "image input is not supported: no multimodal projector is loaded for \
@@ -769,7 +774,7 @@ fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &ImageEncoder),
                 .into(),
         }));
     };
-    Ok((m, encoder))
+    Ok((TextSide::of(rows, tokenizer, bos_id)?, encoder))
 }
 
 /// A prompt as a decode of it will count it.
@@ -789,8 +794,8 @@ pub(crate) fn prompt_size(
 ) -> Result<PromptSize, DecodeError> {
     if let Prompt::Chat(rendered) = prompt {
         if let Some(media) = rendered.media() {
-            let (m, encoder) = projector(model)?;
-            let chunks = planned(&encoder.tower, &m.tokenizer, m.bos_id, rendered, media)?;
+            let (text, encoder) = projector(model)?;
+            let chunks = planned(&encoder.tower, &text, rendered, media)?;
             return Ok(PromptSize {
                 text_ids: text_tokens(&chunks),
                 rows: prompt_rows(&chunks),
@@ -826,7 +831,7 @@ pub(crate) fn chunks<T>(
     admit: impl FnOnce(&PromptKey) -> Result<(T, Stored), DecodeError>,
 ) -> Result<ImagePrompt<T>, DecodeError> {
     let tower = &encoder.tower;
-    let chunks = planned(tower, text.tokenizer, text.bos_id, rendered, media)?;
+    let chunks = planned(tower, text, rendered, media)?;
     let key = prompt_key(&chunks, media.files());
     let ids = text_tokens(&chunks);
     let (seat, Stored { rows, held }) = admit(&key)?;
@@ -888,8 +893,7 @@ fn projector_error(e: MmprojError) -> DecodeError {
 /// image prompt, which the decode and [`prompt_size`] share.
 fn planned(
     tower: &VisionTower,
-    tokenizer: &crate::ServerTokenizer,
-    bos_id: Option<usize>,
+    side: &TextSide<'_>,
     rendered: &RenderedPrompt,
     media: &RequestMedia,
 ) -> Result<Vec<Chunk<PlannedPart>>, DecodeError> {
@@ -898,12 +902,12 @@ fn planned(
         text: rendered.text(),
         marker: &media.marker,
         specials: SpecialTokens::Parse,
-        first: bos_id,
+        first: side.bos_id,
         last: None,
     };
     let vocab = TextVocab {
-        encode: &|t, s| tokenizer.encode(t, s),
-        find: &|t| tokenizer.find_piece(t),
+        encode: &|t, s| side.tokenizer.encode(t, s),
+        find: &|t| side.tokenizer.find_piece(t),
     };
     tokenize(&text, images, &tower.image_markers(), &vocab).map_err(DecodeError::Unsupported)
 }
@@ -931,9 +935,20 @@ pub(crate) fn prefill(
         start,
         crate::prefill_batch::logical_batch(),
         &mut caches,
-    )
-    .map_err(DecodeError::Unsupported)?;
+    )?;
     Ok((caches, logits, n_past))
+}
+
+/// [`prefill`] into an engine that keeps its own state: all of the
+/// prompt, since nothing is stored for one.
+pub(crate) fn prefill_target(
+    target: &mut dyn ImageTarget,
+    prompt: &MediaPrompt,
+) -> Result<(Vec<f32>, usize), DecodeError> {
+    let run = ChunkRun::from_start(prompt.start);
+    let n_batch = crate::prefill_batch::logical_batch();
+    let done = eval_run(target, &prompt.chunks, run, n_batch)?;
+    Ok((done.logits, done.n_past))
 }
 
 /// [`prefill`] into the pages of `lease`, past the rows it adopted: the
@@ -953,7 +968,12 @@ pub(crate) fn prefill_paged(
     let n_batch = crate::prefill_batch::logical_batch();
     let store = Arc::clone(lease.store());
     let done = decoder.on_contiguous_copy(rows, lease.caches_mut(), &store, |copy| {
-        eval_run(decoder, chunks, run, n_batch, true, copy).map_err(DecodeError::Unsupported)
+        let mut target = CachedDecoder {
+            decoder,
+            caches: copy,
+            host_kv: true,
+        };
+        eval_run(&mut target, chunks, run, n_batch).map_err(DecodeError::from)
     })?;
     Ok((done.logits, done.n_past))
 }

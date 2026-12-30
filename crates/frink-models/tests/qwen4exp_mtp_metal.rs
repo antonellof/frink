@@ -15,13 +15,13 @@ mod draft_rounds;
 
 use std::sync::Arc;
 
-use common::{graph_fixture_path, pin_backend, Backend, GRAPH_PROMPT};
+use common::qwen4exp::load_on_metal as load;
+use common::{graph_fixture_path, GRAPH_PROMPT};
 use draft_rounds::{assert_rounds_are_libllamas, plain_and_drafted, prompts, N_MAX};
-use frink_core::kv_store::KvDtype;
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::speculative::target::VerifySequence;
 use frink_models::stream_head::StreamHead;
-use frink_models::{Engine, Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expSequence};
+use frink_models::{Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expSequence};
 
 /// Held by every test: one counts its thread's waits, and a worker that
 /// waits may take up another test's step.
@@ -32,15 +32,6 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
 }
 
 const LAYOUTS: [&str; 2] = ["qwen4exp_mtp", "qwen4exp_merged_mtp"];
-
-fn load(name: &str) -> Qwen4expEngine {
-    pin_backend(Backend::Metal);
-    let mut engine = common::qwen4exp::load(name, None);
-    engine.kv_dtype = KvDtype::F16;
-    engine.flash_attn = Default::default();
-    assert!(engine.new_state().on_device(), "{name}");
-    engine
-}
 
 fn drafter(name: &str, target: &Qwen4expEngine) -> Qwen4expDrafter {
     let head = Arc::new(Qwen4expHead::load(graph_fixture_path(name), target).expect(name));

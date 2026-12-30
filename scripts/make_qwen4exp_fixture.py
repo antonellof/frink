@@ -37,11 +37,19 @@ is one more layer that chooses blocks. `--mtp-alone` is the plain one
 without its trunk, as `convert_hf_to_gguf.py --mtp` writes it: a head for
 `-md`, not a model.
 
+`--vision` is a text model that images are decoded through (`--qwen3vl
+--plain` of make_qwen2vl_mmproj_fixture.py makes its projector): Qwen's
+vision marker tokens, and rope sections that leave two of the eight bands
+on the fourth position stream, which a token, an image row and a block's
+key each set to another value. The plain layout also says which token an
+image row is hashed as (`ple.image_token_id`); `--merged` does not, and
+then it is the end token.
+
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen4exp_fixture.py OUT.gguf [--merged | --dense | --q8] [--mtp | --mtp-alone]
+        python3 scripts/make_qwen4exp_fixture.py OUT.gguf [--merged | --dense | --q8] [--mtp | --mtp-alone | --vision]
 """
 
 import sys
@@ -57,6 +65,11 @@ N_KV = 2
 HEAD_DIM = 32
 N_ROT = 16
 SECTIONS = [3, 3, 2, 0]
+# IMROPE turns the bands by t, h, w, t, h, e, t, e.
+VISION_SECTIONS = [4, 2, 1, 0]
+VISION_FREQ_BASE = 100.0
+VISION_TOKENS = ["<|vision_start|>", "<|vision_end|>", "<|image_pad|>"]
+IMAGE_TOKEN = 5
 IDX_HEADS = 16
 IDX_DIM = 32
 IDX_TOP_K = 8
@@ -87,6 +100,7 @@ def main(out_path: str, flags: set) -> None:
     alone = "--mtp-alone" in flags
     mtp = alone or "--mtp" in flags
     merged = q8 or "--merged" in flags
+    vision = "--vision" in flags
     n_embd = 64 if q8 else 32
     hc = 4 if merged else 3
     lr = 32 if q8 else 8
@@ -147,9 +161,9 @@ def main(out_path: str, flags: set) -> None:
     w.add_key_length(HEAD_DIM)
     w.add_value_length(HEAD_DIM)
     w.add_layer_norm_rms_eps(1e-6)
-    w.add_rope_freq_base(10000.0)
+    w.add_rope_freq_base(VISION_FREQ_BASE if vision else 10000.0)
     w.add_rope_dimension_count(N_ROT)
-    w.add_rope_dimension_sections(SECTIONS)
+    w.add_rope_dimension_sections(VISION_SECTIONS if vision else SECTIONS)
     w.add_ssm_conv_kernel(D_CONV)
     w.add_ssm_state_size(SSM_DIM)
     w.add_ssm_group_count(N_K_HEADS)
@@ -176,6 +190,8 @@ def main(out_path: str, flags: set) -> None:
         w.add_ple_heads_per_ngram(heads_per_ngram)
         w.add_ple_conv_kernel(PLE_KERNEL)
         w.add_ple_eos_token_id(PLE_EOS)
+        if vision and not merged:
+            w.add_ple_image_token_id(IMAGE_TOKEN)
         w.add_embedding_length_per_layer_input(ple_dim)
         w.add_ple_layer_multipliers(PLE_MULTIPLIERS)
         w.add_ple_head_offsets([sum(vocabs[:i]) for i in range(n_ple_heads)])
@@ -183,10 +199,11 @@ def main(out_path: str, flags: set) -> None:
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
 
     w.add_tokenizer_model("llama")
-    w.add_token_list(["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)])
+    special = ["<unk>", "<s>", "</s>"] + (VISION_TOKENS if vision else [])
+    w.add_token_list(special + [f"tok{i}" for i in range(len(special), N_VOCAB)])
     w.add_token_scores([0.0] * N_VOCAB)
     w.add_token_types([
-        int(gguf.TokenType.CONTROL if i < 3 else gguf.TokenType.NORMAL) for i in range(N_VOCAB)
+        int(gguf.TokenType.CONTROL if i < len(special) else gguf.TokenType.NORMAL) for i in range(N_VOCAB)
     ])
     w.add_bos_token_id(1)
     w.add_eos_token_id(2)
@@ -276,7 +293,7 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     flags = {a for a in args if a.startswith("--")}
     paths = [a for a in args if not a.startswith("--")]
-    layouts, heads = {"--merged", "--dense", "--q8"}, {"--mtp", "--mtp-alone"}
+    layouts, heads = {"--merged", "--dense", "--q8"}, {"--mtp", "--mtp-alone", "--vision"}
     if (
         len(paths) != 1
         or flags - layouts - heads

@@ -1,5 +1,16 @@
 //! Why a generation could not run.
 
+use frink_models::mmproj::target::EvalError;
+
+impl From<EvalError> for DecodeError {
+    fn from(why: EvalError) -> Self {
+        match why {
+            EvalError::Refused(why) => DecodeError::Unsupported(why),
+            EvalError::Failed(why) => why.into(),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
     #[error("prompt encoded to token id {token}, which is outside this model's vocabulary of {vocab_size} (its tokenizer does not match this checkpoint)")]

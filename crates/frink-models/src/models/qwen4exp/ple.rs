@@ -29,6 +29,17 @@ pub struct Hash {
     pub buckets: Vec<u32>,
     pub offsets: Vec<u32>,
     pub eos: usize,
+    /// The token an image's row counts as: `ple.image_token_id`, or `eos`
+    /// in a file that does not say.
+    pub image: usize,
+}
+
+/// What a batch asks the table for.
+pub enum Fed<'a> {
+    /// Tokens at `[pos..]`.
+    Tokens(&'a [usize], usize),
+    /// `n` rows of the image at this position.
+    Image(usize, usize),
 }
 
 impl Hash {
@@ -38,6 +49,49 @@ impl Hash {
         ends.map(|(&o, &b)| o as usize + b as usize)
             .max()
             .unwrap_or(0)
+    }
+
+    /// The rows of each of `fed`'s tokens, after what `recent` holds.
+    ///
+    /// The token `d` back is looked up by position, as the last one at or
+    /// before `p - d`, because positions part from rows at an image
+    /// (`llama_kv_cache::get_prev_tokens`). A token after an image finds
+    /// it at every position the image spans. An image's rows share one
+    /// position, so theirs is counted by row instead, but only inside the
+    /// ubatch: before its first row upstream goes back from the image's
+    /// position. The rows an ubatch cuts off from their image therefore
+    /// see the text in front of the image, and where it is cut is part of
+    /// the answer.
+    fn ids(&self, recent: &mut Vec<(usize, usize)>, fed: Fed<'_>) -> Vec<u32> {
+        let mut ids = Vec::new();
+        let n = match fed {
+            Fed::Tokens(tokens, pos) => {
+                recent.extend(tokens.iter().enumerate().map(|(i, &t)| (pos + i, t)));
+                tokens.len()
+            }
+            Fed::Image(n, pos) => {
+                if recent.last().is_none_or(|&(p, _)| p != pos) {
+                    recent.push((pos, self.image));
+                }
+                n
+            }
+        };
+        let mut history = Vec::with_capacity(self.n_gram);
+        for i in 0..n {
+            history.clear();
+            for d in (0..self.n_gram).rev() {
+                let at = match fed {
+                    Fed::Tokens(_, pos) => (pos + i).checked_sub(d),
+                    Fed::Image(_, pos) => pos.checked_sub(d.saturating_sub(i)),
+                };
+                // Newest first: nearly always among the last few.
+                let held = at.and_then(|at| recent.iter().rev().find(|&&(p, _)| p <= at));
+                history.extend(held.map(|&(_, token)| token));
+            }
+            self.rows(&history, &mut ids);
+        }
+        recent.drain(..recent.len().saturating_sub(self.n_gram));
+        ids
     }
 
     /// The rows of the token at the end of `history`, order by order.
@@ -84,8 +138,9 @@ pub struct Ple {
 /// What the tokens before a batch leave behind.
 #[derive(Clone)]
 pub struct PleState {
-    /// The last `n_gram - 1` tokens.
-    recent: Vec<usize>,
+    /// The last `n_gram` positions that hold a token, each with the last
+    /// token there: an image is one entry, whatever its rows.
+    recent: Vec<(usize, usize)>,
     /// The convolution's inputs, `[(kernel - 1) * dilation]` rows.
     history: Vec<f32>,
 }
@@ -135,18 +190,10 @@ impl Ple {
         }
     }
 
-    /// What the table holds for `tokens`, `[n][n_embd]`: one gather for
-    /// the ubatch, before its first layer.
-    pub fn lookup(&self, state: &mut PleState, tokens: &[usize]) -> Vec<f32> {
-        let before = state.recent.len();
-        state.recent.extend_from_slice(tokens);
-        let mut ids = Vec::new();
-        for end in before + 1..=state.recent.len() {
-            self.hash.rows(&state.recent[..end], &mut ids);
-        }
-        let old = state.recent.len().saturating_sub(self.hash.n_gram - 1);
-        state.recent.drain(..old);
-        let mut rows = self.table.gather(&ids);
+    /// What the table holds for `fed`, `[n][n_embd]`: one gather for the
+    /// ubatch, before its first layer.
+    pub fn lookup(&self, state: &mut PleState, fed: Fed<'_>) -> Vec<f32> {
+        let mut rows = self.table.gather(&self.hash.ids(&mut state.recent, fed));
         if let Some(scale) = self.scale {
             rows.iter_mut().for_each(|v| *v *= scale);
         }
@@ -207,15 +254,23 @@ mod tests {
 
     const EOS: usize = 9;
 
-    fn rows(history: &[usize]) -> Vec<u32> {
-        let hash = Hash {
+    /// What an image's rows count as in [`hash`].
+    const IMAGE: usize = 8;
+
+    fn hash() -> Hash {
+        Hash {
             n_gram: 3,
             heads_per_ngram: 2,
             multipliers: vec![3, 5, (1 << 61) + 7],
             buckets: vec![101, 103, 107, 109],
             offsets: vec![0, 101, 204, 311],
             eos: EOS,
-        };
+            image: IMAGE,
+        }
+    }
+
+    fn rows(history: &[usize]) -> Vec<u32> {
+        let hash = hash();
         assert_eq!(hash.n_rows(), 420);
         let mut out = Vec::new();
         hash.rows(history, &mut out);
@@ -247,6 +302,55 @@ mod tests {
         assert_ne!(rows(&[13, 6, 4]), rows(&[EOS, 6, 4]));
         assert_ne!(rows(&[13, 6, EOS]), rows(&[EOS, EOS, EOS]));
         assert_eq!(rows(&[1, 13, 6, 4]), rows(&[2, 13, 6, 4]), "3 tokens count");
+    }
+
+    /// Two tokens, an image of four rows at position 2 whose longer side
+    /// is 2, and two tokens from position 4. The image's rows see each
+    /// other, and the text in front of it from its first rows; cut in two,
+    /// so do the first rows after the cut. The tokens after it find it at
+    /// both of its positions.
+    #[test]
+    fn a_hash_looks_back_through_an_image_by_position() {
+        let hash = hash();
+        let ids = |cuts: &[usize]| {
+            let mut recent = Vec::new();
+            let mut ids = hash.ids(&mut recent, Fed::Tokens(&[13, 6], 0));
+            for &n in cuts {
+                ids.extend(hash.ids(&mut recent, Fed::Image(n, 2)));
+            }
+            ids.extend(hash.ids(&mut recent, Fed::Tokens(&[4, 5], 4)));
+            ids
+        };
+        let want = |histories: &[&[usize]]| -> Vec<u32> {
+            histories.iter().flat_map(|h| rows(h)).collect()
+        };
+        const I: usize = IMAGE;
+        assert_eq!(
+            ids(&[4]),
+            want(&[
+                &[13],
+                &[13, 6],
+                &[13, 6, I],
+                &[6, I, I],
+                &[I, I, I],
+                &[I, I, I],
+                &[I, I, 4],
+                &[I, 4, 5]
+            ])
+        );
+        assert_eq!(
+            ids(&[3, 1]),
+            want(&[
+                &[13],
+                &[13, 6],
+                &[13, 6, I],
+                &[6, I, I],
+                &[I, I, I],
+                &[13, 6, I],
+                &[I, I, 4],
+                &[I, 4, 5]
+            ])
+        );
     }
 
     #[test]

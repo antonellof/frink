@@ -739,8 +739,8 @@ Refused by name (more than one image was too, until step 8): an
 image on a CUDA, ROCm or Vulkan build
 (`mmproj::decode::image_backend_refusal`, the one predicate
 `eval_chunks` asks too; step 6), an image with a
-draft model, `--mmproj` or `--image` on the dedicated engines (MLA,
-Gemma 4, Inkling 2, GLM-5.2), a projector whose rows are not the text
+draft model, `--mmproj` or `--image` on the dedicated engines other than
+Qwen4 ([`qwen4exp.md`](qwen4exp.md#images)), a projector whose rows are not the text
 model's width, and a marker count that is not the image count
 (`mtmd_tokenize`'s own error).
 
@@ -814,7 +814,7 @@ Refused by name, and why:
   the startup model's; `mmproj` in `/admin/models/load` names the loaded
   one's.
 - **At startup**: `--mmproj` on a CUDA, ROCm or Vulkan build (step 6), on
-  a dedicated engine, an encoder or the synthetic demo, beside a draft
+  a dedicated engine other than Qwen4, an encoder or the synthetic demo, beside a draft
   model (below), and a projector whose rows are not the text model's width.
 - **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
   an image.
@@ -822,7 +822,8 @@ Refused by name, and why:
 An image prompt skips the response cache (its text carries a marker
 drawn for the request; the prefix cache knows its images by their files,
 see "Images in the prefix cache") and does not draft (a rejected draft is rolled back to a position, and after an image the
-positions run behind the rows), none of which changes its tokens.
+positions run behind the rows; llama.cpp does draft there, a gap listed in
+[`qwen4exp.md`](qwen4exp.md#next)), none of which changes its tokens.
 
 ### Proof
 

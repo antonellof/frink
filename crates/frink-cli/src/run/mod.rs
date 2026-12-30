@@ -7,6 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use frink_core::cache::KvCache;
 use frink_gguf::ShardedGguf;
+use frink_models::mmproj::target::CachedDecoder;
 use frink_models::tokenizer::SpecialTokens;
 use frink_models::{
     ensure_generic_decoder, load_gemma4_engine_from_path, load_glm52_engine_from_path,
@@ -632,17 +633,6 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
 
     // `--mmproj` and `--image`, read and checked before the model loads.
     let media = media::load(&args)?;
-    if let Some(m) = media.as_ref().filter(|m| !m.images.is_empty()) {
-        eprintln!("frink: vision encoder on {}", m.encoder.as_str());
-    }
-    if media.as_ref().is_some_and(|m| !m.images.is_empty())
-        && speculation::drafters(&args)?.is_some()
-    {
-        anyhow::bail!(
-            "--image with a draft model: speculative decoding through an image is not \
-             implemented (docs/plans/multimodal.md); drop one of the two"
-        );
-    }
 
     let tokenizer = GgufTokenizer::from_gguf(&file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
@@ -787,7 +777,12 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     let prefill_t = Instant::now();
     let pos;
     let logits = if let Some(prompt) = with_images {
-        let done = media::prefill(&decoder, prompt, &mut caches)?;
+        let mut target = CachedDecoder {
+            decoder: &decoder,
+            caches: &mut caches,
+            host_kv: false,
+        };
+        let done = media::prefill(&mut target, prompt)?;
         debug_assert_eq!(done.rows, prompt_rows);
         debug_assert_eq!(done.text_tokens, tokens);
         pos = done.n_past;

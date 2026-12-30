@@ -3,8 +3,12 @@
 //! ([`Host`]) or of the device (`super::metal`). `graph_mtp` (`:669-770`)
 //! is the same walk over its one layer, from another input ([`Input`]).
 
+use std::borrow::Cow;
+
 use frink_core::matmul::rms_norm;
 
+use super::placed::Span;
+use super::ple::Fed;
 use super::{hc, LayerState, Mixer, Pair, Qwen4expEngine, Qwen4expState, Qwen4expWeights};
 use crate::decoder::StepFailed;
 use crate::models::deepseek4::graph::mul_mat;
@@ -40,14 +44,8 @@ pub(super) enum Input<'a> {
     /// The MTP block's tokens, each beside the target's or the block's own
     /// streams after the token before it.
     Pairs(&'a [usize], &'a [&'a [f32]]),
-}
-
-impl Input<'_> {
-    fn tokens(&self) -> &[usize] {
-        match self {
-            Input::Tokens(t) | Input::Pairs(t, _) => t,
-        }
-    }
+    /// An image's rows, `[n][n_embd]`, each with its position.
+    Image(&'a [f32], &'a [[usize; 4]]),
 }
 
 /// Where a batch runs. It holds the streams, the reduced input or answer
@@ -150,27 +148,40 @@ pub(super) fn forward(
     if state.failed.is_some() {
         return Answer::default();
     }
-    let tokens = input.tokens();
     assert_eq!(
-        start_pos, state.n_past,
+        start_pos,
+        state.placed.next(),
         "Qwen4's recurrent layers are fed in order"
     );
-    let n = tokens.len();
-    let embedded = embed(engine, tokens);
+    let start = state.placed.len();
+    let (embedded, fed) = match input {
+        Input::Tokens(tokens) | Input::Pairs(tokens, _) => {
+            state.placed.tokens(tokens.len());
+            (
+                Cow::Owned(embed(engine, tokens)),
+                Fed::Tokens(tokens, start_pos),
+            )
+        }
+        Input::Image(rows, pos) => {
+            state.placed.image(pos);
+            (Cow::Borrowed(rows), Fed::Image(pos.len(), start_pos))
+        }
+    };
+    let at = state.placed.span(start, engine.index_block());
+    let n = at.len();
     let found = match (&engine.weights.ple, &mut state.ple) {
-        (Some(ple), Some(s)) => ple.lookup(s, tokens),
+        (Some(ple), Some(s)) => ple.lookup(s, fed),
         _ => Vec::new(),
     };
     let paired = match (&engine.weights.pair, &input) {
         (Some(pair), Input::Pairs(_, before)) => Some(paired(engine, pair, &embedded, before)),
-        (None, Input::Tokens(_)) => None,
-        _ => unreachable!("the MTP block reads pairs, and the trunk tokens"),
+        (None, Input::Tokens(_) | Input::Image(..)) => None,
+        _ => unreachable!("the MTP block reads pairs, and the trunk tokens and images"),
     };
-    state.n_past += n;
     #[cfg(feature = "metal")]
     if let Some(device) = &mut state.device {
         let input = paired.as_deref().unwrap_or(&embedded);
-        let answer = super::metal::forward(engine, device, input, &found, want);
+        let answer = super::metal::forward(engine, device, input, &found, &at, want);
         return answer.unwrap_or_else(|why| {
             state.failed = Some(StepFailed(why));
             Answer::default()
@@ -193,7 +204,7 @@ pub(super) fn forward(
         found,
         streams,
         n,
-        start: start_pos,
+        at,
         x: Vec::new(),
         inject: Vec::new(),
         tapped: Vec::new(),
@@ -217,7 +228,7 @@ struct Host<'a> {
     /// `[n][streams][n_embd]`.
     streams: Vec<f32>,
     n: usize,
-    start: usize,
+    at: Span,
     /// The sublayer's input, and then its answer.
     x: Vec<f32>,
     inject: Vec<f32>,
@@ -253,7 +264,7 @@ impl BatchExec for Host<'_> {
                 g.forward_rows(&self.x, n, s, e.hp.rms_eps)
             }
             (Mixer::Full(a), LayerState::Full(c)) => {
-                a.forward(&e.hp, c, &self.x, n, self.start, e.attn_graph(n))
+                a.forward(&e.hp, c, &self.x, &self.at, e.attn_graph(n))
             }
             _ => unreachable!("new_state builds each layer's own kind"),
         };

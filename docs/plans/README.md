@@ -29,8 +29,7 @@ become ADRs and the plan is deleted; git history is the archive
   #538, #406): the graph, how it is held to libllama, and what running
   Flash takes.
 - **[`qwen4exp.md`](qwen4exp.md)**, Qwen4 on its own engine (#1086): the
-  graph, how it is held to libllama, its MTP block as a drafter, and the image
-  step left.
+  graph, how it is held to libllama, its MTP block as a drafter, and images.
 - **[`glm5-next.md`](glm5-next.md)**, GLM-5.3-Flash on its own engine
   (#1100): the graph, how it is held to libllama, and the Metal, MTP and
   image steps left.

@@ -59,7 +59,7 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/frink-server/src/serving/batch/prefill.rs",
-        238,
+        239,
         "fn step_chunk",
     ),
     // Per-step token budget.

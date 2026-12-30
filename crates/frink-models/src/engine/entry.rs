@@ -46,6 +46,7 @@
 use frink_core::par;
 
 use crate::decoder::StepFailed;
+use crate::mmproj::target::ImageTarget;
 
 /// A decoder that can run one incremental forward step given a token id
 /// and position, updating its own per-layer state in place.
@@ -134,6 +135,16 @@ pub trait Engine: Sync {
     /// on is empty. An engine that finishes its batches elsewhere never
     /// says so.
     fn failure<'s>(&self, _state: &'s Self::State) -> Option<&'s StepFailed> {
+        None
+    }
+
+    /// `state` as a prompt with images fills it
+    /// ([`crate::mmproj::decode::eval_run`]), `None` for an engine that
+    /// takes none.
+    fn image_target<'a>(
+        &'a self,
+        _state: &'a mut Self::State,
+    ) -> Option<Box<dyn ImageTarget + 'a>> {
         None
     }
 

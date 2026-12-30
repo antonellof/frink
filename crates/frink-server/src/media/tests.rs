@@ -320,6 +320,7 @@ mod served {
     mod paged;
     mod pooled;
     mod prefix;
+    mod qwen4exp;
 
     /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,
     /// `tools/oracle/mtmd_decode.cpp`): its text model and projector
@@ -469,38 +470,52 @@ mod served {
 
     /// What [`app_with`] serves from.
     fn state_with(case: Case, template: &str, limit: Option<usize>) -> (crate::AppState, String) {
-        let Ok(crate::model::Checkpoint {
-            model: crate::model::LoadedModel::Gguf(g),
-            ..
-        }) = crate::model::load_from_path(&fixture(&format!("{}_tiny.gguf", case.text)))
-        else {
-            panic!(
-                "{}: the text fixture loads on the generic decoder",
-                case.text
-            );
-        };
+        let path = fixture(&format!("{}_tiny.gguf", case.text));
+        let loaded = crate::model::load_from_path(&path).expect(case.text).model;
         let tower = VisionTower::open(fixture(&format!("{}_tiny.gguf", case.mmproj))).unwrap();
+        let encoder = crate::media::ImageEncoder::new(tower, PathBuf::new());
+        let mmproj = Some(Arc::new(encoder));
+        let chat_template = chat_template::PromptTemplate::from_source(Some(template), None, None);
         let (_, tokens, _) = golden(case);
-        let want = g.tokenizer.decode(&tokens);
-        let shape = frink_models::KvShape::host(&g.decoder.config);
-        let model = Model::Gguf(GgufModel {
-            decoder: Arc::new(g.decoder),
-            tokenizer: Arc::new(g.tokenizer),
-            stop_tokens: g.stop_tokens,
-            bos_id: g.bos_id,
-            facts: g.facts,
-            is_synthetic: false,
-            chat_template: chat_template::PromptTemplate::from_source(Some(template), None, None),
-            draft: None,
-            mmproj: Some(Arc::new(crate::media::ImageEncoder::new(
-                tower,
-                PathBuf::new(),
-            ))),
-        });
+        let (model, want, shape) = match loaded {
+            crate::model::LoadedModel::Gguf(g) => {
+                let want = g.tokenizer.decode(&tokens);
+                let shape = frink_models::KvShape::host(&g.decoder.config);
+                let model = Model::Gguf(GgufModel {
+                    decoder: Arc::new(g.decoder),
+                    tokenizer: Arc::new(g.tokenizer),
+                    stop_tokens: g.stop_tokens,
+                    bos_id: g.bos_id,
+                    facts: g.facts,
+                    is_synthetic: false,
+                    chat_template,
+                    draft: None,
+                    mmproj,
+                });
+                (model, want, Some(shape))
+            }
+            crate::model::LoadedModel::Qwen4exp(mut loaded) => {
+                let want = loaded.tokenizer.decode(&tokens);
+                loaded.chat_template = chat_template;
+                // The goldens' own cache, and what keeps this engine on the
+                // host in a Metal build (`served::qwen4exp`).
+                loaded.engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
+                let draft = None;
+                let model = crate::Qwen4expModel {
+                    loaded,
+                    draft,
+                    mmproj,
+                };
+                (Model::Qwen4exp(model), want, None)
+            }
+            _ => panic!("{}: an engine that takes no image", case.text),
+        };
         let mut state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
         let active = state.active.get_mut().unwrap().as_mut().unwrap();
-        Arc::get_mut(active).unwrap().ceiling =
-            limit.map(|limit| Arc::new(crate::budget::ContextCeiling::new(Some(limit), shape)));
+        Arc::get_mut(active).unwrap().ceiling = limit.map(|limit| {
+            let shape = shape.expect("a ceiling is the generic decoder's");
+            Arc::new(crate::budget::ContextCeiling::new(Some(limit), shape))
+        });
         (state, want)
     }
 
@@ -654,7 +669,7 @@ mod served {
         let ask = |limit: usize| {
             let ceiling = crate::budget::ContextCeiling::new(Some(limit), shape);
             let admit = |key: &PromptKey| Ok((ceiling.fit(key.rows().0, 8)?, Stored::default()));
-            let text = TextSide::of(&g.decoder, &g.tokenizer, g.bos_id).unwrap();
+            let text = TextSide::of(g.decoder.embedding_rows(), &g.tokenizer, g.bos_id).unwrap();
             crate::media::chunks(&encoder, &text, &rendered, &media, None, admit).map(|prompt| {
                 match prompt {
                     crate::media::ImagePrompt::Ready(prompt, _) => prompt.chunks,
