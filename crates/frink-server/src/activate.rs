@@ -186,8 +186,10 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
-        model::LoadedModel::Qwen4exp(m) => {
-            (Loaded::Generative(Arc::new(Model::Qwen4exp(m))), None, None)
+        model::LoadedModel::Qwen4exp(loaded) => {
+            let draft = draft.cloned();
+            let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+            (Loaded::Generative(Arc::new(model)), None, None)
         }
         model::LoadedModel::Glm5Next(m) => {
             (Loaded::Generative(Arc::new(Model::Glm5Next(m))), None, None)

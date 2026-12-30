@@ -175,8 +175,10 @@ frink's own:
 | `--ctk fp8`, `--ctv fp8` | The Q8_0 wire under another name |
 
 The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2,
-DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft` and the RoPE overrides by
-name. DeepSeek-V4, V4.1, Mistral 5 and GLM-5.3-Flash run on the CPU only: `-ngl` above 0 and `-dev` naming
+DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft`,
+`--spec-type` and the RoPE overrides by name. Qwen4 alone drafts, with its MTP head (`--mtp`, or
+`-md` with a file that holds one) and the n-gram types; the other drafts are refused by name.
+DeepSeek-V4, V4.1, Mistral 5 and GLM-5.3-Flash run on the CPU only: `-ngl` above 0 and `-dev` naming
 a device are refused on every build. Inkling 2 and Qwen4 run on the CPU or whole on Metal, and
 another device is refused. Qwen4 also refuses `-ngl` above 0 when the run cannot be on Metal,
 as with `--ctk f32` or streamed experts, and without the flag runs on the CPU and says why.
@@ -375,8 +377,9 @@ after their layers, on `frink run` and on the server. The head reads the
 target's last hidden row and drafts one token at a time from its own.
 `--spec-draft-n-max` and `--spec-draft-p-min` apply. It needs no `-md`; a
 `-md` file whose last block is a head is used as one, and may hold the head
-alone. It runs for `cohere2moe`, `glm4moe`, `mellum`, `qwen35`, `qwen35moe` and
-`qwen3next`, with the drafts held to libllama's (`tests/mtp_graphs.rs`).
+alone. It runs for `cohere2moe`, `glm4moe`, `mellum`, `qwen35`, `qwen35moe`,
+`qwen3next` and `qwen4exp`, with the drafts held to libllama's
+(`tests/mtp_graphs.rs`, `tests/qwen4exp_mtp.rs`).
 Refused by name: another family's head, a file with more than one MTP block,
 and a head with a reduced vocabulary (`d2t`). `--mtp` does not download a head
 that a `-hf` repository keeps in a separate file; give it with `-md`.
@@ -1418,7 +1421,7 @@ frink's own behaviour:
   `/admin/models/load`. `--spec-type` (sets `FRINK_SPEC_TYPE`) and its
   sizes (`FRINK_SPEC_NGRAM`) name the drafters instead, as
   [above](#completion-flags); `none` turns speculation off. Refused at
-  startup: a dedicated-engine model, a recurrent
+  startup: a dedicated-engine model other than Qwen4, a recurrent
   draft, a drafter of another vocabulary size, an autoregressive
   drafter whose KV lands on the device (`--device cpu`), and a DFlash,
   DSpark or EAGLE-3 draft or an MTP head beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. With

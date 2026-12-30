@@ -20,7 +20,7 @@ pub(crate) enum Model {
     Inkling2(EngineModel<Inkling2Engine>),
     Deepseek4(EngineModel<Deepseek4Engine>),
     Nemochonk(EngineModel<NemochonkEngine>),
-    Qwen4exp(EngineModel<Qwen4expEngine>),
+    Qwen4exp(Qwen4expModel),
     Glm5Next(EngineModel<Glm5NextEngine>),
 }
 
@@ -53,6 +53,14 @@ pub(crate) struct KimiModel {
 /// such engine, so what a route reads from one cannot differ from what
 /// it reads from another.
 pub(crate) type EngineModel<E> = model::EngineLoaded<E>;
+
+/// Qwen4, the dedicated engine that is drafted for.
+pub(crate) struct Qwen4expModel {
+    pub(crate) loaded: EngineModel<Qwen4expEngine>,
+    /// Checked against this model when it was activated, as
+    /// [`GgufModel::draft`].
+    pub(crate) draft: Option<server_draft::ServerDraft>,
+}
 
 /// Everything a route reads from a dedicated engine's model except the
 /// engine itself, borrowed. [`Model::view`] produces it, so each
@@ -101,7 +109,7 @@ impl Model {
             Model::Inkling2(m) => ModelView::Engine(m.view()),
             Model::Deepseek4(m) => ModelView::Engine(m.view()),
             Model::Nemochonk(m) => ModelView::Engine(m.view()),
-            Model::Qwen4exp(m) => ModelView::Engine(m.view()),
+            Model::Qwen4exp(m) => ModelView::Engine(m.loaded.view()),
             Model::Glm5Next(m) => ModelView::Engine(m.view()),
         }
     }
@@ -178,7 +186,7 @@ impl Model {
             ModelView::Engine(_) => match self {
                 Model::Deepseek4(m) => m.engine.expert_store().map(|s| s.stats()),
                 Model::Nemochonk(m) => m.engine.expert_store().map(|s| s.stats()),
-                Model::Qwen4exp(m) => m.engine.expert_store().map(|s| s.stats()),
+                Model::Qwen4exp(m) => m.loaded.engine.expert_store().map(|s| s.stats()),
                 Model::Glm5Next(m) => m.engine.expert_store().map(|s| s.stats()),
                 _ => None,
             },

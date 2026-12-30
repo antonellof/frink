@@ -12,10 +12,11 @@ use frink_core::kv_store::{KvBuf, KvDtype};
 
 use crate::sparse_index;
 
-/// One layer's block keys.
+/// One layer's index keys.
 pub(crate) struct PooledIndex {
-    /// The unfinished block's rows, as the cache's type holds them.
-    open: Vec<f32>,
+    /// A row per position, before pooling. Kept past the block it is in,
+    /// as upstream's cache does, so that a sequence can be cut anywhere.
+    raw: KvBuf,
     /// A key per finished block.
     blocks: KvBuf,
 }
@@ -23,16 +24,15 @@ pub(crate) struct PooledIndex {
 impl PooledIndex {
     pub fn new(dtype: KvDtype) -> Self {
         Self {
-            open: Vec::new(),
+            raw: KvBuf::new(dtype),
             blocks: KvBuf::new(dtype),
         }
     }
 
     /// Caches `rows`, `width` wide, of the tokens from `start` on, and the
     /// key `pool` makes of every block of `block` tokens they finish, from
-    /// its rows and its first position.
-    ///
-    /// Row by row, so where a batch ends inside a block changes nothing.
+    /// its rows as the cache's type holds them and its first position.
+    /// Where a batch ends inside a block changes nothing.
     pub fn push(
         &mut self,
         block: usize,
@@ -41,16 +41,21 @@ impl PooledIndex {
         start: usize,
         pool: impl Fn(&[f32], usize) -> Vec<f32>,
     ) {
-        let dtype = self.blocks.dtype();
-        for (i, row) in rows.chunks_exact(width).enumerate() {
-            self.open
-                .extend(KvBuf::from_f32(dtype, row).view().to_f32_vec());
-            if self.open.len() == block * width {
-                let key = pool(&self.open, start + i + 1 - block);
-                self.blocks.extend_from_f32(&key);
-                self.open.clear();
-            }
+        self.raw.extend_from_f32(rows);
+        for b in start / block..(start + rows.len() / width) / block {
+            let first = b * block;
+            let members = self.raw.view();
+            let members = members.slice(first * width..(first + block) * width);
+            let key = pool(&members.to_f32_vec(), first);
+            self.blocks.extend_from_f32(&key);
         }
+    }
+
+    /// Leaves the first `len` positions and the keys of the blocks they
+    /// finish.
+    pub fn truncate(&mut self, block: usize, width: usize, len: usize) {
+        self.raw.truncate(len * width);
+        self.blocks.truncate(len / block * width);
     }
 }
 

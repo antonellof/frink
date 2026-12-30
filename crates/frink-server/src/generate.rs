@@ -28,6 +28,7 @@ use crate::model::ServerTokenizer;
 
 mod decode;
 mod decode_error;
+mod dedicated;
 mod engine;
 mod kv;
 mod kv_config;
@@ -44,6 +45,7 @@ pub(crate) use paged_swap::check_swap as check_paged_swap;
 
 pub(crate) use decode::*;
 pub(crate) use decode_error::*;
+pub(crate) use dedicated::*;
 pub(crate) use engine::*;
 pub(crate) use kv::*;
 pub(crate) use kv_config::*;

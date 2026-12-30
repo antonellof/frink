@@ -1,10 +1,54 @@
 //! `graph::graph` (`qwen4exp.cpp:526-656`): one walk for a decode step (a
 //! batch of one) and a prompt's ubatch, over the layers of the host
-//! ([`Host`]) or of the device (`super::metal`).
+//! ([`Host`]) or of the device (`super::metal`). `graph_mtp` (`:669-770`)
+//! is the same walk over its one layer, from another input ([`Input`]).
 
-use super::{hc, LayerState, Mixer, Qwen4expEngine, Qwen4expState, Qwen4expWeights};
+use frink_core::matmul::rms_norm;
+
+use super::{hc, LayerState, Mixer, Pair, Qwen4expEngine, Qwen4expState, Qwen4expWeights};
 use crate::decoder::StepFailed;
 use crate::models::deepseek4::graph::mul_mat;
+
+/// Which of a batch's rows are answered with logits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rows {
+    None,
+    Last,
+    Every,
+}
+
+/// What a batch is run for beside the state it leaves.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Want {
+    pub logits: Rows,
+    /// Every row's streams after the last layer (`t_h_nextn`), which an MTP
+    /// block reads.
+    pub streams: bool,
+}
+
+/// What a batch answered, `[rows][n_vocab]` and `[n][streams][n_embd]`;
+/// empty where it was not asked, and after a batch the device failed.
+#[derive(Debug, Default)]
+pub(super) struct Answer {
+    pub logits: Vec<f32>,
+    pub streams: Vec<f32>,
+}
+
+/// What a batch starts from.
+pub(super) enum Input<'a> {
+    Tokens(&'a [usize]),
+    /// The MTP block's tokens, each beside the target's or the block's own
+    /// streams after the token before it.
+    Pairs(&'a [usize], &'a [&'a [f32]]),
+}
+
+impl Input<'_> {
+    fn tokens(&self) -> &[usize] {
+        match self {
+            Input::Tokens(t) | Input::Pairs(t, _) => t,
+        }
+    }
+}
 
 /// Where a batch runs. It holds the streams, the reduced input or answer
 /// of the sublayer the walk is at, and that sublayer's write weights.
@@ -16,38 +60,48 @@ pub(super) trait BatchExec {
     /// The streams reduced in front of layer `il`'s mixer.
     fn read_mixer(&mut self, il: usize);
     fn mixer(&mut self, il: usize);
-    /// Every row but the batch's last dropped (`crop_before_nextn`).
+    /// Every row but the batch's last dropped (`crop_before_nextn`,
+    /// `crop_after_nextn`).
     fn crop(&mut self);
+    /// The streams kept for the answer.
+    fn tap(&mut self);
     /// The sublayer's answer added to the streams.
     fn write(&mut self);
     fn read_ffn(&mut self, il: usize);
     fn ffn(&mut self, il: usize);
-    /// The end of the batch, with the last row's logits if wanted.
-    fn finish(self, want_logits: bool) -> Self::Out;
+    /// The end of the batch, with the logits of the rows left if wanted.
+    fn finish(self, logits: bool) -> Self::Out;
 }
 
 /// The layers in order.
-pub(super) fn walk<E: BatchExec>(w: &Qwen4expWeights, mut exec: E, want_logits: bool) -> E::Out {
+pub(super) fn walk<E: BatchExec>(w: &Qwen4expWeights, mut exec: E, want: Want) -> E::Out {
     for il in 0..w.layers.len() {
         if w.ple.as_ref().is_some_and(|p| p.layer == il) {
             exec.n_gram();
         }
         exec.read_mixer(il);
         exec.mixer(il);
-        if il + 1 == w.layers.len() {
+        if il + 1 == w.layers.len() && !want.streams {
             // The rest is per token, so upstream runs it for the rows that
             // give an answer alone.
-            if !want_logits {
-                return exec.finish(false);
+            match want.logits {
+                Rows::None => return exec.finish(false),
+                Rows::Last => exec.crop(),
+                Rows::Every => {}
             }
-            exec.crop();
         }
         exec.write();
         exec.read_ffn(il);
         exec.ffn(il);
         exec.write();
     }
-    exec.finish(true)
+    if want.streams {
+        exec.tap();
+        if want.logits == Rows::Last {
+            exec.crop();
+        }
+    }
+    exec.finish(want.logits != Rows::None)
 }
 
 /// The embedding rows of `tokens`, `[n][n_embd]`.
@@ -65,21 +119,38 @@ pub(super) fn embed(engine: &Qwen4expEngine, tokens: &[usize]) -> Vec<f32> {
     rows
 }
 
-/// Runs `tokens` as one ubatch after what `state` holds, and returns the
-/// last one's logits when `want_logits`.
+/// The rows `eh_proj` reads for an MTP block's batch: for each token and
+/// stream `[enorm(embedding) | that stream's part of hnorm(before)]`,
+/// `[n * streams][2 * n_embd]`.
+fn paired(engine: &Qwen4expEngine, pair: &Pair, embedded: &[f32], before: &[&[f32]]) -> Vec<f32> {
+    let (d, eps) = (engine.hp.n_embd, engine.hp.rms_eps);
+    let mut rows = Vec::with_capacity(2 * embedded.len() * engine.hp.streams);
+    for (e, h) in embedded.chunks_exact(d).zip(before) {
+        let e = rms_norm(e, &pair.enorm, eps);
+        // One norm over every stream together, unlike the layers'.
+        for h in rms_norm(h, &pair.hnorm, eps).chunks_exact(d) {
+            rows.extend_from_slice(&e);
+            rows.extend_from_slice(h);
+        }
+    }
+    rows
+}
+
+/// Runs `input` as one ubatch after what `state` holds.
 pub(super) fn forward(
     engine: &Qwen4expEngine,
-    tokens: &[usize],
+    input: Input<'_>,
     start_pos: usize,
     state: &mut Qwen4expState,
-    want_logits: bool,
-) -> Vec<f32> {
+    want: Want,
+) -> Answer {
     if state.failed.is_none() && engine.batch_fails() {
         state.failed = Some(StepFailed("a test said so".to_string()));
     }
     if state.failed.is_some() {
-        return Vec::new();
+        return Answer::default();
     }
+    let tokens = input.tokens();
     assert_eq!(
         start_pos, state.n_past,
         "Qwen4's recurrent layers are fed in order"
@@ -90,20 +161,32 @@ pub(super) fn forward(
         (Some(ple), Some(s)) => ple.lookup(s, tokens),
         _ => Vec::new(),
     };
+    let paired = match (&engine.weights.pair, &input) {
+        (Some(pair), Input::Pairs(_, before)) => Some(paired(engine, pair, &embedded, before)),
+        (None, Input::Tokens(_)) => None,
+        _ => unreachable!("the MTP block reads pairs, and the trunk tokens"),
+    };
     state.n_past += n;
     #[cfg(feature = "metal")]
     if let Some(device) = &mut state.device {
-        let row = super::metal::forward(engine, device, &embedded, &found, want_logits);
-        return row.unwrap_or_else(|why| {
+        let input = paired.as_deref().unwrap_or(&embedded);
+        let answer = super::metal::forward(engine, device, input, &found, want);
+        return answer.unwrap_or_else(|why| {
             state.failed = Some(StepFailed(why));
-            Vec::new()
+            Answer::default()
         });
     }
     let hp = &engine.hp;
-    let mut streams = Vec::with_capacity(n * hp.streams * hp.n_embd);
-    for row in embedded.chunks_exact(hp.n_embd) {
-        (0..hp.streams).for_each(|_| streams.extend_from_slice(row));
-    }
+    let streams = match (&engine.weights.pair, paired) {
+        (Some(pair), Some(rows)) => mul_mat(&pair.eh_proj, &rows, n * hp.streams),
+        _ => {
+            let mut streams = Vec::with_capacity(n * hp.streams * hp.n_embd);
+            for row in embedded.chunks_exact(hp.n_embd) {
+                (0..hp.streams).for_each(|_| streams.extend_from_slice(row));
+            }
+            streams
+        }
+    };
     let host = Host {
         engine,
         state,
@@ -113,8 +196,16 @@ pub(super) fn forward(
         start: start_pos,
         x: Vec::new(),
         inject: Vec::new(),
+        tapped: Vec::new(),
     };
-    walk(&engine.weights, host, want_logits)
+    walk(&engine.weights, host, want)
+}
+
+/// The logits after `n` rows of streams, on the host.
+pub(super) fn project(engine: &Qwen4expEngine, streams: &[f32], n: usize) -> Vec<f32> {
+    let (d, eps) = (engine.hp.n_embd, engine.hp.rms_eps);
+    let x = engine.weights.head.collapse(streams, n, d, eps);
+    mul_mat(engine.output(), &x, n)
 }
 
 /// The batch on the host.
@@ -130,6 +221,7 @@ struct Host<'a> {
     /// The sublayer's input, and then its answer.
     x: Vec<f32>,
     inject: Vec<f32>,
+    tapped: Vec<f32>,
 }
 
 impl Host<'_> {
@@ -141,7 +233,7 @@ impl Host<'_> {
 }
 
 impl BatchExec for Host<'_> {
-    type Out = Vec<f32>;
+    type Out = Answer;
 
     fn n_gram(&mut self) {
         let eps = self.engine.hp.rms_eps;
@@ -175,6 +267,10 @@ impl BatchExec for Host<'_> {
         self.n = 1;
     }
 
+    fn tap(&mut self) {
+        self.tapped = self.streams.clone();
+    }
+
     fn write(&mut self) {
         let d = self.engine.hp.n_embd;
         hc::write(&mut self.streams, &self.x, &self.inject, d);
@@ -189,13 +285,13 @@ impl BatchExec for Host<'_> {
         self.x = e.weights.layers[il].ffn.forward(&e.hp, &self.x, self.n);
     }
 
-    fn finish(self, want_logits: bool) -> Vec<f32> {
-        if !want_logits {
-            return Vec::new();
+    fn finish(self, logits: bool) -> Answer {
+        Answer {
+            logits: match logits {
+                true => project(self.engine, &self.streams, self.n),
+                false => Vec::new(),
+            },
+            streams: self.tapped,
         }
-        let (e, n) = (self.engine, self.n);
-        let head = &e.weights.head;
-        let x = head.collapse(&self.streams, n, e.hp.n_embd, e.hp.rms_eps);
-        mul_mat(e.output(), &x, n)
     }
 }

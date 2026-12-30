@@ -11,11 +11,11 @@ use frink_moe::ExpertWeights;
 
 use super::attend::Attention;
 use super::ffn::{Ffn, Routed};
-use super::hc::{Inject, Reduce, Site};
+use super::hc::{Head, Inject, Reduce, Site};
 use super::index::Indexer;
 use super::ple::{Hash, Ple};
 use super::{
-    LayerKind, Mixer, Qwen4expEngine, Qwen4expHparams, Qwen4expLayer, Qwen4expWeights, Rope,
+    LayerKind, Mixer, Pair, Qwen4expEngine, Qwen4expHparams, Qwen4expLayer, Qwen4expWeights, Rope,
     QWEN4EXP_ARCH,
 };
 use crate::decoder::MoeWeights;
@@ -61,14 +61,7 @@ fn counts(file: &impl TensorSource, name: &str) -> Result<Option<Vec<u64>>, Load
 /// `hparams.n_layer()`.
 fn trunk(file: &impl TensorSource) -> Result<TrunkLayers, LoadError> {
     let n_all = req_u64(file, &key("block_count"))? as usize;
-    let trunk = trunk_layers(file, QWEN4EXP_ARCH, n_all)?;
-    if trunk.n_mtp_blocks > 0 && file.find_tensor("blk.0.hc_attn_norm.weight").is_none() {
-        return Err(no(
-            "the file holds the MTP head alone, which llama.cpp loads as a draft model \
-             (qwen4exp.cpp:224); drafting with it is not served",
-        ));
-    }
-    Ok(trunk)
+    trunk_layers(file, QWEN4EXP_ARCH, n_all)
 }
 
 /// Which trunk layers are recurrent (`:187-196`).
@@ -88,7 +81,8 @@ fn recurrent(file: &impl TensorSource, trunk: &TrunkLayers) -> Result<Vec<bool>,
 }
 
 /// `attention.compress_ratios` (`:88-105`): the one block size, 0 when no
-/// layer has one, and which trunk layers are cut into blocks.
+/// layer has one, and which layers are cut into blocks, the MTP block
+/// among them.
 fn blocks(
     file: &impl TensorSource,
     trunk: &TrunkLayers,
@@ -111,7 +105,7 @@ fn blocks(
              (qwen4exp.cpp:102)"
         )));
     }
-    let cut = ratios[..trunk.n_layers].iter().map(|&r| r != 0).collect();
+    let cut = ratios.iter().map(|&r| r != 0).collect();
     Ok((block as usize, cut))
 }
 
@@ -291,7 +285,9 @@ fn heads(
 /// What a file's keys say.
 pub(super) struct Header {
     pub hp: Qwen4expHparams,
-    trunk: TrunkLayers,
+    pub trunk: TrunkLayers,
+    /// The MTP block's mixer, which every block past the trunk has.
+    pub mtp: LayerKind,
     pub ple: Option<PleHeader>,
     /// The dense feed-forward's width, or the routed experts'.
     ff: usize,
@@ -327,14 +323,16 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
     let index_top_k = count(file, "attention.indexer.top_k")?;
     let index_head_dim = count(file, "attention.indexer.key_length")?;
     let (block, cut) = blocks(file, &trunk, index_top_k)?;
+    let full = |cut: &bool| LayerKind::Full {
+        block: cut.then_some(block),
+    };
+    let mtp = full(cut.last().unwrap_or(&false));
     let layers: Vec<LayerKind> = recurrent(file, &trunk)?
         .into_iter()
-        .zip(cut)
+        .zip(&cut)
         .map(|(recurrent, cut)| match recurrent {
             true => LayerKind::Linear,
-            false => LayerKind::Full {
-                block: cut.then_some(block),
-            },
+            false => full(cut),
         })
         .collect();
 
@@ -398,6 +396,7 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
     Ok(Header {
         hp,
         trunk,
+        mtp,
         ple,
         ff,
         ff_shared,
@@ -406,7 +405,11 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
 
 /// The norm of the streams, stored `[n_embd, streams]` or flat
 /// (`TENSOR_ALLOW_RESHAPE`).
-fn stream_norm(r: &Reader<'_>, name: &str, hp: &Qwen4expHparams) -> Result<Arc<[f32]>, LoadError> {
+pub(super) fn stream_norm(
+    r: &Reader<'_>,
+    name: &str,
+    hp: &Qwen4expHparams,
+) -> Result<Arc<[f32]>, LoadError> {
     r.f32s(name, &[hp.n_embd * hp.streams])
         .or_else(|_| r.f32s(name, &[hp.n_embd, hp.streams]))
         .map(Arc::from)
@@ -566,6 +569,85 @@ fn load_ple(file: &ShardedGguf, header: &Header) -> Result<Option<Ple>, LoadErro
     }))
 }
 
+/// Block `il`, whose mixer is `kind`.
+fn load_layer(
+    file: &ShardedGguf,
+    il: usize,
+    kind: LayerKind,
+    header: &Header,
+    routed: &mut RoutedExperts,
+) -> Result<Qwen4expLayer, LoadError> {
+    let (hp, r) = (&header.hp, Reader::block(file, il));
+    let d = hp.n_embd;
+    Ok(Qwen4expLayer {
+        hc_attn: load_site(&r, "attn", hp)?,
+        mixer: match kind {
+            LayerKind::Linear => Mixer::Linear(Box::new(Gdn::load(file, QWEN4EXP_ARCH, il, d)?)),
+            LayerKind::Full { block } => Mixer::Full(Box::new(load_attention(&r, hp, block)?)),
+        },
+        hc_ffn: load_site(&r, "ffn", hp)?,
+        ffn: if hp.n_expert == 0 {
+            Ffn::Dense(Box::new(load_swiglu(&r, "", d, header.ff)?))
+        } else {
+            Ffn::Routed(Box::new(load_routed(file, il, header, routed)?))
+        },
+    })
+}
+
+/// `{prefix}_{norm,down,up}`: what reduces the streams for the output.
+fn load_reduce(r: &Reader<'_>, prefix: &str, hp: &Qwen4expHparams) -> Result<Reduce, LoadError> {
+    let (width, rank) = (hp.width(), hp.low_rank);
+    Ok(Reduce {
+        norm: stream_norm(r, &format!("{prefix}_norm"), hp)?,
+        down: r.mat(&format!("{prefix}_down"), &[width, rank])?,
+        up: r.mat(&format!("{prefix}_up"), &[rank, width])?,
+    })
+}
+
+/// The engine over `layers`, between the file's token table and its
+/// output.
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    file: &ShardedGguf,
+    header: Header,
+    mut layers: Vec<Qwen4expLayer>,
+    routed: RoutedExperts,
+    head: Head,
+    ple: Option<Ple>,
+    pair: Option<Pair>,
+    host: HostScope,
+) -> Result<Qwen4expEngine, LoadError> {
+    let mut moes: Vec<Option<&mut MoeWeights>> =
+        layers.iter_mut().map(|l| l.ffn.routed_mut()).collect();
+    routed.attach(file, &mut moes, GateAhead::Never("the Qwen4 engine"))?;
+    let (top, hp) = (Reader::top(file), header.hp);
+    let weights = Qwen4expWeights {
+        tok_embd: top.mat("token_embd", &[hp.n_embd, hp.n_vocab])?,
+        layers,
+        ple,
+        head,
+        output: top
+            .has("output")
+            .then(|| top.mat("output", &[hp.n_embd, hp.n_vocab]))
+            .transpose()?,
+        pair,
+    };
+    let engine = Qwen4expEngine {
+        hp,
+        weights,
+        kv_dtype: KvDtype::F16,
+        flash_attn: Default::default(),
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: Default::default(),
+    };
+    engine.probe_kernels();
+    drop(host);
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
+    Ok(engine)
+}
+
 /// Reads a `qwen4exp` file into its engine, its experts streamed through
 /// a store of `expert_cache_bytes` when given.
 pub fn load_qwen4exp_engine(
@@ -580,63 +662,55 @@ pub fn load_qwen4exp_engine(
     // the expert store's slots are host memory.
     let host = HostScope::new();
     let header = read_hparams(file)?;
-    let hp = &header.hp;
-    note_mtp_blocks_skipped(file, &header.trunk);
-    let d = hp.n_embd;
-    let mut routed = RoutedExperts::new(expert_cache_bytes);
-    let mut layers = Vec::with_capacity(hp.n_layer);
-    for (il, kind) in hp.layers.iter().enumerate() {
-        let r = Reader::block(file, il);
-        layers.push(Qwen4expLayer {
-            hc_attn: load_site(&r, "attn", hp)?,
-            mixer: match *kind {
-                LayerKind::Linear => {
-                    Mixer::Linear(Box::new(Gdn::load(file, QWEN4EXP_ARCH, il, d)?))
-                }
-                LayerKind::Full { block } => Mixer::Full(Box::new(load_attention(&r, hp, block)?)),
-            },
-            hc_ffn: load_site(&r, "ffn", hp)?,
-            ffn: if hp.n_expert == 0 {
-                Ffn::Dense(Box::new(load_swiglu(&r, "", d, header.ff)?))
-            } else {
-                Ffn::Routed(Box::new(load_routed(file, il, &header, &mut routed)?))
-            },
-        });
+    if header.trunk.n_mtp_blocks > 0 && file.find_tensor("blk.0.hc_attn_norm.weight").is_none() {
+        return Err(no(
+            "the file holds the MTP head alone, which drafts for a model and does not run as one \
+             (qwen4exp.cpp:224): name it with -md beside the model's own file",
+        ));
     }
-    let mut moes: Vec<Option<&mut MoeWeights>> =
-        layers.iter_mut().map(|l| l.ffn.routed_mut()).collect();
-    routed.attach(file, &mut moes, GateAhead::Never("the Qwen4 engine"))?;
-    let top = Reader::top(file);
-    let width = hp.streams * d;
-    let weights = Qwen4expWeights {
-        tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
-        layers,
-        ple: load_ple(file, &header)?,
-        head: Reduce {
-            norm: stream_norm(&top, "output_hc_norm", hp)?,
-            down: top.mat("output_hc_down", &[width, hp.low_rank])?,
-            up: top.mat("output_hc_up", &[hp.low_rank, width])?,
-        },
-        output: top
-            .has("output")
-            .then(|| top.mat("output", &[d, hp.n_vocab]))
-            .transpose()?,
-    };
+    note_mtp_blocks_skipped(file, &header.trunk);
+    let mut routed = RoutedExperts::new(expert_cache_bytes);
+    let kinds = header.hp.layers.iter().enumerate();
+    let layers = kinds
+        .map(|(il, &kind)| load_layer(file, il, kind, &header, &mut routed))
+        .collect::<Result<_, _>>()?;
+    let head = Head::Trunk(load_reduce(&Reader::top(file), "output_hc", &header.hp)?);
+    let ple = load_ple(file, &header)?;
+    let engine = assemble(file, header, layers, routed, head, ple, None, host)?;
     crate::loader::assert_every_tensor_consumed(file)?;
-    let engine = Qwen4expEngine {
-        hp: header.hp,
-        weights,
-        kv_dtype: KvDtype::F16,
-        flash_attn: Default::default(),
-        #[cfg(feature = "metal")]
-        device_plan: Default::default(),
-        fail_batch: Default::default(),
-    };
-    engine.probe_kernels();
-    drop(host);
-    #[cfg(feature = "metal")]
-    engine.probe_device_run();
     frink_core::kernel_registry::seal_or_error()
         .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)
+}
+
+/// Reads the one block past the trunk as an engine of one layer
+/// (`graph_mtp`), its experts resident.
+pub(super) fn load_mtp_block(
+    file: &ShardedGguf,
+    mut header: Header,
+) -> Result<Qwen4expEngine, LoadError> {
+    let host = HostScope::new();
+    let (il, kind) = (header.trunk.n_layers, header.mtp);
+    let mut routed = RoutedExperts::new(None);
+    let layer = load_layer(file, il, kind, &header, &mut routed)?;
+    let r = Reader::block(file, il);
+    let hp = &mut header.hp;
+    (hp.n_layer, hp.layers) = (1, vec![kind]);
+    let (d, width) = (hp.n_embd, hp.width());
+    let pair = Pair {
+        enorm: r.f32s("nextn.enorm", &[d])?.into(),
+        hnorm: r.f32s("nextn.hnorm", &[width])?.into(),
+        eh_proj: r.mat("nextn.eh_proj", &[2 * d, d])?,
+    };
+    let head = Head::Mtp(load_reduce(&r, "nextn.hc_head", hp)?);
+    assemble(
+        file,
+        header,
+        vec![layer],
+        routed,
+        head,
+        None,
+        Some(pair),
+        host,
+    )
 }

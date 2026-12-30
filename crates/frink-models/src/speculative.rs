@@ -30,10 +30,13 @@
 //! (`--spec-draft-sampling probabilistic`). That is not its default, and
 //! frink does not have it.
 
-use crate::decoder::Decoder;
+pub mod target;
+
+use crate::decoder::{Decoder, StepFailed};
 use crate::penalty_window::PenaltyWindow;
 use crate::sampling::{Sampler, SamplingParams};
-use frink_core::cache::{KvCache, KvCheckpoint};
+use frink_core::cache::KvCache;
+use target::{DecoderSequence, VerifySequence};
 
 /// Proposes a block of candidate continuation tokens.
 ///
@@ -401,26 +404,23 @@ pub fn speculative_decode_with<D: Drafter + ?Sized>(
     drafter: &mut D,
     options: &SpeculativeOptions,
 ) -> SpeculativeDecodeResult {
-    let mut sampler = Sampler::new(options.seed);
-    let never = speculative_decode_drawn(
-        decoder,
-        prompt_tokens,
+    let mut target = DecoderSequence::new(decoder, kv_caches);
+    assert_eq!(
+        target.positions(),
         options.start_pos,
-        kv_caches,
+        "start_pos must be the caches' current length: they hold exactly the \
+         context preceding the prompt"
+    );
+    let mut sampler = Sampler::new(options.seed);
+    let sampling = &options.sampling;
+    speculative_decode_drawn(
+        &mut target,
+        prompt_tokens,
         options.max_new_tokens,
         drafter,
-        |row, window| {
-            Ok::<_, std::convert::Infallible>(Drawn::Live(sampler.sample(
-                row,
-                &options.sampling,
-                window,
-            )))
-        },
-    );
-    match never {
-        Ok(result) => result,
-        Err(e) => match e {},
-    }
+        |row, window| Ok::<_, StepFailed>(Drawn::Live(sampler.sample(row, sampling, window))),
+    )
+    .expect("the generic decoder finishes its batches on the host")
 }
 
 /// [`speculative_decode_with`] for a caller with a decode step of its
@@ -433,35 +433,20 @@ pub fn speculative_decode_with<D: Drafter + ?Sized>(
 /// A token that ends the answer is not in the result. After such an end
 /// the caches hold every token that is; after one at `max_new_tokens`,
 /// all but the last, as [`speculative_decode_with`] says.
-pub fn speculative_decode_drawn<D: Drafter + ?Sized, E, F>(
-    decoder: &Decoder,
+pub fn speculative_decode_drawn<T, D, E, F>(
+    target: &mut T,
     prompt_tokens: &[usize],
-    start_pos: usize,
-    kv_caches: &mut [KvCache],
     max_new_tokens: usize,
     drafter: &mut D,
     mut draw: F,
 ) -> Result<SpeculativeDecodeResult, E>
 where
+    T: VerifySequence + ?Sized,
+    D: Drafter + ?Sized,
+    E: From<StepFailed>,
     F: FnMut(&[f32], PenaltyWindow<'_>) -> Result<Drawn, E>,
 {
     assert!(!prompt_tokens.is_empty(), "prompt must not be empty");
-    // A rejected draft rolls every cache back to the last accepted
-    // position, which a recurrent layer's state cannot do
-    // (`frink_core::recurrent_state`). On such a target the caches are
-    // checkpointed before each verify batch, and a partial accept
-    // restores them and replays the committed tokens, as llama.cpp's
-    // server does (`frink_core::cache::KvCheckpoint`).
-    let recurrent = decoder.config.has_recurrent_layers();
-    for cache in kv_caches.iter() {
-        assert_eq!(
-            cache.positions(),
-            start_pos,
-            "start_pos must be the caches' current length: they hold exactly the \
-             context preceding the prompt"
-        );
-    }
-
     let mut result = SpeculativeDecodeResult::default();
     if max_new_tokens == 0 {
         return Ok(result);
@@ -470,7 +455,7 @@ where
     // The prompt, then the answer: one sequence, split where a reader
     // wants the two.
     let mut history: Vec<usize> = prompt_tokens.to_vec();
-    let mut draw = |row: &[f32], history: &mut Vec<usize>| {
+    let mut draw = |row: &[f32], history: &mut Vec<usize>| -> Result<Drawn, E> {
         let (prompt, generated) = history.split_at(prompt_tokens.len());
         let drawn = draw(row, PenaltyWindow::new(prompt, generated))?;
         if let Drawn::Live(token) = drawn {
@@ -483,36 +468,19 @@ where
     // from the same forward that verifies; the pairing was checked
     // when the drafter was built (`Decoder::check_layer_taps`).
     let taps = drafter.target_layers().to_vec();
-    let forward = |batch: &[usize], start: usize, caches: &mut [KvCache]| {
-        if taps.is_empty() {
-            let (logits, hidden) = decoder.forward_batch_with_hidden(batch, start, caches);
-            (logits, hidden, Vec::new())
-        } else {
-            let t = decoder
-                .forward_batch_with_taps(batch, start, caches, &taps)
-                .expect(
-                    "the drafter's target layers are checked when it is paired with the target",
-                );
-            (t.logits, t.hidden, t.features)
-        }
-    };
 
-    // Prefill: one batched call over the whole prompt.
-    let (prefill_logits, prefill_hidden, prefill_features) =
-        forward(prompt_tokens, start_pos, kv_caches);
-    if !taps.is_empty() {
-        drafter.observe_target(start_pos, prompt_tokens, &prefill_features);
-    }
+    // Prefill: the whole prompt, after what the sequence holds.
+    let start_pos = target.positions();
+    let prompt = target.prompt(prompt_tokens, &taps, &mut |start, tokens, features| {
+        drafter.observe_target(start, tokens, features)
+    })?;
     result.forward_calls += 1;
-    let last = prefill_logits
-        .last()
-        .expect("prompt_tokens is non-empty, so forward_batch returns at least one logits vector");
-    let mut target_hidden = prefill_hidden.last().cloned().unwrap_or_default();
+    let mut target_hidden = prompt.hidden;
 
     // `pending` is committed but its KV is not in the cache yet: it is
     // fed as the anchor of the next batch, which is what lets one
     // forward call both commit it and verify a block after it.
-    let mut pending = match draw(last, &mut history)? {
+    let mut pending = match draw(&prompt.logits, &mut history)? {
         Drawn::Live(token) => Some(token),
         Drawn::Ended(_) => None,
     };
@@ -531,28 +499,10 @@ where
         // -- and it costs nothing, because the drafted position it gives
         // up is one whose KV would have had to be discarded anyway.
         //
-        // And no longer than the caches can roll back. The block is the
+        // And no longer than the target can roll back: the block is the
         // anchor plus the draft, and a rejection undoes at most the
-        // draft. A layer that evicts behind its sliding window keeps
-        // only `KvWindow::max_rollback` positions of headroom for that
-        // (#61), so a longer draft could be drained before it is
-        // rejected and leave the next query reading across a hole.
-        // Shortening the draft costs speed, never the answer.
-        //
-        // A recurrent target's checkpoint holds the state, so only the
-        // window bounds its block.
-        let rollback = kv_caches
-            .iter()
-            .map(|c| {
-                if recurrent {
-                    c.rollback_limit_with_checkpoint()
-                } else {
-                    c.rollback_limit()
-                }
-            })
-            .min()
-            .unwrap_or(usize::MAX);
-        let draft_budget = (max_new_tokens - generated - 1).min(rollback);
+        // draft. Shortening it costs speed, never the answer.
+        let draft_budget = (max_new_tokens - generated - 1).min(target.rollback_limit());
 
         // The drafter is asked to continue a history that *includes*
         // the anchor, because the first drafted token lands at pos + 1.
@@ -563,19 +513,17 @@ where
         batch.push(anchor);
         batch.extend_from_slice(&draft);
 
-        let checkpoints: Vec<KvCheckpoint> = if recurrent && !draft.is_empty() {
-            kv_caches.iter().map(KvCache::checkpoint).collect()
-        } else {
-            Vec::new()
-        };
-        let (batch_logits, batch_hidden, batch_features) = forward(&batch, pos, kv_caches);
+        if !draft.is_empty() {
+            target.mark();
+        }
+        let rows = target.verify(&batch, &taps)?;
         result.forward_calls += 1;
         result.verification_steps += 1;
 
-        // batch_logits[i] is the target's row for the position right
+        // rows.logits[i] is the target's row for the position right
         // after batch[i], the one draft token i is judged against.
         let Accepted { agreed, kept, next } =
-            accept_draft(&draft, |i| draw(&batch_logits[i], &mut history))?;
+            accept_draft(&draft, |i| draw(&rows.logits[i], &mut history))?;
         for i in 0..draft.len().min(agreed + 1) {
             result.record_position(i, i < agreed);
         }
@@ -588,28 +536,17 @@ where
         // absolute, which is what makes a warm cache work: `pos` is
         // already offset by start_pos.
         let committed_len = pos + 1 + kept;
-        if kept < draft.len() {
-            if recurrent {
-                // The state has run past the rejection and holds no
-                // "one token ago": back to before the block, then the
-                // committed tokens again. Their logits, hidden states
-                // and features are the verify batch's, computed from
-                // the same prefix, so the replay is only for the caches.
-                decoder.restore_kv(kv_caches, &checkpoints);
-                decoder.forward_batch_last(&batch[..=kept], pos, kv_caches);
-                result.forward_calls += 1;
-            } else {
-                decoder.truncate_kv(kv_caches, committed_len);
-            }
+        if kept < draft.len() && target.undo(committed_len)? {
+            result.forward_calls += 1;
         }
         // POSITIONS: `committed_len` is absolute, offset by start_pos.
-        debug_assert!(kv_caches.iter().all(|c| c.positions() == committed_len));
+        debug_assert_eq!(target.positions(), committed_len);
 
-        target_hidden = batch_hidden[kept].clone();
+        target_hidden = rows.hidden.get(kept).cloned().unwrap_or_default();
         if !taps.is_empty() {
             // The anchor and the accepted drafts are committed; the
             // rejected rows' features are of tokens that never were.
-            drafter.observe_target(pos, &batch[..=kept], &batch_features[..=kept]);
+            drafter.observe_target(pos, &batch[..=kept], &rows.features[..=kept]);
         }
         pending = next;
         pos = committed_len;
@@ -1308,16 +1245,14 @@ mod tests {
                 let mut drafter = Right(prompt.iter().chain(&full).copied().collect());
                 let mut seen = Vec::new();
                 let out = speculative_decode_drawn(
-                    &decoder,
+                    &mut DecoderSequence::new(&decoder, &mut kv),
                     &prompt,
-                    0,
-                    &mut kv,
                     6,
                     &mut drafter,
                     |row, window| {
                         let t = Sampler::new(0).sample(row, &SamplingParams::default(), window);
                         if seen.len() == at {
-                            return Ok::<_, ()>(Drawn::Ended(with_token.then_some(t)));
+                            return Ok::<_, StepFailed>(Drawn::Ended(with_token.then_some(t)));
                         }
                         seen.push(t);
                         Ok(Drawn::Live(t))

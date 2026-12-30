@@ -50,6 +50,11 @@ impl Indexer {
         vec![(&self.wq, "indexer.q_proj"), (&self.wk, "indexer.k_proj")]
     }
 
+    /// Leaves the keys of the first `len` positions.
+    pub(super) fn truncate(&self, cache: &mut PooledIndex, len: usize) {
+        cache.truncate(self.block, self.k_norm.len(), len);
+    }
+
     /// Caches the keys of the tokens at `start..start + n`, `x` their
     /// input to the layer, and returns the positions each reads,
     /// ascending.
@@ -159,6 +164,14 @@ mod tests {
         let mut cut = ix.select(&hp, &mut cache, &identity[..21], 3, 0);
         cut.extend(ix.select(&hp, &mut cache, &identity[21..], 4, 3));
         assert_eq!(cut, want);
+        // And so does one cut back into a block it had finished, whose key
+        // then comes from other positions.
+        let mut cache = PooledIndex::new(KvDtype::F32);
+        let other = [&identity[..21], &identity[..14]].concat();
+        ix.select(&hp, &mut cache, &other, 5, 0);
+        ix.truncate(&mut cache, 3);
+        let again = ix.select(&hp, &mut cache, &identity[21..], 4, 3);
+        assert_eq!(again, want[3..]);
     }
 
     /// The members' mean is normed, then turned by the first position.

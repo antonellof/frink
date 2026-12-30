@@ -16,8 +16,10 @@
 //!   ([`ple`], PLE).
 //!
 //! One module per part, the layer walk in [`graph`], the keys and tensors
-//! in [`load`]. The delta net is [`crate::gdn`]'s, the experts
-//! [`crate::routed_batch`]'s, the table [`crate::row_table`]'s.
+//! in [`load`]. The block past the trunk drafts for it ([`mtp`]), and a
+//! sequence is taken back through a checkpoint ([`rewind`]). The delta net
+//! is [`crate::gdn`]'s, the experts [`crate::routed_batch`]'s, the table
+//! [`crate::row_table`]'s.
 //!
 //! Plan, evidence and what is refused: `docs/plans/qwen4exp.md`.
 
@@ -29,7 +31,9 @@ mod index;
 mod load;
 #[cfg(feature = "metal")]
 mod metal;
+mod mtp;
 mod ple;
+mod rewind;
 #[cfg(test)]
 mod tests;
 
@@ -46,8 +50,18 @@ use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::Engine;
 use crate::gdn::Gdn;
 use crate::models::deepseek4::graph::N_UBATCH;
+use crate::speculative::target::Seen;
+use graph::{Answer, Input, Rows, Want};
 
 pub use load::load_qwen4exp_engine;
+pub use mtp::{Qwen4expDrafter, Qwen4expHead};
+pub use rewind::{Qwen4expSequence, STREAMS_TAP};
+
+/// One token's batch.
+const LAST: Want = Want {
+    logits: Rows::Last,
+    streams: false,
+};
 
 /// The architecture this engine serves.
 pub const QWEN4EXP_ARCH: &str = "qwen4exp";
@@ -78,6 +92,13 @@ pub struct Qwen4expHparams {
     pub n_expert_used: usize,
     /// One entry per trunk layer.
     pub layers: Vec<LayerKind>,
+}
+
+impl Qwen4expHparams {
+    /// Every residual stream of a token together.
+    pub fn width(&self) -> usize {
+        self.streams * self.n_embd
+    }
 }
 
 /// A layer's token mixer, as the header states it.
@@ -118,10 +139,23 @@ pub struct Qwen4expWeights {
     pub tok_embd: WeightMatrix,
     pub layers: Vec<Qwen4expLayer>,
     pub ple: Option<ple::Ple>,
-    /// `output_hc_*`: the output's norm.
-    pub head: hc::Reduce,
+    /// The output's norm.
+    pub head: hc::Head,
     /// `None` when the file has no `output.weight`: the embedding.
     pub output: Option<WeightMatrix>,
+    /// What an MTP block's input is made with, `None` in a trunk, which
+    /// starts from its tokens' embedding.
+    pub pair: Option<Pair>,
+}
+
+/// `nextn.{enorm,hnorm,eh_proj}`.
+pub struct Pair {
+    /// `[n_embd]`, over the token's embedding.
+    pub enorm: Arc<[f32]>,
+    /// `[streams * n_embd]`, one norm over every stream before it.
+    pub hnorm: Arc<[f32]>,
+    /// `[embedding | one stream]` to that stream.
+    pub eh_proj: WeightMatrix,
 }
 
 /// The Qwen4 engine.
@@ -228,6 +262,58 @@ impl Qwen4expEngine {
         self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
     }
 
+    /// One ubatch, on the worker pool.
+    fn batch(
+        &self,
+        input: Input<'_>,
+        start_pos: usize,
+        state: &mut Qwen4expState,
+        want: Want,
+    ) -> Answer {
+        let _host = HostScope::new();
+        frink_core::par::decode_step(self.widest_layer_macs(), || {
+            graph::forward(self, input, start_pos, state, want)
+        })
+    }
+
+    /// `tokens` in llama.cpp's ubatches, and the last one's logits. `seen`
+    /// is given the streams after every token, an ubatch at a time.
+    fn prompt(
+        &self,
+        tokens: &[usize],
+        start_pos: usize,
+        state: &mut Qwen4expState,
+        mut seen: Option<Seen<'_>>,
+    ) -> Vec<f32> {
+        let n_chunks = tokens.len().div_ceil(N_UBATCH);
+        let mut last = Vec::new();
+        for (i, chunk) in tokens.chunks(N_UBATCH).enumerate() {
+            let pos = start_pos + i * N_UBATCH;
+            let want = Want {
+                logits: match i + 1 == n_chunks {
+                    true => Rows::Last,
+                    false => Rows::None,
+                },
+                streams: seen.is_some(),
+            };
+            let answer = self.batch(Input::Tokens(chunk), pos, state, want);
+            if state.failed.is_some() {
+                return Vec::new();
+            }
+            if let Some(seen) = &mut seen {
+                seen(pos, chunk, &self.stream_rows(&answer));
+            }
+            last = answer.logits;
+        }
+        last
+    }
+
+    /// The streams of each row of `answer`, together.
+    fn stream_rows(&self, answer: &Answer) -> Vec<Vec<f32>> {
+        let rows = answer.streams.chunks_exact(self.hp.width());
+        rows.map(<[f32]>::to_vec).collect()
+    }
+
     fn output(&self) -> &WeightMatrix {
         self.weights
             .output
@@ -244,7 +330,7 @@ impl Qwen4expEngine {
         let w = &self.weights;
         w.tok_embd.probe_kernels("token_embd");
         self.output().probe_kernels("output");
-        let mut matrices = w.head.matrices();
+        let mut matrices = w.head.weights().matrices();
         for l in &w.layers {
             matrices.extend(l.hc_attn.matrices());
             matrices.extend(l.mixer.matrices());
@@ -252,6 +338,7 @@ impl Qwen4expEngine {
             matrices.extend(l.ffn.matrices());
         }
         matrices.extend(w.ple.iter().flat_map(|p| p.matrices()));
+        matrices.extend(w.pair.iter().map(|p| (&p.eh_proj, "nextn.eh_proj")));
         for (m, role) in matrices {
             m.probe_kernels(role);
         }
@@ -326,20 +413,11 @@ impl Engine for Qwen4expEngine {
         state: &mut Qwen4expState,
     ) -> Vec<f32> {
         let _host = HostScope::new();
-        graph::forward(self, &[token_id], pos, state, true)
+        graph::forward(self, Input::Tokens(&[token_id]), pos, state, LAST).logits
     }
 
     /// The prompt in llama.cpp's ubatches.
     fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Qwen4expState) -> Vec<f32> {
-        let _host = HostScope::new();
-        let n_chunks = tokens.len().div_ceil(N_UBATCH);
-        let mut last = Vec::new();
-        for (i, chunk) in tokens.chunks(N_UBATCH).enumerate() {
-            let pos = start_pos + i * N_UBATCH;
-            last = frink_core::par::decode_step(self.widest_layer_macs(), || {
-                graph::forward(self, chunk, pos, state, i + 1 == n_chunks)
-            });
-        }
-        last
+        self.prompt(tokens, start_pos, state, None)
     }
 }

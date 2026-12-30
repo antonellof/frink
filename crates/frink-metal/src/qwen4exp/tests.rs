@@ -434,13 +434,15 @@ fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
 
 #[test]
 #[ignore = "needs Metal"]
-fn the_last_row_is_taken() {
+fn a_row_is_taken_inside_a_buffer_and_out_of_it() {
     let x: Arc<[f32]> = noise(5 * 300, 21, 1.0).into();
     let mut got = Vec::new();
     run(|enc, dev| {
-        let b = buf(dev, &x);
-        kernels::encode_take_last(enc, dev, At::of(&b), 5, 300).unwrap();
-        got = vec![b];
+        let (b, c) = (buf(dev, &x), buf(dev, &[0.0; 300]));
+        kernels::encode_take(enc, dev, At::row(&b, 2, 300), At::of(&c), 300).unwrap();
+        kernels::encode_take(enc, dev, At::row(&b, 4, 300), At::of(&b), 300).unwrap();
+        got = vec![b, c];
     });
     assert_eq!(read(&got[0], 300), x[4 * 300..]);
+    assert_eq!(read(&got[1], 300), x[2 * 300..3 * 300]);
 }

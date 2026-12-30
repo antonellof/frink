@@ -308,6 +308,8 @@ fixtures/mtp/qwen35_mtp.txt mtp $F/qwen35_mtp_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/qwen35_mtp_head.txt mtp $F/qwen35_mtp_head_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/qwen35moe_mtp.txt mtp $F/qwen35moe_mtp_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/qwen3next_mtp.txt mtp $F/qwen3next_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/qwen4exp_mtp.txt mtp $F/qwen4exp_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/qwen4exp_merged_mtp.txt mtp $F/qwen4exp_merged_mtp_tiny.gguf 3 6 @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_GOLDEN logits $F/qwen3_yarn_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_BETAS_GOLDEN logits $F/qwen3_yarn_betas_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_EXT_GOLDEN logits $F/qwen3_yarn_ext_tiny.gguf @GRAPH

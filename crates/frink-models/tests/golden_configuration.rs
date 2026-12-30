@@ -18,6 +18,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("decode_step_allocations", "counts allocations"),
     ("deepseek4_int_dot", "expert budgets against each other"),
     ("qwen4exp_int_dot", "loads through common::qwen4exp"),
+    ("qwen4exp_mtp", "a refusal; loads through common::qwen4exp"),
     ("glm5_next_int_dot", "loads through common::glm5_next"),
     ("forward_enters_the_pool_once", "counts pool entries"),
     ("gemma2_metal_quality_gate", "a real checkpoint on Metal"),

@@ -12,8 +12,10 @@ use frink_models::eagle3::{Eagle3Draft, Eagle3Drafter, Eagle3Head};
 use frink_models::mtp::{MtpDrafter, MtpHead};
 use frink_models::ngram_draft::choice::{DraftFile, DraftModelType, SpecChoice};
 use frink_models::ngram_draft::{NgramFirst, NgramSpec};
+use frink_models::speculative::target::{DecoderSequence, VerifySequence};
 use frink_models::speculative::{Drafter, Drawn, MinDraft};
 use frink_models::tapped_drafter::TappedDrafter;
+use frink_models::{Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expSequence};
 
 /// The drafters the command line names, the `-md` model and the model's own
 /// MTP head among them; `None` when it names none.
@@ -29,23 +31,51 @@ pub(super) fn drafters(args: &InferArgs) -> anyhow::Result<Option<SpecChoice>> {
     Ok((has_model || choice.model.is_some() || choice.ngram.is_some()).then_some(choice))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One answer to draft for, whichever engine gives it.
+pub(super) struct Answer<'a> {
+    pub args: &'a InferArgs,
+    pub tokenizer: &'a GgufTokenizer,
+    pub tokens: &'a [usize],
+    pub max_new: usize,
+    pub sampling: &'a frink_models::sampling::SamplingParams,
+    pub step: TokenStep,
+    pub stop_tokens: &'a frink_models::tokenizer::StopTokens,
+}
+
+/// Qwen4 with its own MTP head, a `-md` file's, or the n-gram types.
+pub(super) fn run_qwen4exp_speculative(
+    model_path: &str,
+    engine: &Qwen4expEngine,
+    choice: &SpecChoice,
+    answer: Answer,
+) -> anyhow::Result<()> {
+    let args = answer.args;
+    let head = Qwen4expHead::chosen(choice, args.model_draft.as_deref(), model_path, engine)
+        .map_err(|why| anyhow::anyhow!(why))?;
+    let mut head = head.map(|head| {
+        let path = args.model_draft.as_deref().unwrap_or(model_path);
+        announce_mtp(path, args);
+        Qwen4expDrafter::new(head.into(), args.draft_max, args.draft_p_min)
+    });
+    let head = head.as_mut().map(|head| head as &mut dyn Drafter);
+    answer.speculate(&mut Qwen4expSequence::new(engine), choice, head)
+}
+
+fn announce_mtp(path: &str, args: &InferArgs) {
+    eprintln!(
+        "frink: MTP head of {path}, drafting up to {}",
+        args.draft_max
+    );
+}
+
 pub(super) fn run_infer_speculative(
-    args: &InferArgs,
     model_path: &str,
     decoder: &frink_models::Decoder,
     choice: &SpecChoice,
-    tokenizer: &GgufTokenizer,
-    tokens: &[usize],
-    max_new: usize,
-    sampling: &frink_models::sampling::SamplingParams,
-    mut step: TokenStep,
-    stop_tokens: &frink_models::tokenizer::StopTokens,
     caches: &mut [KvCache],
+    answer: Answer,
 ) -> anyhow::Result<()> {
-    if tokens.is_empty() {
-        anyhow::bail!("speculative decoding needs a prompt to continue");
-    }
+    let (args, tokens) = (answer.args, answer.tokens);
     let mut tapped;
     let model_weights;
     let mut model_drafter;
@@ -65,10 +95,7 @@ pub(super) fn run_infer_speculative(
         None => None,
         Some(DraftModelType::Mtp) => {
             let head = MtpHead::load(path, &decoder.config, &args.rope.overrides()?)?;
-            eprintln!(
-                "frink: MTP head of {path}, drafting up to {}",
-                args.draft_max
-            );
+            announce_mtp(path, args);
             let drafter = MtpDrafter::new(head.into(), args.draft_max, args.draft_p_min);
             tapped = TappedDrafter::Mtp(drafter);
             Some(&mut tapped)
@@ -135,76 +162,101 @@ pub(super) fn run_infer_speculative(
             Some(&mut model_drafter)
         }
     };
-    // `--spec-draft-n-min` is the model's and the head's alone.
-    let mut model = inner.map(|inner| MinDraft {
-        inner,
-        n_min: args.draft_min,
-    });
-    let mut drafter = NgramFirst {
-        ngram: choice.ngram.as_ref().map(NgramSpec::drafter),
-        model: model.as_mut().map(|model| model as &mut dyn Drafter),
-    };
+    answer.speculate(&mut DecoderSequence::new(decoder, caches), choice, inner)
+}
 
-    let mut stdout = io::stdout().lock();
-    let decode_t = Instant::now();
-    let mut text = TextOut::new(tokenizer, &[]);
-    let result = frink_models::speculative::speculative_decode_drawn(
-        decoder,
-        tokens,
-        0,
-        caches,
-        max_new,
-        &mut drafter,
-        |row, window| -> anyhow::Result<Drawn> {
-            let Some(next) = step.next(row, sampling, window)? else {
-                // The grammar is satisfied and permits nothing further.
-                return Ok(Drawn::Ended(None));
-            };
-            if !args.ignore_eos && stop_tokens.contains(next) {
-                return Ok(Drawn::Ended(Some(next)));
+impl Answer<'_> {
+    /// Streams the answer `target` gives, verifying what `choice`'s n-gram
+    /// types and `inner` draft, and reports what the drafts came to.
+    fn speculate(
+        self,
+        target: &mut impl VerifySequence,
+        choice: &SpecChoice,
+        inner: Option<&mut dyn Drafter>,
+    ) -> anyhow::Result<()> {
+        let Self {
+            args,
+            tokenizer,
+            tokens,
+            max_new,
+            sampling,
+            mut step,
+            stop_tokens,
+        } = self;
+        if tokens.is_empty() {
+            anyhow::bail!("speculative decoding needs a prompt to continue");
+        }
+        // `--spec-draft-n-min` is the model's and the head's alone.
+        let mut model = inner.map(|inner| MinDraft {
+            inner,
+            n_min: args.draft_min,
+        });
+        let mut drafter = NgramFirst {
+            ngram: choice.ngram.as_ref().map(NgramSpec::drafter),
+            model: model.as_mut().map(|model| model as &mut dyn Drafter),
+        };
+
+        let mut stdout = io::stdout().lock();
+        let decode_t = Instant::now();
+        let mut text = TextOut::new(tokenizer, &[]);
+        let result = frink_models::speculative::speculative_decode_drawn(
+            target,
+            tokens,
+            max_new,
+            &mut drafter,
+            |row, window| -> anyhow::Result<Drawn> {
+                let Some(next) = step.next(row, sampling, window)? else {
+                    // The grammar is satisfied and permits nothing further.
+                    return Ok(Drawn::Ended(None));
+                };
+                if !args.ignore_eos && stop_tokens.contains(next) {
+                    return Ok(Drawn::Ended(Some(next)));
+                }
+                let _ = print_piece(&mut stdout, &text.push(next).0)?;
+                Ok(Drawn::Live(next))
+            },
+        )?;
+        let _ = print_piece(&mut stdout, &text.finish())?;
+        let emitted = result.tokens_generated;
+        let decode_secs = decode_t.elapsed().as_secs_f64();
+        writeln!(stdout)?;
+
+        if !crate::cli_output::show_timings() {
+            return Ok(());
+        }
+        let tps = if decode_secs > 0.0 {
+            emitted as f64 / decode_secs
+        } else {
+            0.0
+        };
+        eprintln!(
+            "frink: predict {emitted} tokens, {tps:.2} t/s over {} verification steps",
+            result.verification_steps
+        );
+        // Reported as a pair with the throughput, and per position rather
+        // than folded into the mean: a drafter that is right at position 0
+        // and useless by position 7 has the same mean as a uniformly
+        // mediocre one, and the two want opposite block sizes. A speedup
+        // without an accept rate cannot be reproduced or debugged.
+        match result.acceptance_length() {
+            Some(len) => eprintln!(
+                "frink: acceptance length {len:.2} tokens/step, accepted {} of {} drafted",
+                result.accepted_tokens, result.drafted_tokens
+            ),
+            // `None` and 1.00 are different answers: "the drafter never got
+            // to propose" is not "it proposed and never helped".
+            None => {
+                eprintln!("frink: the drafter proposed nothing, so no acceptance length exists")
             }
-            let _ = print_piece(&mut stdout, &text.push(next).0)?;
-            Ok(Drawn::Live(next))
-        },
-    )?;
-    let _ = print_piece(&mut stdout, &text.finish())?;
-    let emitted = result.tokens_generated;
-    let decode_secs = decode_t.elapsed().as_secs_f64();
-    writeln!(stdout)?;
-
-    if !crate::cli_output::show_timings() {
-        return Ok(());
+        }
+        let per_pos: Vec<String> = result
+            .accept_rate_per_position()
+            .iter()
+            .map(|r| format!("{r:.2}"))
+            .collect();
+        if !per_pos.is_empty() {
+            eprintln!("frink: accept rate per position [{}]", per_pos.join(", "));
+        }
+        Ok(())
     }
-    let tps = if decode_secs > 0.0 {
-        emitted as f64 / decode_secs
-    } else {
-        0.0
-    };
-    eprintln!(
-        "frink: predict {emitted} tokens, {tps:.2} t/s over {} verification steps",
-        result.verification_steps
-    );
-    // Reported as a pair with the throughput, and per position rather
-    // than folded into the mean: a drafter that is right at position 0
-    // and useless by position 7 has the same mean as a uniformly
-    // mediocre one, and the two want opposite block sizes. A speedup
-    // without an accept rate cannot be reproduced or debugged.
-    match result.acceptance_length() {
-        Some(len) => eprintln!(
-            "frink: acceptance length {len:.2} tokens/step, accepted {} of {} drafted",
-            result.accepted_tokens, result.drafted_tokens
-        ),
-        // `None` and 1.00 are different answers: "the drafter never got
-        // to propose" is not "it proposed and never helped".
-        None => eprintln!("frink: the drafter proposed nothing, so no acceptance length exists"),
-    }
-    let per_pos: Vec<String> = result
-        .accept_rate_per_position()
-        .iter()
-        .map(|r| format!("{r:.2}"))
-        .collect();
-    if !per_pos.is_empty() {
-        eprintln!("frink: accept rate per position [{}]", per_pos.join(", "));
-    }
-    Ok(())
 }

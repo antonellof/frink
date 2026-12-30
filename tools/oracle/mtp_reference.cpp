@@ -92,7 +92,8 @@ int main(int argc, char ** argv) {
     llama_set_embeddings_nextn(ctx_d, true, true);
 
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
-    const int n_embd = llama_model_n_embd_out(model);
+    // As wide as every residual stream together on a model that has several.
+    const int n_embd = llama_model_n_embd_nextn(model);
     llama_batch_ext * bt = llama_batch_ext_init(ctx_t);
     llama_batch_ext * bd = llama_batch_ext_init(ctx_d);
 

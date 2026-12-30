@@ -758,6 +758,7 @@ fn logit_bias_runs_before_the_penalties() {
 fn a_draft_changes_nothing_under_a_grammar_or_a_bias() {
     use super::TokenStep;
     use frink_models::sampling::{Sampler, SamplingParams};
+    use frink_models::speculative::target::DecoderSequence;
     use frink_models::speculative::{speculative_decode_drawn, Drafter, Drawn};
     use frink_models::PenaltyWindow;
 
@@ -829,10 +830,8 @@ fn a_draft_changes_nothing_under_a_grammar_or_a_bias() {
 
                 let mut draw = step();
                 let out = speculative_decode_drawn(
-                    &decoder,
+                    &mut DecoderSequence::new(&decoder, &mut decoder.config.new_kv_caches()),
                     &prompt,
-                    0,
-                    &mut decoder.config.new_kv_caches(),
                     max_new,
                     &mut Mostly(prompt.iter().chain(&plain).copied().collect()),
                     |row, window| -> anyhow::Result<Drawn> {

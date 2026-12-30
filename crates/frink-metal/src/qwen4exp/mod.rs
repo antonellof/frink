@@ -15,7 +15,8 @@
 //! The host dequantizes the tokens' embedding rows and reads the rows of
 //! the hashed n-gram table, which stays in the file; both are uploaded
 //! before the command buffer is committed. Nothing else crosses but the
-//! logits.
+//! logits, the streams where an MTP block is to read them, and the two
+//! recurrences where a batch may be taken back ([`DeviceCheckpoint`]).
 //!
 //! The matrix products are the crate's GEMMs, few-row and per-row kernels
 //! by the batch's width (`crate::few_row`), the experts `mul_mm_id` and
@@ -39,7 +40,7 @@ use crate::gdn_prefill_attn::PrefillAttnBlock;
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use kernels::Blocks;
 
-pub use run::Qwen4expRun;
+pub use run::{Answer, InputRows, Qwen4expRun, Wanted};
 
 type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 
@@ -136,6 +137,8 @@ pub struct Qwen4expMetal<'a> {
     pub streams: usize,
     pub n_embd: usize,
     pub eps: f32,
+    /// `nextn.eh_proj` of an MTP block, whose input is [`InputRows::Pairs`].
+    pub pair: Option<MulMmSgLaunch<'a>>,
     pub layers: Vec<LayerMetal<'a>>,
     pub ple: Option<PleMetal<'a>>,
     /// The output's reduction, and `output` or the tied embedding.
@@ -176,6 +179,12 @@ impl Qwen4expMetal<'_> {
             false => Err(MetalError::Unsupported(why)),
         };
         let d = self.n_embd;
+        if let Some(p) = &self.pair {
+            ok(
+                p.rows == d && cols_of(p) == 2 * d,
+                "the MTP block's input projection",
+            )?;
+        }
         for l in &self.layers {
             ok(
                 self.check_site(&l.hc_attn) && self.check_site(&l.hc_ffn),
@@ -266,6 +275,13 @@ pub struct Qwen4expDevice {
     history: Option<Buf>,
 }
 
+/// Every delta net's state and the n-gram convolution's history, copied.
+pub struct DeviceCheckpoint(Vec<Vec<f32>>);
+
+fn read_all(buf: &Buf) -> Vec<f32> {
+    crate::host_copy::read(buf, buf.length() / size_of::<f32>())
+}
+
 // SAFETY: the buffers are shared-storage `MTLBuffer`s, which any thread
 // may use; the state is behind `&mut` for the length of a run, and a run
 // waits for its command buffer before giving it back.
@@ -319,6 +335,35 @@ impl Qwen4expDevice {
                 None => None,
             },
         })
+    }
+
+    /// What of the sequence [`Self::cut`] cannot take back. No run is in
+    /// flight: each waits for its command buffer.
+    pub fn checkpoint(&self) -> DeviceCheckpoint {
+        DeviceCheckpoint(self.recurrences().map(read_all).collect())
+    }
+
+    /// Puts back what [`Self::checkpoint`] copied. [`Self::cut`] takes the
+    /// rest of the sequence to where it was.
+    pub fn restore(&mut self, at: &DeviceCheckpoint) {
+        for (buf, was) in self.recurrences().zip(&at.0) {
+            crate::host_copy::write(buf, was);
+        }
+    }
+
+    /// Leaves the first `len` positions of the full-attention layers. An
+    /// indexer's finished blocks past them are written again as they fill.
+    pub fn cut(&mut self, len: usize) {
+        self.stores().for_each(|s| s.seq_len = len);
+        self.n_past = len;
+    }
+
+    fn recurrences(&self) -> impl Iterator<Item = &Buf> {
+        let layers = self.layers.iter().flat_map(|l| match l {
+            LayerDevice::Linear { ssm, conv } => [Some(ssm), Some(conv)],
+            LayerDevice::Full { .. } => [None, None],
+        });
+        layers.flatten().chain(&self.history)
     }
 
     fn stores(&mut self) -> impl Iterator<Item = &mut MetalKvBuffers> {

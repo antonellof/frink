@@ -32,13 +32,16 @@ stream norms stored flat.
 `.scale` beside the table, over the merged layout.
 
 `--mtp` appends an MTP block, which the text graph does not run, to the
-plain file: the same tokens as without it.
+plain file or to a `--merged` one: the same tokens as without it. The block
+is one more layer that chooses blocks. `--mtp-alone` is the plain one
+without its trunk, as `convert_hf_to_gguf.py --mtp` writes it: a head for
+`-md`, not a model.
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen4exp_fixture.py OUT.gguf [--merged | --dense | --q8 | --mtp]
+        python3 scripts/make_qwen4exp_fixture.py OUT.gguf [--merged | --dense | --q8] [--mtp | --mtp-alone]
 """
 
 import sys
@@ -81,7 +84,8 @@ PLE_MULTIPLIERS = [23456789012345, 31415926535897, 27182818284591]
 def main(out_path: str, flags: set) -> None:
     q8 = "--q8" in flags
     dense = "--dense" in flags
-    mtp = "--mtp" in flags
+    alone = "--mtp-alone" in flags
+    mtp = alone or "--mtp" in flags
     merged = q8 or "--merged" in flags
     n_embd = 64 if q8 else 32
     hc = 4 if merged else 3
@@ -90,6 +94,7 @@ def main(out_path: str, flags: set) -> None:
     heads_per_ngram = 1 if q8 else 2
     n_ple_heads = 2 * heads_per_ngram
     ple_dim = n_embd // n_ple_heads
+    vocabs = PLE_VOCABS[:n_ple_heads]
     recurrent = (
         [(i + 1) % 4 != 0 for i in range(8)] if merged
         else [True, True, False, True, True, False, False]
@@ -111,6 +116,9 @@ def main(out_path: str, flags: set) -> None:
     w = gguf.GGUFWriter(out_path, ARCH)
 
     def put(name: str, arr: np.ndarray) -> None:
+        kept = ("token_embd.", "output.", f"blk.{n_layer}.")
+        if alone and not name.startswith(kept):
+            return
         if q8 and arr.ndim > 1 and arr.shape[-1] % 32 == 0 and "norm" not in name:
             w.add_tensor(name, gguf.quants.quantize(arr, Q8), raw_dtype=Q8)
         else:
@@ -162,6 +170,7 @@ def main(out_path: str, flags: set) -> None:
         w.add_expert_used_count(N_EXPERT_USED)
         w.add_expert_feed_forward_length(N_FF_EXP)
         w.add_expert_shared_feed_forward_length(N_FF_SHEXP)
+    if not dense and not alone:
         w.add_ple_layers([PLE_LAYER])
         w.add_ple_ngram_size(3)
         w.add_ple_heads_per_ngram(heads_per_ngram)
@@ -169,7 +178,6 @@ def main(out_path: str, flags: set) -> None:
         w.add_ple_eos_token_id(PLE_EOS)
         w.add_embedding_length_per_layer_input(ple_dim)
         w.add_ple_layer_multipliers(PLE_MULTIPLIERS)
-        vocabs = PLE_VOCABS[:n_ple_heads]
         w.add_ple_head_offsets([sum(vocabs[:i]) for i in range(n_ple_heads)])
         w.add_ple_head_vocab_sizes(vocabs)
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
@@ -268,6 +276,11 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     flags = {a for a in args if a.startswith("--")}
     paths = [a for a in args if not a.startswith("--")]
-    if len(paths) != 1 or flags - {"--merged", "--dense", "--q8", "--mtp"} or len(flags) > 1:
+    layouts, heads = {"--merged", "--dense", "--q8"}, {"--mtp", "--mtp-alone"}
+    if (
+        len(paths) != 1
+        or flags - layouts - heads
+        or max(len(flags & layouts), len(flags & heads)) > 1
+    ):
         sys.exit(__doc__)
     main(paths[0], flags)
