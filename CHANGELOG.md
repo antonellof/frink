@@ -25,6 +25,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   agent on a local model. It joins the running server or starts one that stops with
   the last agent, tells the agent for this session only, and passes no cloud key on.
   Studio's Connect screen shows the commands (#1111).
+- **`GET /admin/experts`**: which experts of a mixture-of-experts model are used,
+  how often, and which of them are in memory when they are streamed from disk.
+  `?stream=true` goes on with what changes. Every engine with routed experts
+  answers, on the CPU and Metal ([docs/API.md](docs/API.md#experts), #1109).
+- **Studio shows a model's experts at work**, in a panel beside the chat and on a
+  page of its own: which ones each layer uses while it answers, how often, and
+  what is on disk, in memory, on the CPU and on the GPU
+  ([guide](docs/guide/studio.md#experts-at-work), #1109).
 - GLM-5.3-Flash (`glm5-next`) runs whole on Metal with `-ngl all`, prefill and
   decode, held to libllama's CPU and Metal answers on synthetic files. No real
   checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),

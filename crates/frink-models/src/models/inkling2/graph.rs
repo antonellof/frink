@@ -213,6 +213,7 @@ fn moe(
     let mut order: Vec<usize> = (0..probs.len()).collect();
     order.sort_by(|&a, &b| selection[b].total_cmp(&selection[a]));
     order.truncate(hp.n_expert_used[il]);
+    layer.routed.observe_if_watched(&order);
     let mut weights: Vec<f32> = order.iter().map(|&e| probs[e]).collect();
     let sum = ggml_f32::vec_sum(&weights) + 1e-20;
     for w in weights.iter_mut() {

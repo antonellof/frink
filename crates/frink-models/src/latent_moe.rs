@@ -63,6 +63,8 @@ pub struct KimiLatentMoeWeights {
     pub routed_expert_norm_weight: Option<Vec<f32>>, // [moe_hidden_dim]
     pub experts: KimiExpertBacking,        // moe_hidden_dim <-> moe_intermediate_dim
     pub shared_expert: KimiExpertWeights,  // hidden_dim <-> (moe_intermediate_dim*num_shared)
+    /// What the router chose, while somebody watches.
+    pub routed: std::sync::Arc<crate::routing_counts::RoutingCounts>,
 }
 
 /// How a Kimi layer's routed experts are held: `Resident` is the
@@ -145,6 +147,7 @@ pub fn kimi_latent_moe_forward(
         cfg.moe_renormalize,
         cfg.routed_scaling_factor,
     );
+    weights.routed.observe_if_watched(&decision.expert_ids);
 
     let latent = weights.down_proj.apply(hidden);
 
@@ -357,6 +360,7 @@ mod tests {
 
     fn make_weights() -> KimiLatentMoeWeights {
         KimiLatentMoeWeights {
+            routed: crate::routing_counts::RoutingCounts::for_onlookers(N_EXPERTS),
             router_weight: wm(&LMOE_ROUTER_WEIGHT, N_EXPERTS, HIDDEN_DIM),
             e_score_correction_bias: LMOE_BIAS.to_vec(),
             down_proj: wm(&LMOE_DOWN_PROJ, MOE_HIDDEN_DIM, HIDDEN_DIM),
@@ -422,6 +426,35 @@ mod tests {
         for (i, (a, b)) in out.iter().zip(LMOE_GOLDEN_OUT.iter()).enumerate() {
             assert!((a - b).abs() < 1e-3, "element {i}: rust={a} python={b}");
         }
+    }
+
+    /// An onlooker is told the two experts the reference's own numbers put
+    /// first, and nothing is counted for nobody.
+    #[test]
+    fn an_onlooker_is_told_the_chosen_experts() {
+        let weights = make_weights();
+        let forward = || kimi_latent_moe_forward(&weights, &cfg(), &LMOE_HIDDEN);
+        let known = || {
+            let mut out = Vec::new();
+            weights.routed.known_into(&mut out);
+            out
+        };
+        let score = |e: usize| -> f32 {
+            let row = &LMOE_ROUTER_WEIGHT[e * HIDDEN_DIM..][..HIDDEN_DIM];
+            let logit: f32 = row.iter().zip(&LMOE_HIDDEN).map(|(w, x)| w * x).sum();
+            1.0 / (1.0 + (-logit).exp()) + LMOE_BIAS[e]
+        };
+        let mut order: Vec<usize> = (0..N_EXPERTS).collect();
+        order.sort_by(|&a, &b| score(b).total_cmp(&score(a)));
+        let mut want = [0; N_EXPERTS];
+        order[..TOP_K].iter().for_each(|&e| want[e] = 1);
+
+        let unseen = forward();
+        assert_eq!(known(), [0; N_EXPERTS]);
+        let watched = std::sync::Arc::clone(&weights.routed);
+        let _watching = crate::routing_watch::Watching::start(vec![watched]);
+        assert_eq!(forward(), unseen);
+        assert_eq!(known(), want);
     }
 
     #[test]

@@ -33,7 +33,7 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_moe::{GluAct, SelectionRule};
 
 use crate::decoder::ExpertBacking;
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek4::graph::N_UBATCH;
 
 pub use load::load_nemochonk_engine;
@@ -233,6 +233,17 @@ impl Engine for NemochonkEngine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let blocks = self.weights.layers.iter().map(|l| match &l.ffn {
+            Some(Ffn {
+                body: FfnBody::Experts { moe, .. },
+                ..
+            }) => Some(&moe.routed),
+            _ => None,
+        });
+        ExpertMap::of(blocks, Placement::host_only())
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {

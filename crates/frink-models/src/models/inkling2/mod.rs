@@ -45,7 +45,7 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::inkling2_loop::LoopCore;
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement, RoutedLayer};
 
 pub use load::load_inkling2_engine;
 
@@ -156,6 +156,9 @@ pub struct Inkling2Layer {
     /// Per expert: `[2 n_ff, n_embd]`, gate rows first.
     pub gate_up: Vec<WeightMatrix>,
     pub down: Vec<WeightMatrix>,
+    /// What the router chose, while somebody watches. A looped layer
+    /// routes once a pass.
+    pub routed: std::sync::Arc<crate::routing_counts::RoutingCounts>,
 }
 
 pub struct Inkling2Weights {
@@ -255,6 +258,15 @@ impl Inkling2Engine {
         self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
     }
 
+    /// Where a request started now would run.
+    fn placement(&self) -> Placement {
+        #[cfg(feature = "metal")]
+        if frink_core::weight_matrix::metal_dense_enabled() && self.device_refusal().is_none() {
+            return Placement::whole();
+        }
+        Placement::products()
+    }
+
     /// The cache slots: the physical layers, then each later pass of the
     /// core (`inkling2-loop.cpp:24`).
     pub fn n_slots(&self) -> usize {
@@ -287,6 +299,18 @@ impl Engine for Inkling2Engine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let mut map = ExpertMap::none(self.placement());
+        for (block, l) in self.weights.layers.iter().enumerate() {
+            map.layers.push(RoutedLayer {
+                block,
+                used: self.hp.n_expert_used[block],
+                counts: std::sync::Arc::clone(&l.routed),
+            });
+        }
+        map
     }
 
     fn forward_token_on_worker(

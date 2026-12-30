@@ -24,6 +24,7 @@ use frink_metal::inkling::{
     InklingDevice, InklingExperts, InklingHeadMetal, InklingInputs, InklingLayerMetal,
     InklingLoopMetal, InklingRun, InklingSpec, Row, SlotShape,
 };
+use frink_metal::routed_log::RoutedLog;
 
 use super::walk::{run_token, TokenExec};
 use super::{AttnInputs, Inkling2Engine, Inkling2State, KvRowsVec};
@@ -178,6 +179,7 @@ impl Inkling2Engine {
                 n_ff: hp.n_ff_exp[ip],
             },
             top_k: hp.n_expert_used[ip],
+            report: None,
         })
     }
 
@@ -328,16 +330,26 @@ pub(crate) fn forward(
     let dev = state.device.as_mut()?;
     let result = (|| -> Result<Vec<f32>, String> {
         let plan = engine.plan()?;
+        let chosen = RoutedLog::new();
+        let counts = |ip: usize| &engine.weights.layers[ip].routed;
         let layers = (0..engine.hp.n_layer)
-            .map(|ip| engine.layer_metal(ip, plan))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|ip| {
+                let mut layer = engine.layer_metal(ip, plan)?;
+                layer.report = counts(ip).is_watched().then(|| chosen.slot(ip));
+                Ok(layer)
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
         let exec = DeviceExec {
             run: InklingRun::begin(dev, tau).map_err(|e| e.to_string())?,
             layers,
             loops: engine.loops_metal()?,
             head: engine.head_metal()?,
         };
-        run_token(engine, exec, token).map_err(|e| e.to_string())
+        let logits = run_token(engine, exec, token).map_err(|e| e.to_string())?;
+        for (ip, experts) in chosen.read() {
+            counts(ip).observe(experts);
+        }
+        Ok(logits)
     })();
     match result {
         Ok(logits) => Some(logits),

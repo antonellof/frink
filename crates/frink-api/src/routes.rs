@@ -197,6 +197,11 @@ pub const ADMIN_TASK_CANCEL: &str = "/admin/tasks/{task_id}/cancel";
 /// a client needs to say whether a model it finds would run here.
 pub const ADMIN_HOST: &str = "/admin/host";
 
+/// The routed experts of the loaded model: which there are, how often each
+/// was used and where they are held. `?stream=true` goes on with what
+/// changes, as server-sent events.
+pub const ADMIN_EXPERTS: &str = "/admin/experts";
+
 /// Counters, uptime, and the recent-request ring buffer.
 pub const ADMIN_STATS: &str = "/admin/stats";
 
@@ -327,6 +332,7 @@ pub const ALL: &[&str] = &[
     ADMIN_DOWNLOAD,
     ADMIN_TASKS,
     ADMIN_HOST,
+    ADMIN_EXPERTS,
     ADMIN_STATS,
     V1_RESPONSES,
     V1_STATS,

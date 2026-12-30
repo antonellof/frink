@@ -499,6 +499,7 @@ pub fn load_latent_moe(
     let experts = KimiExpertBacking::Resident(experts);
 
     Ok(KimiLatentMoeWeights {
+        routed: crate::routing_counts::RoutingCounts::for_onlookers(n_experts),
         router_weight: load_weight_matrix(
             shard,
             &format!("{moe_prefix}.gate.weight"),

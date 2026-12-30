@@ -115,6 +115,8 @@ mod range_file;
 pub use range_file::{expert_io_from_env, ExpertIo, RangeFile};
 mod slot_lock;
 mod warm;
+mod watch;
+pub use watch::{Residents, StoreCounters, StoreWatch};
 
 /// Stable identity of one routed expert within a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

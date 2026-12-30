@@ -20,6 +20,7 @@ use crate::layer_shapes::AttnShape;
 use frink_core::KvCache;
 use frink_metal::gdn_prefill_attn::{PrefillAttnBlock, PrefillAttnLayer};
 use frink_metal::prefill_run::PrefillRunLayer;
+use frink_metal::routed_log::RoutedLog;
 
 /// An attention layer a device run serves whole, before its kernels
 /// are chosen ([`Decoder::resident_attn_parts`]).
@@ -155,13 +156,17 @@ impl Decoder {
             None => None,
             Some(f) => Some(f.metal_plan(width)?),
         };
-        let tail = frink_metal::gdn_prefill::PrefillAttnTail {
+        let chosen = RoutedLog::new();
+        let mut tail = frink_metal::gdn_prefill::PrefillAttnTail {
             branch,
             o_proj,
             fold,
             ffn: ffn.prefill_launches()?,
             eps: self.config.rms_norm_eps,
         };
+        if let Some(routed) = &mut tail.ffn.block.routed {
+            routed.moe.report = self.report_to(l, &chosen);
+        }
         let end = self.metal_prefill_run(
             l + 1,
             run_end,
@@ -173,6 +178,7 @@ impl Decoder {
             None,
         )?;
         Self::record_fused_ffn(layer);
+        self.observe_routed(chosen.read());
         Some(end)
     }
 
@@ -432,6 +438,12 @@ impl Decoder {
                 Planned::Ssm(s) => self.ssm_prefill_layer(*s, cache, &mut io)?,
             });
         }
+        let chosen = RoutedLog::new();
+        for (l, entry) in (start..end).zip(&mut entries) {
+            if let Some(slot) = self.report_to(l, &chosen) {
+                entry.report(slot);
+            }
+        }
         // The output head rides in the run only when the run ends the
         // stack: anything after it would change the last row.
         let output = match &last_logits {
@@ -490,9 +502,10 @@ impl Decoder {
                 }
             }
             // A routed layer chose its experts on the device; like the
-            // dense prefill stack's MoE, nothing reads them back.
+            // dense prefill stack's MoE, the policy never has them.
             Self::record_fused_ffn(self.layer_for(l));
         }
+        self.observe_routed(chosen.read());
         // Empty when the run returned the logits instead: the stack ends
         // here and the caller reads only the slot.
         *hidden = out;

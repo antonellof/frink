@@ -46,6 +46,7 @@
 use frink_core::par;
 
 use crate::decoder::StepFailed;
+use crate::engine::experts::ExpertMap;
 use crate::mmproj::target::ImageTarget;
 
 /// A decoder that can run one incremental forward step given a token id
@@ -72,6 +73,11 @@ pub trait Engine: Sync {
     fn new_state(&self) -> Self::State;
 
     fn vocab_size(&self) -> usize;
+
+    /// The routed experts, for somebody who looks on
+    /// (`crate::engine::experts`). Required, so that a new engine cannot
+    /// pass for one without experts.
+    fn expert_map(&self) -> ExpertMap;
 
     /// One decode step, already running on a rayon worker.
     ///
@@ -233,6 +239,7 @@ pub(crate) fn assert_one_pool_entry_per_step<E: Engine>(engine: &E, token_id: us
 #[cfg(test)]
 mod tests {
     use super::{assert_one_pool_entry_per_step, on_workers_promotes_here, Engine};
+    use crate::engine::experts::{ExpertMap, Placement};
     use frink_core::par;
     use std::path::{Path, PathBuf};
 
@@ -311,6 +318,10 @@ mod tests {
             1
         }
 
+        fn expert_map(&self) -> ExpertMap {
+            ExpertMap::none(Placement::whole())
+        }
+
         fn forward_token_on_worker(
             &self,
             _token_id: usize,
@@ -364,6 +375,10 @@ mod tests {
 
             fn vocab_size(&self) -> usize {
                 1
+            }
+
+            fn expert_map(&self) -> ExpertMap {
+                ExpertMap::none(Placement::whole())
             }
 
             fn forward_token_on_worker(

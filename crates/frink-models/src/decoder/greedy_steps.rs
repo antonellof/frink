@@ -24,17 +24,21 @@ type Step = frink_metal::attn::GreedyStep;
 #[cfg(not(feature = "metal"))]
 type Step = std::convert::Infallible;
 
+/// What a step chose, its experts told to whoever watches `decoder`.
 #[cfg(feature = "metal")]
-fn chosen(step: Step) -> Result<Vec<usize>, StepFailed> {
-    match step.wait() {
-        Ok(ids) => Ok(ids.into_iter().map(|id| id as usize).collect()),
+fn chosen(decoder: &Decoder) -> impl Fn(Step) -> Result<Vec<usize>, StepFailed> + '_ {
+    |step| match step.wait() {
+        Ok(choice) => {
+            decoder.observe_routed(choice.routed);
+            Ok(choice.tokens.into_iter().map(|id| id as usize).collect())
+        }
         Err(e) => Err(StepFailed(e.to_string())),
     }
 }
 
 #[cfg(not(feature = "metal"))]
-fn chosen(step: Step) -> Result<Vec<usize>, StepFailed> {
-    match step {}
+fn chosen(_: &Decoder) -> impl Fn(Step) -> Result<Vec<usize>, StepFailed> {
+    |step| match step {}
 }
 
 /// Steps launched one after another over the same sequences, each feeding
@@ -91,7 +95,7 @@ impl GreedyRun {
     /// The token the oldest step chose for each sequence, once the device
     /// has finished it. Panics when every step has been waited for.
     pub fn wait_oldest(&mut self) -> Result<Vec<usize>, StepFailed> {
-        let oldest = self.steps.pop_front().map(chosen);
+        let oldest = self.steps.pop_front().map(chosen(&self.decoder));
         oldest.expect("a launched step")
     }
 
@@ -228,7 +232,9 @@ impl Decoder {
         let tokens = vec![0; kv.len()];
         self.on_device_lanes(&tokens, positions, &lanes, kv, |device| {
             let windows = self.lane_windows(positions, device)?;
-            let layers = self.stack_layers(0, &windows, |_| None)?;
+            // The step takes what is in it along.
+            let routed = frink_metal::routed_log::RoutedLog::new();
+            let layers = self.stack_layers(0, &windows, |_| None, &routed)?;
             let mut parts: Vec<_> = device
                 .iter_mut()
                 .map(|lane| frink_metal::attn::StackLane {

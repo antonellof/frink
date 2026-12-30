@@ -32,7 +32,7 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::ExpertBacking;
-use crate::engine::Engine;
+use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek41::engram::Engram;
 pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
@@ -222,6 +222,11 @@ impl Engine for Deepseek4Engine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let blocks = self.weights.layers.iter().map(|l| Some(&l.moe.routed));
+        ExpertMap::of(blocks, Placement::host_only())
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {

@@ -43,6 +43,12 @@ Before the first word of an answer, a prompt of 1,000 tokens or more shows how m
 are being read, and how far it is where the server reports steps. While the answer
 is written its speed is under it.
 
+The grid button opens **Experts at work** beside the chat, for a
+mixture-of-experts model: which experts each layer uses, live, and where the model is
+held. `/ui/experts` is the same view as a page. It reads `GET /admin/experts?stream=true`,
+and only while it is open and the page is visible. The grid is a canvas, drawn only
+while a square is lit or fading; with `prefers-reduced-motion` nothing lights up and only the greys change.
+
 While a model thinks, **Answer now** ends the thought and has it answer.
 
 A message written while an answer is running waits above the box and goes out when
@@ -275,6 +281,8 @@ src/
   lib/math-delimiters   \[ \] and \( \) to dollars, prose dollars escaped
   lib/think-gears.ts    the think level: /v1/models gears to request kwargs
   lib/use-tab-activity  the heartbeat that measures "away"
+  lib/experts.ts        the experts view: counts, light, layout, wording
+  lib/experts-feed.ts   its stream: when to connect, retry and stop
   lib/format.ts         "unknown" is an em dash, never a zero
   lib/run-code.ts       runnable fences, output cap, sandbox protocol
   lib/run-view.ts       a runnable block's layout: tabs, folding, status
@@ -284,7 +292,8 @@ src/
   screens/chat/         composer, model menu, assistant-ui runtime, markdown, math, thread, the
                         Run button (run-code-block) and the sandbox
                         iframes (code-sandbox, loaded on first Run)
-  screens/{models,activity,connect}.tsx
+  components/experts/   the grid of experts and where the model is
+  screens/{models,activity,connect,experts}.tsx
 ```
 
 ## The look, in four rules
@@ -294,7 +303,7 @@ quote is a rule that drifts. Three of them are asserted by
 `lib/theme.test.ts` rather than promised.
 
 - **Colour.** Greys, in both themes. `ok`, `warn` and `err` name states and
-  nothing else in the chrome is green, amber or red; the words of a code block
+  nothing else in the chrome is green, amber or red; `live` is the experts in use; the words of a code block
   have GitHub's colours. The test fails if a grey grows a hue.
 - **Emphasis.** Four levers, loudest first: a solid **ink** fill (`--ink`,
   near-black in light and near-white in dark) for the one primary action in a view; **weight** for a selected
