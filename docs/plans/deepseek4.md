@@ -8,9 +8,11 @@ Read against `src/models/deepseek4.cpp`,
 
 **State.** `deepseek4` is served as a text model on the host CPU and, with
 its experts resident, [whole on Metal](#on-metal), held to
-libllama on four synthetic fixtures. **No real checkpoint has been run**
-(the smallest published one is over 80 GB). `deepseek41` is served
-on the CPU, held on three fixtures, and no real file of it has been run either.
+libllama on four synthetic fixtures. One real file, a 155 GB split of MXFP4 and
+Q8_0, has run once: on the CPU of a Mac with 128 GiB, with 40 GB for its experts
+and `-c 4096`, 48 greedy tokens from a 10-token raw prompt were the text
+llama.cpp gives (build 12977, not the pin). No other prompt has been compared
+on it, and it has not run on Metal. `deepseek41` is served on the CPU, held on three fixtures, and no real file of it has been run either.
 
 ## What the graph needs
 
@@ -126,7 +128,9 @@ one linked to a CPU build runs `REF_NGL=99` on the CPU without a word. A
 
 ## Checking a real checkpoint
 
-Nobody has done this. With the file on a fast local disk:
+Done once, for one short prompt on the CPU: the 11008 routed experts streamed
+through 2991 slots of 13,369,344 bytes, with a peak footprint of 46 GB. With the
+file on a fast local disk:
 
 ```bash
 frink inspect DeepSeek-V4-Flash.gguf
@@ -137,7 +141,9 @@ FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
 ```
 
 `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
-streams by itself when the file does not fit.
+streams by itself when the file does not fit. Run llama.cpp on a file this
+size with `--no-repack -lm mmap` only: its default repacks the whole model into
+anonymous memory.
 
 ## DeepSeek-V4.1 (`deepseek41`)
 

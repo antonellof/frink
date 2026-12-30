@@ -437,9 +437,10 @@ pub fn price_gguf(
     match ResidencyReport::from_gguf(path, assumptions, device.usable_bytes) {
         Ok(report) => Some((report.kv_budget(), gguf_ctx, device.to_string())),
         Err(e) => {
+            let why = frink_models::residency_report::unpriced_reason(&e);
             tracing::info!(
-                "KV budget not computed for this checkpoint ({e}); serving with no derived \
-                 context ceiling"
+                "context not checked against memory: {why}; serving with no derived context \
+                 ceiling"
             );
             None
         }

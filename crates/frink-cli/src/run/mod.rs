@@ -357,7 +357,8 @@ fn resolve_ctx_size(args: &InferArgs, path: &Path, gguf_ctx: usize) -> anyhow::R
                 ContextSize::Tokens(n) => n,
                 ContextSize::Auto | ContextSize::FromModel => gguf_ctx,
             };
-            eprintln!("frink: KV budget not computed for this checkpoint ({e}); ctx={requested}");
+            let why = frink_models::residency_report::unpriced_reason(&e);
+            eprintln!("frink: context not checked against memory: {why}; ctx={requested}");
             return Ok(requested);
         }
     };

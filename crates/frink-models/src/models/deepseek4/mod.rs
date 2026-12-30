@@ -14,8 +14,8 @@
 //!
 //! Plan and census: `docs/plans/deepseek4.md`. Evidence:
 //! `tests/deepseek4_graphs.rs` (libllama goldens at the pin) and the
-//! oracle's `frink parity` rows for the `deepseek4*` fixtures. No real
-//! checkpoint has been run.
+//! oracle's `frink parity` rows for the `deepseek4*` fixtures. A real
+//! file has run for one short prompt, on the CPU.
 
 mod attend;
 mod cache;
