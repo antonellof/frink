@@ -121,9 +121,8 @@ impl TokenStep {
     /// RAW argmax, not `chain_keeps_the_argmax`: the fold argmaxes the
     /// logits before anything on the host touches them, so the
     /// penalties are skipped too. Reading the sampler's own
-    /// already-penalised predicate here was GitHub issue #170, and with
-    /// `--repeat-penalty` defaulting to 1.1 it was live on every plain
-    /// `--ngl 99 --temp 0` run.
+    /// already-penalised predicate here was GitHub issue #170: a run with
+    /// a penalty got a token that no penalty had touched.
     // Read only by the Metal greedy guard, so a CPU-only build has no
     // fold to refuse and this is genuinely dead there. Same shape and
     // same reason as `frink-models`'s `FoldedLmHead`.

@@ -240,8 +240,8 @@ pub struct InferArgs {
     #[arg(long = "repeat-last-n", default_value_t = 64)]
     pub repeat_last_n: usize,
 
-    /// Repetition penalty (`1.0` = off).
-    #[arg(long = "repeat-penalty", default_value_t = 1.1)]
+    /// Repetition penalty (`1.0` = off, the default as in llama.cpp).
+    #[arg(long = "repeat-penalty", default_value_t = 1.0)]
     pub repeat_penalty: f32,
 
     /// Locally typical sampling, llama.cpp's `--typical` (`1.0` = off).

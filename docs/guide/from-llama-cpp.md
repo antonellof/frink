@@ -22,7 +22,6 @@ is an error, never ignored.
 | | llama.cpp | Frink |
 |---|---|---|
 | `-n` unset | until the model stops | 128 tokens; `-n -1` for no limit |
-| `--repeat-penalty` unset | 1.0, off | 1.1 on `frink run`; pass `1.0` for llama.cpp's tokens |
 | Temperature unset, on the server | 0.8 | the file's own, else 0 |
 | `-ngl` | any count of layers | all of them or none |
 | `-c 0`, on the server | the trained context | refused; leave `-c` out to get what fits |

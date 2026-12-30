@@ -210,7 +210,7 @@ here:
   the fold in `frink run`'s defaults) did not move the `tg` rows. The
   bench argmaxes full logits on the host (`bench_guard::greedy_pick`).
   The fold's two callers, `frink run` (`--repeat-penalty` 1.1 by
-  default, so no fold) and the server's `generate.rs`
+  default then, so no fold) and the server's `generate.rs`
   (`repetition_penalty` 1.0 by default, so greedy requests fold), are
   both off the bench path.
 

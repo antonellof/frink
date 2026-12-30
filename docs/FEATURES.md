@@ -218,19 +218,16 @@ below is detailed in [`CLI.md`](CLI.md).
 | `frink bench` | llama-bench's `pp512` / `tg128`, mean and sample stddev; `--compare` runs `llama-bench` beside it; `--suite` runs [`suite.json`](../benchmarks/suite.json) and regenerates [`RESULTS.md`](../benchmarks/RESULTS.md). See [`benchmarks/README.md`](../benchmarks/README.md) |
 
 Sampler defaults match llama.cpp on `--temp` (0.8), `--top-k` (40),
-`--top-p` (0.95), `--min-p` (0.05) and `--repeat-last-n` (64), with one
-deliberate difference: `--repeat-penalty` is 1.1 here and 1.0 (off) in
-llama.cpp (`common/common.h:239`), so an all-defaults run is not
-token-identical. `-e`/`--escape` is on by default, and a partial
+`--top-p` (0.95), `--min-p` (0.05), `--repeat-penalty` (1.0, off) and
+`--repeat-last-n` (64). `-e`/`--escape` is on by default, and a partial
 `-ngl N` is refused rather than offloading every layer.
 
-That penalty costs Metal decode: the decode stack always runs
+A penalty costs Metal decode: the decode stack always runs
 `final_norm + lm_head` on the device, but at `--temp 0` it can also
 run the argmax there and return one token id instead of the
 vocabulary, and not while any of `--repeat-penalty`,
-`--presence-penalty` or `--frequency-penalty` is live.
-`--repeat-penalty 1.0` or `--repeat-last-n 0` restores the argmax
-fold and token identity with llama.cpp's defaults.
+`--presence-penalty` or `--frequency-penalty` is live. None is by
+default, and `--repeat-last-n 0` turns them all off.
 
 ## Server
 

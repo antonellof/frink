@@ -89,7 +89,7 @@ The word `run` can be left out. The guide is [In the terminal](../guide/terminal
 | `--top-k` N | Keeps the N likeliest tokens. `0` is off | 40 |
 | `--top-p` N | Keeps the likeliest that add up to N. `1` is off | 0.95 |
 | `--min-p` N | Drops tokens below N times the likeliest. `0` is off | 0.05 |
-| `--repeat-penalty` N | Makes recent tokens less likely. `1` is off | 1.1 |
+| `--repeat-penalty` N | Makes recent tokens less likely. `1` is off | 1 |
 | `--repeat-last-n` N | How many recent tokens that looks at | 64 |
 | `--presence-penalty` N | Lowers tokens that have appeared at all | 0 |
 | `--frequency-penalty` N | Lowers tokens by how often they appeared | 0 |

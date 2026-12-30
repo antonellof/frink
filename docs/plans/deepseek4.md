@@ -236,11 +236,10 @@ frink inspect DeepSeek-V4-Flash.gguf
 frink parity -m DeepSeek-V4-Flash.gguf --decode-steps 16 \
   --dumper target/llama_logits --dumper target/llama_logits_scratch
 FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
-  -p "The capital of France is" -n 32 --temp 0 --repeat-penalty 1.0 --no-cnv -ngl 99
+  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 99
 ```
 
-`--repeat-penalty 1.0` is llama.cpp's default and not `frink run`'s, so a
-comparison needs it. `-ngl 0` keeps the run on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
+`-ngl 0` keeps the run on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
 streams by itself when the file does not fit. Run llama.cpp on a file this
 size with `--no-repack -lm mmap` only: its default repacks the whole model into
 anonymous memory.
@@ -331,7 +330,7 @@ worst it reads 4.5 GB. On a 128 GB Mac, on the CPU:
 ```bash
 frink inspect DeepSeek-V4.1-Flash.gguf
 FRINK_EXPERT_CACHE_BYTES=80000000000 frink -m DeepSeek-V4.1-Flash.gguf \
-  -p "The capital of France is" -n 32 --temp 0 --repeat-penalty 1.0 --no-cnv -ngl 0
+  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 0
 FRINK_EXPERT_CACHE_BYTES=80000000000 frink parity -m DeepSeek-V4.1-Flash.gguf \
   --decode-steps 16 --dumper target/llama_logits \
   --dumper target/llama_logits_scratch

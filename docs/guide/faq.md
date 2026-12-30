@@ -27,8 +27,7 @@ context ended it.
 
 ## Why is the text different from llama.cpp's?
 
-Compare at temperature 0 and with `--repeat-penalty 1.0`, which is not Frink's
-default on the command line. A seed gives different text in the two programs. If the
+Compare at temperature 0, with the same options on both sides. A seed gives different text in the two programs. If the
 text still differs, that is a bug: see
 [Checking an answer](from-llama-cpp.md#checking-an-answer).
 
