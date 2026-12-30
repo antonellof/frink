@@ -36,6 +36,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   which llama.cpp scales by and frink ignored. A file with no
   `attention.value_length` takes `embedding_length / head_count` for it, as
   llama.cpp does, where the width of the unrotated key part was used (#1121).
+- `-c` was ignored for models on an engine of their own (DeepSeek-V4, Qwen4,
+  GLM-5.3-Flash, Mistral 5, Gemma 4 and others): a sequence had no limit. It holds for
+  every model now, and without it the limit is the context the model was trained on, as
+  in llama.cpp. `/props` reports it, so `frink start` tells the agent (#1129).
 
 ## [0.92.0] - 2026-12-30
 

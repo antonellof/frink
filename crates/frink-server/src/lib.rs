@@ -67,6 +67,8 @@ mod decode_task;
 mod draft_tally;
 mod embeddings;
 #[cfg(test)]
+mod engine_context_tests;
+#[cfg(test)]
 mod engine_serve_tests;
 mod field_support;
 mod generate;
