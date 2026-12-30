@@ -233,6 +233,11 @@ fixtures/decode_steps/minicpm5_moe.txt decode REF_DECODE_STEPS=32 $F/minicpm5_mo
 hy_v3_graphs.rs:HY_V3_GOLDEN logits $F/hy_v3_tiny.gguf @GRAPH
 hy_v3_graphs.rs:HY_V3_SOFTMAX_GOLDEN logits $F/hy_v3_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/hy_v3.txt decode REF_DECODE_STEPS=32 $F/hy_v3_tiny.gguf @GRAPH
+grovemoe_graphs.rs:GROVEMOE_GOLDEN logits $F/grovemoe_tiny.gguf @GRAPH
+grovemoe_graphs.rs:GROVEMOE_PLAIN_GOLDEN logits $F/grovemoe_plain_tiny.gguf @GRAPH
+grovemoe_graphs.rs:GROVEMOE_ROUNDING_GOLDEN logits $F/grovemoe_rounding_tiny.gguf @GRAPH
+fixtures/decode_steps/grovemoe.txt decode REF_DECODE_STEPS=32 $F/grovemoe_tiny.gguf @GRAPH
+fixtures/decode_steps/grovemoe_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_DECODE_STEPS=32 $F/grovemoe_q8_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm3.txt decode REF_DECODE_STEPS=32 $F/minicpm3_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm3_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/minicpm3_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm3_plain.txt decode REF_DECODE_STEPS=32 $F/minicpm3_plain_tiny.gguf @GRAPH

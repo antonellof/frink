@@ -55,6 +55,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
   by the context. On Metal its attention stays on the CPU. Held to libllama on
   synthetic files; no real checkpoint has been run (#1121).
+- GroveMoE (`grovemoe`) runs, on the CPU and Metal, with its second bank of
+  experts. Frink refused it because llama.cpp's graph was not the original
+  model's; llama.cpp has since fixed both places. Held to libllama on synthetic
+  files; no real checkpoint has been run (#1121).
 - Before a streamed model runs, the load says how much of it is in memory, how
   much is read from disk and how many experts fit (#406).
 - The automatic expert cache of DeepSeek-V4 leaves room for the sequence's history

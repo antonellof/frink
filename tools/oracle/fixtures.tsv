@@ -198,6 +198,13 @@ granitemoe_tiny                          match                        make_grani
 grok_declared_tiny                       match                        make_grok_fixture.py OUT --declared
 grok_dense_ffn_tiny                      match                        make_grok_fixture.py OUT --dense-ffn
 grok_tiny                                match                        make_grok_fixture.py OUT
+grovemoe_bad_group_tiny                  both-fail                    make_grovemoe_fixture.py OUT --bad-group  # refusal evidence: grovemoe.cpp:31-33 throws unless experts_per_group divides expert_count
+grovemoe_no_q_norm_tiny                  both-fail                    make_grovemoe_fixture.py OUT --no-q-norm  # refusal evidence: grovemoe.cpp:44 creates attn_q_norm.weight REQUIRED
+grovemoe_no_scale_tiny                   both-fail                    make_grovemoe_fixture.py OUT --no-scale  # refusal evidence: grovemoe.cpp:6 reads expert_group_scale REQUIRED
+grovemoe_plain_tiny                      match                        make_grovemoe_fixture.py OUT --plain
+grovemoe_q8_tiny                         match                        make_grovemoe_fixture.py OUT --q8
+grovemoe_rounding_tiny                   match                        make_grovemoe_fixture.py OUT --rounding
+grovemoe_tiny                            match                        make_grovemoe_fixture.py OUT
 hrm_text_deep_tiny                       match                        make_hrm_text_fixture.py OUT --deep
 hrm_text_tiny                            match                        make_hrm_text_fixture.py OUT
 hunyuan_dense_tiny                       match                        make_hunyuan_dense_fixture.py OUT

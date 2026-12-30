@@ -43,7 +43,7 @@ supported stops at load with the reason.
 | Baidu | ERNIE 4.5 | `ernie4_5`, `ernie4_5-moe` |
 | Tencent | Hunyuan, HY V3 | `hunyuan-dense`, `hunyuan-moe`, `hy_v3` |
 | ByteDance | Seed-OSS | `seed_oss` |
-| Ant Group | Ling | `bailingmoe`, `bailingmoe2` |
+| Ant Group | Ling, GroveMoE | `bailingmoe`, `bailingmoe2`, `grovemoe` |
 | TII | Falcon, Falcon-H1, FalconMamba | `falcon`, `falcon-h1`, `mamba` |
 | xAI | Grok 1, Grok 2 | `grok` |
 | AI21 | Jamba | `jamba` |

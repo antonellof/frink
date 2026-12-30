@@ -58,7 +58,16 @@ fn the_gating_literals_are_pinned() {
         .flat_map(|d| d.names.iter().copied())
         .collect();
     named.sort_unstable();
-    assert_eq!(named, ["llama4", "maion-coder", "mimo2", "nemotron_h_moe"]);
+    assert_eq!(
+        named,
+        [
+            "grovemoe",
+            "llama4",
+            "maion-coder",
+            "mimo2",
+            "nemotron_h_moe"
+        ]
+    );
     for arch in named {
         let want = if arch == "maion-coder" {
             GatingFunction::Softmax

@@ -4,9 +4,10 @@
 //! two sums. The launches that route on the device have one bank, so none
 //! of them takes the model.
 //!
-//! Only a quantized matrix is sent, so the fixture is the Q8_0 one, and
-//! the golden is libllama's own Metal build at the pin, `-ngl 99`: the
-//! CPU's Q8_0 product rounds the activations to Q8_0 and Metal's does not.
+//! The packed planes need a quantized bank, so the fixture is the Q8_0
+//! one, and the golden is libllama's own Metal build at the pin, `-ngl 99`:
+//! the CPU's Q8_0 product rounds the activations to Q8_0 and Metal's does
+//! not. `tests/decode_step_graphs.rs` runs the F32 file on Metal.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
@@ -19,7 +20,9 @@ use frink_models::Decoder;
 /// 6.3e-5 on an M5 Max. libllama with an F32 cache, which neither keeps by
 /// default, is 9e-3 away.
 const TOL: f32 = 1e-3;
-const PER_LAYER: u64 = 1;
+/// Dispatches a layer and token at least. Without the top-k launch the
+/// second bank's products go out one by one, and it is 36.
+const PER_LAYER: u64 = 39;
 
 #[test]
 #[ignore = "needs Apple Metal GPU"]
@@ -47,9 +50,6 @@ fn both_banks_on_metal_match_llama_cpps_metal() {
     println!("grovemoe_q8 on Metal: max |delta| over {STEPS} steps {worst:.3e}");
     assert!(worst < TOL, "{worst}");
 
-    // Per token and layer, each bank's three experts are three products
-    // and an activation, and one sum follows them; attention, the router
-    // and the head come on top.
     let steps = ((STEPS - 1) * d.layers.len()) as u64;
     println!(
         "{tokens} dispatches, {:.1} a layer and token",
