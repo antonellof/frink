@@ -1,5 +1,5 @@
 //! llama-server's flags that set a request's defaults without being
-//! sampler knobs: `-s` / `--seed`, `--ignore-eos`, `-l` /
+//! sampler knobs: `-s` / `--seed`, `--ignore-eos`, `--special`, `-l` /
 //! `--logit-bias`, and the grammar flags `--grammar`, `--grammar-file`,
 //! `-j` / `--json-schema` and `-jf` / `--json-schema-file`.
 //!
@@ -13,6 +13,8 @@
 //!   fresh one even under `-s`, as upstream's `-1` is
 //!   `LLAMA_DEFAULT_SEED`.
 //! - **ignore_eos**: a request `ignore_eos` wins, either way.
+//! - **special**: a request `skip_special_tokens` wins, either way. The
+//!   field is vLLM's; upstream has only the flag.
 //! - **logit_bias**: a request that carries `logit_bias` at all, `null`
 //!   and `{}` included, REPLACES the `-l` list (the handler clears it
 //!   first). `--ignore-eos` adds a `-inf` bias on every
@@ -66,6 +68,8 @@ pub(crate) struct RequestDefaults {
     /// `-s`, or `None` for a fresh seed per request.
     seed: Option<u64>,
     ignore_eos: bool,
+    /// `--special`.
+    special: bool,
     /// `-l`, in the order given.
     logit_bias: Vec<BiasEntry>,
     grammar: Option<DefaultGrammar>,
@@ -77,6 +81,7 @@ pub(crate) struct RequestDefaults {
 pub(crate) static NONE: RequestDefaults = RequestDefaults {
     seed: None,
     ignore_eos: false,
+    special: false,
     logit_bias: Vec::new(),
     grammar: None,
 };
@@ -99,6 +104,7 @@ impl RequestDefaults {
         let SamplingDefaults {
             seed,
             ignore_eos,
+            special,
             logit_bias,
             grammar,
             grammar_file,
@@ -177,6 +183,7 @@ impl RequestDefaults {
         Ok(RequestDefaults {
             seed,
             ignore_eos: ignore_eos.unwrap_or(false),
+            special: special.unwrap_or(false),
             logit_bias,
             grammar,
         })
@@ -230,6 +237,12 @@ impl RequestDefaults {
 
     pub(crate) fn ignore_eos(&self, request: Option<bool>) -> bool {
         request.unwrap_or(self.ignore_eos)
+    }
+
+    /// Whether special tokens are written: the request's
+    /// `skip_special_tokens`, else `--special`.
+    pub(crate) fn keep_special_tokens(&self, skip: Option<bool>) -> bool {
+        skip.map_or(self.special, |skip| !skip)
     }
 
     /// The biases a request runs under (see the module doc): its own

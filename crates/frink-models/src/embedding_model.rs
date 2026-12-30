@@ -13,14 +13,12 @@
 
 use thiserror::Error;
 
-use crate::bert_gguf_loader::{load_bert_encoder, read_bert_hparams, ENCODER_ARCHS};
+use crate::bert_gguf_loader::{load_bert_encoder, read_bert_hparams, BERT_ARCH};
 use crate::encoder::{EncodeError, PairSequence, TextEncoder};
 use crate::loader::LoadError;
-use crate::models::llama_embed::{self, LlamaEmbed};
 use crate::pooling::{l2_normalize, pool, PoolingType};
 use crate::rank_head::{load_rank_head, RankHead};
 use crate::tokenizer::{GgufWordPieceTokenizer, SpecialTokens, TokenizerLoadError};
-use crate::GgufTokenizer;
 
 /// Encoder architectures upstream builds from `bert.cpp` and the other
 /// embedding rows in the capability catalog, with what each one needs
@@ -54,8 +52,15 @@ const NOT_YET: &[(&str, &str)] = &[
         "nomic-bert-moe",
         "a second FFN shape on its MoE layers (moe_every_n_layers)",
     ),
-    // `llama-embed` was HERE until 2026-12-30: llama's layers with no
-    // head and no cache are `crate::models::llama_embed`.
+    // A decoder body with no head (`llama-embed.cpp:3-5`,
+    // `llama.cpp:238-244`), attending through `build_attn_inp_no_cache`
+    // under whatever `attention.causal` says (#421). Served once the
+    // pooled `t_embd` is held to `tools/llama_logits.c --embed`.
+    (
+        "llama-embed",
+        "llama's decoder body without its output head, pooled as `{arch}.pooling_type` says \
+         and checked against llama.cpp's t_embd",
+    ),
     (
         "modern-bert",
         "its own graph (local/global alternating attention)",
@@ -98,14 +103,6 @@ const NOT_YET: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every architecture [`EmbeddingModel::from_gguf_path`] loads.
-fn served_archs() -> impl Iterator<Item = &'static str> {
-    ENCODER_ARCHS
-        .iter()
-        .map(|(arch, _)| *arch)
-        .chain([llama_embed::ARCH])
-}
-
 /// True when `general.architecture` names an encoder / embedding model
 /// rather than something with an output head.
 ///
@@ -140,29 +137,19 @@ pub enum EmbedError {
     Encode(#[from] EncodeError),
     #[error(
         "architecture {arch:?} is an embedding model frink cannot serve yet: it needs {needs}. \
-         It serves {}",
-        served_archs().collect::<Vec<_>>().join(", ")
+         Only {BERT_ARCH:?} is implemented"
     )]
     NotYetImplemented { arch: String, needs: &'static str },
     #[error(
         "architecture {0:?} is not an embedding model this build knows. \
-         It serves {}",
-        served_archs().collect::<Vec<_>>().join(", ")
+         `frink_models::bert_gguf_loader::ENCODER_ARCHS` is the list it serves"
     )]
     NotAnEmbeddingModel(String),
     #[error(
-        "{arch:?} carries tokenizer.ggml.model = {model:?}, but a BERT-family encoder is \
-         served with WordPiece (\"bert\") only"
+        "{arch:?} carries tokenizer.ggml.model = {model:?}, but this embedding path only has \
+         WordPiece (\"bert\")"
     )]
     UnsupportedTokenizer { arch: String, model: String },
-    /// [`GgufTokenizer::from_gguf`]'s refusal, for a decoder's vocabulary.
-    #[error("{0}")]
-    TextTokenizer(String),
-    #[error(
-        "the embedding model {name:?} ({arch}) declares no pooling (`{arch}.pooling_type` is \
-         NONE or absent), so it has a vector for every token and none for the text"
-    )]
-    NoPooling { name: String, arch: String },
     #[error(
         "the embedding model {name:?} ({arch}) carries no reranker classification head: the \
          checkpoint has no cls / cls.output tensors, so it has no relevance score to \
@@ -219,39 +206,11 @@ fn refuse_unpairable_reranker(
     None
 }
 
-/// The vocabulary of an embedding model: WordPiece for the BERT family,
-/// a decoder's own otherwise. Neither adds the special tokens around a
-/// text; [`TextEncoder::wrap_special`] does.
-enum EmbedTokenizer {
-    WordPiece(GgufWordPieceTokenizer),
-    Text(GgufTokenizer),
-}
-
-impl EmbedTokenizer {
-    fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<u32> {
-        match self {
-            Self::WordPiece(t) => t.encode(text, specials),
-            Self::Text(t) => t
-                .encode(text, specials)
-                .into_iter()
-                .map(|id| id as u32)
-                .collect(),
-        }
-    }
-
-    fn decode(&self, ids: &[u32]) -> String {
-        match self {
-            Self::WordPiece(t) => t.decode(ids),
-            Self::Text(t) => t.decode(&ids.iter().map(|&id| id as usize).collect::<Vec<_>>()),
-        }
-    }
-}
-
 /// A loaded embedding model: tokenizer + encoder + the checkpoint's own
 /// pooling rule.
 pub struct EmbeddingModel {
     encoder: Box<dyn TextEncoder + Send + Sync>,
-    tokenizer: EmbedTokenizer,
+    tokenizer: GgufWordPieceTokenizer,
     /// The reranker classification head, when the checkpoint carries
     /// one. `None` for a plain embedding model, and that is what makes
     /// `/v1/rerank` refuse rather than substitute a cosine similarity.
@@ -268,26 +227,13 @@ impl EmbeddingModel {
         let arch = frink_gguf::TensorSource::metadata_str(&file, "general.architecture")
             .ok_or_else(|| LoadError::MissingHparam("general.architecture".into()))?
             .to_string();
-        if !served_archs().any(|a| a == arch) {
+        if !crate::bert_gguf_loader::ENCODER_ARCHS
+            .iter()
+            .any(|(a, _)| *a == arch)
+        {
             return Err(match NOT_YET.iter().find(|(a, _)| *a == arch) {
                 Some((_, needs)) => EmbedError::NotYetImplemented { arch, needs },
                 None => EmbedError::NotAnEmbeddingModel(arch),
-            });
-        }
-        let name = frink_gguf::TensorSource::metadata_str(&file, "general.name")
-            .map(str::to_string)
-            .unwrap_or_else(|| arch.clone());
-        crate::refuse_flash_attn_off(&arch)
-            .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
-        if arch == llama_embed::ARCH {
-            let tokenizer = GgufTokenizer::from_gguf(&file)
-                .map_err(|e| EmbedError::TextTokenizer(e.to_string()))?;
-            return Ok(Self {
-                encoder: Box::new(LlamaEmbed::load(&file)?),
-                tokenizer: EmbedTokenizer::Text(tokenizer),
-                rank_head: None,
-                arch,
-                name,
             });
         }
         let tok_model = frink_gguf::TensorSource::metadata_str(&file, "tokenizer.ggml.model")
@@ -299,6 +245,9 @@ impl EmbeddingModel {
                 model: tok_model,
             });
         }
+        let name = frink_gguf::TensorSource::metadata_str(&file, "general.name")
+            .map(str::to_string)
+            .unwrap_or_else(|| arch.clone());
         let tokenizer = GgufWordPieceTokenizer::from_gguf(&file)?;
 
         // ORDER IS LOAD-BEARING. `load_rank_head` MUST run before
@@ -309,6 +258,8 @@ impl EmbeddingModel {
         // with an `UnconsumedTensors` refusal listing tensors frink
         // does in fact read. `read_bert_hparams` touches metadata only,
         // so asking for the geometry twice costs nothing.
+        crate::refuse_flash_attn_off(&arch)
+            .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
         let hp = read_bert_hparams(&file)?;
         let rank_head = load_rank_head(&file, &hp.arch, hp.n_embd, hp.layer_norm_eps)?;
         let encoder = load_bert_encoder(&file)?;
@@ -321,7 +272,7 @@ impl EmbeddingModel {
 
         Ok(Self {
             encoder: Box::new(encoder),
-            tokenizer: EmbedTokenizer::WordPiece(tokenizer),
+            tokenizer,
             rank_head,
             arch,
             name,
@@ -355,27 +306,6 @@ impl EmbeddingModel {
 
     pub fn pooling_type(&self) -> PoolingType {
         self.encoder.pooling_type()
-    }
-
-    /// Which tokenizer reads a text, as [`GgufTokenizer::kind`] names it.
-    pub fn tokenizer_kind(&self) -> &'static str {
-        match &self.tokenizer {
-            EmbedTokenizer::WordPiece(_) => "gguf-wordpiece",
-            EmbedTokenizer::Text(t) => t.kind(),
-        }
-    }
-
-    /// `ty`, or the refusal when it pools nothing: NONE leaves a row for
-    /// every token, which is not a vector for the text. llama-server
-    /// answers its OpenAI route the same way.
-    pub fn one_vector(&self, ty: PoolingType) -> Result<PoolingType, EmbedError> {
-        if ty == PoolingType::None {
-            return Err(EmbedError::NoPooling {
-                name: self.name.clone(),
-                arch: self.arch.clone(),
-            });
-        }
-        Ok(ty)
     }
 
     /// The exact ids the encoder will see for `text`: the tokenizer's
@@ -412,11 +342,7 @@ impl EmbeddingModel {
     /// which is what an OpenAI-compatible `/v1/embeddings` response is
     /// expected to carry and what llama.cpp's server does by default;
     /// the raw pooled vector is what the graph produced.
-    ///
-    /// A checkpoint that pools nothing is refused ([`Self::one_vector`]);
-    /// its rows are [`Self::hidden_states`].
     pub fn embed(&self, text: &str, normalize: bool) -> Result<Vec<f32>, EmbedError> {
-        self.one_vector(self.pooling_type())?;
         let ids = self.token_ids(text);
         let mut v = self.encoder.embed_tokens(&ids)?;
         if normalize {
@@ -549,7 +475,7 @@ mod tests {
 
     /// [`is_embedding_arch`] is what a server routes on, so it has to
     /// name *exactly* the architectures this module can answer for:
-    /// [`served_archs`], which load, plus every row in [`NOT_YET`], which
+    /// `bert`, which loads, plus every row in [`NOT_YET`], which
     /// refuses by name. A registry row scoped
     /// `DeferredEncoderEmbedding` that is in neither would be routed
     /// here and hit the generic `NotAnEmbeddingModel` arm, which says
@@ -568,13 +494,17 @@ mod tests {
             .collect();
         registry.sort_unstable();
         // The rows this module can be handed: the ones it serves
-        // (`served_archs`) plus the ones it refuses BY NAME
+        // (`ENCODER_ARCHS`) plus the ones it refuses BY NAME
         // (`NOT_YET`). Both halves, because a row in neither would be
         // routed here and then answer with a generic error.
         let mut known: Vec<&str> = NOT_YET
             .iter()
             .map(|(a, _)| *a)
-            .chain(served_archs())
+            .chain(
+                crate::bert_gguf_loader::ENCODER_ARCHS
+                    .iter()
+                    .map(|(a, _)| *a),
+            )
             .collect();
         known.sort_unstable();
         assert_eq!(

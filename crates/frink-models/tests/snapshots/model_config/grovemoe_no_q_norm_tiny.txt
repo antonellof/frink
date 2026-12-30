@@ -1,2 +1,0 @@
-fixture: crates/frink-models/tests/fixtures/grovemoe_no_q_norm_tiny.gguf
-config: REFUSED: architecture 'grovemoe' requires unimplemented feature: blk.1.attn_q_norm.weight is absent; grovemoe.cpp:44 creates it REQUIRED for `grovemoe`, so libllama refuses the file rather than run without it

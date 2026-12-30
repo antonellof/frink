@@ -62,6 +62,7 @@ mod completion;
 #[cfg(all(test, feature = "metal"))]
 mod concurrent_metal_tests;
 mod continuation;
+mod control_text;
 mod conversations;
 mod decode_task;
 mod draft_tally;

@@ -209,6 +209,11 @@ impl KimiTokenizer {
         })
     }
 
+    /// See [`crate::GgufTokenizer::control_tokens`].
+    pub fn control_tokens(&self) -> crate::tokenizer::HiddenTokens {
+        self.special_table.control_tokens()
+    }
+
     pub fn vocab_size(&self) -> usize {
         self.encoder.len()
     }

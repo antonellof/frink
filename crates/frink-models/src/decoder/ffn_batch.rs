@@ -8,16 +8,7 @@ use frink_moe::{combine_expert_outputs, run_expert, ExpertPlacement, GluAct, Pla
 use crate::config::ModelConfig;
 
 use super::ffn_block;
-use super::{Decoder, GptOssLayer, LayerWeights, MoeWeights};
-
-/// What every token of a batch chose, token after token.
-#[derive(Default, Clone)]
-struct RoutedBatch {
-    ids: Vec<usize>,
-    weights: Vec<f32>,
-    /// How many of them are each token's.
-    picked: Vec<usize>,
-}
+use super::{Decoder, GptOssLayer, LayerWeights};
 
 impl Decoder {
     /// Shared expert as dense batch FFN (llama qwen2moe: not through
@@ -132,6 +123,7 @@ impl Decoder {
     ) -> Vec<f32> {
         let decision = Self::route_for_layer(layer, router_logits, config);
         let acts = config.layer_ffn_acts(layer_idx);
+        let act = acts.routed;
         layer.moe.record_activations(&decision.expert_ids);
         // A stored layer's top-k starts reading now, on the store's
         // readers; the shared experts and the latent projection below
@@ -142,54 +134,12 @@ impl Decoder {
         let _reads = layer.moe.prefetch_experts(&decision.expert_ids);
         after_routing();
 
-        let mut out = Self::combine_routed_bank(
-            &layer.moe,
-            normed2,
-            routed_input,
-            &decision,
-            config,
-            hidden_dim,
-            plan,
-            acts,
-        );
-        // The second bank, on the same input and the same choice
-        // (`crate::chunk_experts`).
-        if let Some(c) = &layer.moe.chunk {
-            let sums = Self::combine_routed_bank(
-                &c.bank,
-                normed2,
-                routed_input,
-                &c.decision(&decision),
-                config,
-                hidden_dim,
-                None,
-                acts,
-            );
-            c.add_to(&mut out, &sums);
-        }
-        out
-    }
-
-    /// One bank's output for one position routed as `decision` says:
-    /// `moe`'s shared experts, its routed experts by their weights, and
-    /// the projections and norms it has around them.
-    #[allow(clippy::too_many_arguments)] // combine_ffn_outputs_for_position's
-    fn combine_routed_bank(
-        moe: &MoeWeights,
-        normed2: &[f32],
-        routed_input: &[f32],
-        decision: &frink_moe::RoutingDecision,
-        config: &ModelConfig,
-        hidden_dim: usize,
-        plan: Option<&PlacementPlan>,
-        acts: crate::act_layers::LayerFfnActs,
-    ) -> Vec<f32> {
-        let act = acts.routed;
         // Shared experts fire on every token regardless of routing (and
         // run before the routed ones so they overlap the reads above), so
         // there's no offload decision to make for them the way there
         // is for routed experts -- always CPU, matching `run_expert`.
-        let mut shared_outputs: Vec<Vec<f32>> = moe
+        let mut shared_outputs: Vec<Vec<f32>> = layer
+            .moe
             .shared_experts
             .iter()
             .map(|e| run_expert(normed2, e, acts.dense))
@@ -201,12 +151,12 @@ impl Decoder {
         // change.
         // `ffn_post_shexp_norm` on the shared expert's output
         // (`crate::expert_norms`); a no-op on a layer without it.
-        if let Some(n) = &moe.expert_norms {
+        if let Some(n) = &layer.moe.expert_norms {
             for out in shared_outputs.iter_mut() {
                 n.shared(out);
             }
         }
-        if let Some(gate) = &moe.shared_expert_gate {
+        if let Some(gate) = &layer.moe.shared_expert_gate {
             let gate_value = gate.scale(normed2);
             for out in shared_outputs.iter_mut() {
                 for x in out.iter_mut() {
@@ -220,22 +170,22 @@ impl Decoder {
         // write that width (`crate::moe_latent`); the router above read
         // the full width. Every other layer's experts read the operand
         // itself, `hidden_dim` wide.
-        let latent_input = moe.latent.as_ref().map(|l| l.enter(routed_input, 1));
+        let latent_input = layer.moe.latent.as_ref().map(|l| l.enter(routed_input, 1));
         let routed_input = latent_input.as_deref().unwrap_or(routed_input);
         let routed_dim = routed_input.len();
 
         // Metal: fuse all top-k experts into one CB (one wait) when every
         // routed expert has Metal matvec launches.
         #[cfg(feature = "metal")]
-        if frink_core::metal_dense_enabled() && Self::topk_launch_matches_host(moe, config, act) {
-            if let Some(fused) = Self::try_metal_moe_topk(moe, routed_input, decision) {
+        if frink_core::metal_dense_enabled() && Self::topk_launch_matches_host(layer, config, act) {
+            if let Some(fused) = Self::try_metal_moe_topk(layer, routed_input, &decision) {
                 return fused;
             }
         }
 
         let routed_outputs =
-            Self::routed_slot_outputs(moe, routed_input, decision, config, plan, act);
-        match &moe.latent {
+            Self::routed_slot_outputs(layer, routed_input, &decision, config, plan, act);
+        match &layer.moe.latent {
             None => combine_expert_outputs(&routed_outputs, &shared_outputs, hidden_dim),
             // The weighted sum in the latent width, then `ffn_latent_up`
             // (`maion-coder.cpp:130`), then the shared experts, which
@@ -255,7 +205,7 @@ impl Decoder {
     /// weight, the norms after an expert applied. `routed_input` is the
     /// experts' own operand: a latent layer's is in the latent width.
     fn routed_slot_outputs(
-        moe: &MoeWeights,
+        layer: &LayerWeights,
         routed_input: &[f32],
         decision: &frink_moe::RoutingDecision,
         config: &ModelConfig,
@@ -270,9 +220,10 @@ impl Decoder {
         // A routed weight applied before the FFN keeps it too: the
         // device combine weights the output, not the input.
         #[cfg(any(feature = "cuda", feature = "rocm"))]
-        let cuda_routed = if !config.moe.routed_weight_before_ffn && !moe.experts_need_host() {
+        let cuda_routed = if !config.moe.routed_weight_before_ffn && !layer.moe.experts_need_host()
+        {
             Self::try_cuda_moe_routed(
-                moe,
+                layer,
                 routed_input,
                 1,
                 &decision.expert_ids,
@@ -310,7 +261,7 @@ impl Decoder {
             // (`MoeWeights::with_experts`). This used to match
             // `ExpertBacking::Resident` here and send a streamed layer
             // to the serial body unconditionally.
-            moe.with_experts(&decision.expert_ids, |experts| {
+            layer.moe.with_experts(&decision.expert_ids, |experts| {
                 if all_cpu && !before {
                     if let Some(outs) = Self::cpu_moe_topk_parallel_slots(
                         experts,
@@ -327,7 +278,7 @@ impl Decoder {
         };
         // `ffn_post_exp_norm` on each expert's output, before its router
         // weight (`crate::moe_latent`); a no-op on a layer without it.
-        if let Some(latent) = &moe.latent {
+        if let Some(latent) = &layer.moe.latent {
             for (out, _) in routed_outputs.iter_mut() {
                 latent.expert_out(out);
             }
@@ -336,7 +287,7 @@ impl Decoder {
         // (`crate::expert_norms`). Slot `i` is `decision.expert_ids[i]`:
         // the host paths above return one output per slot, in order, and
         // the device paths that would not are fenced off such a layer.
-        if let Some(n) = &moe.expert_norms {
+        if let Some(n) = &layer.moe.expert_norms {
             debug_assert_eq!(routed_outputs.len(), decision.expert_ids.len());
             for ((out, _), &eid) in routed_outputs.iter_mut().zip(&decision.expert_ids) {
                 n.routed(eid, out);
@@ -393,7 +344,7 @@ impl Decoder {
             layer.moe.record_activations(&decision.expert_ids);
             let _reads = layer.moe.prefetch_experts(&decision.expert_ids);
             let outputs =
-                Self::routed_slot_outputs(&layer.moe, input, &decision, config, plan, acts.routed);
+                Self::routed_slot_outputs(layer, input, &decision, config, plan, acts.routed);
             sums.extend(combine_expert_outputs(&outputs, &[], width));
         }
         let mut acc = match latent {
@@ -600,73 +551,27 @@ impl Decoder {
             return None;
         }
 
-        let mut routed = RoutedBatch::default();
+        // Who runs each expert: the token, and its slot in `flat_ids`.
+        let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_experts];
+        let mut picked = Vec::with_capacity(batch_size);
+        let mut flat_ids = Vec::new();
+        let mut flat_weights = Vec::new();
         for b in 0..batch_size {
             let logits = &router_logits_batch[b * n_experts..(b + 1) * n_experts];
             let decision = Self::route_for_layer(layer, logits, config);
             layer.moe.record_activations(&decision.expert_ids);
-            routed.picked.push(decision.expert_ids.len());
-            routed.ids.extend(decision.expert_ids);
-            routed.weights.extend(decision.weights);
-        }
-
-        // The same choice over the second bank (`crate::chunk_experts`).
-        let chunk = layer.moe.chunk.as_ref().map(|c| {
-            let mut of_chunks = routed.clone();
-            for id in of_chunks.ids.iter_mut() {
-                *id = c.chunk_of(*id);
+            for (&eid, &w) in decision.expert_ids.iter().zip(decision.weights.iter()) {
+                buckets[eid].push((b, flat_ids.len()));
+                flat_ids.push(eid);
+                flat_weights.push(w);
             }
-            (
-                c,
-                Self::bucketed_bank(&c.bank, routed_batch, of_chunks, config, act),
-            )
-        });
-        let mut acc = Self::bucketed_bank(&layer.moe, routed_batch, routed, config, act);
-        if let Some((c, sums)) = chunk {
-            c.add_to(&mut acc, &sums);
-        }
-
-        Self::accumulate_shared_experts_batch(
-            layer,
-            normed2_batch,
-            batch_size,
-            hidden_dim,
-            &mut acc,
-            acts.dense,
-        );
-        Some(acc)
-    }
-
-    /// One bank's routed experts over a batch: the tokens gathered by
-    /// expert, and each token's outputs summed in the order it ranked
-    /// them.
-    fn bucketed_bank(
-        moe: &MoeWeights,
-        routed_batch: &[f32],
-        routed: RoutedBatch,
-        config: &ModelConfig,
-        act: GluAct,
-    ) -> Vec<f32> {
-        let RoutedBatch {
-            ids: flat_ids,
-            weights: mut flat_weights,
-            picked,
-        } = routed;
-        let batch_size = picked.len();
-        let n_experts = moe.n_experts();
-        // Who runs each expert: the token, and its slot in `flat_ids`.
-        let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_experts];
-        let tokens = picked
-            .iter()
-            .enumerate()
-            .flat_map(|(b, &k)| std::iter::repeat_n(b, k));
-        for (slot, (&eid, b)) in flat_ids.iter().zip(tokens).enumerate() {
-            buckets[eid].push((b, slot));
+            picked.push(decision.expert_ids.len());
         }
 
         // A latent layer's experts read and write the latent width
         // (`crate::moe_latent`), as in the row body.
-        let latent_batch = moe
+        let latent_batch = layer
+            .moe
             .latent
             .as_ref()
             .map(|l| l.enter(routed_batch, batch_size));
@@ -677,15 +582,23 @@ impl Decoder {
         // grouped GEMMs. Fenced as the row body's device path is: no
         // latent layer, no per-slot input weighting.
         #[cfg(any(feature = "cuda", feature = "rocm"))]
-        let cuda_routed = if !config.moe.routed_weight_before_ffn && !moe.experts_need_host() {
-            Self::try_cuda_moe_routed(moe, routed_batch, batch_size, &flat_ids, &flat_weights, act)
+        let cuda_routed = if !config.moe.routed_weight_before_ffn && !layer.moe.experts_need_host()
+        {
+            Self::try_cuda_moe_routed(
+                layer,
+                routed_batch,
+                batch_size,
+                &flat_ids,
+                &flat_weights,
+                act,
+            )
         } else {
             None
         };
         #[cfg(not(any(feature = "cuda", feature = "rocm")))]
         let cuda_routed: Option<Vec<f32>> = None;
 
-        if let Some(out) = cuda_routed {
+        let mut acc = if let Some(out) = cuda_routed {
             out
         } else {
             let mut each = vec![0f32; flat_ids.len() * width];
@@ -695,9 +608,11 @@ impl Decoder {
             // beyond the one computing, so the extra memory is bounded
             // by one expert, and placement stays in bucket order.
             let used: Vec<usize> = (0..n_experts).filter(|&e| !buckets[e].is_empty()).collect();
-            let mut ahead = used.first().and_then(|&e| moe.prefetch_experts(&[e]));
+            let mut ahead = used.first().and_then(|&e| layer.moe.prefetch_experts(&[e]));
             for (u, &eid) in used.iter().enumerate() {
-                let next = used.get(u + 1).and_then(|&e| moe.prefetch_experts(&[e]));
+                let next = used
+                    .get(u + 1)
+                    .and_then(|&e| layer.moe.prefetch_experts(&[e]));
                 let _this = std::mem::replace(&mut ahead, next);
                 let toks = &buckets[eid];
                 let n = toks.len();
@@ -714,7 +629,7 @@ impl Decoder {
                     gathered[i * width..(i + 1) * width].copy_from_slice(&input);
                     flat_weights[slot] = w;
                 }
-                let mut down = moe.with_expert(eid, |ex| {
+                let mut down = layer.moe.with_expert(eid, |ex| {
                     let ffn_acts = ex.gate.quantize_batch_acts(&gathered, n);
                     let gate = ex.gate.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
                     let up = ex.up.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
@@ -723,12 +638,12 @@ impl Decoder {
                 });
                 // `ffn_post_exp_norm` on each row, before its weight, as in
                 // the row body.
-                if let Some(latent) = &moe.latent {
+                if let Some(latent) = &layer.moe.latent {
                     for out in down.chunks_mut(width) {
                         latent.expert_out(out);
                     }
                 }
-                if let Some(norms) = &moe.expert_norms {
+                if let Some(norms) = &layer.moe.expert_norms {
                     norms.routed(eid, &mut down);
                 }
                 for (&(_, slot), out) in toks.iter().zip(down.chunks_exact(width)) {
@@ -743,11 +658,21 @@ impl Decoder {
             });
             let acc = crate::routed_batch::sum_by_rank(&each, weights, width);
             // `ffn_latent_up` on the latent sums, before the shared experts.
-            match &moe.latent {
+            match &layer.moe.latent {
                 Some(latent) => latent.up.apply_batch(&acc, batch_size),
                 None => acc,
             }
-        }
+        };
+
+        Self::accumulate_shared_experts_batch(
+            layer,
+            normed2_batch,
+            batch_size,
+            hidden_dim,
+            &mut acc,
+            acts.dense,
+        );
+        Some(acc)
     }
 
     /// gpt-oss's MoE FFN for one position.

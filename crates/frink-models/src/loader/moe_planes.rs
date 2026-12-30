@@ -96,7 +96,7 @@ pub(crate) fn metal_packed_kind(kind: QuantKind) -> Option<&'static str> {
 /// for Metal packed MoE. Gate/up/down may differ in kind (e.g. Q4_K /
 /// Q4_K / Q8_0) but must be uniform across experts per role.
 #[cfg(feature = "metal")]
-pub(crate) fn try_build_moe_packed_q4_planes(
+pub(super) fn try_build_moe_packed_q4_planes(
     experts: &[ExpertWeights],
 ) -> Option<MoePackedQ4Planes> {
     let sg_kind = metal_packed_kind;

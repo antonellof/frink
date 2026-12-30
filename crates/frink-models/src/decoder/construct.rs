@@ -68,11 +68,7 @@ impl Decoder {
                 e.up.probe_kernels("shexp_up");
                 e.down.probe_kernels("shexp_down");
             }
-            let chunk = layer.moe.chunk.as_ref().map(|c| &c.bank);
-            for bank in std::iter::once(&layer.moe).chain(chunk) {
-                let ExpertBacking::Resident(experts) = &bank.experts else {
-                    continue;
-                };
+            if let ExpertBacking::Resident(experts) = &layer.moe.experts {
                 for e in experts {
                     e.gate.probe_kernels("ffn_gate");
                     e.up.probe_kernels("ffn_up");
@@ -215,7 +211,6 @@ impl Decoder {
                 exps_norm: None,
                 latent: None,
                 expert_norms: None,
-                chunk: None,
                 parallel_sum_scale: None,
                 parallel: None,
                 dense_bias: None,

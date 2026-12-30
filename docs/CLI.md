@@ -158,6 +158,7 @@ These have llama.cpp's meaning (differences above): `-m` / `--model`,
 `--reasoning-preserve` / `--no-reasoning-preserve`,
 `-fa` / `--flash-attn`, `-lm` / `--load-mode`, `-st` /
 `--single-turn`, `-e` / `--escape`, `--no-escape`, `--ignore-eos`,
+`-sp` / `--special`,
 `--verbose-prompt`, `--rope-scaling`, `--rope-scale`,
 `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx`,
 `--yarn-ext-factor`, `--yarn-attn-factor`, `--yarn-beta-slow`,
@@ -182,6 +183,10 @@ a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSee
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
 run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. For Qwen4 and
 GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
+
+A `CONTROL` or `UNKNOWN` token is not printed, as in llama-completion.
+`--special` prints it, and the token that ends the answer. A
+`USER_DEFINED` token is always printed.
 
 Generated text goes to stdout; load and throughput timings go to stderr
 (`--no-show-timings` drops the timing lines, the speculative summary
@@ -1498,6 +1503,10 @@ meaning and with no `LLAMA_ARG_*` variable, as upstream declares none:
   `logit_bias` (`null` and `{}` included) replaces them while still
   running past the tokens, and a request `ignore_eos: true` adds them
   again.
+- `-sp` / `--special`: control tokens are written on the raw completion
+  routes, and the token that ends the answer on every route, chat
+  included. A request's `skip_special_tokens` wins
+  ([API.md](API.md#special-tokens-in-the-text)).
 - `-l` / `--logit-bias TOKEN_ID(+/-)BIAS`, repeatable: the bias list of
   a request with no `logit_bias`, parsed by the same parser as `frink
   run -l` ([Completion flags](#completion-flags)), so a `nan` or `+inf`

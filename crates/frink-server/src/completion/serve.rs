@@ -175,7 +175,9 @@ pub(crate) async fn serve(
         truncate_prompt_tokens,
         token_mask,
         cache_salt,
-    } = req.unimplemented.params(arrival.attribution.priority_cap)?;
+    } = req
+        .unimplemented
+        .params(arrival.attribution.priority_cap, defaults.request)?;
     if let Some(k) = truncate_prompt_tokens {
         prompt.will_keep(handles.model(), k);
     }
@@ -200,6 +202,7 @@ pub(crate) async fn serve(
             "/completion",
         )?,
         keep_special_tokens,
+        control_text: crate::control_text::ControlText::raw(keep_special_tokens),
         truncate_prompt_tokens,
         token_mask,
         // This endpoint returns the text verbatim and never splits a

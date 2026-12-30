@@ -4,11 +4,11 @@ use frink_models::config::test_dense_fixture;
 mod cache_and_sessions;
 mod chat_fields;
 mod decode_paths;
-mod embedding_routes;
 mod live_stream;
 mod model_lifecycle;
 mod native_wire;
 mod request_log;
+mod special_text;
 mod streams;
 mod thinking;
 mod token_fields;
@@ -42,6 +42,7 @@ pub(crate) fn greedy_params(max_tokens: usize) -> GenerationParams {
         interleave_choices: false,
         logit_bias: crate::logit_bias::LogitBias::default(),
         keep_special_tokens: false,
+        control_text: Default::default(),
         truncate_prompt_tokens: None,
         token_mask: crate::token_mask::TokenMask::default(),
         reasoning: None,

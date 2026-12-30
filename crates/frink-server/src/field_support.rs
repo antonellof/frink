@@ -61,6 +61,7 @@ fn batch_refusal(params: &GenerationParams) -> Option<String> {
         stop_token_ids: _,
         ignore_eos: _,
         keep_special_tokens: _,
+        control_text: _,
         // and what is reported of it.
         reports: _,
         serving: _,

@@ -48,8 +48,8 @@ fn the_architectures_llama_cpp_does_not_renormalise_are_pinned() {
 /// `crate::models` definition: the three SIGMOID literals
 /// (`mimo2.cpp:227`, `llama4`, `nemotron-h.cpp`), so a hand-written
 /// SOFTMAX key must not turn any of them, and `maion-coder`'s SOFTMAX
-/// (`maion-coder.cpp:128`) and `grovemoe`'s (`grovemoe.cpp:146`), whose
-/// loaders read no gating key while their fixtures write a SIGMOID one.
+/// (`maion-coder.cpp:128`), the one graph whose loader reads no gating
+/// key while its fixture writes a SIGMOID one.
 #[test]
 fn the_gating_literals_are_pinned() {
     let mut named: Vec<&str> = crate::models::REGISTRY
@@ -58,18 +58,9 @@ fn the_gating_literals_are_pinned() {
         .flat_map(|d| d.names.iter().copied())
         .collect();
     named.sort_unstable();
-    assert_eq!(
-        named,
-        [
-            "grovemoe",
-            "llama4",
-            "maion-coder",
-            "mimo2",
-            "nemotron_h_moe"
-        ]
-    );
+    assert_eq!(named, ["llama4", "maion-coder", "mimo2", "nemotron_h_moe"]);
     for arch in named {
-        let want = if matches!(arch, "grovemoe" | "maion-coder") {
+        let want = if arch == "maion-coder" {
             GatingFunction::Softmax
         } else {
             GatingFunction::Sigmoid

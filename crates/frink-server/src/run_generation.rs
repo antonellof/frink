@@ -147,6 +147,7 @@ pub(crate) fn run_generation_emit(
         resolved.stop_token_ids = crate::stop::resolve_stop_tokens(&resolved.stop, |text| {
             model.encode(text, SpecialTokens::Parse)
         });
+        resolved.control_text = resolved.control_text.resolved(model);
         // A lazy grammar's trigger words, some of which are one token of
         // this vocabulary.
         if let Some(grammar) = resolved.grammar.as_mut().filter(|g| g.is_lazy()) {

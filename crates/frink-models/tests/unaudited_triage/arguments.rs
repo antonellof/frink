@@ -9,9 +9,39 @@ use frink_models::capability::unaudited_triage;
 /// is missing and where. Each argument is pinned to its row: the row must
 /// still refuse with the same class and the one-line verdict must cite
 /// the same llama.cpp source file the argument does.
-const VERDICT_ARGUMENTS: &[(&str, &str)] = &[(
-    "phi4",
-    "there is no llama.cpp graph to diff against. `phi4` is NOT in LLM_ARCH_NAMES \
+const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
+    (
+        "grovemoe",
+        "a SECOND bank of experts, not just a scale. src/models/grovemoe.cpp:57-59 \
+         creates `ffn_gate_chexps` / `ffn_down_chexps` / `ffn_up_chexps` -- `n_expert / \
+         n_group_experts` \"chunk\" experts with their own width n_ff_chexp -- and the \
+         graph runs build_moe_ffn TWICE (:137 over the ordinary experts, :153 over the \
+         chunk experts) before :167 adds `scale(moe_out, expert_group_scale)` to the \
+         residual. The inventory recorded only the post-sum group scale and called this \
+         small; the second expert bank with its own routing is the larger half and \
+         frink's MoE layer holds one bank. Both n_group_experts and expert_group_scale \
+         are REQUIRED keys (:6-7). QK-norm is before RoPE (:100-109), which is the one \
+         thing that would otherwise have been a blocker. READ ON 2026-09-12 AGAINST THE \
+         REFERENCE MODEL, and not closed for a reason the count cannot show: \
+         llama.cpp's graph disagrees with `modeling_grove_moe.py` in two places. (1) \
+         grovemoe.cpp:148-149 sets `cur = moe_out` and :152 feeds THAT -- the routed \
+         experts' OUTPUT -- into the chunk experts, where the reference \
+         (`GroveMoeSparseMoeBlock.forward`:369) feeds them the same `hidden_states` the \
+         routed experts read; upstream PR #15510's own debug dump shows \
+         `MUL_MAT_ID(ffn_gate_chexps, ffn_moe_out)`. (2) llama-graph.cpp: 2035-2039 \
+         divides the selected expert ids by `n_group_experts` and then gathers the \
+         weights from the softmax probs AT THE CHUNK INDEX, where the reference (:324, \
+         :370) gathers them at the ORIGINAL expert index; the two agree only when the \
+         selected expert's index equals its chunk's. Both are shipped upstream (master \
+         2026-09) and neither was discussed in the PR. So there is no single graph to \
+         match: reproducing llama.cpp reproduces a divergence from the model, and \
+         matching the model has no libllama golden. Refused by name until upstream \
+         settles it; the reach of the mechanism (a precomputed `probs`) is \
+         `crate::router_input`'s census",
+    ),
+    (
+        "phi4",
+        "there is no llama.cpp graph to diff against. `phi4` is NOT in LLM_ARCH_NAMES \
          -- src/llama-arch.cpp:44 lists \"phi3\" and there is no phi4 entry -- so this \
          row is a frink-only alias and no llama.cpp-produced GGUF can carry the string. \
          frink admits it as PhiFamily/NEOX, i.e. phi3's fused-QKV and fused gate+up \
@@ -20,7 +50,8 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[(
          If its blk.0 carries attn_qkv.weight it is phi3's graph and this row is \
          fixture-away behind an already-audited phi3; if it carries split \
          attn_q/attn_k/attn_v it is a Llama-shaped graph and belongs on a different row",
-)];
+    ),
+];
 
 #[test]
 fn each_short_verdict_cites_the_source_its_argument_reads() {
@@ -178,15 +209,6 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // at `ee467158`.
 //
 // From NEOX_ROPE_TRIAGED:
-//
-// `grovemoe` was NEW CODE here from the first triage and closed on
-// 2026-12-30 (`crate::chunk_experts`, tests/grovemoe_graphs.rs). Its
-// verdict named the second expert bank, and two places where llama.cpp's
-// graph was not the original model's: the chunk experts read the first
-// bank's output, and their weights were gathered at the chunk's index.
-// Both are fixed at the pin: `grovemoe.cpp:151-152` gives both banks one
-// input, and `llama-graph.cpp:2636-2650` reads the weights at the
-// experts' ids before it divides them.
 //
 // --- Landed upstream AFTER the 2026-09-19 pin (`5b59b83`), read on
 // 2026-10-28 against `604cc430` (see the NORM group). Each row is

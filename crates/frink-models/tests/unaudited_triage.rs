@@ -67,9 +67,8 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 1,
-        "the unaudited count moved. It was 2 until `grovemoe` closed on its second \
-         expert bank (`frink_models::chunk_experts`, tests/grovemoe_graphs.rs), 3 until `qwen4exp` went to its own engine \
+        n, 2,
+        "the unaudited count moved. It was 3 until `qwen4exp` went to its own engine \
          (`frink_models::models::qwen4exp`, tests/qwen4exp_graphs.rs). It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -491,9 +490,8 @@ fn the_remaining_work_is_counted() {
     // move, which closed the same day too. Less `minicpm5_moe` and
     // `ricursive` from the 2026-12-02 move, which closed on 2026-12-18,
     // and `clover_moe`, `ergo`, `limite` and `domynedge`, which closed
-    // the same day. Less `qwen4exp`, on its own engine since 2026-12-29,
-    // and `grovemoe`, which closed on 2026-12-30 (`chunk_experts`).
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 1);
+    // the same day. Less `qwen4exp`, on its own engine since 2026-12-29.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 2);
 }
 
 /// `minicpm3` is served by the MLA engine, not listed as unaudited.
@@ -1069,9 +1067,7 @@ fn batches_four_and_five_verdicts_are_pinned_to_what_was_read() {
         // `the_per_layer_rope_gate_is_no_longer_anybody_s_leading_blocker`
         // below pins that, and pins that the two rows which still
         // mention NoPE now say it is NOT their blocker.
-        // `grovemoe` was HERE, NEW CODE on its second bank of experts, and
-        // is audited now (`frink_models::chunk_experts`,
-        // `tests/grovemoe_graphs.rs`).
+        ("grovemoe", TriageClass::NewCode, "SECOND bank of experts"),
         // `hunyuan-dense` was HERE, ONE MATCH ARM on the NTK-alpha RoPE
         // base rescale. The arm landed (`rope_ntk_alpha`) and is
         // evidenced against libllama, so the row is audited and carries
@@ -1251,11 +1247,9 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 0, 0, 1),
+        (0, 0, 1, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 0, 0, 1) since 2026-12-30, \
-         when `grovemoe` closed on its second expert bank (`frink_models::chunk_experts`, \
-         tests/grovemoe_graphs.rs). It was (0, 0, 1, 1) from 2026-12-29, \
+         update this and docs/MODELS.md together. It is (0, 0, 1, 1) since 2026-12-29, \
          when `qwen4exp` went to its own engine (`frink_models::models::qwen4exp`, \
          tests/qwen4exp_graphs.rs). It was (0, 0, 2, 1) from 2026-12-18, \
          when `domynedge` closed on its second head width (`frink_models::swa_head_dims`, \
@@ -1388,10 +1382,8 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          the experts: the shared-expert slot under the dense names plus the row's scale, \
          two graphs of 155, Grok-2's refusal by name lifted with it) and \
          `RouterInput::NormedLayerInput` (the routed branch reading the layer input under \
-         a second norm, one graph of 155). And 1 to 0 when `grovemoe` closed on \
-         its second expert bank (`frink_models::chunk_experts`): the two places where \
-         llama.cpp's graph had diverged from the original model are gone at the pin. \
-         What is left is `phi4`. \
+         a second norm, one graph of 155). What is left is `grovemoe`, whose upstream graph \
+         diverges from its reference, and `phi4`. \
          The first two closures took several rows at once because each found ONE cause \
          behind several refusals; `olmo` is the first that did not, and the reason is \
          recorded rather than hoped over -- every `build_norm` call in llama.cpp's 140 \
@@ -1400,7 +1392,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 1);
+    assert_eq!(fixture + arm + new_code + unknown, 2);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

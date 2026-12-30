@@ -210,6 +210,9 @@ pub struct GenerationParams {
     /// STRING is excluded from the text it ends. Only the model's own
     /// marker is a special token in the sense this field names.
     pub keep_special_tokens: bool,
+    /// Whether the answer is written without its control tokens. The route
+    /// says so, and `run_generation_emit` fills in which tokens those are.
+    pub(crate) control_text: crate::control_text::ControlText,
     /// Keep only the LAST `k` tokens of the prompt.
     ///
     /// The most dangerous field this server takes, which is why it was

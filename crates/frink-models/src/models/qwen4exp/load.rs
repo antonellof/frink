@@ -521,7 +521,6 @@ fn load_routed(
             exps_norm: None,
             latent: None,
             expert_norms: None,
-            chunk: None,
             parallel_sum_scale: None,
             parallel: None,
             activation_counts: RoutingCounts::new(ne, hp.n_expert_used).into(),

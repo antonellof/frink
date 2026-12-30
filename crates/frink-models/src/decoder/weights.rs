@@ -257,11 +257,6 @@ pub struct MoeWeights {
     /// bodies; [`Self::experts_need_host`] keeps every device launch off
     /// such a layer.
     pub expert_norms: Option<crate::expert_norms::ExpertNorms>,
-    /// The second bank of experts, one for every group of these
-    /// (`crate::chunk_experts`): `Some` on a routed layer of `grovemoe`,
-    /// `None` everywhere else. The bodies that run routed experts run it
-    /// after this bank; a launch that also routes declines the layer.
-    pub chunk: Option<Box<crate::chunk_experts::ChunkExperts>>,
     /// The factor on `ffn_out + moe_out` for a layer whose dense FFN is
     /// summed with its experts (`crate::parallel_dense_ffn`): `Some`
     /// only when the loader filled `shared_experts` from the dense
@@ -413,33 +408,6 @@ impl MoeWeights {
     /// each asks this one predicate.
     pub fn experts_need_host(&self) -> bool {
         self.latent.is_some() || self.expert_norms.is_some()
-    }
-
-    /// Resident experts and nothing around them: a bank another layer's
-    /// router chooses from (`crate::chunk_experts`). Its own router is
-    /// empty.
-    pub(crate) fn bank(experts: Vec<ExpertWeights>, top_k: usize) -> Self {
-        let activation_counts =
-            crate::routing_counts::RoutingCounts::new(experts.len(), top_k).into();
-        Self {
-            router: WeightMatrix::F32(frink_core::tensor::Tensor::zeros(vec![0, 0])),
-            #[cfg(feature = "metal")]
-            packed_q4: crate::loader::try_build_moe_packed_q4_planes(&experts),
-            experts: ExpertBacking::Resident(experts),
-            shared_experts: Vec::new(),
-            shared_expert_gate: None,
-            norm_weight: NormOp::None,
-            exp_probs_bias: None,
-            ffn_sub_norm: None,
-            dense_bias: None,
-            exps_norm: None,
-            latent: None,
-            expert_norms: None,
-            chunk: None,
-            parallel_sum_scale: None,
-            parallel: None,
-            activation_counts,
-        }
     }
 
     pub fn n_experts(&self) -> usize {

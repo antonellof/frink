@@ -6,7 +6,7 @@ use frink_gguf::TensorSource;
 use crate::dry::DryVocab;
 use crate::tokenizer::{
     ByteTokenizer, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer,
-    SpecialTokens,
+    HiddenTokens, SpecialTokens,
 };
 use crate::TextTokenizer;
 
@@ -144,6 +144,17 @@ impl GgufTokenizer {
             GgufTokenizer::Unigram(t) => t.decode_bytes(&ids32),
             GgufTokenizer::Plamo2(t) => t.decode_bytes(&ids32),
             GgufTokenizer::Byte => crate::tokenizer::ByteTokenizer::decode_bytes(&ids32),
+        }
+    }
+
+    /// The tokens llama.cpp writes only under `--special`.
+    pub fn control_tokens(&self) -> HiddenTokens {
+        match self {
+            GgufTokenizer::Bpe(t) => t.control_tokens(),
+            GgufTokenizer::Spm(t) => t.control_tokens(),
+            GgufTokenizer::Unigram(t) => t.control_tokens(),
+            GgufTokenizer::Plamo2(t) => t.control_tokens(),
+            GgufTokenizer::Byte => HiddenTokens::default(),
         }
     }
 

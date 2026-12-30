@@ -43,7 +43,7 @@ supported stops at load with the reason.
 | Baidu | ERNIE 4.5 | `ernie4_5`, `ernie4_5-moe` |
 | Tencent | Hunyuan, HY V3 | `hunyuan-dense`, `hunyuan-moe`, `hy_v3` |
 | ByteDance | Seed-OSS | `seed_oss` |
-| Ant Group | Ling, GroveMoE | `bailingmoe`, `bailingmoe2`, `grovemoe` |
+| Ant Group | Ling | `bailingmoe`, `bailingmoe2` |
 | TII | Falcon, Falcon-H1, FalconMamba | `falcon`, `falcon-h1`, `mamba` |
 | xAI | Grok 1, Grok 2 | `grok` |
 | AI21 | Jamba | `jamba` |
@@ -127,7 +127,6 @@ These need their projector file and a CPU or Metal build. See
 | Nomic Embed | `nomic-bert` |
 | Jina Embeddings 2 and 3 | `jina-bert-v2`, `jina-bert-v3` |
 | NeoBERT, EuroBERT | `neo-bert`, `eurobert` |
-| llama-embed-nemotron | `llama-embed` |
 
 They need a WordPiece tokenizer. Others stop with an error.
 

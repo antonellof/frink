@@ -89,7 +89,8 @@ pub(crate) fn render_echoed(
     prompt_text: &str,
     per_token: &PerTokenProbs,
     top_k: Option<usize>,
-    decode: &dyn Fn(usize) -> String,
+    decode_prompt: &dyn Fn(usize) -> String,
+    decode_answer: &dyn Fn(usize) -> String,
 ) -> Value {
     let Some(top_k) = top_k else {
         return Value::Null;
@@ -101,7 +102,7 @@ pub(crate) fn render_echoed(
     let mut offset = 0usize;
 
     for (i, id) in prompt.iter().enumerate() {
-        let piece = decode(*id);
+        let piece = decode_prompt(*id);
         text_offset.push(offset);
         offset += piece.len();
         tokens.push(Value::from(piece));
@@ -111,7 +112,7 @@ pub(crate) fn render_echoed(
             Some(logits) => {
                 let probs = TokenProbs::of(*id, &softmax(logits));
                 token_logprobs.push(Value::from(logprob(probs.p)));
-                top_logprobs.push(top_map(&probs, top_k, decode));
+                top_logprobs.push(top_map(&probs, top_k, decode_prompt));
             }
             None => {
                 token_logprobs.push(Value::Null);
@@ -127,12 +128,12 @@ pub(crate) fn render_echoed(
     offset = prompt_text.len();
 
     for probs in per_token {
-        let piece = decode(probs.id);
+        let piece = decode_answer(probs.id);
         text_offset.push(offset);
         offset += piece.len();
         tokens.push(Value::from(piece));
         token_logprobs.push(Value::from(logprob(probs.p)));
-        top_logprobs.push(top_map(probs, top_k, decode));
+        top_logprobs.push(top_map(probs, top_k, decode_answer));
     }
 
     serde_json::json!({
@@ -143,11 +144,13 @@ pub(crate) fn render_echoed(
     })
 }
 
-/// The `top_k` most likely tokens of `probs`, as `{piece: ln p}`.
+/// The `top_k` most likely tokens of `probs`, as `{piece: ln p}`. Of two
+/// with the same text, as every hidden control token has, the likelier.
 fn top_map(probs: &TokenProbs, top_k: usize, decode: &dyn Fn(usize) -> String) -> Value {
     let mut map = serde_json::Map::new();
     for &(alt, p) in probs.top(top_k) {
-        map.insert(decode(alt), Value::from(logprob(p)));
+        map.entry(decode(alt))
+            .or_insert_with(|| Value::from(logprob(p)));
     }
     Value::Object(map)
 }

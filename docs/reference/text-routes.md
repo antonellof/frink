@@ -58,6 +58,7 @@ curl http://127.0.0.1:8383/v1/completions \
 | `echo` | Returns the prompt before the text |
 | `logprobs` | A number up to 5: that many likely tokens at each place |
 | `prompt_logprobs` | The same for the prompt |
+| `skip_special_tokens` | `false` writes the model's control tokens, which are left out otherwise. Also on `/completion` and `/infill` |
 
 The prompt is one text, not a list. `stream` and `suffix` are errors.
 

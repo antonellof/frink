@@ -7,8 +7,8 @@
 //! `build_attn` (`:170`) and `build_ffn` (`:190-192`).
 //!
 //! `llama-embed` is not here: it has its own catalog row, and
-//! `super::llama_embed` reads its files under this name
-//! (`capability::canonical_architecture`), so this definition loads them.
+//! `capability::canonical_architecture` folds it to `llama` for the
+//! decoder's tensor rows, so it reads this definition there.
 //!
 //! # Evidence notes: `llama`
 //!

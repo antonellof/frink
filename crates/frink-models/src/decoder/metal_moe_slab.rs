@@ -383,7 +383,7 @@ impl Decoder {
     /// whose experts the slab holds at once. `None` when no launch
     /// serves (the host runs the layer).
     pub(super) fn with_packed_plane(
-        moe: &MoeWeights,
+        layer: &LayerWeights,
         normed2_batch: &[f32],
         batch_size: usize,
         ids: &[i32],
@@ -394,16 +394,16 @@ impl Decoder {
         // launch of a streamed layer runs the resident one's kernels.
         let op = frink_metal::few_row::IdOp {
             tokens: batch_size,
-            experts: moe.n_experts(),
+            experts: layer.moe.n_experts(),
         };
         let launch = |packed: &MoePackedQ4<'_>, x: &[f32], n: usize, ids: &[i32], route: &[f32]| {
             frink_metal::gpu::launch_moe_prefill_q4_0(x, n, packed, ids, route, top_k, op)
                 .map_err(|e| eprintln!("frink: Metal MoE prefill failed, CPU fallback: {e}"))
                 .ok()
         };
-        let store = match &moe.experts {
+        let store = match &layer.moe.experts {
             ExpertBacking::Resident(_) => {
-                let packed = Self::moe_packed_id(moe)?;
+                let packed = Self::moe_packed_id(&layer.moe)?;
                 return launch(&packed, normed2_batch, batch_size, ids, route);
             }
             ExpertBacking::Stored { store, .. } => store,
@@ -412,7 +412,7 @@ impl Decoder {
             bump(store, |r| r.prefill_declined_layers += 1);
             None
         };
-        let (Some(layout), Some(capacity)) = (moe.slab_layout(), store.slot_count()) else {
+        let (Some(layout), Some(capacity)) = (layer.moe.slab_layout(), store.slot_count()) else {
             return declined();
         };
         let hidden = normed2_batch.len() / batch_size;
@@ -425,7 +425,10 @@ impl Decoder {
         let mut out = Vec::with_capacity(batch_size * hidden);
         for r in &chunks {
             let k = r.start * top_k..r.end * top_k;
-            let pins = match moe.pin_in_slab(&distinct(&ids[k.clone()]), Admission::Required) {
+            let pins = match layer
+                .moe
+                .pin_in_slab(&distinct(&ids[k.clone()]), Admission::Required)
+            {
                 Some(p) => p,
                 None => return declined(),
             };

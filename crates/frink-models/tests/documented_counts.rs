@@ -422,10 +422,15 @@ fn docs_state_the_unaudited_triage_distribution_the_catalog_holds() {
         total > 0,
         "no unaudited generic architecture is triaged, so this test proved nothing"
     );
-    // The prose states the total beside the table, and went stale with it.
+    // The prose states the total in two places beside the table, and
+    // both went stale with it.
     assert!(
-        doc.contains(&format!("Unaudited architectures left: {total}.")),
-        "docs/MODELS.md must say `Unaudited architectures left: {total}.`"
+        doc.contains(&format!("None of the {total} is a fixture")),
+        "docs/MODELS.md must say `None of the {total} is a fixture ...`"
+    );
+    assert!(
+        doc.contains(&format!("All {total} have now been read")),
+        "docs/MODELS.md must say `All {total} have now been read ...`"
     );
 }
 

@@ -492,9 +492,9 @@ fn each_projection_bias_is_visible_in_the_logits() {
 /// `build_attn_inp_no_cache`, whose mask follows `attention.causal`.
 /// libllama returns an unset buffer as its "logits": the oracle measured
 /// it 8.09 away from the same weights spelled `llama`. Generating from
-/// it computed something llama.cpp never does. What it does compute, the
-/// pooled `t_embd`, `EmbeddingModel` serves
-/// (`tests/llama_embed_graphs.rs`).
+/// it computed something llama.cpp never does, so it is a deferred
+/// embedding row until its pooled `t_embd` is checked against
+/// llama.cpp.
 ///
 /// The fixture is `llama_biases_tiny.gguf`'s weights under the other
 /// name, so the only thing that can refuse it is the name.

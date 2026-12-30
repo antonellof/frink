@@ -6,14 +6,14 @@ use frink_moe::{route_top_k, ExpertWeights};
 
 use crate::config::ModelConfig;
 
-use super::{Decoder, ExpertBacking, LayerWeights, MoeWeights};
+use super::{Decoder, ExpertBacking, LayerWeights};
 
 impl Decoder {
     /// One Metal CB for all top-k routed experts (weighted sum). Returns
     /// `None` if any expert lacks a Metal launch (caller falls back).
     #[cfg(feature = "metal")]
     pub(super) fn try_metal_moe_topk(
-        moe: &MoeWeights,
+        layer: &LayerWeights,
         normed2: &[f32],
         decision: &frink_moe::RoutingDecision,
     ) -> Option<Vec<f32>> {
@@ -37,7 +37,7 @@ impl Decoder {
         // layer that was a second store acquire per expert, a read on a
         // miss, for nothing.
         let streamed: Vec<ExpertWeights>;
-        let experts: Vec<&ExpertWeights> = match &moe.experts {
+        let experts: Vec<&ExpertWeights> = match &layer.moe.experts {
             ExpertBacking::Resident(experts) => decision
                 .expert_ids
                 .iter()
@@ -46,7 +46,7 @@ impl Decoder {
             ExpertBacking::Stored { .. } => {
                 // A read failure is not fatal here: the host path reads
                 // the same bytes and reports it.
-                streamed = moe.stored_experts(&decision.expert_ids).ok()?;
+                streamed = layer.moe.stored_experts(&decision.expert_ids).ok()?;
                 streamed.iter().collect()
             }
         };
@@ -105,7 +105,7 @@ impl Decoder {
             // The GPU router kernels take router weights and nothing
             // else: no `exp_probs_b` input, no `expert_weights_scale`
             // uniform, no groups. See `gpu_router_matches_host_routing`.
-            || !Self::routing_is_plain_top_k(layer, config)
+            || !Self::gpu_router_matches_host_routing(layer, config)
         {
             return None;
         }
@@ -118,11 +118,6 @@ impl Decoder {
             ExpertBacking::Stored { .. } => None,
         };
         if top_k == 0 || top_k > 8 || resident_rows.is_some_and(|h| h != hidden_dim) {
-            return None;
-        }
-        // The second bank by the same launch, or the layer by neither.
-        let chunk = layer.moe.chunk.as_deref();
-        if chunk.is_some_and(|c| Self::moe_packed_id(&c.bank).is_none()) {
             return None;
         }
         let n_experts = layer.moe.n_experts().max(1);
@@ -141,15 +136,7 @@ impl Decoder {
             }
         }
         let mut out =
-            Self::with_packed_plane(&layer.moe, normed2_batch, batch_size, &ids, &route, top_k)?;
-        if let Some(c) = chunk {
-            for id in ids.iter_mut() {
-                *id = c.chunk_of(*id as usize) as i32;
-            }
-            let sums =
-                Self::with_packed_plane(&c.bank, normed2_batch, batch_size, &ids, &route, top_k)?;
-            c.add_to(&mut out, &sums);
-        }
+            Self::with_packed_plane(layer, normed2_batch, batch_size, &ids, &route, top_k)?;
         Self::accumulate_shared_experts_batch(
             layer,
             normed2_batch,

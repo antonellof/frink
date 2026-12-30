@@ -13,8 +13,8 @@ so `git diff` afterwards is the list of goldens that are not libllama's
 current answer. Exit status is 1 only when a dumper could not answer
 at all; a rewrite is left for the caller's diff to report.
 
-A `metal` golden is a `decode` or an `--embed` one answered by the same
-dumper over a libllama at the pin built with Metal. No CI host has that build, so the
+A `metal` golden is a `decode` one answered by the same dumper over a
+libllama at the pin built with Metal. No CI host has that build, so the
 row records the invocation and is skipped here.
 
 Why a tolerance and not bit equality: the checked-in goldens are CI's

@@ -18,17 +18,17 @@
 use frink_cuda::prefill::ExpertProjCuda;
 
 use super::cuda_prefill::{cuda_glu, proj_view, warn_once};
-use super::{Decoder, ExpertBacking, MoeWeights};
+use super::{Decoder, ExpertBacking, LayerWeights};
 
 impl Decoder {
     /// Every routed slot of `batch_size` rows of `routed_input` through
-    /// one bank's experts on the device. `ids[t * k + j]` is token
+    /// the layer's experts on the device. `ids[t * k + j]` is token
     /// `t`'s `j`-th chosen expert, with its routing weight in
     /// `weights`. Returns the summed, weighted experts per token,
     /// `[batch_size][hidden_dim]`, or `None` for the layer to keep on
     /// the host.
     pub(super) fn try_cuda_moe_routed(
-        moe: &MoeWeights,
+        layer: &LayerWeights,
         routed_input: &[f32],
         batch_size: usize,
         ids: &[usize],
@@ -52,7 +52,7 @@ impl Decoder {
             return None;
         }
         let glu = cuda_glu(act.fused_kernel_gelu_flag())?;
-        let ExpertBacking::Resident(experts) = &moe.experts else {
+        let ExpertBacking::Resident(experts) = &layer.moe.experts else {
             return None;
         };
         let mut picks = Vec::with_capacity(ids.len());
@@ -95,7 +95,7 @@ impl Decoder {
 
 /// The wrapper's fences, pinned on the host through the same call the
 /// FFN bodies make. No CUDA build here, so the first fence declines
-/// before the bank is read; the remaining fences run on the bank
+/// before the layer is read; the remaining fences run on the layer
 /// itself.
 #[cfg(test)]
 mod tests {
@@ -105,10 +105,10 @@ mod tests {
     fn the_empty_routing_and_mismatch_fences_decline_before_the_device() {
         frink_core::weight_matrix::pin_host_backend();
         let decoder = Decoder::new_random_small(tiny_config(), 1, 16);
-        let moe = &decoder.layers[0].moe;
+        let layer = &decoder.layers[0];
         // The empty-routing fence.
         assert!(Decoder::try_cuda_moe_routed(
-            moe,
+            layer,
             &[0f32; 16],
             1,
             &[],
@@ -118,7 +118,7 @@ mod tests {
         .is_none());
         // The batch/input mismatch fence: one id for two rows.
         assert!(Decoder::try_cuda_moe_routed(
-            moe,
+            layer,
             &[0f32; 32],
             2,
             &[0],

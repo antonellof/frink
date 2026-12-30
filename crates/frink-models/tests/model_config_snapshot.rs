@@ -313,7 +313,6 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
         exps_norm,
         latent,
         expert_norms,
-        chunk,
         parallel_sum_scale,
         parallel,
         activation_counts,
@@ -324,7 +323,7 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
             packed_q4: _,
     } = m;
     let _ = writeln!(out, "{p}.router: {}", wm(router));
-    let bank = |experts: &ExpertBacking| match experts {
+    let experts = match experts {
         ExpertBacking::Resident(v) => {
             let mut shapes: Vec<String> = v
                 .iter()
@@ -335,7 +334,7 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
         }
         ExpertBacking::Stored { layouts, .. } => format!("Stored(n={})", layouts.len()),
     };
-    let _ = writeln!(out, "{p}.experts: {}", bank(experts));
+    let _ = writeln!(out, "{p}.experts: {experts}");
     for (i, e) in shared_experts.iter().enumerate() {
         let _ = writeln!(
             out,
@@ -391,14 +390,6 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
             vec_digest(&n.per_expert),
             vec_digest(&n.shared),
             n.eps
-        );
-    }
-    if let Some(c) = chunk {
-        let experts = bank(&c.bank.experts);
-        let _ = writeln!(
-            out,
-            "{p}.chunk: {experts} group {} scale {}",
-            c.group, c.scale
         );
     }
     let _ = writeln!(out, "{p}.parallel_sum_scale: {parallel_sum_scale:?}");

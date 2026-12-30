@@ -156,7 +156,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 1,
+        seen == 2,
         "every unaudited generic architecture is triaged; found {seen}. It was 3 until \
          `qwen4exp` went to its own engine (`crate::models::qwen4exp`). \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
@@ -254,7 +254,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          the other, Grok-2, had been refused by name from a fixture that now has a golden; \
          the branch operand is one graph of 155 and a third variant of the seam \
          `smallthinker` opened. \
-         What is left is one UNKNOWN (`phi4`). The NEW CODE rows \
+         What is left is 1 NEW CODE (`grovemoe`) and one UNKNOWN (`phi4`). The NEW CODE rows \
          that have closed are `olmo2`, `exaone4`, the three Granite rows, `exaone-moe`, \
          `grok`, `dbrx`, `arcee`, `deci`, `openelm`, `afmoe`, `laguna`, `mellum`, `apertus`, \
          `step35`, `mistral3`, `smallthinker`, `bitnet`, `mimo2`, `nanbeige`, `talkie`, \
@@ -343,9 +343,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          `crate::xsa`, `crate::logit_cap`, `crate::models::limite`, tests/limite_graphs.rs), and 3 \
          when `domynedge` closed on its second head width, the sliding layers' heads sized \
          by `attention.key_length_swa` (`crate::swa_head_dims`, `crate::models::domynedge`, \
-         tests/domynedge_graphs.rs), and 2 when `qwen4exp` moved to its own engine, and 1 \
-         when `grovemoe` closed on its second expert bank (`crate::chunk_experts`, \
-         tests/grovemoe_graphs.rs)"
+         tests/domynedge_graphs.rs)"
     );
 }
 
@@ -353,11 +351,29 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
 /// classes must not read the same, which is the defect being fixed.
 #[test]
 fn the_refusal_detail_distinguishes_the_classes() {
-    // Only UNKNOWN has a row left, `phi4`: `mistral`, `mixtral` and `yi`
-    // used to be the other three and are refused as strings now (see
-    // `NO_UPSTREAM_ARCH`). The three empty classes are sampled from
+    // TWO of the four classes have no rows left. `gemma` was the
+    // last FIXTURE-AWAY row and `chatglm` the last ONE MATCH ARM
+    // one, and both are audited now, so neither renders a detail at
+    // all -- `every_triage_verdict_cites_the_llama_cpp_line...`
+    // pins the count that says so. The two live classes are sampled
+    // from the catalog; the two empty ones are sampled from
     // `headline()` below, because a class with no rows still has to
     // render distinctly the day something lands in it again.
+    //
+    // `grovemoe`, which used to be `arctic`, `talkie`, `bitnet`,
+    // `smallthinker`, `dbrx`, `olmo`: the sample keeps moving because
+    // the rows keep closing. `olmo`'s non-parametric LayerNorm,
+    // `dbrx`'s weighted one plus its clamp and its `attn_output_norm`
+    // slot, `smallthinker`'s router operand and gated ReLU experts,
+    // `bitnet`'s two inner norms, `talkie`'s weightless norms,
+    // per-head scalar gain, skip stream and projection gains, and
+    // `arctic`'s parallel dense + MoE layer are all implemented now.
+    // `grovemoe`'s second expert bank has no single graph to match
+    // (its verdict says why).
+    let new_code = unaudited_refusal_detail("grovemoe");
+    // `phi4` is the only UNKNOWN row left: `mistral`, `mixtral` and
+    // `yi` used to be the other three and are refused as strings
+    // now (see `NO_UPSTREAM_ARCH`).
     let unknown = unaudited_refusal_detail("phi4");
     // TRIAGE_PENDING is empty now that all 47 are read, so the
     // untriaged branch is exercised through a name the catalog does
@@ -365,17 +381,25 @@ fn the_refusal_detail_distinguishes_the_classes() {
     // architecture added to the catalog would render until somebody
     // reads it.
     let untriaged = unaudited_refusal_detail("an-arch-nobody-has-read");
+    assert!(new_code.contains("NEW CODE"), "{new_code}");
     assert!(unknown.contains("UNKNOWN"), "{unknown}");
     assert!(
         untriaged.contains("not done for `an-arch-nobody-has-read` yet"),
         "{untriaged}"
     );
-    assert_ne!(unknown, untriaged, "two refusal details are identical");
+    for a in [&new_code, &unknown, &untriaged] {
+        for b in [&new_code, &unknown, &untriaged] {
+            if !std::ptr::eq(a, b) {
+                assert_ne!(a, b, "two refusal details are identical");
+            }
+        }
+    }
     // The blocker itself, not only the class label, has to be in the
     // message -- a class with no specifics is the old refusal with a
     // new adjective.
+    assert!(new_code.contains("grovemoe.cpp"), "{new_code}");
     assert!(unknown.contains("LLM_ARCH_NAMES"), "{unknown}");
-    // The empty classes still have to be distinguishable.
+    // The two empty classes still have to be distinguishable.
     let labels = [
         TriageClass::FixtureAway,
         TriageClass::OneMatchArm,
@@ -394,6 +418,7 @@ fn the_refusal_detail_distinguishes_the_classes() {
 /// whole point of the inversion.
 #[test]
 fn an_unchecked_architecture_is_not_audited() {
+    assert!(!is_audited_generic("grovemoe"));
     assert!(!is_audited_generic("phi4"));
     assert!(!is_audited_generic("an-arch-that-does-not-exist"));
 }

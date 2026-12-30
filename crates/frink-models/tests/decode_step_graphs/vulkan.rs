@@ -84,13 +84,8 @@ const MIN_SERVED: usize = 49;
 ///   2.9e-6 against a bound of 5.3e-3. Its split prefill is 8.9e-7 from
 ///   the whole one because the state-space scan stays on the host, where
 ///   the CPU alone is 1.1e-6 apart (`SCAN_GAPS`).
-/// - `grovemoe_q8`: the stack holds one bank of experts, so it declines
-///   GroveMoE's layers, and each Q8_0 matrix is a submission of its own.
-///   Within rounding on lavapipe (2026-12-30): worst 3.1e-4 against a
-///   bound of 1.8e-2.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
-    "grovemoe_q8",
     "llama_q2k",
     "llama_q3k",
     "llama_q41",

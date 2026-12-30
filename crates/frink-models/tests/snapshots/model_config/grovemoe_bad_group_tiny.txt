@@ -1,2 +1,0 @@
-fixture: crates/frink-models/tests/fixtures/grovemoe_bad_group_tiny.gguf
-config: REFUSED: architecture 'grovemoe' requires unimplemented feature: experts_per_group 4 does not divide expert_count 9: grovemoe.cpp:31-33 throws

@@ -18,9 +18,9 @@ use crate::layer_shapes::AttnShape;
 
 #[cfg(feature = "metal")]
 use super::fused_view;
-use super::{Decoder, LayerWeights, MoeWeights};
+use super::{Decoder, LayerWeights};
 #[cfg(feature = "metal")]
-use super::{ExpertBacking, MoePackedQ4Planes};
+use super::{ExpertBacking, MoePackedQ4Planes, MoeWeights};
 
 /// Whether the fused Metal attention block is switched on in this
 /// process: dense Metal AND `FRINK_METAL_ATTN`. ONE spelling for every
@@ -660,9 +660,6 @@ impl Decoder {
     /// decode layer checked two of them, and the whole-stack decode
     /// checked none. Mirror `route_for_layer` arm for arm when either
     /// changes.
-    ///
-    /// A layer with a second bank (`crate::chunk_experts`) routes the same
-    /// and is still not theirs: they run one bank with the router.
     // Read by the three Metal MoE eligibility predicates, and by
     // `the_gpu_router_predicate_admits_only_routing_it_reproduces`. A
     // CPU-only build has no Metal path to gate, so it is dead there.
@@ -671,14 +668,6 @@ impl Decoder {
         layer: &LayerWeights,
         config: &ModelConfig,
     ) -> bool {
-        Self::routing_is_plain_top_k(layer, config) && layer.moe.chunk.is_none()
-    }
-
-    /// [`Self::gpu_router_matches_host_routing`] for a launch that takes
-    /// the host's choice and runs one bank at a time
-    /// ([`Self::try_metal_moe_prefill_batch`]).
-    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
-    pub(super) fn routing_is_plain_top_k(layer: &LayerWeights, config: &ModelConfig) -> bool {
         matches!(config.moe.gating, frink_moe::GatingFunction::Softmax)
             // Every GPU router reads `normed2`; a model whose router
             // reads the raw layer input (`crate::router_input`) would
@@ -709,14 +698,14 @@ impl Decoder {
     /// experts keeps the host path, where they already ran.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     pub(super) fn topk_launch_matches_host(
-        moe: &MoeWeights,
+        layer: &LayerWeights,
         config: &ModelConfig,
         act: frink_moe::GluAct,
     ) -> bool {
         act.is_swiglu()
             && !config.moe.routed_weight_before_ffn
-            && moe.shared_experts.is_empty()
-            && !moe.experts_need_host()
+            && layer.moe.shared_experts.is_empty()
+            && !layer.moe.experts_need_host()
     }
 
     /// MoE layer eligible for resident Metal decode (attn+router+experts

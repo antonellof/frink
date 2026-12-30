@@ -56,7 +56,6 @@ pub mod granite_moe;
 pub mod granite_swa;
 pub mod granite_switch;
 pub mod grok;
-pub mod grovemoe;
 pub mod hrm_text;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
@@ -75,7 +74,6 @@ pub mod lfm3;
 pub mod limite;
 pub mod llama;
 pub mod llama4;
-pub mod llama_embed;
 pub mod maincoder;
 pub mod maion_coder;
 pub mod mamba;
@@ -286,7 +284,6 @@ pub const REGISTRY: &[ModelDef] = &[
     clover_moe::DEF,
     hy_v3::DEF,
     minicpm3::DEF,
-    grovemoe::DEF,
 ];
 
 /// How many names [`AUDITED`] holds: every name of every definition with

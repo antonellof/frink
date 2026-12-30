@@ -172,9 +172,6 @@ async fn embeddings_inner(
                 ENCODER_POOLING,
                 encoder.pooling_type(),
             )?;
-            encoder
-                .one_vector(pooling)
-                .map_err(|e| bad_request(format!("{e}. Name one with `embedding_type`")))?;
             let name = encoder.name().to_string();
             let (data, tokens) = encoder_embeddings(encoder, pooling, inputs).await?;
             (data, tokens, name)

@@ -254,16 +254,25 @@ fn a_varying_per_layer_array_is_refused_on_a_layer_zero_architecture_and_equal_o
 /// `AUDITED_GENERIC_GQA` would have gone unnoticed.
 #[test]
 fn an_unaudited_generic_architecture_refuses_rather_than_guessing() {
-    // `phi4` is on the generic path and is not in the audited list: it
-    // is not a llama.cpp name, so there is no graph to hold it to. It is
-    // the last such row; the others that held this slot run now
-    // (`grovemoe` was the sixth).
+    // `grovemoe` is on the generic path and is not in the audited
+    // list. It is the sixth name to hold this slot: `starcoder` was
+    // first, until an audit found it REQUIRES a fused
+    // `attn_qkv.bias` and a learned `position_embd` the generic
+    // decoder has no slot for, so it refuses for a stronger reason;
+    // then `xverse`, until it was admitted with a libllama-golden
+    // fixture (`tests/fixture_away_graphs.rs`); then `nanbeige`,
+    // until the layer loop became `crate::layer_loops`; then
+    // `talkie`, until `crate::skip_stream`; then `arctic`, until
+    // `crate::parallel_dense_ffn`. `grovemoe` runs a SECOND expert
+    // bank (`src/models/grovemoe.cpp:57-59,137-164`) whose upstream
+    // graph diverges from the reference, and its blocker is
+    // invisible in metadata, so nothing but this gate stops it.
     assert!(
-        !crate::capability::is_audited_generic("phi4"),
+        !crate::capability::is_audited_generic("grovemoe"),
         "this test needs an arch that is generic AND unaudited"
     );
-    match config_for_arch("phi4") {
-        Err(LoadError::UnauditedArchitecture(name, ..)) => assert_eq!(name, "phi4"),
+    match config_for_arch("grovemoe") {
+        Err(LoadError::UnauditedArchitecture(name, ..)) => assert_eq!(name, "grovemoe"),
         other => panic!("expected an unaudited refusal, got {other:?}"),
     }
 }
@@ -278,7 +287,8 @@ fn an_audited_architecture_still_loads() {
 
 /// A NAMED problem must outrank "unaudited".
 ///
-/// A `llama4` file with no experts names the throw llama.cpp answers it
+/// `grovemoe` is unaudited AND names its second expert bank; a
+/// `llama4` file with no experts names the throw llama.cpp answers it
 /// with (`llama4.cpp:49-51`), and that is what its
 /// refusal should say. Reporting "unaudited" instead would be true
 /// and far less useful, and it is the ordering the loader's own
