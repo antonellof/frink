@@ -54,6 +54,11 @@ trait IqBlock {
     /// sum, as clang contracts ggml's `sumf += d * (float) sumi`.
     #[cfg(target_arch = "aarch64")]
     const NEON_FUSED: bool = false;
+    /// Whether ggml's AVX2 body dots the codes one too high and takes the
+    /// activations back out with `bsums`, 16 neighbours to a lane, so its
+    /// f32 lanes are not the products' own.
+    #[cfg(any(target_arch = "x86_64", test))]
+    const AVX2_BSUMS: bool = false;
     fn decode(block: &[u8]) -> Decoded;
     /// The block's f16 scale; the first two bytes unless the format
     /// stores it elsewhere.
@@ -338,6 +343,8 @@ impl IqBlock for Tq2_0 {
     const FACTOR: f32 = 1.0;
     #[cfg(target_arch = "aarch64")]
     const NEON_FUSED: bool = true;
+    #[cfg(any(target_arch = "x86_64", test))]
+    const AVX2_BSUMS: bool = true;
     fn decode(block: &[u8]) -> Decoded {
         let mut out = Decoded {
             w: [0; QK_K],
@@ -480,6 +487,7 @@ mod x86 {
     pub unsafe fn dot_avx2<B: IqBlock>(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
         debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
         debug_assert_eq!(row_bytes.len() / B::BYTES, act.n_blocks());
+        let ones = _mm256_set1_epi16(1);
         let mut accum = _mm256_setzero_ps();
         for (b, block) in row_bytes.chunks_exact(B::BYTES).enumerate() {
             let dec = B::decode(block);
@@ -494,6 +502,15 @@ mod x86 {
                     _mm_set1_epi16(dec.ls[2 * k] as i16),
                 );
                 sumi = _mm256_add_epi32(sumi, _mm256_madd_epi16(p16, sc));
+                if B::AVX2_BSUMS {
+                    let y16 = _mm256_maddubs_epi16(_mm256_set1_epi8(1), y8);
+                    sumi = _mm256_add_epi32(sumi, _mm256_madd_epi16(y16, ones));
+                }
+            }
+            if B::AVX2_BSUMS {
+                let bsums = &act.bsums[16 * b..][..16];
+                let ysum = _mm256_loadu_si256(bsums.as_ptr() as *const __m256i);
+                sumi = _mm256_sub_epi32(sumi, _mm256_madd_epi16(ysum, ones));
             }
             let d = B::d(block) * act.d[b];
             accum = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), accum);
@@ -649,6 +666,45 @@ mod tests {
         check_simd::<Iq1M>("iq1_m");
         check_simd::<Tq1_0>("tq1_0");
         check_simd::<Tq2_0>("tq2_0");
+    }
+
+    /// `x86::dot_avx2` in scalar arithmetic, so its order is checked on
+    /// every host.
+    fn avx2_order<B: IqBlock>(row: &[u8], act: &Q8KActivations) -> f32 {
+        let mut acc = [0f32; 8];
+        for (b, block) in row.chunks_exact(B::BYTES).enumerate() {
+            let dec = B::decode(block);
+            let y = |e: usize| i32::from(act.q[b * QK_K + e]);
+            let d = B::d(block) * act.d[b];
+            for (l, a) in acc.iter_mut().enumerate() {
+                let own = (0..QK_K).filter(|e| e % 32 / 4 == l);
+                let mut sum: i32 = own
+                    .clone()
+                    .map(|e| dec.ls[e / 16] * i32::from(dec.w[e]) * y(e))
+                    .sum();
+                if B::AVX2_BSUMS {
+                    sum += own.map(y).sum::<i32>() - (32 * l..32 * l + 32).map(y).sum::<i32>();
+                }
+                *a = d.mul_add(sum as f32, *a);
+            }
+        }
+        B::FACTOR * crate::ggml_x86_q8_0::hsum8(acc)
+    }
+
+    #[test]
+    fn the_avx2_order_of_tq2_0_is_libggmls_bit_for_bit() {
+        let mut seen = 0;
+        for c in crate::ggml_vectors::cases(crate::ggml_vectors::X86_AVX2) {
+            for a in (0..c.n).filter(|_| c.kind == "tq2_0") {
+                let act = crate::quantize_activations_q8_k(c.act(a));
+                for r in 0..c.rows {
+                    let got = avx2_order::<Tq2_0>(c.row(r), &act).to_bits();
+                    assert_eq!(got, c.out[a * c.rows + r], "{c}: row {r} act {a}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100, "{seen} cells");
     }
 
     /// TQ2_0's dispatched dot is libggml's on this host, bit for bit.

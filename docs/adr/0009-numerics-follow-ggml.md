@@ -331,6 +331,9 @@ frink uses.
   the CPU has DotProd, and then fuses once a run of 32 where its `vec_dot`
   keeps four lanes; x86 has an AVX2 order and an SSSE3 one. TQ2_0's NEON
   `sumf += d * sumi` is fused, as clang contracts it.
+  Its AVX2 body dots the codes one too high and subtracts `bsums`, whose
+  lanes are not the products' own, so its f32 lanes differ from a plain
+  dot's though their total does not.
 - That Q4_K GEMM has three x86 bodies at the pin, and all add in one
   order, so frink's one AVX2 kernel stands for each (#895, read in
   `arch/x86/repack.cpp`; only the AVX2 body was run). The AVX-512 body
