@@ -25,7 +25,8 @@ Variants:
   --rounding    82 experts in groups of 41, one layer. The graph divides by
                 multiplying with 1.0f/41 and cutting (`llama-graph.cpp:
                 2645-2649`), so expert 41 lands on chunk 0, not 1; its
-                router row is drawn large, so it is chosen
+                router row is large, with the sign that chooses it for the last
+                prompt token
   --q8          every matrix but the router in Q8_0, 64 and 32 wide, for
                 Metal
   --bad-group   groups of 4 for 9 experts: `:31-33` throw
@@ -153,7 +154,8 @@ def main(out_path: str, variant: str) -> None:
 
         router = rnd(n_expert, N_EMBD) * 2.0
         if rounding:
-            router[group] *= 6.0
+            # The sign that gives it a large logit at the last prompt token.
+            router[group] *= -6.0
         w.add_tensor(p + "ffn_gate_inp.weight", router)
         for bank, n, width in (("exps", n_expert, n_ff_exp), ("chexps", n_chunk, n_ff_chexp)):
             matrix(p + f"ffn_gate_{bank}.weight", rnd(n, width, N_EMBD))

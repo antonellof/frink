@@ -64,18 +64,13 @@ impl ChunkExperts {
         let scale = file
             .metadata_f32(&key("expert_group_scale"))
             .ok_or_else(|| LoadError::MissingHparam(key("expert_group_scale")))?;
-        let n_experts = config.moe.n_experts;
-        if group == 0 || !n_experts.is_multiple_of(group) {
-            return Err(refuse(format!(
-                "experts_per_group {group} does not divide expert_count {n_experts} \
-                 (grovemoe.cpp:31-33 throws)"
-            )));
-        }
         let width = file
             .metadata_u64(&key("expert_chunk_feed_forward_length"))
             .filter(|&w| w != 0)
             .map_or(config.head_dim, |w| w as usize);
-        let n_chunks = n_experts / group;
+        // `models::grovemoe`'s load checks have refused a group that does
+        // not divide the experts, 0 among them.
+        let n_chunks = config.moe.n_experts / group;
         let bank = |m: &str, rows: usize, cols: usize| {
             let name = format!("blk.{l}.ffn_{m}_chexps.weight");
             let bank = crate::loader::split_expert_tensor(file, &name, n_chunks)?;

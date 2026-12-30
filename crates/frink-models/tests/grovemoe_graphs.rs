@@ -12,7 +12,8 @@
 //! through `scripts/gptoss_reference_logits.cpp` (CPU, F32 KV, flash
 //! attention off); CI regenerates them (`tools/oracle/goldens.tsv`). The
 //! 32-step greedy decode is `fixtures/decode_steps/grovemoe.txt`, run by
-//! `tests/decode_step_graphs.rs` on the CPU and on Metal. `tests/grovemoe_metal.rs` runs both banks on Metal.
+//! `tests/decode_step_graphs.rs` on the
+//! CPU and on Metal. `tests/grovemoe_metal.rs` runs both banks on Metal.
 //!
 //! | fixture | what it carries |
 //! |---|---|
@@ -32,13 +33,14 @@
 
 mod common;
 use common::{
-    assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths, graph_caches,
-    load_graph_fixture, try_load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
+    assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths,
+    assert_store_backed_matches_resident, graph_caches, graph_fixture_path, load_graph_fixture,
+    try_load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::decoder::ExpertBacking;
-use frink_models::Decoder;
+use frink_models::{Decoder, ModelConfig};
 use frink_moe::GatingFunction;
 
 const GROVEMOE_GOLDEN: [f32; 48] = [
@@ -144,54 +146,54 @@ const GROVEMOE_PLAIN_GOLDEN: [f32; 48] = [
 ];
 
 const GROVEMOE_ROUNDING_GOLDEN: [f32; 48] = [
-    -0.26311114,
-    1.240551,
-    -0.74950314,
-    0.26766562,
-    1.1506822,
-    0.5556216,
-    -1.4725571,
-    -0.42411005,
-    -0.44279936,
-    0.23075986,
-    1.4442433,
-    -0.6308627,
-    0.47500932,
-    1.4254004,
-    -1.4092696,
-    1.4547012,
-    0.616307,
-    -0.6497909,
-    -3.0571327,
-    2.7428513,
-    1.6353302,
-    -1.3073583,
-    2.3825312,
-    -0.6082384,
-    0.7299914,
-    0.55018944,
-    -0.63130426,
-    1.0031439,
-    0.058326095,
-    2.2949274,
-    -0.9070647,
-    3.791419,
-    -0.8526777,
-    -0.80945927,
-    -2.2083764,
-    0.71229196,
-    0.249975,
-    -2.6981273,
-    -0.5246341,
-    -0.585047,
-    -2.5499134,
-    1.217707,
-    0.515085,
-    -0.4488387,
-    -0.9137527,
-    1.7432437,
-    -0.9561613,
-    2.6750345,
+    -1.3251369,
+    0.037574768,
+    -0.19368112,
+    -2.1281035,
+    1.4952847,
+    0.5063312,
+    -0.94858253,
+    -0.5740041,
+    -0.98071134,
+    -0.13201177,
+    0.3934874,
+    -0.6091148,
+    -1.0303715,
+    2.4888809,
+    0.43266714,
+    0.9904334,
+    -0.32130215,
+    -2.089932,
+    -0.9999038,
+    2.9388723,
+    0.7420337,
+    -0.2974374,
+    2.2014139,
+    0.7075894,
+    1.6635227,
+    0.9472765,
+    0.13428575,
+    -0.3696205,
+    -0.37278196,
+    0.47409844,
+    1.7247448,
+    -0.00062279403,
+    -0.43746352,
+    -1.4371262,
+    -0.6389667,
+    -0.06340426,
+    -0.27759284,
+    -4.0175214,
+    -0.16336834,
+    -0.15172416,
+    -1.530024,
+    2.019998,
+    -0.67899144,
+    -1.0722146,
+    0.4341227,
+    0.8335037,
+    -1.170753,
+    0.10048503,
 ];
 
 fn decode(decoder: &Decoder) -> Vec<f32> {
@@ -251,6 +253,17 @@ fn a_long_prompt_runs_both_banks_the_same() {
     let worst = worst_vs(rows.last().unwrap(), &last);
     println!("40 tokens at once: max |delta| {worst:.3e}");
     assert!(worst < GRAPH_TOL, "{worst}");
+}
+
+/// Under an expert budget the ordinary experts are read from the file as
+/// they are chosen and the chunk experts stay in memory: the same bits.
+#[test]
+fn streamed_experts_answer_the_same() {
+    let path = graph_fixture_path("grovemoe_q8");
+    assert_store_backed_matches_resident(&path, || {
+        let file = frink_gguf::GgufFile::open(graph_fixture_path("grovemoe_q8")).unwrap();
+        ModelConfig::from_gguf(&file).unwrap()
+    });
 }
 
 /// What the loader built from the file.
