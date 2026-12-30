@@ -27,6 +27,22 @@ pub mod hadamard;
 #[cfg(feature = "metal")]
 mod block_index;
 
+/// A block's key, pooled from its positions' rows.
+#[cfg(feature = "metal")]
+mod block_pool;
+
+/// One matrix a head over a batch.
+#[cfg(feature = "metal")]
+mod by_head;
+
+/// Rows a sequence adds to batch by batch.
+#[cfg(feature = "metal")]
+mod row_store;
+
+/// The hyper-connected residual streams of DeepSeek-V4 and GLM-5.3-Flash.
+#[cfg(feature = "metal")]
+mod streams;
+
 /// Copies between host slices and buffers, and what binding an argument
 /// may assume.
 #[cfg(feature = "metal")]
@@ -263,6 +279,12 @@ pub mod qwen4exp;
 /// buffer and one wait a batch (#1100).
 #[cfg(feature = "metal")]
 pub mod glm5_next;
+
+/// DeepSeek-V4 on the device: the residual streams, the attention over a
+/// window and compressed blocks of the history, and the routed experts
+/// (#1110).
+#[cfg(feature = "metal")]
+pub mod deepseek4;
 
 #[cfg(feature = "metal")]
 #[doc(hidden)]

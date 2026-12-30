@@ -23,9 +23,9 @@ impl MoeExpertLaunch<'_> {
 /// Contiguous packed expert tensors for llama-style `mul_mv_id` MoE.
 #[derive(Clone, Copy)]
 pub struct MoePackedQ4<'a> {
-    pub gate: &'a [u8],
-    pub up: &'a [u8],
-    pub down: &'a [u8],
+    pub gate: PlaneBytes<'a>,
+    pub up: PlaneBytes<'a>,
+    pub down: PlaneBytes<'a>,
     pub gate_stride: usize,
     pub up_stride: usize,
     pub down_stride: usize,
@@ -60,8 +60,9 @@ pub enum RouteGate<'a> {
     /// A softmax over the experts.
     #[default]
     Softmax,
-    /// A sigmoid each (`expert_gating_func` 2).
-    Sigmoid {
+    /// A score each, that no other expert's logit moves.
+    Scored {
+        func: ScoreFunc,
         /// `exp_probs_b`, `[n_experts]`: added to the score an expert is
         /// chosen by and not to its weight.
         selection_bias: Option<&'a std::sync::Arc<[f32]>>,
@@ -70,7 +71,17 @@ pub enum RouteGate<'a> {
         least_sum: f32,
         /// `expert_weights_scale`, 1 for none.
         scale: f32,
+        /// The batch's experts where the router does not choose them
+        /// (`ffn_gate_tid2eid`), `[n_tokens][top_k]`: it weighs them alone.
+        given: Option<&'a [i32]>,
     },
+}
+
+/// `expert_gating_func` of [`RouteGate::Scored`], by its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreFunc {
+    Sigmoid = 2,
+    SqrtSoftplus = 4,
 }
 
 /// Routed-expert FFN description for one fused-prefill-stack layer
@@ -90,36 +101,50 @@ pub struct PrefillMoeMetal<'a> {
     /// gpt-oss's router bias, expert biases and clamped SwiGLU; `None`
     /// is the plain SwiGLU MoE.
     pub oai: Option<crate::moe_oai::MoeOaiMetal<'a>>,
-    /// Where each expert sits in `packed` when that is not at its own
-    /// index: `expert_slots[e]` is the plane index of expert `e`, one
-    /// entry per router row. `Some` for a streamed layer, whose plane is
-    /// the expert store's slot slab (`crate::moe_slot_map`); every
-    /// entry must name a slot the caller holds pinned until the command
-    /// buffer completes. `None` is the identity, a resident layer.
-    pub expert_slots: Option<&'a [u32]>,
+    pub experts_at: ExpertsAt<'a>,
     /// Where the layer's choices go when somebody wants them, the experts'
     /// own numbers also on a streamed layer (`crate::routed_log`).
     pub report: Option<crate::routed_log::RoutedSlot<'a>>,
+}
+
+/// Where the router's experts sit in [`PrefillMoeMetal::packed`].
+#[derive(Clone, Copy, Debug)]
+pub enum ExpertsAt<'a> {
+    /// Each at its own index: a resident layer.
+    Index,
+    /// Expert `e` at `slots[e]`, one entry per router row: a streamed
+    /// layer, whose plane is the expert store's slot slab
+    /// (`crate::moe_slot_map`). Every entry must name a slot the caller
+    /// holds pinned until the command buffer completes.
+    Slots(&'a [u32]),
+    /// In the slab too, some of these `experts`; which and where is said
+    /// batch by batch (`crate::deepseek4`).
+    Held { experts: usize },
 }
 
 impl PrefillMoeMetal<'_> {
     /// Router rows: the experts the GPU top-k chooses among. The plane's
     /// own count when the ids index it directly.
     pub fn n_router_experts(&self) -> usize {
-        self.expert_slots
-            .map_or(self.packed.n_experts, <[u32]>::len)
+        match self.experts_at {
+            ExpertsAt::Index => self.packed.n_experts,
+            ExpertsAt::Slots(slots) => slots.len(),
+            ExpertsAt::Held { experts } => experts,
+        }
     }
 
     /// `true` when every piece this layer needs has a Metal kernel and
     /// the shapes are inside the routing kernels' limits.
     pub fn is_supported(&self) -> bool {
-        self.top_k > 0
+        // One map0 thread a plane entry, in one threadgroup
+        // (llama.cpp asserts the same: `ne02 <= max threads`). For
+        // a slab plane that is the slot count, so a slab of more
+        // than 1024 slots keeps the stack off. The host writes the lists
+        // of a layer whose slots it names.
+        let listed = matches!(self.experts_at, ExpertsAt::Held { .. });
+        (listed || self.packed.n_experts <= 1024)
+            && self.top_k > 0
             && moe_mm_id_map0_fn(self.top_k).is_some()
-            // One map0 thread a plane entry, in one threadgroup
-            // (llama.cpp asserts the same: `ne02 <= max threads`). For
-            // a slab plane that is the slot count, so a slab of more
-            // than 1024 slots keeps the stack off.
-            && self.packed.n_experts <= 1024
             && self.router_w.len() == self.n_router_experts() * self.packed.hidden_rows
             && moe_packed_mul_mv_id_supported(
                 self.packed.gate_kind,
@@ -131,20 +156,26 @@ impl PrefillMoeMetal<'_> {
             && mul_mm_id_f16_meta(self.packed.down_kind).is_some()
             && match self.gate {
                 RouteGate::Softmax => true,
-                RouteGate::Sigmoid { selection_bias, .. } => {
-                    self.oai.is_none()
+                RouteGate::Scored {
+                    selection_bias,
+                    given,
+                    ..
+                } => {
+                    let experts = 0..self.n_router_experts() as i32;
+                    given.is_none_or(|ids| ids.iter().all(|e| experts.contains(e)))
+                        && self.oai.is_none()
                         && self.n_router_experts() >= self.top_k
                         && selection_bias.is_none_or(|b| b.len() == self.n_router_experts())
                 }
             }
             && (self.clamp.is_none() || self.oai.is_none())
-            && match self.expert_slots {
-                None => true,
+            && match self.experts_at {
+                ExpertsAt::Index => true,
+                ExpertsAt::Held { .. } => self.oai.is_none(),
                 // gpt-oss's expert biases are indexed by the ids the
                 // kernels see, which here are slots, not experts.
-                Some(map) => {
-                    self.oai.is_none()
-                        && map.iter().all(|&s| (s as usize) < self.packed.n_experts)
+                ExpertsAt::Slots(map) => {
+                    self.oai.is_none() && map.iter().all(|&s| (s as usize) < self.packed.n_experts)
                 }
             }
     }
@@ -398,7 +429,7 @@ pub(crate) fn encode_moe_down_id(
 
 /// Prefill map0 on the host: each plane entry's slots, in order (llama
 /// `kernel_mul_mm_id_map0`).
-pub(super) fn moe_mm_id_map0(
+pub(crate) fn moe_mm_id_map0(
     ids: &[i32],
     n_tokens: usize,
     top_k: usize,
@@ -415,7 +446,7 @@ pub(super) fn moe_mm_id_map0(
 
 /// Writes [`moe_mm_id_map0`]'s lists as the GEMM reads them: the tile
 /// descriptors, and `n_tokens` slots an expert.
-pub(super) fn write_mm_id_map0(
+pub(crate) fn write_mm_id_map0(
     tpe: &ProtocolObject<dyn MTLBuffer>,
     lists: &ProtocolObject<dyn MTLBuffer>,
     per_expert: &[Vec<i32>],
@@ -445,26 +476,28 @@ pub(super) fn write_mm_id_map0(
     }
 }
 
-/// Reused MoE prefill scratch (avoids alloc+wait tax every layer).
+/// Reused MoE prefill scratch (avoids alloc+wait tax every layer). A clone
+/// is the same buffers.
+#[derive(Clone)]
 pub(crate) struct MoePrefillScratch {
     n_slots: usize,
     ffn: usize,
     hidden: usize,
     n_tokens: usize,
     n_experts: usize,
-    pub(super) act: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) act: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) gate: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) up: Retained<ProtocolObject<dyn MTLBuffer>>,
-    pub(super) expert_out: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) expert_out: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) out: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU map0: the `mul_mm_id` tile descriptors ([`mm_id_tiles`]).
-    pub(super) mm_id_tpe: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) mm_id_tpe: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU map0: slot ids `[n_experts, n_tokens]`.
-    pub(super) mm_id_ids: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) mm_id_ids: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// f16 activations for `mul_mm_id_f16` (size ≥ `n_slots * ffn`).
     pub(super) half_in: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU router: logits `[n_tokens, n_experts]`.
-    pub(super) router_logits: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) router_logits: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU routing: expert ids `[n_tokens, top_k]`.
     pub(super) route_ids: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU routing: combine weights `[n_tokens, top_k]`.
@@ -630,7 +663,7 @@ pub(super) fn moe_prefill_scratch_ex(
 /// Pre-bound packed expert planes (llama: experts stay in one MTLBuffer
 /// after load; encode only rebinds ids/scratch). Keyed by the gate
 /// plane's address and length, and a hit is only a hit while each of
-/// the three entries still holds its plane (`Resident::still_holds`):
+/// the three entries still holds its plane (`PlaneBytes::is_held_by`):
 /// an owned plane freed and another allocated at its address would
 /// otherwise be served the first one's weights (#449).
 pub(crate) struct MoePackedResident {
@@ -651,14 +684,14 @@ pub(crate) fn moe_packed_resident(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     packed: &MoePackedQ4<'_>,
 ) -> Result<MoePackedResident, MetalError> {
-    let key = (packed.gate.as_ptr() as usize, packed.gate.len());
+    let key = packed.gate.key();
     if let Some(hit) = TL_MOE_PACKED.with(|c| {
         c.borrow()
             .get(&key)
             .filter(|r| {
-                r.gate.still_holds(packed.gate)
-                    && r.up.still_holds(packed.up)
-                    && r.down.still_holds(packed.down)
+                packed.gate.is_held_by(&r.gate)
+                    && packed.up.is_held_by(&r.up)
+                    && packed.down.is_held_by(&r.down)
             })
             .map(|r| MoePackedResident {
                 key: r.key,
@@ -669,9 +702,9 @@ pub(crate) fn moe_packed_resident(
     }) {
         return Ok(hit);
     }
-    let gate = resident_weight_buffer(device, packed.gate)?;
-    let up = resident_weight_buffer(device, packed.up)?;
-    let down = resident_weight_buffer(device, packed.down)?;
+    let gate = packed.gate.resident(device)?;
+    let up = packed.up.resident(device)?;
+    let down = packed.down.resident(device)?;
     let bound = MoePackedResident {
         key,
         gate,

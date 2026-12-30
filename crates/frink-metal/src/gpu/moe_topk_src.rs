@@ -836,10 +836,20 @@ kernel void moe_topk_softmax_bias_batch(
         logits, bias, ids, weights, n, k, renormalize, n_tokens, tg, lane, probs);
 }
 
-// `build_moe_ffn` with a sigmoid: the selection's bias moves which experts
-// are taken and never what they weigh. `norm` is (divide by the sum, the
-// least that sum is taken for, what each weight is then multiplied by).
-kernel void moe_topk_sigmoid_batch(
+// `expert_gating_func` 2, a sigmoid, or 4, the root of a softplus. The
+// softplus of a far negative logit is its exponential, which `1 + e` drops.
+static inline float moe_gate_score(float x, uint func) {
+    if (func == 2u) return 1.0f / (1.0f + exp(-x));
+    if (x > 20.0f) return sqrt(x);
+    const float e = exp(x);
+    return sqrt(e < 1e-2f ? e * (1.0f - e * (0.5f - e / 3.0f)) : log(1.0f + e));
+}
+
+// `build_moe_ffn` with a score an expert: the selection's bias moves which
+// experts are taken and never what they weigh. With `given` they are in
+// `ids` already and only weighed. `norm` is (the least the sum the weights
+// are divided by is taken for, what each is then multiplied by).
+kernel void moe_topk_score_batch(
     device const float* logits [[buffer(0)]],
     device int* ids [[buffer(1)]],
     device float* weights [[buffer(2)]],
@@ -850,6 +860,8 @@ kernel void moe_topk_sigmoid_batch(
     device const float* bias [[buffer(7)]],
     constant uint& has_bias [[buffer(8)]],
     constant float2& norm [[buffer(9)]],
+    constant uint& func [[buffer(10)]],
+    constant uint& given [[buffer(11)]],
     uint t [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]],
     threadgroup float* scores [[threadgroup(0)]]
@@ -859,17 +871,17 @@ kernel void moe_topk_sigmoid_batch(
     device int* id = ids + (size_t)t * k;
     device float* w = weights + (size_t)t * k;
     for (uint i = lane; i < n; i += 32u) {
-        const float p = 1.0f / (1.0f + exp(-row[i]));
+        const float p = moe_gate_score(row[i], func);
         scores[i] = has_bias != 0u ? p + bias[i] : p;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float sum = 0.0f;
     for (uint j = 0u; j < k; ++j) {
-        const uint sel = moe_take_best(scores, n, lane).x;
-        const float p = 1.0f / (1.0f + exp(-row[sel]));
+        const uint sel = given != 0u ? uint(id[j]) : moe_take_best(scores, n, lane).x;
+        const float p = moe_gate_score(row[sel], func);
         sum += p;
         if (lane == 0u) {
-            id[j] = int(sel);
+            if (given == 0u) id[j] = int(sel);
             w[j] = p;
         }
     }

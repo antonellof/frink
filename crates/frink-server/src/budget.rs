@@ -437,13 +437,23 @@ pub fn price_gguf(
     match ResidencyReport::from_gguf(path, assumptions, device.usable_bytes) {
         Ok(report) => Some((report.kv_budget(), gguf_ctx, device.to_string())),
         Err(e) => {
+            let why = frink_models::residency_report::unpriced_reason(&e);
             tracing::info!(
-                "KV budget not computed for this checkpoint ({e}); serving with no derived \
-                 context ceiling"
+                "context not checked against memory: {why}; serving with no derived context \
+                 ceiling"
             );
             None
         }
     }
+}
+
+/// The context this server runs `file` at: `-c`, or what the model was
+/// trained on.
+pub(crate) fn context_of(file: &frink_gguf::ShardedGguf, arch: &str) -> usize {
+    let asked = std::env::var("FRINK_CB_MAX_CONTEXT").ok();
+    let asked = asked.and_then(|v| v.trim().parse().ok());
+    let trained = file.metadata_u64(&format!("{arch}.context_length"));
+    asked.unwrap_or(trained.map_or(4096, |v| v as usize))
 }
 
 /// The model's trained context length from its own header, or the same

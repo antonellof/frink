@@ -2054,6 +2054,39 @@ impl WeightMatrix {
         crate::par::with_op_work(self.rows(), x.len(), || self.apply_cpu_inner(x))
     }
 
+    /// Every row's dot with the f32 activation, by `kind`'s dequantized
+    /// values.
+    fn float_rows(out: &mut [f32], kind: QuantKind, data: &[u8], row_bytes: usize, x: &[f32]) {
+        crate::par::items_mut(out, Self::min_rows_per_task(out.len()), |r, o| {
+            *o = Self::dot(kind, &data[r * row_bytes..(r + 1) * row_bytes], x);
+        });
+    }
+
+    /// [`Self::apply_cpu`] with the activation left as it is, where a CPU
+    /// build rounds it to the kind's integer type: what Metal's matvec
+    /// computes, for a product the CPU takes over from it.
+    pub fn apply_cpu_f32(&self, x: &[f32]) -> Vec<f32> {
+        assert_eq!(x.len(), self.cols(), "one activation row");
+        match self {
+            WeightMatrix::Quantized {
+                data,
+                rows,
+                cols,
+                kind,
+            } => crate::par::with_op_work(*rows, *cols, || {
+                let mut out = vec![0f32; *rows];
+                let row_bytes = self.block_bytes_per_row(*kind, *cols);
+                Self::float_rows(&mut out, *kind, data.as_slice(), row_bytes, x);
+                out
+            }),
+            WeightMatrix::Scaled { base, scale } => {
+                scaled::scale_owned(base.apply_cpu_f32(x), *scale)
+            }
+            // These round nothing.
+            _ => self.apply_cpu(x),
+        }
+    }
+
     fn apply_cpu_inner(&self, x: &[f32]) -> Vec<f32> {
         match self {
             WeightMatrix::F32(t) => {
@@ -2119,10 +2152,7 @@ impl WeightMatrix {
                         _ => {}
                     }
                 }
-                crate::par::items_mut(&mut out, Self::min_rows_per_task(*rows), |r, o| {
-                    let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                    *o = Self::dot(*kind, row, x);
-                });
+                Self::float_rows(&mut out, *kind, data.as_slice(), row_bytes, x);
                 out
             }
             WeightMatrix::Mxfp4 {

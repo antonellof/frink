@@ -60,6 +60,26 @@ unsafe impl Send for ResidentWeightBuffer {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for ResidentWeightBuffer {}
 
+impl ResidentWeightBuffer {
+    /// The bytes at `offset` of `region`, in place.
+    pub(super) fn alias(region: Arc<AliasRegion>, offset: usize) -> Self {
+        if region.is_owned() {
+            crate::expert_slab::note_slab_bind();
+        }
+        Self {
+            buffer: region.buffer.clone(),
+            weight_offset: offset,
+            nbytes: 0,      // aliased: no cache-budget cost
+            fingerprint: 0, // unused: an aliased address is an identity
+            region: Some(region),
+        }
+    }
+
+    pub(super) fn is_alias(&self) -> bool {
+        self.region.is_some()
+    }
+}
+
 impl Resident for ResidentWeightBuffer {
     /// One proof per way this entry can have been built.
     ///
@@ -121,17 +141,9 @@ fn build_resident_weight_buffer(
     weights: &[u8],
 ) -> Result<ResidentWeightBuffer, MetalError> {
     if !weights.is_empty() {
-        if let Some((region, offset)) = find_alias(device, weights) {
-            if region.is_owned() {
-                crate::expert_slab::note_slab_bind();
-            }
-            return Ok(ResidentWeightBuffer {
-                buffer: region.buffer.clone(),
-                weight_offset: offset,
-                nbytes: 0,      // aliased: no cache-budget cost
-                fingerprint: 0, // unused: an aliased address is an identity
-                region: Some(region),
-            });
+        let (start, len) = (weights.as_ptr() as usize, weights.len());
+        if let Some((region, offset)) = find_alias(device, start, len) {
+            return Ok(ResidentWeightBuffer::alias(region, offset));
         }
     }
 

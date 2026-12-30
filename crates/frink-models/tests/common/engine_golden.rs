@@ -33,8 +33,13 @@ pub fn long_prompt() -> Vec<usize> {
 /// forgets, two equal blocks then score the same, and rounding alone
 /// chooses between them.
 pub fn aperiodic_prompt() -> Vec<usize> {
+    aperiodic_prompt_of(230)
+}
+
+/// The first `n` tokens of [`aperiodic_prompt`]'s sequence.
+pub fn aperiodic_prompt_of(n: usize) -> Vec<usize> {
     let mut x = 1u64;
-    (0..230)
+    (0..n)
         .map(|_| {
             x = (x * 1_103_515_245 + 12_345) % (1 << 31);
             3 + (x >> 16) as usize % 45

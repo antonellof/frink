@@ -349,7 +349,7 @@ fn forced_logits(
     // DeepSeek-V4 and V4.1 likewise, their experts streamed when the variable the
     // run command reads says so.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Deepseek4)) {
-        let budget = crate::run::expert_cache_budget(file)?;
+        let budget = crate::run::expert_cache_budget(file, None)?;
         let served = frink_models::load_deepseek4_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Deepseek4(engine) = served else {
@@ -364,7 +364,7 @@ fn forced_logits(
     }
     // And Mistral 5.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Nemochonk)) {
-        let budget = crate::run::expert_cache_budget(file)?;
+        let budget = crate::run::expert_cache_budget(file, None)?;
         let served = frink_models::load_nemochonk_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Nemochonk(engine) = served else {
@@ -376,7 +376,7 @@ fn forced_logits(
     }
     // And Qwen4.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
-        let budget = crate::run::expert_cache_budget(file)?;
+        let budget = crate::run::expert_cache_budget(file, None)?;
         let served = frink_models::load_qwen4exp_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Qwen4exp(engine) = served else {
@@ -388,7 +388,7 @@ fn forced_logits(
     }
     // And GLM-5.3-Flash.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Glm5Next)) {
-        let budget = crate::run::expert_cache_budget(file)?;
+        let budget = crate::run::expert_cache_budget(file, None)?;
         let served = frink_models::load_glm5_next_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Glm5Next(engine) = served else {

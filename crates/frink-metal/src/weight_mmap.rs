@@ -67,8 +67,8 @@ pub(crate) struct AliasRegion {
 
 // SAFETY: the buffer is created once and never resized, and compute
 // kernels only read it; `_mmap` is an immutable file mapping. A slab's
-// bytes are written by the host under the expert store's rule that no
-// launch reads a slot being written. Threads that share this each build
+// bytes are written by the host under the expert store's rule that a slot
+// a launch has pinned is not written. Threads that share this each build
 // their own command buffers.
 unsafe impl Send for AliasRegion {}
 // SAFETY: as above.
@@ -360,15 +360,15 @@ pub(crate) fn unregister_owned_region(base_ptr: usize) {
     }
 }
 
-/// The region `weights` lies in and its offset there, or `None` for
+/// The region the `len` bytes at `start` lie in and their offset there, or `None` for
 /// bytes nothing registered: an owned slice, or a mapped tensor no
 /// loader named.
 pub(crate) fn find_alias(
     device: &ProtocolObject<dyn MTLDevice>,
-    weights: &[u8],
+    start: usize,
+    len: usize,
 ) -> Option<(Arc<AliasRegion>, usize)> {
-    let start = weights.as_ptr() as usize;
-    let end = start + weights.len();
+    let end = start + len;
     let within = |r: &Arc<AliasRegion>| Some((Arc::clone(r), r.offset_of(start, end)?));
     with_aliases(|a| {
         if let Some(hit) = a.owned.values().find_map(within) {

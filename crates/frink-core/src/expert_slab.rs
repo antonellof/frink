@@ -37,9 +37,7 @@ use crate::expert_slots::{SlotDevice, SlotGeometry};
 ///
 /// `base()` must be valid, writable and initialised (zero-filled at
 /// allocation is enough) for `len()` bytes for as long as the region
-/// lives, and never move. Initialised because
-/// `ExpertStore::with_slab` lends the whole region as one `&[u8]`,
-/// slots never written included. `SlotSlab` reads and writes through
+/// lives, and never move. `SlotSlab` reads and writes through
 /// it -- `write_slot`, `copy_slot` and `slot_ptr` all add a slot offset
 /// to it and copy `slot_bytes` bytes without checking either number --
 /// so an implementation that reports a longer `len()` than it allocated
@@ -159,7 +157,9 @@ impl<R: SlabRegion> SlotDevice for SlotSlab<R> {
         // above), valid for `slot_bytes` bytes, and `src` is exactly that
         // long. `src` is a caller's buffer, never this region, so the two
         // do not overlap. The owner writes a slot only while no lease
-        // points into it, so no reader observes the write.
+        // points into it, and the CPU and a GPU launch read only leased
+        // slots, so no reader observes the write, whether or not a launch
+        // that binds the region is in flight.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_ptr(), src.len()) };
         Ok(())
     }

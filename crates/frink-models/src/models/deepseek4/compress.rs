@@ -11,6 +11,8 @@
 //! `{128, plain}`, CSA and its indexer `{4, overlapped}`, and
 //! `deepseek41`'s two `{1, plain}` and `{2, plain}`.
 
+use std::sync::Arc;
+
 use frink_core::ggml_f32;
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
@@ -79,9 +81,9 @@ pub struct Compressor {
     pub gate: Option<WeightMatrix>,
     /// `[ratio, width]`: added to the gate by the token's place in its
     /// block. `deepseek41` has none.
-    pub ape: Option<Vec<f32>>,
+    pub ape: Option<Arc<[f32]>>,
     /// `[head_dim]`.
-    pub norm: Vec<f32>,
+    pub norm: Arc<[f32]>,
 }
 
 impl Compressor {
@@ -229,7 +231,7 @@ mod tests {
                     .map(|i| (i as f32 * 1.3).sin())
                     .collect()
             }),
-            norm: vec![1.0; HD],
+            norm: vec![1.0; HD].into(),
         }
     }
 

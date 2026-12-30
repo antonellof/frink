@@ -9,6 +9,8 @@
 //! | 128 (HCA) | those, and every complete block |
 //! | 4 (CSA); 2 and 1 in `deepseek41` | those, and the `indexer.top_k` blocks the lightning indexer scores highest |
 
+use std::sync::Arc;
+
 use frink_core::attention::ggml_fa::tiled::{attend_cells, takes_tiled};
 use frink_core::attention::{
     apply_rope_interleaved, apply_rope_interleaved_back, apply_rope_interleaved_yarn,
@@ -69,11 +71,11 @@ pub enum IndexKeys {
 /// One layer's attention tensors.
 pub struct Attention {
     pub q_a: WeightMatrix,
-    pub q_a_norm: Vec<f32>,
+    pub q_a_norm: Arc<[f32]>,
     pub q_b: WeightMatrix,
     pub kv: WeightMatrix,
-    pub kv_norm: Vec<f32>,
-    pub sinks: Vec<f32>,
+    pub kv_norm: Arc<[f32]>,
+    pub sinks: Arc<[f32]>,
     /// `attn_output_a`, one block per head group.
     pub o_a: Vec<WeightMatrix>,
     pub o_b: WeightMatrix,

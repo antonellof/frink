@@ -113,5 +113,10 @@ fn a_lookup_binds_the_files_bytes_and_a_streamed_tensor_is_under_no_buffer() {
     let s = weight_mmap_stats(&map).unwrap();
     assert_eq!((s.buffers, s.mapped_bytes, s.shared_pages), (2, 5 * P, 0));
 
-    assert!(find_alias(&shared.device, &map[streamed]).is_none());
+    assert!(find_alias(
+        &shared.device,
+        map[streamed.clone()].as_ptr() as usize,
+        streamed.len()
+    )
+    .is_none());
 }

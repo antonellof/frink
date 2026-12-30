@@ -183,7 +183,12 @@ enum Commands {
     #[command(name = "splice-pooler")]
     SplicePooler(splice_pooler::SplicePoolerArgs),
     /// Print a model file's name, architecture, trained context and tensors.
-    Inspect { path: String },
+    Inspect {
+        path: String,
+        /// List every tensor, not the first 20 alone.
+        #[arg(long)]
+        all: bool,
+    },
     /// Dry-run residency plan for a GGUF checkpoint: what it would
     /// cost to run (dense weights, routed experts resident vs.
     /// streamed, KV caches) against the selected backend's memory
@@ -753,7 +758,7 @@ fn main() -> anyhow::Result<()> {
         Commands::Imatrix(args) => imatrix::run(args)?,
         Commands::GgufSplit(args) => gguf_split::run(args)?,
         Commands::SplicePooler(args) => splice_pooler::run(args)?,
-        Commands::Inspect { path } => inspect::run(&path)?,
+        Commands::Inspect { path, all } => inspect::run(&path, all)?,
         Commands::InspectPlan {
             path,
             context,

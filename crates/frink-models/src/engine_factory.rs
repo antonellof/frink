@@ -13,7 +13,9 @@ use crate::gemma4_gguf_loader;
 use crate::glm52_gguf_loader;
 use crate::loader::LoadError;
 use crate::mla_gguf_loader;
-use crate::models::deepseek4::{is_deepseek4_arch, Deepseek4Engine, DEEPSEEK4_ARCH};
+use crate::models::deepseek4::{
+    is_deepseek4_arch, Deepseek4Engine, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
+};
 use crate::models::glm5_next::{Glm5NextEngine, GLM5_NEXT_ARCH};
 use crate::models::inkling2::Inkling2Engine;
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
@@ -276,7 +278,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    is_deepseek4_arch(arch) || arch == NEMOCHONK_ARCH
+    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH].contains(&arch)
 }
 
 /// The issue of an architecture whose engine runs on the CPU and on Metal
@@ -286,6 +288,7 @@ pub fn metal_only_engine_issue(arch: &str) -> Option<&'static str> {
     match arch {
         QWEN4EXP_ARCH => Some("#1086"),
         GLM5_NEXT_ARCH => Some("#1100"),
+        DEEPSEEK4_ARCH => Some("#1110"),
         _ => is_inkling2_arch(arch).then_some("#693"),
     }
 }

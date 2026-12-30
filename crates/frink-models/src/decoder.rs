@@ -59,6 +59,8 @@ mod metal_moe;
 #[cfg(feature = "metal")]
 mod metal_moe_slab;
 #[cfg(feature = "metal")]
+pub(crate) use metal_moe_slab::distinct;
+#[cfg(feature = "metal")]
 pub use metal_moe_slab::StreamedMetalReceipts;
 #[cfg(feature = "metal")]
 mod metal_multi_seq;

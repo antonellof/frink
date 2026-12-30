@@ -356,7 +356,14 @@ fn resolve_ctx_size(args: &InferArgs, path: &Path, gguf_ctx: usize) -> anyhow::R
                 ContextSize::Tokens(n) => n,
                 ContextSize::Auto | ContextSize::FromModel => gguf_ctx,
             };
-            eprintln!("frink: KV budget not computed for this checkpoint ({e}); ctx={requested}");
+            let file = ShardedGguf::open(path)?;
+            if let Some(bytes) = frink_models::expert_fit::history_bytes(&file, requested) {
+                let bytes = frink_models::device_budget::human(bytes);
+                eprintln!("frink: ctx={requested}, whose history takes up to {bytes}");
+                return Ok(requested);
+            }
+            let why = frink_models::residency_report::unpriced_reason(&e);
+            eprintln!("frink: context not checked against memory: {why}; ctx={requested}");
             return Ok(requested);
         }
     };
@@ -470,15 +477,21 @@ pub(crate) fn load_decoder_streaming_if_needed(
     file: &ShardedGguf,
     config: frink_models::config::ModelConfig,
 ) -> anyhow::Result<Decoder> {
-    let budget = expert_cache_budget(file)?;
+    let budget = expert_cache_budget(file, None)?;
     Ok(Decoder::from_gguf_with_expert_cache(path, config, budget)?)
 }
 
 /// The expert store's budget for `file`, `None` to load it resident: the
 /// server's decision too ([`frink_models::expert_fit`]).
-pub(crate) fn expert_cache_budget(file: &ShardedGguf) -> anyhow::Result<Option<u64>> {
-    use frink_models::expert_fit::{expert_budget, Weights};
-    let budget = expert_budget(Weights::of(file)).map_err(anyhow::Error::msg)?;
+///
+/// `positions` is the context of a run of an engine of its own.
+pub(crate) fn expert_cache_budget(
+    file: &ShardedGguf,
+    positions: Option<usize>,
+) -> anyhow::Result<Option<u64>> {
+    use frink_models::expert_fit::{expert_budget, Beside, Weights};
+    let beside = positions.map_or_else(Beside::default, |n| Beside::of(file, n));
+    let budget = expert_budget(Weights::of(file), beside).map_err(anyhow::Error::msg)?;
     if let Some(notice) = budget.notice {
         eprintln!("frink: {notice}");
     }

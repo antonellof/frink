@@ -84,12 +84,18 @@ fn assert_holds(buf: &ProtocolObject<dyn MTLBuffer>, at: usize, bytes: usize) {
 
 /// Copies `data` to the start of `buf`, which no kernel may be using.
 pub(crate) fn write<T: Plain>(buf: &ProtocolObject<dyn MTLBuffer>, data: &[T]) {
+    write_at(buf, 0, data);
+}
+
+/// [`write`] from byte `at`.
+pub(crate) fn write_at<T: Plain>(buf: &ProtocolObject<dyn MTLBuffer>, at: usize, data: &[T]) {
     let bytes = bytes_of(data);
-    assert_holds(buf, 0, bytes.len());
-    // SAFETY: the buffer holds that many bytes (checked above), and it
-    // is Metal's own memory, so it does not overlap `data`.
+    assert_holds(buf, at, bytes.len());
+    // SAFETY: the buffer holds that many bytes at `at` (checked above), and
+    // it is Metal's own memory, so it does not overlap `data`.
     unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.contents().as_ptr().cast(), bytes.len());
+        let to = buf.contents().as_ptr().cast::<u8>().add(at);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
     }
 }
 

@@ -70,9 +70,9 @@ impl Layer {
             _ => None,
         };
         MoePackedQ4 {
-            gate: &self.weights,
-            up: &self.weights,
-            down: &self.weights,
+            gate: self.weights[..].into(),
+            up: self.weights[..].into(),
+            down: self.weights[..].into(),
             gate_stride: stride,
             up_stride: stride,
             down_stride: stride,
@@ -123,7 +123,7 @@ fn run(l: &Layer, plane: Plane, path: IdPath, x: &[f32], ids: &[i32], top_k: usi
     let slots = IdSlots {
         n_tokens,
         top_k,
-        ids: &ids_buf,
+        ids: IdsBinding::whole(&ids_buf),
         tiles: &tiles,
         lists: &lists,
     };

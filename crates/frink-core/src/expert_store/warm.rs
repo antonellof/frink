@@ -7,9 +7,8 @@
 //! readers a miss needs. One starts only while the reader pool has
 //! nothing to do, one at a time, so at most one is on the disk when a
 //! step's reads arrive. And what they read is placed only in room no
-//! expert holds ([`Admission::Vacant`]), without waiting for a slab a GPU
-//! launch is reading; a step that wants the expert being read reads it
-//! itself.
+//! expert holds ([`Admission::Vacant`]), which a GPU launch in flight does
+//! not read; a step that wants the expert being read reads it itself.
 //!
 //! A warmed expert is one more resident entry. It changes which reads a
 //! run makes, never which experts it runs.
@@ -23,7 +22,7 @@ use super::readers::ReadPool;
 use super::{Admission, ExpertKey, ExpertSource, ExpertStore, Placement, Storage};
 
 /// How long the warmer sleeps before it looks again whether the readers
-/// have gone idle, or the slab has been handed back.
+/// have gone idle.
 const PAUSE: Duration = Duration::from_millis(1);
 
 impl<S: ExpertSource> ExpertStore<S> {
@@ -60,8 +59,7 @@ impl<S: ExpertSource> ExpertStore<S> {
         self.pool.get().is_none_or(ReadPool::is_idle)
     }
 
-    /// Places warmed bytes, or hands them back when the slab is lent or
-    /// no slot is empty.
+    /// Places warmed bytes, or hands them back when no slot is empty.
     fn place_warmed(&self, key: ExpertKey, data: Vec<u8>) -> Result<(), Vec<u8>> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if inner.entries.contains_key(&key) {

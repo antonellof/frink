@@ -325,7 +325,7 @@ pub fn launch_moe_prefill_q4_0(
         let slots = IdSlots {
             n_tokens,
             top_k,
-            ids: &ids_buf,
+            ids: IdsBinding::whole(&ids_buf),
             tiles: mm_id_tpe_buf,
             lists: mm_id_ids_buf,
         };
@@ -371,7 +371,7 @@ pub fn launch_moe_prefill_q4_0(
                 &encoder,
                 device,
                 expert_out_buf,
-                &route_buf,
+                crate::bind::At::of(&route_buf),
                 out_buf,
                 hidden as u32,
                 top_k as u32,

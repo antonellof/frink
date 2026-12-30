@@ -69,7 +69,7 @@ pub(crate) struct IdSlots<'a> {
     pub(crate) n_tokens: usize,
     pub(crate) top_k: usize,
     /// Plane index of each slot's expert, `[n_tokens, top_k]`.
-    pub(crate) ids: &'a Buf,
+    pub(crate) ids: IdsBinding<'a>,
     /// map0's tile descriptors and slot lists. Read by the GEMM only.
     pub(crate) tiles: &'a Buf,
     pub(crate) lists: &'a Buf,
@@ -211,7 +211,7 @@ pub(crate) fn encode_id_product(
             )
         }
         Feed::PerSlot(x) => {
-            let ids = IdsBinding::whole(slots.ids);
+            let ids = slots.ids;
             let blocks = moe_row_blocks(row_bytes, kind)?;
             if x_per_slot {
                 encode_moe_down_id(
@@ -253,7 +253,7 @@ pub(crate) fn encode_id_product(
         }
     };
     encoded?;
-    let ids = IdsBinding::whole(slots.ids);
+    let ids = slots.ids;
     encode_slot_scales(enc, device, scales, n, rows as usize, out, ids, n_slots)
 }
 

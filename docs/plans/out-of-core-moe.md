@@ -45,7 +45,7 @@ todos:
     content: "Done: the load says how much of the model is in memory, how much is read from disk, how many experts the cache holds, and that it is slower (`expert_fit::StreamingPlan`). Remaining: an expected tok/s range from this host's own curve, once there is one, and `--strict-budget` over it."
     status: pending
   - id: deepseek4-is-not-the-prerequisite-and-must-not-become-one
-    content: "`deepseek4` runs on its own engine through this same store, held to libllama on synthetic files only (`deepseek4.md`). Build and verify everything here on MoEs with real checkpoints at hand (OLMoE, Qwen1.5-MoE) and `test_moe_fixture`."
+    content: "`deepseek4` runs on its own engine through this same store, held to libllama on synthetic files, and compared with llama.cpp on a real one (`deepseek4.md`). Build and verify everything here on MoEs with real checkpoints at hand (OLMoE, Qwen1.5-MoE) and `test_moe_fixture`."
     status: pending
   - id: no-repack-and-what-would-change-that
     content: "Stock GGUF is enough: one expert is one contiguous range per tensor, three seeks for gate, up and down. Interleave them per expert (24 reads to 8 at top-k 8) only if measurement after async reads shows seek count binding."
@@ -102,8 +102,10 @@ already ships this, kept under `.scratch/ds4`.
   binding, the same kernels a resident layer runs
   (`decoder/metal_moe_slab.rs`, `frink_metal::moe_slot_map`). Each
   launch pins what it reads first (`ExpertStore::acquire_many_with`)
-  and reads under `ExpertStore::with_slab`, which holds off every slot
-  write while the plane is lent:
+  and holds the pins until it has completed. The plane it binds is the
+  whole slab (`ExpertStore::slab`), so slots nobody has pinned are written
+  beside a launch in flight: a pinned slot is never on the free list, and
+  an expert is found in a slot only after the slot was written whole:
   - decode routes on the host (`launch_moe_decode_pre`), pins the
     top-k under the ranked policy, and runs `mul_mv_id` over the slab
     (`launch_moe_decode_experts_id`); a miss the policy refused lives
@@ -136,8 +138,7 @@ already ships this, kept under `.scratch/ds4`.
   acquire of an in-flight key takes its read over, and dropping the
   handle forgets reads nobody took. A reader only fills a heap buffer.
   The acquiring thread places the reads in key order under the store
-  lock and writes slots under the device lock `with_slab` holds, as
-  before, so admission and eviction do not depend on which read
+  lock, as before, so admission and eviction do not depend on which read
   finished first, and an in-flight read holds no slot to evict or hand
   out twice. A failed read is that acquire's `io::Error` and admits
   nothing. Prefetch bytes in flight are capped at the budget. Wired:
@@ -439,16 +440,18 @@ An expected tok/s range from this host's own curve remains.
 
 ## deepseek4 is a consumer, not a gate
 
-`deepseek4` and `deepseek41` run on a dedicated CPU engine
-([`deepseek4.md`](deepseek4.md)) whose experts go through this store.
+`deepseek4` and `deepseek41` run on a dedicated engine
+([`deepseek4.md`](deepseek4.md)) whose experts go through this store, on the
+CPU and, for `deepseek4`, on the GPU and the CPU together
+([how](deepseek4.md#experts-from-disk-on-metal)).
 `deepseek41`'s Engram table, larger than its experts, goes through no cache:
 each row a token names is one positional read by the store's own reader.
 `nemochonk` ([`nemochonk.md`](nemochonk.md)) runs on a second one, its
 experts through this store too, and `qwen4exp`
 ([`qwen4exp.md`](qwen4exp.md)) on a third, its n-gram table read as
 `deepseek41`'s is, and `glm5-next` ([`glm5-next.md`](glm5-next.md)) on a
-fourth. Mistral 5 Nano has streamed from its real file; no real
-checkpoint of the others has been run, and `FRINK_EXPERT_GATE_AHEAD=1` is
+fourth. Mistral 5 Nano and DeepSeek-V4-Flash have streamed from their real
+files; no real checkpoint of the others has been run, and `FRINK_EXPERT_GATE_AHEAD=1` is
 refused on all of them. Build and verify
 everything on MoEs that load from real files (OLMoE Q4_0, Qwen1.5-MoE)
 and `test_moe_fixture`.

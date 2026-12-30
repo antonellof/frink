@@ -22,6 +22,10 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("glm5_next_int_dot", "loads through common::glm5_next"),
     ("forward_enters_the_pool_once", "counts pool entries"),
     ("gemma2_metal_quality_gate", "a real checkpoint on Metal"),
+    (
+        "deepseek4_metal_streamed",
+        "libllama's Metal build, at its default configuration",
+    ),
     ("gemma4_real_contract", "a real checkpoint at the defaults"),
     ("gptoss_metal_stack", "Metal"),
     ("gptoss_mxfp4_metal", "Metal"),

@@ -14,6 +14,7 @@ use crate::config::ModelConfig;
 use super::embd_rows::BatchRows;
 use super::metal_moe_slab::{LayerPins, StackSlab};
 use super::{Decoder, ExpertBacking, LayerWeights};
+use frink_metal::gpu::ExpertsAt;
 
 impl Decoder {
     /// Dense layer eligible for the one-CB `mul_mm_sg` prefill stack.
@@ -82,11 +83,11 @@ impl Decoder {
             return None;
         }
         let router = layer.moe.router.f32_rows()?;
-        let (packed, expert_slots) = match (&layer.moe.experts, slab) {
-            (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, None),
+        let (packed, experts_at) = match (&layer.moe.experts, slab) {
+            (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, ExpertsAt::Index),
             (ExpertBacking::Stored { .. }, Some(slab)) => {
                 let (packed, map) = Self::stack_planes(layer, slab)?;
-                (packed, Some(map))
+                (packed, ExpertsAt::Slots(map))
             }
             (ExpertBacking::Stored { .. }, None) => return None,
         };
@@ -104,7 +105,7 @@ impl Decoder {
             clamp: None,
             packed,
             oai,
-            expert_slots,
+            experts_at,
             report: None,
         };
         moe.is_supported().then_some(moe)
@@ -292,10 +293,7 @@ impl Decoder {
             )
         };
         let h_out = match self.expert_store() {
-            // Under the slab lend: no slot is written while it runs.
-            Some(store) if pins.iter().any(Option::is_some) => {
-                store.with_slab(|view| launch(Some(&view)))??
-            }
+            Some(store) if pins.iter().any(Option::is_some) => launch(Some(&store.slab()?))?,
             _ => launch(None)?,
         };
         self.note_stack_streamed(&pins);

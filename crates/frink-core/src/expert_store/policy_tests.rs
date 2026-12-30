@@ -235,7 +235,7 @@ fn a_required_admission_evicts_a_hotter_unpinned_expert_but_never_a_pinned_one()
     assert_eq!(required[0].bytes(), expected_bytes(cold, 32));
 }
 
-/// The slab lent as one range puts every admitted lease at
+/// The slab seen as one range puts every admitted lease at
 /// `slot * slot_bytes`, holding that lease's own bytes: the address a
 /// packed kernel computes as `plane + slot * stride` is the expert the
 /// lease names. A heap-mode store has no slab to lend.
@@ -247,20 +247,17 @@ fn the_slab_view_finds_each_lease_at_its_slot() {
     let s = slot_store(40, 4, 48);
     let keys = [key(2, 5), key(0, 1), key(7, 7)];
     let leases = s.acquire_many_with(&keys, Admission::Required).unwrap();
-    s.with_slab(|view| {
-        assert_eq!(view.slot_bytes, 48);
-        assert_eq!(view.bytes.len(), 4 * 48);
-        assert_eq!(view.kind, "host");
-        for (k, l) in keys.iter().zip(&leases) {
-            let at = l.slot().expect("admitted") as usize * view.slot_bytes;
-            assert_eq!(
-                &view.bytes[at..at + 40],
-                &expected_bytes(*k, 40)[..],
-                "{k:?}"
-            );
-        }
-    })
-    .expect("a slot store lends its slab");
+    let view = s.slab().expect("a slot store has a slab");
+    assert_eq!((view.slot_bytes, view.slots()), (48, 4));
+    assert_eq!(view.kind, "host");
+    for (k, l) in keys.iter().zip(&leases) {
+        let at = l.slot().expect("admitted") as usize * view.slot_bytes;
+        let (start, len) = view.from(at).expect("inside");
+        assert_eq!(start.as_ptr().cast_const(), l.bytes().as_ptr(), "{k:?}");
+        assert_eq!(len, 4 * 48 - at);
+        assert_eq!(l.bytes(), &expected_bytes(*k, 40)[..], "{k:?}");
+    }
+    assert!(view.from(4 * 48).is_none());
     let heap = ExpertStore::new(PatternSource { len: 8 }, 64);
-    assert!(heap.with_slab(|_| ()).is_none());
+    assert!(heap.slab().is_none());
 }

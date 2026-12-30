@@ -26,7 +26,8 @@ supported stops at load with the reason.
 | Microsoft | Phi-1.5, Phi-2, Phi-3, Phi-3.5-MoE, Phi-4-mini | `phi2`, `phi3`, `phimoe` |
 | | BitNet | `bitnet` |
 | DeepSeek | V1, V2, V3, R1 | `deepseek`, `deepseek2` |
-| | V4, V4.1 (CPU only) | `deepseek4`, `deepseek41` |
+| | V4 (CPU and Metal) | `deepseek4` |
+| | V4.1 (CPU only) | `deepseek41` |
 | OpenAI | gpt-oss, GPT-2 | `gpt-oss`, `gpt2` |
 | Z.ai | ChatGLM, GLM-4, GLM-4.5, GLM-4.6 | `chatglm`, `glm4`, `glm4moe` |
 | | GLM-5.3-Flash (CPU and Metal) | `glm5-next` |
