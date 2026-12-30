@@ -211,7 +211,7 @@ async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
         let served = serve(loaded);
         assert_eq!(served.name(), model_name);
         // What `/metrics` reads.
-        assert_eq!(served.expert_store_stats().is_some(), budget.is_some());
+        assert_eq!(served.expert_map().store.is_some(), budget.is_some());
         let state = Arc::new(test_state(
             served,
             ResponseCache::new(4, Duration::from_secs(60)),
@@ -316,7 +316,7 @@ async fn a_failed_batch_fails_its_request<E: frink_models::Engine>(
     }
 }
 
-fn undrafted(loaded: model::EngineLoaded<frink_models::Qwen4expEngine>) -> Model {
+pub(crate) fn undrafted(loaded: model::EngineLoaded<frink_models::Qwen4expEngine>) -> Model {
     let draft = None;
     Model::Qwen4exp(Qwen4expModel {
         loaded,

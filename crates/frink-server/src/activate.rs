@@ -439,6 +439,7 @@ pub(crate) fn build_app_state(
         footprint: Mutex::new(crate::policy::footprint::ProbeCache::new(FOOTPRINT_TTL_MS)),
         started_unix: unix_now(),
         slot_records: slots::SlotRecords::default(),
+        expert_watchers: Default::default(),
         // `run` sets the server's, read before the model loads.
         api_keys: None,
     }

@@ -668,6 +668,7 @@ fn make_weights() -> KimiDecoderWeights {
         })),
         post_attention_layernorm_weight: L1_POST_ATTN_LAYERNORM_W.to_vec(),
         ffn: KimiLayerFfn::Moe(Box::new(KimiLatentMoeWeights {
+            routed: crate::routing_counts::RoutingCounts::for_onlookers(N_EXPERTS),
             router_weight: wm(&MOE_ROUTER_WEIGHT, N_EXPERTS, HIDDEN_DIM),
             e_score_correction_bias: MOE_BIAS.to_vec(),
             down_proj: wm(&MOE_DOWN_PROJ, MOE_HIDDEN_DIM, HIDDEN_DIM),

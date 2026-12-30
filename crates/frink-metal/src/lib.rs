@@ -244,6 +244,8 @@ pub mod moe_oai;
 /// so the packed MoE kernels read a store's slot slab as their plane.
 #[cfg(feature = "metal")]
 pub mod moe_slot_map;
+#[cfg(feature = "metal")]
+pub mod routed_log;
 
 /// Inkling 2's decode step whole on the device: its K/V and conv state
 /// resident, one command buffer and one wait a token (#746).

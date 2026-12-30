@@ -21,6 +21,7 @@ use super::*;
 use crate::embd::EmbdKind;
 use crate::gpu::{with_moe_prefill_scratch, MoePrefillScratch};
 use crate::kernel_timing::SpanClock;
+use crate::routed_log::{Pending, Routed};
 use crate::timing::SubmitClock;
 use objc2_metal::MTLCommandBufferStatus;
 use std::time::Instant;
@@ -60,19 +61,28 @@ pub struct GreedyLayers<'a> {
     pub attn_softcap: Option<f32>,
 }
 
+/// What a step chose.
+pub struct GreedyChoice {
+    /// A token a row.
+    pub tokens: Vec<u32>,
+    /// The experts of each layer that was to report them.
+    pub routed: Vec<Routed>,
+}
+
 /// A launched step. Dropping it waits for the device.
 pub struct GreedyStep {
     cmd_buf: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     ids: Retained<ProtocolObject<dyn MTLBuffer>>,
     rows: usize,
+    routed: Vec<Pending>,
     spans: Option<SpanClock>,
     clock: Option<SubmitClock>,
     committed: Instant,
 }
 
 // SAFETY: the command buffer is committed, and waiting for it and reading
-// its status are allowed on any thread. The ids are read by the CPU only
-// after that wait, through `&mut self`.
+// its status are allowed on any thread. The ids and the routed experts are
+// read by the CPU only after that wait, through `&mut self`.
 unsafe impl Send for GreedyStep {}
 
 impl GreedyStep {
@@ -80,8 +90,9 @@ impl GreedyStep {
         self.rows
     }
 
-    /// The token chosen for each row, once the device has finished.
-    pub fn wait(mut self) -> Result<Vec<u32>, MetalError> {
+    /// The token chosen for each row and the experts used for it, once the
+    /// device has finished.
+    pub fn wait(mut self) -> Result<GreedyChoice, MetalError> {
         self.finish();
         if self.cmd_buf.status() != MTLCommandBufferStatus::Completed {
             let why = self
@@ -90,7 +101,10 @@ impl GreedyStep {
                 .map_or_else(String::new, |e| e.localizedDescription().to_string());
             return Err(MetalError::NotCompleted(why));
         }
-        Ok(crate::host_copy::read::<u32>(&self.ids, self.rows))
+        Ok(GreedyChoice {
+            tokens: crate::host_copy::read::<u32>(&self.ids, self.rows),
+            routed: self.routed.iter().map(Pending::read).collect(),
+        })
     }
 
     fn finish(&mut self) {
@@ -267,6 +281,12 @@ pub unsafe fn launch_greedy_step(
     // An encoder must be ended before it is let go, committed or not.
     encoder.endEncoding();
     encoded?;
+    // The step's from here on: the caller's log may go before it finishes.
+    let routed = run.layers.iter().filter_map(|l| match &l.ffn {
+        PrefillFfnMetal::Moe(moe) => moe.report,
+        PrefillFfnMetal::Dense { .. } => None,
+    });
+    let routed = routed.flat_map(|slot| slot.take_log()).collect();
     let committed = Instant::now();
     cmd_buf.commit();
     for lane in lanes.iter_mut() {
@@ -276,6 +296,7 @@ pub unsafe fn launch_greedy_step(
         cmd_buf,
         ids,
         rows: batch,
+        routed,
         spans: Some(spans),
         clock: Some(clock),
         committed,

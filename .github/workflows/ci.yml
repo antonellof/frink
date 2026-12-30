@@ -219,7 +219,7 @@ jobs:
       - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages --test expert_profile -- --ignored
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
-      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps --test metal_routing_watch -- --ignored
       # The batch's lanes over a quantized KV store, which is read back
       # through one scratch and picked once per process.
       - run: |
@@ -229,7 +229,7 @@ jobs:
       # The delta net's kernels, the fused layers and the state-space
       # prefill against the host's code. These are unit tests of the
       # library, which no `--test` list above reaches (#927).
-      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill inkling2::metal gemma4_metal metal_kv
+      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill inkling2::metal gemma4_metal metal_kv routed_report
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # Steps launched before the last one's tokens are read (#1083).
       - run: cargo test -p frink-server --features metal --lib batch::tests::ahead -- --ignored

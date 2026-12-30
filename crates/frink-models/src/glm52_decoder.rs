@@ -78,6 +78,8 @@ pub struct Glm52MoeFfnWeights {
     pub e_score_correction_bias: Option<Vec<f32>>,
     pub experts: Vec<ExpertWeights>,
     pub shared_expert: ExpertWeights,
+    /// What the router chose, while somebody watches.
+    pub routed: std::sync::Arc<crate::routing_counts::RoutingCounts>,
 }
 
 pub enum Glm52LayerFfn {
@@ -156,6 +158,7 @@ fn moe_ffn_forward(weights: &Glm52MoeFfnWeights, cfg: &Glm52DecoderConfig, x: &[
         cfg.expert_weights_norm,
         cfg.expert_weights_scale,
     );
+    weights.routed.observe_if_watched(&decision.expert_ids);
     let routed_outputs: Vec<(Vec<f32>, f32)> = decision
         .expert_ids
         .iter()
@@ -362,6 +365,7 @@ mod tests {
             attn: make_attn_weights(300, false),
             ffn_norm_weight: vec![1.0; HIDDEN_DIM],
             ffn: Glm52LayerFfn::Moe(Box::new(Glm52MoeFfnWeights {
+                routed: crate::routing_counts::RoutingCounts::for_onlookers(N_EXPERTS),
                 router_weight: wm(synth(400, N_EXPERTS * HIDDEN_DIM), N_EXPERTS, HIDDEN_DIM),
                 e_score_correction_bias: Some(vec![0.0; N_EXPERTS]),
                 experts: (0..N_EXPERTS).map(|e| expert(500 + e * 10)).collect(),

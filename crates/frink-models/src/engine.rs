@@ -37,8 +37,10 @@ use frink_core::cache::KvCache;
 use frink_core::weight_matrix::WeightMatrix;
 
 mod entry;
+pub mod experts;
 
 pub use entry::Engine;
+pub use experts::{ExpertMap, Placement, RoutedLayer};
 
 /// The shared pool-entry assertion each engine's own tests call, and the
 /// probe for whether promotion happens in this process at all. See
@@ -55,6 +57,17 @@ impl Engine for Decoder {
 
     fn vocab_size(&self) -> usize {
         self.config.vocab_size
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let layers = self.layers.iter().map(|l| Some(&l.moe));
+        ExpertMap::of(
+            layers,
+            Placement {
+                on_cpu: self.placement_notice(),
+                ..Placement::whole()
+            },
+        )
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {
@@ -98,6 +111,10 @@ impl Engine for KimiEngine {
         self.weights.output_head.rows()
     }
 
+    fn expert_map(&self) -> ExpertMap {
+        self.weights.expert_map(&self.cfg.moe)
+    }
+
     fn forward_token_on_worker(
         &self,
         token_id: usize,
@@ -133,6 +150,20 @@ impl Engine for Glm52Engine {
 
     fn vocab_size(&self) -> usize {
         self.weights.output_head.rows()
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let mut map = ExpertMap::none(Placement::products());
+        for (block, l) in self.weights.layers.iter().enumerate() {
+            if let crate::glm52_decoder::Glm52LayerFfn::Moe(m) = &l.ffn {
+                map.layers.push(RoutedLayer {
+                    block,
+                    used: self.cfg.n_experts_active,
+                    counts: std::sync::Arc::clone(&m.routed),
+                });
+            }
+        }
+        map
     }
 
     fn forward_token_on_worker(
@@ -202,6 +233,8 @@ pub struct MlaMoeFfn {
     pub shared_expert: frink_moe::ExpertWeights,
     /// Optional aux-loss-free bias (`blk.N.exp_probs_b.bias`).
     pub exp_probs_bias: Option<Vec<f32>>,
+    /// What the router chose, while somebody watches.
+    pub routed: std::sync::Arc<crate::routing_counts::RoutingCounts>,
 }
 
 pub enum MlaLayerFfn {
@@ -255,6 +288,7 @@ impl MlaEngine {
             moe.norm_topk_prob,
             moe.expert_weights_scale,
         );
+        ffn.routed.observe_if_watched(&decision.expert_ids);
         let routed: Vec<(Vec<f32>, f32)> = decision
             .expert_ids
             .iter()
@@ -275,6 +309,20 @@ impl Engine for MlaEngine {
 
     fn vocab_size(&self) -> usize {
         self.output_head.rows()
+    }
+
+    fn expert_map(&self) -> ExpertMap {
+        let mut map = ExpertMap::none(Placement::products());
+        for (block, l) in self.layers.iter().enumerate() {
+            if let (MlaLayerFfn::Moe(m), Some(moe)) = (&l.ffn, &self.moe) {
+                map.layers.push(RoutedLayer {
+                    block,
+                    used: moe.n_experts_active,
+                    counts: std::sync::Arc::clone(&m.routed),
+                });
+            }
+        }
+        map
     }
 
     fn forward_token_on_worker(
