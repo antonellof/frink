@@ -26,6 +26,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
   memory files are loaded, and commands get the listed variables only. It needs a
   context of more than 24,000 tokens (#1113).
+- A coding-agent session with `codex` is refused with the reason: Codex types into an open
+  terminal without asking first. `frink start codex` runs it in a terminal (#1113).
 - EmbeddingGemma (`gemma-embedding`) and EmbeddingGemma 2 (`gemma-embedding2`, text)
   are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
   and its dense layers. On Metal the second one's attention stays on the CPU. Held to
