@@ -83,28 +83,9 @@ pub(crate) fn contiguous_plane<'a>(
 #[cfg(feature = "metal")]
 pub(crate) fn metal_packed_kind(kind: QuantKind) -> Option<&'static str> {
     let kind_str = match kind {
-        QuantKind::Q4_0 => "Q4_0",
-        QuantKind::Q5_0 => "Q5_0",
-        QuantKind::Q4K => "Q4_K",
-        QuantKind::Q5K => "Q5_K",
-        QuantKind::Q6K => "Q6_K",
-        QuantKind::Q8_0 => "Q8_0",
-        QuantKind::IQ4XS => "IQ4_XS",
-        QuantKind::Q2K => "Q2_K",
-        QuantKind::Q3K => "Q3_K",
-        QuantKind::IQ4NL => "IQ4_NL",
-        QuantKind::Mxfp4Gguf => "MXFP4",
-        QuantKind::IQ2XXS => "IQ2_XXS",
-        QuantKind::IQ2XS => "IQ2_XS",
-        QuantKind::IQ2S => "IQ2_S",
-        QuantKind::IQ3XXS => "IQ3_XXS",
-        QuantKind::IQ3S => "IQ3_S",
-        QuantKind::IQ1S => "IQ1_S",
-        QuantKind::IQ1M => "IQ1_M",
-        QuantKind::Q4_1 => "Q4_1",
-        QuantKind::Q5_1 => "Q5_1",
-        QuantKind::Tq1_0 => "TQ1_0",
-        _ => return None,
+        // No `mul_mm_id` or `mul_mv_id` kernel.
+        QuantKind::Ptq1_0 => return None,
+        k => k.metal_kind_name()?,
     };
     frink_metal::gpu::mul_mm_sg_meta(kind_str)?;
     Some(kind_str)

@@ -2,7 +2,7 @@
 
 Matvecs and a prefill GEMM on any Vulkan device (#409): every K-quant and legacy
 kind, every IQ kind, MXFP4, TQ1_0 and PTQ1_0, written in GLSL and
-committed as SPIR-V; `docs/KERNELS.md` is the list. The codebook
+committed as SPIR-V; `docs/KERNELS.md` is the list (Q1_0, Q2_0 and TQ2_0 are not on it). The codebook
 kinds read their grids from one buffer filled from
 `frink_quant::iq_tables`. Each matvec is also compiled as its
 embedding gather (`runtime::gather`). Weights are uploaded once

@@ -26,6 +26,8 @@ pub use encode::q6_k::{encode_block_q6_k, encode_row_q6_k, probe_q6_k_group};
 pub use encode::{encode_block_q8_0, encode_row_q8_0};
 
 pub mod iq4_xs_q8;
+/// ggml's one- and two-bit formats, `Q1_0`, `Q2_0` and `TQ2_0`.
+pub mod low_bit;
 /// The base-3 trit formats, ggml's `TQ1_0` and PrismML's `PTQ1_0`.
 pub mod ternary;
 pub use iq4_xs_q8::{dot_iq4_xs_q8_k, dot_iq4_xs_q8_k_scalar};
@@ -35,7 +37,8 @@ pub use iq_q8k::{
     dot_iq1_m_q8_k, dot_iq1_m_q8_k_scalar, dot_iq1_s_q8_k, dot_iq1_s_q8_k_scalar, dot_iq2_s_q8_k,
     dot_iq2_s_q8_k_scalar, dot_iq2_xs_q8_k, dot_iq2_xs_q8_k_scalar, dot_iq2_xxs_q8_k,
     dot_iq2_xxs_q8_k_scalar, dot_iq3_s_q8_k, dot_iq3_s_q8_k_scalar, dot_iq3_xxs_q8_k,
-    dot_iq3_xxs_q8_k_scalar, dot_tq1_0_q8_k, dot_tq1_0_q8_k_scalar,
+    dot_iq3_xxs_q8_k_scalar, dot_tq1_0_q8_k, dot_tq1_0_q8_k_scalar, dot_tq2_0_q8_k,
+    dot_tq2_0_q8_k_scalar,
 };
 pub mod ggml_q8_0_mul_mat;
 #[cfg(test)]

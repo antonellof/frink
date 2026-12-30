@@ -1,5 +1,5 @@
 //! A MoE model with Q2_K, Q3_K, IQ4_NL, MXFP4, Q5_K, Q6_K, IQ4_XS,
-//! IQ1/IQ2/IQ3, Q4_1, Q5_1 or TQ1_0 experts runs its experts through Metal's fused id
+//! IQ1/IQ2/IQ3, Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 or TQ2_0 experts runs its experts through Metal's fused id
 //! kernels, and
 //! answers as the CPU does (#405, #448). A pack in a kind with no id
 //! kernel falls back to one matvec per expert instead of failing.
@@ -53,7 +53,7 @@ const CHILD: &str = "FRINK_MOE_ID_KINDS_CHILD";
 
 /// The kinds under test.
 #[cfg_attr(not(feature = "metal"), allow(dead_code))]
-const KINDS: [GgmlType; 17] = [
+const KINDS: [GgmlType; 20] = [
     GgmlType::Q2K,
     GgmlType::Q3K,
     GgmlType::IQ4NL,
@@ -71,6 +71,9 @@ const KINDS: [GgmlType; 17] = [
     GgmlType::Q4_1,
     GgmlType::Q5_1,
     GgmlType::TQ1_0,
+    GgmlType::Q1_0,
+    GgmlType::Q2_0,
+    GgmlType::TQ2_0,
 ];
 
 /// The IQ4_NL, IQ4_XS and MXFP4 fixture encoders pack the weights

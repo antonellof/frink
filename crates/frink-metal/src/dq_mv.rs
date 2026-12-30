@@ -1,4 +1,4 @@
-//! Q4_1, Q5_1 and TQ1_0 on Metal: the decode matvec built on each
+//! Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0 on Metal: the decode matvec built on each
 //! kind's GEMM dequant functor, so the functor is the kind's only
 //! dequant (#405).
 //!
@@ -11,6 +11,9 @@
 //!   2-byte aligned here.
 //! - `TQ1_0Dequant` is `crate::ternary`'s, beside PTQ1_0's, sharing its
 //!   trit decode.
+//! - `Q1_0Dequant`, `Q2_0Dequant` and `TQ2_0Dequant` (below) are
+//!   ggml-metal's `dequantize_q1_0`, `dequantize_q2_0` and
+//!   `dequantize_tq2_0`: `code * d`, exact in f32 and in half.
 //!
 //! The functor is what the simdgroup GEMM (f32 and f16 activations),
 //! `mul_mm_id` and the embedding gather instantiate (through
@@ -34,7 +37,7 @@
 
 use crate::gen_kinds::gen_launchers;
 
-/// The Q4_1 and Q5_1 functors, spliced into the GEMM translation unit
+/// Every functor of the family but TQ1_0's, spliced into the GEMM translation unit
 /// and prepended to the matvec unit.
 pub(crate) const DQ_FUNCTORS_MSL: &str = r#"
 // llama `dequantize_q4_1`. GGUF: half d, half m, 16 bytes of 32 nibbles.
@@ -94,6 +97,49 @@ struct Q5_1Dequant {
             const int x1 = int((((w >> 8) & mask) >> x_mv) | xh_1);
             reg[i / 2][2 * (i % 2) + 0] = d * float(x0) + m;
             reg[i / 2][2 * (i % 2) + 1] = d * float(x1) + m;
+        }
+    }
+};
+
+// ggml `Q1_0` (`half d; uchar qs[16]`, 128 weights): sub-block `il` is
+// two bytes of signs, lowest bit first.
+struct Q1_0Dequant {
+    static constexpr constant short NL = 8;
+    static constexpr constant short BLOCK_BYTES = 18;
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        const float d = float(*(device const half*)(xb));
+        const ushort bits = ushort(xb[2 + 2 * il]) | (ushort(xb[3 + 2 * il]) << 8);
+        for (short i = 0; i < 16; ++i) {
+            reg[i / 4][i % 4] = ((bits >> i) & 1) ? d : -d;
+        }
+    }
+};
+
+// ggml `Q2_0` (`half d; uchar qs[16]`, 64 weights): sub-block `il` is
+// four bytes of four codes, `code - 1` the integer.
+struct Q2_0Dequant {
+    static constexpr constant short NL = 4;
+    static constexpr constant short BLOCK_BYTES = 18;
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        const float d = float(*(device const half*)(xb));
+        for (short i = 0; i < 16; ++i) {
+            const uchar b = xb[2 + 4 * il + i / 4];
+            reg[i / 4][i % 4] = d * float(short((b >> (2 * (i % 4))) & 3) - 1);
+        }
+    }
+};
+
+// ggml `TQ2_0` (`uchar qs[64]; half d`, 256 weights): bit pair `l` of
+// a half's 32 bytes is that half's elements 32l..32l + 32.
+struct TQ2_0Dequant {
+    static constexpr constant short NL = 16;
+    static constexpr constant short BLOCK_BYTES = 66;
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        const float d = float(*(device const half*)(xb + 64));
+        device const uchar* qs = xb + 32 * (il / 8) + 16 * (il % 2);
+        const short shift = 2 * ((il / 2) % 4);
+        for (short i = 0; i < 16; ++i) {
+            reg[i / 4][i % 4] = d * float(short((qs[i] >> shift) & 3) - 1);
         }
     }
 };
@@ -195,6 +241,9 @@ gen_launchers! {
     "Q4_1", launch_q4_1_matvec, launch_q4_1_mul_mm_sg;
     "Q5_1", launch_q5_1_matvec, launch_q5_1_mul_mm_sg;
     "TQ1_0", launch_tq1_0_matvec, launch_tq1_0_mul_mm_sg;
+    "Q1_0", launch_q1_0_matvec, launch_q1_0_mul_mm_sg;
+    "Q2_0", launch_q2_0_matvec, launch_q2_0_mul_mm_sg;
+    "TQ2_0", launch_tq2_0_matvec, launch_tq2_0_mul_mm_sg;
 }
 
 /// Test blocks of `name`: random quant bytes with each `half` field
@@ -214,6 +263,8 @@ pub(crate) fn test_blocks(name: &str, seed: u32, n_blocks: usize) -> Vec<u8> {
                 w[at..at + 2].copy_from_slice(&h(d));
                 w[at + 2..at + 4].copy_from_slice(&h(-d * (4.0 + (b % 5) as f32)));
             }
+            "Q1_0" | "Q2_0" => w[at..at + 2].copy_from_slice(&h(d)),
+            "TQ2_0" => w[at + 64..at + 66].copy_from_slice(&h(d)),
             "TQ1_0" => w[at + 52..at + 54].copy_from_slice(&h(d)),
             other => panic!("{other}"),
         }

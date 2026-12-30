@@ -106,6 +106,9 @@ fn cpu_dequant(kind: EmbdKind, bytes: &[u8]) -> Vec<f32> {
         EmbdKind::Q4_1 => q::dequant_q4_1(bytes),
         EmbdKind::Q5_1 => q::dequant_q5_1(bytes),
         EmbdKind::Tq1_0 => q::ternary::dequant_trits(bytes, q::ternary::TQ1_0),
+        EmbdKind::Q1_0 => q::low_bit::dequant_codes(bytes, q::low_bit::LowBit::Q1_0),
+        EmbdKind::Q2_0 => q::low_bit::dequant_codes(bytes, q::low_bit::LowBit::Q2_0),
+        EmbdKind::Tq2_0 => q::low_bit::dequant_codes(bytes, q::low_bit::LowBit::Tq2_0),
     }
     .expect("whole blocks")
 }

@@ -172,7 +172,7 @@ pub trait BackendDispatch: BackendCaps {
     /// crate is not a dependency and these function pointers do not
     /// exist. So the agreement is a test —
     /// `every_kind_a_compiled_backend_claims_can_actually_be_launched`,
-    /// over every backend and all 23 kinds — rather than the
+    /// over every backend and every kind — rather than the
     /// `debug_assert!` that used to guard it, which fired only for
     /// kinds a run actually reached and only in debug.
     ///
@@ -232,7 +232,10 @@ fn metal_matvec_launch(kind: QuantKind) -> Option<MetalMatvecLaunchFn> {
         QuantKind::Q4_1 => Some(frink_metal::dq_mv::launch_q4_1_matvec),
         QuantKind::Q5_1 => Some(frink_metal::dq_mv::launch_q5_1_matvec),
         QuantKind::Tq1_0 => Some(frink_metal::dq_mv::launch_tq1_0_matvec),
-        _ => None,
+        QuantKind::Q1_0 => Some(frink_metal::dq_mv::launch_q1_0_matvec),
+        QuantKind::Q2_0 => Some(frink_metal::dq_mv::launch_q2_0_matvec),
+        QuantKind::Tq2_0 => Some(frink_metal::dq_mv::launch_tq2_0_matvec),
+        QuantKind::Q8_1 => None,
     }
 }
 
@@ -268,7 +271,7 @@ pub(crate) fn cuda_matvec_launch(kind: QuantKind) -> Option<CudaMatvecLaunchFn> 
         QuantKind::IQ3S => Some(frink_cuda::gpu::launch_iq3_s_matvec),
         QuantKind::IQ1S => Some(frink_cuda::gpu::launch_iq1_s_matvec),
         QuantKind::IQ1M => Some(frink_cuda::gpu::launch_iq1_m_matvec),
-        _ => None,
+        QuantKind::Q8_1 | QuantKind::Q1_0 | QuantKind::Q2_0 | QuantKind::Tq2_0 => None,
     }
 }
 
@@ -302,7 +305,7 @@ fn vulkan_matvec_launch(kind: QuantKind) -> Option<VulkanMatvecLaunchFn> {
         QuantKind::IQ3S => Some(d::iq3_s_matvec),
         QuantKind::IQ1S => Some(d::iq1_s_matvec),
         QuantKind::IQ1M => Some(d::iq1_m_matvec),
-        _ => None,
+        QuantKind::Q8_1 | QuantKind::Q1_0 | QuantKind::Q2_0 | QuantKind::Tq2_0 => None,
     }
 }
 
@@ -357,81 +360,16 @@ impl BackendCaps for Metal {
     /// benchmark row 13.7x behind. Every Metal-kind question now routes
     /// through here.
     fn matvec_kernel(kind: QuantKind) -> Option<&'static str> {
-        match kind {
-            QuantKind::Q8_0
-            | QuantKind::Q4_0
-            | QuantKind::Q5_0
-            | QuantKind::Q4K
-            | QuantKind::Q5K
-            | QuantKind::Q6K
-            | QuantKind::IQ4XS
-            | QuantKind::Ptq1_0
-            | QuantKind::Q2K
-            | QuantKind::Q3K
-            | QuantKind::IQ4NL
-            | QuantKind::Mxfp4Gguf
-            | QuantKind::IQ2XXS
-            | QuantKind::IQ2XS
-            | QuantKind::IQ2S
-            | QuantKind::IQ3XXS
-            | QuantKind::IQ3S
-            | QuantKind::IQ1S
-            | QuantKind::IQ1M
-            | QuantKind::Q4_1
-            | QuantKind::Q5_1
-            | QuantKind::Tq1_0 => Some(kind.name()),
-            _ => None,
-        }
+        kind.metal_kind_name()
     }
 
     /// The `*_mul_mm_sg` simdgroup GEMMs.
     ///
-    /// The invariant that this set equals [`Metal::matvec_kernel`]'s is
-    /// asserted by a test, so adding a matvec kernel without a GEMM
-    /// fails the suite instead of a benchmark.
+    /// Exactly [`Metal::matvec_kernel`]'s kinds, and a test holds the
+    /// claim to `frink_metal::gpu::mul_mm_sg_meta`, so adding a matvec
+    /// kernel without a GEMM fails the suite instead of a benchmark.
     fn gemm_supported(kind: QuantKind) -> bool {
-        // Q5_0 JOINED 2026-09-01, and the two-year-old comment this
-        // replaced named the exact condition: "the honest close is a
-        // `q5_0_matvec` plus a Q5_0 row in the bench suite, not a sixth
-        // entry in this list."
-        //
-        // The matvec now exists (`Q5_0_MATVEC_KERNEL_SRC`), so the split
-        // this list was protecting against is gone: Q5_0 was already
-        // getting GPU prefill through `mul_mm_sg_launch` and `mapped_sg`,
-        // which never consulted this table, while every decode step fell
-        // back to the CPU for want of the matvec. That is the mixed
-        // CPU/GPU path the old comment feared, and it was live rather
-        // than hypothetical.
-        //
-        // The bench row is still owed: there is no Q5_0 checkpoint in
-        // `benchmarks/suite.json`, so this path is
-        // CORRECT-BY-CONSTRUCTION and UNMEASURED.
-        // `Llama-3.2-1B-Instruct-Q5_K_M` is Q5_K, not Q5_0.
-        matches!(
-            kind,
-            QuantKind::Q8_0
-                | QuantKind::Q4_0
-                | QuantKind::Q5_0
-                | QuantKind::Q4K
-                | QuantKind::Q5K
-                | QuantKind::Q6K
-                | QuantKind::IQ4XS
-                | QuantKind::Ptq1_0
-                | QuantKind::Q2K
-                | QuantKind::Q3K
-                | QuantKind::IQ4NL
-                | QuantKind::Mxfp4Gguf
-                | QuantKind::IQ2XXS
-                | QuantKind::IQ2XS
-                | QuantKind::IQ2S
-                | QuantKind::IQ3XXS
-                | QuantKind::IQ3S
-                | QuantKind::IQ1S
-                | QuantKind::IQ1M
-                | QuantKind::Q4_1
-                | QuantKind::Q5_1
-                | QuantKind::Tq1_0
-        )
+        Self::matvec_kernel(kind).is_some()
     }
 }
 
@@ -510,14 +448,14 @@ impl BackendCaps for Vulkan {
 
     /// The kinds with a shader in `frink_vulkan::shaders`: the K-quants,
     /// the legacy 32-value kinds, the IQ kinds, MXFP4, TQ1_0 and PTQ1_0:
-    /// every weight kind, each run against its `frink_quant` scalar twin
+    /// every weight kind but Q1_0, Q2_0 and TQ2_0, each run against its `frink_quant` scalar twin
     /// on a real device.
     ///
     /// Everything else must report `None` rather than something
     /// plausible. A capability table that over-claims is how a kind ends
     /// up "supported" with no kernel behind it, which this repo has now
     /// paid for twice (IQ4_XS prefill, Q5_0 decode). The guard test
-    /// checks this against [`vulkan_matvec_launch`] for all 23 kinds.
+    /// checks this against [`vulkan_matvec_launch`] for every kind.
     fn matvec_kernel(kind: QuantKind) -> Option<&'static str> {
         frink_vulkan::shaders::matvec_shader(kind.name()).map(|s| s.kind)
     }

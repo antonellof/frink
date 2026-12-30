@@ -47,6 +47,9 @@ static const struct kind kinds[] = {
     { GGML_TYPE_Q4_1, { 0, 2 } },
     { GGML_TYPE_Q5_0, { 0, -1 } },
     { GGML_TYPE_Q5_1, { 0, 2 } },
+    { GGML_TYPE_Q1_0, { 0, -1 } },
+    { GGML_TYPE_Q2_0, { 0, -1 } },
+    { GGML_TYPE_TQ2_0, { 64, -1 } },
 };
 
 // The MoE router's product: the values are drawn, not their bytes.
@@ -249,8 +252,11 @@ int main(void) {
             run(&kinds[i], rows[r], 768, 1, false);
             run(&kinds[i], rows[r], 768, MAX_N, false);
         }
-        // An odd count of 32-element blocks, for the kinds that have it.
-        if (ggml_blck_size(kinds[i].type) == 32) run(&kinds[i], 11, 224, MAX_N, false);
+        // An odd count of blocks, for the kinds 768 has an even one of:
+        // ggml's AVX2 bodies take those of 32 and of 64 in pairs.
+        const int blck = (int) ggml_blck_size(kinds[i].type);
+        if (blck == 32) run(&kinds[i], 11, 224, MAX_N, false);
+        if (blck == 64 || blck == 128) run(&kinds[i], 11, 3 * blck, MAX_N, false);
 #if defined(__aarch64__)
         // Rows two divides and eight does not, by an even batch: with i8mm
         // ggml multiplies two rows by two columns (`nrc == 2`). Off ARM no

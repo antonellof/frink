@@ -1,4 +1,4 @@
-//! Q2_K, Q3_K, IQ1/IQ2/IQ3, Q4_1, Q5_1 and TQ1_0 models decode on Metal
+//! Q2_K, Q3_K, IQ1/IQ2/IQ3, Q4_1, Q5_1, TQ1_0, Q1_0, Q2_0 and TQ2_0 models decode on Metal
 //! as they do on the CPU (#405).
 //!
 //! The committed graph fixtures are all F32, so the Metal decode sweep
@@ -6,7 +6,7 @@
 //! writes the 512-wide synthetic llama (`common::synthetic_llama`) with
 //! every weight matrix in Q2_K, then in Q3_K, then in each of IQ2_XXS,
 //! IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ1_S and IQ1_M, then in Q4_1, Q5_1
-//! and TQ1_0, and runs the serving
+//! and TQ1_0, then in Q1_0, Q2_0 and TQ2_0, and runs the serving
 //! shape on both engines: a batched prefill (the simdgroup GEMM, 6
 //! tokens) and then [`STEPS`] single-token decodes (the matvec). The
 //! CPU runs in a child process, because a test process is pinned to
@@ -49,9 +49,12 @@ fn encode(dtype: GgmlType, cols: usize, w: &[f32]) -> Vec<u8> {
     match dtype {
         GgmlType::Q2K | GgmlType::Q3K => common::quant_encode::encode(dtype, cols, w),
         iq if common::iq_encode::KINDS.contains(&iq) => common::quant_encode::encode(iq, cols, w),
-        GgmlType::Q4_1 | GgmlType::Q5_1 | GgmlType::TQ1_0 => {
-            common::quant_encode::encode(dtype, cols, w)
-        }
+        GgmlType::Q4_1
+        | GgmlType::Q5_1
+        | GgmlType::TQ1_0
+        | GgmlType::Q1_0
+        | GgmlType::Q2_0
+        | GgmlType::TQ2_0 => common::quant_encode::encode(dtype, cols, w),
         other => panic!("this suite encodes Q2_K, Q3_K and the IQ kinds, not {other:?}"),
     }
 }
@@ -76,6 +79,7 @@ fn the_fixture_encoders_round_trip_through_the_cpu_dequant() {
         };
         (k, common::iq_encode::dequant(k), floor)
     });
+    use frink_quant::low_bit::{dequant_codes, LowBit};
     fn tq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
         frink_quant::ternary::dequant_trits(b, frink_quant::ternary::TQ1_0)
     }
@@ -86,6 +90,10 @@ fn the_fixture_encoders_round_trip_through_the_cpu_dequant() {
         (GgmlType::Q5_1, frink_quant::dequant_q5_1 as Dequant, 0.99),
         // Three levels per block of 256 on a sine: measured 0.955.
         (GgmlType::TQ1_0, tq1_0 as Dequant, 0.94),
+        // The same three levels, and the sign alone.
+        (GgmlType::TQ2_0, |b| dequant_codes(b, LowBit::Tq2_0), 0.94),
+        (GgmlType::Q2_0, |b| dequant_codes(b, LowBit::Q2_0), 0.94),
+        (GgmlType::Q1_0, |b| dequant_codes(b, LowBit::Q1_0), 0.88),
     ]
     .into_iter()
     .chain(iq)
@@ -186,6 +194,15 @@ fn metal_decode_of_q4_1_q5_1_and_tq1_0_matches_cpu() {
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
     metal::run_kinds(&[GgmlType::Q4_1, GgmlType::Q5_1, GgmlType::TQ1_0]);
+}
+
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
+fn metal_decode_of_q1_0_q2_0_and_tq2_0_matches_cpu() {
+    #[cfg(not(feature = "metal"))]
+    eprintln!("skip: built without --features metal");
+    #[cfg(feature = "metal")]
+    metal::run_kinds(&[GgmlType::Q1_0, GgmlType::Q2_0, GgmlType::TQ2_0]);
 }
 
 #[cfg(feature = "metal")]
