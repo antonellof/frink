@@ -630,8 +630,6 @@ pub fn load_deepseek4_engine(
     else {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     };
-    // Held here too, so that the expert store's slots are host memory: a
-    // sequence on the device streams no expert.
     let host = HostScope::new();
     let Header { hp, trunk, engram } = read_hparams(file, arch)?;
     note_mtp_blocks_skipped(file, &trunk);
@@ -674,7 +672,17 @@ pub fn load_deepseek4_engine(
     }
     let mut moes: Vec<Option<&mut MoeWeights>> =
         layers.iter_mut().map(|l| Some(&mut l.moe.routed)).collect();
+    // A sequence on the device reads the store's slots in place, so they are
+    // the device's memory; `deepseek41` has none there.
+    let host = match arch {
+        DEEPSEEK4_ARCH => {
+            drop(host);
+            None
+        }
+        _ => Some(host),
+    };
     routed.attach(file, &mut moes, GateAhead::Never("the DeepSeek-V4 engine"))?;
+    let host = host.unwrap_or_else(HostScope::new);
     let weights = Deepseek4Weights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
         layers,

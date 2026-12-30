@@ -164,6 +164,20 @@ impl MoeWeights {
             .then_some(first)
     }
 
+    /// A streamed layer's slab as one plane, the ids its kernels take being
+    /// slots. `None` where the slab is not one a kernel can index.
+    pub(crate) fn slab_plane(&self) -> Option<MoePackedQ4<'_>> {
+        let ExpertBacking::Stored { store, .. } = &self.experts else {
+            return None;
+        };
+        self.plane_over(&store.slab()?)
+    }
+
+    /// [`Self::slab_plane`] over other slots of the same layout.
+    pub(crate) fn plane_over<'a>(&self, slots: &SlabView<'a>) -> Option<MoePackedQ4<'a>> {
+        slab_planes_id(slots, self.slab_layout()?)
+    }
+
     /// Pins `eids` (distinct) for a launch over the slab, or `None` when
     /// any of them is not in a slot of a Metal slab after the acquire.
     /// A read failure also declines: the host path reads the same bytes
@@ -296,7 +310,7 @@ pub(super) fn chunk_by_distinct(
 }
 
 /// Distinct ids of `ids`, first-seen order.
-fn distinct(ids: &[i32]) -> Vec<usize> {
+pub(crate) fn distinct(ids: &[i32]) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     for &e in ids {
         let e = e as usize;

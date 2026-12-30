@@ -747,9 +747,9 @@ pub(crate) fn encode_ffn_tail(
     Ok(())
 }
 
-/// The FFN over `rows` rows of `slot::XN`: the dense or the shared expert
-/// into `slot::OUT`, and a routed layer's experts into `slot::MOE_OUT`.
-pub(crate) fn encode_ffn_block(
+/// The dense or the shared expert over `rows` rows of `slot::XN`, into
+/// `slot::OUT`.
+pub(crate) fn encode_glu(
     enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     f: &PrefillFfnBlock<'_>,
@@ -797,6 +797,21 @@ pub(crate) fn encode_ffn_block(
         let encoder = enc.span("pf_shared_gate")?;
         crate::gdn_moe::encode_shared_gate(encoder, device, g, b(slot::XN), b(slot::OUT), rows)?;
     }
+    Ok(())
+}
+
+/// The FFN over `rows` rows of `slot::XN`: [`encode_glu`], and a routed
+/// layer's experts into `slot::MOE_OUT`.
+pub(crate) fn encode_ffn_block(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    f: &PrefillFfnBlock<'_>,
+    sc: &crate::scratch_pool::Scratch,
+    rows: usize,
+    hidden: usize,
+) -> Result<(), MetalError> {
+    encode_glu(enc, device, f, sc, rows, hidden)?;
+    let b = |i: usize| sc.buf(i);
     let Some(r) = &f.routed else {
         return Ok(());
     };

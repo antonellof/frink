@@ -680,7 +680,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             clamp: None,
             packed,
             oai: None,
-            expert_slots: None,
+            experts_at: ExpertsAt::Index,
         };
         assert!(moe.is_supported());
 

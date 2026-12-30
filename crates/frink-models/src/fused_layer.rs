@@ -486,7 +486,7 @@ impl<'a> LayerFfnParts<'a> {
                     packed: frink_metal::gpu::MoePackedQ4 { ..r.packed },
                     oai: None,
                     // The hybrid layers' experts are resident.
-                    expert_slots: None,
+                    experts_at: frink_metal::gpu::ExpertsAt::Index,
                 };
                 if !moe.is_supported() {
                     return None;

@@ -12,6 +12,7 @@ use crate::config::ModelConfig;
 use super::embd_rows::BatchRows;
 use super::metal_moe_slab::{LayerPins, StackSlab};
 use super::{Decoder, ExpertBacking, LayerWeights};
+use frink_metal::gpu::ExpertsAt;
 
 impl Decoder {
     /// Dense layer eligible for the one-CB `mul_mm_sg` prefill stack.
@@ -79,11 +80,11 @@ impl Decoder {
             return None;
         }
         let router = layer.moe.router.f32_rows()?;
-        let (packed, expert_slots) = match (&layer.moe.experts, slab) {
-            (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, None),
+        let (packed, experts_at) = match (&layer.moe.experts, slab) {
+            (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, ExpertsAt::Index),
             (ExpertBacking::Stored { .. }, Some(slab)) => {
                 let (packed, map) = Self::stack_planes(layer, slab)?;
-                (packed, Some(map))
+                (packed, ExpertsAt::Slots(map))
             }
             (ExpertBacking::Stored { .. }, None) => return None,
         };
@@ -101,7 +102,7 @@ impl Decoder {
             clamp: None,
             packed,
             oai,
-            expert_slots,
+            experts_at,
         };
         moe.is_supported().then_some(moe)
     }

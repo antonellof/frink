@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::gdn_prefill::PrefillFfnBlock;
-use frink_metal::gpu::{MetalError, MulMmSgLaunch};
+use frink_metal::gpu::{ExpertsAt, MetalError, MoePackedQ4, MulMmSgLaunch};
 use frink_moe::{ClampForm, ExpertWeights, GluAct};
 
 use crate::decoder::{ExpertBacking, MoePackedQ4Planes, MoeWeights};
@@ -58,8 +58,9 @@ pub(crate) fn glu<'a>(w: &'a ExpertWeights, act: GluAct) -> Result<PrefillFfnBlo
 
 /// What a routed layer needs beside the engine's own tensors.
 pub(crate) struct RoutedPlan {
-    /// The experts as planes the id kernels index.
-    pub experts: MoePackedQ4Planes,
+    /// The experts as planes the id kernels index; `None` of a streamed
+    /// layer, whose plane is its store's slab.
+    experts: Option<MoePackedQ4Planes>,
     /// `ffn_gate_inp` widened when the file quantizes it: the routing
     /// kernel reads f32 rows. Quantizers leave it f32.
     router: Option<Vec<f32>>,
@@ -69,13 +70,27 @@ pub(crate) struct RoutedPlan {
 
 impl RoutedPlan {
     pub fn new(m: &MoeWeights) -> Result<Self, Refused> {
-        let ExpertBacking::Resident(experts) = &m.experts else {
-            return Err("the experts are streamed (FRINK_EXPERT_CACHE_BYTES)");
-        };
+        match &m.experts {
+            ExpertBacking::Resident(_) => Self::streamed_too(m),
+            ExpertBacking::Stored { .. } => {
+                Err("the experts are streamed (FRINK_EXPERT_CACHE_BYTES)")
+            }
+        }
+    }
+
+    /// For a run that asks a streamed layer's store what is held
+    /// ([`crate::models::deepseek4`]).
+    pub fn streamed_too(m: &MoeWeights) -> Result<Self, Refused> {
         let router = &m.router;
+        let experts = match &m.experts {
+            ExpertBacking::Stored { .. } => None,
+            ExpertBacking::Resident(experts) => Some(
+                pack_experts(experts)
+                    .ok_or("the experts are not one plane of a kind with Metal kernels")?,
+            ),
+        };
         Ok(Self {
-            experts: pack_experts(experts)
-                .ok_or("the experts are not one plane of a kind with Metal kernels")?,
+            experts,
             router: match router.f32_rows() {
                 Some(_) => None,
                 None => Some(
@@ -86,6 +101,27 @@ impl RoutedPlan {
             },
             selection_bias: m.exp_probs_bias.as_deref().map(Arc::from),
         })
+    }
+
+    /// The planes, `m` the layer this was made from.
+    pub fn planes<'a>(&'a self, m: &'a MoeWeights) -> Result<MoePackedQ4<'a>, Refused> {
+        match &self.experts {
+            Some(planes) => Ok(planes.view()),
+            None => m.slab_plane().ok_or(
+                "the streamed experts have no slot in memory the GPU shares: the cache holds \
+                 less than one, or their kind has no Metal kernel",
+            ),
+        }
+    }
+
+    /// Where the router's experts are in [`Self::planes`].
+    pub fn experts_at(&self, m: &MoeWeights) -> ExpertsAt<'static> {
+        match self.experts {
+            Some(_) => ExpertsAt::Index,
+            None => ExpertsAt::Held {
+                experts: m.n_experts(),
+            },
+        }
     }
 
     /// `ffn_gate_inp`'s rows, `m` the layer this was made from.

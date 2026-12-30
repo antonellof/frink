@@ -241,8 +241,8 @@ fn what_the_device_cannot_run_is_refused_by_name() {
     let _alone = alone();
     let mut f32_cache = load_with("deepseek4", None);
     f32_cache.kv_dtype = KvDtype::F32;
-    let streamed = load_with("deepseek4_q8", Some(16 * 1024));
-    for (engine, why) in [(&f32_cache, "not f16"), (&streamed, "streamed")] {
+    let no_slot = load_with("deepseek4_q8", Some(1024));
+    for (engine, why) in [(&f32_cache, "not f16"), (&no_slot, "less than one")] {
         let refusal = engine.device_refusal().expect("refused");
         assert!(refusal.contains(why), "{refusal}");
         let before = metal_encode_stats().dispatches;

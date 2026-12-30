@@ -101,21 +101,33 @@ pub struct PrefillMoeMetal<'a> {
     /// gpt-oss's router bias, expert biases and clamped SwiGLU; `None`
     /// is the plain SwiGLU MoE.
     pub oai: Option<crate::moe_oai::MoeOaiMetal<'a>>,
-    /// Where each expert sits in `packed` when that is not at its own
-    /// index: `expert_slots[e]` is the plane index of expert `e`, one
-    /// entry per router row. `Some` for a streamed layer, whose plane is
-    /// the expert store's slot slab (`crate::moe_slot_map`); every
-    /// entry must name a slot the caller holds pinned until the command
-    /// buffer completes. `None` is the identity, a resident layer.
-    pub expert_slots: Option<&'a [u32]>,
+    pub experts_at: ExpertsAt<'a>,
+}
+
+/// Where the router's experts sit in [`PrefillMoeMetal::packed`].
+#[derive(Clone, Copy, Debug)]
+pub enum ExpertsAt<'a> {
+    /// Each at its own index: a resident layer.
+    Index,
+    /// Expert `e` at `slots[e]`, one entry per router row: a streamed
+    /// layer, whose plane is the expert store's slot slab
+    /// (`crate::moe_slot_map`). Every entry must name a slot the caller
+    /// holds pinned until the command buffer completes.
+    Slots(&'a [u32]),
+    /// In the slab too, some of these `experts`; which and where is said
+    /// batch by batch (`crate::deepseek4`).
+    Held { experts: usize },
 }
 
 impl PrefillMoeMetal<'_> {
     /// Router rows: the experts the GPU top-k chooses among. The plane's
     /// own count when the ids index it directly.
     pub fn n_router_experts(&self) -> usize {
-        self.expert_slots
-            .map_or(self.packed.n_experts, <[u32]>::len)
+        match self.experts_at {
+            ExpertsAt::Index => self.packed.n_experts,
+            ExpertsAt::Slots(slots) => slots.len(),
+            ExpertsAt::Held { experts } => experts,
+        }
     }
 
     /// `true` when every piece this layer needs has a Metal kernel and
@@ -124,13 +136,11 @@ impl PrefillMoeMetal<'_> {
         // One map0 thread a plane entry, in one threadgroup
         // (llama.cpp asserts the same: `ne02 <= max threads`). For
         // a slab plane that is the slot count, so a slab of more
-        // than 1024 slots keeps the stack off.
-        self.packed.n_experts <= 1024 && self.is_supported_listed()
-    }
-
-    /// [`Self::is_supported`] where the host writes the GEMMs' lists.
-    pub(crate) fn is_supported_listed(&self) -> bool {
-        self.top_k > 0
+        // than 1024 slots keeps the stack off. The host writes the lists
+        // of a layer whose slots it names.
+        let listed = matches!(self.experts_at, ExpertsAt::Held { .. });
+        (listed || self.packed.n_experts <= 1024)
+            && self.top_k > 0
             && moe_mm_id_map0_fn(self.top_k).is_some()
             && self.router_w.len() == self.n_router_experts() * self.packed.hidden_rows
             && moe_packed_mul_mv_id_supported(
@@ -156,11 +166,12 @@ impl PrefillMoeMetal<'_> {
                 }
             }
             && (self.clamp.is_none() || self.oai.is_none())
-            && match self.expert_slots {
-                None => true,
+            && match self.experts_at {
+                ExpertsAt::Index => true,
+                ExpertsAt::Held { .. } => self.oai.is_none(),
                 // gpt-oss's expert biases are indexed by the ids the
                 // kernels see, which here are slots, not experts.
-                Some(map) => {
+                ExpertsAt::Slots(map) => {
                     self.oai.is_none() && map.iter().all(|&s| (s as usize) < self.packed.n_experts)
                 }
             }

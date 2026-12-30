@@ -383,14 +383,17 @@ pub(crate) fn encode_moe_prefill_ffn(
         .transpose()?;
     // A streamed layer's map and the rewritten ids it produces. Held to
     // the end of this function; the command buffer retains them past it.
-    let slot_map = match moe.expert_slots {
-        Some(map) => Some((
+    let slot_map = match moe.experts_at {
+        ExpertsAt::Held { .. } => {
+            return Err(MetalError::Unsupported("experts whose slots are not named"))
+        }
+        ExpertsAt::Slots(map) => Some((
             crate::moe_slot_map::upload_u32(device, map)?,
             device
                 .newBufferWithLength_options(n_slots * 4, MTLResourceOptions::StorageModeShared)
                 .ok_or(MetalError::BufferAllocFailed)?,
         )),
-        None => None,
+        ExpertsAt::Index => None,
     };
     let route_ids = given.as_deref().unwrap_or(scratch.route_ids.as_ref());
     let routes = Routes {

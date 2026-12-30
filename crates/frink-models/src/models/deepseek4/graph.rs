@@ -83,6 +83,11 @@ pub(in crate::models) trait BatchExec {
     fn mixer(&mut self, il: usize);
     /// Layer `il`'s feed-forward, inside its own.
     fn ffn(&mut self, il: usize);
+    /// The layer after `il`: the next one, or an earlier one again where an
+    /// executor ran ahead of what it knew.
+    fn next(&mut self, il: usize) -> usize {
+        il + 1
+    }
     /// The end of the batch, with the last token's logits if it was begun
     /// to give them.
     fn finish(self) -> Self::Out;
@@ -91,9 +96,11 @@ pub(in crate::models) trait BatchExec {
 /// The layers in order: DeepSeek-V4's and GLM-5.3-Flash's walk, on the host
 /// and on the device.
 pub(in crate::models) fn walk<E: BatchExec>(n_layer: usize, mut exec: E) -> E::Out {
-    for il in 0..n_layer {
+    let mut il = 0;
+    while il < n_layer {
         exec.mixer(il);
         exec.ffn(il);
+        il = exec.next(il);
     }
     exec.finish()
 }
@@ -138,7 +145,13 @@ pub(super) fn forward(
     state.n_past += tokens.len();
     #[cfg(feature = "metal")]
     if let Some(device) = &mut state.device {
-        let logits = super::metal::forward(engine, device, tokens, &embedded, want_logits);
+        let logits = super::metal::forward(
+            engine,
+            (device, &mut state.ahead),
+            tokens,
+            &embedded,
+            want_logits,
+        );
         return logits.unwrap_or_else(|why| {
             state.failed = Some(StepFailed(why));
             Vec::new()

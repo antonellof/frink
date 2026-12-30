@@ -27,6 +27,8 @@ pub(super) mod load;
 pub(super) mod metal;
 pub(super) mod moe;
 pub(super) mod select;
+#[cfg(feature = "metal")]
+mod streamed;
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
@@ -43,6 +45,8 @@ pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
 
 pub use load::load_deepseek4_engine;
+#[cfg(feature = "metal")]
+pub use streamed::DeviceCounts;
 
 /// The architecture this engine is named for; it serves
 /// [`DEEPSEEK41_ARCH`] too.
@@ -158,6 +162,9 @@ pub struct Deepseek4State {
     recent: Vec<usize>,
     #[cfg(feature = "metal")]
     device: Option<frink_metal::deepseek4::Deepseek4Device>,
+    /// Layers the next batch runs ahead of its routers ([`streamed`]).
+    #[cfg(feature = "metal")]
+    ahead: usize,
     /// Set by the batch the device did not finish, and by a device with no
     /// room for the sequence. No batch runs after it, here or on the host.
     failed: Option<StepFailed>,
@@ -265,6 +272,8 @@ impl Engine for Deepseek4Engine {
             recent: Vec::new(),
             #[cfg(feature = "metal")]
             device,
+            #[cfg(feature = "metal")]
+            ahead: 1,
             failed,
         };
         if !state.on_device() {

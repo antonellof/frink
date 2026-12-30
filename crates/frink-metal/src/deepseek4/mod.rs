@@ -1,6 +1,7 @@
-//! DeepSeek-V4 (`deepseek4`) whole on the device: every layer of a batch,
-//! a prompt's ubatch or one decode token, in ONE command buffer with one
-//! wait.
+//! DeepSeek-V4 (`deepseek4`) on the device: every layer of a batch, a
+//! prompt's ubatch or one decode token. With the experts in memory that is
+//! ONE command buffer with one wait; with streamed ones the caller stops
+//! where it has to say what is held ([`routed`]).
 //!
 //! - [`Deepseek4Metal`] describes the model: the crate's own feed-forward
 //!   block ([`PrefillFfnBlock`]) and the matrices of the attention.
@@ -22,6 +23,7 @@
 //! trailing channels: YaRN, the inverse, and a block's step of `ratio`
 //! positions are each a divisor a band ([`RopeMetal`]).
 
+mod routed;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -31,12 +33,13 @@ use std::sync::Arc;
 use crate::block_index::Blocks;
 use crate::by_head::HeadsMetal;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
-use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
+use crate::gpu::{shared_metal, ExpertsAt, MetalError, MulMmSgLaunch};
 use crate::hadamard::FoldPlan;
 use crate::row_store::{RowStore, Window};
 use crate::streams::{SiteMetal, Streams, STREAMS};
 
-pub use run::Deepseek4Run;
+pub use routed::GUESSED_ROWS;
+pub use run::{Deepseek4Run, Submissions};
 
 /// The rotation of a head's trailing `n_rot` channels, adjacent pairs.
 /// Each table divides the angle of its band, `[n_rot / 2]`.
@@ -241,6 +244,15 @@ pub struct Deepseek4Metal<'a> {
 impl Deepseek4Metal<'_> {
     fn width(&self) -> usize {
         STREAMS * self.n_embd
+    }
+
+    /// Whether some layer's experts are not all in memory.
+    fn streams_experts(&self) -> bool {
+        let held = |l: &LayerMetal<'_>| {
+            let at = l.ffn.routed.as_ref().map(|r| r.moe.experts_at);
+            matches!(at, Some(ExpertsAt::Held { .. }))
+        };
+        self.layers.iter().any(held)
     }
 
     fn streams(&self) -> Streams<'_> {

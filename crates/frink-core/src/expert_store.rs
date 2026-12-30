@@ -206,7 +206,25 @@ pub struct SlabView<'a> {
     _pool: PhantomData<&'a ()>,
 }
 
-impl SlabView<'_> {
+impl<'a> SlabView<'a> {
+    /// Slots of a caller's own, outside any store. `None` where they are not
+    /// back to back.
+    pub fn of(memory: &'a dyn SlotMemory) -> Option<Self> {
+        let (slots, slot_bytes) = (memory.geometry().slots, memory.geometry().row_bytes[0]);
+        let base = memory.slot_ptr(0);
+        let first = base.as_ptr() as usize;
+        let len = slots.checked_mul(slot_bytes)?;
+        let place = |s: usize| memory.slot_ptr(s as u32).as_ptr() as usize;
+        let tiled = (0..slots).all(|s| place(s).checked_sub(first) == Some(s * slot_bytes));
+        tiled.then_some(Self {
+            base,
+            len,
+            slot_bytes,
+            kind: memory.kind(),
+            _pool: PhantomData,
+        })
+    }
+
     pub fn slots(&self) -> usize {
         self.len / self.slot_bytes
     }

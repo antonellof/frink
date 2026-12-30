@@ -4,9 +4,10 @@
 //! GLM-5.3-Flash's too ([`crate::models::glm5_next`]).
 //!
 //! A sequence whose state is on the device ([`new_device`]) runs every
-//! batch as one command buffer with one wait. The walk is [`walk`], the
-//! host's. The host dequantizes the tokens' embedding rows and looks up the
-//! experts of the hash-routed layers, and nothing else.
+//! batch there. With the experts in memory that is one command buffer with
+//! one wait, and the host only dequantizes the tokens' embedding rows and
+//! looks up the experts of the hash-routed layers. Streamed experts are
+//! [`super::streamed`]'s. The walk is [`walk`], the host's.
 //!
 //! What the run cannot take is known before a sequence starts
 //! ([`Deepseek4Engine::device_refusal`]): a front end refuses `-ngl` with
@@ -18,7 +19,7 @@
 //! `deepseek41` stays on the host: its lagged gates, its Engram layers, its
 //! candidate runs and the cut to the batch's tail are not in the run.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
@@ -29,14 +30,15 @@ use frink_metal::deepseek4::{
 };
 use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::glm5_next::{HeadsMetal, SiteMetal};
-use frink_metal::gpu::{MetalError, PrefillMoeMetal, RouteGate, ScoreFunc};
+use frink_metal::gpu::{PrefillMoeMetal, RouteGate, ScoreFunc};
 use frink_moe::{GatingFunction, WeightNorm};
 
 use super::attend::{Attention, IndexKeys, Rope};
 use super::compress::Compressor;
-use super::graph::{walk, BatchExec};
+use super::graph::walk;
 use super::hc::{HcSite, HC_MULT};
 use super::moe::{Moe, Selection};
+use super::streamed::{Batch, DeviceCounts};
 use super::{Deepseek4Engine, DEEPSEEK4_ARCH};
 use crate::device_plan::{glu, launch, swiglu_clamp, unsupported, Refused, RoutedPlan};
 use crate::loader::{pack_heads, HeadPlane};
@@ -51,6 +53,7 @@ pub(crate) struct DevicePlan {
     rope_raw: RopeTables,
     rope_compressed: RopeTables,
     layers: Vec<LayerPlan>,
+    counts: Mutex<DeviceCounts>,
 }
 
 /// A rotation's divisors by band, and the inverse's.
@@ -156,9 +159,9 @@ pub(in crate::models) fn routed<'a>(
             },
         },
         clamp: swiglu_clamp(m.expert_act)?,
-        packed: plan.experts.view(),
+        packed: plan.planes(&m.routed)?,
         oai: None,
-        expert_slots: None,
+        experts_at: plan.experts_at(&m.routed),
     };
     if !moe.is_supported() {
         return Err("no Metal routing for this expert count or kind");
@@ -188,7 +191,7 @@ impl Deepseek4Engine {
                     o_a: pack_heads(&l.attn.o_a)
                         .ok_or("attn_output_a is not one plane of a kind with Metal kernels")?,
                     block_divisors: by.map(|d| d / ratio as f32).collect(),
-                    routed: RoutedPlan::new(&l.moe.routed)?,
+                    routed: RoutedPlan::streamed_too(&l.moe.routed)?,
                 })
             });
             let layers = layers.collect::<Result<_, Refused>>()?;
@@ -198,6 +201,7 @@ impl Deepseek4Engine {
                 rope_raw: RopeTables::new(raw),
                 rope_compressed,
                 layers,
+                counts: Mutex::default(),
             };
             let model = self.describe(&plan, &self.hashed(&[]))?.check();
             model.map_err(unsupported)?;
@@ -315,6 +319,12 @@ impl Deepseek4Engine {
         })
     }
 
+    /// What the batches on the device came to since the load.
+    pub fn device_counts(&self) -> DeviceCounts {
+        let counts = |p: &DevicePlan| *p.counts.lock().unwrap_or_else(|e| e.into_inner());
+        self.plan().map(counts).unwrap_or_default()
+    }
+
     /// Why the device cannot run this engine as it is set up, or `None`
     /// when it runs all of it. Ask after `kv_dtype` is set.
     pub fn device_refusal(&self) -> Option<Refused> {
@@ -360,35 +370,24 @@ pub(super) fn new_device(engine: &Deepseek4Engine) -> Result<Option<Deepseek4Dev
     Ok(Some(device))
 }
 
-/// One batch on the device, from its tokens and their embedding rows.
+/// One batch on the device, from its tokens and their embedding rows, `ahead`
+/// what the sequence learned of guessing.
 pub(super) fn forward(
     engine: &Deepseek4Engine,
-    device: &mut Deepseek4Device,
+    (device, ahead): (&mut Deepseek4Device, &mut usize),
     tokens: &[usize],
     rows: &[f32],
     want_logits: bool,
 ) -> Result<Vec<f32>, String> {
-    let hashed = engine.hashed(tokens);
-    let model = engine.describe(engine.plan()?, &hashed)?;
+    let (plan, hashed) = (engine.plan()?, engine.hashed(tokens));
+    let model = engine.describe(plan, &hashed)?;
     let run = Deepseek4Run::begin(device, &model, rows, want_logits);
     let run = run.map_err(|e| e.to_string())?;
-    walk(engine.hp.n_layer, run).map_err(|e| e.to_string())
-}
-
-impl BatchExec for Deepseek4Run<'_, '_> {
-    type Out = Result<Vec<f32>, MetalError>;
-
-    fn mixer(&mut self, il: usize) {
-        Deepseek4Run::mixer(self, il);
-    }
-
-    fn ffn(&mut self, il: usize) {
-        Deepseek4Run::ffn(self, il);
-    }
-
-    fn finish(self) -> Self::Out {
-        Deepseek4Run::finish(self)
-    }
+    let batch = Batch::new(run, engine, tokens.len(), &hashed, ahead);
+    let (logits, counts) = walk(engine.hp.n_layer, batch)?;
+    let mut all = plan.counts.lock().unwrap_or_else(|e| e.into_inner());
+    all.add(&counts);
+    Ok(logits)
 }
 
 #[cfg(test)]

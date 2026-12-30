@@ -1,13 +1,16 @@
-//! One DeepSeek-V4 batch, encoded into one command buffer.
+//! One DeepSeek-V4 batch: one command buffer where every expert is in
+//! memory, and as few as [`super::routed`]'s caller asks for where not.
 //!
 //! The encoder is serial, so each dispatch reads what the one before it
 //! wrote and the scratch is reused layer after layer. An encode error is
 //! kept and the rest of the batch encodes nothing; [`Deepseek4Run::finish`]
-//! then returns it without committing, and no state has moved.
+//! then returns it, and the sequence is as long as it was.
 
 use std::sync::Arc;
 
-use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder};
 
 use super::{
     AttentionMetal, Compressed, CompressorMetal, Deepseek4Device, Deepseek4Metal, IndexerMetal,
@@ -18,7 +21,7 @@ use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, score_stride, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
 use crate::by_head::{encode_by_head, HeadSlots};
-use crate::gdn_prefill::{encode_ffn_block, encode_gemm, raise, slot, stream_lens, Enc};
+use crate::gdn_prefill::{encode_gemm, raise, slot, stream_lens, Enc};
 use crate::gpu::{
     mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, shared_metal, MetalError,
     MulMmSgLaunch,
@@ -32,7 +35,7 @@ use crate::streams::{
 };
 
 /// The run's own scratch, beside the feed-forward's (`gdn_prefill::slot`).
-mod own {
+pub(super) mod own {
     /// `crate::streams::StreamBufs`.
     pub const STREAMS: usize = 0;
     pub const NORMED: usize = 1;
@@ -65,22 +68,47 @@ mod own {
     pub const SCORES: usize = 20;
     pub const KEPT: usize = 21;
     pub const LOGITS: usize = 22;
-    pub const COUNT: usize = 23;
+    /// Every layer's choice of experts, `[n_layer][n * top_k]`, and their
+    /// weights.
+    pub const ROUTES: usize = 23;
+    pub const ROUTE_WEIGHTS: usize = 24;
+    /// The slots of one layer's choice, and its weights where some expert
+    /// is not held (`crate::moe_slot_map::encode_ids_to_held_slots`).
+    pub const SLOTS: usize = 25;
+    pub const HELD_WEIGHTS: usize = 26;
+    /// What a layer's experts are added to, a layer after the other
+    /// (`super::super::routed`).
+    pub const SAVED: usize = 27;
+    pub const COUNT: usize = 28;
 }
 
 /// One batch in flight. See the module docs.
 pub struct Deepseek4Run<'d, 'a> {
     dev: &'d mut Deepseek4Device,
-    model: &'d Deepseek4Metal<'a>,
-    device: Dev,
-    enc: Enc,
-    ended: bool,
+    pub(super) model: &'d Deepseek4Metal<'a>,
+    pub(super) device: Dev,
+    pub(super) enc: Enc,
+    pub(super) ended: bool,
+    /// Whether [`Self::enc`] holds work.
+    pub(super) encoded: bool,
+    /// Committed and not waited for, in order.
+    pub(super) in_flight: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     /// The feed-forward's scratch, and the run's own.
-    sc: Scratch,
-    own: Scratch,
-    n: usize,
+    pub(super) sc: Scratch,
+    pub(super) own: Scratch,
+    pub(super) n: usize,
     want_logits: bool,
-    err: Option<MetalError>,
+    /// Whether the logits are encoded after the last layer as it is.
+    pub(super) headed: bool,
+    pub(super) counts: Submissions,
+    pub(super) err: Option<MetalError>,
+}
+
+/// What a batch cost in command buffers and waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Submissions {
+    pub submitted: u64,
+    pub waits: u64,
 }
 
 impl<'d, 'a> Deepseek4Run<'d, 'a> {
@@ -117,49 +145,51 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
         if let Some(l) = model.layers.first() {
             group_slots(&own).write(n, l.attn.o_a.heads);
         }
-        let cmd = shared
-            .queue
-            .commandBuffer()
-            .ok_or(MetalError::CommandFailed)?;
-        let enc = Enc {
-            encoder: cmd
-                .computeCommandEncoder()
-                .ok_or(MetalError::CommandFailed)?,
-            spans: crate::kernel_timing::SpanClock::begin(&device, 48 * (model.layers.len() + 1)),
-            cmd,
-            residual_scale: None,
-        };
+        let enc = super::routed::open(&device, model.layers.len())?;
         Ok(Self {
             dev,
             model,
             device,
             enc,
             ended: false,
+            encoded: false,
+            in_flight: Vec::new(),
             sc,
             own,
             n,
             want_logits,
+            headed: false,
+            counts: Submissions::default(),
             err: None,
         })
     }
 
     /// Runs `f` unless an earlier step failed, keeping its error.
-    fn guarded(&mut self, f: impl FnOnce(&mut Self) -> Result<(), MetalError>) {
+    pub(super) fn guarded(&mut self, f: impl FnOnce(&mut Self) -> Result<(), MetalError>) {
+        if self.err.is_none() && self.ended {
+            // Not before there is something to encode: a queue has room for
+            // 64 command buffers, and one never committed keeps its place.
+            match super::routed::open(&self.device, self.model.layers.len()) {
+                Ok(enc) => (self.enc, self.ended) = (enc, false),
+                Err(e) => self.err = Some(e),
+            }
+        }
         if self.err.is_none() {
+            self.encoded = true;
             self.err = f(self).err();
         }
     }
 
     /// The streams reduced in front of a sublayer and normed, into
     /// `slot::XN`; its gates stay for [`Self::write`].
-    fn read(&mut self, site: &SiteMetal<'_>) -> Result<(), MetalError> {
+    pub(super) fn read(&mut self, site: &SiteMetal<'_>) -> Result<(), MetalError> {
         let (bufs, out) = (stream_bufs(&self.own), self.sc.buf(slot::XN));
         let p = self.model.streams();
         encode_site_read(&mut self.enc, &self.device, p, site, bufs, out, self.n)
     }
 
     /// The sublayer's answer in `slot::OUT` given to the streams.
-    fn write(&mut self) -> Result<(), MetalError> {
+    pub(super) fn write(&mut self) -> Result<(), MetalError> {
         let (bufs, out) = (stream_bufs(&self.own), self.sc.buf(slot::OUT));
         let d = self.model.n_embd;
         encode_site_write(&mut self.enc, &self.device, bufs, out, self.n, d)
@@ -171,22 +201,6 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
         self.guarded(|run| {
             run.read(&layer.hc_attn)?;
             run.attend(&layer.attn, il)?;
-            run.write()
-        });
-    }
-
-    /// Layer `il`'s feed-forward, inside its hyper-connection.
-    pub fn ffn(&mut self, il: usize) {
-        let layer = &self.model.layers[il];
-        self.guarded(|run| {
-            run.read(&layer.hc_ffn)?;
-            let (n, d) = (run.n, run.model.n_embd);
-            encode_ffn_block(&mut run.enc, &run.device, &layer.ffn, &run.sc, n, d)?;
-            if layer.ffn.routed.is_some() {
-                let encoder = run.enc.span("ds4_moe_sum")?;
-                let (out, experts) = (run.sc.buf(slot::OUT), run.sc.buf(slot::MOE_OUT));
-                crate::elem::encode_vec_add(encoder, &run.device, out, experts, (n * d) as u32)?;
-            }
             run.write()
         });
     }
@@ -512,38 +526,41 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
         encode_gemm(encoder, dev, &m.output, x, buf(own::LOGITS), 1)
     }
 
-    /// Commits the batch and waits for it, once. The last token's logits,
-    /// empty where not wanted.
-    pub fn finish(mut self) -> Result<Vec<f32>, MetalError> {
-        if self.want_logits {
+    /// Encodes the logits after what is encoded, if they are wanted.
+    /// [`Self::finish`] does where it was not done.
+    pub fn output(&mut self) {
+        if self.want_logits && !self.headed {
             self.guarded(Self::head);
+            self.headed = true;
         }
-        self.enc.encoder.endEncoding();
-        self.ended = true;
+    }
+
+    /// Commits what is left of the batch and waits for it. The last token's
+    /// logits, empty where not wanted.
+    pub fn finish(mut self) -> Result<(Vec<f32>, Submissions), MetalError> {
+        self.output();
+        self.settle();
         if let Some(e) = self.err.take() {
             return Err(e);
         }
-        let clock = crate::timing::SubmitClock::start();
-        crate::timing::commit_wait_note(&self.enc.cmd, "deepseek4", 16, clock);
-        self.enc.spans.take().finish(&self.enc.cmd, "deepseek4", 4);
-        if self.enc.cmd.status() != MTLCommandBufferStatus::Completed {
-            return Err(MetalError::CommandFailed);
-        }
         self.dev.n_past += self.n;
-        Ok(match self.want_logits {
+        let logits = match self.want_logits {
             true => crate::host_copy::read(self.own.buf(own::LOGITS), self.model.output.rows),
             false => Vec::new(),
-        })
+        };
+        Ok((logits, self.counts))
     }
 }
 
 impl Drop for Deepseek4Run<'_, '_> {
-    /// A run dropped before [`Deepseek4Run::finish`] still ends its
-    /// encoder: Metal asserts on one released open. Nothing is committed.
+    /// A run dropped early still ends its encoder: Metal asserts on one
+    /// released open. What was committed is waited for, since the scratch
+    /// goes back to its pool and the caller's pins go after this.
     fn drop(&mut self) {
         if !self.ended {
             self.enc.encoder.endEncoding();
         }
+        self.in_flight.iter().for_each(|c| c.waitUntilCompleted());
     }
 }
 
@@ -594,8 +611,19 @@ fn scratch_lens(
     ] {
         own[s] = n * width;
     }
+    let (layers, held) = (model.layers.len(), model.streams_experts());
+    if held && n <= super::routed::GUESSED_ROWS {
+        own[own::SAVED] = layers * super::routed::saved_len(n, d);
+    }
     for l in &model.layers {
         l.ffn.raise_lens(&mut lens, n);
+        let entries = n * l.ffn.routed.as_ref().map_or(0, |r| r.moe.top_k);
+        for s in [own::ROUTES, own::ROUTE_WEIGHTS] {
+            raise(&mut own, s, layers * entries);
+        }
+        for s in [own::SLOTS, own::HELD_WEIGHTS] {
+            raise(&mut own, s, entries);
+        }
         let a = &l.attn;
         let (heads, hd, groups) = (a.n_head, a.head_dim(), a.o_a.heads);
         let mut rows = |slots: &[usize], width: usize| {

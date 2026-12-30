@@ -90,6 +90,18 @@ pub(crate) fn run_expert(e: &ExpertWeights, act: GluAct, xs: &[f32], n: usize) -
     e.down.apply_batch_routed(&mid, n, None)
 }
 
+/// One expert over one row with f32 products, as Metal's matvecs compute
+/// it: for an expert the CPU runs beside a device that runs the others.
+#[cfg(feature = "metal")]
+pub(crate) fn run_expert_f32(e: &ExpertWeights, act: GluAct, x: &[f32]) -> Vec<f32> {
+    let up = e.up.apply_cpu_f32(x);
+    let mid = match act.ungated() {
+        Some(act) => act.apply(&up),
+        None => act.apply(&e.gate.apply_cpu_f32(x), &up),
+    };
+    e.down.apply_cpu_f32(&mid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
