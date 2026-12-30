@@ -445,8 +445,8 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-The 1 that is left needs a reading nobody can do yet. Its
-refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
+Unaudited architectures left: 1. It needs a real file nobody has
+shown yet. Its refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
 
 | Class | Count |

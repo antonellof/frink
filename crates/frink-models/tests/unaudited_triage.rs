@@ -67,8 +67,9 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 2,
-        "the unaudited count moved. It was 3 until `qwen4exp` went to its own engine \
+        n, 1,
+        "the unaudited count moved. It was 2 until `grovemoe` closed on its second \
+         expert bank (`frink_models::chunk_experts`, tests/grovemoe_graphs.rs), 3 until `qwen4exp` went to its own engine \
          (`frink_models::models::qwen4exp`, tests/qwen4exp_graphs.rs). It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
