@@ -272,16 +272,19 @@ pub(crate) fn run_load_task(
     // A drafter, a paged store or a projector that cannot serve the new
     // model refuses the swap, as it would have at startup.
     let (draft, projector) = {
-        let target = crate::server_draft::generic_decoder(&loaded);
-        let fits = crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id)
-            .and_then(|()| crate::server_draft::for_swap(state.draft.as_ref(), target, &id, &path))
-            .and_then(|draft| {
-                let conflicts = crate::media::Conflicts {
-                    draft: state.draft.as_ref().is_some_and(|d| d.model.is_some()),
-                };
-                crate::media::projector_for_load(&loaded, &path, mmproj.as_deref(), conflicts)
-                    .map(|projector| (draft, projector))
-            });
+        let target = crate::server_draft::DraftTarget::of(&loaded);
+        let fits =
+            crate::generate::check_paged_swap(state.paged_kv.as_ref(), target.decoder(), &id)
+                .and_then(|()| {
+                    crate::server_draft::for_swap(state.draft.as_ref(), target, &id, &path)
+                })
+                .and_then(|draft| {
+                    let conflicts = crate::media::Conflicts {
+                        draft: state.draft.as_ref().is_some_and(|d| d.model.is_some()),
+                    };
+                    crate::media::projector_for_load(&loaded, &path, mmproj.as_deref(), conflicts)
+                        .map(|projector| (draft, projector))
+                });
         match fits {
             Ok(parts) => parts,
             Err(e) => {

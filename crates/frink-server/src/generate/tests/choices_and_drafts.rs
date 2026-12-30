@@ -42,7 +42,7 @@ fn a_dedicated_engine_prices_thinking_like_the_decoder_path() {
     params.reasoning = Some(crate::policy::parser::ReasoningFormat::Think);
     let prompt = "q<think>";
     let (.., engine) = generate_engine(
-        &decoder,
+        &mut Stepper::new(&decoder),
         &ServerTokenizer::Byte,
         &StopTokens::default(),
         None,
@@ -631,7 +631,7 @@ fn assert_drafting_keeps_the_answer(
     let draft = crate::server_draft::configure(
         asked,
         Some(&path),
-        Some(&decoder),
+        crate::server_draft::DraftTarget::Decoder(&decoder),
         crate::server_draft::Deployment::default(),
     )
     .expect("loads")

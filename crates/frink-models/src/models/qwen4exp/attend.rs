@@ -70,6 +70,16 @@ impl Attention {
         m
     }
 
+    /// Leaves the first `len` positions of `cache`.
+    pub fn truncate(&self, hp: &Qwen4expHparams, cache: &mut LayerCache, len: usize) {
+        let row = hp.n_head_kv * hp.head_dim;
+        cache.k.truncate(len * row);
+        cache.v.truncate(len * row);
+        if let Some(ix) = &self.indexer {
+            ix.truncate(&mut cache.index, len);
+        }
+    }
+
     /// The tokens at `start..start + n`, `x` their reduced streams.
     pub fn forward(
         &self,

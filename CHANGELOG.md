@@ -25,6 +25,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   with `-ngl all`, whole on Metal, as a text model on an engine of its own held
   to libllama on synthetic files. No real checkpoint has been run
   ([docs/plans/qwen4exp.md](docs/plans/qwen4exp.md), #1086).
+- `--mtp` drafts for Qwen4 with its MTP block, on the CPU and Metal, in
+  `frink run` and the server. `-md` takes the block in a file of its own, and the
+  n-gram types of `--spec-type` work too. The answer is the one without a
+  drafter, and the drafts are held to libllama's (#1086).
 - Studio's Explore offers the models that are published in several files, or in a
   folder for each quantisation, which it used to leave out. `POST /admin/download`
   brings all the parts of one as one task, with one progress, one cancel and a

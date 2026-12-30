@@ -96,7 +96,14 @@ pub(super) fn run_qwen4exp_infer(
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
     let budget = super::expert_cache_budget(file)?;
-    run_token_engine(args, path, file, "Qwen4", |path, args| {
+    let choice = speculation::drafters(&args)?;
+    let speculate = choice.as_ref().map(|choice| {
+        let model = path.to_string_lossy();
+        move |engine: &frink_models::Qwen4expEngine, answer: speculation::Answer| {
+            speculation::run_qwen4exp_speculative(&model, engine, choice, answer)
+        }
+    });
+    let load = |path: &Path, args: &InferArgs| {
         let served = frink_models::load_qwen4exp_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Qwen4exp(engine) = served else {
@@ -110,7 +117,8 @@ pub(super) fn run_qwen4exp_infer(
             engine.require_device().map_err(anyhow::Error::msg)?;
         }
         Ok(engine)
-    })
+    };
+    run_engine(args, path, file, "Qwen4", load, speculate)
 }
 
 /// The run loop of an engine that takes its prompt through
@@ -122,6 +130,20 @@ fn run_token_engine<E: Engine>(
     file: &ShardedGguf,
     label: &str,
     load: impl FnOnce(&Path, &InferArgs) -> anyhow::Result<E>,
+) -> anyhow::Result<()> {
+    let undrafted = None::<fn(&E, speculation::Answer) -> anyhow::Result<()>>;
+    run_engine(args, path, file, label, load, undrafted)
+}
+
+/// [`run_token_engine`], and `speculate` for the answer of an engine that
+/// drafts.
+fn run_engine<E: Engine>(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+    label: &str,
+    load: impl FnOnce(&Path, &InferArgs) -> anyhow::Result<E>,
+    speculate: Option<impl FnOnce(&E, speculation::Answer) -> anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
     let tokenizer = GgufTokenizer::from_gguf(file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
@@ -183,13 +205,25 @@ fn run_token_engine<E: Engine>(
         &stop_tokens,
         engine.vocab_size(),
     )?;
-    let mut state = Engine::new_state(&engine);
 
     // Before the timer, never inside it: the first forward pass
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
     crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
+    if let Some(speculate) = speculate {
+        let answer = speculation::Answer {
+            args: &args,
+            tokenizer: &tokenizer,
+            tokens: &tokens,
+            max_new,
+            sampling: &sampling,
+            step,
+            stop_tokens: &stop_tokens,
+        };
+        return speculate(&engine, answer);
+    }
+    let mut state = Engine::new_state(&engine);
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
@@ -619,11 +653,16 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
              attaches adapters); refusing rather than running the base weights"
         );
     }
-    if model_draft.is_some() || spec.types().is_some_and(|t| t != "none") || spec.sizes().is_some()
-    {
+    // Qwen4 drafts, and refuses by name what does not draft for it
+    // (`Qwen4expHead::chosen`).
+    let drafts = arch == frink_models::QWEN4EXP_ARCH;
+    let asked = model_draft.is_some()
+        || spec.types().is_some_and(|t| t != "none")
+        || spec.sizes().is_some();
+    if asked && !drafts {
         anyhow::bail!(
             "--model-draft and --spec-type are not implemented for the {arch} engine (only the \
-             generic decoder speculates); refusing rather than decoding without the draft"
+             generic decoder and Qwen4 speculate); refusing rather than decoding without the draft"
         );
     }
     // Some engines' device path is Metal's. A build without it has none,

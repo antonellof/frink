@@ -10,7 +10,9 @@
 //! Inside the layers the reduction and the write are the fused CPU ops'
 //! (`ggml_dsv4_hc_pre` gated, `ggml_dsv4_hc_post` with no mixing matrix),
 //! which upstream runs by default; the output's reduction has no layer
-//! number and is plain ggml ops ([`Reduce::collapse`]).
+//! number and is plain ggml ops ([`Reduce::collapse`]). The MTP block's
+//! output has its block's number, so it is the fused op again
+//! ([`Reduce::read`]).
 
 use std::sync::Arc;
 
@@ -84,6 +86,26 @@ impl Reduce {
         (mul_mat(&self.up, &mid, n), rest)
     }
 
+    /// `build_hc_mix` inside a layer: `ggml_dsv4_hc_pre_gated`.
+    fn read(&self, streams: &[f32], n: usize, d: usize, eps: f32) -> Read {
+        let n_streams = self.norm.len() / d;
+        let mean = 1.0 / n_streams as f32;
+        let normed = self.normed(streams, d, eps);
+        let (gate, rest) = self.gate(&normed, n, n_streams);
+        let width = n_streams * d;
+        let mut cur = Vec::with_capacity(n * d);
+        for (x, gate) in normed.chunks_exact(width).zip(gate.chunks_exact(width)) {
+            let mut sum = vec![0f32; d];
+            for (x, gate) in x.chunks_exact(d).zip(gate.chunks_exact(d)) {
+                for ((s, &x), &g) in sum.iter_mut().zip(x).zip(gate) {
+                    *s = running_sum(*s, x, sigmoid(g));
+                }
+            }
+            cur.extend(sum.iter().map(|s| mean * s));
+        }
+        Read { cur, normed, rest }
+    }
+
     /// `build_hc_mix` past the last layer: `n` tokens' streams to the
     /// output's input. Its products and sums are ops of their own.
     pub fn collapse(&self, streams: &[f32], n: usize, d: usize, eps: f32) -> Vec<f32> {
@@ -104,6 +126,37 @@ impl Reduce {
     }
 }
 
+/// [`Reduce::read`]'s answer: the reduced streams, the normed ones, and
+/// [`Reduce::gate`]'s rest.
+struct Read {
+    cur: Vec<f32>,
+    normed: Vec<f32>,
+    rest: Vec<f32>,
+}
+
+/// What reduces the streams in front of the output.
+pub enum Head {
+    /// `output_hc_*`.
+    Trunk(Reduce),
+    /// `nextn.hc_head_*`.
+    Mtp(Reduce),
+}
+
+impl Head {
+    pub fn weights(&self) -> &Reduce {
+        match self {
+            Head::Trunk(r) | Head::Mtp(r) => r,
+        }
+    }
+
+    pub fn collapse(&self, streams: &[f32], n: usize, d: usize, eps: f32) -> Vec<f32> {
+        match self {
+            Head::Trunk(r) => r.collapse(streams, n, d, eps),
+            Head::Mtp(r) => r.read(streams, n, d, eps).cur,
+        }
+    }
+}
+
 impl Site {
     pub fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
         let mut m = self.reduce.matrices();
@@ -115,29 +168,16 @@ impl Site {
 
     /// `build_hc_mix` for `n` tokens of `[n][streams][n_embd]`.
     pub fn read(&self, streams: &[f32], n: usize, d: usize, eps: f32) -> Reduced {
-        let n_streams = self.reduce.norm.len() / d;
-        let mean = 1.0 / n_streams as f32;
-        let x = self.reduce.normed(streams, d, eps);
-        let (gate, joined) = self.reduce.gate(&x, n, n_streams);
+        let Read { cur, normed, rest } = self.reduce.read(streams, n, d, eps);
         let inject = match &self.inject {
-            Inject::Joined => joined,
+            Inject::Joined => rest,
             Inject::Separate(w) => {
-                let mut inject = mul_mat(w, &x, n);
+                let mean = 1.0 / (self.reduce.norm.len() / d) as f32;
+                let mut inject = mul_mat(w, &normed, n);
                 inject.iter_mut().for_each(|v| *v *= mean);
                 inject
             }
         };
-        let width = n_streams * d;
-        let mut cur = Vec::with_capacity(n * d);
-        for (x, gate) in x.chunks_exact(width).zip(gate.chunks_exact(width)) {
-            let mut sum = vec![0f32; d];
-            for (x, gate) in x.chunks_exact(d).zip(gate.chunks_exact(d)) {
-                for ((s, &x), &g) in sum.iter_mut().zip(x).zip(gate) {
-                    *s = running_sum(*s, x, sigmoid(g));
-                }
-            }
-            cur.extend(sum.iter().map(|s| mean * s));
-        }
         Reduced { cur, inject }
     }
 }

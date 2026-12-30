@@ -82,6 +82,7 @@ pub struct Ple {
 }
 
 /// What the tokens before a batch leave behind.
+#[derive(Clone)]
 pub struct PleState {
     /// The last `n_gram - 1` tokens.
     recent: Vec<usize>,

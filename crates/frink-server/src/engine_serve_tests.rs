@@ -15,10 +15,11 @@ use frink_models::tokenizer::SpecialTokens;
 use frink_models::Engine;
 
 use crate::response_cache::ResponseCache;
+use crate::server_draft::{configure, for_swap, Asked, Deployment, DraftTarget};
 use crate::tests::{
     get_json_uri, post_json_uri, post_sse_raw_uri, test_app_with_state, test_state,
 };
-use crate::{model, Model};
+use crate::{model, Model, Qwen4expModel};
 
 fn fixture(name: &str) -> String {
     format!(
@@ -164,12 +165,8 @@ async fn a_nemochonk_gguf_is_served_with_the_engines_own_tokens() {
 /// `model::load_gguf_file`.
 #[tokio::test]
 async fn a_qwen4exp_gguf_is_served_with_the_engines_own_tokens() {
-    streams_and_serves_its_own_tokens(
-        "qwen4exp_q8",
-        model::load_qwen4exp_checkpoint,
-        Model::Qwen4exp,
-    )
-    .await;
+    streams_and_serves_its_own_tokens("qwen4exp_q8", model::load_qwen4exp_checkpoint, undrafted)
+        .await;
 }
 
 async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
@@ -244,7 +241,7 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
     let want = loaded.tokenizer.decode(&want);
     let model_name = loaded.name.clone();
     let state = Arc::new(test_state(
-        Model::Qwen4exp(loaded),
+        undrafted(loaded),
         // Every request is decoded.
         ResponseCache::new(4, Duration::ZERO),
     ));
@@ -254,7 +251,7 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
         let Ok(Model::Qwen4exp(m)) = served.generative().map(|m| &**m) else {
             panic!("another engine")
         };
-        let left = m.engine.fail_batch.swap(batch, Relaxed);
+        let left = m.loaded.engine.fail_batch.swap(batch, Relaxed);
         assert_eq!(left, 0, "the failing batch ran");
     };
     let request = serde_json::json!({
@@ -282,6 +279,170 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
         let (status, body) = post_json_uri(&app, "/v1/completions", request.clone()).await;
         assert_eq!(status, StatusCode::OK, "{batch}: {body}");
         assert_eq!(body["choices"][0]["text"], want, "{batch}: {body}");
+    }
+}
+
+fn undrafted(loaded: model::EngineLoaded<frink_models::Qwen4expEngine>) -> Model {
+    let draft = None;
+    Model::Qwen4exp(Qwen4expModel { loaded, draft })
+}
+
+/// Qwen4 with its own MTP head, with the head's own file and with n-grams
+/// before it: the answers of the same server without a drafter, greedy and
+/// sampled, some of them out of accepted drafts. An answer may end inside a
+/// block, by a stop token or by its length.
+#[tokio::test]
+async fn a_drafted_qwen4exp_serves_the_undrafted_answers() {
+    let path = fixture("qwen4exp_mtp");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    let serve = |asked: Option<Asked>| {
+        let loaded = model::load_qwen4exp_checkpoint(&path, &file, None).unwrap();
+        let target = DraftTarget::Qwen4exp(&loaded.engine);
+        let draft = asked.and_then(|asked| {
+            configure(asked, Some(&path), target, Deployment::default()).expect("loads")
+        });
+        let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+        let cache = ResponseCache::new(4, Duration::ZERO);
+        test_app_with_state(Arc::new(test_state(model, cache)))
+    };
+    let own = Asked {
+        types: Some("draft-mtp".into()),
+        ..Asked::default()
+    };
+    let alone = Asked {
+        path: Some(fixture("qwen4exp_mtp_alone")),
+        ..Asked::default()
+    };
+    let both = Asked {
+        types: Some("ngram-simple,draft-mtp".into()),
+        sizes: Some("simple-size-n=1,simple-size-m=3".into()),
+        ..Asked::default()
+    };
+    let plain = serve(None);
+    for (what, asked) in [("own", own), ("alone", alone), ("both", both)] {
+        let drafted = serve(Some(asked));
+        for temperature in [0.0, 0.8] {
+            let mut accepted = 0;
+            for prompt in [
+                "hi",
+                "a b c",
+                "hello there",
+                "zz zz zz",
+                "one",
+                "q w e r t y",
+            ] {
+                let request = serde_json::json!({
+                    "model": "m", "prompt": prompt, "max_tokens": 40,
+                    "temperature": temperature, "seed": 11,
+                });
+                let ask = |app| post_json_uri(app, "/v1/completions", request.clone());
+                let (status, want) = ask(&plain).await;
+                assert_eq!(status, StatusCode::OK, "{want}");
+                assert!(want["usage"].get("drafted_tokens").is_none(), "{want}");
+                let (status, got) = ask(&drafted).await;
+                assert_eq!(status, StatusCode::OK, "{got}");
+                assert_eq!(got["choices"], want["choices"], "{what} {prompt:?}");
+                accepted += got["usage"]["accepted_draft_tokens"].as_u64().unwrap_or(0);
+            }
+            assert!(accepted > 0, "{what} {temperature}: no draft was accepted");
+        }
+    }
+}
+
+/// A round the device fails ends its request, by name: a block, which
+/// follows the prompt at once, and the batch after it, a step or the replay
+/// of a block taken back.
+#[tokio::test]
+async fn a_failed_drafted_batch_fails_its_request() {
+    let path = fixture("qwen4exp_mtp");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    for failing in [2, 3] {
+        let mut loaded = model::load_qwen4exp_checkpoint(&path, &file, None).unwrap();
+        loaded.stop_tokens = frink_models::tokenizer::StopTokens::from_eos(None);
+        let asked = Asked {
+            types: Some("draft-mtp".into()),
+            ..Asked::default()
+        };
+        let target = DraftTarget::Qwen4exp(&loaded.engine);
+        let draft = configure(asked, Some(&path), target, Deployment::default()).unwrap();
+        loaded.engine.fail_batch.store(failing, Relaxed);
+        let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+        let cache = ResponseCache::new(4, Duration::ZERO);
+        let app = test_app_with_state(Arc::new(test_state(model, cache)));
+        let request = serde_json::json!({
+            "model": "m", "prompt": "hi", "max_tokens": 9, "temperature": 0.0,
+        });
+        let (status, body) = post_json_uri(&app, "/v1/completions", request).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{failing}: {body}"
+        );
+        assert_eq!(
+            body["error"]["message"],
+            "the batch's decode step failed on the device: a test said so",
+            "{failing}"
+        );
+    }
+}
+
+/// What does not draft for a Qwen4 is refused by name, at startup and on a
+/// swap, and its own head follows a swap to another Qwen4.
+#[test]
+fn a_qwen4exp_is_paired_with_its_own_kind_of_drafter() {
+    let load = |name: &str| {
+        let path = fixture(name);
+        let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+        model::load_qwen4exp_checkpoint(&path, &file, None).unwrap()
+    };
+    let loaded = load("qwen4exp_mtp");
+    let target = DraftTarget::Qwen4exp(&loaded.engine);
+    let asked = |types: Option<&str>, file: Option<&str>| Asked {
+        types: types.map(str::to_string),
+        path: file.map(fixture),
+        ..Asked::default()
+    };
+    let refusal = |asked, name: &str| {
+        let refused = configure(asked, Some(&fixture(name)), target, Deployment::default());
+        format!("{:#}", refused.err().expect("refused"))
+    };
+    for (types, file, why) in [
+        (None, Some("qwen4exp"), "draft-simple is not implemented"),
+        (
+            None,
+            Some("dflash2_draft"),
+            "draft-dflash is not implemented",
+        ),
+        (
+            Some("draft-eagle3"),
+            Some("eagle3_draft"),
+            "draft-eagle3 is not implemented",
+        ),
+        (None, Some("qwen35_mtp"), "frink runs those of qwen4exp"),
+    ] {
+        let refused = refusal(asked(types, file), "qwen4exp_mtp");
+        assert!(refused.contains(why), "{refused}");
+    }
+    let refused = refusal(asked(Some("draft-mtp"), None), "qwen4exp");
+    assert!(refused.contains("no MTP block"), "{refused}");
+
+    let path = fixture("qwen4exp_mtp");
+    let mtp = asked(Some("draft-mtp"), None);
+    let draft = configure(mtp, Some(&path), target, Deployment::default()).unwrap();
+    let swap = |target, name: &str| for_swap(draft.as_ref(), target, "m", &fixture(name));
+    let next = load("qwen4exp_merged_mtp");
+    let next = DraftTarget::Qwen4exp(&next.engine);
+    let swapped = swap(next, "qwen4exp_merged_mtp").unwrap().unwrap();
+    swapped.model.unwrap().check(next).expect("the new file's");
+    for (target, name, why) in [
+        (target, "qwen4exp", "no MTP block"),
+        (DraftTarget::Dedicated, "inkling2", "dedicated engine"),
+    ] {
+        let refused = format!("{:#}", swap(target, name).err().expect("refused"));
+        assert!(
+            refused.contains("'m'") && refused.contains(why),
+            "{refused}"
+        );
     }
 }
 

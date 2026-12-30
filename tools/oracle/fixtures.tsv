@@ -418,6 +418,8 @@ qwen3vl_sections_tiny                    match                        make_qwen2
 qwen3vl_text_tiny                        match                        make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vl
 qwen4exp_dense_tiny                      match                        make_qwen4exp_fixture.py OUT --dense
 qwen4exp_merged_tiny                     match                        make_qwen4exp_fixture.py OUT --merged
+qwen4exp_merged_mtp_tiny                 match                        make_qwen4exp_fixture.py OUT --merged --mtp
+qwen4exp_mtp_alone_tiny                  both-fail                    make_qwen4exp_fixture.py OUT --mtp-alone  # a head for `-md`, not a decoder
 qwen4exp_mtp_tiny                        match                        make_qwen4exp_fixture.py OUT --mtp
 qwen4exp_q8_tiny                         match                        make_qwen4exp_fixture.py OUT --q8
 qwen4exp_tiny                            match                        make_qwen4exp_fixture.py OUT

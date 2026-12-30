@@ -6,7 +6,8 @@
 //! batch as one command buffer with one wait. The walk is
 //! [`super::graph::walk`], the host's. The host dequantizes the tokens'
 //! embedding rows, hashes the last tokens and reads their rows of the
-//! n-gram table, which is not loaded (`crate::row_table`).
+//! n-gram table, which is not loaded (`crate::row_table`), and norms what an
+//! MTP block's input is made of.
 //!
 //! What the run cannot take is known before a sequence starts
 //! ([`Qwen4expEngine::device_refusal`]): a front end refuses `-ngl` with
@@ -23,12 +24,12 @@ use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::gdn_prefill_attn::PrefillAttnBlock;
 use frink_metal::gpu::{MetalError, MulMmSgLaunch, PrefillMoeMetal};
 use frink_metal::qwen4exp::{
-    IndexerMetal, LayerMetal, MixerMetal, PleMetal, Qwen4expDevice, Qwen4expMetal, Qwen4expRun,
-    ReduceMetal, SiteMetal,
+    IndexerMetal, InputRows, LayerMetal, MixerMetal, PleMetal, Qwen4expDevice, Qwen4expMetal,
+    Qwen4expRun, ReduceMetal, SiteMetal, Wanted,
 };
 use frink_moe::ExpertWeights;
 
-use super::graph::{walk, BatchExec};
+use super::graph::{walk, Answer, BatchExec, Rows, Want};
 use super::{attend, ffn::Ffn, hc, Mixer, Qwen4expEngine};
 use crate::decoder::{ExpertBacking, MoePackedQ4Planes, MoeWeights};
 use crate::loader::pack_experts;
@@ -241,6 +242,10 @@ impl Qwen4expEngine {
             streams: hp.streams,
             n_embd: hp.n_embd,
             eps: hp.rms_eps,
+            pair: match &w.pair {
+                None => None,
+                Some(p) => Some(launch(&p.eh_proj, "nextn.eh_proj has no Metal kernel")?),
+            },
             layers: layers.collect::<Result<_, Refused>>()?,
             ple: match &w.ple {
                 None => None,
@@ -254,7 +259,7 @@ impl Qwen4expEngine {
                     dilation: p.hash.n_gram,
                 }),
             },
-            head: reduce(&w.head)?,
+            head: reduce(w.head.weights())?,
             output: launch(self.output(), "output's weights have no Metal kernel")?,
         })
     }
@@ -284,6 +289,17 @@ impl Qwen4expEngine {
     }
 }
 
+/// Whether a sequence of `engine` runs on the device.
+pub(super) fn runs(engine: &Qwen4expEngine) -> bool {
+    metal_dense_enabled() && engine.device_refusal().is_none()
+}
+
+/// The logits after one row of streams.
+pub(super) fn project(engine: &Qwen4expEngine, streams: &[f32]) -> Result<Vec<f32>, String> {
+    let model = engine.describe(engine.plan()?)?;
+    Qwen4expRun::project(&model, streams).map_err(|e| e.to_string())
+}
+
 /// A sequence's device state when Metal is selected and serves the
 /// engine, or why it could not be allocated. Refused, it runs on the host, which is said on stderr: a front
 /// end that was asked for the device has refused before this.
@@ -301,22 +317,39 @@ pub(super) fn new_device(engine: &Qwen4expEngine) -> Result<Option<Qwen4expDevic
     Ok(Some(device))
 }
 
-/// One batch on the device.
+/// One batch on the device, from its embedding rows or an MTP block's
+/// pairs.
 pub(super) fn forward(
     engine: &Qwen4expEngine,
     device: &mut Qwen4expDevice,
-    embedded: &[f32],
+    rows: &[f32],
     found: &[f32],
-    want_logits: bool,
-) -> Result<Vec<f32>, String> {
+    want: Want,
+) -> Result<Answer, String> {
     let model = engine.describe(engine.plan()?)?;
-    let run = Qwen4expRun::begin(device, &model, embedded, found);
+    let (input, n) = match engine.weights.pair {
+        None => (InputRows::Embedded(rows), rows.len() / engine.hp.n_embd),
+        Some(_) => (InputRows::Pairs(rows), rows.len() / 2 / engine.hp.width()),
+    };
+    let wanted = Wanted {
+        logit_rows: match want.logits {
+            Rows::None => 0,
+            Rows::Last => 1,
+            Rows::Every => n,
+        },
+        streams: want.streams,
+    };
+    let run = Qwen4expRun::begin(device, &model, input, found, wanted);
     let run = run.map_err(|e| e.to_string())?;
-    walk(&engine.weights, run, want_logits).map_err(|e| e.to_string())
+    let answer = walk(&engine.weights, run, want).map_err(|e| e.to_string())?;
+    Ok(Answer {
+        logits: answer.logits,
+        streams: answer.streams,
+    })
 }
 
 impl BatchExec for Qwen4expRun<'_, '_> {
-    type Out = Result<Vec<f32>, MetalError>;
+    type Out = Result<frink_metal::qwen4exp::Answer, MetalError>;
 
     fn n_gram(&mut self) {
         Qwen4expRun::n_gram(self);
@@ -334,6 +367,10 @@ impl BatchExec for Qwen4expRun<'_, '_> {
         Qwen4expRun::crop(self);
     }
 
+    fn tap(&mut self) {
+        Qwen4expRun::tap(self);
+    }
+
     fn write(&mut self) {
         Qwen4expRun::write(self);
     }
@@ -346,7 +383,8 @@ impl BatchExec for Qwen4expRun<'_, '_> {
         Qwen4expRun::ffn(self, il);
     }
 
-    fn finish(self, want_logits: bool) -> Self::Out {
-        Qwen4expRun::finish(self, want_logits)
+    /// What it hands back was said when it began.
+    fn finish(self, _logits: bool) -> Self::Out {
+        Qwen4expRun::finish(self)
     }
 }

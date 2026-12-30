@@ -20,6 +20,20 @@ pub enum DraftModelType {
     Mtp,
 }
 
+impl DraftModelType {
+    /// The `--spec-type` that names it.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Simple => "--spec-type draft-simple",
+            Self::DFlash(None | Some(DFlashHead::DFlash)) => "--spec-type draft-dflash",
+            Self::DFlash(Some(DFlashHead::DFlash2)) => "--spec-type draft-dflash2",
+            Self::DFlash(Some(DFlashHead::DSpark)) => "--spec-type draft-dspark",
+            Self::Eagle3 => "--spec-type draft-eagle3",
+            Self::Mtp => "--spec-type draft-mtp",
+        }
+    }
+}
+
 /// What a `-md` file is (`common_speculative_types_from_gguf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftFile {

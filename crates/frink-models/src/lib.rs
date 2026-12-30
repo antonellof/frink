@@ -225,7 +225,9 @@ pub use models::deepseek4::{
 };
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
 pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
-pub use models::qwen4exp::{Qwen4expEngine, Qwen4expHparams, QWEN4EXP_ARCH};
+pub use models::qwen4exp::{
+    Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expHparams, Qwen4expSequence, QWEN4EXP_ARCH,
+};
 pub use norm::NormOp;
 pub use penalty_window::PenaltyWindow;
 pub use pooling::{l2_normalize, pool, PoolingError, PoolingType};

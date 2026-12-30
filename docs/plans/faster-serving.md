@@ -20,7 +20,7 @@ draft: `accept_draft`, on the private loop, in the continuous batch and in
 | Step | State |
 |---|---|
 | The five `ngram-*` types | Done, `frink_models::ngram_draft` |
-| `draft-mtp`, the prediction head in the target's own file (#533) | Done for six families, `frink_models::mtp`. Chained heads (`step35`, `mimo2`, `hy-v3`), `nemotron_h_moe`, `gemma4` and a reduced vocabulary (`d2t`) are refused |
+| `draft-mtp`, the prediction head in the target's own file (#533) | Done for six families in `frink_models::mtp` and for `qwen4exp` on its own engine ([`qwen4exp.md`](qwen4exp.md)). Chained heads (`step35`, `mimo2`, `hy-v3`), `nemotron_h_moe`, `gemma4` and a reduced vocabulary (`d2t`) are refused |
 | `draft-eagle3`, a small model that reads the target's layers | Done, `frink_models::eagle3`, on the MTP head's loop (`stream_head`) |
 | Trees of drafts | Not planned: llama.cpp's EAGLE-3 driver drafts one line, so there is no reference for a tree |
 | `draft-dspark`, on the DFlash code | Done, `frink_models::dflash::markov`. The DeepSeek-V4 and Mistral Large 4 backbones, the recurrent Markov head and sampled drafts are refused or not used |

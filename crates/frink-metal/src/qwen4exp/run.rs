@@ -54,13 +54,44 @@ mod own {
     pub const SCORES: usize = 15;
     pub const KEPT: usize = 16;
     pub const LOGITS: usize = 17;
-    pub const COUNT: usize = 18;
+    /// An MTP block's input, `[n * streams][2 * d]`.
+    pub const PAIRS: usize = 18;
+    /// The streams handed back.
+    pub const TAPPED: usize = 19;
+    pub const COUNT: usize = 20;
 }
 
 /// Blocks a row of the scores has room for: a power of two, so that a
 /// growing sequence takes few sizes from the scratch pool.
 fn score_stride(finished: usize) -> usize {
     finished.next_power_of_two()
+}
+
+/// What a batch starts from.
+#[derive(Clone, Copy)]
+pub enum InputRows<'r> {
+    /// `[n][d]`: the tokens' embedding, copied to every stream.
+    Embedded(&'r [f32]),
+    /// `[n * streams][2 * d]`: what [`Qwen4expMetal::pair`] projects.
+    Pairs(&'r [f32]),
+    /// `[n][streams][d]`: the streams themselves.
+    Streams(&'r [f32]),
+}
+
+/// What a batch is to hand back.
+#[derive(Clone, Copy)]
+pub struct Wanted {
+    /// Rows of logits: none, the last token's, or every token's.
+    pub logit_rows: usize,
+    /// Every token's streams after the last layer.
+    pub streams: bool,
+}
+
+/// What it handed back, empty where not wanted.
+#[derive(Default)]
+pub struct Answer {
+    pub logits: Vec<f32>,
+    pub streams: Vec<f32>,
 }
 
 /// One batch in flight. See the module docs.
@@ -77,39 +108,68 @@ pub struct Qwen4expRun<'d, 'a> {
     /// layer has read them all.
     tokens: usize,
     rows: usize,
+    want: Wanted,
     err: Option<MetalError>,
 }
 
 impl<'d, 'a> Qwen4expRun<'d, 'a> {
-    /// Starts a batch after what `dev` holds: `embedded` is its tokens'
-    /// embedding rows, `[n][n_embd]`, and `found` what the n-gram table
-    /// holds for them, empty without one. `model` is the one `dev` was
-    /// made for.
+    /// Starts a batch after what `dev` holds. `found` is what the n-gram
+    /// table holds for its tokens, empty without one. `model` is the one
+    /// `dev` was made for.
     pub fn begin(
         dev: &'d mut Qwen4expDevice,
         model: &'d Qwen4expMetal<'a>,
-        embedded: &[f32],
+        input: InputRows<'_>,
         found: &[f32],
+        want: Wanted,
     ) -> Result<Self, MetalError> {
-        let d = model.n_embd;
-        let n = embedded.len() / d;
-        let wanted = if model.ple.is_some() { n * d } else { 0 };
-        if n == 0 || embedded.len() != n * d || found.len() != wanted {
+        let (d, width) = (model.n_embd, model.width());
+        let (rows, per_token) = match input {
+            InputRows::Embedded(rows) => (rows, d),
+            InputRows::Pairs(rows) => (rows, 2 * width),
+            InputRows::Streams(rows) => (rows, width),
+        };
+        let n = rows.len() / per_token;
+        let wanted = match input {
+            InputRows::Embedded(_) if model.ple.is_some() => n * d,
+            _ => 0,
+        };
+        let paired = matches!(input, InputRows::Pairs(_));
+        if n == 0
+            || rows.len() != n * per_token
+            || found.len() != wanted
+            || paired && model.pair.is_none()
+            || want.logit_rows > n
+        {
             return Err(MetalError::Unsupported("a batch of another shape"));
         }
         dev.stores().try_for_each(|s| s.reserve(n))?;
         let shared = shared_metal()?;
         let device = shared.device.clone();
-        let (lens, own_lens) = scratch_lens(dev, model, n);
+        let (lens, mut own_lens) = scratch_lens(dev, model, n);
+        own_lens[own::LOGITS] = (want.logit_rows * model.output.rows).max(1);
+        if paired {
+            own_lens[own::PAIRS] = rows.len();
+        }
+        if want.streams {
+            own_lens[own::TAPPED] = n * width;
+        }
         let take =
             |lens: &[usize]| Scratch::take(&device, lens).ok_or(MetalError::BufferAllocFailed);
         let (sc, own) = (take(&lens)?, take(&own_lens)?);
-        let streams: Vec<f32> = embedded
-            .chunks_exact(d)
-            .flat_map(|row| std::iter::repeat_n(row, model.streams).flatten().copied())
-            .collect();
-        own.write(own::STREAMS, &streams)
-            .ok_or(MetalError::CommandFailed)?;
+        let copied: Vec<f32>;
+        let (to, rows) = match input {
+            InputRows::Embedded(rows) => {
+                copied = rows
+                    .chunks_exact(d)
+                    .flat_map(|row| std::iter::repeat_n(row, model.streams).flatten().copied())
+                    .collect();
+                (own::STREAMS, &copied[..])
+            }
+            InputRows::Pairs(rows) => (own::PAIRS, rows),
+            InputRows::Streams(rows) => (own::STREAMS, rows),
+        };
+        own.write(to, rows).ok_or(MetalError::CommandFailed)?;
         if !found.is_empty() {
             own.write(own::FOUND, found)
                 .ok_or(MetalError::CommandFailed)?;
@@ -126,7 +186,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             cmd,
             residual_scale: None,
         };
-        Ok(Self {
+        let mut run = Self {
             dev,
             model,
             device,
@@ -136,8 +196,33 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             own,
             tokens: n,
             rows: n,
+            want,
             err: None,
-        })
+        };
+        if let (true, Some(proj)) = (paired, &model.pair) {
+            run.guarded(|run| {
+                let encoder = run.enc.span("q4x_mtp_input")?;
+                let (from, to) = (run.own.buf(own::PAIRS), run.own.buf(own::STREAMS));
+                encode_gemm(encoder, &run.device, proj, from, to, n * model.streams)
+            });
+        }
+        Ok(run)
+    }
+
+    /// The logits after rows of streams, with no layer run.
+    pub fn project(model: &Qwen4expMetal<'_>, streams: &[f32]) -> Result<Vec<f32>, MetalError> {
+        let mut nothing = Qwen4expDevice {
+            n_past: 0,
+            layers: Vec::new(),
+            history: None,
+        };
+        let want = Wanted {
+            logit_rows: streams.len() / model.width(),
+            streams: false,
+        };
+        let input = InputRows::Streams(streams);
+        let run = Qwen4expRun::begin(&mut nothing, model, input, &[], want)?;
+        Ok(run.finish()?.logits)
     }
 
     fn shape(&self) -> Shape {
@@ -146,10 +231,6 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             streams: self.model.streams,
             d: self.model.n_embd,
         }
-    }
-
-    fn own(&self, i: usize) -> At<'_> {
-        At::of(self.own.buf(i))
     }
 
     /// Runs `f` unless an earlier step failed, keeping its error.
@@ -385,20 +466,36 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
     }
 
     /// The rows past the last layer's mixer that give no answer, dropped
-    /// (`crop_before_nextn`).
+    /// (`crop_before_nextn`, `crop_after_nextn`).
     pub fn crop(&mut self) {
         self.guarded(|run| {
             let s = run.shape();
+            if s.n == 1 {
+                return Ok(());
+            }
             let encoder = run.enc.span("q4x_crop")?;
             for (buf, width) in [
                 (run.own.buf(own::STREAMS), s.streams * s.d),
                 (run.own.buf(own::INJECT), s.streams),
                 (run.sc.buf(slot::OUT), s.d),
             ] {
-                kernels::encode_take_last(encoder, &run.device, At::of(buf), s.n, width)?;
+                let last = At::row(buf, s.n - 1, width);
+                kernels::encode_take(encoder, &run.device, last, At::of(buf), width)?;
             }
             run.rows = 1;
             Ok(())
+        });
+    }
+
+    /// The streams copied to where they are read back from: a crop may
+    /// follow.
+    pub fn tap(&mut self) {
+        self.guarded(|run| {
+            let len = run.shape().len();
+            let encoder = run.enc.span("q4x_tap")?;
+            let at = |i: usize| At::of(run.own.buf(i));
+            let (from, to) = (at(own::STREAMS), at(own::TAPPED));
+            kernels::encode_take(encoder, &run.device, from, to, len)
         });
     }
 
@@ -422,13 +519,15 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
         });
     }
 
-    /// Commits the batch and waits for it, once. With `want_logits` the
-    /// output is encoded first and the last token's logits returned: the
-    /// walk has then cropped the batch to it.
-    pub fn finish(mut self, want_logits: bool) -> Result<Vec<f32>, MetalError> {
-        let model = self.model;
-        if want_logits {
+    /// Commits the batch and waits for it, once, its output encoded first
+    /// where logits are wanted: the walk has left the rows that give them.
+    pub fn finish(mut self) -> Result<Answer, MetalError> {
+        let (model, want) = (self.model, self.want);
+        if want.logit_rows > 0 {
             self.guarded(|run| {
+                if run.rows != want.logit_rows {
+                    return Err(MetalError::Unsupported("other rows than those asked for"));
+                }
                 run.reduce(&model.head, 0)?;
                 let encoder = run.enc.span("q4x_output")?;
                 encode_gemm(
@@ -437,7 +536,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                     &model.output,
                     run.sc.buf(slot::XN),
                     run.own.buf(own::LOGITS),
-                    1,
+                    want.logit_rows,
                 )
             });
         }
@@ -455,9 +554,13 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
         let n = self.tokens;
         self.dev.stores().for_each(|s| s.seq_len += n);
         self.dev.n_past += n;
-        Ok(match want_logits {
-            true => crate::host_copy::read(self.own(own::LOGITS).buf, model.output.rows),
-            false => Vec::new(),
+        let read = |i: usize, n: usize| match n {
+            0 => Vec::new(),
+            n => crate::host_copy::read(self.own.buf(i), n),
+        };
+        Ok(Answer {
+            logits: read(own::LOGITS, want.logit_rows * model.output.rows),
+            streams: read(own::TAPPED, usize::from(want.streams) * n * model.width()),
         })
     }
 }
@@ -487,7 +590,6 @@ fn scratch_lens(
         own[s] = n * width;
     }
     own[own::INJECT] = n * model.streams;
-    own[own::LOGITS] = model.output.rows;
     let mut reduce = |r: &ReduceMetal<'_>| {
         raise(&mut own, own::LOW, n * r.down.rows);
         raise(&mut own, own::MID, n * cols_of(&r.up));

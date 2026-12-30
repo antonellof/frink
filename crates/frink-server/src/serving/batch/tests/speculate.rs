@@ -181,7 +181,7 @@ fn dflash_pair() -> (Arc<Decoder>, ServerDraft) {
             ..Default::default()
         },
         None,
-        Some(&decoder),
+        crate::server_draft::DraftTarget::Decoder(&decoder),
         crate::server_draft::Deployment::default(),
     )
     .expect("loads")
@@ -300,7 +300,7 @@ fn drafted_model(name: &str, asked: crate::server_draft::Asked) -> (Arc<Decoder>
     let draft = crate::server_draft::configure(
         asked,
         Some(&path),
-        Some(&decoder),
+        crate::server_draft::DraftTarget::Decoder(&decoder),
         crate::server_draft::Deployment::default(),
     )
     .expect("loads")

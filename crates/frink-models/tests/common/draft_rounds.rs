@@ -1,13 +1,83 @@
 //! What the tests of the drafters that read the target's stream share
-//! (`mtp_graphs.rs`, `eagle3_graphs.rs`): libllama's drafting rounds, and
+//! (`mtp_graphs.rs`, `eagle3_graphs.rs`, `qwen4exp_mtp.rs`): libllama's drafting rounds, and
 //! the speculative loop beside plain greedy decoding.
 
-use frink_models::sampling::SamplingParams;
-use frink_models::speculative::{speculative_decode_with, Drafter, SpeculativeOptions};
+use frink_models::speculative::target::{DecoderSequence, TargetRows, VerifySequence};
+use frink_models::speculative::{speculative_decode_drawn, Drafter, Drawn};
 use frink_models::stream_head::{HeadDrafter, StreamHead};
-use frink_models::Decoder;
+use frink_models::{Decoder, Engine, Qwen4expEngine, Qwen4expSequence, StepFailed};
 
 use crate::common::{argmax, graph_caches, tolerance, GRAPH_PROMPT};
+
+/// A model that is drafted for.
+pub trait Target {
+    /// `f` over an empty sequence.
+    fn sequence<R>(&self, f: impl FnOnce(&mut dyn VerifySequence) -> R) -> R;
+
+    /// `n` greedy tokens after `prompt`, one step at a time.
+    fn plain(&self, prompt: &[usize], n: usize) -> Vec<usize>;
+
+    /// Every row of `tokens` in one batch.
+    fn rows(&self, tokens: &[usize], taps: &[usize]) -> TargetRows {
+        self.sequence(|s| s.verify(tokens, taps).unwrap())
+    }
+}
+
+fn greedy(
+    n: usize,
+    first: usize,
+    mut logits: Vec<f32>,
+    mut step: impl FnMut(usize, usize) -> Vec<f32>,
+) -> Vec<usize> {
+    let mut plain = Vec::new();
+    for pos in (first..).take(n) {
+        let token = argmax(&logits);
+        plain.push(token);
+        logits = step(token, pos);
+    }
+    plain
+}
+
+impl Target for Decoder {
+    fn sequence<R>(&self, f: impl FnOnce(&mut dyn VerifySequence) -> R) -> R {
+        f(&mut DecoderSequence::new(self, &mut graph_caches(self)))
+    }
+
+    fn plain(&self, prompt: &[usize], n: usize) -> Vec<usize> {
+        let mut kv = graph_caches(self);
+        let last = self.forward_batch(prompt, 0, &mut kv).pop().unwrap();
+        greedy(n, prompt.len(), last, |t, pos| {
+            self.forward_token(t, pos, &mut kv)
+        })
+    }
+}
+
+impl Target for Qwen4expEngine {
+    /// In batches of eight, past which Metal's GEMM rounds to half
+    /// (`qwen4exp_metal.rs`).
+    fn rows(&self, tokens: &[usize], taps: &[usize]) -> TargetRows {
+        let mut sequence = Qwen4expSequence::new(self);
+        let batches = tokens.chunks(8).map(|t| sequence.verify(t, taps).unwrap());
+        let rows = batches.reduce(|mut all, rows| {
+            all.logits.extend(rows.logits);
+            all.features.extend(rows.features);
+            all
+        });
+        rows.expect("a batch")
+    }
+
+    fn sequence<R>(&self, f: impl FnOnce(&mut dyn VerifySequence) -> R) -> R {
+        f(&mut Qwen4expSequence::new(self))
+    }
+
+    fn plain(&self, prompt: &[usize], n: usize) -> Vec<usize> {
+        let mut state = self.new_state();
+        let last = self.prefill(prompt, 0, &mut state);
+        greedy(n, prompt.len(), last, |t, pos| {
+            Engine::forward_token(self, t, pos, &mut state)
+        })
+    }
+}
 
 /// Tokens a round drafts.
 pub const N_MAX: usize = 3;
@@ -45,19 +115,14 @@ fn golden(name: &str) -> Vec<Round> {
 /// loop does; without, only what is committed, as `frink run`'s does.
 pub fn assert_rounds_are_libllamas<H: StreamHead>(
     name: &str,
-    target: &Decoder,
+    target: &impl Target,
     mut drafter: HeadDrafter<H>,
     score_tol: f32,
     shown: bool,
 ) {
     let taps = drafter.target_layers().to_vec();
     let mut committed = GRAPH_PROMPT.to_vec();
-    let decode = |tokens: &[usize]| {
-        let mut kv = graph_caches(target);
-        target
-            .forward_batch_with_taps(tokens, 0, &mut kv, &taps)
-            .unwrap()
-    };
+    let decode = |tokens: &[usize]| target.rows(tokens, &taps);
     let seen = decode(&committed);
     drafter.observe_target(0, &committed, &seen.features);
     let mut anchor = argmax(seen.logits.last().unwrap());
@@ -101,27 +166,18 @@ pub fn assert_rounds_are_libllamas<H: StreamHead>(
 /// Plain greedy decoding of `n` tokens and the loop of `frink run` with the
 /// head: both answers, and how many drafts the target kept.
 pub fn plain_and_drafted<H: StreamHead>(
-    target: &Decoder,
+    target: &impl Target,
     mut drafter: HeadDrafter<H>,
     prompt: &[usize],
     n: usize,
 ) -> (Vec<usize>, Vec<usize>, usize) {
-    let mut plain = Vec::new();
-    let mut kv = graph_caches(target);
-    let mut logits = target.forward_batch(prompt, 0, &mut kv).pop().unwrap();
-    for pos in (prompt.len()..).take(n) {
-        let token = argmax(&logits);
-        plain.push(token);
-        logits = target.forward_token(token, pos, &mut kv);
-    }
-    let options = SpeculativeOptions {
-        max_new_tokens: n,
-        start_pos: 0,
-        sampling: SamplingParams::default(),
-        seed: 0,
-    };
-    let mut kv = graph_caches(target);
-    let result = speculative_decode_with(target, prompt, &mut kv, &mut drafter, &options);
+    let result = target.sequence(|sequence| {
+        speculative_decode_drawn(sequence, prompt, n, &mut drafter, |row, _| {
+            Ok::<_, StepFailed>(Drawn::Live(argmax(row)))
+        })
+    });
+    let result = result.unwrap();
+    let plain = target.plain(prompt, n);
     (plain, result.generated_tokens, result.accepted_tokens)
 }
 

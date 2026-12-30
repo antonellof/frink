@@ -31,10 +31,11 @@ pub struct Indexer {
     pub k_norm: Arc<[f32]>,
 }
 
-/// One layer's block keys.
+/// One layer's index keys.
 pub struct IndexCache {
-    /// The unfinished block's raw keys, as the cache's type holds them.
-    open: Vec<f32>,
+    /// A row per position, before pooling. Kept past the block it is in,
+    /// as upstream's cache does, so that a sequence can be cut anywhere.
+    raw: KvBuf,
     /// A row per finished block.
     blocks: KvBuf,
 }
@@ -42,7 +43,7 @@ pub struct IndexCache {
 impl IndexCache {
     pub fn new(dtype: KvDtype) -> Self {
         Self {
-            open: Vec::new(),
+            raw: KvBuf::new(dtype),
             blocks: KvBuf::new(dtype),
         }
     }
@@ -68,6 +69,13 @@ impl Indexer {
         vec![(&self.wq, "indexer.q_proj"), (&self.wk, "indexer.k_proj")]
     }
 
+    /// Leaves the keys of the first `len` positions.
+    pub fn truncate(&self, cache: &mut IndexCache, len: usize) {
+        let dim = self.k_norm.len();
+        cache.raw.truncate(len * dim);
+        cache.blocks.truncate(len / self.block * dim);
+    }
+
     /// Caches the keys of the tokens at `start..start + n`, `x` their
     /// input to the layer, and returns the positions each reads,
     /// ascending.
@@ -80,17 +88,19 @@ impl Indexer {
         start: usize,
     ) -> Vec<Vec<usize>> {
         let dim = hp.index_head_dim;
-        let dtype = cache.blocks.dtype();
-        for (i, raw) in mul_mat(&self.wk, x, n).chunks_exact(dim).enumerate() {
-            cache
-                .open
-                .extend(KvBuf::from_f32(dtype, raw).view().to_f32_vec());
-            if cache.open.len() == self.block * dim {
-                let first = start + i + 1 - self.block;
-                let key = pooled(&cache.open, first, &self.k_norm, &hp.rope, hp.rms_eps);
-                cache.blocks.extend_from_f32(&key);
-                cache.open.clear();
-            }
+        cache.raw.extend_from_f32(&mul_mat(&self.wk, x, n));
+        for block in start / self.block..(start + n) / self.block {
+            let first = block * self.block;
+            let members = cache.raw.view();
+            let members = members.slice(first * dim..(first + self.block) * dim);
+            let key = pooled(
+                &members.to_f32_vec(),
+                first,
+                &self.k_norm,
+                &hp.rope,
+                hp.rms_eps,
+            );
+            cache.blocks.extend_from_f32(&key);
         }
         let width = dim * hp.index_heads;
         // A token with no more finished blocks than it may keep has no use
@@ -190,6 +200,14 @@ mod tests {
         let mut cut = ix.select(&hp, &mut cache, &identity[..21], 3, 0);
         cut.extend(ix.select(&hp, &mut cache, &identity[21..], 4, 3));
         assert_eq!(cut, want);
+        // And so does one cut back into a block it had finished, whose key
+        // then comes from other positions.
+        let mut cache = IndexCache::new(KvDtype::F32);
+        let other = [&identity[..21], &identity[..14]].concat();
+        ix.select(&hp, &mut cache, &other, 5, 0);
+        ix.truncate(&mut cache, 3);
+        let again = ix.select(&hp, &mut cache, &identity[21..], 4, 3);
+        assert_eq!(again, want[3..]);
     }
 
     /// The members' mean is normed, then turned by the first position.

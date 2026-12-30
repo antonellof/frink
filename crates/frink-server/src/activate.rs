@@ -186,8 +186,10 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
-        model::LoadedModel::Qwen4exp(m) => {
-            (Loaded::Generative(Arc::new(Model::Qwen4exp(m))), None, None)
+        model::LoadedModel::Qwen4exp(loaded) => {
+            let draft = draft.cloned();
+            let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+            (Loaded::Generative(Arc::new(model)), None, None)
         }
         // No batcher and no ceiling, and neither is an omission: an
         // encoder has no decode step to share between requests and no

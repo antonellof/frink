@@ -365,7 +365,7 @@ impl<T: Deref<Target = Decoder>> StreamHead for Eagle3Head<T> {
         before: impl Iterator<Item = &'a [f32]>,
         start_pos: usize,
         kv: &mut HeadKv,
-    ) -> Vec<Vec<f32>> {
+    ) -> Option<Vec<Vec<f32>>> {
         let d = &self.draft;
         let e = d.shape.n_embd;
         let first = usize::from(start_pos == 0);
@@ -378,18 +378,18 @@ impl<T: Deref<Target = Decoder>> StreamHead for Eagle3Head<T> {
             let h = d.layer(&embds, &rows, read.len(), kv);
             out.extend(h.chunks(e).map(<[f32]>::to_vec));
         }
-        out
+        Some(out)
     }
 
     /// `-inf` for what a reduced vocabulary leaves out.
-    fn logits(&self, row: &[f32]) -> Vec<f32> {
+    fn logits(&self, row: &[f32]) -> Option<Vec<f32>> {
         let d = &self.draft;
         let head = d.output.as_ref().unwrap_or(&self.target.output_head);
         let logits = head.apply_batch(&rms_norm(row, &d.output_norm, d.shape.rms_eps), 1);
         let vocab = self.target.output_head.rows();
-        match &d.d2t {
+        Some(match &d.d2t {
             Some(d2t) => d2t.scatter(&logits, vocab, f32::NEG_INFINITY),
             None => logits,
-        }
+        })
     }
 }
