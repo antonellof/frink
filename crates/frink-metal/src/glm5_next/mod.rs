@@ -20,7 +20,8 @@
 //! an expert every token takes ([`HeadsMetal`]). The delta rule is
 //! `crate::gdn_chunk`'s with a decay a channel, the attention
 //! `gqa_prefill`'s with the latents bound as K and as V, and the choice of
-//! blocks `crate::block_index`'s. What only this graph has is in
+//! blocks `crate::block_index`'s. The streams are `crate::streams`, a
+//! block's key `crate::block_pool`. What only this graph has is in
 //! [`kernels`].
 
 mod kernels;
@@ -32,32 +33,20 @@ use std::sync::Arc;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
+use objc2_metal::MTLBuffer;
 
 use crate::block_index::Blocks;
 use crate::gdn::{DeltaShape, HeadMapKind};
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
-use crate::gpu::{
-    moe_packed_mul_mv_id_supported, moe_x_stride, mul_mm_id_meta, shared_metal, MetalError,
-    MulMmSgLaunch,
-};
-use kernels::{MIX, STREAMS};
+use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
+use crate::row_store::RowStore;
+use crate::streams::{Streams, STREAMS};
 
+pub use crate::by_head::HeadsMetal;
+pub use crate::streams::SiteMetal;
 pub use run::Glm5NextRun;
 
 type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
-
-/// One sublayer's hyper-connection (`hc_{attn,ffn}_{fn,base,scale}`) and
-/// its norm.
-pub struct SiteMetal<'a> {
-    pub fun: MulMmSgLaunch<'a>,
-    /// `[24]`.
-    pub base: &'a Arc<[f32]>,
-    /// The scales of the pre gates, the post gates and the mix.
-    pub scale: [f32; 3],
-    /// `attn_norm` or `ffn_norm`, `[n_embd]`.
-    pub norm: &'a Arc<[f32]>,
-}
 
 /// Kimi's delta attention. `d_inner` is `n_head * head_dim`.
 pub struct KdaMetal<'a> {
@@ -113,45 +102,6 @@ impl KdaMetal<'_> {
             && self.norm.len() == self.head_dim
             && self.wo.rows == d
             && cols_of(&self.wo) == inner
-    }
-}
-
-/// A matrix a head, side by side: `[heads][rows][cols]`.
-pub struct HeadsMetal<'a> {
-    pub weights: &'a [u8],
-    pub kind: &'static str,
-    pub heads: usize,
-    /// Rows of one head's.
-    pub rows: usize,
-    /// What each head's product is multiplied by.
-    pub scales: Option<&'a [f32]>,
-}
-
-impl HeadsMetal<'_> {
-    fn stride(&self) -> usize {
-        self.weights.len() / self.heads
-    }
-
-    fn row_bytes(&self) -> usize {
-        self.stride() / self.rows
-    }
-
-    fn cols(&self) -> usize {
-        moe_x_stride(self.row_bytes(), self.kind).map_or(0, |c| c as usize)
-    }
-
-    /// Whether the plane is `heads` matrices of `rows` by `cols` of a kind
-    /// both id kernels have.
-    fn fits(&self, heads: usize, rows: usize, cols: usize) -> bool {
-        self.heads == heads
-            && heads > 0
-            && self.rows == rows
-            && rows > 0
-            && self.weights.len() == heads * rows * self.row_bytes()
-            && self.cols() == cols
-            && self.scales.is_none_or(|s| s.len() == heads)
-            && moe_packed_mul_mv_id_supported(self.kind, self.kind, self.kind)
-            && mul_mm_id_meta(self.kind).is_some()
     }
 }
 
@@ -278,11 +228,14 @@ impl Glm5NextMetal<'_> {
         STREAMS * self.n_embd
     }
 
-    fn check_site(&self, s: &SiteMetal<'_>) -> bool {
-        s.fun.rows == MIX
-            && cols_of(&s.fun) == self.width()
-            && s.base.len() == MIX
-            && s.norm.len() == self.n_embd
+    fn streams(&self) -> Streams<'_> {
+        Streams {
+            n_embd: self.n_embd,
+            rms_eps: self.rms_eps,
+            sinkhorn_iters: self.sinkhorn_iters,
+            hc_eps: self.hc_eps,
+            ones: self.ones,
+        }
     }
 
     /// Whether every width agrees with every other and with what the
@@ -299,7 +252,7 @@ impl Glm5NextMetal<'_> {
         let mut chosen = false;
         for l in &self.layers {
             ok(
-                self.check_site(&l.hc_attn) && self.check_site(&l.hc_ffn),
+                l.hc_attn.fits(d) && l.hc_ffn.fits(d),
                 "the hyper-connections' widths",
             )?;
             match &l.mixer {
@@ -339,44 +292,6 @@ impl Glm5NextMetal<'_> {
 
 /// Positions a sequence's stores hold before they first grow.
 const FIRST_CAPACITY: usize = 256;
-
-/// f16 rows of one width, a row a position or a block, that grow.
-struct RowStore {
-    buf: Buf,
-    width: usize,
-    rows: usize,
-}
-
-impl RowStore {
-    fn new(
-        device: &ProtocolObject<dyn MTLDevice>,
-        width: usize,
-        rows: usize,
-    ) -> Result<Self, MetalError> {
-        let buf = device
-            .newBufferWithLength_options(width * rows * 2, MTLResourceOptions::StorageModeShared)
-            .ok_or(MetalError::BufferAllocFailed)?;
-        Ok(Self { buf, width, rows })
-    }
-
-    /// Makes room for `rows` rows, keeping the first `held`. No run may be
-    /// in flight: each waits for its command buffer.
-    fn reserve(
-        &mut self,
-        device: &ProtocolObject<dyn MTLDevice>,
-        rows: usize,
-        held: usize,
-    ) -> Result<(), MetalError> {
-        if rows <= self.rows {
-            return Ok(());
-        }
-        let grown = Self::new(device, self.width, rows.next_power_of_two())?;
-        let was = crate::host_copy::read::<u16>(&self.buf, held * self.width);
-        crate::host_copy::write(&grown.buf, &was);
-        *self = grown;
-        Ok(())
-    }
-}
 
 /// An indexer's history: each position's normed key and pool gate, and the
 /// key of each finished block.
@@ -427,16 +342,16 @@ impl Glm5NextDevice {
                     }
                 }
                 MixerMetal::Latent(a) => LayerDevice::Latent {
-                    latents: RowStore::new(device, a.latent(), FIRST_CAPACITY)?,
+                    latents: RowStore::half(device, a.latent(), FIRST_CAPACITY)?,
                     index: match &a.indexer {
                         None => None,
                         Some(ix) => {
                             let b = ix.blocks();
                             let blocks = FIRST_CAPACITY.div_ceil(b.block);
                             Some(IndexStore {
-                                keys: RowStore::new(device, b.dim, FIRST_CAPACITY)?,
-                                gates: RowStore::new(device, b.dim, FIRST_CAPACITY)?,
-                                pooled: RowStore::new(device, b.dim, blocks)?,
+                                keys: RowStore::half(device, b.dim, FIRST_CAPACITY)?,
+                                gates: RowStore::half(device, b.dim, FIRST_CAPACITY)?,
+                                pooled: RowStore::half(device, b.dim, blocks)?,
                                 block: b.block,
                             })
                         }

@@ -41,6 +41,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   decode, held to libllama's CPU and Metal answers on synthetic files. No real
   checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
   #1100).
+- DeepSeek-V4 (`deepseek4`) runs on Metal with `-ngl all`, its experts in memory
+  or streamed from disk with the GPU and the CPU sharing one cache, held to
+  libllama's own Metal build on synthetic files. A real 155 GB file has run on
+  the CPU and on Metal
+  ([docs/plans/deepseek4.md](docs/plans/deepseek4.md), #1110).
+- `frink inspect --all` lists every tensor of a file (#1110).
 - A mixture-of-experts model streamed from disk remembers which experts were
   used most, and the next start reads those first, in the background and behind
   every read a token waits for. The file holds counts, never text;
@@ -49,12 +55,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   spare it, so it is not swapped out. `-lm mmap` turns that off (#406).
 - Before a streamed model runs, the load says how much of it is in memory, how
   much is read from disk and how many experts fit (#406).
+- The automatic expert cache of DeepSeek-V4 leaves room for the sequence's history
+  and for what the GPU can hold, and the start says what runs where (#1110).
 
 ### Changed
 
 - `frink run`'s `--repeat-penalty` is 1.0 (off) by default, as in llama.cpp. It
   was 1.1, which gave other tokens than llama.cpp for the same command. Pass
   `--repeat-penalty 1.1` for the old behaviour.
+- The automatic expert cache of every streamed model leaves an eighth of the
+  machine's memory to other programs, where that is more than 4 GiB, as the lock
+  does, so it is smaller on machines with more than 32 GiB. A size set with
+  `FRINK_EXPERT_CACHE_BYTES` stays as given (#1110).
 
 ### Fixed
 

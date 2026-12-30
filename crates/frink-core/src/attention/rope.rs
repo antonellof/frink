@@ -45,6 +45,17 @@ impl Yarn {
         }
     }
 
+    /// What multiplies the cosines and sines.
+    pub fn mscale(&self) -> f32 {
+        self.mscale
+    }
+
+    /// The bands' angles as one divisor each, for a kernel that takes those.
+    pub fn divisors(&self) -> Vec<f32> {
+        let share = |mix: &f32| 1.0 / (self.freq_scale * (1.0 - mix) + mix);
+        self.mix.iter().map(share).collect()
+    }
+
     fn angle(&self, band: usize, extrapolated: f32) -> f32 {
         let (interpolated, mix) = (self.freq_scale * extrapolated, self.mix[band]);
         crate::ggml_f32::contracted(interpolated, 1.0 - mix, extrapolated * mix)

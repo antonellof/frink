@@ -10,7 +10,7 @@ use frink_core::host_memory::available_bytes;
 use frink_core::load_mode::LoadMode;
 
 use super::expert_source::{GgufExpertSource, StoredExpertLayout};
-use crate::expert_fit::{lock_reserve, StreamingPlan, Weights};
+use crate::expert_fit::{cache_reserve, StreamingPlan, Weights};
 use crate::expert_profile::Keeper;
 use crate::routing_counts::RoutingCounts;
 
@@ -75,11 +75,7 @@ fn slot_memory(
 /// Fewer slots where the GPU cannot hold them all.
 #[cfg(feature = "metal")]
 fn cut_to_gpu(plan: &mut StreamingPlan) {
-    let limits = (
-        frink_metal::expert_slab::largest_slab_bytes(),
-        frink_metal::gpu::probe_recommended_working_set_bytes(),
-    );
-    if let (Some(largest), Some(working_set)) = limits {
+    if let Some((largest, working_set)) = crate::expert_fit::gpu_limits() {
         let limit = plan.gpu_cache_limit(largest, working_set);
         let most = slots_for_budget(limit as usize, plan.slot_bytes);
         plan.cut_for_gpu = most < plan.slots;
@@ -146,7 +142,7 @@ pub(crate) fn build_expert_store(
     match slot_memory(num_layers, slots, slot_bytes) {
         Ok(memory) => {
             plan.memory = memory.kind();
-            let reserve = lock_reserve(weights.total);
+            let reserve = cache_reserve(weights.total);
             if LoadMode::from_env().is_ok_and(LoadMode::locks_expert_slots) {
                 let committed = committed_expert_bytes();
                 plan.locked = Some(plan.lockable(available_bytes(), committed, reserve));

@@ -1,6 +1,6 @@
 //! `deepseek4` (DeepSeek-V4): `src/models/deepseek4.cpp` and
 //! `src/llama-kv-cache-dsv4.cpp` at the pin (`752103e9`), on its own
-//! engine, on the host CPU.
+//! engine, on the host CPU or whole on Metal ([`metal`]).
 //!
 //! Nothing here is a generic-decoder row: the residual is four streams
 //! ([`hc`]), the attention reads a raw window and compressed blocks of
@@ -14,30 +14,41 @@
 //!
 //! Plan and census: `docs/plans/deepseek4.md`. Evidence:
 //! `tests/deepseek4_graphs.rs` (libllama goldens at the pin) and the
-//! oracle's `frink parity` rows for the `deepseek4*` fixtures. No real
-//! checkpoint has been run.
+//! oracle's `frink parity` rows for the `deepseek4*` fixtures. A real
+//! file has run for one short prompt, on the CPU.
 
 mod attend;
 mod cache;
 pub(super) mod compress;
 pub(super) mod graph;
 pub(super) mod hc;
+mod history;
 pub(super) mod load;
+#[cfg(feature = "metal")]
+pub(super) mod metal;
 pub(super) mod moe;
 pub(super) mod select;
+#[cfg(feature = "metal")]
+mod streamed;
+
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
-use crate::decoder::ExpertBacking;
+use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek41::engram::Engram;
 pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
 
+pub(crate) use history::history_bytes;
 pub use load::load_deepseek4_engine;
+#[cfg(feature = "metal")]
+pub use streamed::DeviceCounts;
 
 /// The architecture this engine is named for; it serves
 /// [`DEEPSEEK41_ARCH`] too.
@@ -105,10 +116,10 @@ pub struct Deepseek4Hparams {
 /// One layer's tensors.
 pub struct Deepseek4Layer {
     pub hc_attn: hc::HcSite,
-    pub attn_norm: Vec<f32>,
+    pub attn_norm: Arc<[f32]>,
     pub attn: attend::Attention,
     pub hc_ffn: hc::HcSite,
-    pub ffn_norm: Vec<f32>,
+    pub ffn_norm: Arc<[f32]>,
     pub moe: moe::Moe,
 }
 
@@ -118,7 +129,7 @@ pub struct Deepseek4Weights {
     /// `None` where the gates are lagged.
     pub hc_head: Option<hc::HcHead>,
     pub engram: Option<Engram>,
-    pub output_norm: Vec<f32>,
+    pub output_norm: Arc<[f32]>,
     pub output: WeightMatrix,
 }
 
@@ -134,17 +145,82 @@ pub struct Deepseek4Engine {
     /// What one `llama_decode` is given of a prompt (`-b`). `deepseek41`'s
     /// answer depends on it: see [`Deepseek4Hparams::tail_start`].
     pub n_batch: usize,
+    /// What the device run reads beside the weights, or why it cannot
+    /// take this file; built on first use.
+    #[cfg(feature = "metal")]
+    pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
+    /// For tests: the batch, counted from 1 over every sequence, that is
+    /// reported as failed by the device. 0 is none.
+    #[doc(hidden)]
+    pub fail_batch: AtomicUsize,
 }
 
-/// One sequence's history.
+/// One sequence's history. With `device` set the layers' is there, and
+/// `layers` is empty.
 pub struct Deepseek4State {
     n_past: usize,
     layers: Vec<cache::LayerCache>,
     /// The last tokens an Engram hash of the next one reads.
     recent: Vec<usize>,
+    #[cfg(feature = "metal")]
+    device: Option<frink_metal::deepseek4::Deepseek4Device>,
+    /// Layers the next batch runs ahead of its routers ([`streamed`]).
+    #[cfg(feature = "metal")]
+    ahead: usize,
+    /// Set by the batch the device did not finish, and by a device with no
+    /// room for the sequence. No batch runs after it, here or on the host.
+    failed: Option<StepFailed>,
+}
+
+impl Deepseek4State {
+    /// The bytes of the sequence's stores on the device.
+    #[cfg(feature = "metal")]
+    pub fn device_bytes(&self) -> Option<usize> {
+        self.device.as_ref().map(|d| d.bytes())
+    }
+
+    /// Whether the sequence runs on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 impl Deepseek4Engine {
+    /// Refuses, by what is missing, an offload that was asked for and
+    /// that a sequence would not get. Ask after `kv_dtype` is set.
+    pub fn require_device(&self) -> Result<(), String> {
+        crate::offload::whole_on_metal("DeepSeek-V4", || self.refused())
+    }
+
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
+        #[cfg(feature = "metal")]
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
+    }
+
+    /// Where a sequence started now would run. Ask after `kv_dtype` is set.
+    pub fn placement(&self) -> Placement {
+        let mut placement = Placement::whole_or_host(|| self.refused());
+        if placement.device.is_accelerator() && self.expert_store().is_some() {
+            placement.on_cpu = Some(
+                "the CPU computes the experts that are not in the cache, in batches of up to 8 \
+                 tokens"
+                    .to_string(),
+            );
+        }
+        placement
+    }
+
+    /// Counts a batch towards `fail_batch`, and whether this is the one.
+    fn batch_fails(&self) -> bool {
+        self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
+    }
+
     /// The attention graph of a ubatch of `n_tokens`.
     pub(crate) fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
         self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
@@ -169,8 +245,8 @@ impl Deepseek4Engine {
         self.weights.engram.as_ref().map(|e| e.table.rows_read())
     }
 
-    /// Resolves every kernel the engine will take, before the registry is
-    /// sealed. Call under a [`HostScope`]: the engine runs nowhere else.
+    /// Resolves every kernel the engine takes on the host, before the
+    /// registry is sealed. Call under a [`HostScope`].
     fn probe_kernels(&self) {
         if !reg::enabled() {
             return;
@@ -208,16 +284,30 @@ impl Engine for Deepseek4Engine {
     type State = Deepseek4State;
 
     fn new_state(&self) -> Deepseek4State {
-        Deepseek4State {
+        #[cfg(feature = "metal")]
+        let (device, failed) = match metal::new_device(self) {
+            Ok(device) => (device, None),
+            Err(why) => (None, Some(StepFailed(why))),
+        };
+        #[cfg(not(feature = "metal"))]
+        let failed = None;
+        let mut state = Deepseek4State {
             n_past: 0,
-            layers: self
-                .weights
-                .layers
-                .iter()
-                .map(|l| cache::LayerCache::new(&l.attn, self.kv_dtype))
-                .collect(),
+            layers: Vec::new(),
             recent: Vec::new(),
+            #[cfg(feature = "metal")]
+            device,
+            #[cfg(feature = "metal")]
+            ahead: 1,
+            failed,
+        };
+        if !state.on_device() {
+            let layers = self.weights.layers.iter();
+            state.layers = layers
+                .map(|l| cache::LayerCache::new(&l.attn, self.kv_dtype))
+                .collect();
         }
+        state
     }
 
     fn vocab_size(&self) -> usize {
@@ -226,7 +316,11 @@ impl Engine for Deepseek4Engine {
 
     fn expert_map(&self) -> ExpertMap {
         let blocks = self.weights.layers.iter().map(|l| Some(&l.moe.routed));
-        ExpertMap::of(blocks, Placement::host_only())
+        ExpertMap::of(blocks, self.placement())
+    }
+
+    fn failure<'s>(&self, state: &'s Deepseek4State) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {
@@ -262,6 +356,9 @@ impl Engine for Deepseek4Engine {
                 last = frink_core::par::decode_step(self.widest_layer_macs(), || {
                     graph::forward(self, chunk, pos, batch_end, state, next == end)
                 });
+                if state.failed.is_some() {
+                    return Vec::new();
+                }
                 pos = next;
             }
         }

@@ -140,7 +140,7 @@ default.
 | `FRINK_EXPERT_GATE_AHEAD` | `1`, guess the next layer's experts and start reading them a layer early (default `0`). CPU and Metal decode of a streamed GGUF model only: refused at load with another GPU backend on, for Kimi, for DeepSeek-V4 and V4.1, for Mistral 5, for Qwen4 or for GLM-5.3-Flash. Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_PROFILE` | `1` (the default), remember which experts of a streamed model were used, for its next load; `0`, neither read nor write that file; `reset`, delete each loaded model's file first. Any other value stops the start. See [Between runs](#between-runs) |
 | `FRINK_REPACK_CACHE_BYTES` | Bytes the interleaved-weight (`repack`) cache may retain, evicting least-recently-used. `0` disables it (every CPU matvec repacks per call). Unset: a quarter of available memory less the fit headroom and `FRINK_EXPERT_CACHE_BYTES` |
-| `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget, on Qwen4 and GLM-5.3-Flash, which run whole on Metal or on the CPU, and on DeepSeek-V4, V4.1 and Mistral 5, which run on the CPU only |
+| `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget, on Qwen4, GLM-5.3-Flash and DeepSeek-V4, which run whole on Metal or on the CPU, and on DeepSeek-V4.1 and Mistral 5, which run on the CPU only |
 | `FRINK_DEVICE_BUDGET_BYTES` | Override the probed memory budget the pre-load KV check plans against (Metal `recommendedMaxWorkingSetSize` / free VRAM / host RAM minus a reserve). For container limits and shared GPUs |
 | `FRINK_PIN_BUDGET_GB` | Override the page-locking budget for expert-bank placement. Unset: no cap on plain Linux; 40% of physical RAM on WSL |
 | `FRINK_BENCHBW_PATH` | Path to this host's bandwidth profile (`frink bench-bw`). Otherwise one file per GPU uuid under `$XDG_CACHE_HOME/frink/benchbw/`, then the legacy `benchbw.json`. A file that does not parse yields no profile |
@@ -158,7 +158,11 @@ Off by default; `frink` and `frink-server` turn it on only when the
 weights will not fit (every shard's tensors against available memory,
 less 4 GiB for KV and activations, or less the model's own size when
 that is smaller), and print both figures and the cache size they chose:
-what is left beside the tensors that stay resident, at least 2 GiB. It is
+what is left beside the tensors that stay resident and a reserve for
+everything else, at least 2 GiB. The reserve is 4 GiB, or an eighth of the
+machine's memory where that is more, the same as the lock's. For
+DeepSeek-V4 the history of a sequence at the run's context counts too, and on
+Metal what the GPU can hold. It is
 slower than running resident. `FRINK_SSD_STREAMING=1` streams through
 2 GiB whatever fits, `0` forces resident loading, and
 `FRINK_EXPERT_CACHE_BYTES` sets the budget and wins over both; a value

@@ -72,8 +72,10 @@
 //!   reads nobody took. An in-flight read holds no slot, so there is
 //!   nothing of it to evict or hand out twice: a slot is claimed and
 //!   written only at placement, under the store lock and the pool's
-//!   device lock, the lock [`ExpertStore::with_slab`] holds while a GPU
-//!   launch reads. In-flight prefetch bytes are capped at the budget.
+//!   device lock. In-flight prefetch bytes are capped at the budget.
+//! - A GPU launch reads the pool as one range ([`ExpertStore::slab`]), and
+//!   of it the slots it has pinned. Placement goes on meanwhile, in the
+//!   slots nobody has pinned.
 //! - The pool has two classes (`readers.rs`). Reads of experts a router
 //!   chose go first; [`ExpertStore::prefetch_predicted`]'s guesses start
 //!   only when none of those is queued, and leave one reader free. A
@@ -97,8 +99,10 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::marker::PhantomData;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expert_slab::SlotMemory;
 
@@ -109,6 +113,7 @@ mod readers;
 pub use readers::{expert_readers_from_env, DEFAULT_EXPERT_READERS, MAX_EXPERT_READERS};
 use readers::{PendingRead, Priority, ReadPool};
 mod prefetch;
+mod run_ahead;
 use prefetch::InFlight;
 pub use prefetch::{gate_ahead_from_env, Prefetch};
 mod range_file;
@@ -192,20 +197,57 @@ pub enum Admission {
     /// uncached exactly as under `Ranked`, and the caller must check
     /// [`ExpertLease::slot`].
     Required,
-    /// Only into a slot nothing holds, and only if the slab is not lent
-    /// right now: evicts nothing and waits for no launch. For bytes no
-    /// step asked for ([`ExpertStore::warm`]).
+    /// Only into a slot nothing holds: evicts nothing. For bytes no step
+    /// asked for ([`ExpertStore::warm`]).
     Vacant,
 }
 
-/// A whole slot pool as one byte range: slot `s` is
-/// `bytes[s * slot_bytes .. (s + 1) * slot_bytes]`. Lent by
-/// [`ExpertStore::with_slab`] while no slot can be written.
+/// Where a whole slot pool lies: slot `s` is the `slot_bytes` at
+/// `s * slot_bytes`. Given by [`ExpertStore::slab`].
+///
+/// An address and a length, not a `&[u8]`: reads go on landing in slots
+/// nobody has pinned while a launch reads the pinned ones, and a slice over
+/// the whole would claim that none does.
+#[derive(Clone, Copy)]
 pub struct SlabView<'a> {
-    pub bytes: &'a [u8],
+    base: NonNull<u8>,
+    len: usize,
     pub slot_bytes: usize,
     /// [`ExpertStore::slot_memory_kind`] of the pool.
     pub kind: &'static str,
+    _pool: PhantomData<&'a ()>,
+}
+
+impl<'a> SlabView<'a> {
+    /// Slots of a caller's own, outside any store. `None` where they are not
+    /// back to back.
+    pub fn of(memory: &'a dyn SlotMemory) -> Option<Self> {
+        let (slots, slot_bytes) = (memory.geometry().slots, memory.geometry().row_bytes[0]);
+        let base = memory.slot_ptr(0);
+        let first = base.as_ptr() as usize;
+        let len = slots.checked_mul(slot_bytes)?;
+        let place = |s: usize| memory.slot_ptr(s as u32).as_ptr() as usize;
+        let tiled = (0..slots).all(|s| place(s).checked_sub(first) == Some(s * slot_bytes));
+        tiled.then_some(Self {
+            base,
+            len,
+            slot_bytes,
+            kind: memory.kind(),
+            _pool: PhantomData,
+        })
+    }
+
+    pub fn slots(&self) -> usize {
+        self.len / self.slot_bytes
+    }
+
+    /// The first byte and the length of what lies from `offset` on, or
+    /// `None` past the end.
+    pub fn from(&self, offset: usize) -> Option<(NonNull<u8>, usize)> {
+        let len = self.len.checked_sub(offset).filter(|&len| len > 0)?;
+        let at = self.base.as_ptr().wrapping_add(offset);
+        Some((NonNull::new(at)?, len))
+    }
 }
 
 /// Monotonic counters, readable at any time without taking the store
@@ -510,40 +552,34 @@ impl<S: ExpertSource> ExpertStore<S> {
         }
     }
 
-    /// Runs `f` over the whole slot pool as one byte range, or returns
-    /// `None` in heap mode (or for a pool whose slots are not back to
-    /// back, which no [`crate::expert_slab::SlotSlab`] is).
+    /// The whole slot pool as one range, or `None` in heap mode (or for a
+    /// pool whose slots are not back to back, which no
+    /// [`crate::expert_slab::SlotSlab`] is).
     ///
     /// This is how a GPU launch reads many streamed experts through ONE
     /// binding: the packed MoE kernels index `plane + id * stride`, and
     /// with the slab as the plane and the slot size as the stride, a
-    /// slot index is an expert index. The caller pins what it reads
-    /// first ([`Self::acquire_many_with`]); this lends the bytes.
+    /// slot index is an expert index.
     ///
-    /// No slot is written while `f` runs: every write takes the pool's
-    /// device lock, and this holds it. That is what makes a `&[u8]`
-    /// over slots this caller has NOT pinned sound. It is also why `f`
-    /// must not acquire from this store: a miss would wait on the lock
-    /// this call holds, on the same thread.
-    pub fn with_slab<R>(&self, f: impl FnOnce(SlabView<'_>) -> R) -> Option<R> {
+    /// A launch may read exactly the slots whose [`ExpertLease`]s its
+    /// caller holds until its command buffer has completed. Those are
+    /// never written: a write goes to a slot off the free list, and an
+    /// entry's slot returns there only once the store holds its last `Arc`
+    /// ([`Self::victim`]). A lease exists only for an entry whose slot was
+    /// written whole, so a launch sees no write in progress either. Every
+    /// other slot may be written at any time, launch or no launch.
+    pub fn slab(&self) -> Option<SlabView<'_>> {
         let Storage::Slots(pool) = &self.storage else {
             return None;
         };
         let (base, len) = pool.span()?;
-        let _no_writes = pool.device.lock().unwrap_or_else(|p| p.into_inner());
-        // SAFETY: `span` checked that the slots tile `[base, base + len)`
-        // back to back, and each slot is valid and initialised for
-        // `slot_bytes` while the pool lives (`SlotMemory`'s contract);
-        // this borrow of `self` keeps the pool alive past `f`. Every slot
-        // write goes through `pool.device` under its mutex, held here
-        // until `f` returns, so nothing mutates the range while the
-        // slice exists.
-        let bytes = unsafe { std::slice::from_raw_parts(base.as_ptr(), len) };
-        Some(f(SlabView {
-            bytes,
+        Some(SlabView {
+            base,
+            len,
             slot_bytes: pool.slot_bytes,
             kind: pool.kind,
-        }))
+            _pool: PhantomData,
+        })
     }
 
     /// True when `key` is cached right now. For tests and reports.
@@ -755,16 +791,7 @@ impl<S: ExpertSource> ExpertStore<S> {
                         None => return Placement::PassThrough(data),
                     }
                 }
-                let device = match pool.device.try_lock() {
-                    Ok(device) => device,
-                    Err(TryLockError::Poisoned(p)) => p.into_inner(),
-                    Err(TryLockError::WouldBlock) if admission == Admission::Vacant => {
-                        return Placement::PassThrough(data)
-                    }
-                    Err(TryLockError::WouldBlock) => {
-                        pool.device.lock().unwrap_or_else(|p| p.into_inner())
-                    }
-                };
+                let device = pool.device.lock().unwrap_or_else(|p| p.into_inner());
                 let slot = inner.free_slots.pop().expect("a slot was just freed");
                 // A slot is written whole: the padding replaces whatever
                 // the previous occupant left past this expert's end.
@@ -810,5 +837,7 @@ mod async_tests;
 #[cfg(test)]
 mod policy_tests;
 
+#[cfg(test)]
+mod run_ahead_tests;
 #[cfg(test)]
 mod warm_tests;

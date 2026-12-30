@@ -22,7 +22,7 @@ use frink_core::weight_matrix::metal_dense_enabled;
 use frink_metal::attn::{AttnExtras, LayerRope, MetalRope, MetalRopeLayout};
 use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::gdn_prefill_attn::PrefillAttnBlock;
-use frink_metal::gpu::{MetalError, PrefillMoeMetal};
+use frink_metal::gpu::{ExpertsAt, MetalError, PrefillMoeMetal};
 use frink_metal::qwen4exp::{
     IndexerMetal, InputRows, LayerMetal, MixerMetal, PleMetal, Positions, Qwen4expDevice,
     Qwen4expMetal, Qwen4expRun, ReduceMetal, SiteMetal, Wanted,
@@ -150,9 +150,9 @@ impl Qwen4expEngine {
             renormalize: true,
             gate: Default::default(),
             clamp: None,
-            packed: plan.experts.view(),
+            packed: plan.planes(&m.routed)?,
             oai: None,
-            expert_slots: None,
+            experts_at: ExpertsAt::Index,
             report: report.filter(|_| m.routed.activation_counts.is_watched()),
         };
         if !moe.is_supported() {

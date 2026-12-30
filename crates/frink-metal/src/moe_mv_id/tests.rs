@@ -184,9 +184,9 @@ impl Pack {
         let gate_row_bytes = self.hidden / be * bb;
         let down_row_bytes = self.ffn / be * bb;
         MoePackedQ4 {
-            gate: &self.gate,
-            up: &self.up,
-            down: &self.down,
+            gate: self.gate[..].into(),
+            up: self.up[..].into(),
+            down: self.down[..].into(),
             gate_stride: self.ffn * gate_row_bytes,
             up_stride: self.ffn * gate_row_bytes,
             down_stride: self.hidden * down_row_bytes,

@@ -225,6 +225,8 @@ kernel void gqa_prefill(
     constant uint& has_visible [[buffer(14)]],
     device const uint* kept [[buffer(15)]],
     constant uint2& blocks [[buffer(16)]],
+    device const half* more_rows [[buffer(17)]],
+    constant uint3& more [[buffer(18)]],
     uint2 tgpig [[threadgroup_position_in_grid]],
     uint2 tid_tg [[thread_position_in_threadgroup]],
     uint2 tg_size [[threads_per_threadgroup]],
@@ -253,7 +255,12 @@ kernel void gqa_prefill(
     const bool choose = blocks.x > 0u && finished > blocks.x;
     const uint picked = blocks.x * blocks.y;
     const uint tail = finished * blocks.y;
-    const uint n_keys = choose ? picked + causal_len - tail : causal_len;
+    const uint n_own = choose ? picked + causal_len - tail : causal_len;
+    // Then rows of a second store, K and V both (`AttnMask::more`): the
+    // ones finished at or before this query, or those chosen among them.
+    const uint seen = more.x > 0u ? (more.z + qi + 1u) / more.x : 0u;
+    const bool pick = more.y > 0u && seen > more.y;
+    const uint n_keys = n_own + (pick ? more.y : seen);
 
     threadgroup float* m_sh = shared;
     threadgroup float* s_sh = shared + tg;
@@ -277,8 +284,12 @@ kernel void gqa_prefill(
             t = i < picked ? kept[qi * blocks.x + i / blocks.y] * blocks.y + i % blocks.y
                            : tail + (i - picked);
         }
+        const bool second = i >= n_own;
+        if (second) {
+            t = pick ? kept[qi * more.y + (i - n_own)] : i - n_own;
+        }
         device const half* k_t =
-            k_cache + (t * n_kv_heads + kv_h) * head_dim;
+            (second ? more_rows : k_cache) + (t * n_kv_heads + kv_h) * head_dim;
         float dot = 0.0f;
         for (uint d = 0; d < head_dim; d++) {
             dot += q_h[d] * float(k_t[d]);
@@ -292,7 +303,7 @@ kernel void gqa_prefill(
         float b = exp(score - m2);
         s = s * a + b;
         device const half* v_t =
-            v_cache + (t * n_kv_heads + kv_h) * head_dim;
+            (second ? more_rows : v_cache) + (t * n_kv_heads + kv_h) * head_dim;
         for (uint d = 0; d < head_dim; d++) {
             my_acc[d] = my_acc[d] * a + b * float(v_t[d]);
         }

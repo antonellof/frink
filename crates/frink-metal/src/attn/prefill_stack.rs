@@ -39,6 +39,8 @@ pub struct PrefillDenseLayerMetal<'a> {
 }
 
 /// FFN half of a fused-prefill-stack layer.
+// One a layer, on the launch's stack and gone with it.
+#[allow(clippy::large_enum_variant)]
 pub enum PrefillFfnMetal<'a> {
     Dense {
         gate: MulMmSgLaunch<'a>,
@@ -344,6 +346,7 @@ fn encode_prefill_dense_layer(
             window: window_u32(layer.window),
             visible: None,
             blocks: None,
+            more: None,
         },
     )?;
 

@@ -40,7 +40,7 @@ frink inspect model.gguf
 ```
 
 Prints the name, the architecture, the context the model was trained with and the first
-tensors. Nothing is loaded.
+20 tensors, or with `--all` every one. Nothing is loaded.
 
 ## inspect-plan
 

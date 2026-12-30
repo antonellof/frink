@@ -147,29 +147,6 @@ fn no_warm_up_read_starts_while_a_step_is_reading() {
     assert_eq!(held.started(), [5, 20]);
 }
 
-/// While a launch reads the slab, a warmed expert waits outside it and
-/// the store's lock stays free, so a resident expert is lent at once.
-///
-/// Sabotage: take the device lock with `lock` under
-/// `Admission::Vacant`, and the acquire waits for the launch.
-#[test]
-fn a_lent_slab_makes_the_warm_up_wait_and_nobody_else() {
-    let (store, held) = store(4, 1);
-    store.acquire(key(0)).unwrap();
-    let hit = store.with_slab(|_| {
-        let warm = store.warm(vec![key(9)]).expect("a warmer");
-        until("the warm-up read", || held.started() == [0, 9]);
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!warm.is_finished());
-        let hit = Arc::clone(&store);
-        (warm, finishes(move || hit.acquire(key(0)).is_ok()))
-    });
-    let (warm, hit) = hit.unwrap();
-    assert_eq!(hit, Some(true), "a step waited for the warm-up");
-    warm.join().unwrap();
-    assert!(store.is_resident(key(9)));
-}
-
 /// Who looks on during a warm-up sees an expert held once it is, not
 /// before, and no read: neither announced nor counted.
 ///

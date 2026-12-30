@@ -36,7 +36,31 @@ kernel void moe_ids_to_slots(
     if (i >= n) return;
     slots[i] = int(slot_of[ids[i]]);
 }
+
+// The same for a map with experts missing (`NO_SLOT`): such an entry reads
+// `some`, a slot that is held, and weighs nothing.
+kernel void moe_ids_to_held_slots(
+    device const int* ids [[buffer(0)]],
+    device const float* w [[buffer(1)]],
+    device const uint* slot_of [[buffer(2)]],
+    device int* slots [[buffer(3)]],
+    device float* used [[buffer(4)]],
+    constant uint& n [[buffer(5)]],
+    constant uint& n_experts [[buffer(6)]],
+    constant uint& some [[buffer(7)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= n) return;
+    const uint e = uint(ids[i]);
+    const uint s = e < n_experts ? slot_of[e] : 0xFFFFFFFFu;
+    const bool held = s != 0xFFFFFFFFu;
+    slots[i] = int(held ? s : some);
+    used[i] = held ? w[i] : 0.0f;
+}
 "#;
+
+/// The slot of an expert that no slot holds.
+pub const NO_SLOT: u32 = u32::MAX;
 
 const TG: usize = 256;
 
@@ -83,6 +107,44 @@ pub(crate) fn encode_ids_to_slots(
             depth: 1,
         },
     );
+    Ok(())
+}
+
+/// The slots of `n` routed entries under `map`, which may miss some
+/// ([`NO_SLOT`]) but not all, and their weights with the missing ones' 0.
+/// A result with a missing entry is wrong and finite: the caller learns of it
+/// from the ids, and discards it.
+pub(crate) fn encode_ids_to_held_slots(
+    encoder: &crate::bind::Enc,
+    device: &crate::bind::Dev,
+    routes: crate::gpu::Routes<'_>,
+    map: &[u32],
+    slots: &ProtocolObject<dyn MTLBuffer>,
+    used: &ProtocolObject<dyn MTLBuffer>,
+    n: usize,
+) -> Result<(), MetalError> {
+    use crate::bind::{bind, elementwise, u, At};
+    let some = map.iter().find(|&&s| s != NO_SLOT);
+    let some = *some.ok_or(MetalError::Unsupported("a layer with no expert held"))?;
+    let slot_of = upload_u32(device, map)?;
+    let pipe = ensure_pipeline(device, SRC, "moe_ids_to_held_slots")?;
+    encoder.setComputePipelineState(&pipe.0);
+    let ids = At {
+        buf: routes.ids.buf,
+        off: routes.ids.offset,
+    };
+    bind(
+        encoder,
+        &[
+            ids,
+            routes.weights,
+            At::of(&slot_of),
+            At::of(slots),
+            At::of(used),
+        ],
+        &[u(n), u(map.len()), some.to_ne_bytes()],
+    );
+    elementwise(encoder, n);
     Ok(())
 }
 
@@ -231,9 +293,9 @@ mod tests {
             .collect();
         let packed = |g: &'static [u8], u: &'static [u8], d: &'static [u8], n: usize| {
             crate::gpu::MoePackedQ4 {
-                gate: g,
-                up: u,
-                down: d,
+                gate: g[..].into(),
+                up: u[..].into(),
+                down: d[..].into(),
                 gate_stride,
                 up_stride: gate_stride,
                 down_stride,
@@ -266,7 +328,7 @@ mod tests {
                     n_experts,
                 ),
                 oai: None,
-                expert_slots: None,
+                experts_at: crate::gpu::ExpertsAt::Index,
                 report: Some(still.slot(0)),
             },
             &x,
@@ -299,7 +361,7 @@ mod tests {
                     n_slots,
                 ),
                 oai: None,
-                expert_slots: Some(&slot_of),
+                experts_at: crate::gpu::ExpertsAt::Slots(&slot_of),
                 report: Some(moved.slot(0)),
             },
             &x,

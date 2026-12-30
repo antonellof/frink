@@ -323,9 +323,32 @@ impl std::fmt::Display for ResidencyReport {
     }
 }
 
+/// Why [`ResidencyReport::from_gguf`] priced nothing, for a user: a model on
+/// an engine of its own has a cache this planner does not know, and loads.
+pub fn unpriced_reason(e: &LoadError) -> String {
+    match e {
+        LoadError::DedicatedArchitectureRequired(arch, _) => {
+            format!("no memory estimate exists for the cache of a {arch} model")
+        }
+        e => e.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_of_its_own_is_not_told_as_a_loader_to_call() {
+        for name in ["deepseek4", "glm5_next", "qwen4exp"] {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+            let path = format!("{dir}/{name}_tiny.gguf");
+            let report = ResidencyReport::from_gguf(path, Default::default(), 1 << 30);
+            let why = unpriced_reason(&report.expect_err("no estimate"));
+            assert!(why.starts_with("no memory estimate exists"), "{why}");
+            assert!(!why.contains("load_") && !why.contains("Decoder"), "{why}");
+        }
+    }
 
     fn fixture(name: &str) -> String {
         format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))

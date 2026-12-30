@@ -203,7 +203,7 @@ fn no_fixture_routes_unseen_while_watched() {
     }
 }
 
-/// The two engines with a device run of their own, against their host
+/// The engines with a device run of their own, against their host
 /// bodies on the same tokens, one token at a time and in a batch.
 #[test]
 #[ignore = "needs an Apple Metal GPU"]
@@ -261,6 +261,24 @@ fn the_dedicated_device_runs_report_what_the_host_chooses() {
         );
         assert_eq!(counts(&engine, &mut state), want, "{name}");
         assert!(want.iter().flatten().sum::<u64>() > 0, "{name}");
+    }
+
+    // Counted whether or not somebody watches, resident and streamed.
+    for budget in [None, Some(16 << 10)] {
+        let name = "deepseek4_q8";
+        let mut engine = common::deepseek4::load(name, budget);
+        engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
+        let mut state = engine.new_state();
+        assert!(!state.on_device());
+        let want = counts(&engine, &mut state);
+        assert_eq!(engine.expert_map().placement.device.as_str(), "cpu");
+        engine.kv_dtype = frink_core::kv_store::KvDtype::F16;
+        let mut state = engine.new_state();
+        assert!(state.on_device());
+        assert_eq!(counts(&engine, &mut state), want, "{name} at {budget:?}");
+        let placement = engine.expert_map().placement;
+        assert_eq!(placement.device.as_str(), "metal");
+        assert_eq!(placement.on_cpu.is_some(), budget.is_some());
     }
 
     // Its core layers run more than once a token.

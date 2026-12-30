@@ -486,7 +486,7 @@ impl<'a> LayerFfnParts<'a> {
                     packed: frink_metal::gpu::MoePackedQ4 { ..r.packed },
                     oai: None,
                     // The hybrid layers' experts are resident.
-                    expert_slots: None,
+                    experts_at: frink_metal::gpu::ExpertsAt::Index,
                     // Set by whoever launches it for an onlooker.
                     report: None,
                 };
@@ -712,9 +712,9 @@ mod tests {
 
     fn parts<'a>(c: &'a Case, p: &'a [Vec<u8>; 3]) -> LayerFfnParts<'a> {
         let packed = frink_metal::gpu::MoePackedQ4 {
-            gate: &p[0],
-            up: &p[1],
-            down: &p[2],
+            gate: p[0][..].into(),
+            up: p[1][..].into(),
+            down: p[2][..].into(),
             gate_stride: p[0].len() / c.n_exp,
             up_stride: p[1].len() / c.n_exp,
             down_stride: p[2].len() / c.n_exp,

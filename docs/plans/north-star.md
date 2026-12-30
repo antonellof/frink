@@ -103,8 +103,9 @@ without a rental.
 8. **The architectures that refuse as unaudited** (#538), each as one
    file with a libllama golden and a greedy decode, or a refusal with
    its reason in [`MODELS.md`](../MODELS.md).
-9. **Real checkpoints for the dedicated engines**: `deepseek4` and
-   `deepseek41` have run none ([`deepseek4.md`](deepseek4.md)); Mistral
+9. **Real checkpoints for the dedicated engines**: `deepseek4`
+   has run two prompts and `deepseek41` none
+   ([`deepseek4.md`](deepseek4.md)); Mistral
    5 has run Nano on the CPU and still needs Flash and device kernels
    (#885, [`nemochonk.md`](nemochonk.md)); `qwen4exp`, on the CPU and
    Metal, has run none (#1086, [`qwen4exp.md`](qwen4exp.md)), nor has

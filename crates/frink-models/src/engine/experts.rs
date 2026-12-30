@@ -83,6 +83,17 @@ impl Placement {
     }
 }
 
+impl std::fmt::Display for Placement {
+    /// For a start-up line: "metal; the CPU ...".
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.device.as_str())?;
+        match &self.on_cpu {
+            Some(what) => write!(f, "; {what}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// See the module docs. It holds the counts and the store, not the model.
 #[derive(Clone)]
 pub struct ExpertMap {

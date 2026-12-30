@@ -375,9 +375,9 @@ impl MoePackedQ4Planes {
 
     pub fn view(&self) -> frink_metal::gpu::MoePackedQ4<'_> {
         frink_metal::gpu::MoePackedQ4 {
-            gate: self.gate.as_slice(),
-            up: self.up.as_slice(),
-            down: self.down.as_slice(),
+            gate: self.gate.as_slice().into(),
+            up: self.up.as_slice().into(),
+            down: self.down.as_slice().into(),
             gate_stride: self.gate_stride,
             up_stride: self.up_stride,
             down_stride: self.down_stride,

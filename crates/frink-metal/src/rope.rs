@@ -8,7 +8,7 @@
 //! head and looped over every rotary pair inside it, which is why RoPE
 //! cost a Gemma-2-2B token more GPU time than its attention did.
 
-use crate::attn::upload_f32;
+use crate::attn::{upload_f32, RowsAt};
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, shared_metal, MetalError};
 pub(crate) use crate::rope_positions::EncodedPositions;
@@ -283,7 +283,7 @@ pub(crate) fn encode_rope(
         encoder,
         device,
         rope,
-        first,
+        (first, 0),
         second,
         head_dim,
         theta,
@@ -296,13 +296,14 @@ pub(crate) fn encode_rope(
 /// RoPE `n_tokens` rows in one dispatch, each at the position
 /// `positions` gives it (`crate::rope_positions`): `vecs` is
 /// `[n_tokens, n_heads, head_dim]`. The prefill shape of
-/// [`encode_rope`], on the same kernel.
+/// [`encode_rope`], on the same kernel. Bound `head_dim - n_rot` floats
+/// in, the channels turned are a head's trailing ones.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_rope_batch(
+pub(crate) fn encode_rope_batch<'a>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     rope: MetalRope,
-    vecs: &ProtocolObject<dyn MTLBuffer>,
+    vecs: impl Into<RowsAt<'a>>,
     n_heads: u32,
     head_dim: u32,
     theta: f32,
@@ -313,11 +314,12 @@ pub(crate) fn encode_rope_batch(
     if n_tokens == 0 {
         return Ok(());
     }
+    let RowsAt { buf: vecs, bytes } = vecs.into();
     encode_rope_grid(
         encoder,
         device,
         rope,
-        RopeTarget { vecs, n_heads },
+        (RopeTarget { vecs, n_heads }, bytes),
         None,
         head_dim,
         theta,
@@ -328,13 +330,14 @@ pub(crate) fn encode_rope_batch(
 }
 
 /// The one encoder behind [`encode_rope`] and [`encode_rope_batch`]:
-/// a grid of (rotary pair, head across both destinations, token).
+/// a grid of (rotary pair, head across both destinations, token), the
+/// first destination from a byte offset.
 #[allow(clippy::too_many_arguments)]
 fn encode_rope_grid(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     rope: MetalRope,
-    first: RopeTarget<'_>,
+    (first, first_bytes): (RopeTarget<'_>, usize),
     second: Option<RopeTarget<'_>>,
     head_dim: u32,
     theta: f32,
@@ -356,7 +359,7 @@ fn encode_rope_grid(
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(vecs), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(vecs), first_bytes, 0);
         let mut n_heads_u = n_heads;
         encoder.setBytes_length_atIndex(
             NonNull::new(&mut n_heads_u as *mut u32 as *mut _).unwrap(),

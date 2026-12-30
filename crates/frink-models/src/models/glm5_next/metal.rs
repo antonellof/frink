@@ -4,7 +4,7 @@
 //!
 //! A sequence whose state is on the device ([`new_device`]) runs every
 //! batch as one command buffer with one wait. The walk is
-//! [`super::graph::walk`], the host's. The host dequantizes the tokens'
+//! [`walk`], the host's. The host dequantizes the tokens'
 //! embedding rows and nothing else.
 //!
 //! What the run cannot take is known before a sequence starts
@@ -19,22 +19,20 @@ use std::sync::Arc;
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
-use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
 use frink_metal::glm5_next::{
-    Glm5NextDevice, Glm5NextMetal, Glm5NextRun, HeadsMetal, IndexerMetal, KdaMetal, LatentMetal,
-    LayerMetal, MixerMetal, SiteMetal,
+    Glm5NextDevice, Glm5NextMetal, Glm5NextRun, IndexerMetal, KdaMetal, LatentMetal, LayerMetal,
+    MixerMetal,
 };
-use frink_metal::gpu::{MetalError, PrefillMoeMetal, RouteGate};
-use frink_metal::routed_log::{RoutedLog, RoutedSlot};
-use frink_moe::{GatingFunction, WeightNorm};
+use frink_metal::gpu::MetalError;
+use frink_metal::routed_log::RoutedLog;
 
-use super::graph::{walk, BatchExec};
 use super::{dsa::Dsa, index::Indexer, kda::Kda, Ffn, Glm5NextEngine, Mixer};
-use crate::device_plan::{glu, launch, swiglu_clamp, unsupported, Refused, RoutedPlan};
+use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
 use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
-use crate::models::deepseek4::hc::{HcSite, HC_MULT};
-use crate::models::deepseek4::moe::{Moe, Selection};
+use crate::models::deepseek4::graph::{walk, BatchExec};
+use crate::models::deepseek4::hc::HC_MULT;
+use crate::models::deepseek4::metal::{heads, routed, site};
 
 /// What the run reads beside the engine's own tensors.
 pub(crate) struct DevicePlan {
@@ -75,72 +73,6 @@ impl MixerPlan {
             }
         })
     }
-}
-
-fn site<'a>(s: &'a HcSite, norm: &'a Arc<[f32]>) -> Result<SiteMetal<'a>, Refused> {
-    Ok(SiteMetal {
-        fun: launch(&s.fun, "a hyper-connection's weights have no Metal kernel")?,
-        base: &s.base,
-        scale: s.scale,
-        norm,
-    })
-}
-
-fn heads(p: &HeadPlane, n: usize) -> HeadsMetal<'_> {
-    HeadsMetal {
-        weights: p.bytes.as_slice(),
-        kind: p.kind,
-        heads: n,
-        rows: p.rows,
-        scales: p.scales.as_deref(),
-    }
-}
-
-fn routed<'a>(
-    m: &'a Moe,
-    plan: &'a RoutedPlan,
-    report: Option<RoutedSlot<'a>>,
-) -> Result<PrefillFfnBlock<'a>, Refused> {
-    let [shared] = &m.routed.shared_experts[..] else {
-        return Err("a routed layer with other than one shared expert's tensors");
-    };
-    if !matches!(m.selection, Selection::Scored) || m.routing.gating != GatingFunction::Sigmoid {
-        return Err("experts chosen by other than a sigmoid of the router");
-    }
-    let least_sum = match m.routing.weight_norm {
-        WeightNorm::Off => None,
-        // ggml's `build_moe_ffn` clamps the sum it divides by.
-        WeightNorm::ClampedSum => Some(6.103_515_6e-5),
-        WeightNorm::SumPlus(_) => return Err("expert weights divided by a sum plus an epsilon"),
-    };
-    let moe = PrefillMoeMetal {
-        router_w: plan.router(&m.routed)?,
-        top_k: m.routing.n_expert_used,
-        renormalize: least_sum.is_some(),
-        gate: RouteGate::Sigmoid {
-            selection_bias: plan.selection_bias.as_ref(),
-            least_sum: least_sum.unwrap_or(0.0),
-            scale: match m.routing.scale {
-                0.0 => 1.0,
-                scale => scale,
-            },
-        },
-        clamp: swiglu_clamp(m.expert_act)?,
-        packed: plan.experts.view(),
-        oai: None,
-        expert_slots: None,
-        report: report.filter(|_| m.routed.activation_counts.is_watched()),
-    };
-    if !moe.is_supported() {
-        return Err("no Metal routing for this expert count or kind");
-    }
-    Ok(PrefillFfnBlock {
-        routed: Some(PrefillRouted {
-            moe,
-            shared_gate: None,
-        }),
-        ..glu(shared, m.shared_act)?
-    })
 }
 
 impl Glm5NextEngine {
@@ -250,7 +182,7 @@ impl Glm5NextEngine {
                 ffn: match (&l.ffn, &plan.routed) {
                     (Ffn::Dense(w, act), _) => glu(w, *act)?,
                     (Ffn::Routed(m), Some(plan)) => {
-                        routed(m, plan, chosen.map(|log| log.slot(il)))?
+                        routed(m, plan, None, chosen.map(|log| log.slot(il)))?
                     }
                     (Ffn::Routed(_), None) => return Err("a routed layer without its experts"),
                 },
@@ -351,7 +283,9 @@ impl BatchExec for Glm5NextRun<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::deepseek4::moe::Moe;
     use crate::{load_glm5_next_engine_from_path, ServedEngine};
+    use frink_moe::WeightNorm;
 
     /// What the run has no kernel for is refused by its name before a
     /// sequence starts, and the fixture as it is has none of it.

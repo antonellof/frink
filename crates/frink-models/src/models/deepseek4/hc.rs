@@ -36,7 +36,7 @@ pub struct HcSite {
 pub struct HcHead {
     pub fun: WeightMatrix,
     /// `[HC_MULT]`.
-    pub base: Vec<f32>,
+    pub base: Arc<[f32]>,
     pub scale: f32,
 }
 

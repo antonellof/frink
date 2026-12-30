@@ -9,7 +9,7 @@ use std::path::Path;
 
 use frink_gguf::ShardedGguf;
 use frink_models::chat_prompt::ChatPrompt;
-use frink_models::expert_fit::{expert_budget, Weights};
+use frink_models::expert_fit::{expert_budget, Beside, Weights};
 use frink_models::text_loop::{Ended, TextLoop};
 use frink_models::tokenizer::{
     prepend_bos, should_add_bos_token, SpecialTokens, StopTokens, SuppressedTokens,
@@ -222,7 +222,8 @@ impl Model {
             frink_models::host_kv_types_from_env(backend).map_err(anyhow::Error::msg)?,
             frink_models::host_flash_attn_from_env(backend).map_err(anyhow::Error::msg)?,
         );
-        let experts = expert_budget(Weights::of(&file)).map_err(anyhow::Error::msg)?;
+        let experts =
+            expert_budget(Weights::of(&file), Beside::default()).map_err(anyhow::Error::msg)?;
         let decoder = Decoder::from_gguf_with_expert_cache(path, config, experts.cache_bytes)?;
         Ok(Model {
             decoder,

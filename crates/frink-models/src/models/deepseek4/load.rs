@@ -425,8 +425,11 @@ impl<'a> Reader<'a> {
             head_dim,
             kv: self.mat(&format!("{base}_kv"), &[n_embd, width])?,
             gate: Some(self.mat(&format!("{base}_gate"), &[n_embd, width])?),
-            ape: Some(self.vec(&format!("{base}_ape"), &[width, geometry.ratio])?),
-            norm: self.vec(&format!("{base}_norm"), &[head_dim])?,
+            ape: Some(
+                self.vec(&format!("{base}_ape"), &[width, geometry.ratio])?
+                    .into(),
+            ),
+            norm: self.vec(&format!("{base}_norm"), &[head_dim])?.into(),
         })
     }
 
@@ -446,7 +449,7 @@ impl<'a> Reader<'a> {
             kv: self.mat("attn_compressor_kv", &[n_embd, head_dim])?,
             gate,
             ape: None,
-            norm: self.vec("attn_compressor_norm", &[head_dim])?,
+            norm: self.vec("attn_compressor_norm", &[head_dim])?.into(),
         })
     }
 }
@@ -507,11 +510,11 @@ fn load_attention(
     };
     Ok(Attention {
         q_a: r.mat("attn_q_a", &[d, q_lora])?,
-        q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?,
+        q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?.into(),
         q_b: r.mat("attn_q_b", &[q_lora, nh * hd])?,
         kv: r.mat("attn_kv", &[d, hd])?,
-        kv_norm: r.vec("attn_kv_a_norm", &[hd])?,
-        sinks: r.vec("attn_sinks", &[nh])?,
+        kv_norm: r.vec("attn_kv_a_norm", &[hd])?.into(),
+        sinks: r.vec("attn_sinks", &[nh])?.into(),
         o_a: split_rows(hp.arch, &o_a, hp.o_groups)?,
         o_b: r.mat("attn_output_b", &[low_rank, d])?,
         compressor,
@@ -627,9 +630,7 @@ pub fn load_deepseek4_engine(
     else {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     };
-    // The engine runs on the host in every build; held here too, so that
-    // the expert store's slots are host memory.
-    let _host = HostScope::new();
+    let host = HostScope::new();
     let Header { hp, trunk, engram } = read_hparams(file, arch)?;
     note_mtp_blocks_skipped(file, &trunk);
     let d = hp.n_embd;
@@ -662,16 +663,26 @@ pub fn load_deepseek4_engine(
         };
         layers.push(Deepseek4Layer {
             hc_attn: r.hc_site("attn", d)?,
-            attn_norm: r.vec("attn_norm", &[d])?,
+            attn_norm: r.vec("attn_norm", &[d])?.into(),
             attn: load_attention(&r, &hp, il)?,
             hc_ffn: r.hc_site("ffn", d)?,
-            ffn_norm: r.vec("ffn_norm", &[d])?,
+            ffn_norm: r.vec("ffn_norm", &[d])?.into(),
             moe: load_moe(&r, il, &shape, selection, routing, &clamps, &mut routed)?,
         });
     }
     let mut moes: Vec<Option<&mut MoeWeights>> =
         layers.iter_mut().map(|l| Some(&mut l.moe.routed)).collect();
+    // A sequence on the device reads the store's slots in place, so they are
+    // the device's memory; `deepseek41` has none there.
+    let host = match arch {
+        DEEPSEEK4_ARCH => {
+            drop(host);
+            None
+        }
+        _ => Some(host),
+    };
     routed.attach(file, &mut moes, GateAhead::Never("the DeepSeek-V4 engine"))?;
+    let host = host.unwrap_or_else(HostScope::new);
     let weights = Deepseek4Weights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
         layers,
@@ -680,14 +691,14 @@ pub fn load_deepseek4_engine(
         } else {
             Some(HcHead {
                 fun: top.mat("output_hc_fn", &[HC_MULT * d, HC_MULT])?,
-                base: top.vec("output_hc_base", &[HC_MULT])?,
+                base: top.vec("output_hc_base", &[HC_MULT])?.into(),
                 scale: top.vec("output_hc_scale", &[1])?[0],
             })
         },
         engram: engram
             .map(|e| deepseek41::load_engram(file, e, d))
             .transpose()?,
-        output_norm: top.vec("output_norm", &[d])?,
+        output_norm: top.vec("output_norm", &[d])?.into(),
         output: top.mat("output", &[d, hp.n_vocab])?,
     };
     crate::loader::assert_every_tensor_consumed(file)?;
@@ -697,8 +708,14 @@ pub fn load_deepseek4_engine(
         kv_dtype: KvDtype::F16,
         flash_attn: Default::default(),
         n_batch: super::graph::N_BATCH,
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: Default::default(),
     };
     engine.probe_kernels();
+    drop(host);
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
     frink_core::kernel_registry::seal_or_error()
         .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)

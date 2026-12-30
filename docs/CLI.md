@@ -177,10 +177,11 @@ The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft`,
 `--spec-type` and the RoPE overrides by name. Qwen4 alone drafts, with its MTP head (`--mtp`, or
 `-md` with a file that holds one) and the n-gram types; the other drafts are refused by name.
-DeepSeek-V4, V4.1 and Mistral 5 run on the CPU only: `-ngl` above 0 and `-dev` naming
-a device are refused on every build. Inkling 2, Qwen4 and GLM-5.3-Flash run on the CPU or whole on
-Metal, and another device is refused. Qwen4 and GLM-5.3-Flash also refuse `-ngl` above 0 when the
-run cannot be on Metal, as with `--ctk f32` or streamed experts, and without the flag run on the CPU and say why.
+DeepSeek-V4.1 and Mistral 5 run on the CPU only: `-ngl` above 0 and `-dev` naming
+a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSeek-V4 run on the CPU or
+whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
+run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. For Qwen4 and
+GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
 
 Generated text goes to stdout; load and throughput timings go to stderr
 (`--no-show-timings` drops the timing lines, the speculative summary
