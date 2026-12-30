@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use frink_gguf::GgmlType;
 use frink_quant::ggml_q8_0_mul_mat as plain_q8_0;
+use frink_quant::low_bit::{self, LowBit};
 
 use crate::tensor::Tensor;
 
@@ -186,6 +187,11 @@ pub enum QuantKind {
     /// a block (`frink_quant::ternary`). Bonsai 2 27B is PTQ1_0.
     Tq1_0,
     Ptq1_0,
+    /// ggml's one- and two-bit linear codes under one f16 scale, 128, 64
+    /// and 256 to a block (`frink_quant::low_bit`).
+    Q1_0,
+    Q2_0,
+    Tq2_0,
 }
 
 impl QuantKind {
@@ -222,6 +228,9 @@ impl QuantKind {
             QuantKind::Q4_1 => Some("Q4_1"),
             QuantKind::Q5_1 => Some("Q5_1"),
             QuantKind::Tq1_0 => Some("TQ1_0"),
+            QuantKind::Q1_0 => Some("Q1_0"),
+            QuantKind::Q2_0 => Some("Q2_0"),
+            QuantKind::Tq2_0 => Some("TQ2_0"),
             // ggml's activation format: no weight path in the reference
             // to match (`QuantKind::is_activation_format`).
             QuantKind::Q8_1 => None,
@@ -258,6 +267,9 @@ impl QuantKind {
         QuantKind::Mxfp4Gguf,
         QuantKind::Tq1_0,
         QuantKind::Ptq1_0,
+        QuantKind::Q1_0,
+        QuantKind::Q2_0,
+        QuantKind::Tq2_0,
     ];
 
     /// A kind ggml defines only as the activation side of an integer dot
@@ -300,6 +312,9 @@ impl QuantKind {
             QuantKind::Mxfp4Gguf => "MXFP4",
             QuantKind::Tq1_0 => "TQ1_0",
             QuantKind::Ptq1_0 => "PTQ1_0",
+            QuantKind::Q1_0 => "Q1_0",
+            QuantKind::Q2_0 => "Q2_0",
+            QuantKind::Tq2_0 => "TQ2_0",
         }
     }
 }
@@ -362,6 +377,9 @@ pub fn quant_kind_for(dtype: GgmlType) -> Option<QuantKind> {
         GgmlType::MXFP4 => Some(QuantKind::Mxfp4Gguf),
         GgmlType::TQ1_0 => Some(QuantKind::Tq1_0),
         GgmlType::PTQ1_0 => Some(QuantKind::Ptq1_0),
+        GgmlType::Q1_0 => Some(QuantKind::Q1_0),
+        GgmlType::Q2_0 => Some(QuantKind::Q2_0),
+        GgmlType::TQ2_0 => Some(QuantKind::Tq2_0),
         _ => None,
     }
 }
@@ -430,6 +448,8 @@ pub(crate) fn q8_row_dot(kind: QuantKind) -> Option<Q8RowDot> {
         QuantKind::IQ4NL => Some(frink_quant::dot_iq4_nl_q8),
         QuantKind::Mxfp4Gguf => Some(frink_quant::dot_mxfp4_q8),
         QuantKind::Ptq1_0 => Some(frink_quant::ternary::dot_ptq1_0_q8),
+        QuantKind::Q1_0 => Some(frink_quant::low_bit::dot_q1_0_q8),
+        QuantKind::Q2_0 => Some(frink_quant::low_bit::dot_q2_0_q8),
         _ => None,
     }
 }
@@ -448,9 +468,11 @@ pub(crate) fn q8_batch_row_dot(kind: QuantKind, rows: usize, batch: usize) -> Op
 }
 
 /// [`q8_row_dot`] for one activation over a `rows`-row matrix. ggml
-/// interleaves an MXFP4 or IQ4_NL weight whose rows its group divides,
+/// interleaves an MXFP4, IQ4_NL or (on ARM) Q1_0 weight whose rows its
+/// group divides,
 /// and that kernel's GEMV and GEMM close a block in one order, which is
-/// not `vec_dot`'s ([`frink_quant::q8_lut_repacked`]).
+/// not `vec_dot`'s ([`frink_quant::q8_lut_repacked`],
+/// [`frink_quant::low_bit::q1_0_repacked`]).
 pub(crate) fn q8_matvec_row_dot(kind: QuantKind, rows: usize) -> Option<Q8RowDot> {
     match kind {
         QuantKind::Mxfp4Gguf if frink_quant::q8_lut_repacked(rows) => {
@@ -458,6 +480,9 @@ pub(crate) fn q8_matvec_row_dot(kind: QuantKind, rows: usize) -> Option<Q8RowDot
         }
         QuantKind::IQ4NL if frink_quant::q8_lut_repacked(rows) => {
             Some(frink_quant::dot_iq4_nl_q8_repacked)
+        }
+        QuantKind::Q1_0 if frink_quant::low_bit::q1_0_repacked(rows) => {
+            Some(frink_quant::low_bit::dot_q1_0_q8_repacked)
         }
         k => q8_row_dot(k),
     }
@@ -483,6 +508,7 @@ pub(crate) fn q8k_row_dot(kind: QuantKind) -> Option<Q8KRowDot> {
         QuantKind::IQ1S => Some(frink_quant::dot_iq1_s_q8_k),
         QuantKind::IQ1M => Some(frink_quant::dot_iq1_m_q8_k),
         QuantKind::Tq1_0 => Some(frink_quant::dot_tq1_0_q8_k),
+        QuantKind::Tq2_0 => Some(frink_quant::dot_tq2_0_q8_k),
         _ => None,
     }
 }
@@ -556,9 +582,9 @@ pub fn vulkan_dense_enabled() -> bool {
 }
 
 /// Whether CPU matmuls quantize their activations to the weight kind's
-/// ggml `vec_dot_type` (Q8_0 for Q8_0, Q4_0, Q5_0, IQ4_NL and MXFP4;
+/// ggml `vec_dot_type` (Q8_0 for Q8_0, Q4_0, Q5_0, IQ4_NL, MXFP4, Q1_0 and Q2_0;
 /// Q8_1-style for Q4_1 and Q5_1; Q8_K for the K-quants, the IQ grids and
-/// TQ1_0) and run the integer `vec_dot`, as ggml's CPU backend always
+/// TQ1_0 and TQ2_0) and run the integer `vec_dot`, as ggml's CPU backend always
 /// does. Q8_0, Q4_0 and the K-quants also lazy-repack into their
 /// interleaved `×4` / `×8` layouts for the GEMV and GEMM kernels.
 ///
@@ -1046,6 +1072,18 @@ impl WeightMatrix {
                 (cols / frink_quant::ternary::PTQ1_0_BLOCK_ELEMS)
                     * frink_quant::ternary::PTQ1_0_BLOCK_BYTES
             }
+            QuantKind::Q1_0 => {
+                (cols / frink_quant::low_bit::Q1_0_BLOCK_ELEMS)
+                    * frink_quant::low_bit::Q1_0_BLOCK_BYTES
+            }
+            QuantKind::Q2_0 => {
+                (cols / frink_quant::low_bit::Q2_0_BLOCK_ELEMS)
+                    * frink_quant::low_bit::Q2_0_BLOCK_BYTES
+            }
+            QuantKind::Tq2_0 => {
+                (cols / frink_quant::low_bit::TQ2_0_BLOCK_ELEMS)
+                    * frink_quant::low_bit::TQ2_0_BLOCK_BYTES
+            }
         }
     }
 
@@ -1273,6 +1311,9 @@ impl WeightMatrix {
             QuantKind::Ptq1_0 => {
                 frink_quant::ternary::dot_trits_f32(row, frink_quant::ternary::PTQ1_0, x)
             }
+            QuantKind::Q1_0 => low_bit::dot_codes_f32(row, LowBit::Q1_0, x),
+            QuantKind::Q2_0 => low_bit::dot_codes_f32(row, LowBit::Q2_0, x),
+            QuantKind::Tq2_0 => low_bit::dot_codes_f32(row, LowBit::Tq2_0, x),
         }
     }
 
@@ -1307,6 +1348,9 @@ impl WeightMatrix {
             QuantKind::Ptq1_0 => {
                 frink_quant::ternary::dequant_trits(bytes, frink_quant::ternary::PTQ1_0)
             }
+            QuantKind::Q1_0 => low_bit::dequant_codes(bytes, LowBit::Q1_0),
+            QuantKind::Q2_0 => low_bit::dequant_codes(bytes, LowBit::Q2_0),
+            QuantKind::Tq2_0 => low_bit::dequant_codes(bytes, LowBit::Tq2_0),
         };
         out.expect("row byte length is block-aligned by construction (block_bytes_per_row)")
     }
@@ -5547,7 +5591,7 @@ pub(crate) mod tests {
         names.dedup();
         assert_eq!(names.len(), total, "QuantKind::ALL has a duplicate");
         assert_eq!(
-            total, 23,
+            total, 26,
             "a QuantKind variant was added without updating ALL"
         );
     }

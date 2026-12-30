@@ -1,14 +1,7 @@
 //! Hugging Face Hub download helper.
 //!
-//! This used to shell out to the `hf` CLI, which meant a Rust engine
-//! could not fetch its own weights without a Python install and
-//! `pip install huggingface_hub`. The transport is native now: see
-//! [`crate::hub`], which resolves IPv4 first, reads `HF_TOKEN`, honours
-//! `HF_ENDPOINT`, and asks for a byte range so an interrupted download
-//! resumes rather than starting from zero.
-//!
-//! `hf` is still used when it is on PATH and the native path is not
-//! compiled in, so an existing setup keeps working.
+//! [`crate::hub`] fetches natively. A build without that feature runs the
+//! `hf` CLI when it is on PATH.
 
 use std::path::{Path, PathBuf};
 #[cfg(not(feature = "hub"))]
@@ -41,6 +34,7 @@ fn default_cache_dir(repo: &str) -> PathBuf {
         .join(repo.replace('/', "--"))
 }
 
+#[cfg(not(feature = "hub"))]
 fn resolve_gguf_in_dir(dir: &Path) -> anyhow::Result<PathBuf> {
     let mut ggufs: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
@@ -56,24 +50,34 @@ fn resolve_gguf_in_dir(dir: &Path) -> anyhow::Result<PathBuf> {
     })
 }
 
-/// Download `repo` and return a local `.gguf` path.
+/// Download the one model in `repo` that `file_pattern` names, and return
+/// the path of its first file.
 pub fn pull_hf_gguf(
     repo: &str,
     file_pattern: &str,
     local_dir: Option<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    let local_dir = local_dir.unwrap_or_else(|| default_cache_dir(repo));
-    std::fs::create_dir_all(&local_dir)?;
-
     #[cfg(feature = "hub")]
     {
-        crate::hub::fetch_to_dir(repo, file_pattern, &local_dir)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        resolve_gguf_in_dir(&local_dir)
+        use crate::hub::fetch::Strays;
+        let (dir, strays) = match local_dir {
+            Some(dir) => (dir, Strays::Refuse),
+            None => (default_cache_dir(repo), Strays::Adopt),
+        };
+        crate::hub::fetch_matching(
+            &crate::hub::hf_ref::Bar::new(),
+            repo,
+            file_pattern,
+            &dir,
+            strays,
+        )
+        .map_err(anyhow::Error::msg)
     }
 
     #[cfg(not(feature = "hub"))]
     {
+        let local_dir = local_dir.unwrap_or_else(|| default_cache_dir(repo));
+        std::fs::create_dir_all(&local_dir)?;
         if !hf_available() {
             anyhow::bail!(
                 "this build has no native downloader (feature `hub` is off) and the \
@@ -95,11 +99,22 @@ pub fn pull_hf_gguf(
     }
 }
 
-/// If `model` is a Hub repo id, download and return the local GGUF path.
+/// If `model` is a Hub repo id, the local path of the model `-hf` would
+/// take from it, downloaded the first time.
 pub fn resolve_model_path(model: &str) -> anyhow::Result<String> {
     if !looks_like_hf_repo(model) {
         return Ok(model.to_string());
     }
+    #[cfg(feature = "hub")]
+    let path = {
+        use crate::hub::hf_ref::{Bar, HfRef};
+        let hf = HfRef::parse(model);
+        let dir = default_cache_dir(&hf.repo);
+        hf.ensure_in(&dir, false, &Bar::new())
+            .map_err(anyhow::Error::msg)?
+            .0
+    };
+    #[cfg(not(feature = "hub"))]
     let path = pull_hf_gguf(model, "*.gguf", None)?;
     Ok(path.display().to_string())
 }

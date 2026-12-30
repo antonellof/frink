@@ -633,44 +633,62 @@ const IQ3_XXS_TEST_BLOCK: [u8; 98] = [
 const MXFP4_GGUF_TEST_BLOCKS: [u8; 68] = [0x79, 0xb4, 0x8d, 0xe2, 0x62, 0x5d, 0xbb, 0x9d, 0x54, 0xe6, 0xdb, 0x94, 0x59, 0x7d, 0x28, 0xf9, 0x79, 0x7a, 0xfc, 0xc1, 0xfa, 0x1e, 0x53, 0x5b, 0x0e, 0xc2, 0x5a, 0x2f, 0x0c, 0x82, 0x4d, 0xcb, 0x11, 0x28, 0x7b, 0x7c, 0xb6, 0x45, 0xe0, 0xb0, 0x52, 0x40, 0x51, 0xec, 0x30, 0x1a, 0xd2, 0x17, 0xf3, 0xbb, 0xfc, 0x7c, 0x8f, 0xf0, 0x67, 0x83, 0x88, 0x9d, 0x79, 0xdb, 0xf4, 0x45, 0x29, 0x78, 0xe6, 0xf4, 0x99, 0xea];
 
 /// A live ggml type this build has no kernel for must be REFUSED BY
-/// NAME at execution, having been sized correctly at parse.
-///
-/// Before `TQ2_0` was recognized, tag 35 was `Other(35)`, which had
-/// no block layout: the tensor's size was unknown, so `tensor_bytes`
-/// could not even hand back the row, and the error named a number.
-/// Now the file parses, the tensor measures 66 bytes per 256
-/// elements, and the stop happens where it belongs -- at the point
-/// something wants to multiply by it -- naming `TQ2_0`.
+/// NAME at execution, having been sized correctly at parse: 36 bytes a
+/// block of 64 for `NVFP4`, and 34 a block of 128 for PrismML's `PQ2_0`.
 #[test]
 fn a_recognized_but_unimplemented_ggml_type_refuses_by_name_after_sizing_correctly() {
-    // 256 elements of TQ2_0 = one 66-byte block.
-    let block = pseudo_iq_block(66, 0x0720_5eed);
-    let tmp = std::env::temp_dir().join(format!("frink_test_tq2_0_{}.gguf", std::process::id()));
-    std::fs::write(
-        &tmp,
-        build_single_iq_lowbit_tensor_gguf("tq2test", 35, 256, &block),
-    )
-    .unwrap();
-    let file = frink_gguf::GgufFile::open(&tmp).expect("a TQ2_0 file must still parse");
-    std::fs::remove_file(&tmp).ok();
-
-    // Sized, not zero: the size estimate is right even though the
-    // kernel is missing.
-    let info = file.find_tensor("test.weight").expect("tensor present");
-    assert_eq!(info.dtype, GgmlType::TQ2_0);
-    assert_eq!(info.byte_len(), Some(66));
-    assert_eq!(
-        file.tensor_bytes("test.weight").map(<[u8]>::len).ok(),
-        Some(66)
-    );
-
-    match load_weight_matrix(&file, "test.weight") {
-        Err(LoadError::UnsupportedDtype(name, GgmlType::TQ2_0)) => {
-            assert_eq!(name, "test.weight");
+    for (tag, dtype, cols, bytes) in [
+        (40, GgmlType::NVFP4, 64, 36),
+        (142, GgmlType::PQ2_0, 128, 34),
+    ] {
+        let file = open_single_block(tag, cols, &pseudo_iq_block(bytes, 0x0720_5eed));
+        let info = file.find_tensor("test.weight").expect("tensor present");
+        assert_eq!(info.dtype, dtype);
+        assert_eq!(info.byte_len(), Some(bytes));
+        let read = file.tensor_bytes("test.weight").map(<[u8]>::len).ok();
+        assert_eq!(read, Some(bytes));
+        match load_weight_matrix(&file, "test.weight") {
+            Err(LoadError::UnsupportedDtype(name, got)) => {
+                assert_eq!((name.as_str(), got), ("test.weight", dtype));
+            }
+            Err(other) => panic!("{dtype:?} must be refused by name, got {other:?}"),
+            Ok(_) => panic!("{dtype:?} must be refused, not loaded as some other kind"),
         }
-        Err(other) => panic!("TQ2_0 must be refused by name, got {other:?}"),
-        Ok(_) => panic!("TQ2_0 must be refused, not loaded as some other kind"),
     }
+}
+
+/// `Q1_0`, `Q2_0` and `TQ2_0` load as their own kind, reading what
+/// `frink_quant` dequantizes.
+#[test]
+fn the_low_bit_types_load_as_their_kinds() {
+    use frink_core::weight_matrix::QuantKind;
+    use frink_quant::low_bit::{dequant_codes, quantize_low_bit, LowBit};
+    for (tag, cols, layout, want) in [
+        (41, 128, LowBit::Q1_0, QuantKind::Q1_0),
+        (42, 64, LowBit::Q2_0, QuantKind::Q2_0),
+        (35, 256, LowBit::Tq2_0, QuantKind::Tq2_0),
+    ] {
+        let row: Vec<f32> = (0..cols).map(|i| (i as f32 * 0.7).sin()).collect();
+        let block = quantize_low_bit(&row, layout);
+        let file = open_single_block(tag, cols as u64, &block);
+        let w = load_weight_matrix(&file, "test.weight").expect("a kind with kernels");
+        let WeightMatrix::Quantized { kind, .. } = &w else {
+            panic!("{want:?} loaded as something else")
+        };
+        assert_eq!(*kind, want);
+        assert_eq!(w.dequant_row(0), dequant_codes(&block, layout).unwrap());
+    }
+}
+
+/// A file whose one tensor, `test.weight`, is `block` of type `tag`.
+fn open_single_block(tag: u32, cols: u64, block: &[u8]) -> frink_gguf::GgufFile {
+    let name = format!("frink_test_block_{tag}_{}.gguf", std::process::id());
+    let tmp = std::env::temp_dir().join(name);
+    let bytes = build_single_iq_lowbit_tensor_gguf("blocktest", tag, cols, block);
+    std::fs::write(&tmp, bytes).unwrap();
+    let file = frink_gguf::GgufFile::open(&tmp).expect("a known type must parse");
+    std::fs::remove_file(&tmp).ok();
+    file
 }
 
 /// An MXFP4 norm/bias must widen, not be refused.

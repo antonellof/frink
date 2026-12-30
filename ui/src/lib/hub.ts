@@ -1,6 +1,7 @@
 // Models on Hugging Face, asked for straight from this browser and only
 // while the Explore page is open. Nothing about the chats goes there.
 
+import type { ModelEntry } from "./api.ts";
 import { isNum } from "./format.ts";
 
 const HUB = "https://huggingface.co";
@@ -98,42 +99,58 @@ const DRAFTS: Record<string, string> = {
   draft: "Draft",
 };
 
-/** Drafts are named by their first word: `mtp-Model-Q8_0.gguf`. A model
+/** Drafts, or the folder they are in, are named by their first word: `mtp-Model-Q8_0.gguf`. A model
  * with `MTP` further on in its name is a whole model; the others are kinds
  * of draft wherever they stand. */
 function draftKind(path: string): string | null {
-  const [first, ...rest] = path.toLowerCase().split(/[-_.]/);
-  const kind = [first, ...rest.filter((word) => word !== "mtp" && word !== "draft")].find((word) => DRAFTS[word]);
+  const kind = path
+    .toLowerCase()
+    .split("/")
+    .reverse()
+    .flatMap((name) => {
+      const [first, ...rest] = name.split(/[-_.]/);
+      return [first, ...rest.filter((word) => word !== "mtp" && word !== "draft")];
+    })
+    .find((word) => DRAFTS[word]);
   return kind ? DRAFTS[kind] : null;
 }
 
 /** The formats `GgmlType` names and has no kernel for. */
-const UNREAD = /(?:^|[-_.])((?:p?q2|q1|tq[12])_0|nvfp4)(?=[-_.]|$)/i;
+const UNREAD = /(?:^|[-_.])(pq2_0|nvfp4)(?=[-_.]|$)/i;
+
+const unreadFormat = (path: string): string | null =>
+  path.split("/").flatMap((name) => UNREAD.exec(name)?.[1].toUpperCase() ?? []).at(-1) ?? null;
+
+/** The quantisation a path names, the file before its folder. */
+const quantIn = (stem: string): string | undefined =>
+  stem.split("/").flatMap((name) => [...name.matchAll(QUANT)].map((m) => m[1].toUpperCase())).at(-1);
 
 export function parseFiles(answer: unknown): RepoFiles {
   const paths: string[] = Array.isArray(answer) ? answer.map((f) => String(f?.path ?? "")) : [];
-  const draft = paths.filter((p) => /^[^/]+\.gguf$/i.test(p)).map(draftKind).find(Boolean) ?? null;
-  const unread = paths.flatMap((p) => (p.includes("/") ? [] : (UNREAD.exec(p)?.[1].toUpperCase() ?? [])));
+  const ggufs = paths.filter((p) => /\.gguf$/i.test(p));
+  const draft = ggufs.map(draftKind).find(Boolean) ?? null;
+  const unread = ggufs.flatMap((p) => unreadFormat(p) ?? []);
   return { quants: parseQuants(answer), draft, unread: [...new Set(unread)] };
 }
 
-/** The builds in a repo's file list, smallest first. A folder's files are
- * left out: the server saves by bare name. */
+/** The builds in a repo's file list, smallest first, whatever folders they
+ * are in. One with a part missing is left out. */
 export function parseQuants(answer: unknown): Quant[] {
   if (!Array.isArray(answer)) return [];
   const builds = new Map<string, Quant & { parts: number }>();
   for (const f of answer) {
     const path = typeof f?.path === "string" ? f.path : "";
-    if (!/\.gguf$/i.test(path) || path.includes("/") || !isNum(f.size)) continue;
+    if (!/\.gguf$/i.test(path) || !isNum(f.size)) continue;
     // Its helpers: a projector, an adapter, the data a quantiser reads, a draft.
-    if (/mmproj|imatrix|[-_.]lora[-_.]/i.test(path) || draftKind(path) || UNREAD.test(path)) continue;
+    if (/mmproj|imatrix|[-_.]lora[-_.]/i.test(path) || draftKind(path) || unreadFormat(path)) continue;
     const stem = path.replace(PART, "").replace(/\.gguf$/i, "");
-    const name = [...stem.matchAll(QUANT)].at(-1)?.[1].toUpperCase() ?? stem;
+    const name = quantIn(stem) ?? stem;
     const parts = Number(PART.exec(path)?.[1] ?? 1);
-    const build = builds.get(stem) ?? { name, files: [] as string[], bytes: 0, parts };
+    const key = `${stem} ${parts}`;
+    const build = builds.get(key) ?? { name, files: [] as string[], bytes: 0, parts };
     build.files.push(path);
     build.bytes += f.size;
-    builds.set(stem, build);
+    builds.set(key, build);
   }
   return [...builds.values()]
     .filter((b) => b.files.length === b.parts)
@@ -141,15 +158,31 @@ export function parseQuants(answer: unknown): Quant[] {
     .sort((a, b) => a.bytes - b.bytes);
 }
 
-async function ask(url: string, signal?: AbortSignal): Promise<unknown> {
+/** Whether one of the server's models is this build. */
+export function isHere(quant: Quant, repo: string, models: readonly ModelEntry[]): boolean {
+  const [first] = quant.files;
+  const alone = quant.files.length === 1 && !first.includes("/");
+  return models.some((m) => {
+    if (m.source) return m.source.repo === repo && m.source.file === first;
+    // A file in the model directory says nothing of where it is from. Its
+    // name is enough for one that would be saved under it.
+    const name = m.path?.split(/[\\/]/).at(-1);
+    return name === first.split("/").at(-1) && (alone || m.size_bytes === quant.bytes);
+  });
+}
+
+async function answerOf(url: string, signal?: AbortSignal): Promise<Response> {
   const answer = await fetch(url, { signal, credentials: "omit", referrerPolicy: "no-referrer" });
   if (answer.status === 401 || answer.status === 404)
     throw new Error("Hugging Face has no public repo of that name.");
   if (answer.status === 429)
     throw new Error("Hugging Face asks to wait a few minutes before the next search.");
   if (!answer.ok) throw new Error(`Hugging Face answered ${answer.status}.`);
-  return answer.json();
+  return answer;
 }
+
+const ask = async (url: string, signal?: AbortSignal): Promise<unknown> =>
+  (await answerOf(url, signal)).json();
 
 export const searchHub = async (query: string, sort: HubSort, signal?: AbortSignal) =>
   parseRepos(await ask(searchUrl(query, sort), signal));
@@ -163,8 +196,26 @@ export async function hubRepo(id: string, signal?: AbortSignal): Promise<HubRepo
   return repo;
 }
 
-export const repoFiles = async (id: string, signal?: AbortSignal) =>
-  parseFiles(await ask(`${HUB}/api/models/${id}/tree/main`, signal));
+/** The address of a list's next page, from its `Link` header. */
+export function nextPage(link: string | null): string | null {
+  const url = /<([^>]+)>\s*;\s*rel="next"/.exec(link ?? "")?.[1];
+  return url?.startsWith(`${HUB}/api/`) ? url : null;
+}
+
+/** Of a thousand files each. */
+const MOST_PAGES = 5;
+
+export async function repoFiles(id: string, signal?: AbortSignal): Promise<RepoFiles> {
+  const files: unknown[] = [];
+  let url: string | null = `${HUB}/api/models/${id}/tree/main?recursive=true`;
+  for (let page = 0; url && page < MOST_PAGES; page++) {
+    const answer = await answerOf(url, signal);
+    const some: unknown = await answer.json();
+    if (Array.isArray(some)) files.push(...some);
+    url = nextPage(answer.headers.get("link"));
+  }
+  return parseFiles(files);
+}
 
 /** A model's own description, without the header the Hub reads. */
 export async function readme(id: string, signal?: AbortSignal): Promise<string> {

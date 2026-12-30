@@ -24,10 +24,15 @@ not, why.
 | `GET /admin/models` | | Lists the models in the server's folder |
 | `POST /admin/models/load` | `{"id": "Qwen3-0.6B-Q4_K_M"}` | Loads one of them. Add `"mmproj"` for its projector |
 | `POST /admin/models/unload` | | Drops the model |
-| `POST /admin/download` | `{"repo": "Qwen/Qwen3-0.6B-GGUF", "file": "*Q8_0.gguf"}` | Downloads a file into the folder |
+| `POST /admin/models/delete` | `{"id": "…", "path": "…"}`, both from the list | Deletes a model's files for good |
+| `POST /admin/download` | `{"repo": "Qwen/Qwen3-0.6B-GGUF", "file": "*Q8_0.gguf"}` | Downloads a model into the folder |
 | `GET /admin/tasks` | | Shows loads and downloads, with their progress |
 | `POST /admin/tasks/{task_id}/cancel` | | Stops one |
 | `GET /admin/host` | | Shows the memory, the free disk and the model families it can run |
+
+A model that is split into parts is one download: name any of them, with its folder if it
+is in one (`"Q4_K_M/model-Q4_K_M-00001-of-00002.gguf"`). It is listed once every part is
+there. A download that was stopped goes on where it was when you ask for it again.
 
 A load and a download answer at once with a `task_id`, and go on by themselves. Requests
 already running finish on the old model.

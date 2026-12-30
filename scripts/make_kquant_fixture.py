@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate a tiny synthetic `llama` GGUF whose matmuls run one K-quant
-(or Q4_1 or Q5_1), for the oracle's parity rows (#895).
+(or Q4_1, Q5_1, Q1_0, Q2_0 or TQ2_0), for the oracle's parity rows (#895).
 
 The other fixtures are 24 to 64 wide, and a K-quant row is a multiple of
 256, so none of them could hold frink's K-quant dots to libllama's. Here
@@ -14,7 +14,9 @@ The other fixtures are 24 to 64 wide, and a K-quant row is a multiple of
 `parity.py`'s six-token prompt is one full quad of activations and two
 past it, which ggml gives to its GEMM and its GEMV, and the decode steps
 are all GEMV. `attn_output` and `ffn_down` (32 and 24 wide, too narrow to
-quantize) and `token_embd` are F16, whose dots the F16 fixtures hold.
+quantize) and `token_embd` are F16, whose dots the F16 fixtures hold. For
+`LOW_BIT` the embedding is `--kind` as well, so its lookup is held too
+(#1093).
 
 gguf-py cannot encode a K-quant, so the blocks are random bytes with the
 scale fields set: every code and every sub-block scale occurs, and the
@@ -30,7 +32,8 @@ integer dot is on (`FRINK_CPU_INT_DOT`), as in a library test, where it is off.
 `--suppress=7,9` also writes `tokenizer.ggml.suppress_tokens` (#958) and a
 vocabulary a text prompt can be written in; neither changes a logit.
 
-The parity rows read libllama at run time; there is no golden file.
+The parity rows read libllama at run time. The `LOW_BIT` fixtures also have
+goldens, `tests/fixtures/decode_steps/llama_{q1,q2,tq2}_0.txt`.
 """
 
 import argparse
@@ -60,7 +63,11 @@ KINDS = {
     "Q6_K": (208, None, 0.0),
     "Q4_1": (0, 2, -7.5),
     "Q5_1": (0, 2, -15.5),
+    "Q1_0": (0, None, 0.0),
+    "Q2_0": (0, None, 0.0),
+    "TQ2_0": (64, None, 0.0),
 }
+LOW_BIT = ("Q1_0", "Q2_0", "TQ2_0")
 
 
 def blocks(rng, kind: str, rows: int, std: float) -> np.ndarray:
@@ -81,6 +88,10 @@ def blocks(rng, kind: str, rows: int, std: float) -> np.ndarray:
     scales(np.full(n, 2.0**-6, dtype=np.float32))
     unit = gguf.quants.dequantize(raw.reshape(rows, -1), qtype).std() * 2.0**6
     scales((std / unit * rng.uniform(0.7, 1.3, n)).astype(np.float32))
+    if kind == "TQ2_0":
+        # A quantizer writes the codes 0, 1 and 2 only.
+        qs = raw[:, :64]
+        qs &= ~((qs & 0x55) & ((qs >> 1) & 0x55))
     return raw.reshape(rows, -1)
 
 
@@ -127,7 +138,10 @@ def main(out_path: str, kind: str, suppress: list[int]) -> None:
             qtype = gguf.GGMLQuantizationType[kind]
             w.add_tensor(name, blocks(rng, kind, rows, std), raw_dtype=qtype)
 
-    w.add_tensor("token_embd.weight", f32(N_VOCAB, N_EMBD).astype(np.float16))
+    if kind in LOW_BIT:
+        quantized("token_embd.weight", N_VOCAB, 0.25)
+    else:
+        w.add_tensor("token_embd.weight", f32(N_VOCAB, N_EMBD).astype(np.float16))
     for il in range(N_LAYER):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", 1.0 + f32(N_EMBD))

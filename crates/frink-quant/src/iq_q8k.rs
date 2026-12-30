@@ -32,6 +32,7 @@ use crate::iq_tables::{
     IQ1S_GRID, IQ2S_GRID, IQ2XS_GRID, IQ2XXS_GRID, IQ3S_GRID, IQ3XXS_GRID, KMASK_IQ2XS,
     KSIGNS_IQ2XS,
 };
+use crate::low_bit::{self, CodeLayout, LowBit};
 use crate::{
     ternary, Q8KActivations, IQ1_M_BLOCK_BYTES, IQ1_S_BLOCK_BYTES, IQ2_S_BLOCK_BYTES,
     IQ2_XS_BLOCK_BYTES, IQ2_XXS_BLOCK_BYTES, IQ3_S_BLOCK_BYTES, IQ3_XXS_BLOCK_BYTES,
@@ -49,6 +50,15 @@ trait IqBlock {
     const BYTES: usize;
     /// ggml's final multiplier (`*s = FACTOR * sumf`).
     const FACTOR: f32;
+    /// Whether the NEON arm fuses a block's `d * bsum` into the row's
+    /// sum, as clang contracts ggml's `sumf += d * (float) sumi`.
+    #[cfg(target_arch = "aarch64")]
+    const NEON_FUSED: bool = false;
+    /// Whether ggml's AVX2 body dots the codes one too high and takes the
+    /// activations back out with `bsums`, 16 neighbours to a lane, so its
+    /// f32 lanes are not the products' own.
+    #[cfg(any(target_arch = "x86_64", test))]
+    const AVX2_BSUMS: bool = false;
     fn decode(block: &[u8]) -> Decoded;
     /// The block's f16 scale; the first two bytes unless the format
     /// stores it elsewhere.
@@ -325,6 +335,29 @@ impl IqBlock for Tq1_0 {
     }
 }
 
+/// ggml `TQ2_0`: two-bit codes with no sub-block scale
+/// (`ggml_vec_dot_tq2_0_q8_K`), the f16 scale last in the block.
+struct Tq2_0;
+impl IqBlock for Tq2_0 {
+    const BYTES: usize = low_bit::TQ2_0_BLOCK_BYTES;
+    const FACTOR: f32 = 1.0;
+    #[cfg(target_arch = "aarch64")]
+    const NEON_FUSED: bool = true;
+    #[cfg(any(target_arch = "x86_64", test))]
+    const AVX2_BSUMS: bool = true;
+    fn decode(block: &[u8]) -> Decoded {
+        let mut out = Decoded {
+            w: [0; QK_K],
+            ls: [1; 16],
+        };
+        LowBit::Tq2_0.unpack(block, &mut out.w);
+        out
+    }
+    fn d(block: &[u8]) -> f32 {
+        LowBit::Tq2_0.scale(block)
+    }
+}
+
 /// The scalar twin every SIMD arm is checked against.
 fn dot_scalar<B: IqBlock>(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
@@ -386,6 +419,7 @@ kind_fns!(Iq3S, dot_iq3_s_q8_k, dot_iq3_s_q8_k_scalar, "IQ3_S");
 kind_fns!(Iq1S, dot_iq1_s_q8_k, dot_iq1_s_q8_k_scalar, "IQ1_S");
 kind_fns!(Iq1M, dot_iq1_m_q8_k, dot_iq1_m_q8_k_scalar, "IQ1_M");
 kind_fns!(Tq1_0, dot_tq1_0_q8_k, dot_tq1_0_q8_k_scalar, "TQ1_0");
+kind_fns!(Tq2_0, dot_tq2_0_q8_k, dot_tq2_0_q8_k_scalar, "TQ2_0");
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64 {
@@ -413,7 +447,12 @@ mod aarch64 {
                 let s = vaddvq_s32(sdot(vdupq_n_s32(0), w, vld1q_s8(y.add(16 * g))));
                 bsum += dec.ls[g] * s;
             }
-            acc += B::d(block) * act.d[b] * bsum as f32;
+            let d = B::d(block) * act.d[b];
+            if B::NEON_FUSED {
+                acc = d.mul_add(bsum as f32, acc);
+            } else {
+                acc += d * bsum as f32;
+            }
         }
         B::FACTOR * acc
     }
@@ -424,17 +463,7 @@ mod x86 {
     use std::arch::x86_64::*;
 
     use super::*;
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    unsafe fn hsum(accum: __m256) -> f32 {
-        let hi = _mm256_extractf128_ps(accum, 1);
-        let lo = _mm256_castps256_ps128(accum);
-        let s = _mm_add_ps(lo, hi);
-        let s = _mm_hadd_ps(s, s);
-        let s = _mm_hadd_ps(s, s);
-        _mm_cvtss_f32(s)
-    }
+    use crate::kquant_vec_dot::x86::hsum_float_8;
 
     /// The decoded block against Q8_K, 32 lanes per step: the weight's
     /// sign moves onto the activation for `maddubs`, and each 16-lane
@@ -448,6 +477,7 @@ mod x86 {
     pub unsafe fn dot_avx2<B: IqBlock>(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
         debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
         debug_assert_eq!(row_bytes.len() / B::BYTES, act.n_blocks());
+        let ones = _mm256_set1_epi16(1);
         let mut accum = _mm256_setzero_ps();
         for (b, block) in row_bytes.chunks_exact(B::BYTES).enumerate() {
             let dec = B::decode(block);
@@ -462,11 +492,20 @@ mod x86 {
                     _mm_set1_epi16(dec.ls[2 * k] as i16),
                 );
                 sumi = _mm256_add_epi32(sumi, _mm256_madd_epi16(p16, sc));
+                if B::AVX2_BSUMS {
+                    let y16 = _mm256_maddubs_epi16(_mm256_set1_epi8(1), y8);
+                    sumi = _mm256_add_epi32(sumi, _mm256_madd_epi16(y16, ones));
+                }
+            }
+            if B::AVX2_BSUMS {
+                let bsums = &act.bsums[16 * b..][..16];
+                let ysum = _mm256_loadu_si256(bsums.as_ptr() as *const __m256i);
+                sumi = _mm256_sub_epi32(sumi, _mm256_madd_epi16(ysum, ones));
             }
             let d = B::d(block) * act.d[b];
             accum = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), accum);
         }
-        B::FACTOR * hsum(accum)
+        B::FACTOR * hsum_float_8(accum)
     }
 }
 
@@ -501,8 +540,8 @@ mod tests {
                         *hi = (*hi & 0x0F) | ((((bits >> (4 * k)) & 0xF) as u8) << 4);
                     }
                 }
-                // TQ1_0: the f16 is the last two bytes.
-                ternary::TQ1_0_BLOCK_BYTES => {
+                // TQ1_0 and TQ2_0: the f16 is the last two bytes.
+                ternary::TQ1_0_BLOCK_BYTES | low_bit::TQ2_0_BLOCK_BYTES => {
                     let at = B::BYTES - 2;
                     block[at..].copy_from_slice(&d.to_le_bytes());
                 }
@@ -547,6 +586,7 @@ mod tests {
         check_decode::<Iq1S>(crate::dequant_iq1_s, "iq1_s");
         check_decode::<Iq1M>(crate::dequant_iq1_m, "iq1_m");
         check_decode::<Tq1_0>(|b| ternary::dequant_trits(b, ternary::TQ1_0), "tq1_0");
+        check_decode::<Tq2_0>(|b| low_bit::dequant_codes(b, LowBit::Tq2_0), "tq2_0");
     }
 
     fn close(got: f32, want: f32, what: &str) {
@@ -576,6 +616,7 @@ mod tests {
         check_f32::<Iq1S>(crate::dot_iq1_s_f32_scalar, "iq1_s");
         check_f32::<Iq1M>(crate::dot_iq1_m_f32_scalar, "iq1_m");
         check_f32::<Tq1_0>(|b, x| ternary::dot_trits_f32(b, ternary::TQ1_0, x), "tq1_0");
+        check_f32::<Tq2_0>(|b, x| low_bit::dot_codes_f32(b, LowBit::Tq2_0, x), "tq2_0");
     }
 
     fn check_simd<B: IqBlock>(what: &str) {
@@ -599,7 +640,13 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
                 // SAFETY: AVX2 and FMA detected; whole blocks, one act block each.
-                close(unsafe { x86::dot_avx2::<B>(&bytes, &act) }, want, what);
+                let got = unsafe { x86::dot_avx2::<B>(&bytes, &act) };
+                close(got, want, what);
+                assert_eq!(
+                    got.to_bits(),
+                    avx2_order::<B>(&bytes, &act).to_bits(),
+                    "{what}"
+                );
             }
         }
     }
@@ -614,5 +661,73 @@ mod tests {
         check_simd::<Iq1S>("iq1_s");
         check_simd::<Iq1M>("iq1_m");
         check_simd::<Tq1_0>("tq1_0");
+        check_simd::<Tq2_0>("tq2_0");
+    }
+
+    /// `x86::dot_avx2` in scalar arithmetic, so its order is checked on
+    /// every host.
+    fn avx2_order<B: IqBlock>(row: &[u8], act: &Q8KActivations) -> f32 {
+        let mut acc = [0f32; 8];
+        for (b, block) in row.chunks_exact(B::BYTES).enumerate() {
+            let dec = B::decode(block);
+            let y = |e: usize| i32::from(act.q[b * QK_K + e]);
+            let d = B::d(block) * act.d[b];
+            for (l, a) in acc.iter_mut().enumerate() {
+                let own = (0..QK_K).filter(|e| e % 32 / 4 == l);
+                let mut sum: i32 = own
+                    .clone()
+                    .map(|e| dec.ls[e / 16] * i32::from(dec.w[e]) * y(e))
+                    .sum();
+                if B::AVX2_BSUMS {
+                    sum += own.map(y).sum::<i32>() - (32 * l..32 * l + 32).map(y).sum::<i32>();
+                }
+                *a = d.mul_add(sum as f32, *a);
+            }
+        }
+        B::FACTOR * crate::ggml_x86_q8_0::hsum8(acc)
+    }
+
+    #[test]
+    fn the_avx2_order_of_tq2_0_is_libggmls_bit_for_bit() {
+        let mut seen = 0;
+        for c in crate::ggml_vectors::cases(crate::ggml_vectors::X86_AVX2) {
+            for a in (0..c.n).filter(|_| c.kind == "tq2_0") {
+                let act = crate::quantize_activations_q8_k(c.act(a));
+                for r in 0..c.rows {
+                    let got = avx2_order::<Tq2_0>(c.row(r), &act).to_bits();
+                    assert_eq!(got, c.out[a * c.rows + r], "{c}: row {r} act {a}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100, "{seen} cells");
+    }
+
+    /// TQ2_0's dispatched dot is libggml's on this host, bit for bit.
+    /// The two ARM builds and the generic x86 one add a row alike.
+    #[test]
+    fn a_tq2_0_row_is_libggmls_answer_bit_for_bit() {
+        use crate::ggml_vectors::{cases, AARCH64, X86_AVX2, X86_GENERIC};
+        #[allow(unused_mut, unused_assignments)]
+        let mut file = AARCH64;
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            file = X86_AVX2;
+        } else {
+            file = X86_GENERIC;
+        }
+        let _ = (X86_AVX2, X86_GENERIC);
+        let mut seen = 0;
+        for c in cases(file).iter().filter(|c| c.kind == "tq2_0") {
+            for a in 0..c.n {
+                let act = crate::quantize_activations_q8_k(c.act(a));
+                for r in 0..c.rows {
+                    let got = dot_tq2_0_q8_k(c.row(r), &act).to_bits();
+                    assert_eq!(got, c.out[a * c.rows + r], "{c}: row {r} act {a}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100, "{seen} cells");
     }
 }

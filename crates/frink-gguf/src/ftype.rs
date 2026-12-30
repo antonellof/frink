@@ -44,6 +44,8 @@ pub fn llama_ftype_name(v: u64) -> Option<&'static str> {
         36 => "TQ1_0 - 1.69 bpw ternary",
         37 => "TQ2_0 - 2.06 bpw ternary",
         38 => "MXFP4 MoE",
+        40 => "Q1_0",
+        41 => "Q2_0",
         _ => return None,
     })
 }

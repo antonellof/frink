@@ -8,6 +8,7 @@ import {
   postJson,
   routes,
   type Inventory,
+  type ModelEntry,
   type Stats,
   type TaskView,
 } from "@/lib/api";
@@ -145,10 +146,12 @@ export function useLibrary() {
     },
     unload: () => act("Unload", () => postJson(routes.adminModelsUnload)),
     cancel: (taskId: string) => act("Cancel", () => postJson(routes.adminTaskCancel(taskId))),
-    download: (repo: string, files: readonly string[]) =>
-      act("Download", async () => {
-        for (const file of files) await postJson(routes.adminDownload, { repo, file });
-      }),
+    /** Any part of a model brings all of it. */
+    download: (repo: string, file: string) =>
+      act("Download", () => postJson(routes.adminDownload, { repo, file })),
+    /** Its files, off the server's disk for good. */
+    remove: ({ id, path }: ModelEntry) =>
+      act("Delete", () => postJson(routes.adminModelsDelete, { id, path })),
   };
 }
 

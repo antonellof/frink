@@ -232,6 +232,10 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
           entry={details}
           models={inventory.models}
           isActive={details.id === active}
+          onDelete={() => {
+            setDetailsId(null);
+            void library.remove(details);
+          }}
           onClose={() => setDetailsId(null)}
         />
       ) : null}

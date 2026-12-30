@@ -25,6 +25,15 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   with `-ngl all`, whole on Metal, as a text model on an engine of its own held
   to libllama on synthetic files. No real checkpoint has been run
   ([docs/plans/qwen4exp.md](docs/plans/qwen4exp.md), #1086).
+- Studio's Explore offers the models that are published in several files, or in a
+  folder for each quantisation, which it used to leave out. `POST /admin/download`
+  brings all the parts of one as one task, with one progress, one cancel and a
+  resume, and the model is listed only when all of it is there (#1095).
+- `POST /admin/models/delete`, and a Delete button in a model's details in
+  Studio, remove a model with all its parts. A model in use is refused (#1095).
+- `-hf`, `frink download` and `frink pull` bring models that are split into parts
+  or kept in a folder of the repo, whole or not at all, and `--offline` finds
+  them again (#1098).
 - Studio can have several chats open in tabs, as llama.cpp's web UI can: they
   show once there are two, an answer goes on in a tab that is not shown, and a
   reload keeps them (#1068).
@@ -32,6 +41,31 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and finds its resources with `@`, which adds the one picked as a file. Only
   servers that say they have them are asked, and one with no tools at all can be
   connected (#1068).
+- `Q1_0`, `Q2_0` and `TQ2_0` models run on the CPU and on Metal, where they were
+  refused by name, and Studio's Explore offers those builds. The CPU products add
+  in the order of each host's ggml, and Metal has the matvec, few-row, GEMM,
+  expert and embedding kernels. On CUDA, ROCm and Vulkan their products run on
+  the host. `NVFP4` and PrismML's `PQ2_0` are still refused (#1093).
+
+### Changed
+
+- `-hf` picks a repo's model as llama.cpp does. The tag is a whole word (`:F16`
+  no longer takes a `BF16` file, nor `:Q4` a `Q4_K_M` one), no tag means
+  `Q4_K_M`, `Q4_K`, `Q8_0` and then the first model, and projectors and drafts
+  are never picked (#1098).
+- A `*` pattern in `frink download`, `POST /admin/download` and Studio looks in
+  folders too, and one that matches several models is refused with their names.
+  It used to take the first (#1098).
+
+### Fixed
+
+- The IQ kinds and `TQ1_0` on x86 close an AVX2 row's eight sums in ggml's order
+  (`hsum_float_8`); they paired the lanes differently, a last-bit difference in a
+  product (#1093).
+- Studio's Explore no longer calls Qwen4, DeepSeek-V4, DeepSeek-V4.1 and
+  Mistral 5 unsupported: `GET /admin/host` left their engines out (#1095).
+- A file whose name has an accented letter or another script near its end no
+  longer stops the server from listing its models (#1095).
 
 ## [0.89.0] - 2026-12-29
 

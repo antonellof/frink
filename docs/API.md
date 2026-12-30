@@ -46,6 +46,7 @@ implement it), with a message that names the field or the problem.
 | `GET /cache/stats` · `GET /metrics` | Response-cache and prefix-cache counters, and Prometheus metrics |
 | `GET /admin/models` | Checkpoint inventory from GGUF headers (see [Admin control surface](#admin-control-surface)) |
 | `POST /admin/models/load` · `POST /admin/models/unload` | Swap or drop the served model. A load is a background task |
+| `POST /admin/models/delete` | Delete a model's files from the model directory |
 | `POST /admin/download` | Fetch one `.gguf` from the Hugging Face Hub into the model directory, as a background task |
 | `GET /admin/tasks` · `POST /admin/tasks/{task_id}/cancel` | List background tasks, or ask one to stop |
 | `GET /admin/host` | The machine, and the model families this build serves |
@@ -442,6 +443,7 @@ are defined in the `frink-api` crate.
 | `GET /admin/models` | inventory (below) |
 | `POST /admin/models/load` `{"id":"…","mmproj":"…"}` | `202 {"task_id":"…"}`; `mmproj` is optional |
 | `POST /admin/models/unload` | `200 {"ok":true,"active":null}` |
+| `POST /admin/models/delete` `{"id":"…","path":"…"}` | `200 {"ok":true,"freed_bytes":…}` |
 | `POST /admin/download` `{"repo":"…","file":"*.gguf"}` | `202 {"task_id":"…"}` |
 | `GET /admin/tasks` | every task, newest last |
 | `POST /admin/tasks/{task_id}/cancel` | `200 {"ok":true}` |
@@ -461,7 +463,8 @@ behind the same key.
    "arch": "qwen3", "quant": "Q4_K_M", "context_length": 40960, "param_count": 596049920,
    "state": "available",               // loaded | loading | available | error
    "error": null,                      // why the last load attempt failed
-   "resident_bytes": null}]}
+   "resident_bytes": null,
+   "source": null}]}                   // {"repo","file"} of a download that has a folder
 ```
 
 Read from GGUF headers only, never a weight. A field that is expensive
@@ -471,9 +474,10 @@ dominant tensor dtype. `resident_bytes` is always `null` (checkpoints
 are mmapped; the figure is a page-cache property).
 
 Discovery scans `FRINK_MODEL_DIR` and the directory holding
-`FRINK_MODEL_PATH`, non-recursively, for `*.gguf` plus safetensors-index
-checkpoint directories. Split checkpoints fold into one entry named for
-the shard prefix.
+`FRINK_MODEL_PATH`, non-recursively, for `*.gguf`, safetensors-index
+checkpoint directories, and the folders that [downloads](#download) of
+more than one file are kept in. Split checkpoints fold into one entry named
+for the shard prefix, with the size of all their parts.
 
 ### Model swap
 
@@ -498,6 +502,17 @@ attached to every checkpoint a load brings in, or the load is refused by
 name. With `FRINK_PAGED_KV_BLOCKS` a model whose KV rows do not fit the
 store the server started with is refused too, and the old one serves on
 ([CONFIG.md](CONFIG.md#sharing-pages-between-prompts)).
+
+### Delete
+
+`POST /admin/models/delete` removes a model's files for good: a file, every
+part of a split one, or a download's folder. `id` and `path` are both as
+`GET /admin/models` gives them, and a pair that does not match is a `404`,
+since an id can pass to another file of the same name. Only what lies in
+the model directory can go; a file elsewhere and a safetensors checkpoint
+directory are a `400`. It is a `409` while the model is loaded, is what a
+sleeping server wakes up with, serves as the loaded model's projector or as
+the draft model, and while any model loads.
 
 ### Tasks
 
@@ -524,17 +539,32 @@ store the server started with is refused too, and the old one serves on
 
 ### Download
 
-Fetches one `.gguf` from the Hugging Face Hub into the model directory.
-`file` is a literal name or a `*` glob resolved against the repo's file
-list (sorted, first match, root-level only). Bytes land in
-`<target>.part` and a restart resumes with `Range`, or restarts cleanly
-if the server answers `200` instead of `206`.
+Fetches one model from the Hugging Face Hub into the model directory.
+`file` is a path within the repo, or a `*` glob resolved against its file
+list, folders included. A glob that matches several models fails the task
+with their names; projectors, drafts and imatrix files count only when no
+model matches. Any part of a split model
+(`…-00002-of-00003.gguf`) stands for all of it: one task fetches every
+part, with one progress over their whole size.
+
+A single file at the top of a repo is saved under its own name. A split
+model, or one in a folder, gets a folder of its own named
+`<model>-<digest>`, the digest being of the repo and the path, so builds
+that call their file the same do not collide. `frink-download.json` in it
+says where it came from. It is filled as `<folder>.part` and renamed after
+the last byte, so an unfinished model is not listed.
+
+Bytes land in `<target>.part`. The same request after a cancel, a failure
+or a restart keeps the parts that are whole and resumes the last with
+`Range`, or restarts that file cleanly if the server answers `200` instead
+of `206`. If the size of any part has changed since, all are fetched again.
 
 Validation: each `repo` segment may contain only letters, digits, `-`,
-`_` and `.`; `file` must be a bare `*.gguf` name (no separators, no
-leading dot, no `..`, no `:`), and the joined path must be a direct child
-of the model directory fixed at startup. No model directory is a `412`.
-Two downloads of the same target are a `409`.
+`_` and `.`. `file` must end in `.gguf`, and no segment of it may be empty,
+start with a dot or contain `\`, `:`, `?`, `#`, `%` or a control character.
+Its folders are never made on disk. No model directory is a `412`. The same
+request twice is a `409`, and a second download to a place that is being
+written, or that exists, fails by name.
 
 Set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) for gated repos, and
 `HF_ENDPOINT` for a mirror.

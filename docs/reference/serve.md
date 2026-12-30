@@ -14,8 +14,8 @@ The guide is [The server](../guide/server.md). The routes are in the
 | Option | What it does | Default |
 |---|---|---|
 | `-m`, `--model` FILE | The model: a GGUF file or a Hugging Face directory | |
-| `-hf`, `--hf-repo` REPO[:QUANT] | Downloads it from Hugging Face the first time | |
-| `-hff`, `--hf-file` FILE | The exact file in that repository | |
+| `-hf`, `--hf-repo` REPO[:QUANT] | Downloads it from Hugging Face the first time, with all its parts | `Q4_K_M` if there is one |
+| `-hff`, `--hf-file` FILE | The exact file in that repository, with its folder | |
 | `-hft`, `--hf-token` TOKEN | For a private or gated repository | `HF_TOKEN` |
 | `--offline` | Uses only what is already downloaded | |
 | `-a`, `--alias` NAME | The name clients see | the file's |

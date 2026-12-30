@@ -170,7 +170,8 @@ pub(crate) fn encode_matvec_with_offsets(
         "q2_k_matvec" | "q3_k_matvec" => (64usize, 0usize),
         // ggml IQ4_NL / MXFP4: 2 simdgroups x 2 rows, codebook in TG memory.
         "iq4_nl_matvec" | "mxfp4_matvec" => crate::codebook4::CODEBOOK4_MATVEC_TG,
-        // The generated kinds (IQ1/IQ2/IQ3, Q4_1, Q5_1, TQ1_0): 2 simdgroups
+        // The generated kinds (IQ1/IQ2/IQ3, and those of
+        // `crate::dq_mv`): 2 simdgroups
         // x 4 rows, nothing staged in threadgroup memory.
         _ if crate::gen_kinds::by_matvec_fn(launch.fn_name).is_some() => {
             crate::gen_kinds::MATVEC_TG

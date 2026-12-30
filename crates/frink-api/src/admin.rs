@@ -75,6 +75,17 @@ pub struct ModelEntry {
     /// property of the page cache, not of this process, and reporting
     /// the file size as "resident" would be a lie in both directions.
     pub resident_bytes: Option<u64>,
+    /// Where it was downloaded from. `null` for a file that lies in the
+    /// model directory by itself, which says nothing of its origin.
+    pub source: Option<HubSource>,
+}
+
+/// A model on the Hub: its repo, and the path there of its file or of its
+/// first part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubSource {
+    pub repo: String,
+    pub file: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +107,20 @@ pub struct LoadModelRequest {
     /// `--mmproj` is at startup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<String>,
+}
+
+/// Both as `GET /admin/models` gives them. An id can pass to another file
+/// when one of two that share a name goes, so the path must agree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteModelRequest {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteModelResponse {
+    pub ok: bool,
+    pub freed_bytes: u64,
 }
 
 /// `202` body for anything that starts a background job.
@@ -124,8 +149,9 @@ pub struct UnloadResponse {
     pub active: Option<String>,
 }
 
-/// A Hub repo plus the file to take from it. `file` may be a literal
-/// name or a `*` glob, which is resolved against the repo's file list.
+/// A Hub repo plus the model to take from it. `file` may be a path within
+/// the repo, or a `*` glob, which is resolved against the names at its top.
+/// A part of a split model (`…-00001-of-00003.gguf`) stands for all of it.
 /// Both are validated server-side: only `.gguf` targets, and nothing
 /// that could name a path outside the model directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -456,6 +482,7 @@ mod tests {
             state: ModelState::Available,
             error: None,
             resident_bytes: None,
+            source: None,
         };
         let json: serde_json::Value = serde_json::to_value(&entry).unwrap();
         for key in [

@@ -10,7 +10,7 @@ frink -hf Qwen/Qwen3-1.7B-GGUF:Q8_0 -p "Explain quantization in two sentences" -
 ```
 
 `-hf` names a Hugging Face repository and, after the colon, one of its
-quantizations. The file is downloaded once and kept in Frink's cache. For a
+quantizations. The model is downloaded once and kept in Frink's cache. For a
 file you already have, use `-m model.gguf`.
 
 `-n` is the most tokens to generate.

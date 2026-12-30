@@ -1,12 +1,23 @@
-//! The Q4_1, Q5_1 and TQ1_0 kernels against `frink_quant`'s CPU dequant,
+//! The kernels of every [`Family::Functor`] kind against `frink_quant`'s CPU dequant,
 //! on real hardware (`--ignored`), through `crate::k_quant_check`'s
 //! shapes and bounds, plus a table check that runs without a device.
 
 use super::*;
+use crate::gen_kinds::Family;
 use crate::k_quant_check::{check_gemm, check_matvec, CheckKind};
+use frink_quant::low_bit::{dequant_codes, LowBit};
 
 fn dequant_tq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
     frink_quant::ternary::dequant_trits(b, frink_quant::ternary::TQ1_0)
+}
+fn dequant_q1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    dequant_codes(b, LowBit::Q1_0)
+}
+fn dequant_q2_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    dequant_codes(b, LowBit::Q2_0)
+}
+fn dequant_tq2_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    dequant_codes(b, LowBit::Tq2_0)
 }
 
 macro_rules! dq_check {
@@ -60,6 +71,30 @@ dq_check!(
     launch_tq1_0_matvec,
     launch_tq1_0_mul_mm_sg
 );
+dq_check!(
+    "Q1_0",
+    q1_0,
+    q1_0_matvec_and_gemm_match_the_cpu_dequant,
+    dequant_q1_0,
+    launch_q1_0_matvec,
+    launch_q1_0_mul_mm_sg
+);
+dq_check!(
+    "Q2_0",
+    q2_0,
+    q2_0_matvec_and_gemm_match_the_cpu_dequant,
+    dequant_q2_0,
+    launch_q2_0_matvec,
+    launch_q2_0_mul_mm_sg
+);
+dq_check!(
+    "TQ2_0",
+    tq2_0,
+    tq2_0_matvec_and_gemm_match_the_cpu_dequant,
+    dequant_tq2_0,
+    launch_tq2_0_matvec,
+    launch_tq2_0_mul_mm_sg
+);
 
 /// Each functor declares the block size its table row names, and the
 /// GEMM unit defines it once. Runs without a device.
@@ -68,7 +103,7 @@ fn every_functor_declares_its_block_size() {
     let mm = *crate::gpu::K_QUANT_MUL_MM_SG_KERNEL_SRC;
     for k in crate::gen_kinds::KINDS
         .iter()
-        .filter(|k| k.family == crate::gen_kinds::Family::Functor)
+        .filter(|k| k.family == Family::Functor)
     {
         let head = format!("struct {} {{", k.dequant);
         assert_eq!(mm.matches(&head).count(), 1, "{}", k.name);

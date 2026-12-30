@@ -1233,19 +1233,40 @@ frink serve -hf unsloth/Qwen3.8-27B-GGUF:Q4_K_M
 frink -hf Qwen/Qwen3-1.7B-GGUF:Q8_0 -p "Hi" -n 64
 ```
 
-The tag after the colon is a quant label, not a git revision, matched
-without regard to case. A tag the repo does not publish is refused with
-the list it does publish. `--hf-repo` / `-hfr` is the same flag;
-`-hff` / `--hf-file` names an exact file.
+The tag after the colon is a quant label, not a git revision. The model is
+picked as `common/download.cpp` picks it:
+
+- The tag is a whole word of the file's path, in any case: `:F16` does not
+  take a `BF16` file, nor `:Q4_K` a `Q4_K_M` one. Without a tag it is
+  `Q4_K_M`, `Q4_K`, `Q8_0`, then the first model.
+- Files in folders count, and a model split into parts is one: all of them
+  are fetched and the first is loaded.
+- Projectors (`mmproj`), drafts (`mtp-`, `dflash-`, `eagle3-`, `dspark-`)
+  and `imatrix` files are never the model.
+
+A tag the repo does not publish is refused with the list it does publish.
+`--hf-repo` / `-hfr` is the same flag; `-hff` / `--hf-file` names an exact
+file by its path in the repo, and any part of a split model stands for it.
 
 Downloads land in the frink cache under `hub/<owner>__<repo>/` (root:
 [`FRINK_CACHE`](CONFIG.md#server)), not in `./models`. A second run says
-`using cached`.
+`using cached`. `--offline` picks among the whole models there, and so does
+a run that cannot reach the Hub. A part of a split model that frink 0.89 or
+older fetched alone is taken over by the next download of that model.
+
+What differs from llama.cpp: the cache is frink's own, not
+`~/.cache/huggingface/hub`; files come from the `main` branch and not from
+a pinned commit; the projector, and the draft a `--spec-type` asks for, are
+not fetched beside the model (`--mmproj`, `-md`); there is no `-hfd` and no
+`-dr`; and a `preset.ini` in the repo is not read.
 
 ### `download` and `pull`
 
 `frink download` takes `hf download`'s arguments, and also the
-`repo:QUANT` shape. The file goes to `--local-dir` (default `models/`):
+`repo:QUANT` shape. The model goes to `--local-dir` (default `models/`). A
+model in several files, or in a folder of the repo, gets a folder of its own
+there, as [the server's downloads](API.md#download) do, so a server on that
+directory lists it:
 
 ```bash
 frink download unsloth/Qwen3.8-27B-GGUF \
@@ -1260,10 +1281,11 @@ frink pull org/model --file '*.gguf'
 frink -m org/model      # downloads when the path is missing
 ```
 
-Downloads resume by byte range into `<name>.partial`, renamed only when
-complete; a server that ignores the range gets the file rewritten, not
-appended. A file already present is left alone. A pattern matching more
-than one file is refused.
+Downloads resume by byte range into `<name>.part`, or in a folder that ends
+in `.part` until all of it is there; a server that ignores the range gets the
+file rewritten, not appended. A model already present is left alone. A
+pattern runs over folders too, and one that matches more than one model is
+refused with their names. `frink -m org/model` picks as `-hf` does.
 
 ## Interactive chat (`chat`)
 

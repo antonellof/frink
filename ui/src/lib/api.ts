@@ -49,6 +49,7 @@ export const routes = {
   adminModels: "/admin/models",
   adminModelsLoad: "/admin/models/load",
   adminModelsUnload: "/admin/models/unload",
+  adminModelsDelete: "/admin/models/delete",
   adminDownload: "/admin/download",
   adminTasks: "/admin/tasks",
   adminHost: "/admin/host",
@@ -888,6 +889,8 @@ export type ModelEntry = {
   param_count?: number | null;
   size_bytes?: number | null;
   resident_bytes?: number | null;
+  /** Where it was downloaded from, when the server knows. */
+  source?: { repo: string; file: string } | null;
 };
 
 export type Inventory = {

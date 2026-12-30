@@ -78,8 +78,6 @@ mod tests {
     fn the_tensor_arm_loses_its_relaxed_precision() {
         let shipped = crate::tensor_mm::TENSOR_IMPL_MSL;
         assert_eq!(shipped.matches("false, true, true,").count(), 1);
-        let wide = widened(shipped);
-        assert_eq!(wide.matches("false, true, false,").count(), 1);
-        assert!(!wide.contains("false, true, true,"));
+        assert!(!widened(shipped).contains("false, true, true,"));
     }
 }

@@ -41,6 +41,8 @@ pub(super) fn llama_dots_this_against_q8k(kind: &str) -> bool {
             | "IQ1S"
             | "IQ1M"
             | "IQ4XS"
+            | "TQ1_0"
+            | "TQ2_0"
     )
 }
 
@@ -194,11 +196,12 @@ pub(super) mod tests {
     /// which walk the same list against the WRONG line.
     pub(in crate::parity) const Q8K_DOTTED: &[&str] = &[
         "Q2K", "Q3K", "Q4K", "Q5K", "Q6K", "IQ2XXS", "IQ2XS", "IQ2S", "IQ3XXS", "IQ3S", "IQ1S",
-        "IQ1M", "IQ4XS",
+        "IQ1M", "IQ4XS", "TQ1_0", "TQ2_0",
     ];
 
     /// Quantizations llama.cpp dots against Q8_0 activations instead.
-    pub(in crate::parity) const Q8_0_DOTTED: &[&str] = &["Q8_0", "Q4_0", "Q5_0", "IQ4NL"];
+    pub(in crate::parity) const Q8_0_DOTTED: &[&str] =
+        &["Q8_0", "Q4_0", "Q5_0", "IQ4NL", "Q1_0", "Q2_0"];
 
     pub(super) fn tensor(name: &str, dtype: frink_gguf::GgmlType) -> frink_gguf::TensorInfo {
         frink_gguf::TensorInfo {

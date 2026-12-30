@@ -40,7 +40,7 @@ the speeds in row 4 are older measurements, not repeated then.
 |---|---|---|
 | 1. Loads | `frink archs`, `tests/arch_coverage.rs`, the triage in [`MODELS.md`](../MODELS.md) | Every text-generation architecture llama.cpp names runs or refuses by name. A few refuse as unaudited and need new code (#538). |
 | 2. Same tokens | `frink parity` and CI's oracle job (`scripts/oracle.sh`); the render census for prompts | Every served decoder matches on its fixtures on the CPU, within the residuals of item 1, and so do the BERT-family embeddings (#974). The Metal decode agrees with the CPU within rounding on every graph fixture. Every `tokenizer.ggml.pre` splits as libllama does or is refused by name (#629). The chat-prompt differences left are listed deviations |
-| 3. Backend | [`KERNELS.md`](../KERNELS.md), generated and drift-tested | Every kind has a kernel on CPU, Metal and CUDA. Some CUDA kinds have never run on a GPU (#405). Vulkan serves a decode and prefill stack for its kinds, opt-in (#651) |
+| 3. Backend | [`KERNELS.md`](../KERNELS.md), generated and drift-tested | Every kind has a kernel on CPU and Metal, and all but `Q1_0`, `Q2_0` and `TQ2_0` on CUDA (#1093). Some CUDA kinds have never run on a GPU (#405). Vulkan serves a decode and prefill stack for its kinds, opt-in (#651) |
 | 4. Not slower | `frink bench --render`, [`RESULTS.md`](../../benchmarks/RESULTS.md) | On an M5 Max, Metal is level with or ahead of llama.cpp on prefill and decode for every family measured (dense 135M to 12B, Gemma-2/3/4, gpt-oss, OLMoE, Qwen3-30B-A3B), in best-of interleaved runs on a shared host (#631). The recurrent families (Mamba-1.4B, FalconMamba-7B, Granite-4.0-H, Falcon-H1, LFM2) are ahead on decode and on prefill except LFM2, whose prefill is at 98%: its GEMMs run at llama.cpp's rate, and most of the rest is the host copying the conv history (every row, 40 MB for 512 tokens) into the layers' caches; a quiet-host run by a person is still owed (ADR 0006). CPU is close on decode and behind on some prefill. CUDA is behind on both (#133, #259). Many published rows predate the current code (#542) |
 | 5. Same command | `crates/frink-cli/src/llama_flags.rs`, which pins the gap | The common flags work. A tail of `llama-cli` / `llama-server` flags and `LLAMA_ARG_*` variables is still unaccepted (item 15) |
 
@@ -82,7 +82,7 @@ oracle makes each of these cheap to verify.
    not** (#405). [`KERNELS.md`](../KERNELS.md) and `frink inspect-plan`
    report static coverage, and benchmark receipts record the fallbacks
    to the host. What is left is the kinds that have never run on a GPU
-   (item 12).
+   (item 12), and `Q1_0`, `Q2_0` and `TQ2_0` on CUDA and Vulkan (#1093).
 
 ### C. Metal
 

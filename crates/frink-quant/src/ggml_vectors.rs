@@ -28,7 +28,7 @@ pub(crate) const AARCH64_I8MM: &str = include_str!("ggml_vectors/aarch64_i8mm.tx
 
 /// The kinds the harness draws: name, block bytes, elements, and the
 /// offsets of the block's f16 fields, in its own table's order.
-const KINDS: [(&str, u32, usize, usize, &[usize]); 9] = [
+const KINDS: [(&str, u32, usize, usize, &[usize]); 12] = [
     ("q2_K", 10, 84, 256, &[80, 82]),
     ("q3_K", 11, 110, 256, &[108]),
     ("q4_K", 12, 144, 256, &[0, 2]),
@@ -37,6 +37,9 @@ const KINDS: [(&str, u32, usize, usize, &[usize]); 9] = [
     ("q4_1", 3, 20, 32, &[0, 2]),
     ("q5_0", 6, 22, 32, &[0]),
     ("q5_1", 7, 24, 32, &[0, 2]),
+    ("q1_0", 41, 18, 128, &[0]),
+    ("q2_0", 42, 18, 64, &[0]),
+    ("tq2_0", 35, 66, 256, &[64]),
     ("f32", 0, 4, 1, &[]),
 ];
 
