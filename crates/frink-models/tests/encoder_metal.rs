@@ -12,6 +12,17 @@ use common::{graph_fixture_path, pin_backend, worst_vs, Backend};
 use frink_models::EmbeddingModel;
 
 const TEXT: &str = "ab c d ab  e";
+/// How far an element may be from libllama's, of vectors of length 1.
+///
+/// Up to 1.8e-3 is there with every kernel: the encoder's attention and
+/// GELU run on the CPU and round as ggml's CPU does (K and V to f16, a GELU
+/// looked up in an f16 table), which ggml's Metal does not. With both in f32
+/// the short texts agree to 3e-6 and the long ones to 1.1e-3, which is the
+/// GEMM's own `half`: libllama's answer on Metal moves by up to 1.0e-3 when
+/// the last bits of the file's f32 tensors flip (8 draws). The router is
+/// not in it: over both texts the last expert chosen is at least 0.032
+/// above the first one left out.
+const TOL: f32 = 3e-3;
 /// Over 64 tokens: ggml's CPU attention, which runs here, is tiled from there.
 const LONG: &str = "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m";
 
@@ -149,6 +160,73 @@ const MODERN_LONG_GOLDEN: [f32; 64] = [
     0.5134355,
 ];
 
+const MODERN_LONG_SIMD_GOLDEN: [f32; 64] = [
+    0.31980827,
+    0.64019394,
+    -0.08865701,
+    -0.72172946,
+    -0.007886601,
+    0.843933,
+    0.46885818,
+    -0.30470127,
+    -0.2463668,
+    -0.12376596,
+    -0.021292787,
+    -0.026815161,
+    0.21859717,
+    -0.10461503,
+    0.052163392,
+    0.3724316,
+    -0.3162787,
+    -0.16820005,
+    -0.46185148,
+    -0.63224214,
+    -0.14991878,
+    0.07398966,
+    0.2934718,
+    -0.27744454,
+    -0.22012985,
+    -0.41178316,
+    0.7942738,
+    0.28320286,
+    -0.30193627,
+    -0.60102254,
+    0.19030131,
+    0.33406395,
+    -0.7675884,
+    0.009270333,
+    -0.7851889,
+    -0.20138879,
+    0.6319306,
+    0.29284602,
+    0.2982353,
+    -0.6150839,
+    0.33949935,
+    -0.088257395,
+    0.18178067,
+    -0.2899533,
+    0.2372411,
+    -0.1545451,
+    0.2579389,
+    0.44118136,
+    -0.3984149,
+    1.0065145,
+    -0.10095259,
+    -0.6853602,
+    0.3214336,
+    -0.5035993,
+    0.2636944,
+    0.3313204,
+    -0.5477554,
+    0.12572008,
+    0.6249772,
+    -0.07284963,
+    -0.021595262,
+    0.23764032,
+    -0.72062963,
+    0.5149742,
+];
+
 const MOE_GOLDEN: [f32; 64] = [
     -1.7335911,
     0.18470052,
@@ -283,15 +361,91 @@ const MOE_LONG_GOLDEN: [f32; 64] = [
     -0.13661665,
 ];
 
+const MOE_LONG_SIMD_GOLDEN: [f32; 64] = [
+    -1.3389242,
+    0.6192162,
+    -0.85795057,
+    0.6735009,
+    0.40679735,
+    0.72604793,
+    1.1714377,
+    -0.49381223,
+    0.49232307,
+    0.98061883,
+    1.414438,
+    0.681178,
+    -0.7528939,
+    -0.9665609,
+    0.6493571,
+    -0.4310268,
+    0.25572696,
+    -0.01673803,
+    -1.0267732,
+    -1.365145,
+    -1.3624253,
+    -0.096029654,
+    1.9079354,
+    0.7434969,
+    -0.59902126,
+    1.6498716,
+    0.7950533,
+    0.30577108,
+    -0.18466356,
+    1.657206,
+    0.1271238,
+    -0.9369629,
+    -0.7033806,
+    -0.6137069,
+    -1.8268888,
+    1.4109275,
+    -1.8962071,
+    -0.7345836,
+    -0.065729424,
+    0.273779,
+    -3.4945893,
+    2.3339493,
+    -0.69488406,
+    -0.24566571,
+    -1.0816975,
+    -0.03231041,
+    -0.0020239986,
+    -0.12117742,
+    0.5498361,
+    0.9737553,
+    0.47030932,
+    -0.29455277,
+    -1.673838,
+    0.4840544,
+    2.7791295,
+    -0.04881752,
+    0.17394553,
+    0.7197745,
+    0.054027714,
+    -0.6902757,
+    -1.5442313,
+    1.3837649,
+    -0.89489406,
+    -0.13615136,
+];
+
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn the_encoders_on_metal_are_llama_cpps_metal() {
     pin_backend(Backend::Metal);
+    // The M5's tensor units round a GEMM otherwise than the SIMD groups of
+    // the GPUs before it: libllama's two answers to a long text are 1.6e-3
+    // and 2.7e-3 apart, so each is held to its own. Short texts take the
+    // few-row kernels, the same on both.
+    let (modern_long, moe_long) = if frink_metal::gemm_on_tensor_units() {
+        (&MODERN_LONG_GOLDEN, &MOE_LONG_GOLDEN)
+    } else {
+        (&MODERN_LONG_SIMD_GOLDEN, &MOE_LONG_SIMD_GOLDEN)
+    };
     for (name, text, golden) in [
         ("modern_bert_q8", TEXT, &MODERN_GOLDEN),
-        ("modern_bert_q8", LONG, &MODERN_LONG_GOLDEN),
+        ("modern_bert_q8", LONG, modern_long),
         ("nomic_bert_moe_q8", TEXT, &MOE_GOLDEN),
-        ("nomic_bert_moe_q8", LONG, &MOE_LONG_GOLDEN),
+        ("nomic_bert_moe_q8", LONG, moe_long),
     ] {
         let model = EmbeddingModel::from_gguf_path(graph_fixture_path(name)).unwrap();
         let before = frink_metal::metal_encode_stats().dispatches;
@@ -300,6 +454,6 @@ fn the_encoders_on_metal_are_llama_cpps_metal() {
         let worst = worst_vs(&ours, golden);
         println!("{name}: {sent} dispatches, max |delta| {worst:.3e}");
         assert!(sent > 0);
-        assert!(worst < 3e-3, "{name}: {worst}");
+        assert!(worst < TOL, "{name}: {worst}");
     }
 }
