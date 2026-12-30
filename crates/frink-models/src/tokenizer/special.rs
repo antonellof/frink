@@ -76,6 +76,17 @@ pub enum SpecialTokens {
     Parse,
 }
 
+/// Tokens an answer is written without: a vocabulary's
+/// `CONTROL` and `UNKNOWN` entries, or none (the default).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct HiddenTokens(std::sync::Arc<[usize]>);
+
+impl HiddenTokens {
+    pub fn contains(&self, id: usize) -> bool {
+        self.0.binary_search(&id).is_ok()
+    }
+}
+
 /// The attribute that makes an entry special, from llama.cpp's
 /// `llama_token_attr` (`include/llama.h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,6 +379,23 @@ impl SpecialTokenTable {
             .map(|e| e.id)
     }
 
+    /// The ids whose final attribute is `CONTROL` or `UNKNOWN`: the ones
+    /// `token_to_piece` gives no text without its `special` argument
+    /// (`llama-vocab.cpp:4420-4426`). A `USER_DEFINED` one always has text.
+    pub fn control_tokens(&self) -> HiddenTokens {
+        let mut ids: Vec<usize> = self
+            .entries
+            .iter()
+            .filter(|e| match e.kind {
+                SpecialKind::Control | SpecialKind::Unknown => true,
+                SpecialKind::UserDefined => false,
+            })
+            .map(|e| e.id as usize)
+            .collect();
+        ids.sort_unstable();
+        HiddenTokens(ids.into())
+    }
+
     /// Splits `text` around every literal occurrence of every special
     /// entry `mode` lets through, leaving the text runs between them
     /// for the caller's normal tokenization pass.
@@ -469,6 +497,23 @@ mod tests {
         let segs = table(&[("<s>", 1), ("<s>x", 2)]).split("<s>x", SpecialTokens::Parse);
         assert_eq!(segs.len(), 1);
         assert!(matches!(segs[0], TextOrSpecial::Special(2)));
+    }
+
+    /// `token_to_piece`'s test without `special`: CONTROL and UNKNOWN, and
+    /// not USER_DEFINED (id 100 of the vocabulary).
+    ///
+    /// Sabotage: leave `SpecialKind::Unknown` out; red.
+    #[test]
+    fn the_hidden_tokens_are_the_control_and_unknown_ones() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/unigram-flags-test-vocab.gguf"
+        );
+        let file = frink_gguf::ShardedGguf::open(path).unwrap();
+        let tokenizer = crate::GgufTokenizer::from_gguf(&file).unwrap();
+        let hidden = tokenizer.control_tokens();
+        let ids: Vec<usize> = (0..110).filter(|&id| hidden.contains(id)).collect();
+        assert_eq!(ids, [0, 1, 2, 101, 102, 104]);
     }
 
     #[test]

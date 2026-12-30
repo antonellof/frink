@@ -144,9 +144,10 @@ pub(crate) struct UnimplementedFields {
     /// Client-chosen, up to the limit of the request's API key
     /// ([`PriorityCap`]).
     pub(crate) priority: Option<Value>,
-    /// Include the model's end-of-generation token in the returned
-    /// text. SERVED (`GenerationParams::keep_special_tokens`); `true`
-    /// is the default and means what this server already did.
+    /// `false` writes the model's end-of-generation token, and on a raw
+    /// completion every control token. SERVED
+    /// (`GenerationParams::keep_special_tokens`); absent is the server's
+    /// `--special`.
     pub(crate) skip_special_tokens: Option<bool>,
     /// Render each reported token as `"token_id:123"` instead of its
     /// text. SERVED, in the logprobs arrays, which is the only place
@@ -181,7 +182,11 @@ pub(crate) struct SharedParams {
 impl UnimplementedFields {
     /// The fields as `GenerationParams` takes them. The destructure has no
     /// `..`: a new field is carried here or named as the route's own.
-    pub(crate) fn params(&self, cap: PriorityCap) -> Result<SharedParams, ApiError> {
+    pub(crate) fn params(
+        &self,
+        cap: PriorityCap,
+        defaults: &crate::request_defaults::RequestDefaults,
+    ) -> Result<SharedParams, ApiError> {
         let UnimplementedFields {
             // Read together: `best_of` decides how many are generated.
             n: _,
@@ -206,7 +211,7 @@ impl UnimplementedFields {
             ranks_candidates: self.ranks_candidates(),
             post_sampling_probs: self.post_sampling_probs(),
             priority: self.priority(cap)?,
-            keep_special_tokens: self.keep_special_tokens(),
+            keep_special_tokens: defaults.keep_special_tokens(self.skip_special_tokens),
             truncate_prompt_tokens: self.truncate_prompt_tokens(),
             token_mask: self.token_mask(),
             cache_salt: crate::cache_salt::namespace(cache_salt.as_deref()),
@@ -220,13 +225,6 @@ impl UnimplementedFields {
         let n = self.n.unwrap_or(1).max(1) as usize;
         let k = self.best_of.unwrap_or(0) as usize;
         n.max(k)
-    }
-
-    /// Whether the model's end-of-generation token belongs in the
-    /// answer. `skip_special_tokens` defaults to true, so this is
-    /// false unless the caller spelled the other value.
-    pub(crate) fn keep_special_tokens(&self) -> bool {
-        self.skip_special_tokens == Some(false)
     }
 
     /// Whether a reported token is rendered as `token_id:N`.

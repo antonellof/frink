@@ -35,6 +35,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
   by the context. On Metal its attention stays on the CPU. Held to libllama on
   synthetic files; no real checkpoint has been run (#1121).
+- `-sp` / `--special` on `frink-server` and `frink run`, llama.cpp's flag: writes the
+  control tokens, and the token that ends the answer (#1135).
 - GroveMoE (`grovemoe`) runs, on the CPU and Metal, with its second bank of
   experts. Frink refused it because llama.cpp's graph was not the original
   model's; llama.cpp has since fixed both places. Held to libllama on synthetic
@@ -59,6 +61,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - `frink-server` picked LongRoPE's factors for the context a model was trained on,
   whatever `-c` said, so Phi-3, Phi-4 and others could answer with other tokens than
   llama-server's. It picks by `-c` now, as `frink run` did (#1131).
+- `/v1/completions`, `/completion`, `/infill` and `frink run` wrote control tokens such as
+  `<think>` or `<|im_start|>` into the text, where llama.cpp leaves them out without
+  `--special`. They leave them out now; `skip_special_tokens: false` writes them for one
+  request. Chat answers are unchanged (#1135).
 
 ## [0.92.0] - 2026-12-30
 

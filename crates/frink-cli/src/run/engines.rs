@@ -282,6 +282,7 @@ fn run_engine<E: Engine>(
         tokenizer: &tokenizer,
         stop_tokens: &run_stops(&args, &stop_tokens),
         stop_strings: &[],
+        special: args.special_text(),
     };
     let generated = looped
         .run(
@@ -410,6 +411,7 @@ pub(super) fn run_gemma4_infer(
         tokenizer: &tokenizer,
         stop_tokens: &run_stops(&args, &stop_tokens),
         stop_strings: &[],
+        special: args.special_text(),
     };
     let generated = looped
         .run(
@@ -533,6 +535,7 @@ pub(super) fn run_glm52_infer(
         tokenizer: &tokenizer,
         stop_tokens: &run_stops(&args, &stop_tokens),
         stop_strings: &[],
+        special: args.special_text(),
     };
     let generated = looped
         .run(
@@ -660,6 +663,8 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         escape: _,
         no_escape: _,
         ignore_eos: _,
+        // Read by the text loop.
+        special: _,
         verbose_prompt: _,
         ctk: _,
         ctv: _,

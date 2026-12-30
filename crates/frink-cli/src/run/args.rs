@@ -652,6 +652,11 @@ pub struct InferArgs {
     #[arg(long = "ignore-eos", default_value_t = false)]
     pub ignore_eos: bool,
 
+    /// Write special tokens too, llama.cpp's `-sp`: control tokens, which
+    /// are hidden without it, and the token that ends the answer.
+    #[arg(long = "special", visible_alias = "sp")]
+    pub special: bool,
+
     /// Print the final prompt before generation.
     #[arg(long = "verbose-prompt", default_value_t = false)]
     pub verbose_prompt: bool,
@@ -705,6 +710,16 @@ pub struct InferArgs {
 }
 
 impl InferArgs {
+    /// Which special tokens the answer is printed with.
+    pub(super) fn special_text(&self) -> frink_models::text_loop::SpecialText {
+        use frink_models::text_loop::SpecialText;
+        if self.special {
+            SpecialText::WrittenWithEnd
+        } else {
+            SpecialText::Hidden
+        }
+    }
+
     /// Whether the throwaway warm-up pass runs (`--warmup`, the default,
     /// or `--no-warmup`, whichever came last).
     pub fn warmup_enabled(&self) -> bool {

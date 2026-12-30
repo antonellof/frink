@@ -11,6 +11,7 @@
 
 use frink_models::tokenizer::StopTokens;
 
+use crate::control_text::ControlText;
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
 use crate::sample_step::{sample_next, SampleState, Step};
 use crate::stop::{StopMatcher, StopStep};
@@ -69,6 +70,7 @@ pub(crate) struct AnswerTokens {
     /// only be matched against whole characters, and half of one is
     /// not text yet.
     utf8: Utf8Stream,
+    control_text: ControlText,
     pub(crate) generated_ids: Vec<usize>,
     /// One entry per token that did not end the answer, EMPTY unless the
     /// request set `GenerationParams::reports`.
@@ -90,6 +92,7 @@ impl AnswerTokens {
             state: SampleState::new(params.seed),
             stops: StopMatcher::new(&params.stop, &params.stop_token_ids),
             utf8: Utf8Stream::default(),
+            control_text: params.control_text.clone(),
             generated_ids: Vec::with_capacity(params.max_tokens.min(PREALLOC_CAP)),
             probs: PerTokenProbs::new(),
         }
@@ -161,7 +164,8 @@ impl AnswerTokens {
             // field is about what comes back, not about when to stop.
             if ctx.params.keep_special_tokens {
                 self.keep(next, ctx);
-                let text = self.stops.flush_with(&self.utf8.push(&decode_one(&[next])));
+                let text = self.piece(next, decode_one);
+                let text = self.stops.flush_with(&text);
                 if !text.is_empty() {
                     emit(&text);
                 }
@@ -188,7 +192,8 @@ impl AnswerTokens {
         decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
         emit: &mut impl FnMut(&str),
     ) -> Option<FinishReason> {
-        let (text, ended) = match self.stops.push(&self.utf8.push(&decode_one(&[token.id]))) {
+        let piece = self.piece(token.id, decode_one);
+        let (text, ended) = match self.stops.push(&piece) {
             StopStep::Emit(text) => (text, None),
             StopStep::Matched { text, stop } => (text, Some(FinishReason::StopSequence(stop))),
         };
@@ -205,6 +210,16 @@ impl AnswerTokens {
             self.probs.extend(token.probs);
         }
         ended
+    }
+
+    /// The whole characters `token` completes. A hidden token has none, so
+    /// no stop string sees it either: only [`StopMatcher::is_stop_token`],
+    /// which reads the id, can stop on one.
+    fn piece(&mut self, token: usize, decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>) -> String {
+        if self.control_text.hides(token) {
+            return String::new();
+        }
+        self.utf8.push(&decode_one(&[token]))
     }
 
     /// Appends `next` to the answer, and counts it toward `/v1/stats`'

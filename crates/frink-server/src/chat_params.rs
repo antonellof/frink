@@ -131,7 +131,7 @@ impl ChatCompletionRequest {
             truncate_prompt_tokens,
             token_mask,
             cache_salt,
-        } = self.unimplemented.params(cap)?;
+        } = self.unimplemented.params(cap, model.request)?;
         Ok(GenerationParams {
             cache_salt,
             prompt_logprobs: None,
@@ -156,6 +156,8 @@ impl ChatCompletionRequest {
                 "/v1/chat/completions",
             )?,
             keep_special_tokens,
+            // Parsed below this seam, so written whatever `--special`.
+            control_text: crate::control_text::ControlText::Written,
             truncate_prompt_tokens,
             token_mask,
             // Reporting costs the greedy fast path, so only a request

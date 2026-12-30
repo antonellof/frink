@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 
 use crate::penalty_window::PenaltyWindow;
 use crate::stop_strings::{StopMatcher, StopStep};
-use crate::tokenizer::StopTokens;
+use crate::tokenizer::{HiddenTokens, StopTokens};
 use crate::utf8_stream::Utf8Stream;
 use crate::GgufTokenizer;
 
@@ -35,6 +35,19 @@ pub struct Decoded {
     pub ended: Ended,
 }
 
+/// Which special tokens have text in the answer. A `USER_DEFINED` one
+/// always has, as in llama.cpp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecialText {
+    /// `CONTROL` and `UNKNOWN` tokens have none: llama.cpp's default. A
+    /// stop string made of one does not match then, the text being empty.
+    Hidden,
+    /// Every token of the answer has its text.
+    Written,
+    /// And so has the token that ended it: llama.cpp's `--special`.
+    WrittenWithEnd,
+}
+
 /// What a loop needs besides the model.
 pub struct TextLoop<'a> {
     /// The tokens already decoded, for the penalties' window.
@@ -44,6 +57,7 @@ pub struct TextLoop<'a> {
     /// Empty to run past the model's own end (`--ignore-eos`).
     pub stop_tokens: &'a StopTokens,
     pub stop_strings: &'a [String],
+    pub special: SpecialText,
 }
 
 impl TextLoop<'_> {
@@ -60,7 +74,8 @@ impl TextLoop<'_> {
         mut sink: impl FnMut(&str) -> Result<ControlFlow<()>, E>,
     ) -> Result<Decoded, E> {
         let mut ids = Vec::with_capacity(self.max_new.min(4096));
-        let mut text = TextOut::new(self.tokenizer, self.stop_strings);
+        let mut text = TextOut::new(self.tokenizer, self.stop_strings, self.special);
+        let mut end = None;
         let mut ended = Ended::Length;
         while ids.len() < self.max_new {
             let Some(next) = draw(&logits, PenaltyWindow::new(self.prompt, &ids))? else {
@@ -69,6 +84,7 @@ impl TextLoop<'_> {
             };
             if self.stop_tokens.contains(next) {
                 ended = Ended::EndOfGeneration;
+                end = Some(next);
                 break;
             }
             ids.push(next);
@@ -92,7 +108,7 @@ impl TextLoop<'_> {
             }
             logits = forward(next, ids.len() - 1)?;
         }
-        let tail = text.finish();
+        let tail = text.finish(end);
         if !tail.is_empty() {
             let _ = sink(&tail)?;
         }
@@ -105,19 +121,33 @@ pub struct TextOut<'a> {
     tokenizer: &'a GgufTokenizer,
     utf8: Utf8Stream,
     stops: StopMatcher,
+    hidden: HiddenTokens,
+    writes_end: bool,
 }
 
 impl<'a> TextOut<'a> {
-    pub fn new(tokenizer: &'a GgufTokenizer, stop_strings: &[String]) -> Self {
+    pub fn new(
+        tokenizer: &'a GgufTokenizer,
+        stop_strings: &[String],
+        special: SpecialText,
+    ) -> Self {
         TextOut {
             tokenizer,
             utf8: Utf8Stream::default(),
             stops: StopMatcher::new(stop_strings, &[]),
+            hidden: match special {
+                SpecialText::Hidden => tokenizer.control_tokens(),
+                SpecialText::Written | SpecialText::WrittenWithEnd => HiddenTokens::default(),
+            },
+            writes_end: special == SpecialText::WrittenWithEnd,
         }
     }
 
     /// The text `token` completes, and the stop string it finished.
     pub fn push(&mut self, token: usize) -> (String, Option<String>) {
+        if self.hidden.contains(token) {
+            return (String::new(), None);
+        }
         let whole = self.utf8.push(&self.tokenizer.decode_bytes(&[token]));
         match self.stops.push(&whole) {
             StopStep::Emit(text) => (text, None),
@@ -125,9 +155,14 @@ impl<'a> TextOut<'a> {
         }
     }
 
-    /// What was held back when the tokens ended.
-    pub fn finish(&mut self) -> String {
-        let tail = self.utf8.flush();
+    /// What was held back when the tokens ended, and the text of `end`,
+    /// the token the model ended on, where that is written.
+    pub fn finish(&mut self, end: Option<usize>) -> String {
+        let mut tail = String::new();
+        if let Some(end) = end.filter(|_| self.writes_end) {
+            tail = self.utf8.push(&self.tokenizer.decode_bytes(&[end]));
+        }
+        tail.push_str(&self.utf8.flush());
         self.stops.flush_with(&tail)
     }
 }
@@ -145,6 +180,7 @@ mod tests {
             tokenizer: &GgufTokenizer::Byte,
             stop_tokens: &StopTokens::from_eos(Some(0)),
             stop_strings: &stops,
+            special: SpecialText::Written,
         };
         let (mut out, mut pieces, mut fed) = (String::new(), 0, Vec::new());
         let mut drawn = script.iter();

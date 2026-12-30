@@ -90,6 +90,8 @@ pub struct GenerationKey {
     /// Whether the end-of-generation marker is part of the answer.
     /// KEYED: it changes the text.
     pub keep_special_tokens: bool,
+    /// Whether control tokens have text. KEYED: it changes the text.
+    pub(crate) control_text: crate::control_text::ControlText,
     /// How many of the prompt's last tokens were answered. KEYED: the
     /// prompt beside this key is the uncut one.
     pub truncate_prompt_tokens: Option<usize>,
@@ -220,6 +222,7 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // That was one of the three blockers the refusal named.
         logit_bias,
         keep_special_tokens,
+        control_text,
         token_mask,
         cache_salt,
         sampling,
@@ -263,6 +266,7 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         n: *n,
         token_mask: token_mask.clone(),
         keep_special_tokens: *keep_special_tokens,
+        control_text: control_text.clone(),
         truncate_prompt_tokens: *truncate_prompt_tokens,
         logit_bias: logit_bias.clone(),
         sampling: sampling_key(sampling),
@@ -659,6 +663,7 @@ mod tests {
             interleave_choices: false,
             logit_bias: crate::logit_bias::LogitBias::default(),
             keep_special_tokens: false,
+            control_text: Default::default(),
             truncate_prompt_tokens: None,
             token_mask: crate::token_mask::TokenMask::default(),
             reasoning: None,

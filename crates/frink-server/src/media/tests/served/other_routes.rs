@@ -88,7 +88,8 @@ pub(super) async fn answer_libmtmds_tokens(
         let (status, body) = post_json_uri(
             app,
             route,
-            json!({"prompt": raw_prompt(case), "n_predict": 32, "temperature": 0.0}),
+            json!({"prompt": raw_prompt(case), "n_predict": 32, "temperature": 0.0,
+                   "skip_special_tokens": false}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
