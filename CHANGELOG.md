@@ -21,6 +21,38 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
+  model; it is a text one. Held to libllama on synthetic files; no real
+  checkpoint has been run (#1121).
+- MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
+  by the context. On Metal its attention stays on the CPU. Held to libllama on
+  synthetic files; no real checkpoint has been run (#1121).
+- GroveMoE (`grovemoe`) runs, on the CPU and Metal, with its second bank of
+  experts. Frink refused it because llama.cpp's graph was not the original
+  model's; llama.cpp has since fixed both places. Held to libllama on synthetic
+  files; no real checkpoint has been run (#1121).
+- `llama-embed`, Llama's layers as an embedding model, is served on
+  `/v1/embeddings` and `/v1/score`, on the CPU and Metal: masked as the file's
+  `attention.causal` says, pooled as its `pooling_type` says. Held to libllama's
+  vectors on synthetic files; no real checkpoint has been run (#1121).
+
+### Fixed
+
+- The MLA engine (`deepseek2`, `mistral4`, `plm`) refuses by name a file without
+  `attn_q_a_norm` or `attn_kv_a_norm`, which libllama refuses too and which ran
+  with norms of one, and a `rope.scaling.factor` with no `rope.scaling.type`,
+  which llama.cpp scales by and frink ignored. A file with no
+  `attention.value_length` takes `embedding_length / head_count` for it, as
+  llama.cpp does, where the width of the unrotated key part was used (#1121).
+- `-c` was ignored for models on an engine of their own (DeepSeek-V4, Qwen4,
+  GLM-5.3-Flash, Mistral 5, Gemma 4 and others): a sequence had no limit. It holds for
+  every model now, and without it the limit is the context the model was trained on, as
+  in llama.cpp. `/props` reports it, so `frink start` tells the agent (#1129).
+
+## [0.92.0] - 2026-12-30
+
+### Added
+
 - `frink start claude`, and the same for `pi`, `opencode` and `codex`: opens a coding
   agent on a local model. It joins the running server or starts one that stops with
   the last agent, tells the agent for this session only, and passes no cloud key on.
@@ -49,20 +81,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `FRINK_EXPERT_PROFILE=0` turns it off and `reset` deletes it (#406).
 - The memory that holds streamed experts is locked, as far as the machine can
   spare it, so it is not swapped out. `-lm mmap` turns that off (#406).
-- HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
-  model; it is a text one. Held to libllama on synthetic files; no real
-  checkpoint has been run (#1121).
-- MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
-  by the context. On Metal its attention stays on the CPU. Held to libllama on
-  synthetic files; no real checkpoint has been run (#1121).
-- GroveMoE (`grovemoe`) runs, on the CPU and Metal, with its second bank of
-  experts. Frink refused it because llama.cpp's graph was not the original
-  model's; llama.cpp has since fixed both places. Held to libllama on synthetic
-  files; no real checkpoint has been run (#1121).
-- `llama-embed`, Llama's layers as an embedding model, is served on
-  `/v1/embeddings` and `/v1/score`, on the CPU and Metal: masked as the file's
-  `attention.causal` says, pooled as its `pooling_type` says. Held to libllama's
-  vectors on synthetic files; no real checkpoint has been run (#1121).
 - Before a streamed model runs, the load says how much of it is in memory, how
   much is read from disk and how many experts fit (#406).
 - The automatic expert cache of DeepSeek-V4 leaves room for the sequence's history
@@ -70,6 +88,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- Studio: the experts' grid icon is at the top right of the chat; **Create an image**
+  is in the `+` menu alone; the message box shows a model by name and size. The model
+  window stays open while a model loads and says for how long, and an answer that is
+  slow to start says how many tokens are being read (#1124).
 - `frink run`'s `--repeat-penalty` is 1.0 (off) by default, as in llama.cpp. It
   was 1.1, which gave other tokens than llama.cpp for the same command. Pass
   `--repeat-penalty 1.1` for the old behaviour.
@@ -80,15 +102,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- DeepSeek-V4's tool calls came out as text. A token a file marks as user-defined or
+  control lost the characters GPT-2's byte map lacks when it was generated: the
+  `｜` around `DSML`, and the runs of spaces GPT-NeoX and MPT indent with. It is now
+  its own text, as in llama.cpp (#1125).
 - On Metal, an expert cache larger than the device's largest buffer was put in
   host memory, from which the GPU copied every expert. It is now cut to what the
   device holds, and the load says so (#406).
-- The MLA engine (`deepseek2`, `mistral4`, `plm`) refuses by name a file without
-  `attn_q_a_norm` or `attn_kv_a_norm`, which libllama refuses too and which ran
-  with norms of one, and a `rope.scaling.factor` with no `rope.scaling.type`,
-  which llama.cpp scales by and frink ignored. A file with no
-  `attention.value_length` takes `embedding_length / head_count` for it, as
-  llama.cpp does, where the width of the unrotated key part was used (#1121).
 
 ## [0.91.0] - 2026-12-30
 

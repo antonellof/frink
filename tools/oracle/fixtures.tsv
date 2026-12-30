@@ -44,6 +44,7 @@ bienenelfe1_tiny                         match                        make_biene
 bitnet_scales_tiny                       match                        make_bitnet_fixture.py OUT --with-scales
 bitnet_tiny                              match                        make_bitnet_fixture.py OUT
 bloom_tiny                               match                        make_alibi_fixture.py OUT --arch bloom
+bpe-specials-test-vocab                  both-fail                    -  # a vocab-only tokenizer fixture with USER_DEFINED and CONTROL entries outside the GPT-2 byte map, held by the detokenize unit tests (#1125)
 bpe-unused-test-vocab                    both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 chatglm_tiny                             match                        make_chatglm_fixture.py OUT
 clover_moe_array_tiny                    match                        make_clover_moe_fixture.py OUT --array

@@ -72,8 +72,9 @@ pub struct ContextCeiling {
     /// which is what an unpriced deployment has.
     limit: Option<usize>,
     /// This model's real KV geometry, so a refusal states bytes rather
-    /// than an opaque position count.
-    shape: KvShape,
+    /// than an opaque position count. `None` for a dedicated engine, whose
+    /// K/V is not this shape: its refusals state positions, and zero bytes.
+    shape: Option<KvShape>,
     /// Requests refused for exceeding `limit`. Counted here rather than
     /// at each call site so `/metrics` reports one number no matter
     /// which path did the refusing.
@@ -84,9 +85,21 @@ impl ContextCeiling {
     pub fn new(limit: Option<usize>, shape: KvShape) -> Self {
         ContextCeiling {
             limit,
-            shape,
+            shape: Some(shape),
             refused: AtomicU64::new(0),
         }
+    }
+
+    /// A dedicated engine's ceiling: `-c`, or the context the model at
+    /// `path` was trained on, as llama.cpp's `n_ctx`. `None` when neither
+    /// is known.
+    pub(crate) fn of_engine(path: Option<&str>) -> Option<Self> {
+        let limit = asked_context().or_else(|| gguf_context_length(path?))?;
+        Some(ContextCeiling {
+            limit: Some(limit),
+            shape: None,
+            refused: AtomicU64::new(0),
+        })
     }
 
     /// KV bytes `positions` of context costs, every layer at every
@@ -103,7 +116,9 @@ impl ContextCeiling {
     /// Giving this the residency too would mean threading it through
     /// eighteen constructor call sites to change a message.
     pub fn bytes_for(&self, positions: usize) -> u64 {
-        self.shape.kv_bytes_for_tokens(positions)
+        self.shape
+            .as_ref()
+            .map_or(0, |shape| shape.kv_bytes_for_tokens(positions))
     }
 
     pub fn refused(&self) -> u64 {
@@ -450,10 +465,14 @@ pub fn price_gguf(
 /// The context this server runs `file` at: `-c`, or what the model was
 /// trained on.
 pub(crate) fn context_of(file: &frink_gguf::ShardedGguf, arch: &str) -> usize {
-    let asked = std::env::var("FRINK_CB_MAX_CONTEXT").ok();
-    let asked = asked.and_then(|v| v.trim().parse().ok());
     let trained = file.metadata_u64(&format!("{arch}.context_length"));
-    asked.unwrap_or(trained.map_or(4096, |v| v as usize))
+    asked_context().unwrap_or(trained.map_or(4096, |v| v as usize))
+}
+
+/// `-c`, which `cli.rs` carries in `FRINK_CB_MAX_CONTEXT`.
+fn asked_context() -> Option<usize> {
+    let asked = std::env::var("FRINK_CB_MAX_CONTEXT").ok()?;
+    asked.trim().parse().ok().filter(|&n| n > 0)
 }
 
 /// The model's trained context length from its own header, or the same

@@ -82,8 +82,11 @@ pub(crate) fn run_generation_emit(
                 .map(|batcher| batcher.reserve(rows, true, max, params.choices()))
                 .transpose()?;
             // Qwen4's engine, the other one that takes images, answers one
-            // request at a time, with no ceiling and nothing stored.
+            // request at a time, with nothing stored.
             let Some(decoder) = model.gguf_decoder() else {
+                if let Some(ceiling) = ceiling {
+                    ceiling.fit(rows.0, max)?;
+                }
                 return Ok((seat, media::Stored::default()));
             };
             if seat.is_none() {
@@ -215,6 +218,7 @@ pub(crate) fn run_generation_emit(
                 $bos,
                 prompt,
                 params,
+                ceiling,
                 |chunk| {
                     chunks[0].push(chunk.to_string());
                     if !synthetic {

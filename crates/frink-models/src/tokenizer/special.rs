@@ -42,7 +42,7 @@
 //! special attributes, so an UNUSED or UNDEFINED entry that is not
 //! special renders as empty text (`llama-vocab.cpp:4116-4159`). The
 //! table keeps those ids, and every decoder but PLaMo-2's skips them
-//! through [`SpecialTokenTable::rendered_ids`] (#743).
+//! through [`SpecialTokenTable::decode_with`] (#743).
 //!
 //! **Which specials eat the whitespace after them?** llama.cpp sets
 //! `LSTRIP`/`RSTRIP` by name at load (`llama-vocab.cpp:3544-3575` at
@@ -201,6 +201,9 @@ pub(crate) struct SpecialTokenTable {
     /// Longest text first (`llama-vocab.cpp:2954-2958`); ties keep id
     /// order, which llama.cpp's unstable sort leaves unspecified.
     entries: Vec<SpecialToken>,
+    /// Where each id's entry is in `entries`, by id: a decoder asks for
+    /// every token, and a vocabulary can hold thousands of specials.
+    by_id: Vec<(u32, usize)>,
     /// Ids whose piece is empty, sorted: see [`Self::renders_nothing`].
     silent: Vec<u32>,
 }
@@ -303,8 +306,11 @@ impl SpecialTokenTable {
             .collect();
         // Stable, so equal lengths keep id order.
         entries.sort_by_key(|e| std::cmp::Reverse(e.text.len()));
+        let mut by_id: Vec<(u32, usize)> = entries.iter().map(|e| e.id).zip(0..).collect();
+        by_id.sort_unstable();
         SpecialTokenTable {
             entries,
+            by_id,
             silent: Vec::new(),
         }
     }
@@ -321,9 +327,8 @@ impl SpecialTokenTable {
         self.silent.binary_search(&id).is_ok()
     }
 
-    /// `ids` without the ones that render nothing: what a decoder
-    /// iterates so that every vocabulary type drops them in one place.
-    pub fn rendered_ids<'a>(&'a self, ids: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+    /// `ids` without the ones that render nothing.
+    fn rendered_ids<'a>(&'a self, ids: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
         ids.iter().copied().filter(|&id| !self.renders_nothing(id))
     }
 
@@ -332,10 +337,25 @@ impl SpecialTokenTable {
     /// (`token_to_piece`, `llama-vocab.cpp:4116-4120` and `:4139-4141`),
     /// where a normal entry goes through the vocabulary's unescaping.
     pub fn special_text(&self, id: u32) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.text.as_str())
+        let at = self.by_id.partition_point(|&(i, _)| i < id);
+        let &(found, entry) = self.by_id.get(at)?;
+        (found == id).then(|| self.entries[entry].text.as_str())
+    }
+
+    /// The bytes `ids` spell, as `token_to_piece` gives them: nothing for
+    /// an id that renders nothing, its own text for a special one, and
+    /// what `normal` writes for the rest. Every decoder ends here, so
+    /// none can put a special through its unescaping: GPT-2's byte map
+    /// has no `｜` and no space, and would take both out (#1125).
+    pub fn decode_with(&self, ids: &[u32], mut normal: impl FnMut(u32, &mut Vec<u8>)) -> Vec<u8> {
+        let mut out = Vec::new();
+        for id in self.rendered_ids(ids) {
+            match self.special_text(id) {
+                Some(text) => out.extend_from_slice(text.as_bytes()),
+                None => normal(id, &mut out),
+            }
+        }
+        out
     }
 
     /// The ids whose final attribute is `USER_DEFINED`, after the

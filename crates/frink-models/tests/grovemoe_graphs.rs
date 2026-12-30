@@ -40,7 +40,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::decoder::ExpertBacking;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const GROVEMOE_GOLDEN: [f32; 48] = [
