@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Generate the tiny synthetic `gemma-embedding` GGUFs used by
+`crates/frink-models/tests/gemma_embedding_graphs.rs` and
+`gemma_embedding_metal.rs`.
+
+`src/models/gemma-embedding.cpp` is Gemma 3's layers over a whole text at
+once, each sliding layer seeing half its window on either side. The window
+is 5, so half of it is 2 and not 3, and the texts are longer than it. The
+base of the full layers' RoPE is not the sliding ones'. Every file but the
+Q8_0 one and the dense ones holds the same weights:
+
+  (default)  MEAN pooling, an EOS after the text, no pattern key: five
+             sliding layers and a full one
+  --cls      CLS pooling, no EOS
+  --last     LAST pooling, no EOS
+  --none     no `pooling_type`: every row
+  --dense    MEAN pooling, then `dense_2` (wider than the model) and
+             `dense_3`; a pattern key of 2, and `attention.causal` true,
+             which the graph overwrites
+  --dense-only-2  the same without `dense_3`, whose answer has not the
+             model's width
+  --q8       the first in Q8_0 and wider, for Metal, with heads of 64, which
+             ggml's Metal flash attention takes
+
+The vocabulary is SentencePiece without the space before a text, as the
+converter writes it: the letters a to v with and without the leading space.
+
+Weights are pseudo-random from a fixed seed so the file is byte-stable.
+
+Usage:
+    PYTHONPATH=/path/to/llama.cpp/gguf-py \\
+        python3 scripts/make_gemma_embedding_fixture.py OUT.gguf [variant]
+
+The golden values that go with it are produced by llama.cpp itself
+(`tools/llama_logits.c --embed`), not by this script.
+"""
+
+import sys
+
+import numpy as np
+
+import gguf
+
+ARCH = "gemma-embedding"
+N_LAYER = 6
+N_HEAD = 4
+N_HEAD_KV = 2
+CTX = 128
+WINDOW = 5
+LETTERS = "abcdefghijklmnopqrstuv"
+VARIANTS = ("", "--cls", "--last", "--none", "--dense", "--dense-only-2", "--q8")
+
+
+def main(out_path: str, variant: str) -> None:
+    q8 = variant == "--q8"
+    dense = variant.startswith("--dense")
+    n_embd, n_ff = (64, 96) if q8 else (32, 48)
+    # Not n_embd / N_HEAD, which the query scale could be taken for.
+    head_dim = 64 if q8 else 12
+    # Of 40 seeds, the one whose gates stay clearest of the steps of ggml's
+    # GELU table, which a last bit can cross.
+    rng = np.random.default_rng(18)
+
+    def rnd(*shape: int) -> np.ndarray:
+        return (rng.standard_normal(shape) * 0.25).astype(np.float32)
+
+    def norm(n: int, centre: float = 1.0) -> np.ndarray:
+        return (centre + rng.standard_normal(n) * 0.2).astype(np.float32)
+
+    w = gguf.GGUFWriter(out_path, ARCH)
+    w.add_name("frink-gemma-embedding-fixture")
+    w.add_block_count(N_LAYER)
+    w.add_context_length(CTX)
+    w.add_embedding_length(n_embd)
+    w.add_feed_forward_length(n_ff)
+    w.add_head_count(N_HEAD)
+    w.add_head_count_kv(N_HEAD_KV)
+    w.add_key_length(head_dim)
+    w.add_value_length(head_dim)
+    w.add_layer_norm_rms_eps(1e-6)
+    w.add_rope_freq_base(1_000_000.0)
+    w.add_sliding_window(WINDOW)
+    if dense:
+        w.add_sliding_window_pattern(2)
+        w.add_causal_attention(True)
+    pooling = {
+        "--cls": gguf.PoolingType.CLS,
+        "--last": gguf.PoolingType.LAST,
+        "--none": None,
+    }.get(variant, gguf.PoolingType.MEAN)
+    if pooling is not None:
+        w.add_pooling_type(pooling)
+    ftype = gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32
+    w.add_file_type(ftype)
+
+    pieces = ["\u2581"] + ["\u2581" + c for c in LETTERS] + list(LETTERS)
+    tokens = ["<unk>", "<bos>", "<eos>"] + pieces
+    n_vocab = len(tokens)
+    w.add_tokenizer_model("llama")
+    w.add_token_list(tokens)
+    w.add_token_scores([0.0] * n_vocab)
+    types = [gguf.TokenType.CONTROL if i < 3 else gguf.TokenType.NORMAL for i in range(n_vocab)]
+    w.add_token_types([int(t) for t in types])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_unk_token_id(0)
+    w.add_add_space_prefix(False)
+    if variant not in ("--cls", "--last", "--none"):
+        w.add_add_eos_token(True)
+
+    def matrix(name: str, data: np.ndarray) -> None:
+        if q8:
+            kind = gguf.GGMLQuantizationType.Q8_0
+            w.add_tensor(name, gguf.quants.quantize(data, kind), raw_dtype=kind)
+        else:
+            w.add_tensor(name, data)
+
+    matrix("token_embd.weight", rnd(n_vocab, n_embd))
+    for il in range(N_LAYER):
+        p = f"blk.{il}."
+        w.add_tensor(p + "attn_norm.weight", norm(n_embd))
+        matrix(p + "attn_q.weight", rnd(N_HEAD * head_dim, n_embd))
+        matrix(p + "attn_k.weight", rnd(N_HEAD_KV * head_dim, n_embd))
+        matrix(p + "attn_v.weight", rnd(N_HEAD_KV * head_dim, n_embd))
+        matrix(p + "attn_output.weight", rnd(n_embd, N_HEAD * head_dim))
+        w.add_tensor(p + "attn_q_norm.weight", norm(head_dim))
+        w.add_tensor(p + "attn_k_norm.weight", norm(head_dim))
+        w.add_tensor(p + "post_attention_norm.weight", norm(n_embd))
+        w.add_tensor(p + "ffn_norm.weight", norm(n_embd))
+        matrix(p + "ffn_gate.weight", rnd(n_ff, n_embd))
+        matrix(p + "ffn_up.weight", rnd(n_ff, n_embd))
+        matrix(p + "ffn_down.weight", rnd(n_embd, n_ff))
+        w.add_tensor(p + "post_ffw_norm.weight", norm(n_embd))
+    w.add_tensor("output_norm.weight", norm(n_embd))
+    if dense:
+        between = 40
+        w.add_dense_features_dims("dense_2", n_embd, between)
+        w.add_tensor("dense_2.weight", rnd(between, n_embd))
+        if variant == "--dense":
+            w.add_dense_features_dims("dense_3", between, n_embd)
+            w.add_tensor("dense_3.weight", rnd(n_embd, between))
+
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    print(f"wrote {out_path}")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    variant = args[1] if len(args) > 1 else ""
+    if not args or variant not in VARIANTS:
+        sys.exit(f"usage: {sys.argv[0]} OUT.gguf [{' | '.join(VARIANTS[1:])}]")
+    main(args[0], variant)

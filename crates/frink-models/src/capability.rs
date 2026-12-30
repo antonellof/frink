@@ -474,8 +474,8 @@ pub(crate) fn default_swa_layout_from_table(arch: &str) -> Option<SwaPattern> {
         // as 6 alongside gemma3 and is simply wrong. Inert only because
         // `gemma3n` refuses for other reasons today.
         "gemma3n" => last_dense(5),
-        // src/models/gemma-embedding.cpp:5. Deferred (embedding scope),
-        // so latent rather than live.
+        // src/models/gemma-embedding.cpp:5. `crate::models::gemma_embedding`
+        // reads its file as `gemma3`, whose row is the same.
         "gemma-embedding" => last_dense(6),
         // src/models/gemma-embedding2.cpp:5 and muse-glimmer.cpp:13,
         // the two `load_swa_pattern` callers this table missed (#420).

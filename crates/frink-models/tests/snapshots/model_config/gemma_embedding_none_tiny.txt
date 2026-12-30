@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/gemma_embedding_none_tiny.gguf
+config: REFUSED: architecture 'gemma-embedding' requires unimplemented feature: architecture deferred from Frink text-generation scope: embedding model over Gemma 3's layers: every token sees the whole text (gemma-embedding.cpp:7) and there is no output head -- served by frink_models::EmbeddingModel on /v1/embeddings

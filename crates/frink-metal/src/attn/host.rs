@@ -187,40 +187,21 @@ pub(crate) fn launch_gqa_decode_host_biased(
 
 /// Which keys of a batch a query sees, besides the resident prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BatchAttention {
+pub enum BatchAttention<'a> {
     /// Itself and the rows before it: the causal mask.
     Causal,
-    /// Every row of the batch, before or after it: llama's mask with
-    /// `causal_attn` off (`llama-kv-cache.cpp:1716-1880`), which
-    /// `mtmd_helper_eval_chunks` sets around a Gemma 3 image
-    /// (`mtmd_decode_use_non_causal`). A sliding window still hides a
-    /// key `window` or more positions behind the query; nothing hides a
-    /// key ahead of it.
-    NonCausal,
-}
-
-/// The keys `[lo, hi)` each of `n_q` queries appended after `prefix`
-/// resident rows sees under [`BatchAttention::NonCausal`]: the batch's
-/// end, and from the window's start (`window` keys up to and including
-/// the query's own row) or the first row.
-pub fn non_causal_ranges(prefix: usize, n_q: usize, window: Option<usize>) -> Vec<(u32, u32)> {
-    let hi = (prefix + n_q) as u32;
-    (0..n_q)
-        .map(|qi| {
-            let own = prefix + qi + 1;
-            let lo = window.map_or(0, |w| own.saturating_sub(w));
-            (lo as u32, hi)
-        })
-        .collect()
+    /// The keys `[lo, hi)` each query sees, one range per query over the
+    /// resident rows and the batch's: a batch whose rows see ahead (an
+    /// image with `causal_attn` off, a text through an embedding model).
+    Visible(&'a [(u32, u32)]),
 }
 
 /// Multi-token RoPE → batch KV append → GQA prefill.
 ///
 /// `q`/`k`/`v` are **pre-RoPE**, packed `[n_q, n_heads|n_kv_heads, head_dim]`.
 /// The rows are rotated at `positions` and appended at `kv.seq_len`, after
-/// the prefix already resident on Metal, which they attend over causally
-/// or, with [`BatchAttention::NonCausal`], every row of the batch too
-/// (`crate::rope_positions`: the two part after an image). Returns
+/// the prefix already resident on Metal, and attend as `attention` says
+/// (`crate::rope_positions`: rows and positions part after an image). Returns
 /// attention output `[n_q, n_heads, head_dim]` and RoPE'd K/V for host
 /// [`KvCache`] sync. Updates `kv.seq_len` by `n_q`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -241,7 +222,7 @@ pub fn launch_prefill_attn_block(
     // Sliding window (`None` = full causal); see
     // [`PrefillDenseLayerMetal::window`].
     window: Option<usize>,
-    attention: BatchAttention,
+    attention: BatchAttention<'_>,
     return_kv: bool,
 ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), MetalError> {
     // Exhaustive destructure, no `..`: adding a third half to a
@@ -315,11 +296,9 @@ pub fn launch_prefill_attn_block(
 
     let visible = match attention {
         BatchAttention::Causal => None,
-        BatchAttention::NonCausal => {
-            let flat: Vec<u32> = non_causal_ranges(kv.seq_len, n_q, window)
-                .into_iter()
-                .flat_map(|(lo, hi)| [lo, hi])
-                .collect();
+        BatchAttention::Visible(ranges) => {
+            assert_eq!(ranges.len(), n_q);
+            let flat: Vec<u32> = ranges.iter().flat_map(|&(lo, hi)| [lo, hi]).collect();
             Some(crate::moe_slot_map::upload_u32(device, &flat)?)
         }
     };

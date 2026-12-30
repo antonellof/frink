@@ -1,11 +1,12 @@
 //! Gemma 4 on its own engine, held to libllama's 32-step greedy decode on
-//! the three `scripts/make_gemma4_fixture.py` files that libllama loads:
+//! the four `scripts/make_gemma4_fixture.py` files that libllama loads:
 //!
 //! | fixture | what it adds |
 //! |---|---|
 //! | `gemma4` | the sliding window, shared KV layers, per-layer embeddings |
 //! | `gemma4_kv_as_v` | a full layer with no `attn_v`: V is K's projection |
 //! | `gemma4_partial_rope` | RoPE over the first 4 channels of a head |
+//! | `gemma4_kv_heads` | 2 K/V heads on the full layers and 1 on the others |
 //!
 //! The weights are f32 and the goldens' configuration is the suite's, an
 //! f32 cache with flash attention off (`tools/oracle/goldens.tsv`).
@@ -50,4 +51,11 @@ fn a_full_layer_without_attn_v_matches_llama_cpp() {
 #[test]
 fn a_partial_rope_matches_llama_cpp() {
     check("gemma4_partial_rope");
+}
+
+/// `attention.head_count_kv` as an array. It was read as absent, so every
+/// layer had as many K/V heads as query heads.
+#[test]
+fn a_number_of_kv_heads_for_each_layer_matches_llama_cpp() {
+    check("gemma4_kv_heads");
 }

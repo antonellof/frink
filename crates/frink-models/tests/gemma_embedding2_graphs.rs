@@ -1,0 +1,183 @@
+//! `gemma-embedding2` against llama.cpp's own embedding
+//! (`src/models/gemma-embedding2.cpp` at `447c7e64`;
+//! `crate::models::gemma_embedding2` for the facts), through
+//! [`EmbeddingModel`], the type `/v1/embeddings` serves.
+//!
+//! The `GOLDEN` arrays are what `tools/llama_logits.c --embed` prints:
+//! `t_embd`, pooled as the file says, after llama.cpp's own tokenizer. CI
+//! regenerates them (`tools/oracle/goldens.tsv`).
+//! `scripts/make_gemma_embedding2_fixture.py` says how the files differ.
+
+mod common;
+use common::{graph_fixture_path, worst_vs, GELU_STEP_TOL};
+use frink_models::embedding_model::{is_embedding_arch, EmbedError};
+use frink_models::pooling::PoolingType;
+use frink_models::EmbeddingModel;
+
+/// Longer than half the window on either side of its middle.
+const TEXT: &str = "l t p u a k m b";
+/// 81 letters: ggml's flash attention runs tiled from 64 rows.
+const LONG: &str = "a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a m i k s k i m a q q a";
+
+const MEAN_GOLDEN: [f32; 20] = [
+    1.6939648,
+    -0.7649959,
+    -0.64190006,
+    -1.0220369,
+    -0.4548029,
+    0.03800146,
+    0.50095487,
+    0.32192954,
+    0.42906478,
+    0.5610658,
+    -0.5449148,
+    -0.49771315,
+    -0.19696827,
+    -0.3819417,
+    -1.764574,
+    -0.013689254,
+    0.78405184,
+    -0.08021472,
+    -0.4768272,
+    -0.52072674,
+];
+
+const CLS_GOLDEN: [f32; 20] = [
+    0.98458517,
+    -1.4286392,
+    -1.6821024,
+    -1.7836442,
+    -1.3235291,
+    0.40931714,
+    0.3825237,
+    2.4467883,
+    -1.8788705,
+    2.1552057,
+    0.8192543,
+    -0.6797978,
+    -4.176961,
+    -1.4736676,
+    -0.6393036,
+    1.1313229,
+    1.0268744,
+    1.5754126,
+    0.039303213,
+    0.98214674,
+];
+
+const LAST_GOLDEN: [f32; 20] = [
+    2.6443522,
+    -2.163509,
+    -1.196981,
+    -1.0993669,
+    0.3083923,
+    0.4836036,
+    -0.43103886,
+    0.3971494,
+    1.562716,
+    -1.3937196,
+    -3.3471196,
+    -1.2570786,
+    1.3531656,
+    0.49555826,
+    -2.8001642,
+    -0.29525065,
+    -0.114712834,
+    -1.4928818,
+    -2.1420903,
+    -1.0316083,
+];
+
+const LONG_GOLDEN: [f32; 20] = [
+    1.2208629,
+    -0.07746234,
+    -0.8753899,
+    0.06171948,
+    0.28824177,
+    1.0596766,
+    0.548724,
+    0.052174695,
+    0.91620547,
+    0.29632244,
+    -0.18874343,
+    0.25674358,
+    -0.05411235,
+    -0.3581089,
+    0.133949,
+    -0.7594326,
+    -1.7725387,
+    0.90753317,
+    -0.23069876,
+    1.2551813,
+];
+
+fn load(name: &str) -> EmbeddingModel {
+    EmbeddingModel::from_gguf_path(graph_fixture_path(name))
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// At `GELU_STEP_TOL`: the gate goes through ggml's f16 table, one step of
+/// which moves an answer 1e-4 or more, and libllama's own builds are as far
+/// apart. Another mask, scale or order moves it 1e-2 at the least.
+fn assert_matches(name: &str, text: &str, golden: &[f32]) {
+    let ours = load(name).embed(text, false).expect("embeds");
+    let worst = worst_vs(&ours, golden);
+    println!(
+        "{name}, {} letters: max |delta| {worst:.3e}",
+        text.len().div_ceil(2)
+    );
+    assert!(worst < GELU_STEP_TOL, "{name}: {worst}");
+}
+
+#[test]
+fn the_pooled_vector_is_llama_cpps() {
+    assert_matches("gemma_embedding2_mean", TEXT, &MEAN_GOLDEN);
+    assert_matches("gemma_embedding2_cls", TEXT, &CLS_GOLDEN);
+    assert_matches("gemma_embedding2_last", TEXT, &LAST_GOLDEN);
+}
+
+#[test]
+fn a_long_text_is_llama_cpps() {
+    assert_matches("gemma_embedding2_mean", LONG, &LONG_GOLDEN);
+}
+
+/// A file without `pooling_type` has a row for every token and no vector
+/// for the text, until the caller names a pooling.
+#[test]
+fn no_pooling_is_refused_and_its_rows_are_llama_cpps() {
+    let m = load("gemma_embedding2_none");
+    assert_eq!(m.pooling_type(), PoolingType::None);
+    assert!(matches!(
+        m.embed(TEXT, true),
+        Err(EmbedError::NoPooling { .. })
+    ));
+    let rows = m.hidden_states(TEXT).unwrap();
+    assert_eq!(rows.len(), 9 * m.n_embd());
+    for (ty, golden) in [
+        (PoolingType::Cls, &CLS_GOLDEN),
+        (PoolingType::Last, &LAST_GOLDEN),
+    ] {
+        assert!(worst_vs(&m.pool(&rows, ty).unwrap(), golden) < GELU_STEP_TOL);
+    }
+}
+
+#[test]
+fn the_name_is_routed_to_the_embedding_path() {
+    assert!(is_embedding_arch("gemma-embedding2"));
+    assert!(common::try_load_graph_fixture("gemma_embedding2_mean").is_err());
+}
+
+/// The answer has `embedding_length_out` values and not the model's 32.
+#[test]
+fn the_answer_has_the_width_of_its_projection() {
+    assert_eq!(load("gemma_embedding2_mean").n_embd(), 20);
+}
+
+/// llama.cpp adds the BOS of a `gemma4` vocabulary even where the file says
+/// not to, as the CLS file does.
+#[test]
+fn the_text_is_wrapped_as_the_vocabulary_says() {
+    let ids = load("gemma_embedding2_mean").token_ids("l t");
+    assert_eq!(ids, [2, 6 + 11, 28 + 19, 1]);
+    assert_eq!(load("gemma_embedding2_cls").token_ids("l t"), [2, 17, 47]);
+}
