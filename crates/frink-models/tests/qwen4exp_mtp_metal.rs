@@ -23,6 +23,14 @@ use frink_models::speculative::target::VerifySequence;
 use frink_models::stream_head::StreamHead;
 use frink_models::{Engine, Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expSequence};
 
+/// Held by every test: one counts its thread's waits, and a worker that
+/// waits may take up another test's step.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 const LAYOUTS: [&str; 2] = ["qwen4exp_mtp", "qwen4exp_merged_mtp"];
 
 fn load(name: &str) -> Qwen4expEngine {
@@ -43,6 +51,7 @@ fn drafter(name: &str, target: &Qwen4expEngine) -> Qwen4expDrafter {
 #[test]
 #[ignore = "needs Metal"]
 fn metal_drafts_libllamas_rounds() {
+    let _alone = alone();
     for name in LAYOUTS {
         let target = load(name);
         for shown in [false, true] {
@@ -55,6 +64,7 @@ fn metal_drafts_libllamas_rounds() {
 #[test]
 #[ignore = "needs Metal"]
 fn drafting_on_metal_is_greedy_decoding() {
+    let _alone = alone();
     for name in LAYOUTS {
         let target = load(name);
         let mut accepted = 0;
@@ -75,6 +85,7 @@ fn drafting_on_metal_is_greedy_decoding() {
 #[test]
 #[ignore = "needs Metal"]
 fn a_block_taken_back_on_metal_leaves_no_trace() {
+    let _alone = alone();
     for name in LAYOUTS {
         let target = load(name);
         let block = [9, 8, 7, 6, 5, 4];
@@ -109,6 +120,7 @@ fn a_block_taken_back_on_metal_leaves_no_trace() {
 #[test]
 #[ignore = "needs Metal"]
 fn a_failed_round_ends_the_sequence() {
+    let _alone = alone();
     use std::sync::atomic::Ordering::Relaxed;
     let target = load("qwen4exp_mtp");
     for (failing, at) in [(2, "the block"), (3, "the replay")] {
