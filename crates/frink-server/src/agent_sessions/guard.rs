@@ -265,7 +265,14 @@ mod tests {
         }
         let cors = Some("https://studio.example,http://127.0.0.1:4173".into());
         let (sessions, _) = crate::agent_sessions::tests::manager("elsewhere", |s| s.cors = cors);
-        assert_eq!(sessions.origins()[0], "http://127.0.0.1:4173");
+        let link = sessions.link();
+        assert!(link.starts_with("http://127.0.0.1:4173/ui/sessions#agents="));
+        // The usual one too, when its address is named.
+        for named in ["http://127.0.0.1:5173", "http://[::1]:5173"] {
+            let cors = Some(named.to_string());
+            let (sessions, _) = crate::agent_sessions::tests::manager("named", |s| s.cors = cors);
+            assert!(sessions.link().starts_with(&format!("{named}/ui/")));
+        }
     }
 
     #[test]

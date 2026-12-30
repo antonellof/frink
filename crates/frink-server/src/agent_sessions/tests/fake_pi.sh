@@ -57,7 +57,9 @@ while IFS= read -r line; do
         *OUTSIDE*) waiting=1; ask 1 read '\"/etc/hosts\"' '{\"path\":\"/etc/hosts\"}' ;;
         *DIE*) echo "it went wrong" >&2; exit 3 ;;
         # The command is over at once and leaves something behind.
-        *CHILD*) (detached "sh '$here/loop' &") >/dev/null 2>&1 &
+        *CHILD*|*JOB*)
+          case $line in *JOB*) jobs='set -m;' ;; *) jobs= ;; esac
+          (detached "$jobs sh '$here/loop' &") >/dev/null 2>&1 &
           wait $!
           say "{\"type\":\"extension_ui_request\",\"id\":\"p\",\"method\":\"setStatus\",\"statusKey\":\"frink-child\",\"statusText\":\"{\\\"nonce\\\":\\\"$nonce\\\",\\\"pid\\\":$!}\"}"
           settled false ;;

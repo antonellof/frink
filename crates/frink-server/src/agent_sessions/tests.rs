@@ -526,6 +526,18 @@ async fn a_server_that_stops_leaves_nothing_running() {
     );
 }
 
+/// With job control each job has a group of its own.
+#[tokio::test]
+async fn a_job_in_a_group_of_its_own_ends_with_the_session() {
+    let rig = rig("job", |s| s.bounds.end_within = Duration::from_millis(500));
+    let id = rig.start("JOB").await;
+    rig.turns(&id, 1).await;
+    let child = rig.child(&id).await;
+    rig.stop(&id).await;
+    assert_eq!(rig.ended(&id).await.0, "It was stopped.");
+    assert!(is_gone(&child).await);
+}
+
 /// By a look at the process table alone, and after the program was killed.
 #[tokio::test]
 async fn a_program_that_is_killed_takes_its_commands_along() {

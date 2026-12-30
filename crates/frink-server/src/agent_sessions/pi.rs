@@ -13,9 +13,9 @@
 //!
 //! That a tool waits for its answer rests on what pi does with an
 //! extension. So only versions that were tried are accepted, and a tool
-//! that ran without a yes ends the session.
+//! that ran without a yes ends the session, once pi says that it ran.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -110,7 +110,7 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
             resume: None,
             ready: false,
             asked: HashMap::new(),
-            allowed: HashSet::new(),
+            allowed: HashMap::new(),
         }),
     })
 }
@@ -135,8 +135,9 @@ struct Pi {
     ready: bool,
     /// The tool call of each question that has no answer yet.
     asked: HashMap<String, String>,
-    /// The calls that may run, until they have ended.
-    allowed: HashSet<String>,
+    /// How many calls of each id may run, in this turn. A model may give two
+    /// calls one id, or none.
+    allowed: HashMap<String, usize>,
 }
 
 fn line(value: Value) -> Vec<Wire> {
@@ -154,7 +155,7 @@ impl Protocol for Pi {
 
     fn answer(&mut self, key: &str, yes: bool) -> Vec<Wire> {
         if let Some(call) = self.asked.remove(key).filter(|_| yes) {
-            self.allowed.insert(call);
+            *self.allowed.entry(call).or_default() += 1;
         }
         line(json!({"type": "extension_ui_response", "id": key, "confirmed": yes}))
     }
@@ -192,11 +193,15 @@ impl Protocol for Pi {
             "tool_execution_end" => {
                 // Anything but a plain `true` counts as having run.
                 let failed = said["isError"] == true;
+                let call = str_of(&said, "toolCallId");
+                // An error takes no yes away: it may be of a call that was
+                // refused, and another of the same id is still to run.
                 if !failed {
                     self.may_run(&said)?;
+                    if let Some(left) = self.allowed.get_mut(call) {
+                        *left -= 1;
+                    }
                 }
-                let call = str_of(&said, "toolCallId");
-                self.allowed.remove(call);
                 vec![Heard::ToolEnded {
                     call: call.into(),
                     output: output(&said["result"]),
@@ -210,9 +215,14 @@ impl Protocol for Pi {
                 "pi tries again after an error: {}",
                 str_of(&said, "errorMessage")
             ))],
-            "agent_settled" => vec![Heard::TurnEnded {
-                stopped: said["aborted"] == true,
-            }],
+            "agent_settled" => {
+                // A yes is for its turn. None of its calls runs any more.
+                self.asked.clear();
+                self.allowed.clear();
+                vec![Heard::TurnEnded {
+                    stopped: said["aborted"] == true,
+                }]
+            }
             _ => Vec::new(),
         };
         let early = |h: &Heard| matches!(h, Heard::Ready { .. } | Heard::Child(_));
@@ -226,7 +236,8 @@ impl Protocol for Pi {
 impl Pi {
     /// An error when a tool ran that nobody had allowed.
     fn may_run(&self, said: &Value) -> Result<(), String> {
-        if self.allowed.contains(str_of(said, "toolCallId")) {
+        let allowed = self.allowed.get(str_of(said, "toolCallId"));
+        if allowed.is_some_and(|left| *left > 0) {
             return Ok(());
         }
         Err(format!(

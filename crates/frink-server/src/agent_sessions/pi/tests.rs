@@ -12,7 +12,7 @@ fn pi() -> Pi {
         resume: None,
         ready: false,
         asked: HashMap::new(),
-        allowed: HashSet::new(),
+        allowed: HashMap::new(),
     }
 }
 
@@ -162,6 +162,47 @@ fn a_tool_that_ran_without_a_yes_ends_it() {
     assert!(pi.hear(&event(end, "d", false.into())).is_err());
     assert!(pi.hear(&ran[0]).is_ok() && pi.hear(&ran[1]).is_ok());
     assert!(pi.hear(&ran[1]).is_err(), "a yes is for one call");
+    // One that failed has left its yes, which ends with the turn.
+    let mut pi = asked();
+    pi.answer("7", true);
+    pi.hear(&event(end, "c", true.into())).unwrap();
+    pi.hear(r#"{"type":"agent_settled"}"#).unwrap();
+    assert!(pi.hear(&ran[1]).is_err());
+}
+
+#[test]
+fn calls_of_one_id_each_have_their_own_answer() {
+    let end = |failed: bool| {
+        json!({"type": "tool_execution_end", "toolCallId": "", "toolName": "bash",
+            "isError": failed})
+        .to_string()
+    };
+    let asked = |key: &str| {
+        let message = json!({"nonce": "n", "call": "", "tool": "bash", "input": {}}).to_string();
+        json!({"type": HELLO, "id": key, "method": "confirm", "title": "frink-ask",
+            "message": message})
+        .to_string()
+    };
+    // The refused one ends first, and last.
+    for order in [[true, false], [false, true]] {
+        let mut pi = ready();
+        for key in ["1", "2"] {
+            pi.hear(&asked(key)).unwrap();
+        }
+        pi.answer("1", true);
+        pi.answer("2", false);
+        for failed in order {
+            assert!(pi.hear(&end(failed)).is_ok(), "{order:?}");
+        }
+        assert!(pi.hear(&end(false)).is_err(), "one yes, one call");
+    }
+    let mut pi = ready();
+    for key in ["1", "2"] {
+        pi.hear(&asked(key)).unwrap();
+        pi.answer(key, true);
+    }
+    assert!(pi.hear(&end(false)).is_ok() && pi.hear(&end(false)).is_ok());
+    assert!(pi.hear(&end(false)).is_err());
 }
 
 #[test]

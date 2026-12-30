@@ -45,7 +45,15 @@ may use the model, but not these routes, and is never in the link.
 
 The link goes to whatever answers on that port. If other people have accounts on this
 machine, start Studio before you open the link, and make sure that it is yours: when nothing
-listens on the port, another user can, and would get the secret.
+listens on the port, another user can, and would get the secret. `localhost` has two
+addresses, `127.0.0.1` and `[::1]`, and Vite listens on one of them only, on macOS often on
+`[::1]`. Another user can take the other. On such a machine, fix the address on both sides,
+and the link names it too:
+
+```bash
+npm run dev -- --host 127.0.0.1
+frink serve -m model.gguf --agent-dir ~/code/my-project --cors-origins http://127.0.0.1:5173
+```
 
 ## Questions
 
@@ -75,9 +83,12 @@ can read what you can read and call the server's other routes. While it runs it 
 file for a link just after a later call was checked.
 
 What a command leaves running ends with the session: the server follows the process groups
-that the agent's program and its commands make. Out of its reach are
+and sessions that the agent's program and its commands make. A program that was running
+before the agent is never ended, also when a command attaches a debugger to it. One that was
+started later may be, since the debugger can become its parent. Out of the server's reach are
 
-- a program that makes a group of its own and whose parent ends, both within half a second,
+- a program that makes a session of its own and whose parent ends, both within half a second.
+  Most programs that turn themselves into daemons do just that, so they go on,
 - one that runs as another user, as with `sudo`,
 - one that something else starts for the command, such as `at`, `launchctl`, `systemd-run`
   or Docker,
@@ -121,7 +132,12 @@ pi runs with
 
 and one extension of ours, which holds each tool call back until it is answered. The
 session ends if that extension has not reported in, with these four tools and no other,
-before the first message. It also ends when a tool ran that had no yes.
+before the first message.
+
+It also ends when pi reports that a tool ran which had no yes. That is a check after the
+fact, for a pi that no longer waits for the extension: pi runs the calls of one answer side
+by side, so all of them may have run by then. A call that failed without any output is not
+noticed.
 
 Only pi 1.10.0 is accepted, the version this was tried with. Another one is refused by name.
 

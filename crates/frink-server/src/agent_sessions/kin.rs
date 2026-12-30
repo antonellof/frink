@@ -5,15 +5,21 @@
 //! own group is not enough. Two things find the others: the program's word
 //! for each group it makes ([`Kin::told`]), which also holds for a command
 //! that was over in a moment and left something behind, and a look at the
-//! process table twice a second, for groups made further down.
+//! process table twice a second, for groups made further down. A shell with
+//! job control (`set -m`) gives each job a group too, and may be over before
+//! the look, but the job is still in the shell's session, which is known.
+//!
+//! Nothing older than the program is one of its own, whatever its parent is
+//! now: a debugger may become the parent of what it attaches to.
 //!
 //! A group is signalled only while it is surely one of those. The table is
 //! read right before: a group that is empty is forgotten, and so is one
 //! whose first process is not the one it had (by its start time), since then
 //! the number belongs to somebody else.
 //!
-//! What still escapes: a process that makes a group of its own and whose
-//! parent ends, both between two looks; one that runs as another user; and
+//! What still escapes: a process that makes a session of its own and whose
+//! parent ends, both between two looks, which is how most programs turn
+//! themselves into daemons; one that runs as another user; and
 //! one started for the agent by a program that was there before (`at`,
 //! `launchctl`, a container's daemon). When the server itself is killed at
 //! once (SIGKILL), nobody ends what runs in the background.
@@ -30,38 +36,59 @@ struct One {
     born: u64,
 }
 
+/// A process group, or a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Group {
     id: pid_t,
-    /// The start of the process the group is named after. `None` when that
+    /// The start of the process that it is named after. `None` when that
     /// one was over already: no other can have its place in this group.
     born: Option<u64>,
+}
+
+impl Group {
+    fn of(id: pid_t, all: &[One]) -> Self {
+        let first = all.iter().find(|one| one.pid == id);
+        Group {
+            id,
+            born: first.map(|one| one.born),
+        }
+    }
+
+    /// Whether the number still stands for the same.
+    fn is_same(&self, all: &[One]) -> bool {
+        let first = all.iter().find(|one| one.pid == self.id);
+        first.is_none_or(|one| self.born == Some(one.born))
+    }
 }
 
 pub(super) struct Kin {
     root: pid_t,
     root_born: u64,
-    root_session: pid_t,
-    /// The server's own.
+    /// The server's own group and session. The program is in this session.
     ours: pid_t,
+    our_session: pid_t,
     groups: Vec<Group>,
+    /// The sessions that were begun below the program.
+    sessions: Vec<Group>,
 }
 
 impl Kin {
     /// For a child that leads a group of its own and was not yet waited for.
     pub(super) fn of(root: pid_t) -> Self {
         let seen = table().and_then(|all| all.into_iter().find(|one| one.pid == root));
-        // SAFETY: takes nothing and cannot fail.
-        let ours = unsafe { libc::getpgrp() };
+        // SAFETY: neither touches memory, and for the caller itself neither
+        // can fail.
+        let (ours, our_session) = unsafe { (libc::getpgrp(), libc::getsid(0)) };
         Kin {
             root,
             root_born: seen.map_or(0, |one| one.born),
-            root_session: seen.map_or(0, |one| one.session),
             ours,
+            our_session,
             groups: vec![Group {
                 id: root,
                 born: seen.map(|one| one.born),
             }],
+            sessions: Vec::new(),
         }
     }
 
@@ -82,14 +109,12 @@ impl Kin {
         // still in it.
         let own_session = all
             .iter()
-            .filter(|one| one.group == pid || one.pid == pid)
+            .filter(|one| [one.group, one.pid, one.session].contains(&pid))
             .all(|one| one.session == pid && one.born >= self.root_born);
         let from_root = first.is_none_or(|first| first.parent == self.root || !root_lives);
         if own_session && from_root {
-            self.groups.push(Group {
-                id: pid,
-                born: first.map(|one| one.born),
-            });
+            self.groups.push(Group::of(pid, all));
+            self.sessions.push(Group::of(pid, all));
         }
     }
 
@@ -103,25 +128,30 @@ impl Kin {
         self.groups.iter().any(|known| known.id == group)
     }
 
+    fn began(&self, session: pid_t) -> bool {
+        self.sessions.iter().any(|known| known.id == session)
+    }
+
     fn is_root(&self, one: &One) -> bool {
         one.pid == self.root && one.born == self.root_born
     }
 
     fn look_at(&mut self, all: &[One]) {
-        self.groups.retain(|group| {
-            let first = all.iter().find(|one| one.pid == group.id);
-            let same = first.is_none_or(|one| group.born == Some(one.born));
-            same && all.iter().any(|one| one.group == group.id)
-        });
-        // Everything below the program, or in a group that is known.
+        self.groups
+            .retain(|group| group.is_same(all) && all.iter().any(|one| one.group == group.id));
+        self.sessions
+            .retain(|begun| begun.is_same(all) && all.iter().any(|one| one.session == begun.id));
+        // Everything below the program, or in a group or session that is
+        // known.
         let mut family: Vec<&One> = Vec::new();
         loop {
             let more: Vec<&One> = all
                 .iter()
-                .filter(|one| !family.contains(one))
+                .filter(|one| one.born >= self.root_born && !family.contains(one))
                 .filter(|one| {
                     self.is_root(one)
                         || self.has(one.group)
+                        || self.began(one.session)
                         || family.iter().any(|kin| kin.pid == one.parent)
                 })
                 .collect();
@@ -131,6 +161,12 @@ impl Kin {
             family.extend(more);
         }
         for one in &family {
+            // Only one that was begun here: a program that a debugger has
+            // attached to is in the session of the user's terminal.
+            let begins = one.session == one.pid && one.pid != self.our_session;
+            if begins && !self.began(one.pid) {
+                self.sessions.push(Group::of(one.pid, all));
+            }
             let id = one.group;
             if id <= 1 || id == self.ours || self.has(id) {
                 continue;
@@ -141,13 +177,9 @@ impl Kin {
                 .iter()
                 .filter(|other| other.group == id)
                 .all(|other| family.contains(&other));
-            let own_session = one.session == id && id != self.root_session;
+            let own_session = one.session == id && id != self.our_session;
             if alone || own_session {
-                let first = all.iter().find(|first| first.pid == id);
-                self.groups.push(Group {
-                    id,
-                    born: first.map(|first| first.born),
-                });
+                self.groups.push(Group::of(id, all));
             }
         }
     }
@@ -263,12 +295,13 @@ mod tests {
         Kin {
             root: 20,
             root_born: 100,
-            root_session: 5,
             ours: 10,
+            our_session: 5,
             groups: vec![Group {
                 id: 20,
                 born: Some(100),
             }],
+            sessions: Vec::new(),
         }
     }
 
@@ -295,6 +328,72 @@ mod tests {
         assert_eq!(ids(&kin), [30, 31]);
         kin.look_at(&[p(1, 0, 1, 1, 0)]);
         assert!(ids(&kin).is_empty());
+    }
+
+    /// `set -m; sleep 9 &` as a command that was over before a look.
+    #[test]
+    fn a_job_with_a_group_of_its_own_is_found_by_its_session() {
+        let job = p(41, 1, 41, 40, 130);
+        let mut told = kin();
+        told.take_word(40, &[PI, job]);
+        told.look_at(&[PI, job]);
+        assert_eq!(ids(&told), [20, 41]);
+        // The same when the shell was seen, and with the program gone.
+        let mut seen = kin();
+        seen.look_at(&[PI, p(40, 20, 40, 40, 120)]);
+        seen.look_at(&[job]);
+        assert_eq!(ids(&seen), [41]);
+        // The number of a session that is over is somebody else's.
+        seen.look_at(&[p(40, 1, 40, 40, 500), p(42, 40, 42, 40, 501)]);
+        assert!(ids(&seen).is_empty());
+        // What others begin in the server's own session is not looked at.
+        let mut kin = kin();
+        kin.look_at(&[PI, p(35, 20, 35, 5, 120), p(36, 5, 36, 5, 121)]);
+        assert_eq!(ids(&kin), [20, 35]);
+    }
+
+    /// As when a command attaches a debugger to a program of the user's.
+    #[test]
+    fn what_is_older_than_the_program_is_never_one() {
+        let mut kin = kin();
+        let debugger = p(30, 20, 30, 30, 110);
+        let old = |parent| p(7, parent, 7, 7, 60);
+        // What it starts is not the program's either.
+        let child = p(8, 7, 8, 7, 130);
+        for all in [
+            [PI, debugger, old(1), child],
+            [PI, debugger, old(30), child],
+            [PI, debugger, old(20), child],
+            [PI, debugger, old(1), child],
+        ] {
+            kin.look_at(&all);
+            assert_eq!(ids(&kin), [20, 30]);
+        }
+        // Nor in a session of the program's, by whatever way.
+        kin.look_at(&[PI, debugger, p(9, 1, 9, 30, 60)]);
+        assert_eq!(ids(&kin), [20, 30]);
+        kin.look_at(&[old(1), child]);
+        assert!(ids(&kin).is_empty());
+        // One that is younger is taken for the program's, but not the
+        // terminal it is in.
+        let mut kin = self::kin();
+        let terminal = [p(50, 1, 50, 50, 200), p(52, 50, 52, 50, 202)];
+        kin.look_at(&[
+            PI,
+            debugger,
+            p(51, 30, 51, 50, 201),
+            terminal[0],
+            terminal[1],
+        ]);
+        assert_eq!(ids(&kin), [20, 30, 51]);
+        kin.look_at(&[
+            PI,
+            debugger,
+            p(51, 50, 51, 50, 201),
+            terminal[0],
+            terminal[1],
+        ]);
+        assert_eq!(ids(&kin), [20, 30, 51]);
     }
 
     #[test]

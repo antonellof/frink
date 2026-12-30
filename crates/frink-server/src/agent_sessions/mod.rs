@@ -173,12 +173,16 @@ impl AgentSessions {
         for folder in self.folders.named() {
             eprintln!("  {}", show::in_order(&folder.to_string_lossy()));
         }
-        // The first is the user's own Studio when one was named. None is on
-        // another machine.
-        let studio = self.origins.first().map_or("", String::as_str);
-        let secret = self.secret.reveal();
         eprintln!("Open Studio with this link, and give it to nobody:");
-        eprintln!("  {studio}/ui/sessions#agents={secret}\n");
+        eprintln!("  {}\n", self.link());
+    }
+
+    /// The first origin is the user's own Studio when one was named, and
+    /// none is on another machine. Without one it is where Vite listens by
+    /// itself, `localhost`, which may be `[::1]` alone or 127.0.0.1 alone.
+    fn link(&self) -> String {
+        let studio = self.origins.first().map_or("", String::as_str);
+        format!("{studio}/ui/sessions#agents={}", self.secret.reveal())
     }
 
     fn set_bound(&self, bound: SocketAddr) {
