@@ -18,55 +18,47 @@ fn args(argv: &[&str]) -> InferArgs {
     Cli::parse_from(full).infer
 }
 
-/// GitHub issue #170, at the flag rather than at the predicate: the
-/// DEFAULT `frink run -m … --temp 0 --ngl 99` must not let Metal
-/// fold `lm_head + argmax` onto the device.
+/// The flags of a plain greedy run are llama.cpp's: no penalty is live
+/// (`common/common.h`, `penalty_repeat = 1.00f`), so the answer is the
+/// raw argmax, and Metal may fold `lm_head + argmax` onto the device.
+/// Any penalty forbids the fold, because it is applied on the host
+/// (GitHub issue #170).
 ///
-/// `--repeat-penalty` defaults to **1.1** here, deliberately unlike
-/// llama.cpp's 1.0 (`docs/FEATURES.md` records the difference), and
-/// a device argmax over raw logits never applies it. The fold gate
-/// read a predicate that tested XTC, typical-p and DRY and not the
-/// penalties, so a plain greedy Metal run returned a token the host
-/// sampler would not have chosen -- and agreed instead, byte for
-/// byte, with the same run at `--repeat-penalty 1.0`.
+/// Here and not only in `frink-models`, which cannot see this crate's
+/// `default_value_t`.
 ///
-/// This test is here and not only in `frink-models` because the
-/// DEFAULT is the thing that made it live: the predicate and the
-/// flag are two structures that have to agree, and `frink-models`
-/// cannot see this crate's `default_value_t`.
-///
-/// Sabotage: set `default_value_t = 1.0` on `--repeat-penalty`; the
+/// Sabotage: set `default_value_t = 1.1` on `--repeat-penalty`; the
 /// first assertion goes red.
 #[test]
-fn the_default_flags_forbid_the_metal_greedy_argmax_fold() {
+fn a_plain_greedy_run_takes_the_raw_argmax_and_a_penalty_forbids_it() {
     let step = super::TokenStep::new(frink_models::sampling::Sampler::new(1), None);
-    let sampling = |argv: &[&str]| {
-        args(argv)
+    let sampling = |more: &[&str]| {
+        let argv = [&["-m", "m.gguf", "--temp", "0"], more].concat();
+        args(&argv)
             .sampling(None, 4096, &Default::default())
             .expect("no --dry-multiplier, so no vocabulary is needed")
     };
 
-    let defaults = sampling(&["-m", "m.gguf", "--temp", "0"]);
-    assert_eq!(defaults.repetition_penalty, 1.1, "llama.cpp's is 1.0");
-    assert!(
-        step.needs_vocab_logits(&defaults),
-        "the default repetition penalty is applied on the host, so the \
-         device must hand back a vocabulary and not one token id"
-    );
+    let defaults = sampling(&[]);
+    assert_eq!(defaults.repetition_penalty, 1.0, "llama.cpp's default");
+    assert!(!step.needs_vocab_logits(&defaults));
 
-    // Both of llama.cpp's off switches restore the fold, which is
-    // what makes the assertion above about the penalty and not about
-    // `--top-k 40` or `--min-p 0.05`, which default on too.
-    for off in [
-        ["-m", "m.gguf", "--temp", "0", "--repeat-penalty", "1.0"],
-        ["-m", "m.gguf", "--temp", "0", "--repeat-last-n", "0"],
+    for on in [
+        ["--repeat-penalty", "1.1"],
+        ["--presence-penalty", "0.5"],
+        ["--frequency-penalty", "0.5"],
     ] {
-        let s = sampling(&off);
         assert!(
-            !step.needs_vocab_logits(&s),
-            "{off:?} switches the penalties off, so the fold is exact again"
+            step.needs_vocab_logits(&sampling(&on)),
+            "{on:?} is applied on the host, so the device must hand back a \
+             vocabulary and not one token id"
         );
     }
+    let no_window = sampling(&["--repeat-penalty", "1.1", "--repeat-last-n", "0"]);
+    assert!(
+        !step.needs_vocab_logits(&no_window),
+        "with no token to look at the penalty is off again"
+    );
 }
 
 /// The banner may not promise a KV dtype the run will not use.
