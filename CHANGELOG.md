@@ -19,14 +19,22 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- Coding-agent sessions (`--agent-dir`) run Claude Code (2.1.358) as well as pi. It asks
+  this server before every tool, and the same calls wait for the page's answer. Neither
+  your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
+  memory files are loaded, and commands get the listed variables only. It needs a
+  context of more than 24,000 tokens (#1113).
+
 ## [0.93.0] - 2026-12-30
 
 ### Added
 
-- `--agent-dir DIR` on the server: it can run Claude Code (2.1.358) or pi (1.10.0) in a
-  project's folder for a web page, and each command, change to a file and read outside
-  the folder waits for the page's answer. Off by default, on loopback only, and behind a
-  secret that is new at each start (#1113).
+- `--agent-dir DIR` on the server: it can run pi in a project's folder for a web page,
+  and each command, change to a file and read outside the folder waits for the page's
+  answer. Off by default, on loopback only, and behind a secret that is new at each
+  start (#1113).
 - Studio has a page for these sessions, **Coding agents**: start one in a folder the
   server names, follow it, answer its questions with the whole command or change in
   view, stop it, and go on with an earlier one. `GET /admin/agents/sessions` says how
