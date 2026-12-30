@@ -76,6 +76,9 @@ Good to know:
 - Nothing here says what an expert is good at.
 - The system may answer a read of the file from its own cache, so the speed can be
   higher than the disk's.
+- After a restart, memory fills with the experts used most before, ahead of any
+  answer. The squares show each as it arrives; the reads and their speed count only
+  what answers asked for.
 - For a mapped file only the system knows which pages are in memory, so the panel does
   not claim it.
 - The button is grey, with the reason in its tooltip, for a model without experts and

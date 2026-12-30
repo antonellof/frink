@@ -394,7 +394,7 @@ export function places(activity: Activity, now: number): Places {
     disk: {
       amount: file_bytes === null ? "" : fmtBytes(file_bytes),
       note: store
-        ? `${fmtBytes(reads)} of experts read so far`
+        ? `${fmtBytes(reads)} of experts read for answers so far`
         : layers.length > 0
           ? "Experts are not streamed from it"
           : "The model's file",

@@ -177,7 +177,7 @@ test("the picture says where the parts are, and no more than is known", () => {
   assert.equal(memory.lines[0], "2 of 8 experts: 200 B of the 400 B set aside for them");
   assert.match(memory.lines[1], /about 200 B/);
   assert.equal(memory.share, 0.5);
-  assert.equal(disk.note, "200 B of experts read so far");
+  assert.equal(disk.note, "200 B of experts read for answers so far");
   const cpu = view({ placement: { device: "cpu", on_cpu: "no kernel", shared_memory: false } });
   assert.deepEqual(
     [places(begin(cpu, 0), 0).cpu, places(begin(cpu, 0), 0).gpu],
