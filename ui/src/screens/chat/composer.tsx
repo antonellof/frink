@@ -7,6 +7,7 @@ import {
   Loader2,
   Square,
   ListPlus,
+  X,
 } from "lucide-react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
@@ -72,22 +73,20 @@ function Choice({
 }
 
 /**
- * The image switch. Lit, every message goes to the image server with the
- * settings beside it, until it is pressed again.
+ * Shown while every message goes to the image server, with its settings.
+ * The `+` menu starts that, and a press on the name ends it.
  */
-function ImageSwitch({
+function ImageMode({
   value,
-  onToggle,
+  onLeave,
   onChange,
 }: {
-  value: ImageRequest | null;
-  onToggle: () => void;
+  value: ImageRequest;
+  onLeave: () => void;
   onChange: (next: ImageRequest) => void;
 }) {
   const [control, setControl] = useState<ImageControl>("none");
-  const on = !!value;
   useEffect(() => {
-    if (!on) return;
     let live = true;
     imageServerInfo(imageServer()).then(
       (info) => live && setControl(info.control),
@@ -96,55 +95,39 @@ function ImageSwitch({
     return () => {
       live = false;
     };
-  }, [on]);
+  }, []);
   return (
-    <span
-      className={cn(
-        "inline-flex h-7 items-center rounded-lg border text-xs font-medium transition-colors",
-        value
-          ? "border-line-strong bg-inset text-fg"
-          : "border-transparent hover:bg-inset",
-      )}
-    >
+    <span className="inline-flex h-7 items-center rounded-lg border border-line-strong bg-inset text-xs font-medium text-fg">
       <button
         type="button"
-        aria-pressed={!!value}
-        aria-label="Create an image"
-        title={value ? "Back to chat" : "Create an image (or type /image)"}
-        onClick={onToggle}
+        aria-label="Stop creating images"
+        title="Back to chat"
+        onClick={onLeave}
         className="flex h-full items-center gap-1.5 rounded-lg px-1.5"
       >
-        <ImagePlus className="size-4" aria-hidden />
-        {value ? "Image" : null}
+        <X className="size-3.5" aria-hidden />
+        Image
       </button>
-      {value ? (
-        <>
-          <Choice
-            label="Image size"
-            value={value.size}
-            options={IMAGE_SIZES.map((size) => [size, size.replace("x", " × ")])}
-            onChange={(size) => onChange({ ...value, size: size as ImageSize })}
-          />
-          {control === "steps" ? (
-            <Choice
-              label="Image quality, in steps"
-              value={String(value.steps ?? "")}
-              options={[["", "Auto quality"], ...IMAGE_STEPS.map((n) => [`${n}`, `${n} steps`])]}
-              onChange={(n) =>
-                onChange({ ...value, steps: IMAGE_STEPS.find((step) => `${step}` === n) })
-              }
-            />
-          ) : control === "quality" ? (
-            <Choice
-              label="Image quality"
-              value={value.quality ?? ""}
-              options={[["", "Auto quality"], ...IMAGE_QUALITIES.map((q) => [q, `${q} quality`])]}
-              onChange={(q) =>
-                onChange({ ...value, quality: IMAGE_QUALITIES.find((name) => name === q) })
-              }
-            />
-          ) : null}
-        </>
+      <Choice
+        label="Image size"
+        value={value.size}
+        options={IMAGE_SIZES.map((size) => [size, size.replace("x", " × ")])}
+        onChange={(size) => onChange({ ...value, size: size as ImageSize })}
+      />
+      {control === "steps" ? (
+        <Choice
+          label="Image quality, in steps"
+          value={String(value.steps ?? "")}
+          options={[["", "Auto quality"], ...IMAGE_STEPS.map((n) => [`${n}`, `${n} steps`])]}
+          onChange={(n) => onChange({ ...value, steps: IMAGE_STEPS.find((step) => `${step}` === n) })}
+        />
+      ) : control === "quality" ? (
+        <Choice
+          label="Image quality"
+          value={value.quality ?? ""}
+          options={[["", "Auto quality"], ...IMAGE_QUALITIES.map((q) => [q, `${q} quality`])]}
+          onChange={(q) => onChange({ ...value, quality: IMAGE_QUALITIES.find((name) => name === q) })}
+        />
       ) : null}
     </span>
   );
@@ -469,18 +452,19 @@ export function Composer({
         />
         <div className={cn("order-2 ml-auto flex min-w-0 items-center gap-1.5", !tall && "sm:max-w-[70%]")}>
           {controls}
-          <ImageSwitch
-            value={imageMode}
-            onToggle={() => {
-              if (!imageMode) return startImage();
-              onImageMode(null);
-              focusInput();
-            }}
-            onChange={(next) => {
-              rememberImageRequest(next);
-              onImageMode(next);
-            }}
-          />
+          {imageMode ? (
+            <ImageMode
+              value={imageMode}
+              onLeave={() => {
+                onImageMode(null);
+                focusInput();
+              }}
+              onChange={(next) => {
+                rememberImageRequest(next);
+                onImageMode(next);
+              }}
+            />
+          ) : null}
           {isRunning && !isEmpty ? (
             <Button type="submit" variant="primary" size="round" className="size-8" aria-label="Send after this answer" title="Send after this answer">
               <ListPlus />

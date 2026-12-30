@@ -58,6 +58,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- Studio: the experts' grid icon is at the top right of the chat; **Create an image**
+  is in the `+` menu alone; the message box shows a model by name and size. The model
+  window stays open while a model loads and says for how long, and an answer that is
+  slow to start says how many tokens are being read (#1124).
 - `frink run`'s `--repeat-penalty` is 1.0 (off) by default, as in llama.cpp. It
   was 1.1, which gave other tokens than llama.cpp for the same command. Pass
   `--repeat-penalty 1.1` for the old behaviour.
@@ -68,6 +72,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- DeepSeek-V4's tool calls came out as text. A token a file marks as user-defined or
+  control lost the characters GPT-2's byte map lacks when it was generated: the
+  `｜` around `DSML`, and the runs of spaces GPT-NeoX and MPT indent with. It is now
+  its own text, as in llama.cpp (#1125).
 - On Metal, an expert cache larger than the device's largest buffer was put in
   host memory, from which the GPU copied every expert. It is now cut to what the
   device holds, and the load says so (#406).

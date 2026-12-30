@@ -97,6 +97,11 @@ Every option is under [frink run](docs/reference/run.md) and
 
 <img src="docs/assets/studio-chat.webp" alt="Frink Studio chat" width="100%" />
 
+DeepSeek-V4-Flash, 144 GB, on a Mac with 128 GB of memory: Studio shows which experts
+work on an answer, and which are in memory or on disk.
+
+<img src="docs/assets/studio-experts.webp" alt="The experts of DeepSeek-V4-Flash at work, beside a chat" width="100%" />
+
 ## Performance
 
 Speed relative to llama.cpp on the same file and machine. Every

@@ -13,7 +13,7 @@ breaking first and showing you.
 ## Screens
 
 Captured in the dark theme at 2160 by 1350 from a real `frink-server` on Apple Metal,
-serving Gemma 4 E2B Q4_0. Nothing is mocked; the timings
+serving Gemma 4 E2B Q4_0, and DeepSeek-V4-Flash where its experts are shown. Nothing is mocked; the timings
 under each answer are the server's own usage numbers.
 
 **Chat.** The layout is llama.cpp's web UI's: the logo opens the
@@ -21,12 +21,11 @@ sidebar, and everything about a message is in its box. `+` adds images (for a
 model that reads them), PDFs and text files, as a paste or a drop does; it also
 has the tools, a system message for this chat, and the way to the samplers. On
 the right are the context ring, the model, and the think level of a model that
-has more than one. The server's timings are under every answer. The picture
-button asks the image server
-for a picture instead, and so does `/image` before the prompt. Beside it are then
-the size and the quality: a number of steps for stable-diffusion.cpp, OpenAI's
-`quality` for any other server, and nothing where the server has a fixed
-schedule.
+has more than one. The server's timings are under every answer. **Create an
+image** in `+` asks the image server for a picture instead, and so does `/image`
+before the prompt. The box then has the way back to the chat, the size and the
+quality: a number of steps for stable-diffusion.cpp, OpenAI's `quality` for any
+other server, and nothing where the server has a fixed schedule.
 
 Code is highlighted, by a highlighter that is loaded with the first block that
 needs it. A single newline is a line break, and right-to-left text runs that way.
@@ -39,15 +38,18 @@ context the chat fills. A chat can have a system prompt of its own, which is kep
 with its answers. A `/` lists the commands. `/ui/chat?q=text` fills the message box
 and sends nothing.
 
-Before the first word of an answer, a prompt of 1,000 tokens or more shows how many
-are being read, and how far it is where the server reports steps. While the answer
+Before the first word of an answer, a prompt of 1,000 tokens or more, or any that
+takes more than a few seconds, shows how many
+are being read and for how long, and how far it is where the server reports steps. While the answer
 is written its speed is under it.
 
-The grid button opens **Experts at work** beside the chat, for a
+The grid button at the top right opens **Experts at work** beside the chat, for a
 mixture-of-experts model: which experts each layer uses, live, and where the model is
 held. `/ui/experts` is the same view as a page. It reads `GET /admin/experts?stream=true`,
 and only while it is open and the page is visible. The grid is a canvas, drawn only
 while a square is lit or fading; with `prefers-reduced-motion` nothing lights up and only the greys change.
+
+<img src="../docs/assets/studio-experts.webp" alt="Experts at work" width="100%" />
 
 While a model thinks, **Answer now** ends the thought and has it answer.
 
@@ -141,7 +143,7 @@ somewhere other than `127.0.0.1:8383` with `FRINK_BACKEND`:
 FRINK_BACKEND=http://127.0.0.1:9001 npm run dev
 ```
 
-`frink-server` generates no pictures. For the **Image** switch, run any
+`frink-server` generates no pictures. For **Create an image**, run any
 server that has OpenAI's `/v1/images/generations` and name it on Connect, or
 preset it with `VITE_IMAGE_SERVER`. With stable-diffusion.cpp:
 
@@ -359,7 +361,7 @@ saved-at stamp. One rule, two callers.
 
 ## Choosing a model
 
-The model in the message box opens a window where the answering one is chosen. A model
+The model in the message box, shown there by name and size, opens a window where the answering one is chosen. A model
 is called by its file name there, on Models and in exports, since the name
 inside a file is sometimes a hash. **Models** can load one too, beside what
 the menu has no room for: size, state, downloads and `Unload`. Both send the
