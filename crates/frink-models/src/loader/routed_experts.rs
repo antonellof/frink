@@ -11,6 +11,7 @@ use frink_gguf::{GgufError, ShardedGguf};
 use frink_moe::ExpertWeights;
 
 use crate::decoder::{ExpertBacking, MoeWeights};
+use crate::expert_fit::Weights;
 
 use super::expert_source::{
     note_streamed, stored_expert_specs, GgufExpertSource, StoredExpertLayout,
@@ -155,15 +156,16 @@ impl RoutedExperts {
         }
         // The policy ranks by the counters these layers' routing bumps,
         // so it reads the same `Arc`s rather than a copy.
-        let hotness = LayerActivationCounts::new(
-            moes.iter()
-                .enumerate()
-                .map(|(l, moe)| {
-                    let moe = moe.as_ref().filter(|_| self.layouts.contains_key(&l))?;
-                    Some(Arc::clone(&moe.activation_counts))
-                })
-                .collect(),
-        );
+        let counts = moes
+            .iter()
+            .enumerate()
+            .map(|(l, moe)| {
+                let moe = moe.as_ref().filter(|_| self.layouts.contains_key(&l))?;
+                Some(Arc::clone(&moe.activation_counts))
+            })
+            .collect();
+        let (profile, hot) = crate::expert_profile::open(file, &counts).unzip();
+        let hotness = LayerActivationCounts::new(counts, profile);
         let all_layouts: Vec<&[StoredExpertLayout]> =
             self.layouts.values().map(Vec::as_slice).collect();
         let store = Arc::new(build_expert_store(
@@ -176,8 +178,11 @@ impl RoutedExperts {
             budget,
             hotness,
             readers,
+            Weights::of(file),
         ));
         store.set_gate_ahead(gate_ahead);
+        // Detached: it ends by itself, and with the store.
+        drop(store.warm(hot.unwrap_or_default()));
         for (l, layouts) in self.layouts {
             let moe = moes[l].as_mut().expect("a layer that loaded experts");
             moe.experts = ExpertBacking::Stored {

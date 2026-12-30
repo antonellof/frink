@@ -32,8 +32,22 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   ([docs/plans/glm5-next.md](docs/plans/glm5-next.md), #1100).
 - `NVFP4` models run on the CPU and on Metal, with the scale their files hold
   beside every projection, one an expert on a routed layer (#1093).
+- A mixture-of-experts model streamed from disk remembers which experts were
+  used most, and the next start reads those first, in the background and behind
+  every read a token waits for. The file holds counts, never text;
+  `FRINK_EXPERT_PROFILE=0` turns it off and `reset` deletes it (#406).
+- The memory that holds streamed experts is locked, as far as the machine can
+  spare it, so it is not swapped out. `-lm mmap` turns that off (#406).
+- Before a streamed model runs, the load says how much of it is in memory, how
+  much is read from disk and how many experts fit (#406).
 - A `.scale` beside a weight of any other kind is applied as well, so older
   BitNet exports, which were refused, run (#1093).
+
+### Fixed
+
+- On Metal, an expert cache larger than the device's largest buffer was put in
+  host memory, from which the GPU copied every expert. It is now cut to what the
+  device holds, and the load says so (#406).
 
 ## [0.90.0] - 2026-12-30
 

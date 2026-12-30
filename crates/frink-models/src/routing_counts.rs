@@ -88,6 +88,34 @@ impl RoutingCounts {
             .collect()
     }
 
+    /// Tokens routed since load.
+    pub fn tokens(&self) -> u64 {
+        self.tokens.load(Ordering::Relaxed)
+    }
+
+    /// Starts expert `e`'s recent score where earlier runs left it: they
+    /// chose it for `selections` of `tokens` tokens. That is the score at
+    /// which so steady a use holds it, a fade taking an eighth of what
+    /// [`DECAY_TOKENS`] tokens have added to seven times as much, and no
+    /// more than the selections themselves would have given. From there it
+    /// fades like any other, so a text that uses other experts takes over
+    /// as soon as it would have in one long run. The totals, which are
+    /// this run's, do not move. Returns the score.
+    pub(crate) fn seed_recent(&self, e: usize, selections: u64, tokens: u64) -> u64 {
+        let Some(recent) = self.recent.get(e) else {
+            return 0;
+        };
+        let steady = u128::from(selections) * u128::from(7 * DECAY_TOKENS * SELECTION)
+            / u128::from(tokens.max(1));
+        let most = u128::from(selections) * u128::from(SELECTION);
+        // A selection a token is the most there can be.
+        let score = steady
+            .min(most)
+            .min(u128::from(7 * DECAY_TOKENS * SELECTION)) as u64;
+        recent.store(score, Ordering::Relaxed);
+        score
+    }
+
     /// Expert `e`'s faded score, comparable across layers of one model;
     /// 0 for an expert that does not exist.
     pub fn recent(&self, e: usize) -> u64 {
@@ -120,6 +148,30 @@ mod tests {
         }
         assert_eq!(c.recent(0), 0, "an unused expert never fades out");
         assert_eq!(c.recent(9), 0);
+    }
+
+    /// An expert seeded with a steady use has the score that use leads
+    /// to, one seen once has one selection's, and the totals stay zero.
+    ///
+    /// Sabotage: seed with `most` alone and the first is out by far.
+    #[test]
+    fn a_seeded_score_is_the_one_the_same_use_would_have_reached() {
+        let lived = RoutingCounts::new(4, 1);
+        for i in 0..DECAY_TOKENS * 100 {
+            lived.record(&[if i % 4 == 0 { 1 } else { 0 }]);
+        }
+        let seeded = RoutingCounts::new(4, 1);
+        for e in 0..2 {
+            let score = seeded.seed_recent(e, lived.totals()[e], lived.tokens());
+            assert_eq!(score, seeded.recent(e));
+            assert!(score.abs_diff(lived.recent(e)) < 32, "{e}: {score}");
+        }
+        assert_eq!(seeded.seed_recent(2, 1, 1), SELECTION);
+        assert_eq!(seeded.seed_recent(3, 0, 1600), 0);
+        assert_eq!(seeded.seed_recent(9, 5, 5), 0);
+        assert_eq!((seeded.totals(), seeded.tokens()), (vec![0; 4], 0));
+        let most = seeded.seed_recent(3, u64::MAX, 1);
+        assert_eq!(most, 7 * DECAY_TOKENS * SELECTION);
     }
 
     /// The clock is tokens: a batch's ids in one list fade as they do

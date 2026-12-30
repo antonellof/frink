@@ -6,7 +6,9 @@
 //! ([`place`]), and not when a file is opened: a file is opened more than
 //! once per load, for its metadata too. A streamed expert never comes
 //! here, so it is neither copied nor locked, as llama.cpp leaves its lazy
-//! tensors.
+//! tensors. The expert store's slots, where the ones in use are kept, are
+//! locked unless a mode without a lock is asked for
+//! ([`LoadMode::locks_expert_slots`]).
 //!
 //! Locking the file alone would miss the bytes the CPU computes from, so
 //! the packings of `weight_matrix::repack_cache` and the matrices widened
@@ -14,6 +16,7 @@
 
 use std::io;
 use std::ops::Range;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -80,6 +83,13 @@ impl LoadMode {
     fn locks(self) -> bool {
         matches!(self, Self::Mlock | Self::MmapMlock)
     }
+
+    /// Whether the slots of streamed experts are locked. Unasked too:
+    /// they are the cache of a model that does not fit, and swapped out
+    /// they cost the read they are there to save.
+    pub fn locks_expert_slots(self) -> bool {
+        self == Self::Auto || self.locks()
+    }
 }
 
 /// The bytes a loader keeps for a tensor at `range` of `file`: those, or a
@@ -131,31 +141,40 @@ pub fn locked_bytes() -> usize {
 /// Locks the pages under `bytes`. Dropping a mapping unlocks its pages.
 /// Returns whether the OS agreed; the first refusal is printed.
 pub(crate) fn lock(bytes: &[u8]) -> bool {
-    match os::lock(bytes) {
-        Ok(()) => {
-            LOCKED.fetch_add(bytes.len(), Ordering::Relaxed);
-            true
-        }
-        Err(e) => {
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "frink: warning: could not lock {} bytes of weights in RAM, after {}: {e}. \
-                     The model runs, and may be swapped out. Raise the limit (ulimit -l)",
-                    bytes.len(),
-                    locked_bytes()
-                );
-            }
-            false
-        }
+    let agreed = lock_at(NonNull::from(bytes).cast(), bytes.len());
+    if agreed {
+        LOCKED.fetch_add(bytes.len(), Ordering::Relaxed);
     }
+    agreed
+}
+
+/// [`lock`] for memory other threads may be writing, which nothing here
+/// reads. Not in [`locked_bytes`].
+pub(crate) fn lock_at(start: NonNull<u8>, len: usize) -> bool {
+    let Err(e) = os::lock(start.as_ptr() as usize, len) else {
+        return true;
+    };
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "frink: warning: could not lock {len} bytes of weights in RAM, after {}: {e}. \
+             The model runs, and may be swapped out. Raise the limit (ulimit -l)",
+            locked_bytes()
+        );
+    }
+    false
 }
 
 /// Undoes [`lock`] for heap memory about to be freed, which the allocator
 /// may keep.
 pub(crate) fn unlock(bytes: &[u8]) {
-    os::unlock(bytes);
+    unlock_at(NonNull::from(bytes).cast(), bytes.len());
     LOCKED.fetch_sub(bytes.len(), Ordering::Relaxed);
+}
+
+/// Undoes [`lock_at`].
+pub(crate) fn unlock_at(start: NonNull<u8>, len: usize) {
+    os::unlock(start.as_ptr() as usize, len);
 }
 
 #[cfg(unix)]
@@ -167,28 +186,26 @@ mod os {
         usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
     }
 
-    pub(super) fn lock(bytes: &[u8]) -> io::Result<()> {
-        if bytes.is_empty() {
+    pub(super) fn lock(start: usize, len: usize) -> io::Result<()> {
+        if len == 0 {
             return Ok(());
         }
-        let start = bytes.as_ptr() as usize;
         let from = start / page() * page();
-        // SAFETY: every page from `from` to the end of `bytes` holds some
-        // of them, so it is mapped. Locking changes no contents.
-        match unsafe { libc::mlock(from as *const _, start + bytes.len() - from) } {
+        // SAFETY: an address is all it takes: locking changes no contents,
+        // and pages that are not mapped are an error.
+        match unsafe { libc::mlock(from as *const _, start + len - from) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
         }
     }
 
-    /// Only the pages `bytes` fills: one at either end may hold bytes of
+    /// Only the pages the range fills: one at either end may hold bytes of
     /// another locked matrix.
-    pub(super) fn unlock(bytes: &[u8]) {
-        let start = bytes.as_ptr() as usize;
+    pub(super) fn unlock(start: usize, len: usize) {
         let from = start.div_ceil(page()) * page();
-        let to = (start + bytes.len()) / page() * page();
+        let to = (start + len) / page() * page();
         if from < to {
-            // SAFETY: whole pages inside `bytes`.
+            // SAFETY: as in `lock`, on whole pages inside the range.
             unsafe { libc::munlock(from as *const _, to - from) };
         }
     }
@@ -198,11 +215,11 @@ mod os {
 mod os {
     use std::io;
 
-    pub(super) fn lock(_: &[u8]) -> io::Result<()> {
+    pub(super) fn lock(_: usize, _: usize) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn unlock(_: &[u8]) {}
+    pub(super) fn unlock(_: usize, _: usize) {}
 }
 
 #[cfg(test)]
