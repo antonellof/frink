@@ -211,7 +211,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "dots3note",
         "a DSA indexer in front of an absorbed MLA (src/models/dots3note.cpp:2-3 \
          includes llama-kv-cache-dsa.h; its own header says it is deepseek32.cpp's \
-         indexer with step35.cpp's head-wise output gate). frink's DSA lives in the \
+         indexer with step35.cpp's head-wise output gate). frink's DSA lives in \
          GLM-5.2 engine and its MLA in frink_models::mla; this needs the pair plus \
          the gate",
     ),
@@ -266,8 +266,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "an MLA with a DSA lightning indexer (src/models/mistral-large4.cpp:25-33,239-305, \
          `glm-dsa`'s family), a per-head `s * log(pos + 1) + b` scale on Q (`:190-199,345`), \
          learned RoPE frequencies shared across layers (`:90`), NoPE layers by \
-         `rope_pattern` and cross-layer KV sharing (`:36-42`). frink's DSA lives in the \
-         GLM-5.2 engine, which has none of the rest",
+         `rope_pattern` and cross-layer KV sharing (`:36-42`). frink's DSA lives in \
+         `mla_dsa`, which has none of the rest",
     ),
     ArchProfile::dedicated(
         "metis16",

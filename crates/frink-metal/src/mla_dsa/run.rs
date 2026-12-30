@@ -15,7 +15,8 @@ use objc2_metal::{
 
 use super::{MlaDsaDevice, MlaDsaMetal};
 use crate::bind::At;
-use crate::elem::{encode_copy_cols, encode_vec_add};
+use crate::copy_cols::encode_copy_cols;
+use crate::elem::encode_vec_add;
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::LatentPass;

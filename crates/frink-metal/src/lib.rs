@@ -318,6 +318,8 @@ pub use dispatch::{
 };
 
 #[cfg(feature = "metal")]
+mod copy_cols;
+#[cfg(feature = "metal")]
 pub mod elem;
 
 #[cfg(feature = "metal")]

@@ -30,7 +30,7 @@ use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
 use crate::by_head::{encode_by_head, HeadSlots};
-use crate::elem::encode_copy_cols;
+use crate::copy_cols::encode_copy_cols;
 use crate::gdn_prefill::{cols_of, encode_gemm, raise, Enc};
 use crate::gpu::{
     mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, MetalError, MulMmSgLaunch,

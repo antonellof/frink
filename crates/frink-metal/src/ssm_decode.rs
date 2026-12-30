@@ -608,7 +608,7 @@ pub(crate) fn encode_mamba1<P: SsmProj>(
                 (bind::At::of(b.x_db), x_db_w),
                 (bind::At::of(buf), w.dt_rank),
             );
-            crate::elem::encode_copy_cols(encoder, device, from, to, w.dt_rank, rows)?;
+            crate::copy_cols::encode_copy_cols(encoder, device, from, to, w.dt_rank, rows)?;
             mrs.end_op(&[b.x_db], &[buf]);
             buf
         }

@@ -263,6 +263,17 @@ fn the_dedicated_device_runs_report_what_the_host_chooses() {
         assert!(want.iter().flatten().sum::<u64>() > 0, "{name}");
     }
 
+    let mut engine = common::glm_dsa::load("glm_dsa_topk").expect("loads");
+    let mut state = engine.new_state();
+    assert!(state.on_device());
+    assert_eq!(engine.expert_map().placement.device.as_str(), "metal");
+    let got = counts(&engine, &mut state);
+    engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
+    let mut state = engine.new_state();
+    assert!(!state.on_device());
+    assert_eq!(got, counts(&engine, &mut state), "glm_dsa_topk");
+    assert!(got.iter().flatten().sum::<u64>() > 0);
+
     // Counted whether or not somebody watches, resident and streamed.
     for budget in [None, Some(16 << 10)] {
         let name = "deepseek4_q8";
