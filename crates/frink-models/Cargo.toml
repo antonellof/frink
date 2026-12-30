@@ -46,6 +46,7 @@ rayon = { workspace = true }
 # a TLS stack, and a consumer that loads a local GGUF should not pay for
 # it.
 ureq = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 half = { workspace = true }
 # Image decoding for `mmproj::image` (multimodal step 5): PNG and JPEG,
 # whose bytes match libmtmd's Wuffs decoder exactly on every fixture
@@ -66,7 +67,7 @@ cuda = ["frink-moe/cuda", "frink-cuda/cuda"]
 rocm = ["frink-moe/rocm", "frink-cuda/rocm"]
 # The Hugging Face downloader. Optional because it drags a TLS stack in,
 # and a consumer that only loads a local GGUF should not pay for it.
-hub = ["dep:ureq"]
+hub = ["dep:ureq", "dep:sha2"]
 metal = ["frink-moe/metal", "frink-metal/metal"]
 # Decode matvecs for the kinds `frink-vulkan` has shaders for (#409).
 vulkan = ["frink-moe/vulkan", "frink-vulkan/vulkan"]

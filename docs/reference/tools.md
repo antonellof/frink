@@ -30,7 +30,7 @@ frink download Qwen/Qwen3-1.7B-GGUF:Q8_0 --local-dir models
 | Option | What it does | Default |
 |---|---|---|
 | REPO | The repository on Hugging Face, with `:QUANT` to choose a file | |
-| FILE | A file name, or a pattern with `*` | the only GGUF there |
+| FILE | A file with its folder, or a pattern with `*`, that names one model. Any part of a split model brings all of it | the only model there |
 | `--local-dir` DIR | Where to put it | `models` |
 
 ## inspect

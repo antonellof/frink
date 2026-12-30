@@ -53,6 +53,7 @@ are needed. By default Frink decides when it loads the model;
 frink download Qwen/Qwen3-1.7B-GGUF:Q8_0 --local-dir models
 ```
 
+A model that is published in several files, or in a folder, is one download.
 A download that was interrupted continues where it stopped. For a private or
 gated repository, set `HF_TOKEN`. `--offline` with `-hf` uses only what is
 already on the disk.

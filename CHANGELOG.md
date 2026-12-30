@@ -27,6 +27,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   resume, and the model is listed only when all of it is there (#1095).
 - `POST /admin/models/delete`, and a Delete button in a model's details in
   Studio, remove a model with all its parts. A model in use is refused (#1095).
+- `-hf`, `frink download` and `frink pull` bring models that are split into parts
+  or kept in a folder of the repo, whole or not at all, and `--offline` finds
+  them again (#1098).
 - Qwen4 (`qwen4exp`, Qwen4-35B-A3B and Qwen3.8-Flash-Next) runs on the CPU as
   a text model, on an engine of its own held to libllama on synthetic files. No
   real checkpoint has been run ([docs/plans/qwen4exp.md](docs/plans/qwen4exp.md),
@@ -43,6 +46,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   in the order of each host's ggml, and Metal has the matvec, few-row, GEMM,
   expert and embedding kernels. On CUDA, ROCm and Vulkan their products run on
   the host. `NVFP4` and PrismML's `PQ2_0` are still refused (#1093).
+
+### Changed
+
+- `-hf` picks a repo's model as llama.cpp does. The tag is a whole word (`:F16`
+  no longer takes a `BF16` file, nor `:Q4` a `Q4_K_M` one), no tag means
+  `Q4_K_M`, `Q4_K`, `Q8_0` and then the first model, and projectors and drafts
+  are never picked (#1098).
+- A `*` pattern in `frink download`, `POST /admin/download` and Studio looks in
+  folders too, and one that matches several models is refused with their names.
+  It used to take the first (#1098).
 
 ### Fixed
 

@@ -11,8 +11,11 @@
 //! Hugging Face publishes AAAA records that black-hole on some
 //! networks, `HF_TOKEN` for gated repos, `HF_ENDPOINT` for mirrors, and
 //! a byte range so an interrupted download resumes.
-use std::io::Write;
 use std::path::PathBuf;
+
+use frink_models::hub::fetch::{parts_of, Strays};
+use frink_models::hub::fetch_matching;
+use frink_models::hub::hf_ref::{Bar, HfRef};
 
 #[derive(clap::Args, Debug)]
 pub struct DownloadArgs {
@@ -26,59 +29,46 @@ pub struct DownloadArgs {
     /// one.
     pub repo: String,
 
-    /// File to fetch, or a glob. Defaults to the repo's single GGUF,
-    /// and says so rather than choosing when several match.
+    /// File to fetch, by its path in the repo, or a glob. Any part of a
+    /// split model brings all of them. Defaults to the repo's single model,
+    /// and names them rather than choosing when several match.
     #[arg(default_value = "*.gguf")]
     pub file: String,
 
-    /// Where to put it. `hf download` spells this the same way.
+    /// Where to put it. `hf download` spells this the same way. A model of
+    /// several files, or from a folder, gets a folder of its own there.
     #[arg(long = "local-dir", default_value = "models")]
     pub local_dir: PathBuf,
 }
 
 pub fn run(args: DownloadArgs) -> anyhow::Result<()> {
-    let mut last = std::time::Instant::now();
-    // Throttled: a fast link should spend its time on bytes, not on
-    // formatting a line nobody can read at 300 Hz.
-    let mut draw = move |done: u64, total: Option<u64>| {
-        if last.elapsed() < std::time::Duration::from_millis(200) {
-            return;
-        }
-        last = std::time::Instant::now();
-        let mib = done as f64 / 1024.0 / 1024.0;
-        match total {
-            Some(t) if t > 0 => {
-                print!(
-                    "\r  {mib:>9.1} MiB  {:5.1}%",
-                    (done as f64 / t as f64) * 100.0
-                )
-            }
-            _ => print!("\r  {mib:>9.1} MiB"),
-        }
-        let _ = std::io::stdout().flush();
-    };
-
     // `repo:QUANT` is resolved here rather than passed through, so the
-    // quant tag matches case-insensitively the way llama.cpp's does.
-    // An explicit `file` argument still wins: it is what the user typed.
-    let hf = frink_models::hub::HfRef::parse(&args.repo);
-    let (repo, file) = match (&hf.quant, args.file.as_str()) {
+    // quant tag means what it does with `-hf`. An explicit `file` argument
+    // still wins: it is what the user typed.
+    let hf = HfRef::parse(&args.repo);
+    let file = match (&hf.quant, args.file.as_str()) {
         (Some(_), "*.gguf") => {
-            let resolved = hf.resolve().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let resolved = hf.resolve().map_err(anyhow::Error::msg)?;
             println!("resolved {} to {resolved}", args.repo);
-            (hf.repo.clone(), resolved)
+            resolved
         }
-        _ => (hf.repo.clone(), args.file.clone()),
+        _ => args.file,
     };
-
-    let path =
-        frink_models::hub::fetch_to_dir_with_progress(&repo, &file, &args.local_dir, &mut draw)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    println!();
-    let gb = std::fs::metadata(&path)
-        .map(|m| m.len() as f64 / 1024.0 / 1024.0 / 1024.0)
-        .unwrap_or(0.0);
+    let path = fetch_matching(
+        &Bar::new(),
+        &hf.repo,
+        &file,
+        &args.local_dir,
+        Strays::Refuse,
+    )
+    .map_err(anyhow::Error::msg)?;
+    eprintln!();
+    let parts = parts_of(&path.to_string_lossy()).map_err(anyhow::Error::msg)?;
+    let bytes: u64 = parts
+        .iter()
+        .filter_map(|part| Some(std::fs::metadata(part).ok()?.len()))
+        .sum();
+    let gb = bytes as f64 / 1024.0 / 1024.0 / 1024.0;
     println!("saved {} ({gb:.2} GiB)", path.display());
     Ok(())
 }

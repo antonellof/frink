@@ -17,8 +17,8 @@ use axum::{
 };
 use frink_api::admin::{DeleteModelRequest, DeleteModelResponse};
 use frink_gguf::ShardName;
+use frink_models::hub::fetch::Origin;
 
-use super::download::Origin;
 use super::{discover, json_error, model_dirs};
 use crate::AppState;
 

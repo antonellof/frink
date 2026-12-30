@@ -1,10 +1,15 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+use std::sync::Mutex;
 
 use super::super::discover::discover;
 use super::super::test_files::{build_gguf, Kv, TempDir};
 use super::*;
 use crate::tasks::TaskRegistry;
+use frink_models::hub::fetch::{file_name, Destination, MAX_FILENAME_LEN};
+use frink_models::hub::HubFile;
 
 const REPO: &str = "owner/name-GGUF";
 const PARTS: [&str; 3] = [
@@ -58,9 +63,8 @@ impl Hub {
     }
 
     fn fetch_as(&self, task: &Task, repo: &str, file: &str, dir: &TempDir) -> Result<(), String> {
-        fetch_model(task, repo, file, &dir.0, &|path, from| {
-            self.open(path, from)
-        })
+        let open = |path: &str, from| self.open(path, from);
+        fetch_model(task, repo, file, &dir.0, Strays::Refuse, &open).map(drop)
     }
 }
 
@@ -223,14 +227,21 @@ fn the_progress_is_of_all_the_parts() {
     let task = task();
     let whole: u64 = hub.files.values().map(|f| f.len() as u64).sum();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    fetch_model(&task, REPO, PARTS[0], &dir.0, &|path, from| {
-        let file = hub.open(path, from)?;
-        let body = Noting(file.body, Arc::clone(&task), Arc::clone(&seen), whole);
-        Ok(HubFile {
-            body: Box::new(body),
-            ..file
-        })
-    })
+    fetch_model(
+        &*task,
+        REPO,
+        PARTS[0],
+        &dir.0,
+        Strays::Refuse,
+        &|path, from| {
+            let file = hub.open(path, from)?;
+            let body = Noting(file.body, Arc::clone(&task), Arc::clone(&seen), whole);
+            Ok(HubFile {
+                body: Box::new(body),
+                ..file
+            })
+        },
+    )
     .unwrap();
     // Each part is read once, and once more for its end.
     let [a, b, c] = PARTS.map(|p| hub.files[p].len() as u64);
@@ -284,13 +295,20 @@ fn a_cancel_stops_the_whole_model() {
     let dir = TempDir::new("cancel");
     let hub = Hub::split();
     let task = task();
-    let error = fetch_model(&task, REPO, PARTS[0], &dir.0, &|path, from| {
-        // While the first part is on its way.
-        if hub.asked.borrow().len() == 3 {
-            assert!(task.request_cancel());
-        }
-        hub.open(path, from)
-    })
+    let error = fetch_model(
+        &*task,
+        REPO,
+        PARTS[0],
+        &dir.0,
+        Strays::Refuse,
+        &|path, from| {
+            // While the first part is on its way.
+            if hub.asked.borrow().len() == 3 {
+                assert!(task.request_cancel());
+            }
+            hub.open(path, from)
+        },
+    )
     .unwrap_err();
     assert_eq!(error, "cancelled");
     assert_eq!(hub.asked.borrow().len(), 4);
@@ -398,12 +416,19 @@ fn one_destination_has_one_download() {
     let dir = TempDir::new("claims");
     let hub = Hub::with(&[("m.gguf", part(b'1'))]);
     let inner = RefCell::new(None);
-    fetch_model(&task(), REPO, "m.gguf", &dir.0, &|path, from| {
-        // Another repo's file of that name, while this one is written.
-        let second = hub.fetch_as(&task(), "other/repo", "m.gguf", &dir);
-        *inner.borrow_mut() = Some(second);
-        hub.open(path, from)
-    })
+    fetch_model(
+        &*task(),
+        REPO,
+        "m.gguf",
+        &dir.0,
+        Strays::Refuse,
+        &|path, from| {
+            // Another repo's file of that name, while this one is written.
+            let second = hub.fetch_as(&task(), "other/repo", "m.gguf", &dir);
+            *inner.borrow_mut() = Some(second);
+            hub.open(path, from)
+        },
+    )
     .unwrap();
     let error = inner.take().unwrap().unwrap_err();
     assert!(error.contains("already downloading"), "{error}");
