@@ -48,6 +48,7 @@ fn a_dedicated_engine_prices_thinking_like_the_decoder_path() {
         None,
         prompt.into(),
         &params,
+        None,
         |_| {},
     )
     .expect("engine path");
