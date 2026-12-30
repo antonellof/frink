@@ -11,13 +11,15 @@
 //! WordPiece does not add its own specials, or that CLS pooling means
 //! row zero.
 
+use frink_gguf::ShardedGguf;
 use thiserror::Error;
 
 use crate::bert_gguf_loader::{load_bert_encoder, read_bert_hparams, ENCODER_ARCHS};
 use crate::encoder::{EncodeError, PairSequence, TextEncoder};
 use crate::loader::LoadError;
-use crate::models::llama_embed::{self, LlamaEmbed};
+use crate::models::gemma_embedding2::{self, GemmaEmbedding2};
 use crate::models::t5encoder::{self, T5TextEncoder};
+use crate::models::{gemma_embedding, llama_embed};
 use crate::pooling::{l2_normalize, pool, PoolingType};
 use crate::rank_head::{load_rank_head, RankHead};
 use crate::tokenizer::{GgufWordPieceTokenizer, SpecialTokens, TokenizerLoadError};
@@ -52,20 +54,8 @@ const NOT_YET: &[(&str, &str)] = &[
     // checked against llama.cpp's own pooled embedding
     // (`tests/nomic_bert_graphs.rs`).
     // `llama-embed` was HERE until 2026-12-30: llama's layers with no
-    // head and no cache are `crate::models::llama_embed`.
-    // `t5encoder` was HERE until 2026-12-30: T5's encoder is
-    // `crate::models::t5encoder`.
-    (
-        "gemma-embedding",
-        "a decoder embedding path, not an encoder",
-    ),
-    // Landed upstream after the 2026-09-19 pin, read on 2026-10-28
-    // (`604cc430`).
-    (
-        "gemma-embedding2",
-        "Gemma-4's block run bidirectionally with symmetric SWA and per-layer embeddings \
-         (gemma-embedding2.cpp:4-8), not BERT's",
-    ),
+    // head and no cache are `crate::models::llama_embed`. So were
+    // `gemma-embedding`, `gemma-embedding2` and `t5encoder`.
     (
         "clef",
         "a decision head over qwen35's layers that emits one score per token \
@@ -92,12 +82,28 @@ const NOT_YET: &[(&str, &str)] = &[
     ),
 ];
 
+type LoadEncoder = fn(&ShardedGguf) -> Result<Box<dyn TextEncoder + Send + Sync>, LoadError>;
+
+/// The embedding models over a generating model's layers, or over its
+/// encoder. They read a text with that model's tokenizer and have no
+/// classification head.
+const HEADLESS_ARCHS: &[(&str, LoadEncoder)] = &[
+    (llama_embed::ARCH, |f| Ok(Box::new(llama_embed::load(f)?))),
+    (gemma_embedding::ARCH, |f| {
+        Ok(Box::new(gemma_embedding::load(f)?))
+    }),
+    (gemma_embedding2::ARCH, |f| {
+        Ok(Box::new(GemmaEmbedding2::load(f)?))
+    }),
+    (t5encoder::ARCH, |f| Ok(Box::new(T5TextEncoder::load(f)?))),
+];
+
 /// Every architecture [`EmbeddingModel::from_gguf_path`] loads.
 fn served_archs() -> impl Iterator<Item = &'static str> {
     ENCODER_ARCHS
         .iter()
         .map(|(arch, _)| *arch)
-        .chain([llama_embed::ARCH, t5encoder::ARCH])
+        .chain(HEADLESS_ARCHS.iter().map(|(arch, _)| *arch))
 }
 
 /// True when `general.architecture` names an encoder / embedding model
@@ -273,7 +279,7 @@ impl EmbeddingModel {
     /// Opens `path` and builds whichever embedding stack its
     /// `general.architecture` names, or refuses naming what is missing.
     pub fn from_gguf_path(path: impl AsRef<std::path::Path>) -> Result<Self, EmbedError> {
-        let file = frink_gguf::ShardedGguf::open(path.as_ref()).map_err(LoadError::from)?;
+        let file = ShardedGguf::open(path.as_ref()).map_err(LoadError::from)?;
         let arch = frink_gguf::TensorSource::metadata_str(&file, "general.architecture")
             .ok_or_else(|| LoadError::MissingHparam("general.architecture".into()))?
             .to_string();
@@ -289,14 +295,9 @@ impl EmbeddingModel {
         crate::refuse_flash_attn_off(&arch)
             .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
         let tokenizer = EmbedTokenizer::from_gguf(&file)?;
-        let headless: Option<Box<dyn TextEncoder + Send + Sync>> = match arch.as_str() {
-            llama_embed::ARCH => Some(Box::new(LlamaEmbed::load(&file)?)),
-            t5encoder::ARCH => Some(Box::new(T5TextEncoder::load(&file)?)),
-            _ => None,
-        };
-        if let Some(encoder) = headless {
+        if let Some((_, load)) = HEADLESS_ARCHS.iter().find(|(a, _)| *a == arch) {
             return Ok(Self {
-                encoder,
+                encoder: load(&file)?,
                 tokenizer,
                 rank_head: None,
                 arch,
@@ -441,6 +442,12 @@ impl EmbeddingModel {
     /// wants to pool differently (or not at all).
     pub fn hidden_states(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
         Ok(self.encoder.encode_tokens(&self.token_ids(text))?)
+    }
+
+    /// [`Self::hidden_states`]' rows pooled as `ty` says, and through what
+    /// the graph does to a pooled row.
+    pub fn pool(&self, hidden: &[f32], ty: PoolingType) -> Result<Vec<f32>, EmbedError> {
+        Ok(self.encoder.pool(hidden, ty)?)
     }
 
     /// The checkpoint's reranker classification head, or `None` for a

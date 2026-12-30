@@ -66,7 +66,10 @@ fn fixture() -> Gemma4Engine {
             .map(|il| if il < 6 { 512 } else { 768 })
             .collect(),
         n_heads: 4,
-        n_kv_heads: 1,
+        // More on the full layers, as the converter may write it.
+        n_kv_heads: (0..n_layer)
+            .map(|il| if (il + 1) % 3 == 0 { 2 } else { 1 })
+            .collect(),
         head_dim_full: 512,
         head_dim_swa: 256,
         rot_dim_full: 512,
@@ -85,7 +88,7 @@ fn fixture() -> Gemma4Engine {
     let layers = (0..n_layer)
         .map(|il| {
             let hd = hp.head_dim(il);
-            let kv = hp.n_kv_heads * hd;
+            let kv = hp.kv_heads(il) * hd;
             let q = hp.n_heads * hd;
             let ffn = hp.ffn_dim(il);
             let own = hp.has_kv(il);

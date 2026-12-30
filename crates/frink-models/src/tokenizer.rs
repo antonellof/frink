@@ -92,12 +92,20 @@ const ADD_BOS_PRE: &[&str] = &[
 /// unless the checkpoint's `pre` is one of [`ADD_BOS_PRE`]. Qwen2-MoE
 /// ships `bos_token_id=<|endoftext|>` but `add_bos=false` — always
 /// prepending that token poisons greedy decode.
+///
+/// Gemma 4's vocabulary always takes one, whatever the key says
+/// (`llama-vocab.cpp:3352-3358`).
 pub fn should_add_bos_token(file: &impl frink_gguf::TensorSource) -> bool {
+    let model = file.metadata_str("tokenizer.ggml.model").unwrap_or("");
+    let pre = file.metadata_str("tokenizer.ggml.pre").unwrap_or("");
+    // Both names are `LLAMA_VOCAB_PRE_TYPE_GEMMA4`.
+    let gemma4_pre = matches!(pre, "gemma4" | "granite-embed-multi-311m");
+    if model == "gemma4" || (model == "gpt2" && gemma4_pre) {
+        return true;
+    }
     if let Some(v) = file.metadata_bool("tokenizer.ggml.add_bos_token") {
         return v;
     }
-    let model = file.metadata_str("tokenizer.ggml.model").unwrap_or("");
-    let pre = file.metadata_str("tokenizer.ggml.pre").unwrap_or("");
     // llama.cpp: SPM/WPM default add_bos=true; BPE defaults false unless
     // its pre-tokenizer arm opts in. qwen2 leaves false.
     // `bert` is WPM, whose upstream arm sets add_bos AND add_sep true.
@@ -1730,6 +1738,21 @@ mod eog_tests {
                 !should_add_bos_token(&vocab_meta("gpt2", Some(pre), None)),
                 "llama.cpp leaves add_bos false for pre={pre}"
             );
+        }
+    }
+
+    /// llama.cpp overrides a false flag for the pre-tokenizer it calls
+    /// GEMMA4, under either of its names, and for no other.
+    #[test]
+    fn gemma4s_vocabulary_takes_bos_whatever_the_flag_says() {
+        for flag in [None, Some(false)] {
+            for (model, pre) in [
+                ("gemma4", None),
+                ("gpt2", Some("gemma4")),
+                ("gpt2", Some("granite-embed-multi-311m")),
+            ] {
+                assert!(should_add_bos_token(&vocab_meta(model, pre, flag)));
+            }
         }
     }
 

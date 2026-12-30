@@ -13,134 +13,34 @@
 //!   checkpoints it registers under this name (`conversion/llama.py`'s
 //!   `LlamaBidirectionalModel`). Flash attention casts K and V to f16, as
 //!   the decoder reads the text's own rows (`KvTypes::attention`).
-//! - **Pooling**: `{arch}.pooling_type`, every row without the key
-//!   (`llama-context.cpp:332-337`), by [`crate::pooling`].
+//! - **Pooling**: `{arch}.pooling_type`, by [`crate::pooling`].
 //!
-//! The weights load through `llama`'s own definition: the file is read
-//! under that name ([`as_llama`]), so there is no second copy of a table
-//! or of a loader.
+//! The file is read under `llama` ([`renamed`]).
 //!
 //! Evidence: `tests/llama_embed_graphs.rs`, against `t_embd` as
 //! `tools/llama_logits.c --embed` pools it, and `llama_embed_metal.rs`.
 
-use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
+use frink_gguf::{ShardedGguf, TensorSource};
 
 use crate::decoder::RowAttention;
-use crate::encoder::{EncodeError, TextEncoder};
+use crate::decoder_encoder::{renamed, DecoderEncoder};
 use crate::loader::LoadError;
-use crate::pooling::PoolingType;
-use crate::tokenizer::should_add_bos_token;
-use crate::{Decoder, ModelConfig};
+use crate::ModelConfig;
 
 /// `general.architecture`.
 pub const ARCH: &str = "llama-embed";
 
-/// `llama`'s decoder, run over a whole text at once.
-pub struct LlamaEmbed {
-    decoder: Decoder,
-    attention: RowAttention,
-    pooling: PoolingType,
-    n_ctx_train: usize,
-    /// What the vocabulary puts before and after a text
-    /// (`llama-vocab.cpp:4182-4219` for SentencePiece, the same for the
-    /// others): its BOS, its EOS, each when its flag is on.
-    bos: Option<u32>,
-    eos: Option<u32>,
-}
-
-/// `file` under the name `llama`: the same tensors, and each
-/// `llama-embed.*` key as the `llama.*` one. `attention.causal` stays
-/// out, since it belongs to this graph and not to the generating one,
-/// which refuses it.
-fn as_llama(file: &ShardedGguf) -> Result<ShardedGguf, LoadError> {
+pub(crate) fn load(file: &ShardedGguf) -> Result<DecoderEncoder, LoadError> {
+    // `attention.causal` belongs to this graph and not to the generating
+    // one, which refuses it.
     let llama = crate::capability::canonical_architecture(ARCH);
-    let mut keys = vec![(
-        "general.architecture".to_string(),
-        GgufValue::String(llama.to_string()),
-    )];
-    for key in file.metadata_keys() {
-        let own = key.strip_prefix(ARCH).and_then(|k| k.strip_prefix('.'));
-        if let (Some(suffix), Some(value)) = (own, file.metadata(key)) {
-            if suffix != "attention.causal" {
-                keys.push((format!("{llama}.{suffix}"), value.clone()));
-            }
-        }
-    }
-    Ok(file.view(|name| vec![name.to_string()], &keys)?)
-}
-
-impl LlamaEmbed {
-    pub(crate) fn load(file: &ShardedGguf) -> Result<Self, LoadError> {
-        let refuse = |why: String| LoadError::UnsupportedFeature(ARCH.to_string(), why);
-        let pooling = PoolingType::from_gguf(file, ARCH)
-            .map_err(|e| refuse(e.to_string()))?
-            .unwrap_or(PoolingType::None);
-        if pooling == PoolingType::Rank {
-            return Err(refuse(
-                "pooling type RANK: a classification head over llama's layers, which no \
-                 converter writes for it"
-                    .to_string(),
-            ));
-        }
-        let llama = as_llama(file)?;
-        let mut config = ModelConfig::from_gguf(&llama)?;
-        let n_ctx_train = file
-            .metadata_u64(&format!("{ARCH}.context_length"))
-            .ok_or_else(|| LoadError::MissingHparam(format!("{ARCH}.context_length")))?
-            as usize;
-        config.apply_runtime_context(n_ctx_train);
-        let causal = file.metadata_bool(&format!("{ARCH}.attention.causal"));
-        let id = |key: &str| file.metadata_u64(key).map(|v| v as u32);
-        // `llama-vocab.cpp:3138-3142`: Unigram ends a text with EOS
-        // unless told not to, and nothing else does.
-        let unigram = file.metadata_str("tokenizer.ggml.model") == Some("t5");
-        let add_eos = file
-            .metadata_bool("tokenizer.ggml.add_eos_token")
-            .unwrap_or(unigram);
-        Ok(Self {
-            decoder: Decoder::from_open_gguf(&llama, config, None)?,
-            attention: if causal.unwrap_or(true) {
-                RowAttention::Causal
-            } else {
-                RowAttention::NonCausal
-            },
-            pooling,
-            n_ctx_train,
-            bos: id("tokenizer.ggml.bos_token_id").filter(|_| should_add_bos_token(file)),
-            eos: id("tokenizer.ggml.eos_token_id").filter(|_| add_eos),
-        })
-    }
-}
-
-impl TextEncoder for LlamaEmbed {
-    fn n_embd(&self) -> usize {
-        self.decoder.config.hidden_dim
-    }
-
-    fn n_ctx_train(&self) -> usize {
-        self.n_ctx_train
-    }
-
-    fn pooling_type(&self) -> PoolingType {
-        self.pooling
-    }
-
-    fn wrap_special(&self, pieces: &[u32]) -> Vec<u32> {
-        let text = pieces.iter().copied();
-        self.bos.into_iter().chain(text).chain(self.eos).collect()
-    }
-
-    fn encode_on_worker(
-        &self,
-        tokens: &[u32],
-        segments: Option<&[u32]>,
-    ) -> Result<Vec<f32>, EncodeError> {
-        let vocab_size = self.decoder.config.vocab_size;
-        crate::encoder::check_text(tokens, segments, self.n_ctx_train, vocab_size)?;
-        let ids: Vec<usize> = tokens.iter().map(|&t| t as usize).collect();
-        self.decoder
-            .hidden_rows(&ids, self.attention)
-            .map(|rows| rows.concat())
-            .map_err(EncodeError::Decoder)
-    }
+    let view = renamed(file, ARCH, llama, |suffix, value| {
+        (suffix != "attention.causal").then(|| value.clone())
+    })?;
+    let config = ModelConfig::from_gguf(&view)?;
+    let attention = match file.metadata_bool(&format!("{ARCH}.attention.causal")) {
+        Some(false) => RowAttention::NonCausal,
+        _ => RowAttention::Causal,
+    };
+    DecoderEncoder::load(file, ARCH, &view, config, attention, Vec::new())
 }

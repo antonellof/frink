@@ -80,6 +80,17 @@ pub enum RowAttention {
     Causal,
     /// Every row of the batch (`llama_set_causal_attn(false)`).
     NonCausal,
+    /// Every row of the batch, and on a sliding layer those within half
+    /// its window on either side (`LLAMA_SWA_TYPE_SYMMETRIC`,
+    /// `llama-hparams.h:601-610`): Gemma's embedding models.
+    Symmetric,
+}
+
+/// The rows `[lo, hi)` of `rows` that row `row` sees through a symmetric
+/// window of `window`: `window / 2` on either side of it.
+pub(crate) fn symmetric_keys(row: usize, rows: usize, window: usize) -> std::ops::Range<usize> {
+    let half = window / 2;
+    row.saturating_sub(half)..(row + half + 1).min(rows)
 }
 
 /// How a model places embedding rows ([`Decoder::embedding_rows`]).
@@ -166,22 +177,28 @@ impl<'a> BatchRows<'a> {
     pub(crate) fn carries_streams(&self) -> bool {
         match self {
             Self::Tokens { .. } => false,
-            Self::Embd(e) => {
-                matches!(e.pos, EmbdPositions::Streams(_)) || e.attention == RowAttention::NonCausal
-            }
+            Self::Embd(e) => matches!(e.pos, EmbdPositions::Streams(_)) || self.non_causal(),
         }
     }
 
-    /// Whether every row sees every other row of the batch.
+    fn attention(&self) -> RowAttention {
+        match self {
+            Self::Tokens { .. } => RowAttention::Causal,
+            Self::Embd(e) => e.attention,
+        }
+    }
+
+    /// Whether a row sees the rows of the batch after it.
     pub(crate) fn non_causal(&self) -> bool {
-        matches!(self, Self::Embd(e) if e.attention == RowAttention::NonCausal)
+        self.attention() != RowAttention::Causal
     }
 
     /// The keys query `b` reads from a cache of `base` rows before the
     /// batch's: the first `base + b + 1` rows, or every row of the batch
     /// when it is non-causal, the window (`window`, the layer's for the
     /// query's position) stretched by the rows ahead of the query, which
-    /// `is_masked_swa` never hides. Returns `(seq_len, window)` for
+    /// a one-sided `is_masked_swa` never hides and a symmetric one does
+    /// ([`symmetric_keys`]). Returns `(seq_len, window)` for
     /// `causal_gqa_attention_row`, which reads the last `window` of the
     /// first `seq_len` rows. Chunked windows take no non-causal batch
     /// ([`Decoder::embd_rows`]).
@@ -191,11 +208,14 @@ impl<'a> BatchRows<'a> {
         base: usize,
         window: Option<usize>,
     ) -> (usize, Option<usize>) {
-        if self.non_causal() {
-            let ahead = self.len() - 1 - b;
-            (base + self.len(), window.map(|w| w + ahead))
-        } else {
-            (base + b + 1, window)
+        let rows = base + self.len();
+        match (self.attention(), window) {
+            (RowAttention::Causal, _) => (base + b + 1, window),
+            (RowAttention::Symmetric, Some(w)) => {
+                let keys = symmetric_keys(base + b, rows, w);
+                (keys.end, Some(keys.len()))
+            }
+            _ => (rows, window.map(|w| w + self.len() - 1 - b)),
         }
     }
 
@@ -246,14 +266,20 @@ impl<'a> BatchRows<'a> {
         }
     }
 
-    /// The batch's mask as Metal's per-layer attention takes it.
+    /// The keys `[lo, hi)` of [`Self::keys_for_query`] for every query of a
+    /// batch that sees ahead, as Metal's per-layer attention takes them.
     #[cfg(feature = "metal")]
-    pub(crate) fn metal_attention(&self) -> frink_metal::attn::BatchAttention {
-        if self.non_causal() {
-            frink_metal::attn::BatchAttention::NonCausal
-        } else {
-            frink_metal::attn::BatchAttention::Causal
+    pub(crate) fn metal_ranges(&self, base: usize, window: Option<usize>) -> Vec<(u32, u32)> {
+        if !self.non_causal() {
+            return Vec::new();
         }
+        (0..self.len())
+            .map(|b| {
+                let (end, window) = self.keys_for_query(b, base, window);
+                let start = window.map_or(0, |w| end.saturating_sub(w));
+                (start as u32, end as u32)
+            })
+            .collect()
     }
 
     pub(crate) fn rope_pos(&self, b: usize) -> RowPos {
@@ -422,7 +448,7 @@ impl Decoder {
     fn refuse_rows(&self, layout: RowLayout, attention: RowAttention) -> Result<(), String> {
         let c = &self.config;
         let mrope = layout == RowLayout::Mrope;
-        let non_causal = attention == RowAttention::NonCausal;
+        let non_causal = attention != RowAttention::Causal;
         let refused = [
             (c.adapter_switch.is_some(), "an adapter switch"),
             // A text-position row's graph scales token rows only (its
@@ -605,6 +631,20 @@ mod tests {
         assert_eq!(nc.keys_for_query(0, 5, Some(2)), (8, Some(4)));
         assert_eq!(nc.keys_for_query(2, 5, Some(2)), (8, Some(2)));
         assert_eq!(nc.keys_for_query(1, 5, None), (8, None));
+        #[cfg(feature = "metal")]
+        {
+            assert_eq!(nc.metal_ranges(5, None), [(0, 8), (0, 8), (0, 8)]);
+            assert_eq!(nc.metal_ranges(5, Some(4)), [(2, 8), (3, 8), (4, 8)]);
+        }
+        // Half of 3 is 1 on either side, as half of 2 is.
+        let s = rows(RowAttention::Symmetric);
+        assert!(s.non_causal() && s.carries_streams());
+        for window in [2, 3] {
+            let seen = [0, 1, 2].map(|b| s.keys_for_query(b, 5, Some(window)));
+            assert_eq!(seen, [(7, Some(3)), (8, Some(3)), (8, Some(2))]);
+        }
+        assert_eq!(s.keys_for_query(0, 0, Some(9)), (3, Some(3)));
+        assert_eq!(s.keys_for_query(0, 5, None), (8, None));
         let c = rows(RowAttention::Causal);
         assert!(!c.non_causal() && !c.carries_streams());
         assert_eq!(c.keys_for_query(0, 5, Some(2)), (6, Some(2)));

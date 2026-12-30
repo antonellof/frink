@@ -65,9 +65,19 @@ pub(crate) async fn require_api_key(
 fn for_guests(req: &Request<Body>) -> bool {
     use axum::http::Method;
     use frink_api::routes;
-    let asked = (req.method(), req.uri().path());
-    asked == (&Method::POST, routes::V1_CHAT_COMPLETIONS)
-        || asked == (&Method::GET, routes::V1_MODELS)
+    let (method, path) = (req.method(), req.uri().path());
+    if method == Method::GET {
+        return path == routes::V1_MODELS;
+    }
+    // Where it asks before a tool runs. That route has a check of its own.
+    let ask = routes::ADMIN_AGENT_ASK.split_once("{session_id}");
+    let is_ask = ask.is_some_and(|(b, a)| path.starts_with(b) && path.ends_with(a));
+    let model = [
+        routes::V1_CHAT_COMPLETIONS,
+        routes::V1_MESSAGES,
+        routes::V1_MESSAGES_COUNT_TOKENS,
+    ];
+    method == Method::POST && (is_ask || model.contains(&path))
 }
 
 struct Bucket {

@@ -130,9 +130,10 @@ These need their projector file and a CPU or Metal build. See
 | Jina Embeddings 2 and 3 | `jina-bert-v2`, `jina-bert-v3` |
 | NeoBERT, EuroBERT | `neo-bert`, `eurobert` |
 | llama-embed-nemotron | `llama-embed` |
+| EmbeddingGemma, EmbeddingGemma 2 | `gemma-embedding`, `gemma-embedding2` |
 | T5 encoders | `t5encoder` |
 
-The tokenizer can be WordPiece, Unigram (XLM-RoBERTa) or BPE.
+The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 ## Not supported
 

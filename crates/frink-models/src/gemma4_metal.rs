@@ -373,7 +373,8 @@ impl Gemma4Engine {
                 let cap = (pos + n).next_power_of_two();
                 for (il, m) in dev.kvs.iter_mut().enumerate() {
                     let mut grown =
-                        MetalKvBuffers::with_capacity(hp.n_kv_heads, hp.head_dim(il), cap).ok()?;
+                        MetalKvBuffers::with_capacity(hp.kv_heads(il), hp.head_dim(il), cap)
+                            .ok()?;
                     if m.seq_len > 0 {
                         let (k, v) = m.tokens_host(0, m.seq_len);
                         grown.upload_from_host(&k, &v, m.seq_len).ok()?;
@@ -394,7 +395,8 @@ impl Gemma4Engine {
         let mut kvs = Vec::with_capacity(n_own);
         for (il, c) in owners().enumerate() {
             let c = c.expect("checked above");
-            let mut m = MetalKvBuffers::with_capacity(hp.n_kv_heads, hp.head_dim(il), cap).ok()?;
+            let mut m =
+                MetalKvBuffers::with_capacity(hp.kv_heads(il), hp.head_dim(il), cap).ok()?;
             if pos > 0 {
                 m.upload_from_host(&c.k.to_f32_vec(), &c.v.to_f32_vec(), pos)
                     .ok()?;

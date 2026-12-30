@@ -110,7 +110,7 @@ fn gemma4_hparams_match_llama_cpps_derivation() {
     assert_eq!(hp.n_layer, 35, "E2B is the 35-layer case (gemma4.cpp:25)");
     assert_eq!(hp.hidden_dim, 1536);
     assert_eq!(hp.n_heads, 8);
-    assert_eq!(hp.n_kv_heads, 1);
+    assert!(hp.n_kv_heads.iter().all(|&n| n == 1));
 
     // gemma4.cpp:18-19 reads KEY_LENGTH_SWA / VALUE_LENGTH_SWA as
     // REQUIRED, and :39-41 asserts k == v on both pairs. The split is

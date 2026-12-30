@@ -5,7 +5,7 @@
 //! program itself ended. What can still escape is listed there.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +21,8 @@ const STDERR_BYTES: usize = 8 * 1024;
 /// What a program that has ended may still have in its pipe is read for so
 /// long. One it started may hold the pipe open for ever.
 const REST_WITHIN: Duration = Duration::from_secs(1);
+/// So much is read at a time of the file with its commands' groups.
+const STARTED_BYTES: u64 = 64 * 1024;
 /// A program that reads nothing for so long is stuck.
 const WRITE_WITHIN: Duration = Duration::from_secs(10);
 /// How often what still runs is looked for at the end.
@@ -36,6 +38,8 @@ pub(super) struct Process {
     stderr: Arc<Mutex<Vec<u8>>>,
     /// One line, or why there will be no more. Closed at the end of stdout.
     lines: mpsc::Receiver<Result<String, String>>,
+    /// Where the groups of its commands are written, and how far it was read.
+    started: Option<(PathBuf, u64)>,
 }
 
 impl Process {
@@ -45,6 +49,7 @@ impl Process {
         env: &[(OsString, OsString)],
         folder: &Path,
         line_bytes: usize,
+        started: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let mut child = Command::new(program)
             .args(args)
@@ -90,6 +95,7 @@ impl Process {
             stdin,
             stderr,
             lines,
+            started: started.map(|file| (file, 0)),
         })
     }
 
@@ -122,8 +128,30 @@ impl Process {
         }
     }
 
+    /// SIGINT, to the program and not to its commands.
+    pub(super) fn interrupt(&mut self) {
+        // There is a number until it was waited for, so it is its own.
+        let pid = self.child.id().and_then(|id| id.try_into().ok());
+        if let Some(pid) = pid {
+            // SAFETY: takes two integers and touches no memory of ours.
+            unsafe { libc::kill(pid, libc::SIGINT) };
+        }
+    }
+
+    /// Reads which groups its commands were given since the last time.
+    fn read_started(&mut self) {
+        let Some((file, at)) = &mut self.started else {
+            return;
+        };
+        let new = numbers(file, at).unwrap_or_default();
+        for pid in new {
+            self.told_of(pid);
+        }
+    }
+
     /// Looks for what the program has started. To be called now and then.
     pub(super) fn look(&mut self) {
+        self.read_started();
         if let Some(kin) = &mut self.kin {
             kin.look();
         }
@@ -136,6 +164,7 @@ impl Process {
         // One that has closed its stdout is about to end.
         let before = tokio::time::timeout(Duration::from_millis(200), self.child.wait());
         let before = before.await.ok().and_then(Result::ok);
+        self.read_started();
         if let Some(mut kin) = self.kin.take() {
             kin.signal(libc::SIGTERM);
             let gone = async {
@@ -168,10 +197,27 @@ impl Process {
 /// For a session that is lost without [`Process::end`].
 impl Drop for Process {
     fn drop(&mut self) {
+        self.read_started();
         if let Some(kin) = &mut self.kin {
             kin.signal(libc::SIGKILL);
         }
     }
+}
+
+/// The whole lines of `file` after its first `at` bytes that are a number.
+fn numbers(file: &Path, at: &mut u64) -> std::io::Result<Vec<libc::pid_t>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(file)?;
+    file.seek(SeekFrom::Start(*at))?;
+    let mut new = Vec::new();
+    file.take(STARTED_BYTES).read_to_end(&mut new)?;
+    let end = new.iter().rposition(|b| *b == b'\n').map(|i| i + 1);
+    // A line as long as that is none of ours, and is not waited for.
+    let full = new.len() as u64 == STARTED_BYTES;
+    let whole = end.unwrap_or(if full { new.len() } else { 0 });
+    *at += whole as u64;
+    let text = String::from_utf8_lossy(&new[..whole]);
+    Ok(text.lines().filter_map(|line| line.parse().ok()).collect())
 }
 
 /// The next line, `None` at the end. One of more than `most` bytes is an
@@ -203,6 +249,24 @@ async fn next_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_is_read_once_and_only_when_its_line_is_whole() {
+        use std::io::Write;
+        let file = crate::agent_sessions::tests::scratch("started").join("started");
+        let mut at = 0;
+        assert!(numbers(&file, &mut at).is_err());
+        let mut out = std::fs::File::create(&file).unwrap();
+        let mut then = |text: &str| {
+            out.write_all(text.as_bytes()).unwrap();
+            numbers(&file, &mut at).unwrap()
+        };
+        assert_eq!(then("12\n34"), [12]);
+        assert_eq!(then("5\nx\n-\n"), [345]);
+        assert!(then("").is_empty());
+        assert!(then(&"x".repeat(STARTED_BYTES as usize)).is_empty());
+        assert_eq!(then("\n7\n"), [7]);
+    }
 
     #[tokio::test]
     async fn lines_end_at_a_line_feed_and_a_long_one_is_an_error() {

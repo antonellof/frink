@@ -79,37 +79,6 @@ pub enum EncodeError {
     Pooling(#[from] PoolingError),
 }
 
-/// What an encoder without a token-type table and without a position table
-/// asks of its input.
-pub(crate) fn check_text(
-    tokens: &[u32],
-    segments: Option<&[u32]>,
-    n_ctx_train: usize,
-    vocab_size: usize,
-) -> Result<(), EncodeError> {
-    if tokens.is_empty() {
-        return Err(EncodeError::EmptySequence);
-    }
-    if tokens.len() > n_ctx_train {
-        return Err(EncodeError::PastContext {
-            got: tokens.len(),
-            max: n_ctx_train,
-        });
-    }
-    let mut segments = segments.unwrap_or_default().iter().enumerate();
-    if let Some((pos, &id)) = segments.find(|(_, &id)| id != 0) {
-        return Err(EncodeError::SegmentOutOfRange {
-            id,
-            pos,
-            n_segments: 1,
-        });
-    }
-    match tokens.iter().find(|&&t| t as usize >= vocab_size) {
-        Some(&id) => Err(EncodeError::TokenOutOfRange { id, vocab_size }),
-        None => Ok(()),
-    }
-}
-
 /// One two-segment encoder input: the token ids and, for each of them,
 /// which half of the pair it belongs to.
 ///
@@ -246,10 +215,21 @@ pub trait TextEncoder: Sync {
         self.encode(tokens, None)
     }
 
+    /// What the graph does to each row after pooling it: nothing, unless
+    /// the checkpoint has dense modules (`build_dense_out`).
+    fn after_pooling(&self, pooled: Vec<f32>) -> Vec<f32> {
+        pooled
+    }
+
+    /// `hidden` pooled as `ty` says, and through [`Self::after_pooling`].
+    fn pool(&self, hidden: &[f32], ty: PoolingType) -> Result<Vec<f32>, EncodeError> {
+        Ok(self.after_pooling(pool(hidden, self.n_embd(), ty)?))
+    }
+
     /// [`Self::encode_tokens`] followed by the checkpoint's own pooling.
     /// Not L2-normalized — see [`crate::pooling::pool`].
     fn embed_tokens(&self, tokens: &[u32]) -> Result<Vec<f32>, EncodeError> {
         let hidden = self.encode_tokens(tokens)?;
-        Ok(pool(&hidden, self.n_embd(), self.pooling_type())?)
+        self.pool(&hidden, self.pooling_type())
     }
 }

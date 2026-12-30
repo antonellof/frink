@@ -1,5 +1,6 @@
 //! Sessions with a program that speaks pi's protocol, and the routes.
 
+mod claude;
 mod http;
 
 use std::time::Duration;
@@ -20,6 +21,14 @@ pub(super) fn scratch(name: &str) -> PathBuf {
 /// Sessions over a scratch folder that holds `app`, the project, `home` and
 /// `bin`, with a `pi` of ours.
 pub(super) fn manager(name: &str, change: impl FnOnce(&mut Settings)) -> (AgentSessions, PathBuf) {
+    manager_at("127.0.0.1:8383".parse().unwrap(), name, change)
+}
+
+fn manager_at(
+    bound: SocketAddr,
+    name: &str,
+    change: impl FnOnce(&mut Settings),
+) -> (AgentSessions, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let root = scratch(name);
     for dir in ["app", "home", "bin"] {
@@ -48,12 +57,13 @@ pub(super) fn manager(name: &str, change: impl FnOnce(&mut Settings)) -> (AgentS
     };
     change(&mut settings);
     let sessions = AgentSessions::new(settings).unwrap();
-    sessions.set_bound("127.0.0.1:8383".parse().unwrap());
+    sessions.set_bound(bound);
     (sessions, root)
 }
 
 struct Rig {
-    sessions: AgentSessions,
+    agent: &'static str,
+    sessions: Arc<AgentSessions>,
     root: PathBuf,
 }
 
@@ -67,7 +77,11 @@ fn served() -> Served {
 
 fn rig(name: &str, change: impl FnOnce(&mut Settings)) -> Rig {
     let (sessions, root) = manager(name, change);
-    Rig { sessions, root }
+    Rig {
+        agent: "pi",
+        sessions: Arc::new(sessions),
+        root,
+    }
 }
 
 impl Rig {
@@ -77,7 +91,7 @@ impl Rig {
 
     async fn try_start(&self, text: &str) -> Result<AgentSession, No> {
         let ask = AgentStart {
-            agent: "pi".into(),
+            agent: self.agent.into(),
             folder: self.root.join("app").to_str().unwrap().into(),
             text: text.into(),
         };
@@ -216,7 +230,12 @@ async fn a_message_is_answered_and_the_session_goes_on_after_its_end() {
     rig.sessions.close().await;
 
     // Another server finds it again, with all its events.
-    let (events, Rig { sessions, root }) = (rig.events(&id), rig);
+    let events = rig.events(&id);
+    let Rig {
+        agent,
+        sessions,
+        root,
+    } = rig;
     drop(sessions);
     let settings = Settings {
         folders: vec![root.join("app")],
@@ -227,8 +246,12 @@ async fn a_message_is_answered_and_the_session_goes_on_after_its_end() {
         env: Vec::new(),
         bounds: Bounds::default(),
     };
-    let sessions = AgentSessions::new(settings).unwrap();
-    let rig = Rig { sessions, root };
+    let sessions = Arc::new(AgentSessions::new(settings).unwrap());
+    let rig = Rig {
+        agent,
+        sessions,
+        root,
+    };
     assert_eq!(rig.events(&id), events);
     assert_eq!(rig.sessions.view().sessions[0].title, "Say hello");
 }
@@ -562,7 +585,7 @@ async fn a_session_that_is_dropped_takes_its_commands_along() {
     let args = ["-c".to_string(), script];
     let env = [("PATH".into(), "/usr/bin:/bin".into())];
     let mut program =
-        process::Process::start(Path::new("/bin/sh"), &args, &env, &root, 100).unwrap();
+        process::Process::start(Path::new("/bin/sh"), &args, &env, &root, 100, None).unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     program.look();
     let child = std::fs::read_to_string(file).unwrap();
@@ -745,11 +768,15 @@ async fn what_cannot_run_is_refused_by_name() {
     for agent in ["codex", "../pi", "sh", ""] {
         assert_eq!(start(agent, 32_768).await.unwrap_err().kind, "agents_start");
     }
-    assert!(start("pi", 1_000)
-        .await
-        .unwrap_err()
-        .why
-        .contains("larger -c"));
+    let codex = start("codex", 32_768).await.unwrap_err().why;
+    assert!(codex.contains("frink start codex"), "{codex}");
+    let listed = rig.sessions.view().agents;
+    assert!(listed.iter().all(|agent| agent.id != "codex"));
+    for (agent, context) in [("pi", 1_000), ("claude", 16_384)] {
+        let small = start(agent, context).await.unwrap_err();
+        assert_eq!(small.kind, "agents_context");
+        assert!(small.why.contains("larger -c"), "{small:?}");
+    }
     std::fs::remove_file(rig.root.join("bin/pi")).unwrap();
     // A real one may be in /usr/bin, but hardly.
     let missing = start("pi", 32_768).await.unwrap_err();

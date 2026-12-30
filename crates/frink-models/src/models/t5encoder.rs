@@ -23,11 +23,10 @@ use frink_gguf::{ShardedGguf, TensorSource};
 
 use super::t5::load::{load_encoder, load_output, load_token_embd, read_hparams};
 use super::t5::{embed, EncoderContext, T5Encoder, T5Hparams};
+use crate::decoder_encoder::{read_pooling, TextInput};
 use crate::encoder::{EncodeError, TextEncoder};
-use crate::loader::required::refuse;
 use crate::loader::{assert_every_tensor_consumed, LoadError};
 use crate::pooling::PoolingType;
-use crate::text_specials::TextSpecials;
 
 /// `general.architecture`.
 pub const ARCH: &str = "t5encoder";
@@ -36,31 +35,21 @@ pub struct T5TextEncoder {
     hp: T5Hparams,
     tok_embd: WeightMatrix,
     encoder: T5Encoder,
-    specials: TextSpecials,
+    input: TextInput,
     pooling: PoolingType,
     causal: bool,
 }
 
 impl T5TextEncoder {
     pub(crate) fn load(file: &ShardedGguf) -> Result<Self, LoadError> {
-        let pooling = PoolingType::from_gguf(file, ARCH)
-            .map_err(|e| refuse(ARCH, e.to_string()))?
-            .unwrap_or(PoolingType::None);
-        if pooling == PoolingType::Rank {
-            return Err(refuse(
-                ARCH,
-                "pooling type RANK: a classification head, which t5encoder.cpp creates no \
-                 tensors for",
-            ));
-        }
         let hp = read_hparams(file, ARCH)?;
         // Created and never used upstream (`t5encoder.cpp:19`).
         load_output(file, &hp)?;
         let encoder = Self {
             tok_embd: load_token_embd(file, &hp)?,
             encoder: load_encoder(file, &hp)?,
-            specials: TextSpecials::from_gguf(file),
-            pooling,
+            input: TextInput::read(file, ARCH, hp.n_vocab)?,
+            pooling: read_pooling(file, ARCH)?,
             causal: file
                 .metadata_bool(&format!("{ARCH}.attention.causal"))
                 .unwrap_or(true),
@@ -77,7 +66,7 @@ impl TextEncoder for T5TextEncoder {
     }
 
     fn n_ctx_train(&self) -> usize {
-        self.hp.n_ctx_train
+        self.input.n_ctx_train()
     }
 
     fn pooling_type(&self) -> PoolingType {
@@ -85,7 +74,7 @@ impl TextEncoder for T5TextEncoder {
     }
 
     fn wrap_special(&self, pieces: &[u32]) -> Vec<u32> {
-        self.specials.text(pieces)
+        self.input.wrap(pieces)
     }
 
     fn encode_on_worker(
@@ -93,8 +82,8 @@ impl TextEncoder for T5TextEncoder {
         tokens: &[u32],
         segments: Option<&[u32]>,
     ) -> Result<Vec<f32>, EncodeError> {
-        crate::encoder::check_text(tokens, segments, self.hp.n_ctx_train, self.hp.n_vocab)?;
-        let x = embed(&self.tok_embd, tokens.iter().map(|&t| t as usize));
+        let ids = self.input.check(tokens, segments)?;
+        let x = embed(&self.tok_embd, ids.into_iter());
         let ctx = EncoderContext {
             causal: self.causal,
             // `-fa off` is refused for every embedding model.
