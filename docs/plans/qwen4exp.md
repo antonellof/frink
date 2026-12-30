@@ -276,9 +276,9 @@ between CI's x86 host and an Arm Mac. libllama, given the one or the other,
 answered three of the first six prompts with other tokens, one from the first
 step, and random changes of that size do the same. From CI's rows frink's CPU
 gave CI's tokens on all six, within 0.00023. So those three prompts were changed
-to ones that both hosts' rows answer alike, the logits within 0.021. Out of 12000
-tried for each, none for `qwen4exp_large` or `qwen4exp_large_b5` also stood six
-random changes of up to 0.0023: the ones taken stand five. An oracle on a third
+to ones that both hosts' rows answer alike, the logits within 0.021. Few prompts
+also stand random changes of up to 0.0023: the ones taken for `qwen4exp_large` and
+`qwen4exp_large_b5` stand five of the six tried. An oracle on a third
 kind of host may still give those two other tokens.
 
 A prompt with an image is not drafted for. The CLI refuses the pair, the server
