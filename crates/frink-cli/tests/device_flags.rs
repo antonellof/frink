@@ -63,41 +63,73 @@ fn quant_sensitivity_settles_on_the_host() {
     ]);
 }
 
+/// `frink run` on a dedicated engine's fixture, for twelve tokens.
+fn decode(fixture: &str, flags: &[&str]) -> Output {
+    let model = format!(
+        "{}/../frink-models/tests/fixtures/{fixture}.gguf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut args = vec!["-m", &model, "-p", "a", "-n", "12", "--temp", "0"];
+    args.push("--no-cnv");
+    args.extend(flags);
+    frink(&args)
+}
+
+fn answers(fixture: &str, flags: &[&str]) -> Vec<u8> {
+    let out = decode(fixture, flags);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{fixture} {flags:?}: {err}");
+    assert!(
+        !out.stdout.is_empty(),
+        "{fixture} {flags:?} printed nothing"
+    );
+    out.stdout
+}
+
+fn refuses(fixture: &str, flags: &[&str], why: &str) {
+    let out = decode(fixture, flags);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{fixture} {flags:?} ran");
+    assert!(err.contains(why), "{fixture} {flags:?}: {err}");
+}
+
 /// An engine with no device path refuses an offload asked for, and gives
 /// the same tokens with no flag as with `-ngl 0`, on every build: a GPU
 /// build's default offload must not reach it. With no flag, dropping the
 /// engine's `HostScope` sends its matvecs to the device.
 #[test]
 fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
-    for fixture in [
-        "deepseek4_mxfp4_tiny",
-        "nemochonk_mxfp4_tiny",
-        "qwen4exp_q8_tiny",
-    ] {
-        let model = format!(
-            "{}/../frink-models/tests/fixtures/{fixture}.gguf",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let run = |flags: &[&str]| {
-            let mut args = vec!["-m", &model, "-p", "a", "-n", "12", "--temp", "0"];
-            args.push("--no-cnv");
-            args.extend(flags);
-            frink(&args)
-        };
+    for fixture in ["deepseek4_mxfp4_tiny", "nemochonk_mxfp4_tiny"] {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
-            let out = run(flags);
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success(), "{fixture} {flags:?} ran");
-            assert!(err.contains("Pass -ngl 0"), "{fixture} {flags:?}: {err}");
+            refuses(fixture, flags, "Pass -ngl 0");
         }
-        let host = run(&["-ngl", "0"]);
-        assert!(
-            host.status.success(),
-            "{fixture}: {}",
-            String::from_utf8_lossy(&host.stderr)
-        );
-        assert!(!host.stdout.is_empty(), "{fixture} printed nothing");
-        let default = run(&[]);
-        assert_eq!(default.stdout, host.stdout, "{fixture}");
+        assert_eq!(answers(fixture, &[]), answers(fixture, &["-ngl", "0"]));
+    }
+}
+
+/// Qwen4 runs whole on Metal or whole on the host (#1086): an offload
+/// asked for is done or refused by what it lacks, and is never a run on
+/// the host. The fixture is F32: the host multiplies Q8_0 in integers,
+/// which on these small models is another answer than f32's.
+///
+/// Sabotage: drop `require_device` from `run_qwen4exp_infer`, and the f32
+/// cache runs.
+#[test]
+fn an_offload_of_qwen4_is_done_or_refused() {
+    let fixture = "qwen4exp_tiny";
+    let host = answers(fixture, &["-ngl", "0"]);
+    assert_eq!(answers(fixture, &[]), host);
+    assert_eq!(answers(fixture, &["-ctk", "f32", "-ctv", "f32"]), host);
+    if !cfg!(feature = "metal") {
+        for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
+            refuses(fixture, flags, "build with --features metal");
+        }
+        return;
+    }
+    refuses(fixture, &["-ngl", "1"], "PARTIAL");
+    let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
+    for ask in [&["-ngl", "all"][..], &["-ngl", "99"], &["-dev", "metal"]] {
+        assert_eq!(answers(fixture, ask), host, "{ask:?}");
+        refuses(fixture, &[ask, &f32_cache].concat(), "not f16");
     }
 }

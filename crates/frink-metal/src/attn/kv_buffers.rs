@@ -85,6 +85,45 @@ impl MetalKvBuffers {
 
     /// Allocate KV buffers with an explicit store dtype (tests / callers that
     /// bypass `FRINK_CTK`).
+    /// Room for `rows` more rows: a full f16 store is reallocated at
+    /// twice its size, or at what the rows need, and its rows copied
+    /// over through the shared mapping. Between command buffers only.
+    pub(crate) fn reserve(&mut self, rows: usize) -> Result<(), MetalError> {
+        let need = self.seq_len + rows;
+        if need <= self.capacity {
+            return Ok(());
+        }
+        if self.dtype != MetalKvDtype::F16 {
+            return Err(MetalError::Unsupported(
+                "growing a K/V store that is not f16",
+            ));
+        }
+        let mut grown = Self::with_capacity_dtype(
+            self.n_kv_heads,
+            self.head_dim,
+            need.max(self.capacity * 2),
+            self.dtype,
+        )?;
+        let bytes = self.seq_len * self.elems_per_token() * 2;
+        for (old, new) in [(&self.k, &grown.k), (&self.v, &grown.v)] {
+            // SAFETY: two distinct shared f16 stores; the old one holds
+            // `seq_len` rows (`bytes` bytes), the new one has room for
+            // more, and no command buffer is in flight.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    old.contents().as_ptr() as *const u8,
+                    new.contents().as_ptr() as *mut u8,
+                    bytes,
+                );
+            }
+        }
+        grown.seq_len = self.seq_len;
+        grown.host_rows_real = self.host_rows_real;
+        grown.host_owner = self.host_owner;
+        *self = grown;
+        Ok(())
+    }
+
     pub fn with_capacity_dtype(
         n_kv_heads: usize,
         head_dim: usize,

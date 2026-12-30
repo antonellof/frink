@@ -5,6 +5,7 @@ use super::*;
 /// MoE indexed simdgroup GEMM (`kernel_mul_mm_id_*`).
 pub fn mul_mm_id_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
     match kind {
+        "F32" => Some(("f32_mul_mm_id", 128, 32)),
         "Q4_K" => Some(("q4_k_mul_mm_id", 144, 256)),
         "Q8_0" => Some(("q8_0_mul_mm_id", 34, 32)),
         "Q4_0" => Some(("q4_0_mul_mm_id", 18, 32)),
@@ -24,6 +25,7 @@ pub fn mul_mm_id_f16_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
     mul_mm_id_meta(kind).map(|(base, bb, be)| {
         (
             match base {
+                "f32_mul_mm_id" => "f32_mul_mm_id_f16",
                 "q4_k_mul_mm_id" => "q4_k_mul_mm_id_f16",
                 "q8_0_mul_mm_id" => "q8_0_mul_mm_id_f16",
                 "q4_0_mul_mm_id" => "q4_0_mul_mm_id_f16",

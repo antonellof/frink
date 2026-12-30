@@ -338,6 +338,7 @@ pub fn launch_prefill_attn_block(
             sinks: None,
             window: window_u32(window),
             visible: visible.as_deref(),
+            blocks: None,
         },
     );
     encoder.endEncoding();
@@ -494,6 +495,7 @@ pub fn launch_gqa_prefill_host_masked(
         sinks: sinks_buf.as_deref(),
         window: window_u32(window),
         visible: None,
+        blocks: None,
     };
 
     let cmd_buf = shared

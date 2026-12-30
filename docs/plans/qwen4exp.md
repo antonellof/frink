@@ -5,8 +5,9 @@ Qwen4-35B-A3B and Qwen3.8-Flash-Next are one architecture. Read against
 `src/models/qwen4exp.cpp`, `delta-net-base.cpp`, `llama-graph.cpp` and
 `conversion/qwen4exp.py` at the pin (`447c7e64`).
 
-**State.** Step 1 of three: served as a text model on the host CPU, held to
-libllama on five synthetic fixtures. No real checkpoint has been run.
+**State.** Steps 1 and 2 of three: served as a text model on the host CPU and
+whole on Metal, held to libllama on five synthetic fixtures. No real checkpoint
+has been run, and no speed measured.
 
 ## What the graph needs
 
@@ -34,6 +35,61 @@ tokens in order and has no prefix reuse.
 **Tensors.** The converter writes `[down | inject]`, `[qkv | gate]` and
 `[beta | alpha]` as one tensor each; a file may have them apart. Both load.
 
+## On Metal
+
+`-ngl all` runs a request whole on the GPU (`frink_metal::qwen4exp`): a batch
+of up to 512 tokens, or one token, is one command buffer and one wait. The
+residual streams, the delta nets' state, K and V, the indexer's keys and the
+convolution's history stay on the device between batches. The engine and both
+executors share one order of layers (`graph.rs`, `BatchExec`).
+
+| Part | Kernels |
+|---|---|
+| Delta net, gated attention, dense and routed FFN | the prefill stack's own blocks (`gdn_prefill.rs`, `gdn_prefill_attn.rs`), called without its residual add. The output gate's activation is a parameter of `gdn_gated_norm` |
+| Stream norms, the convolution | `rms_norm_rows` with one gamma a stream, and Mamba's convolution with a dilation |
+| Block choice | `q4x_pool`, `q4x_score` and `q4x_top`; the attention kernel then reads the kept blocks and the unfinished one (`AttnMask::blocks`) |
+| Stream reduction and write, the n-gram gate, the last row | `q4x_low`, `q4x_reduce`, `q4x_write`, `q4x_match`, `q4x_take` |
+| F32 experts, which the fixtures have | `f32` entries of the `mul_mv_id` and `mul_mm_id` kernels |
+
+On the host: the token embedding's rows, the n-gram hash and its rows, which
+are read from the file one by one and are the reason a batch cannot be encoded
+before its tokens are known, and sampling.
+
+**Whole or refused.** An offload that was asked for (`-ngl` above 0, `-dev
+metal`) is refused by what is missing, and with no flag the run goes to the
+host and says why on stderr:
+
+- a K/V store that is not f16 (`-ctk f32`);
+- streamed experts (`FRINK_EXPERT_CACHE_BYTES`): the device run indexes a
+  layer's experts as one resident plane;
+- a matrix of a kind, or an expert count, without Metal kernels; a
+  convolution outside 2 to 8 taps; a head width the attention kernel has no
+  form for;
+- `-ngl` above 0 and below the block count, as for every model;
+- any other device, and a build without Metal.
+
+A batch that fails on the GPU stops the process with the error. It does not
+continue on the host, whose state is not the sequence's.
+
+**What a wide batch rounds.** Up to 8 rows a product is f32, and up to 16 where
+the few-row kernels take the matrix's width, which these fixtures' widths are
+not. Past that it is ggml-metal's GEMM, which stages both sides as half. Small random models carry that far: the delta net's state multiplies it,
+and the indexer turns it into another choice of blocks. So the same was
+measured on libllama's own Metal build at the pin, on an M5 Max, with the
+golden's tokens fed after a prompt of 230 in one batch and an f16 cache. Distance to the
+CPU golden, at the first token and over all 32 steps, in logits:
+
+| Fixture | libllama Metal: first, median, worst | frink Metal: first, median, worst |
+|---|---|---|
+| `qwen4exp_dense_long` | 0.039, 0.009, 0.13 | 0.040, 0.009, 0.13 |
+| `qwen4exp_long` | 0.10, 0.015, 0.10 | 0.11, 0.011, 0.62 |
+| `qwen4exp_merged_long` | 0.36, 0.62, 4.6 | 0.73, 0.58, 3.9 |
+
+On `qwen4exp_merged_long` libllama's CPU with an f16 cache is itself 4.9 from
+the golden, whose cache is f32, at its worst step. With every product in f32
+frink's Metal is within 5e-3 of all three goldens. Which of the two is nearer
+on a real file is not known.
+
 ## How it is held
 
 - `tests/qwen4exp_graphs.rs`: libllama's first token and 32-step greedy
@@ -47,6 +103,15 @@ tokens in order and has no prefix reuse.
   `.scale`, on the int-dot kernels, resident and streamed.
 - `models/qwen4exp/tests.rs`: every header upstream throws on, refused by
   its key; unit tests of each part beside its code.
+- `tests/qwen4exp_metal.rs`, in CI's Metal job: on the device, libllama's
+  greedy tokens and logits within 0.02 for the three F32 layouts and the MTP
+  file, from 6 tokens and from 230 in batches of 1, 7 and 8; the Q8_0 file
+  within 0.01 (the median step) of the host's f32 products in the same
+  batches; one batch of 230, and 227 then 3, on two layouts, by the median step
+  and at most two other greedy choices; one wait a batch; what is refused, by
+  name.
+- `frink_metal::qwen4exp`'s tests: each kernel, and each parameter added to
+  a shared one, against its scalar twin.
 - The oracle's `frink parity` on the five fixtures, and on four of them at
   100 tokens over f16 and f32 caches with flash attention.
 
@@ -80,14 +145,12 @@ heads of both signs, so none ties at 0 where the choice is cut.
   F32, as upstream.
 - FP8 weights (`F8_E4M3`), which `convert_hf_to_gguf.py` keeps from an
   FP8 checkpoint by default. frink has no FP8 kernels for any model.
-- On the command line and the server: any `-ngl` above 0 and `-dev`,
-  `--lora`, drafts, `--mmproj`, a `q8_0` cache or K and V of two types,
+- On the command line and the server: an offload Metal cannot do whole
+  ([above](#on-metal)), `--lora`, drafts, `--mmproj`, a `q8_0` cache or K and V of two types,
   RoPE overrides, and `FRINK_EXPERT_GATE_AHEAD=1`. One request at a time.
 
 ## Next
 
-2. Metal: the reduction and write of the streams, the delta net's sigmoid
-   gate, the block-sparse attention and the convolution have no kernels.
 3. The MTP block as a drafter, and images.
 
 A real file is needed before a speed or a quality claim. `frink parity -m

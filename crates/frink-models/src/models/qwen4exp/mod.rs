@@ -1,5 +1,6 @@
 //! `qwen4exp` (Qwen4-35B-A3B): `src/models/qwen4exp.cpp` at the pin
-//! (`447c7e64`), as a text model on its own engine, on the host CPU.
+//! (`447c7e64`), as a text model on its own engine, on the host CPU or
+//! whole on Metal ([`metal`]).
 //!
 //! The layers are Qwen3.5's (a gated delta net on most, full attention on
 //! the rest, routed experts beside a gated shared one), and three things
@@ -26,9 +27,13 @@ mod graph;
 mod hc;
 mod index;
 mod load;
+#[cfg(feature = "metal")]
+mod metal;
 mod ple;
 #[cfg(test)]
 mod tests;
+
+use std::sync::Arc;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
@@ -91,7 +96,7 @@ pub struct Rope {
     pub theta: f32,
     pub n_rot: usize,
     /// `None` when no band sits on the fourth stream.
-    pub divisors: Option<Vec<f32>>,
+    pub divisors: Option<Arc<[f32]>>,
 }
 
 /// A layer's token mixer.
@@ -127,6 +132,10 @@ pub struct Qwen4expEngine {
     pub kv_dtype: KvDtype,
     /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
     pub flash_attn: FlashAttn,
+    /// What the device run reads beside the weights, or why it cannot
+    /// take this file; built on first use.
+    #[cfg(feature = "metal")]
+    pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
 }
 
 /// One layer's history.
@@ -135,11 +144,24 @@ enum LayerState {
     Full(attend::LayerCache),
 }
 
-/// One sequence's history.
+/// One sequence's history. With `device` set the layers' is there, and
+/// `layers` is empty.
 pub struct Qwen4expState {
     n_past: usize,
     layers: Vec<LayerState>,
     ple: Option<ple::PleState>,
+    #[cfg(feature = "metal")]
+    device: Option<frink_metal::qwen4exp::Qwen4expDevice>,
+}
+
+impl Qwen4expState {
+    /// Whether the sequence runs on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 impl Qwen4expEngine {
@@ -175,6 +197,24 @@ impl Qwen4expEngine {
         self.weights.ple.as_ref().map(|p| p.table.rows_read())
     }
 
+    /// Refuses, by what is missing, an offload that was asked for and
+    /// that a sequence would not get. Ask after `kv_dtype` is set.
+    pub fn require_device(&self) -> Result<(), String> {
+        #[cfg(feature = "metal")]
+        let refusal = match frink_core::weight_matrix::metal_dense_enabled() {
+            true => self.device_refusal(),
+            false => Some("Metal is off in this process (FRINK_METAL=0, or no device)"),
+        };
+        #[cfg(not(feature = "metal"))]
+        let refusal = Some("this build has no Metal");
+        refusal.map_or(Ok(()), |why| {
+            Err(format!(
+                "-ngl: Qwen4 runs whole on Metal or on the CPU, and this run cannot be on Metal: \
+                 {why}. Pass -ngl 0"
+            ))
+        })
+    }
+
     fn output(&self) -> &WeightMatrix {
         self.weights
             .output
@@ -182,8 +222,8 @@ impl Qwen4expEngine {
             .unwrap_or(&self.weights.tok_embd)
     }
 
-    /// Resolves every kernel the engine will take, before the registry is
-    /// sealed. Call under a [`HostScope`]: the engine runs nowhere else.
+    /// Resolves every kernel the engine takes on the host, before the
+    /// registry is sealed. Call under a [`HostScope`].
     fn probe_kernels(&self) {
         if !reg::enabled() {
             return;
@@ -224,19 +264,21 @@ impl Engine for Qwen4expEngine {
     type State = Qwen4expState;
 
     fn new_state(&self) -> Qwen4expState {
-        Qwen4expState {
+        let mut state = Qwen4expState {
             n_past: 0,
-            layers: self
-                .weights
-                .layers
-                .iter()
-                .map(|l| match &l.mixer {
-                    Mixer::Linear(g) => LayerState::Linear(g.zero_state()),
-                    Mixer::Full(_) => LayerState::Full(attend::LayerCache::new(self.kv_dtype)),
-                })
-                .collect(),
+            layers: Vec::new(),
             ple: self.weights.ple.as_ref().map(|p| p.zero_state()),
+            #[cfg(feature = "metal")]
+            device: metal::new_device(self),
+        };
+        if !state.on_device() {
+            let layers = self.weights.layers.iter().map(|l| match &l.mixer {
+                Mixer::Linear(g) => LayerState::Linear(g.zero_state()),
+                Mixer::Full(_) => LayerState::Full(attend::LayerCache::new(self.kv_dtype)),
+            });
+            state.layers = layers.collect();
         }
+        state
     }
 
     fn vocab_size(&self) -> usize {

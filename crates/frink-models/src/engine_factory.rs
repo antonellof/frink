@@ -56,7 +56,7 @@ pub enum SelectedEngineKind {
     /// products beside indexed attention, latent experts; host only.
     Nemochonk,
     /// Qwen4 (`qwen4exp`): Qwen3.5's layers under gated residual
-    /// streams, block-sparse attention and an n-gram table; host only.
+    /// streams, block-sparse attention and an n-gram table; host or Metal.
     Qwen4exp,
 }
 
@@ -261,7 +261,17 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    is_deepseek4_arch(arch) || [NEMOCHONK_ARCH, QWEN4EXP_ARCH].contains(&arch)
+    is_deepseek4_arch(arch) || arch == NEMOCHONK_ARCH
+}
+
+/// The issue of an architecture whose engine runs on the CPU and on Metal
+/// alone, whole or not at all. An offload to another device, or in a
+/// build without Metal, is refused by name.
+pub fn metal_only_engine_issue(arch: &str) -> Option<&'static str> {
+    if is_inkling2_arch(arch) {
+        return Some("#693");
+    }
+    (arch == QWEN4EXP_ARCH).then_some("#1086")
 }
 
 fn is_gemma4_arch(arch: &str) -> bool {

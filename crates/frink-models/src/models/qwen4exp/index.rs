@@ -8,6 +8,8 @@
 //! positions of the block it is in, unless it finishes it: then the block
 //! is one more candidate and may be passed over like any other.
 
+use std::sync::Arc;
+
 use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::matmul::{rms_norm, rms_norm_per_head};
 use frink_core::weight_matrix::WeightMatrix;
@@ -25,8 +27,8 @@ pub struct Indexer {
     /// `indexer.k_proj`, `[dim, n_embd]`.
     pub wk: WeightMatrix,
     /// `indexer.q_norm` and `indexer.k_norm`, `[dim]`.
-    pub q_norm: Vec<f32>,
-    pub k_norm: Vec<f32>,
+    pub q_norm: Arc<[f32]>,
+    pub k_norm: Arc<[f32]>,
 }
 
 /// One layer's block keys.
@@ -140,8 +142,8 @@ mod tests {
             block: 2,
             wq: mat([vec![1.0; n], vec![0.0; n]].concat()),
             wk: mat(column(0).chain(column(1)).collect()),
-            q_norm: vec![1.0; 2],
-            k_norm: vec![1.0; 2],
+            q_norm: vec![1.0; 2].into(),
+            k_norm: vec![1.0; 2].into(),
         }
     }
 

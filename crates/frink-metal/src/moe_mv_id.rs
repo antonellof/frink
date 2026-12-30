@@ -17,6 +17,7 @@
 //! threadgroup memory the codebook formats (IQ4_NL, MXFP4, IQ4_XS)
 //! stage their values in and the K-quants ignore. The entries' buffer layout is the one
 //! `gpu::encode_moe_matvec_id` and `gpu::encode_moe_down_id` bind.
+//! F32 has a small body of its own ([`F32_ID_SRC`]).
 
 use crate::gpu::matvec_launch_meta;
 
@@ -85,10 +86,42 @@ kernel void PREFIX##_moe_down_id(                                           \
 /// simdgroups, as each kind's decode matvec runs.
 const TG_THREADS: usize = 64;
 
+/// Plain f32 experts: a dot a threadgroup, two simdgroups wide, for a file
+/// kept unquantized. Its decode matvec takes two rows and up to eight
+/// simdgroups, so the body here is its own.
+const F32_ID_SRC: &str = r#"
+inline void f32_id_impl(
+    device const uchar* weights, device const float* x, device float* out,
+    uint row_bytes, uint cols, uint n_rows,
+    uint row, uint tiisg, uint sgitg, threadgroup float* part
+) {
+    if (row >= n_rows) return;
+    device const float* w = (device const float*)(weights + (size_t)row * row_bytes);
+    float sum = 0.0f;
+    for (uint i = sgitg * 32u + tiisg; i < cols; i += 64u) {
+        sum += w[i] * x[i];
+    }
+    sum = simd_sum(sum);
+    if (tiisg == 0u) part[sgitg] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgitg == 0u && tiisg == 0u) out[row] = part[0] + part[1];
+}
+MOE_MV_ID_ENTRIES(f32, f32_id_impl)
+"#;
+
+fn f32_id_src() -> &'static str {
+    static SRC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SRC.get_or_init(|| {
+        let head = "#include <metal_stdlib>\nusing namespace metal;\n";
+        format!("{head}{MOE_MV_ID_MSL}{F32_ID_SRC}")
+    })
+}
+
 /// The kinds whose id kernels this module generates, the matvec
 /// translation unit that holds them, and their entry-point prefix.
 fn kind_entry(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
+        "F32" => Some((f32_id_src(), "f32")),
         "Q2_K" => Some((crate::q2_k::q2_k_matvec_src(), "q2_k")),
         "Q3_K" => Some((crate::q3_k::q3_k_matvec_src(), "q3_k")),
         "IQ4_NL" => Some((crate::codebook4::codebook4_matvec_src(), "iq4_nl")),
@@ -102,9 +135,9 @@ fn kind_entry(kind: &str) -> Option<(&'static str, &'static str)> {
 
 /// The kinds [`dispatch`] answers for.
 #[cfg(test)]
-pub(crate) const KINDS: [&str; 17] = [
-    "Q2_K", "Q3_K", "IQ4_NL", "MXFP4", "Q5_K", "Q6_K", "IQ4_XS", "IQ2_XXS", "IQ2_XS", "IQ2_S",
-    "IQ3_XXS", "IQ3_S", "IQ1_S", "IQ1_M", "Q4_1", "Q5_1", "TQ1_0",
+pub(crate) const KINDS: [&str; 18] = [
+    "F32", "Q2_K", "Q3_K", "IQ4_NL", "MXFP4", "Q5_K", "Q6_K", "IQ4_XS", "IQ2_XXS", "IQ2_XS",
+    "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ1_S", "IQ1_M", "Q4_1", "Q5_1", "TQ1_0",
 ];
 
 /// One generated id kernel's launch: source, entry point, rows per
@@ -114,6 +147,8 @@ pub(crate) fn dispatch(kind: &str, down: bool) -> Option<crate::gpu::MoeMatvecId
     let (kernel_src, prefix) = kind_entry(kind)?;
     let (_, _, _, _, rows_per_tg) = matvec_launch_meta(kind)?;
     let fn_name = match (prefix, down) {
+        ("f32", false) => "f32_moe_matvec_id",
+        ("f32", true) => "f32_moe_down_id",
         ("q2_k", false) => "q2_k_moe_matvec_id",
         ("q2_k", true) => "q2_k_moe_down_id",
         ("q3_k", false) => "q3_k_moe_matvec_id",

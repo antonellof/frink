@@ -1,0 +1,446 @@
+//! Each Qwen4 kernel, and each form of a shared kernel only this run
+//! takes, against its scalar twin: the engine's host body
+//! (`frink_models::models::qwen4exp`), restated here. Hardware tests,
+//! `#[ignore]`d: `cargo test -p frink-metal --features metal -- --ignored
+//! qwen4exp`.
+
+use std::sync::Arc;
+
+use super::kernels::{self, Blocks, Shape};
+use crate::attn::{AttnLane, AttnMask, KeptBlocks, MetalKvBuffers, MetalKvDtype};
+use crate::bind::testing::{buf, close, noise, read, run};
+use crate::bind::At;
+
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+fn rms_norm(x: &[f32], gamma: &[f32], eps: f32) -> Vec<f32> {
+    let ss: f32 = x.iter().map(|v| v * v).sum();
+    let scale = 1.0 / (ss / x.len() as f32 + eps).sqrt();
+    x.iter().zip(gamma).map(|(v, g)| v * scale * g).collect()
+}
+
+const SHAPE: Shape = Shape {
+    n: 3,
+    streams: 4,
+    d: 40,
+};
+
+#[test]
+#[ignore = "needs Metal"]
+fn the_low_rank_is_gated_and_the_write_weights_are_not() {
+    let (n, rank, rest) = (3, 10, 4);
+    let low = noise(n * (rank + rest), 1, 6.0);
+    let (mut mid, mut inject) = (Vec::new(), Vec::new());
+    for row in low.chunks_exact(rank + rest) {
+        mid.extend(row[..rank].iter().map(|v| v * 0.25 * sigmoid(v * 0.25)));
+        inject.extend(row[rank..].iter().map(|v| v * 0.25));
+    }
+    let mut got = (Vec::new(), Vec::new());
+    run(|enc, dev| {
+        let (l, m, i) = (
+            buf(dev, &low),
+            buf(dev, &vec![9.0; n * rank]),
+            buf(dev, &vec![9.0; n * rest]),
+        );
+        let (l, at_m, at_i) = (At::of(&l), At::of(&m), At::of(&i));
+        kernels::encode_low(enc, dev, l, at_m, at_i, n, (rank, rest), 0.25).unwrap();
+        got = (vec![m], vec![i]);
+    });
+    close(&read(&got.0[0], n * rank), &mid, 1e-6, "low rank");
+    close(&read(&got.1[0], n * rest), &inject, 1e-6, "write weights");
+}
+
+/// The reduction, and the write that follows it.
+#[test]
+#[ignore = "needs Metal"]
+fn streams_are_reduced_and_written_as_the_host_does() {
+    let s = SHAPE;
+    let x = noise(s.len(), 2, 2.0);
+    let gate = noise(s.len(), 3, 4.0);
+    let inject = noise(s.n * s.streams, 4, 3.0);
+    let mut cur = vec![0f32; s.n * s.d];
+    let mut after = x.clone();
+    for (i, v) in x.iter().enumerate() {
+        let (row, e) = (i / s.d, i % s.d);
+        cur[row / s.streams * s.d + e] += v * sigmoid(gate[i]) * 0.25;
+    }
+    for (i, v) in after.iter_mut().enumerate() {
+        let row = i / s.d;
+        *v += cur[row / s.streams * s.d + i % s.d] * 2.0 * sigmoid(inject[row]);
+    }
+    let mut got = Vec::new();
+    run(|enc, dev| {
+        let (xb, g, i) = (buf(dev, &x), buf(dev, &gate), buf(dev, &inject));
+        let out = buf(dev, &vec![9.0; s.n * s.d]);
+        kernels::encode_reduce(enc, dev, At::of(&xb), At::of(&g), At::of(&out), s).unwrap();
+        kernels::encode_write(enc, dev, At::of(&xb), At::of(&out), At::of(&i), s).unwrap();
+        got = vec![out, xb];
+    });
+    close(&read(&got[0], cur.len()), &cur, 2e-6, "reduced");
+    close(&read(&got[1], after.len()), &after, 2e-6, "written");
+}
+
+/// Every stream has a gamma of its own, taken again at the next token.
+#[test]
+#[ignore = "needs Metal"]
+fn each_stream_is_normed_by_its_own_gamma() {
+    let s = SHAPE;
+    let x = noise(s.len(), 5, 3.0);
+    let gamma = noise(s.streams * s.d, 6, 2.0);
+    let want: Vec<f32> = x
+        .chunks_exact(s.d)
+        .zip(gamma.chunks_exact(s.d).cycle())
+        .flat_map(|(x, g)| rms_norm(x, g, 1e-6))
+        .collect();
+    let mut got = Vec::new();
+    run(|enc, dev| {
+        let (xb, g) = (buf(dev, &x), buf(dev, &gamma));
+        let out = buf(dev, &vec![9.0; s.len()]);
+        let rows = s.n * s.streams;
+        crate::norm::encode_rms_norm_streams(enc, dev, &xb, &g, s.streams, &out, s.d, rows, 1e-6)
+            .unwrap();
+        got = vec![out];
+    });
+    close(&read(&got[0], want.len()), &want, 2e-6, "normed");
+}
+
+/// The gate is the signed root of the match, a half at zero, for a width
+/// past one simdgroup and one short of it.
+#[test]
+#[ignore = "needs Metal"]
+fn a_value_is_gated_by_the_match_of_each_stream() {
+    for d in [16usize, 100] {
+        let s = Shape { d, ..SHAPE };
+        let mut keys = noise(s.len(), 7, 2.0);
+        keys[..d].fill(0.0);
+        let queries = noise(s.len(), 8, 2.0);
+        let values = noise(s.n * d, 9, 1.0);
+        let mut want = Vec::new();
+        for (row, (k, q)) in keys
+            .chunks_exact(d)
+            .zip(queries.chunks_exact(d))
+            .enumerate()
+        {
+            let m = k.iter().zip(q).map(|(k, q)| k * q).sum::<f32>() / (d as f32).sqrt();
+            let sign = f32::from(m > 0.0) - f32::from(m < 0.0);
+            let g = sigmoid(sign * m.abs().max(1e-6).sqrt());
+            want.extend(values[row / s.streams * d..][..d].iter().map(|v| v * g));
+        }
+        assert_eq!(want[0], values[0] * 0.5);
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let b = [buf(dev, &keys), buf(dev, &queries), buf(dev, &values)];
+            let out = buf(dev, &vec![9.0; s.len()]);
+            let [k, q, v] = [&b[0], &b[1], &b[2]].map(|b| At::of(b));
+            kernels::encode_match(enc, dev, [k, q, v], At::of(&out), s).unwrap();
+            got = vec![out];
+        });
+        close(&read(&got[0], want.len()), &want, 2e-6, "gated");
+    }
+}
+
+/// Taps two tokens apart, fed in batches shorter and longer than the
+/// history they reach over.
+#[test]
+#[ignore = "needs Metal"]
+fn a_dilated_convolution_carries_its_history_across_batches() {
+    let (width, kernel, dilation, n) = (37usize, 3usize, 3usize, 17usize);
+    let x = noise(n * width, 10, 2.0);
+    let taps = noise(kernel * width, 11, 1.0);
+    let reach = (kernel - 1) * dilation;
+    let padded = [vec![0.0; reach * width], x.clone()].concat();
+    let want: Vec<f32> = (0..n * width)
+        .map(|i| {
+            let (t, c) = (i / width, i % width);
+            let sum: f32 = (0..kernel)
+                .map(|k| taps[c * kernel + k] * padded[(t + k * dilation) * width + c])
+                .sum();
+            sum * sigmoid(sum)
+        })
+        .collect();
+    let dev = &crate::gpu::shared_metal().unwrap().device;
+    let state = buf(dev, &vec![0.0; reach * width]);
+    let mut got = Vec::new();
+    let mut at = 0;
+    for rows in [1, 2, 9, 5] {
+        let mut out = Vec::new();
+        run(|enc, dev| {
+            let (xb, w) = (buf(dev, &x[at * width..][..rows * width]), buf(dev, &taps));
+            let o = buf(dev, &vec![9.0; rows * width]);
+            let conv = crate::gdn_head::ConvRows {
+                width,
+                d_conv: kernel,
+                dilation,
+                state: &state,
+                taps: &w,
+                bias: None,
+                x: (&xb, 0),
+                x_stride: width,
+                out: &o,
+                rows,
+            };
+            crate::gdn_head::encode_conv_silu_strided(enc, dev, conv).unwrap();
+            out = vec![o];
+        });
+        got.extend(read(&out[0], rows * width));
+        at += rows;
+    }
+    assert_eq!(at, n);
+    close(&got, &want, 3e-6, "convolved");
+    close(
+        &read(&state, reach * width),
+        &x[(n - reach) * width..],
+        0.0,
+        "history",
+    );
+}
+
+/// Qwen4's delta net gates its normed output by `sigmoid(z)`, Qwen3.5's by
+/// `silu(z)`.
+#[test]
+#[ignore = "needs Metal"]
+fn the_gated_norm_takes_either_gate() {
+    use crate::gdn::GateAct;
+    let (heads, hd) = (6usize, 40usize);
+    let (o, z) = (noise(heads * hd, 12, 2.0), noise(heads * hd, 13, 3.0));
+    let gamma = noise(hd, 14, 1.0);
+    for act in [GateAct::Silu, GateAct::Sigmoid] {
+        let want: Vec<f32> = o
+            .chunks_exact(hd)
+            .flat_map(|o| rms_norm(o, &gamma, 1e-6))
+            .zip(&z)
+            .map(|(y, &z)| match act {
+                GateAct::Silu => y * z * sigmoid(z),
+                GateAct::Sigmoid => y * sigmoid(z),
+            })
+            .collect();
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let (ob, zb, w) = (buf(dev, &o), buf(dev, &z), buf(dev, &gamma));
+            let y = buf(dev, &vec![9.0; heads * hd]);
+            crate::gdn::encode_gated_norm(enc, dev, heads, hd, 1e-6, act, &ob, &zb, &w, &y)
+                .unwrap();
+            got = vec![y];
+        });
+        close(&read(&got[0], want.len()), &want, 3e-6, "gated norm");
+    }
+}
+
+/// The host's choice: every finished block scored, the best kept, a tie
+/// to the lower, ascending.
+fn choose(q: &[f32], keys: &[f32], finished: usize, ix: Blocks) -> Vec<u32> {
+    let weight = 1.0 / (ix.dim as f32).sqrt();
+    let score = |b: usize| -> f32 {
+        let k = &keys[b * ix.dim..][..ix.dim];
+        q.chunks_exact(ix.dim)
+            .map(|q| q.iter().zip(k).map(|(q, k)| q * k).sum::<f32>().max(0.0) * weight)
+            .sum()
+    };
+    let scores: Vec<f32> = (0..finished).map(score).collect();
+    let mut ids: Vec<usize> = (0..finished).collect();
+    ids.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+    ids.truncate(ix.kept);
+    ids.sort_unstable();
+    ids.into_iter().map(|b| b as u32).collect()
+}
+
+/// Blocks chosen for a batch whose tokens finish different counts of
+/// them, more than the kernel has threads, with ties: every fifth key is
+/// repeated, a run of them scores zero, and keys are small integers so
+/// that equal scores are equal bits.
+#[test]
+#[ignore = "needs Metal"]
+fn the_best_blocks_are_kept_in_order_and_a_tie_keeps_the_lower() {
+    let ix = Blocks {
+        block: 4,
+        kept: 7,
+        heads: 2,
+        // A weight of 1/4, which rounds nothing.
+        dim: 16,
+    };
+    for (start, n) in [(29usize, 9usize), (1500, 40)] {
+        let total = (start + n) / ix.block;
+        let whole = |v: Vec<f32>| v.into_iter().map(f32::round).collect::<Vec<_>>();
+        let mut keys = whole(noise(total * ix.dim, 15, 3.0));
+        for b in (5..total).step_by(5) {
+            keys.copy_within((b - 5) * ix.dim..(b - 4) * ix.dim, b * ix.dim);
+        }
+        let mut q = whole(noise(n * ix.heads * ix.dim, 16, 3.0));
+        // A query no key answers: every score is 0.
+        let width = ix.heads * ix.dim;
+        q[(n - 1) * width..].fill(0.0);
+        let stride = total.next_power_of_two();
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let qb = buf(dev, &q);
+            let half: Vec<half::f16> = keys.iter().map(|&k| half::f16::from_f32(k)).collect();
+            let kb = crate::attn::upload_f16(dev, &half).unwrap();
+            let scores = buf(dev, &vec![f32::NAN; n * stride]);
+            let ids = buf(dev, &vec![0.0; n * ix.kept]);
+            let at = [&qb, &kb, &scores, &ids].map(|b| At::of(b));
+            let [q, k, s, i] = at;
+            kernels::encode_select(enc, dev, q, k, s, i, stride, n, start, ix).unwrap();
+            got = vec![ids];
+        });
+        let got: Vec<u32> = crate::host_copy::read(&got[0], n * ix.kept);
+        let mut chosen = 0;
+        for (t, got) in got.chunks_exact(ix.kept).enumerate() {
+            let finished = (start + t + 1) / ix.block;
+            if finished > ix.kept {
+                let want = choose(&q[t * width..][..width], &keys, finished, ix);
+                assert_eq!(got, want, "token {t} of {n} from {start}");
+                chosen += 1;
+            }
+        }
+        assert!(chosen > 0);
+    }
+}
+
+#[test]
+#[ignore = "needs Metal"]
+fn a_blocks_raw_keys_are_averaged() {
+    let ix = Blocks {
+        block: 4,
+        kept: 1,
+        heads: 1,
+        dim: 10,
+    };
+    let raw: Vec<half::f16> = noise(5 * 4 * 10, 17, 2.0)
+        .into_iter()
+        .map(half::f16::from_f32)
+        .collect();
+    let (first, blocks) = (2, 3);
+    let want: Vec<f32> = (0..blocks * ix.dim)
+        .map(|i| {
+            let (b, e) = (first + i / ix.dim, i % ix.dim);
+            let member = |m: usize| raw[(b * ix.block + m) * ix.dim + e].to_f32();
+            (0..ix.block).map(member).sum::<f32>() / ix.block as f32
+        })
+        .collect();
+    let mut got = Vec::new();
+    run(|enc, dev| {
+        let r = crate::attn::upload_f16(dev, &raw).unwrap();
+        let out = buf(dev, &vec![9.0; want.len()]);
+        kernels::encode_pool(enc, dev, At::of(&r), At::of(&out), blocks, first, ix).unwrap();
+        got = vec![out];
+    });
+    close(&read(&got[0], want.len()), &want, 1e-6, "pooled");
+}
+
+/// The attention reads the kept blocks and the unfinished one, and a
+/// token with no more finished blocks than it keeps reads everything. The
+/// store has grown twice by then, so its rows survive a growth too.
+#[test]
+#[ignore = "needs Metal"]
+fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
+    let (n_heads, n_kv, hd) = (4usize, 2usize, 32usize);
+    let (block, kept, prior, n) = (4usize, 2usize, 7usize, 8usize);
+    let rows = prior + n;
+    let half = |v: Vec<f32>| -> Vec<f32> {
+        let narrow = |v: f32| half::f16::from_f32(v).to_f32();
+        v.into_iter().map(narrow).collect()
+    };
+    let k = half(noise(rows * n_kv * hd, 18, 1.0));
+    let v = half(noise(rows * n_kv * hd, 19, 1.0));
+    let q = noise(n * n_heads * hd, 20, 1.0);
+    // Token `t` keeps blocks it has finished, never the first two.
+    let ids: Vec<u32> = (0..n)
+        .flat_map(|t| {
+            let last = ((prior + t + 1) / block) as u32;
+            [last.saturating_sub(3), last.saturating_sub(1)]
+        })
+        .collect();
+    let mut want = Vec::new();
+    for (t, q) in q.chunks_exact(n_heads * hd).enumerate() {
+        let seen = prior + t + 1;
+        let finished = seen / block;
+        let reads: Vec<usize> = if finished <= kept {
+            (0..seen).collect()
+        } else {
+            let of = |b: &u32| (*b as usize * block..(*b as usize + 1) * block).collect::<Vec<_>>();
+            let picked = ids[t * kept..][..kept].iter().flat_map(of);
+            picked.chain(finished * block..seen).collect()
+        };
+        for (h, q) in q.chunks_exact(hd).enumerate() {
+            let row =
+                |m: &[f32], p: usize| m[(p * n_kv + h * n_kv / n_heads) * hd..][..hd].to_vec();
+            let score = |p: &usize| {
+                let dot: f32 = row(&k, *p).iter().zip(q).map(|(a, b)| a * b).sum();
+                (dot / (hd as f32).sqrt()).exp()
+            };
+            let p: Vec<f32> = reads.iter().map(score).collect();
+            let total: f32 = p.iter().sum();
+            let mut out = vec![0f32; hd];
+            for (&at, p) in reads.iter().zip(&p) {
+                let v = row(&v, at);
+                out.iter_mut().zip(v).for_each(|(o, v)| *o += p / total * v);
+            }
+            want.extend(out);
+        }
+    }
+    let mut kv = MetalKvBuffers::with_capacity_dtype(n_kv, hd, 2, MetalKvDtype::F16).unwrap();
+    let width = n_kv * hd;
+    kv.upload_from_host(&k[..2 * width], &v[..2 * width], 2)
+        .unwrap();
+    for upto in [3, rows] {
+        let from = kv.seq_len;
+        kv.reserve(upto - from).unwrap();
+        assert!(kv.capacity() >= upto);
+        run(|enc, dev| {
+            let (kb, vb) = (
+                buf(dev, &k[from * width..upto * width]),
+                buf(dev, &v[from * width..upto * width]),
+            );
+            let count = ((upto - from) * width) as u32;
+            let at = (from * width) as u32;
+            crate::attn::encode_kv_store_append(enc, dev, &kb, &vb, &kv, at, count).unwrap();
+        });
+        kv.seq_len = upto;
+    }
+    kv.seq_len = prior;
+    let mut got = Vec::new();
+    run(|enc, dev| {
+        let qb = buf(dev, &q);
+        let idb = crate::host_copy::upload(dev, &ids).unwrap();
+        let out = buf(dev, &vec![9.0; q.len()]);
+        let mask = AttnMask {
+            blocks: Some(KeptBlocks {
+                ids: &idb,
+                kept: kept as u32,
+                block: block as u32,
+            }),
+            ..Default::default()
+        };
+        crate::attn::encode_gqa_prefill_with_kv(
+            enc,
+            &mut crate::mem_ranges::MemRanges::new(),
+            dev,
+            &qb,
+            &[AttnLane::whole(&kv, n)],
+            &out,
+            n_heads as u32,
+            n_kv as u32,
+            hd as u32,
+            None,
+            mask,
+        )
+        .unwrap();
+        got = vec![out];
+    });
+    close(&read(&got[0], want.len()), &want, 2e-5, "attention");
+}
+
+#[test]
+#[ignore = "needs Metal"]
+fn the_last_row_is_taken() {
+    let x: Arc<[f32]> = noise(5 * 300, 21, 1.0).into();
+    let mut got = Vec::new();
+    run(|enc, dev| {
+        let b = buf(dev, &x);
+        kernels::encode_take_last(enc, dev, At::of(&b), 5, 300).unwrap();
+        got = vec![b];
+    });
+    assert_eq!(read(&got[0], 300), x[4 * 300..]);
+}

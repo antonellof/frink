@@ -208,7 +208,8 @@ pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
     load_mla_engine_from_path, load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path,
-    select_engine_kind, EngineSelectError, SelectedEngineKind, ServedEngine,
+    metal_only_engine_issue, select_engine_kind, EngineSelectError, SelectedEngineKind,
+    ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use gguf_tokenizer::GgufTokenizer;

@@ -246,6 +246,16 @@ pub mod moe_slot_map;
 #[cfg(feature = "metal")]
 pub mod inkling;
 
+/// Qwen4 whole on the device: its streams, both recurrences, the sparse
+/// attention and the n-gram convolution in one command buffer and one
+/// wait a batch (#1086).
+#[cfg(feature = "metal")]
+pub mod qwen4exp;
+
+/// Argument binding for the model runs' own kernels.
+#[cfg(feature = "metal")]
+mod bind;
+
 #[cfg(feature = "metal")]
 pub use dispatch::{
     metal_encode_stats, metal_encode_stats_reset, metal_waits, metal_waits_on_this_thread,

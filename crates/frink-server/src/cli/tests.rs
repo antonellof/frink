@@ -539,7 +539,7 @@ fn the_slots_switch_and_spm_infill_parse_like_llama_server() {
     assert!(!server_args(&[]).spm_infill);
 }
 
-/// The Inkling 2 engine's device path is Metal's (#693). On a Metal
+/// Inkling 2's device path (#693) and Qwen4's (#1086) are Metal's. On a Metal
 /// build `-ngl all` and `-dev metal` are served; without Metal an explicit
 /// offload is refused, as `frink run` refuses it; `-dev` naming CUDA,
 /// ROCm or Vulkan is refused on every build; no ask or `-ngl 0` runs on
@@ -548,13 +548,13 @@ fn the_slots_switch_and_spm_infill_parse_like_llama_server() {
 /// Sabotage: make `refuse_offload_the_engine_cannot_do` return `Ok(())`
 /// first, and the refused cases go red.
 #[test]
-fn an_offload_the_inkling_engine_cannot_do_is_refused() {
+fn an_offload_a_metal_only_engine_cannot_do_is_refused() {
     let ask = |layers, device| OffloadAsk {
         layers,
         device,
         mmproj_offload: None,
     };
-    for arch in ["inkling2", "inkling2_loop"] {
+    for arch in ["inkling2", "inkling2_loop", frink_models::QWEN4EXP_ARCH] {
         for metal_build in [false, true] {
             let mut refused = vec![
                 ask(None, Some(OffloadDevice::Cuda)),
@@ -602,7 +602,6 @@ fn any_offload_of_a_host_only_engine_is_refused() {
         frink_models::DEEPSEEK4_ARCH,
         frink_models::DEEPSEEK41_ARCH,
         frink_models::NEMOCHONK_ARCH,
-        frink_models::QWEN4EXP_ARCH,
     ] {
         assert!(frink_models::is_host_only_arch(arch));
         refuses_every_offload(arch);

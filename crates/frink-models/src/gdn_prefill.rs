@@ -25,6 +25,21 @@ impl Gdn {
         rms_eps: f32,
         ffn: &LayerFfnParts<'a>,
     ) -> Option<frink_metal::gdn_prefill::PrefillGdnLayer<'a>> {
+        let layer = frink_metal::gdn_prefill::PrefillGdnLayer {
+            attn_norm,
+            block: self.prefill_block(rms_eps, WeightMatrix::mul_mm_sg_launch)?,
+            ffn: ffn.prefill_launches()?,
+        };
+        layer.is_supported().then_some(layer)
+    }
+
+    /// The block alone, its matrices as `launch` builds them. The caller
+    /// asks the block's own `is_supported`.
+    pub fn prefill_block<'a>(
+        &'a self,
+        rms_eps: f32,
+        launch: impl Fn(&'a WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'a>>,
+    ) -> Option<frink_metal::gdn_prefill::PrefillGdnBlock<'a>> {
         if !self.h.device_agrees(rms_eps) {
             return None;
         }
@@ -38,12 +53,12 @@ impl Gdn {
         let gates = match (f32_rows(beta), f32_rows(alpha)) {
             (Some(beta), Some(alpha)) => frink_metal::gdn_prefill::GateProj::F32 { beta, alpha },
             _ => frink_metal::gdn_prefill::GateProj::Gemm {
-                beta: beta.mul_mm_sg_launch()?,
-                alpha: alpha.mul_mm_sg_launch()?,
+                beta: launch(beta)?,
+                alpha: launch(alpha)?,
             },
         };
         let h = self.h;
-        let hidden = attn_norm.len();
+        let hidden = self.out_proj.rows();
         let (qkv_base, qkv_fold) = self.qkv.launch_parts();
         let (z_base, z_fold) = self.z_proj.launch_parts();
         let fold_x = match (qkv_fold, z_fold) {
@@ -56,7 +71,7 @@ impl Gdn {
             None => None,
             Some(f) => Some(f.metal_plan(h.value_dim())?),
         };
-        let layer = frink_metal::gdn_prefill::PrefillGdnLayer {
+        Some(frink_metal::gdn_prefill::PrefillGdnBlock {
             shape: frink_metal::gdn::DeltaShape {
                 n_k_heads: h.n_k_heads,
                 n_v_heads: h.n_v_heads,
@@ -72,21 +87,19 @@ impl Gdn {
                 head_dim: h.head_dim,
                 d_conv: h.d_conv,
             },
-            attn_norm,
             eps: rms_eps,
-            qkv: qkv_base.mul_mm_sg_launch()?,
-            z: z_base.mul_mm_sg_launch()?,
+            qkv: launch(qkv_base)?,
+            z: launch(z_base)?,
             fold_x,
             gates,
             conv1d: &self.conv1d,
             dt_bias: &self.dt_bias,
             a: &self.a,
             ssm_norm: &self.norm,
-            out_proj: out_base.mul_mm_sg_launch()?,
+            out_gate: h.out_gate.metal(),
+            out_proj: launch(out_base)?,
             fold_y,
-            ffn: ffn.prefill_launches()?,
-        };
-        layer.is_supported().then_some(layer)
+        })
     }
 }
 

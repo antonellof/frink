@@ -499,12 +499,14 @@ impl<'a> LayerFfnParts<'a> {
         };
         Some(frink_metal::gdn_prefill::PrefillFfn {
             norm: self.norm,
-            gate,
-            up,
-            down,
-            fold_x,
-            fold_act,
-            routed,
+            block: frink_metal::gdn_prefill::PrefillFfnBlock {
+                gate,
+                up,
+                down,
+                fold_x,
+                fold_act,
+                routed,
+            },
         })
     }
 

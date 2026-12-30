@@ -10,8 +10,8 @@ use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueu
 
 use crate::attn::MetalKvBuffers;
 use crate::gdn_prefill::{
-    encode_layer, encode_wo_tail, slot, Enc, PrefillAttnTail, PrefillFfn, PrefillGdnLayer,
-    PrefillGdnState, RunOptions,
+    encode_layer, encode_wo_tail, slot, stream_lens, Enc, PrefillAttnTail, PrefillFfn,
+    PrefillGdnLayer, PrefillGdnState, RunOptions,
 };
 use crate::gdn_prefill_attn::PrefillAttnLayer;
 use crate::gpu::{shared_metal, MatvecLaunch, MetalError};
@@ -58,7 +58,7 @@ impl PrefillRunLayer<'_, '_> {
             Self::Parallel(l, m, kv) => {
                 let n = l.attn_norm.len();
                 // The block reads the normed rows before any rotation.
-                l.fold_x.is_none()
+                l.block.fold_x.is_none()
                     && m.in_cols() == n
                     && m.out_rows() == n
                     && l.is_supported(kv, rows, start_pos)
@@ -171,69 +171,23 @@ pub unsafe fn launch_prefill_run_with_head(
     {
         return Err(MetalError::CommandFailed);
     }
-    let gdn = |f: fn(&PrefillGdnLayer<'_>) -> usize| {
-        layers
-            .iter()
-            .filter_map(|l| match l {
-                PrefillRunLayer::Gdn(g, _) => Some(f(g)),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0)
-            .max(1)
-            * rows
-    };
-    let attn = |f: &dyn Fn(&PrefillAttnLayer<'_>, &MetalKvBuffers) -> usize| {
-        layers
-            .iter()
-            .filter_map(|l| match l {
-                PrefillRunLayer::Attn(a, kv) | PrefillRunLayer::Parallel(a, _, kv) => {
-                    Some(f(a, kv))
-                }
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0)
-            .max(1)
-            * rows
-    };
-    let mut lens = [0usize; slot::COUNT];
-    lens[slot::H] = rows * hidden;
-    lens[slot::XN] = rows * hidden;
-    lens[slot::QKV] = gdn(|l| l.head.conv_dim());
-    lens[slot::Z] = gdn(|l| l.head.value_dim());
-    lens[slot::BETA_IN] = gdn(|l| l.head.n_v_heads);
-    lens[slot::ALPHA_IN] = lens[slot::BETA_IN];
-    lens[slot::BETA] = lens[slot::BETA_IN];
-    lens[slot::G] = lens[slot::BETA_IN];
-    lens[slot::CONV] = lens[slot::QKV];
-    lens[slot::O] = lens[slot::Z];
-    lens[slot::Y] = lens[slot::Z];
-    lens[slot::BRANCH] = head.map_or(1, |t| t.branch.len());
-    lens[slot::OUT] = rows * hidden;
-    let ffn_rows = layers
-        .iter()
-        .filter_map(|l| l.ffn().map(|f| f.gate.rows))
-        .chain(head.map(|t| t.ffn.gate.rows))
-        .max()
-        .unwrap_or(1);
-    lens[slot::GATE] = ffn_rows * rows;
-    lens[slot::UP] = lens[slot::GATE];
-    lens[slot::AQ] = attn(&|a, _| a.q.rows);
-    lens[slot::AQR] = attn(&|a, kv| a.n_heads * kv.head_dim);
-    lens[slot::AG] = lens[slot::AQR];
-    lens[slot::AATT] = lens[slot::AQR];
-    lens[slot::AK] = attn(&|_, kv| kv.elems_per_token());
-    lens[slot::AV] = lens[slot::AK];
-    let routed = layers
-        .iter()
-        .filter_map(|l| l.ffn())
-        .chain(head.map(|t| &t.ffn))
-        .any(|f| f.routed.is_some());
-    // Half the floats would hold the f16 copy; a whole width keeps the
-    // pool's sizes few.
-    lens[slot::XN16] = if routed { rows * hidden } else { 1 };
-    lens[slot::MOE_OUT] = lens[slot::XN16];
+    let mut lens = stream_lens(rows, hidden);
+    if let Some(t) = head {
+        lens[slot::BRANCH] = t.branch.len();
+        t.ffn.block.raise_lens(&mut lens, rows);
+    }
+    for l in layers.iter() {
+        if let Some(f) = l.ffn() {
+            f.block.raise_lens(&mut lens, rows);
+        }
+        match l {
+            PrefillRunLayer::Gdn(g, _) => g.block.raise_lens(&mut lens, rows),
+            PrefillRunLayer::Attn(a, kv) | PrefillRunLayer::Parallel(a, _, kv) => {
+                a.block.raise_lens(kv, &mut lens, rows)
+            }
+            _ => {}
+        }
+    }
     let ssm = layers
         .iter()
         .map(PrefillRunLayer::ssm_need)
@@ -295,7 +249,7 @@ pub unsafe fn launch_prefill_run_with_head(
             .computeCommandEncoder()
             .ok_or(MetalError::CommandFailed)?,
         spans: crate::kernel_timing::SpanClock::begin(device, 26 * (layers.len() + 1)),
-        cmd: &cmd_buf,
+        cmd: cmd_buf.clone(),
         residual_scale: opts.residual_scale,
     };
     let encoded = (|| {
@@ -311,7 +265,6 @@ pub unsafe fn launch_prefill_run_with_head(
                 &t.ffn,
                 t.eps,
                 branch,
-                None,
                 &sc,
                 rows,
             )?;
@@ -394,7 +347,7 @@ pub unsafe fn launch_prefill_run_with_head(
 /// The last row of the residual stream normed into `HEAD_X`, and
 /// `lm_head` of it into `LOGITS`.
 fn encode_output_head(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLDevice>>,
     o: &PrefillOutputHead<'_>,
     sc: &crate::scratch_pool::Scratch,
