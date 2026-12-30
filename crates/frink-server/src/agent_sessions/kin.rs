@@ -1,8 +1,8 @@
 //! The programs that an agent's program has started, so that they end with
 //! it.
 //!
-//! pi gives each command a session and a process group of its own, so its
-//! own group is not enough. Two things find the others: the program's word
+//! An agent gives each command a session and a process group of its own, so
+//! its own group is not enough. Two things find the others: the program's word
 //! for each group it makes ([`Kin::told`]), which also holds for a command
 //! that was over in a moment and left something behind, and a look at the
 //! process table twice a second, for groups made further down. A shell with
@@ -105,7 +105,7 @@ impl Kin {
         }
         let root_lives = all.iter().any(|one| self.is_root(one));
         let first = all.iter().find(|one| one.pid == pid);
-        // pi makes each a session. When the first is over, what it left is
+        // Each is a session. When the first is over, what it left is
         // still in it.
         let own_session = all
             .iter()

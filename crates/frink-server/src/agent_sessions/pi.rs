@@ -15,13 +15,13 @@
 //! extension. So only versions that were tried are accepted, and a tool
 //! that ran without a yes ends the session, once pi says that it ran.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::allowed::Allowed;
 use super::instructions;
-use super::protocol::{Heard, Opened, Opening, Protocol, Question, Wire};
+use super::protocol::{check_version, text_of, Heard, Opened, Opening, Protocol, Question, Wire};
 use crate::agents::{pi as shared, Launch, SessionFile};
 
 const GATE: &str = "frink-gate.ts";
@@ -109,9 +109,10 @@ pub(super) fn open(opening: &Opening) -> Result<Opened, String> {
             greeted: false,
             resume: None,
             ready: false,
-            asked: HashMap::new(),
-            allowed: HashMap::new(),
+            allowed: Allowed::default(),
         }),
+        calls: false,
+        runner: None,
     })
 }
 
@@ -133,11 +134,7 @@ struct Pi {
     greeted: bool,
     resume: Option<String>,
     ready: bool,
-    /// The tool call of each question that has no answer yet.
-    asked: HashMap<String, String>,
-    /// How many calls of each id may run, in this turn. A model may give two
-    /// calls one id, or none.
-    allowed: HashMap<String, usize>,
+    allowed: Allowed,
 }
 
 fn line(value: Value) -> Vec<Wire> {
@@ -154,9 +151,7 @@ impl Protocol for Pi {
     }
 
     fn answer(&mut self, key: &str, yes: bool) -> Vec<Wire> {
-        if let Some(call) = self.asked.remove(key).filter(|_| yes) {
-            *self.allowed.entry(call).or_default() += 1;
-        }
+        self.allowed.answer(key, yes);
         line(json!({"type": "extension_ui_response", "id": key, "confirmed": yes}))
     }
 
@@ -187,7 +182,8 @@ impl Protocol for Pi {
                 input: said["args"].clone(),
             }],
             "tool_execution_update" => {
-                self.may_run(&said)?;
+                let (call, tool) = (str_of(&said, "toolCallId"), str_of(&said, "toolName"));
+                self.allowed.may_run("pi", call, tool)?;
                 Vec::new()
             }
             "tool_execution_end" => {
@@ -197,14 +193,11 @@ impl Protocol for Pi {
                 // An error takes no yes away: it may be of a call that was
                 // refused, and another of the same id is still to run.
                 if !failed {
-                    self.may_run(&said)?;
-                    if let Some(left) = self.allowed.get_mut(call) {
-                        *left -= 1;
-                    }
+                    self.allowed.ran("pi", call, str_of(&said, "toolName"))?;
                 }
                 vec![Heard::ToolEnded {
                     call: call.into(),
-                    output: output(&said["result"]),
+                    output: text_of(&said["result"]["content"]),
                     failed,
                 }]
             }
@@ -216,9 +209,7 @@ impl Protocol for Pi {
                 str_of(&said, "errorMessage")
             ))],
             "agent_settled" => {
-                // A yes is for its turn. None of its calls runs any more.
-                self.asked.clear();
-                self.allowed.clear();
+                self.allowed.turn_is_over();
                 vec![Heard::TurnEnded {
                     stopped: said["aborted"] == true,
                 }]
@@ -234,18 +225,6 @@ impl Protocol for Pi {
 }
 
 impl Pi {
-    /// An error when a tool ran that nobody had allowed.
-    fn may_run(&self, said: &Value) -> Result<(), String> {
-        let allowed = self.allowed.get(str_of(said, "toolCallId"));
-        if allowed.is_some_and(|left| *left > 0) {
-            return Ok(());
-        }
-        Err(format!(
-            "pi ran the tool {:?} without waiting for an answer",
-            str_of(said, "toolName")
-        ))
-    }
-
     fn response(&mut self, said: &Value) -> Result<Vec<Heard>, String> {
         let failed = said["success"] != true;
         match str_of(said, "command") {
@@ -297,13 +276,14 @@ impl Pi {
                     return Err("pi asked a question that is not from our extension".into());
                 }
                 let (key, call) = (str_of(said, "id"), str_of(&asked, "call"));
-                self.asked.insert(key.into(), call.into());
+                self.allowed.asks(key, call);
                 Ok(vec![Heard::Asks(Question {
                     key: key.into(),
                     call: call.into(),
                     tool: str_of(&asked, "tool").into(),
                     input: asked["input"].clone(),
                     real: asked["real"].as_str().map(PathBuf::from),
+                    notes: Vec::new(),
                 })])
             }
             ("select" | "confirm" | "input" | "editor", ..) => {
@@ -329,14 +309,7 @@ impl Pi {
         if hello["nonce"] != self.nonce {
             return Err("pi reported in with another start's word".into());
         }
-        let version = str_of(&hello, "version");
-        if !TRIED.contains(&version) {
-            return Err(format!(
-                "this is pi {version:?}, and agent sessions were tried with {} only. Install \
-                 that one, or a newer frink",
-                TRIED.join(", ")
-            ));
-        }
+        check_version("pi", str_of(&hello, "version"), TRIED)?;
         if tools != wanted {
             return Err(format!(
                 "pi has the tools {tools:?} and not only {wanted:?}"
@@ -382,18 +355,6 @@ fn failure(message: &Value) -> Option<Heard> {
             str_of(message, "errorMessage")
         ))
     })
-}
-
-/// The text of a tool's result. A picture is named.
-fn output(result: &Value) -> String {
-    let parts = result["content"].as_array().into_iter().flatten();
-    let parts: Vec<_> = parts
-        .map(|part| match str_of(part, "type") {
-            "text" => str_of(part, "text").to_string(),
-            other => format!("[{other}]"),
-        })
-        .collect();
-    parts.join("\n")
 }
 
 #[cfg(test)]

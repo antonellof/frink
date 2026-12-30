@@ -1,8 +1,8 @@
 # Agent sessions
 
 The server can run a coding agent in a project's folder and pass its questions to a web
-page. This is what a page of Frink Studio will use; the page itself is not there yet, and
-the first agent is pi. To use an agent in a terminal, see [frink start](start.md).
+page. This is what a page of Frink Studio will use; the page itself is not there yet. The
+agents are Claude Code and pi. To use an agent in a terminal, see [frink start](start.md).
 
 It is off unless you name the folders:
 
@@ -69,7 +69,10 @@ a link that leaves it. There is no "always".
   marked.
 - An edit replaces the text that the question shows. If the file does not hold exactly that
   text, the edit is refused without a question and the agent is told to read the file again.
-  For a file outside the folder this is checked after your answer.
+  For a file outside the folder this is checked after your answer. An edit whose old text is
+  empty makes a new file.
+- A call that the agent's program finds wrong itself, such as one for a tool it does not
+  have, fails without a question. Nothing runs.
 - An answer is good once, for one question. If a path leads elsewhere by the time you say
   yes, the call does not run.
 - The answer is no after 10 minutes, after 30 seconds without a page on the session, when
@@ -92,7 +95,8 @@ started later may be, since the debugger can become its parent. Out of the serve
 - one that runs as another user, as with `sudo`,
 - one that something else starts for the command, such as `at`, `launchctl`, `systemd-run`
   or Docker,
-- what runs in the background when the server itself is killed at once (`SIGKILL`).
+- what runs in the background when the server itself is killed at once (`SIGKILL`). A command
+  in the foreground may go on to its end too. The agent then ends, since nobody answers it.
 
 A project you do not trust can
 
@@ -101,7 +105,8 @@ A project you do not trust can
 - have its own files read without a question, private ones in the folder included;
 - hold scripts that a harmless-looking command runs, such as `make` or `npm test`.
 
-It cannot bring its own extensions, tools, skills or settings: they are not loaded.
+It cannot bring its own extensions, plug-ins, hooks, MCP servers, tools, skills or settings:
+they are not loaded.
 
 ## What the agent gets
 
@@ -115,15 +120,63 @@ the session's folder, by the server. It must be a real file there, of text and o
 KiB. A link is not followed, and the history says so. Files in the folders above, and the
 one in the agent's own folder in your home, are not used.
 
-The agent's program is the one in the server's `PATH`. Your other settings of the agent, in
-your home folder, still apply. pi's `APPEND_SYSTEM.md` does only when the project has no
-file of the above.
+The agent's program is the one in the server's `PATH`. What it loads of your own settings
+differs, see [Claude Code](#claude-code) and [pi](#pi).
 
 With `FRINK_API_KEY` set, the agent does not get the key. It gets a word of its own that
-opens `POST /v1/chat/completions` and `GET /v1/models`, until its program ends. The highest
+opens the model's routes (`POST /v1/chat/completions`, `POST /v1/messages`,
+`POST /v1/messages/count_tokens`, `GET /v1/models`) and the one on which it asks, until its
+program ends. The highest
 `priority` it may ask for is the lowest limit in `FRINK_API_KEY_MAX_PRIORITY`, or 0.
 
-pi runs with
+### Claude Code
+
+It runs with
+
+```
+--bare --print --input-format stream-json --output-format stream-json --verbose
+--include-partial-messages --setting-sources= --settings FILE --strict-mcp-config
+--mcp-config FILE --permission-prompt-tool mcp__frink__approve --permission-mode manual
+--tools Bash,Edit,Read --disable-slash-commands --no-chrome
+```
+
+and settings of ours that turn hooks off and have it ask before every tool, reads included.
+It asks this server, by calling a tool of the MCP server at
+`POST /admin/agents/sessions/{session_id}/ask`, and the rules above decide. That route takes
+no answers. It is open to a request with the word that this run of the program has in a
+file, and closed to every web page.
+
+- **Your own Claude Code settings do not apply**, and neither do the project's: settings
+  files, permission rules, hooks, MCP servers, plug-ins, skills, commands, subagents and
+  memory. It uses no login of yours and keeps its conversations in the session's folder, not
+  in `~/.claude`. The settings that an administrator has put on the machine still apply, and
+  nothing here turns them off.
+- It is told to send no telemetry, error reports or feedback and to look for no updates, and
+  it has no tool for the web. The model it uses is this server's.
+- A command runs in `bash` with the variables listed above and `GIT_EDITOR=true`, without
+  your aliases and shell functions, and always starts in the session's folder. Claude Code
+  does run your shell's own startup files (`~/.zshenv`, `~/.zshrc` or `~/.bashrc`) around a
+  command that you allowed. What they set does not reach the command.
+- An `@name` in a message is not replaced by the file, and a message that starts with `/` is
+  for the model like any other.
+- A stop ends the program as well. The next message starts it again, in the same
+  conversation.
+- It writes a log of its connection to the server in its usual cache folder in your home
+  (`~/Library/Caches/claude-cli-nodejs` on macOS). No message or command is in it.
+
+The model needs a context of more than 24,000 tokens (`-c 32768`, say). With less, Claude
+Code makes a summary of the conversation before every answer, so the session is refused.
+
+It connects before the first message is sent, and says its version then. Only 2.1.358 is
+accepted, the version this was tried with. Another one is refused by name. At the start of
+each turn it reports its folder, tools, MCP servers, plug-ins and permission mode, and the
+session ends if one of them is not as above. It also ends when Claude Code reports that a
+tool ran which had no yes, which is a check after the fact.
+
+### pi
+
+Your settings of pi in your home folder still apply. Its `APPEND_SYSTEM.md` does only when
+the project has no file of the above. It runs with
 
 ```
 --mode rpc --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates
@@ -146,12 +199,15 @@ Only pi 1.10.0 is accepted, the version this was tried with. Another one is refu
 | Route | What it does |
 |---|---|
 | `GET /admin/agents/sessions` | The named folders, the agents, and the sessions, newest first |
-| `POST /admin/agents/sessions` `{"agent":"pi","folder":"/…","text":"…"}` | Starts a session with a first message |
+| `POST /admin/agents/sessions` `{"agent":"claude","folder":"/…","text":"…"}` | Starts a session with a first message |
 | `GET /admin/agents/sessions/{session_id}/events` | Its history, then what is added, as server-sent events. `?after=N` or `Last-Event-ID` continues after event N |
 | `POST /admin/agents/sessions/{session_id}/message` `{"text":"…"}` | The next message. It starts the program again if it has ended, in the same conversation |
 | `POST /admin/agents/sessions/{session_id}/answer` `{"ask":"…","yes":true}` | Answers the question with that `id` |
 | `POST /admin/agents/sessions/{session_id}/stop` | Ends the turn, with open questions answered no. A second stop, or one between turns, ends the program |
 | `POST /admin/agents/sessions/{session_id}/delete` | Deletes a session whose program has ended |
+| `POST /admin/agents/sessions/{session_id}/ask` | For the agent's program, not for a page: where [Claude Code](#claude-code) asks before a tool runs |
+
+The `agent` is `claude` or `pi`.
 
 An event has a number `n`, a time `at` in milliseconds, and a `type`:
 
@@ -165,6 +221,9 @@ An event has a number `n`, a time `at` in milliseconds, and a `type`:
 | `answered` | `ask`, `yes`, `by`: `user`, `timeout`, `no_page`, `stopped` or `ended` |
 | `turn_ended` | `stopped` |
 | `ended` | `reason`, `code`, `stderr` |
+
+`tool` is `bash`, `read`, `edit` or `write` for every agent, with the same `input`. Another
+name is one that the agent's program does not have.
 
 What an agent says is not checked by anyone. A page must show it as text, never as HTML.
 

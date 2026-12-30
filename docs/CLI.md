@@ -1348,7 +1348,8 @@ only and prints a link with a secret to its terminal.
 The code is `frink_server::agent_sessions`. An agent is one implementation of
 its `Protocol` trait, in its own file, that turns lines into events and holds no
 process and no clock; which calls need an answer, the deadlines and the bounds
-are the same for all.
+are the same for all. One that asks over HTTP, as Claude Code does, comes in by
+`agent_sessions::mcp`.
 
 ### LoRA adapters
 

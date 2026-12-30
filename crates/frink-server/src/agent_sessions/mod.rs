@@ -11,21 +11,26 @@
 //! * [`env`]: what a program inherits.
 //! * [`ask`]: which tool calls wait for a yes, and [`show`], what the card
 //!   says of them.
+//! * [`allowed`]: that a tool which ran had a yes.
+//! * [`mcp`]: the way in for a program that asks over HTTP.
 //! * [`run`]: whose answer it is, and that everything else is a no.
 //! * [`instructions`]: what of the folder the model is given unasked.
 //! * [`kin`]: that what a program started ends with it.
 //!
 //! None of it is a sandbox. A command that was allowed runs as the user.
 
+mod allowed;
 mod ask;
 mod at_signal;
 mod bounds;
+mod claude;
 mod env;
 mod folders;
 mod guard;
 mod history;
 mod instructions;
 mod kin;
+mod mcp;
 mod pi;
 mod process;
 mod protocol;
@@ -55,7 +60,7 @@ pub(crate) use routes::routes;
 
 use self::bounds::Bounds;
 use self::folders::Folders;
-use self::protocol::{Opening, PROTOCOLS};
+use self::protocol::{Opening, Runs, PROTOCOLS, STARTED};
 use self::secret::{random_hex, Secret};
 use self::session::{no, order, No, Order, Session};
 use self::store::{About, Store};
@@ -210,7 +215,7 @@ impl AgentSessions {
             folders: folders.map(|f| f.to_string_lossy().into_owned()).collect(),
             agents: PROTOCOLS
                 .iter()
-                .filter_map(|(id, _)| agent(id))
+                .filter_map(|runs| agent(runs.id))
                 .map(|agent| AgentView {
                     id: agent.id.into(),
                     name: agent.name.into(),
@@ -239,8 +244,8 @@ impl AgentSessions {
 
     async fn start(&self, served: Served, ask: AgentStart) -> Result<AgentSession, No> {
         let bad = |why: String| no(StatusCode::BAD_REQUEST, "agents_start", why);
-        if !PROTOCOLS.iter().any(|(id, _)| *id == ask.agent) {
-            let known: Vec<_> = PROTOCOLS.iter().map(|(id, _)| *id).collect();
+        if !PROTOCOLS.iter().any(|runs| runs.id == ask.agent) {
+            let known: Vec<_> = PROTOCOLS.iter().map(|runs| runs.id).collect();
             return Err(bad(format!(
                 "{:?} is not an agent this server runs: {}",
                 ask.agent,
@@ -384,12 +389,12 @@ impl AgentSessions {
             let why = "the session's folder now leads to another place";
             return Err(no(StatusCode::FORBIDDEN, "agents_folder", why));
         }
-        let known = PROTOCOLS.iter().find(|(id, _)| *id == about.agent);
-        let (Some((_, open)), Some(agent)) = (known, agent(&about.agent)) else {
+        let known = PROTOCOLS.iter().find(|runs| runs.id == about.agent);
+        let (Some(runs), Some(agent)) = (known, agent(&about.agent)) else {
             let why = format!("this server does not run {:?}", about.agent);
             return Err(conflict("agents_unknown", why));
         };
-        check_context(agent, &served)?;
+        check_context(agent, runs, &served)?;
         let program = env::find(agent.program, &self.env).ok_or_else(|| {
             let why = format!(
                 "{} is not installed, or not in the server's PATH. Its makers give: {}",
@@ -425,26 +430,43 @@ impl AgentSessions {
             key: guest.as_ref().map(|guest| guest.word().to_string()),
         };
         let nonce = random_hex(16).map_err(broken)?;
-        let opened = open(&Opening {
+        let (door, calls) = mcp::Door::new().map_err(broken)?;
+        let ask = frink_api::routes::ADMIN_AGENT_ASK.replace("{session_id}", &session.id);
+        let opened = (runs.open)(&Opening {
             target: &target,
             folder: &folder,
             dir: &session.dir,
             resume: about.resume.as_deref(),
             nonce: &nonce,
+            env: &self.env,
+            ask_url: &format!("http://{bound}{ask}"),
+            ask_word: door.word(),
         });
         let opened = opened.map_err(|why| conflict("agents_open", why))?;
         for file in &opened.launch.files {
             store::write_private(&session.dir, file.name, file.contents.as_bytes())
                 .map_err(broken)?;
         }
+        let started = opened.runner.as_ref().map(|_| session.dir.join(STARTED));
+        if let Some(runner) = &opened.runner {
+            let contents = runner.contents.as_bytes();
+            store::write_program(&session.dir, runner.name, contents).map_err(broken)?;
+            // The numbers of the run before are others' by now.
+            store::write_private(&session.dir, STARTED, b"").map_err(broken)?;
+        }
         let mut env = self.env.clone();
         for (name, value) in &opened.launch.env {
             env.push((name.into(), value.into()));
         }
         let args = &opened.launch.args;
-        let process =
-            process::Process::start(&program, args, &env, &folder, self.bounds.line_bytes)
-                .map_err(broken)?;
+        // Before the program may ask.
+        session.set_door(opened.calls.then_some(door));
+        let line_bytes = self.bounds.line_bytes;
+        let process = process::Process::start(&program, args, &env, &folder, line_bytes, started);
+        let process = process.map_err(|e| {
+            session.set_door(None);
+            broken(e)
+        })?;
         let (commands, orders) = mpsc::channel(8);
         session.set_state(AgentState::Starting);
         let run = run::Run {
@@ -453,6 +475,7 @@ impl AgentSessions {
             process,
             protocol: opened.protocol,
             commands: orders,
+            calls,
             closing: self.closing.subscribe(),
             bounds: self.bounds.clone(),
             folder,
@@ -471,15 +494,16 @@ fn broken(e: std::io::Error) -> No {
     no(StatusCode::INTERNAL_SERVER_ERROR, "agents_broken", why)
 }
 
-fn check_context(agent: &Agent, served: &Served) -> Result<(), No> {
+fn check_context(agent: &Agent, runs: &Runs, served: &Served) -> Result<(), No> {
+    let needs = runs.needs.unwrap_or(agent.instructions);
     match served.context {
-        Some(context) if context <= agent.instructions => Err(no(
+        Some(context) if context <= needs => Err(no(
             StatusCode::CONFLICT,
             "agents_context",
             format!(
-                "{} has {context} tokens of context here, and {}'s own instructions take more \
-                 than {}. Start the server with a larger -c",
-                served.model, agent.name, agent.instructions
+                "{} has {context} tokens of context here, and {} needs more than {needs} to work. \
+                 Start the server with a larger -c",
+                served.model, agent.name
             ),
         )),
         _ => Ok(()),

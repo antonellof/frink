@@ -20,6 +20,7 @@ use axum::{
 };
 use frink_api::agents::AGENT_SECRET_HEADER;
 
+use super::session::{no, No};
 use super::AgentSessions;
 use crate::{admin::json_error, AppState};
 
@@ -59,6 +60,22 @@ fn is_here(origin: &str) -> bool {
     host == "localhost" || host == "[::1]" || v4(host)
 }
 
+/// For the route of [`super::mcp`]: a program on this machine, and no page,
+/// not even one of ours.
+pub(super) fn check_program(sessions: &AgentSessions, headers: &HeaderMap) -> Result<(), No> {
+    let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or_default());
+    let host = text(header::HOST).unwrap_or_default();
+    let refusal = if !sessions.bound().is_some_and(|addr| is_ours(host, addr)) {
+        Refusal::Host(host.to_string())
+    } else if headers.contains_key(header::ORIGIN) {
+        Refusal::Page
+    } else {
+        return Ok(());
+    };
+    let (why, kind) = refusal.say();
+    Err(no(StatusCode::FORBIDDEN, kind, why))
+}
+
 /// Why a request is refused, if it is.
 fn refusal(sessions: &AgentSessions, method: &Method, headers: &HeaderMap) -> Option<Refusal> {
     let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or_default());
@@ -85,6 +102,8 @@ enum Refusal {
     Host(String),
     Origin(String),
     NoOrigin,
+    /// Where only a program may ask.
+    Page,
     Secret,
 }
 
@@ -116,6 +135,10 @@ impl Refusal {
                 "a request that changes something needs an Origin header, which a page's always \
                  has"
                 .into(),
+                "agents_origin",
+            ),
+            Refusal::Page => (
+                "this route is for an agent's program, not for a page".into(),
                 "agents_origin",
             ),
             Refusal::Secret => (

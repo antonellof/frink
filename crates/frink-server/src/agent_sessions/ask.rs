@@ -35,7 +35,7 @@ fn known(tool: &str) -> &'static [&'static str] {
 
 pub(super) fn card(id: String, folder: &Path, question: &Question) -> AgentAsk {
     let input = &question.input;
-    let mut notes = Vec::new();
+    let mut notes = question.notes.clone();
     let what = what(folder, question, &mut notes).unwrap_or(AskWhat::Other);
     if what != AskWhat::Other {
         for (name, value) in input.as_object().into_iter().flatten() {
@@ -149,6 +149,7 @@ mod tests {
             tool: tool.into(),
             input,
             real: real.map(Path::to_path_buf),
+            notes: Vec::new(),
         }
     }
 

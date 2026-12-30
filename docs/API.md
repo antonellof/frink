@@ -54,6 +54,7 @@ implement it), with a message that names the field or the problem.
 | `GET /admin/agents/sessions` · `POST /admin/agents/sessions` | Coding agents that the server runs for a page: list them, or start one. A `404` without `--agent-dir` (see [Agent sessions](reference/agent-sessions.md)) |
 | `GET /admin/agents/sessions/{session_id}/events` | One session's history and what is added to it, as server-sent events. `?after=N` or `Last-Event-ID` continues after event N |
 | `POST /admin/agents/sessions/{session_id}/message` · `POST /admin/agents/sessions/{session_id}/answer` · `POST /admin/agents/sessions/{session_id}/stop` · `POST /admin/agents/sessions/{session_id}/delete` | Say something, answer a question, stop, delete |
+| `POST /admin/agents/sessions/{session_id}/ask` | Where the program of a session asks before a tool runs, as an MCP client. Not for a page, and not a way to answer |
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
