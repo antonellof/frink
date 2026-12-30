@@ -49,7 +49,13 @@ pub(super) fn run_deepseek4_infer(
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let budget = super::expert_cache_budget(file)?;
+    let positions = match args.ctx_size {
+        ContextSize::Tokens(n) => Some(n),
+        ContextSize::Auto | ContextSize::FromModel => file
+            .metadata_u64("deepseek4.context_length")
+            .map(|n| n as usize),
+    };
+    let budget = super::expert_cache_budget(file, positions)?;
     run_token_engine(args, path, file, "DeepSeek-V4", |path, args| {
         let served = frink_models::load_deepseek4_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -64,6 +70,7 @@ pub(super) fn run_deepseek4_infer(
         if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
             engine.require_device().map_err(anyhow::Error::msg)?;
         }
+        eprintln!("frink: {}", engine.placement());
         Ok(engine)
     })
 }
@@ -75,7 +82,7 @@ pub(super) fn run_nemochonk_infer(
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let budget = super::expert_cache_budget(file)?;
+    let budget = super::expert_cache_budget(file, None)?;
     run_token_engine(args, path, file, "NemoChonk", |path, args| {
         let served = frink_models::load_nemochonk_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -99,7 +106,7 @@ pub(super) fn run_qwen4exp_infer(
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let budget = super::expert_cache_budget(file)?;
+    let budget = super::expert_cache_budget(file, None)?;
     let choice = speculation::drafters(&args)?;
     let speculate = choice.as_ref().map(|choice| {
         let model = path.to_string_lossy();
@@ -133,7 +140,7 @@ pub(super) fn run_glm5_next_infer(
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    let budget = super::expert_cache_budget(file)?;
+    let budget = super::expert_cache_budget(file, None)?;
     run_token_engine(args, path, file, "GLM-5.3-Flash", |path, args| {
         let served = frink_models::load_glm5_next_engine_from_path(path, budget)
             .map_err(|e| anyhow::anyhow!("{e}"))?;

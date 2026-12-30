@@ -7,11 +7,14 @@
 //! only when the weights do not fit: streaming is slower than resident,
 //! so it is how a model that could not run at all runs, not a default.
 //! Whoever loads prints [`ExpertBudget::notice`], because a slow run must
-//! not be a silent one.
+//! not be a silent one. What the cache came to, how much of the model is
+//! in memory and how much is read from disk is [`StreamingPlan`]'s to
+//! say, once the store is sized and before anything runs.
 
-use frink_core::host_memory::{available_bytes, FIT_HEADROOM_BYTES};
+use frink_core::host_memory::{available_bytes, total_bytes, FIT_HEADROOM_BYTES};
 use frink_gguf::ShardedGguf;
 
+use crate::device_budget::human;
 use crate::loader::is_streamable_expert;
 use crate::row_table::is_read_by_row;
 
@@ -90,9 +93,78 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 30) as f64
 }
 
+/// What `available` bytes leave a model weighing `total`: the KV cache,
+/// the activations and the system come out first. No more for them than
+/// the model's own size: a kilobyte model was refused on a host with less
+/// than the full headroom free (#863).
+fn usable(available: u64, total: u64) -> u64 {
+    available.saturating_sub(FIT_HEADROOM_BYTES.min(total))
+}
+
+/// What must stay available for the cache of a model weighing `total` to
+/// be locked: the usual headroom, or an eighth of the machine where that
+/// is more. More than [`usable`] leaves, because memory that is only used
+/// goes back to other programs when they need it and locked memory does
+/// not.
+pub(crate) fn lock_reserve(total: u64) -> u64 {
+    reserve_of(total_bytes().unwrap_or(0), total)
+}
+
+fn reserve_of(machine: u64, total: u64) -> u64 {
+    FIT_HEADROOM_BYTES.max(machine / 8).min(total)
+}
+
+/// What a model that runs whole on one device holds beside its weights,
+/// and what that device allows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// A sequence's history at the run's context ([`history_bytes`]).
+    pub history: u64,
+    /// The GPU's largest buffer and its recommended working set, where the
+    /// model runs there.
+    pub gpu: Option<(u64, u64)>,
+}
+
+impl Beside {
+    /// For a run of `positions` tokens of `file`. Nothing for a model whose
+    /// history is not known here: its context is checked on its own
+    /// ([`crate::residency_report`]), and its cache cut when it is built.
+    pub fn of(file: &ShardedGguf, positions: usize) -> Self {
+        let Some(history) = history_bytes(file, positions) else {
+            return Self::default();
+        };
+        #[cfg(feature = "metal")]
+        let gpu = frink_core::metal_dense_enabled().then(gpu_limits).flatten();
+        #[cfg(not(feature = "metal"))]
+        let gpu = None;
+        Self { history, gpu }
+    }
+}
+
+/// The GPU's largest buffer and its recommended working set.
+#[cfg(feature = "metal")]
+pub(crate) fn gpu_limits() -> Option<(u64, u64)> {
+    Some((
+        frink_metal::expert_slab::largest_slab_bytes()?,
+        frink_metal::gpu::probe_recommended_working_set_bytes()?,
+    ))
+}
+
+/// The most a sequence of `positions` tokens holds, for the engines that
+/// can say so from a file's header.
+pub fn history_bytes(file: &ShardedGguf, positions: usize) -> Option<u64> {
+    crate::models::deepseek4::history_bytes(file, positions)
+}
+
+/// The cache that `room` bytes leave beside `held`, and no less than one
+/// that serves a decode step.
+fn cache_beside(room: u64, held: u64) -> u64 {
+    room.saturating_sub(held).max(DEFAULT_CACHE_BYTES)
+}
+
 /// The decision with nothing set. `available` of `None` is a platform
 /// that would not say, which is never read as "no memory".
-fn automatic(w: Weights, available: Option<u64>) -> ExpertBudget {
+fn automatic(w: Weights, beside: Beside, available: Option<u64>) -> ExpertBudget {
     let resident = |notice| ExpertBudget {
         cache_bytes: None,
         notice,
@@ -100,18 +172,19 @@ fn automatic(w: Weights, available: Option<u64>) -> ExpertBudget {
     let Some(available) = available else {
         return resident(None);
     };
-    // What the KV cache, the activations and the system are left. No
-    // more than the model's own size: a kilobyte model was refused on a
-    // host with less than the full headroom free (#863).
-    let usable = available.saturating_sub(FIT_HEADROOM_BYTES.min(w.total));
-    if w.total <= usable {
+    let on_gpu = beside.gpu.map_or(u64::MAX, |(_, set)| set);
+    let room = usable(available.min(on_gpu), w.total);
+    if w.total.saturating_add(beside.history) <= room {
         return resident(None);
     }
-    let sizes = format!(
+    let mut sizes = format!(
         "the weights are {:.1} GiB and {:.1} GiB of memory is available",
         gib(w.total),
         gib(available)
     );
+    if on_gpu < available {
+        sizes += &format!(", {:.1} GiB of it to the GPU", gib(on_gpu));
+    }
     if w.experts == 0 {
         // As llama.cpp runs it: the weights are mapped, and the system
         // pages them in and out.
@@ -122,9 +195,8 @@ fn automatic(w: Weights, available: Option<u64>) -> ExpertBudget {
     }
     // Everything but the experts stays resident, so the cache gets what
     // is left after it.
-    let cache = usable
-        .saturating_sub(w.total - w.experts)
-        .max(DEFAULT_CACHE_BYTES)
+    let cache = cache_beside(room, w.total - w.experts + beside.history)
+        .min(beside.gpu.map_or(u64::MAX, |(largest, _)| largest))
         .min(w.experts);
     ExpertBudget {
         cache_bytes: Some(cache),
@@ -138,8 +210,9 @@ fn automatic(w: Weights, available: Option<u64>) -> ExpertBudget {
     }
 }
 
-/// How to load a checkpoint of these `weights` in this process.
-pub fn expert_budget(weights: Weights) -> Result<ExpertBudget, String> {
+/// How to load a checkpoint of these `weights` in this process, with
+/// `beside` in memory too.
+pub fn expert_budget(weights: Weights, beside: Beside) -> Result<ExpertBudget, String> {
     let var = |name: &str| match std::env::var(name) {
         Ok(v) => Ok(Some(v)),
         Err(std::env::VarError::NotPresent) => Ok(None),
@@ -158,13 +231,188 @@ pub fn expert_budget(weights: Weights) -> Result<ExpertBudget, String> {
             cache_bytes: None,
             notice: None,
         },
-        Setting::Unset => automatic(weights, available_bytes()),
+        Setting::Unset => automatic(weights, beside, available_bytes()),
     })
+}
+
+/// A streamed model as its store was built: what of it is where.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StreamingPlan {
+    pub(crate) weights: Weights,
+    /// Bytes of the experts that are streamed: an F32 layer's stay
+    /// resident, so not always `weights.experts`.
+    pub(crate) streamed: u64,
+    pub(crate) experts: usize,
+    /// The cache, of one expert each.
+    pub(crate) slots: usize,
+    pub(crate) slot_bytes: usize,
+    /// [`frink_core::expert_slab::SlotMemory::kind`].
+    pub(crate) memory: &'static str,
+    /// Bytes of the cache that will be locked in RAM; `None` when that
+    /// was not asked for.
+    pub(crate) locked: Option<u64>,
+    /// The device allows fewer slots than the budget buys.
+    pub(crate) cut_for_gpu: bool,
+}
+
+impl StreamingPlan {
+    fn cache(&self) -> u64 {
+        self.slots as u64 * self.slot_bytes as u64
+    }
+
+    /// What is in memory whatever the cache holds.
+    fn resident(&self) -> u64 {
+        self.weights.total.saturating_sub(self.streamed)
+    }
+
+    /// How much of the cache may be locked in RAM with `available` bytes
+    /// free, of which other models' caches still want `committed`: what is
+    /// left once this model's resident tensors, which the load has mapped
+    /// and not yet read, and `reserve` have their share. A machine that
+    /// does not say what it has gets no lock.
+    pub(crate) fn lockable(&self, available: Option<u64>, committed: u64, reserve: u64) -> u64 {
+        available.map_or(0, |available| {
+            available
+                .saturating_sub(reserve)
+                .saturating_sub(self.resident())
+                .saturating_sub(committed)
+                .min(self.cache())
+        })
+    }
+
+    /// The cache a GPU can hold beside the resident tensors: one buffer of
+    /// at most `largest`, in a working set of `working_set` less the usual
+    /// headroom. No less than the automatic choice's floor, since a
+    /// working set is a recommendation and a buffer's length is not.
+    #[cfg(any(feature = "metal", test))]
+    pub(crate) fn gpu_cache_limit(&self, largest: u64, working_set: u64) -> u64 {
+        cache_beside(usable(working_set, self.weights.total), self.resident()).min(largest)
+    }
+
+    /// What whoever waits for this model is told before it runs. No speed:
+    /// none has been measured (ADR 0006).
+    pub(crate) fn notice(&self) -> String {
+        let (slots, experts) = (self.slots, self.experts);
+        // The slots of a file of mixed types are as large as its largest
+        // expert, so they can add up to more than the experts.
+        let held = self.cache().min(self.streamed);
+        let from_disk = if slots == experts {
+            "Each expert is read from disk once, when it is first used".to_string()
+        } else {
+            format!(
+                "The other {} of experts are read from disk whenever they are used",
+                human(self.streamed - held)
+            )
+        };
+        let cut = match self.cut_for_gpu {
+            true => " That is the largest cache the GPU can hold.",
+            false => "",
+        };
+        let locked = match self.locked {
+            None => String::new(),
+            Some(l) if l == self.cache() => " The cache is locked in memory as it fills.".into(),
+            Some(l) => format!(
+                " {} of the cache is locked in memory as it fills, and the rest can be swapped \
+                 out: locking more would leave the system too little.",
+                human(l)
+            ),
+        };
+        format!(
+            "expert store: {slots} of {experts} routed experts resident ({slots} slots x {} \
+             bytes, {} memory). In memory: {} of the model's {}, the cache's {} included. \
+             {from_disk}, which is slower than a model held in memory.{cut}{locked}",
+            self.slot_bytes,
+            self.memory,
+            human(self.resident() + held),
+            human(self.weights.total),
+            human(held),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(slots: usize) -> StreamingPlan {
+        StreamingPlan {
+            weights: moe(40 * GB, 30 * GB),
+            streamed: 30 * GB,
+            experts: 60,
+            slots,
+            slot_bytes: (GB / 2) as usize,
+            memory: "host",
+            locked: None,
+            cut_for_gpu: false,
+        }
+    }
+
+    /// The three figures and the warning, and no speed.
+    #[test]
+    fn a_streamed_run_is_told_what_is_in_memory_and_what_is_on_disk() {
+        let said = plan(20).notice();
+        for part in [
+            "20 of 60 routed experts resident",
+            "20.00 GiB of the model's 40.00 GiB, the cache's 10.00 GiB included",
+            "other 20.00 GiB of experts are read from disk",
+            "slower",
+        ] {
+            assert!(said.contains(part), "{part:?} not in: {said}");
+        }
+        assert!(
+            !said.contains("tok/s") && !said.contains("locked"),
+            "{said}"
+        );
+        let all = plan(60).notice();
+        assert!(
+            all.contains("read from disk once") && all.contains("slower"),
+            "{all}"
+        );
+    }
+
+    /// A cache over the largest buffer would not be allocated at all, and
+    /// one over the working set would have the GPU's memory paged.
+    #[test]
+    fn a_cache_on_the_gpu_fits_its_buffer_and_its_working_set() {
+        let mut p = plan(60);
+        assert_eq!(p.gpu_cache_limit(80 * GB, 107 * GB), 80 * GB);
+        assert_eq!(p.gpu_cache_limit(80 * GB, 60 * GB), 46 * GB);
+        assert_eq!(p.gpu_cache_limit(80 * GB, 8 * GB), DEFAULT_CACHE_BYTES);
+        p.cut_for_gpu = true;
+        assert!(p.notice().contains("largest cache the GPU can hold"));
+    }
+
+    /// The lock takes what is left after the resident tensors, the
+    /// headroom and what other caches were promised, never more than the
+    /// cache, and nothing on a machine that does not say.
+    ///
+    /// Sabotage: drop the `resident()` term and the second is 20 GiB.
+    #[test]
+    fn the_lock_leaves_the_system_its_headroom() {
+        let p = plan(40);
+        assert_eq!(
+            p.lockable(Some(64 * GB), 0, 4 * GB),
+            20 * GB,
+            "the whole cache"
+        );
+        assert_eq!(p.lockable(Some(24 * GB), 0, 4 * GB), 10 * GB);
+        assert_eq!(p.lockable(Some(24 * GB), 7 * GB, 4 * GB), 3 * GB);
+        assert_eq!(p.lockable(Some(12 * GB), 0, 4 * GB), 0);
+        assert_eq!(p.lockable(None, 0, 0), 0);
+        assert_eq!(reserve_of(128 * GB, 155 * GB), 16 * GB);
+        assert_eq!(reserve_of(16 * GB, 155 * GB), 4 * GB);
+        assert_eq!(reserve_of(16 * GB, 1 << 20), 1 << 20, "as #863");
+        let some = StreamingPlan {
+            locked: Some(10 * GB),
+            ..p
+        };
+        assert!(some.notice().contains("10.00 GiB of the cache is locked"));
+        let whole = StreamingPlan {
+            locked: Some(20 * GB),
+            ..p
+        };
+        assert!(whole.notice().contains("The cache is locked in memory"));
+    }
 
     const GB: u64 = 1 << 30;
 
@@ -172,20 +420,55 @@ mod tests {
         Weights { total, experts }
     }
 
+    /// The 155 GB DeepSeek-V4 file on a Mac with 128 GiB, idle: the GPU's
+    /// buffer binds, then its working set once a long history takes room,
+    /// and the host's memory when other programs have it.
+    ///
+    /// Sabotage: leave `beside.history` out of `held`, or `on_gpu` out of
+    /// `room`.
+    #[test]
+    fn the_history_and_the_gpu_come_out_of_the_automatic_cache() {
+        let w = moe(144 * GB, 137 * GB);
+        let cache = |history, available: u64| {
+            let gpu = Some((80 * GB, 107 * GB));
+            let b = automatic(w, Beside { history, gpu }, Some(available));
+            b.cache_bytes.unwrap()
+        };
+        assert_eq!(cache(0, 120 * GB), 80 * GB, "one buffer");
+        assert_eq!(cache(20 * GB, 120 * GB), 76 * GB, "the working set");
+        assert_eq!(cache(0, 60 * GB), 49 * GB, "the machine");
+        assert_eq!(cache(3 * GB, 60 * GB), 46 * GB);
+        // What fits the machine and not the GPU streams.
+        let w = moe(110 * GB, 100 * GB);
+        let gpu = Beside {
+            gpu: Some((80 * GB, 107 * GB)),
+            ..Beside::default()
+        };
+        assert_eq!(
+            automatic(w, Beside::default(), Some(120 * GB)).cache_bytes,
+            None
+        );
+        let b = automatic(w, gpu, Some(120 * GB));
+        assert_eq!(b.cache_bytes, Some(80 * GB));
+        assert!(b.notice.unwrap().contains("107.0 GiB of it to the GPU"));
+    }
+
     #[test]
     fn weights_that_fit_stay_resident_without_a_word() {
-        let b = automatic(moe(8 * GB, 7 * GB), Some(32 * GB));
+        let b = automatic(moe(8 * GB, 7 * GB), Beside::default(), Some(32 * GB));
         assert_eq!((b.cache_bytes, b.notice), (None, None));
     }
 
     /// Filling memory to the last byte leaves nothing for the KV cache.
     #[test]
     fn the_headroom_comes_out_before_the_comparison() {
-        assert!(automatic(moe(30 * GB, 25 * GB), Some(32 * GB))
-            .cache_bytes
-            .is_some());
+        assert!(
+            automatic(moe(30 * GB, 25 * GB), Beside::default(), Some(32 * GB))
+                .cache_bytes
+                .is_some()
+        );
         assert_eq!(
-            automatic(moe(28 * GB, 25 * GB), Some(32 * GB)).cache_bytes,
+            automatic(moe(28 * GB, 25 * GB), Beside::default(), Some(32 * GB)).cache_bytes,
             None
         );
     }
@@ -194,7 +477,7 @@ mod tests {
     /// is, so a cache of everything usable would not fit beside them.
     #[test]
     fn the_cache_gets_what_the_resident_tensors_leave() {
-        let b = automatic(moe(155 * GB, 145 * GB), Some(64 * GB));
+        let b = automatic(moe(155 * GB, 145 * GB), Beside::default(), Some(64 * GB));
         assert_eq!(b.cache_bytes, Some(50 * GB));
         let notice = b.notice.expect("a slow run says so");
         assert!(notice.contains("50.0 GiB cache"), "{notice}");
@@ -202,9 +485,9 @@ mod tests {
 
     #[test]
     fn the_cache_keeps_its_floor_and_never_exceeds_the_experts() {
-        let floor = automatic(moe(100 * GB, 90 * GB), Some(8 * GB));
+        let floor = automatic(moe(100 * GB, 90 * GB), Beside::default(), Some(8 * GB));
         assert_eq!(floor.cache_bytes, Some(DEFAULT_CACHE_BYTES));
-        let few = automatic(moe(10 * GB, GB), Some(8 * GB));
+        let few = automatic(moe(10 * GB, GB), Beside::default(), Some(8 * GB));
         assert_eq!(few.cache_bytes, Some(GB));
     }
 
@@ -213,7 +496,7 @@ mod tests {
     /// slow.
     #[test]
     fn a_model_without_experts_is_never_streamed() {
-        let b = automatic(moe(40 * GB, 0), Some(16 * GB));
+        let b = automatic(moe(40 * GB, 0), Beside::default(), Some(16 * GB));
         assert_eq!(b.cache_bytes, None);
         assert!(b.notice.unwrap().contains("no experts"));
     }
@@ -222,14 +505,21 @@ mod tests {
     #[test]
     fn a_tiny_model_fits_a_host_with_less_than_the_headroom_free() {
         for experts in [0, 100 << 10] {
-            let b = automatic(moe(200 << 10, experts), Some(26 * GB / 10));
+            let b = automatic(
+                moe(200 << 10, experts),
+                Beside::default(),
+                Some(26 * GB / 10),
+            );
             assert_eq!((b.cache_bytes, b.notice), (None, None));
         }
     }
 
     #[test]
     fn an_unknown_amount_of_memory_never_streams() {
-        assert_eq!(automatic(moe(155 * GB, 145 * GB), None).cache_bytes, None);
+        assert_eq!(
+            automatic(moe(155 * GB, 145 * GB), Beside::default(), None).cache_bytes,
+            None
+        );
     }
 
     #[test]
@@ -265,9 +555,11 @@ mod tests {
         assert_eq!(w.total, all - table);
         // Room for the model and its headroom, not for the table too.
         let available = Some(2 * w.total);
-        assert_eq!(automatic(w, available).cache_bytes, None);
+        assert_eq!(automatic(w, Beside::default(), available).cache_bytes, None);
         let counted = moe(all + w.total, w.experts);
-        assert!(automatic(counted, available).cache_bytes.is_some());
+        assert!(automatic(counted, Beside::default(), available)
+            .cache_bytes
+            .is_some());
     }
 
     /// The split read from a file: a MoE's quantized experts count, a

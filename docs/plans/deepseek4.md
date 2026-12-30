@@ -10,11 +10,7 @@ Read against `src/models/deepseek4.cpp`,
 [on Metal](#on-metal), with its experts resident or [streamed from
 disk](#experts-from-disk-on-metal), held to
 libllama on four synthetic fixtures. One real file, a 155 GB split of MXFP4 and
-Q8_0, has run once: on the CPU of a Mac with 128 GiB, with 40 GB for its experts
-and `-c 4096`, 48 greedy tokens from a 10-token raw prompt were the text
-llama.cpp gives (build 12977, not the pin). The same prompt with `-ngl 99` and
-the same 40 GB gave the same 48 tokens on Metal. No other prompt has been
-compared on it. `deepseek41` is served on the CPU, held on three fixtures, and no real file of it has been run either.
+Q8_0, has [run on a Mac with 128 GiB](#on-a-real-file), on the CPU and on Metal. `deepseek41` is served on the CPU, held on three fixtures, and no real file of it has been run either.
 
 ## What the graph needs
 
@@ -172,6 +168,34 @@ experts are not a kind the store takes.
 
 A cache below one slot is refused with `-ngl`.
 
+**What fits.** With `FRINK_EXPERT_CACHE_BYTES` unset, the cache is what is left
+once the other weights, a sequence's history at the run's context (`-c`) and
+4 GiB of headroom have their share of the smaller of the free memory and the
+GPU's recommended working set, and no more than the GPU's largest buffer
+(`expert_fit::Beside`). A budget set by hand is cut to what the GPU holds. The
+history is priced from the header (`deepseek4/history.rs`), and a test holds that
+price to the buffers a sequence comes to. By that arithmetic the 155 GB file on
+an idle Mac with 128 GiB gets a cache of 80.6 GiB, the largest buffer; no run has
+used that much. Only the tensors that stay resident are mapped for the GPU, each
+shard on its own, so the size of the file is not bound by a buffer's.
+
+## On a real file
+
+A 155 GB split file, routed experts in MXFP4 and most of the rest in Q8_0, on an
+M5 Max with 128 GiB, 40 GB of cache (2991 of 11008 experts) and `-c 4096`,
+against llama.cpp build 12977 on its CPU. That is not the pin; its `deepseek4`
+graph is the pin's but for renames and MTP. No run was a measurement of speed.
+
+- 48 greedy tokens from a 10-token raw prompt are the same, on frink's CPU path
+  and on Metal.
+- On Metal, a 624-token prompt cut at 18 lengths from 3 to 624 tokens has the
+  same most likely token at each. Among frink's five best, the largest
+  difference in log-probability was between 0.04 and 0.85, depending on the
+  length, the large ones on very unlikely tokens.
+- Six tokens written after the 624 have the odds, to 0.003, that they have when
+  they are part of the prompt.
+- The footprint stays at 40 GB on Metal; on the CPU it peaked at 46 GB.
+
 ## What refuses
 
 - An offload that is not the whole model on Metal: a part of its layers,
@@ -189,9 +213,7 @@ A cache below one slot is refused with `-ngl`.
 
 ## Checking a real checkpoint
 
-Done for one short prompt: the 11008 routed experts streamed through 2991 slots
-of 13,369,344 bytes, with a peak footprint of 46 GB on the CPU and a steady one
-of 39.9 GB with `-ngl 99`. With the
+What has been compared is [above](#on-a-real-file). With the
 file on a fast local disk:
 
 ```bash
@@ -199,10 +221,11 @@ frink inspect DeepSeek-V4-Flash.gguf
 frink parity -m DeepSeek-V4-Flash.gguf --decode-steps 16 \
   --dumper target/llama_logits --dumper target/llama_logits_scratch
 FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
-  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 99
+  -p "The capital of France is" -n 32 --temp 0 --repeat-penalty 1.0 --no-cnv -ngl 99
 ```
 
-`-ngl 0` keeps it on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
+`--repeat-penalty 1.0` is llama.cpp's default and not `frink run`'s, so a
+comparison needs it. `-ngl 0` keeps the run on the CPU. `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
 streams by itself when the file does not fit. Run llama.cpp on a file this
 size with `--no-repack -lm mmap` only: its default repacks the whole model into
 anonymous memory.
@@ -293,7 +316,7 @@ worst it reads 4.5 GB. On a 128 GB Mac, on the CPU:
 ```bash
 frink inspect DeepSeek-V4.1-Flash.gguf
 FRINK_EXPERT_CACHE_BYTES=80000000000 frink -m DeepSeek-V4.1-Flash.gguf \
-  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 0
+  -p "The capital of France is" -n 32 --temp 0 --repeat-penalty 1.0 --no-cnv -ngl 0
 FRINK_EXPERT_CACHE_BYTES=80000000000 frink parity -m DeepSeek-V4.1-Flash.gguf \
   --decode-steps 16 --dumper target/llama_logits \
   --dumper target/llama_logits_scratch

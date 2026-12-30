@@ -26,10 +26,27 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
   #1100).
 - DeepSeek-V4 (`deepseek4`) runs on Metal with `-ngl all`, its experts in memory
-  or streamed from disk with the GPU and the CPU sharing one cache, held to libllama's own Metal build on synthetic files. A real
-  155 GB file has run for one short prompt, on the CPU and on Metal
+  or streamed from disk with the GPU and the CPU sharing one cache, held to
+  libllama's own Metal build on synthetic files. A real 155 GB file has run on
+  the CPU and on Metal
   ([docs/plans/deepseek4.md](docs/plans/deepseek4.md), #1110).
 - `frink inspect --all` lists every tensor of a file (#1110).
+- A mixture-of-experts model streamed from disk remembers which experts were
+  used most, and the next start reads those first, in the background and behind
+  every read a token waits for. The file holds counts, never text;
+  `FRINK_EXPERT_PROFILE=0` turns it off and `reset` deletes it (#406).
+- The memory that holds streamed experts is locked, as far as the machine can
+  spare it, so it is not swapped out. `-lm mmap` turns that off (#406).
+- Before a streamed model runs, the load says how much of it is in memory, how
+  much is read from disk and how many experts fit (#406).
+- The automatic expert cache of DeepSeek-V4 leaves room for the sequence's history
+  and for what the GPU can hold, and the start says what runs where (#1110).
+
+### Fixed
+
+- On Metal, an expert cache larger than the device's largest buffer was put in
+  host memory, from which the GPU copied every expert. It is now cut to what the
+  device holds, and the load says so (#406).
 
 ## [0.91.0] - 2026-12-30
 

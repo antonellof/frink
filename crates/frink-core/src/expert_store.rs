@@ -81,6 +81,11 @@
 //!   only when none of those is queued, and leave one reader free. A
 //!   guess the router confirms is promoted; one dropped before a reader
 //!   started it is cancelled.
+//! - [`ExpertStore::warm`] fills empty slots in the background with
+//!   experts expected to be used, on a thread apart from the pool and
+//!   only while the pool is idle (`warm.rs`).
+//! - [`ExpertStore::lock_in_ram`] keeps filled slots out of swap, from a
+//!   thread that follows them as they fill (`slot_lock.rs`).
 //! - Two concurrent misses on the *same* expert that no prefetch
 //!   started may both read it; the first to insert wins and the
 //!   loser's buffer becomes that caller's private pass-through copy:
@@ -113,6 +118,8 @@ use prefetch::InFlight;
 pub use prefetch::{gate_ahead_from_env, Prefetch};
 mod range_file;
 pub use range_file::{expert_io_from_env, ExpertIo, RangeFile};
+mod slot_lock;
+mod warm;
 
 /// Stable identity of one routed expert within a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -188,6 +195,9 @@ pub enum Admission {
     /// uncached exactly as under `Ranked`, and the caller must check
     /// [`ExpertLease::slot`].
     Required,
+    /// Only into a slot nothing holds: evicts nothing. For bytes no step
+    /// asked for ([`ExpertStore::warm`]).
+    Vacant,
 }
 
 /// Where a whole slot pool lies: slot `s` is the `slot_bytes` at
@@ -281,6 +291,9 @@ pub struct ExpertStoreStats {
     pub predicted_wasted: u64,
     /// Of those, reads dropped before any reader started them: no I/O.
     pub predicted_cancelled: u64,
+    /// Experts [`ExpertStore::warm`] put in empty slots. In no other
+    /// counter: nobody had asked for them.
+    pub warmed: u64,
 }
 
 struct Entry {
@@ -364,6 +377,7 @@ pub struct ExpertStore<S: ExpertSource> {
     predicted_used: AtomicU64,
     predicted_wasted: AtomicU64,
     predicted_cancelled: AtomicU64,
+    warmed: AtomicU64,
     /// Bytes predicted reads hold or will hold, until claimed or freed.
     predicted_bytes: Arc<AtomicUsize>,
     /// The next [`Prefetch`]'s id.
@@ -435,6 +449,7 @@ impl<S: ExpertSource> ExpertStore<S> {
             predicted_used: AtomicU64::new(0),
             predicted_wasted: AtomicU64::new(0),
             predicted_cancelled: AtomicU64::new(0),
+            warmed: AtomicU64::new(0),
             predicted_bytes: Arc::new(AtomicUsize::new(0)),
             next_prefetch: AtomicU64::new(0),
             gate_ahead: AtomicBool::new(false),
@@ -531,6 +546,7 @@ impl<S: ExpertSource> ExpertStore<S> {
             predicted_used: self.predicted_used.load(Ordering::Relaxed),
             predicted_wasted: self.predicted_wasted.load(Ordering::Relaxed),
             predicted_cancelled: self.predicted_cancelled.load(Ordering::Relaxed),
+            warmed: self.warmed.load(Ordering::Relaxed),
         }
     }
 
@@ -698,13 +714,17 @@ impl<S: ExpertSource> ExpertStore<S> {
     /// The entry the policy would evict to admit `candidate`, or `None`
     /// when nothing may go: every entry is pinned, or (under
     /// [`Admission::Ranked`]) every evictable entry is hotter than
-    /// `candidate` (counted as a refusal).
+    /// `candidate` (counted as a refusal), or under
+    /// [`Admission::Vacant`].
     fn victim(
         &self,
         inner: &Inner,
         candidate: ExpertKey,
         admission: Admission,
     ) -> Option<ExpertKey> {
+        if admission == Admission::Vacant {
+            return None;
+        }
         let (key, hot) = inner
             .entries
             .iter()
@@ -769,15 +789,12 @@ impl<S: ExpertSource> ExpertStore<S> {
                         None => return Placement::PassThrough(data),
                     }
                 }
+                let device = pool.device.lock().unwrap_or_else(|p| p.into_inner());
                 let slot = inner.free_slots.pop().expect("a slot was just freed");
                 // A slot is written whole: the padding replaces whatever
                 // the previous occupant left past this expert's end.
                 data.resize(pool.slot_bytes, 0);
-                let written = pool
-                    .device
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .write_slot(0, slot, &data);
+                let written = pool.write(device, slot, &data);
                 data.truncate(size);
                 if let Err(e) = written {
                     eprintln!("frink: expert slot write failed, serving uncached: {e}");
@@ -820,3 +837,5 @@ mod policy_tests;
 
 #[cfg(test)]
 mod run_ahead_tests;
+#[cfg(test)]
+mod warm_tests;

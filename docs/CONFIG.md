@@ -66,7 +66,7 @@ default.
 | `FRINK_ROPE_SCALING`, `FRINK_ROPE_FREQ_BASE`, `FRINK_ROPE_FREQ_SCALE`, `FRINK_YARN_ORIG_CTX`, `FRINK_YARN_EXT_FACTOR`, `FRINK_YARN_ATTN_FACTOR`, `FRINK_YARN_BETA_SLOW`, `FRINK_YARN_BETA_FAST` | `frink run`'s `--rope-scaling`, `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx` and `--yarn-*` for `frink parity`, read by its logits comparison and by the reference dumper (`tools/llama_logits.c`) so both sides run one context ([`frink parity`](CLI.md#the-logit-half)). `frink run` reads the flags, not these |
 | `FRINK_CTV` | V cache type, what `-ctv` / `--ctv` sets (`--ctv` wins), `f16` when unset, read by the same programs as `FRINK_CTK`. On `frink-server`, `LLAMA_ARG_CACHE_TYPE_V` is `--ctv` as `LLAMA_ARG_CACHE_TYPE_K` is `--ctk` |
 | `FRINK_FLASH_ATTN` | What `-fa` / `--flash-attn` sets: `auto` (the default), `on` or `off`. `off` is llama.cpp's attention without flash attention, on the CPU over an f32 cache (`FRINK_CTK=f32 FRINK_CTV=f32`), and is refused by name anywhere else. `frink parity` reads `LLAMA_LOGITS_FLASH_ATTN=0` instead |
-| `FRINK_LOAD_MODE` | What `-lm` / `--load-mode` sets: `auto` (the default) or `mmap`, `none`, `mlock`, `mmap+mlock`. A lock the OS refuses is a warning, as in llama.cpp |
+| `FRINK_LOAD_MODE` | What `-lm` / `--load-mode` sets: `auto` (the default) or `mmap`, `none`, `mlock`, `mmap+mlock`. A lock the OS refuses is a warning, as in llama.cpp. `mmap` and `none` also turn off the lock on [streamed experts](#expert-streaming) |
 | `LLAMA_ATTN_ROT_DISABLE` | llama.cpp's own switch, read the same way: a nonzero integer turns off the Walsh-Hadamard rotation a `q8_0` host K/V cache stores its rows under (`frink_core::kv_q8`). Read once per process |
 | `FRINK_CUDA` | `1` / `0` / `auto` (build with `--features cuda`, or `--features rocm`, where the same backend drives an AMD GPU and `--device rocm` sets it) |
 | `FRINK_CUDA_MUL_MM` | Batched prefill GEMM body. On a `rocm` build every kind takes the generic SIMT body (the int8 and tensor-core bodies are NVIDIA PTX). Default on `sm_80`+: Q8_0 and Q4_K take the int8 GEMM (llama.cpp's MMQ), other kinds the f16 tensor-core body. `tc` keeps every kind on the tensor-core body, `simt` on the f32 SIMT one |
@@ -138,6 +138,7 @@ default.
 | `FRINK_EXPERT_READERS` | Threads that read streamed MoE experts from disk, 1 to 64 (default `8`). Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_IO` | How streamed MoE experts are read: `direct` (default), past the OS file cache, or `cached`, through it. Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_GATE_AHEAD` | `1`, guess the next layer's experts and start reading them a layer early (default `0`). CPU and Metal decode of a streamed GGUF model only: refused at load with another GPU backend on, for Kimi, for DeepSeek-V4 and V4.1, for Mistral 5, for Qwen4 or for GLM-5.3-Flash. Any other value stops the load. See [Expert streaming](#expert-streaming) |
+| `FRINK_EXPERT_PROFILE` | `1` (the default), remember which experts of a streamed model were used, for its next load; `0`, neither read nor write that file; `reset`, delete each loaded model's file first. Any other value stops the start. See [Between runs](#between-runs) |
 | `FRINK_REPACK_CACHE_BYTES` | Bytes the interleaved-weight (`repack`) cache may retain, evicting least-recently-used. `0` disables it (every CPU matvec repacks per call). Unset: a quarter of available memory less the fit headroom and `FRINK_EXPERT_CACHE_BYTES` |
 | `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget, on Qwen4, GLM-5.3-Flash and DeepSeek-V4, which run whole on Metal or on the CPU, and on DeepSeek-V4.1 and Mistral 5, which run on the CPU only |
 | `FRINK_DEVICE_BUDGET_BYTES` | Override the probed memory budget the pre-load KV check plans against (Metal `recommendedMaxWorkingSetSize` / free VRAM / host RAM minus a reserve). For container limits and shared GPUs |
@@ -157,7 +158,9 @@ Off by default; `frink` and `frink-server` turn it on only when the
 weights will not fit (every shard's tensors against available memory,
 less 4 GiB for KV and activations, or less the model's own size when
 that is smaller), and print both figures and the cache size they chose:
-what is left beside the tensors that stay resident, at least 2 GiB. It is
+what is left beside the tensors that stay resident, at least 2 GiB. For
+DeepSeek-V4 the history of a sequence at the run's context counts too, and on
+Metal what the GPU can hold. It is
 slower than running resident. `FRINK_SSD_STREAMING=1` streams through
 2 GiB whatever fits, `0` forces resident loading, and
 `FRINK_EXPERT_CACHE_BYTES` sets the budget and wins over both; a value
@@ -167,9 +170,14 @@ has nothing to stream: it loads from the mapped file with a warning, as
 llama.cpp loads it. So does a Kimi safetensors checkpoint, whose experts
 are not counted.
 
-The budget buys whole slots of the largest expert's size; the load
-line says how many (`frink: expert store: N of M routed experts
-resident`). The experts picked most in recent tokens stay resident (a
+The budget buys whole slots of the largest expert's size. Before
+anything runs, the load prints one line (`frink: expert store: N of M
+routed experts resident`) with how many, how much of the model that puts
+in memory, how much is read from disk, and that it is slower than a model
+held in memory. How much slower has not been measured. On Metal the slots
+are one buffer, so there are never more than the device's largest buffer
+holds, nor than its recommended working set leaves beside the resident
+tensors and the headroom; the line says when that cut the budget. The experts picked most in recent tokens stay resident (a
 pick's weight halves in about 83 tokens), and a miss colder than every
 resident expert is used once and not kept. On Metal the slots are one
 Shared buffer, not counted again by `FRINK_METAL_WEIGHT_CACHE_BYTES`,
@@ -206,6 +214,62 @@ a step is waiting on. The layer's own router still decides; a wrong
 guess costs its read. The guessed reads hold at most a quarter of
 `FRINK_EXPERT_CACHE_BYTES` beside the cache, or one expert if that is
 more.
+
+Filled slots are locked in physical memory, so that the system does not
+swap or compress what was kept to save a read. A thread locks them as
+they fill, at most 256 MiB at a time, never on a decode step. Before each
+piece it checks that 4 GiB, or an eighth of the machine's memory if that
+is more, is still available (for a model smaller than that, the model's
+own size), and it never locks what the resident tensors still need. What
+is not locked can be swapped out, and the load line says how much that
+is. If the system refuses (on Linux the limit is `ulimit -l`), one
+warning says so and the model runs without the lock. `-lm mmap` and
+`-lm none` turn it off. A host whose available memory is unknown locks
+nothing.
+
+#### Between runs
+
+`frink run` and `frink-server` keep one small file for each streamed GGUF
+model, `expert-profiles/<hash>.json` in the cache directory
+(`FRINK_CACHE`, else `$XDG_CACHE_HOME/frink`, else `~/.cache/frink`),
+never beside the model. It holds, for each streamed layer, how many
+tokens were routed and how many of them chose each expert:
+
+```json
+{"version":1,"model":"9c1f0a7be2d4c655","layers":[{"layer":3,"tokens":5120,"selections":[17,0,402]}]}
+```
+
+No text, prompt, token or path is in it. The next load ranks the experts
+by it and reads the most used ones into the empty slots in the
+background: one at a time, only while no other expert is being read, on a
+thread of its own, evicting nothing. The first token does not wait for
+it. The counts fade from there as in one long run.
+
+The file name is a hash of the model's path. `model` is a hash of every
+tensor's name, type, shape and offset and of the size and modification
+time of every file the model is split into; the weights are not read for
+it. If it does not match, or the file is damaged, one line says so and a
+new profile is started. A model that was moved or copied starts without
+one.
+
+It is written when the model is unloaded, when the program ends (Ctrl-C
+and SIGTERM included), and every five minutes in between. A write that
+fails is said once and fails no request. Several processes may share a
+file: each adds its own counts, and each write replaces the file whole. Two writes at the
+same instant can lose the counts of one. A file is at most 4 MiB, at most
+64 are kept, and counts are halved as they grow, so old use fades.
+
+`FRINK_EXPERT_PROFILE=0` turns this off, `reset` deletes the profile of
+each model as it is loaded, and deleting the `expert-profiles` folder
+deletes them all. There is none for a model whose experts are all in
+memory, since nothing of it is read from disk, for a Kimi safetensors
+checkpoint, or for a program that uses Frink as a library, unless it
+calls `frink_models::expert_profile::keep`.
+
+Which experts are in memory never changes which ones run. On the CPU the
+logits are those of the resident model bit for bit. On Metal it can decide
+which kernel runs a layer, and so the last digits of its logits, as it
+already did within one run.
 
 ### Sharing pages between prompts
 

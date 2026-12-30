@@ -44,7 +44,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frink_gguf::ShardedGguf;
-use frink_models::expert_fit::{expert_budget, Weights};
+use frink_models::expert_fit::{expert_budget, Beside, Weights};
 use frink_models::tokenizer::{StopTokens, SuppressedTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
@@ -58,8 +58,8 @@ use frink_models::{
 /// The expert store's budget for a checkpoint of `weights`, `None` to
 /// load it resident: the CLI's decision too
 /// ([`frink_models::expert_fit`]).
-fn expert_cache_bytes_for(weights: Weights) -> anyhow::Result<Option<u64>> {
-    let budget = expert_budget(weights).map_err(anyhow::Error::msg)?;
+fn expert_cache_bytes_for(weights: Weights, beside: Beside) -> anyhow::Result<Option<u64>> {
+    let budget = expert_budget(weights, beside).map_err(anyhow::Error::msg)?;
     match (budget.notice, budget.cache_bytes) {
         (Some(notice), _) => tracing::warn!("{notice}"),
         (None, Some(b)) => tracing::info!("expert streaming enabled: bounded cache of {b} bytes"),
@@ -292,7 +292,9 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 crate::cli::offload_ask(),
                 cfg!(feature = "metal"),
             )?;
-            let budget = expert_cache_bytes_for(Weights::of(&file))?;
+            let positions = crate::budget::context_of(&file, arch);
+            let beside = Beside::of(&file, positions);
+            let budget = expert_cache_bytes_for(Weights::of(&file), beside)?;
             let n_batch = crate::prefill_batch::logical_batch();
             return load_deepseek4_checkpoint(path, &file, budget, n_batch)
                 .map(|m| with(LoadedModel::Deepseek4(m)));
@@ -304,7 +306,7 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 crate::cli::offload_ask(),
                 cfg!(feature = "metal"),
             )?;
-            let budget = expert_cache_bytes_for(Weights::of(&file))?;
+            let budget = expert_cache_bytes_for(Weights::of(&file), Beside::default())?;
             return load_nemochonk_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Nemochonk(m)));
         }
@@ -315,7 +317,7 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 crate::cli::offload_ask(),
                 cfg!(feature = "metal"),
             )?;
-            let budget = expert_cache_bytes_for(Weights::of(&file))?;
+            let budget = expert_cache_bytes_for(Weights::of(&file), Beside::default())?;
             return load_qwen4exp_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Qwen4exp(m)));
         }
@@ -326,7 +328,7 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 crate::cli::offload_ask(),
                 cfg!(feature = "metal"),
             )?;
-            let budget = expert_cache_bytes_for(Weights::of(&file))?;
+            let budget = expert_cache_bytes_for(Weights::of(&file), Beside::default())?;
             return load_glm5_next_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Glm5Next(m)));
         }
@@ -457,8 +459,7 @@ fn load_inkling2_checkpoint(
 }
 
 /// DeepSeek-V4 or V4.1, on the host or, V4 alone, on Metal, its experts
-/// streamed through a store of `budget` bytes when given, which the host
-/// alone reads.
+/// streamed through a store of `budget` bytes when given.
 pub(crate) fn load_deepseek4_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -482,6 +483,7 @@ pub(crate) fn load_deepseek4_checkpoint(
     if crate::cli::offload_ask().is_explicit() {
         loaded.engine.require_device().map_err(anyhow::Error::msg)?;
     }
+    tracing::info!("{}", loaded.engine.placement());
     // V4.1's last layers run only the end of a batch, so `-b` is part of
     // the answer.
     loaded.engine.n_batch = n_batch;
@@ -617,7 +619,7 @@ fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<G
     // same kernels); the trade is RAM footprint vs. read I/O.
     // The file's own size is the weight footprint, which is what the
     // automatic decision needs and why it cannot be made without a path.
-    let expert_cache_bytes = expert_cache_bytes_for(Weights::of(file))?;
+    let expert_cache_bytes = expert_cache_bytes_for(Weights::of(file), Beside::default())?;
     let mut decoder = Decoder::from_gguf_with_expert_cache(path, config, expert_cache_bytes)?;
     // After the base, before it becomes the active model: an adapter the
     // checkpoint does not fit fails the load by name.
@@ -704,10 +706,11 @@ pub(crate) fn load_kimi_checkpoint_with_config(
     // How much of it is experts is not read here, so nothing streams
     // unless asked to: a checkpoint that does not fit loads with a
     // warning.
-    let expert_cache_bytes = expert_cache_bytes_for(Weights {
+    let weights = Weights {
         total: weight_bytes,
         experts: 0,
-    })?;
+    };
+    let expert_cache_bytes = expert_cache_bytes_for(weights, Beside::default())?;
     let weights = frink_models::kimi_loader::load_kimi_checkpoint_with_expert_cache(
         &shard,
         &model_cfg,

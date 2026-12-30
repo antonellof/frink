@@ -2,7 +2,8 @@
 //! a [`SlotMemory`] pool.
 
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::expert_slab::SlotMemory;
 
@@ -10,9 +11,14 @@ use crate::expert_slab::SlotMemory;
 /// address cached so a read never takes the device lock.
 pub(super) struct SlotPool {
     pub(super) device: Mutex<Box<dyn SlotMemory>>,
-    slot_addrs: Vec<NonNull<u8>>,
+    pub(super) slot_addrs: Vec<NonNull<u8>>,
     pub(super) slot_bytes: usize,
     pub(super) kind: &'static str,
+    /// `slot_lock.rs`: slots ever written, slots that may be locked in
+    /// RAM, and slots that are, each counted from slot 0.
+    pub(super) used: AtomicUsize,
+    pub(super) lockable: AtomicUsize,
+    pub(super) locked: AtomicUsize,
 }
 
 // SAFETY: every address in `slot_addrs` points into memory `device`
@@ -40,7 +46,22 @@ impl SlotPool {
             slot_addrs,
             slot_bytes: geometry.row_bytes[0],
             kind,
+            used: AtomicUsize::new(0),
+            lockable: AtomicUsize::new(0),
+            locked: AtomicUsize::new(0),
         }
+    }
+
+    /// Writes `slot` whole through `device`, this pool's own.
+    pub(super) fn write(
+        &self,
+        mut device: MutexGuard<'_, Box<dyn SlotMemory>>,
+        slot: u32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        device.write_slot(0, slot, data)?;
+        self.used.fetch_max(slot as usize + 1, Ordering::Relaxed);
+        Ok(())
     }
 
     pub(super) fn slots(&self) -> usize {

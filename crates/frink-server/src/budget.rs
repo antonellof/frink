@@ -447,6 +447,15 @@ pub fn price_gguf(
     }
 }
 
+/// The context this server runs `file` at: `-c`, or what the model was
+/// trained on.
+pub(crate) fn context_of(file: &frink_gguf::ShardedGguf, arch: &str) -> usize {
+    let asked = std::env::var("FRINK_CB_MAX_CONTEXT").ok();
+    let asked = asked.and_then(|v| v.trim().parse().ok());
+    let trained = file.metadata_u64(&format!("{arch}.context_length"));
+    asked.unwrap_or(trained.map_or(4096, |v| v as usize))
+}
+
 /// The model's trained context length from its own header, or the same
 /// 4096 fallback `frink run` uses when the key is absent.
 fn gguf_context_length(path: &str) -> Option<usize> {

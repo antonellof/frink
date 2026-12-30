@@ -172,6 +172,32 @@ fn sequences_do_not_meet() {
 
 /// A sequence decodes across every growth of its stores: 600 tokens, whose
 /// rows a narrower cut gives too.
+/// What a run is planned with is what the sequence's buffers come to once
+/// it has had a full ubatch and grown, and never less before.
+///
+/// Sabotage: halve `window` in `history::compressed`.
+#[test]
+#[ignore = "needs Metal"]
+fn a_sequence_holds_what_was_planned_for_it() {
+    let _alone = alone();
+    for name in LAYOUTS {
+        let engine = load_with(name, None);
+        let path = common::graph_fixture_path(name);
+        let file = frink_gguf::ShardedGguf::open(path).unwrap();
+        let planned = |n| frink_models::expert_fit::history_bytes(&file, n).unwrap() as usize;
+        let mut state = engine.new_state();
+        let mut held = 0;
+        for n in [6, 512, 512, 40] {
+            engine.prefill(&vec![1; n], held, &mut state);
+            assert_eq!(engine.failure(&state).map(|e| e.to_string()), None);
+            held += n;
+            let bytes = state.device_bytes().unwrap();
+            assert!(bytes <= planned(held), "{name}: {bytes} at {held}");
+        }
+        assert_eq!(state.device_bytes(), Some(planned(held)), "{name}");
+    }
+}
+
 #[test]
 #[ignore = "needs Metal"]
 fn a_growing_store_keeps_its_rows() {

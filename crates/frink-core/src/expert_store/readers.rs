@@ -70,6 +70,8 @@ struct Queue {
     /// Speculative reads on a reader now, and the most there may be.
     speculating: usize,
     speculating_max: usize,
+    /// Reads of either class on a reader now.
+    running: usize,
     closed: bool,
 }
 
@@ -108,9 +110,11 @@ impl Shared {
         let mut queue = self.lock();
         loop {
             if let Some((job, speculative)) = queue.take() {
+                queue.running += 1;
                 drop(queue);
                 job();
                 queue = self.lock();
+                queue.running -= 1;
                 // This reader looks at the queue again before it sleeps,
                 // so the place it frees needs no wake-up.
                 queue.speculating -= usize::from(speculative);
@@ -155,6 +159,12 @@ impl ReadPool {
     /// Readers actually running.
     pub(super) fn readers(&self) -> usize {
         self.workers.len()
+    }
+
+    /// Nothing queued and nothing being read, of either class.
+    pub(super) fn is_idle(&self) -> bool {
+        let queue = self.shared.lock();
+        queue.running == 0 && queue.demand.is_empty() && queue.speculative.is_empty()
     }
 
     /// Runs `load` on a reader and puts its result in `read`; on the

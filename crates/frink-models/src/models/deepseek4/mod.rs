@@ -22,6 +22,7 @@ mod cache;
 pub(super) mod compress;
 pub(super) mod graph;
 pub(super) mod hc;
+mod history;
 pub(super) mod load;
 #[cfg(feature = "metal")]
 pub(super) mod metal;
@@ -44,6 +45,7 @@ use crate::models::deepseek41::engram::Engram;
 pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
 
+pub(crate) use history::history_bytes;
 pub use load::load_deepseek4_engine;
 #[cfg(feature = "metal")]
 pub use streamed::DeviceCounts;
@@ -171,6 +173,12 @@ pub struct Deepseek4State {
 }
 
 impl Deepseek4State {
+    /// The bytes of the sequence's stores on the device.
+    #[cfg(feature = "metal")]
+    pub fn device_bytes(&self) -> Option<usize> {
+        self.device.as_ref().map(|d| d.bytes())
+    }
+
     /// Whether the sequence runs on the device.
     pub fn on_device(&self) -> bool {
         #[cfg(feature = "metal")]
@@ -189,6 +197,23 @@ impl Deepseek4Engine {
         #[cfg(not(feature = "metal"))]
         let refusal = || None;
         crate::offload::whole_on_metal("DeepSeek-V4", refusal)
+    }
+
+    /// What computes what, for whoever starts the engine. Ask after
+    /// `kv_dtype` is set.
+    pub fn placement(&self) -> &'static str {
+        #[cfg(feature = "metal")]
+        if frink_core::metal_dense_enabled() && self.device_refusal().is_none() {
+            return match self.expert_store() {
+                None => "DeepSeek-V4 runs whole on Metal",
+                Some(_) => {
+                    "DeepSeek-V4 runs on Metal, experts from the cache included. An expert that \
+                     is not there is read from disk, and computed on the CPU in batches of up to \
+                     8 tokens"
+                }
+            };
+        }
+        "DeepSeek-V4 runs on the CPU"
     }
 
     /// Counts a batch towards `fail_batch`, and whether this is the one.

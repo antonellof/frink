@@ -104,7 +104,7 @@ without a rental.
    file with a libllama golden and a greedy decode, or a refusal with
    its reason in [`MODELS.md`](../MODELS.md).
 9. **Real checkpoints for the dedicated engines**: `deepseek4`
-   has run one short prompt, on the CPU and Metal, and `deepseek41` none
+   has run two prompts and `deepseek41` none
    ([`deepseek4.md`](deepseek4.md)); Mistral
    5 has run Nano on the CPU and still needs Flash and device kernels
    (#885, [`nemochonk.md`](nemochonk.md)); `qwen4exp`, on the CPU and

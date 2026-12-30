@@ -235,7 +235,7 @@ fn a_required_admission_evicts_a_hotter_unpinned_expert_but_never_a_pinned_one()
     assert_eq!(required[0].bytes(), expected_bytes(cold, 32));
 }
 
-/// The slab lent as one range puts every admitted lease at
+/// The slab seen as one range puts every admitted lease at
 /// `slot * slot_bytes`, holding that lease's own bytes: the address a
 /// packed kernel computes as `plane + slot * stride` is the expert the
 /// lease names. A heap-mode store has no slab to lend.

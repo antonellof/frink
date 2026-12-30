@@ -53,6 +53,12 @@ pub fn slab_binds() -> u64 {
     SLAB_BINDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The largest slab this device allocates (`maxBufferLength`), `None`
+/// without a device. A slab is one buffer: over this, there is none.
+pub fn largest_slab_bytes() -> Option<u64> {
+    Some(shared_metal().ok()?.device.maxBufferLength() as u64)
+}
+
 /// A Shared `MTLBuffer` of `len` bytes, host-addressable, aliased by the
 /// weight cache for as long as it lives.
 pub struct MetalSlab {
