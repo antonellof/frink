@@ -243,6 +243,19 @@ async fn with_a_key_both_are_needed_and_a_guest_gets_the_model_alone() {
     assert_eq!(get(sessions, Some("word"), true).await.0, 401);
     let models = frink_api::routes::V1_MODELS;
     assert_eq!(get(models, Some("word"), false).await.0, 200);
+    for (path, wanted) in [
+        ("/v1/messages/count_tokens", 400),
+        ("/v1/messages", 400),
+        // It gets as far as that route's own check.
+        ("/admin/agents/sessions/x/ask", 403),
+        ("/admin/agents/sessions/x/answer", 401),
+        ("/admin/models/load", 401),
+    ] {
+        let mut request = page.request(path, Some(serde_json::json!({})));
+        let key = "Bearer word".parse().unwrap();
+        request.headers_mut().insert("authorization", key);
+        assert_eq!(page.send(request).await.0, wanted, "{path}");
+    }
     for closed in ["/admin/models", "/metrics", "/v1/stats", "/v1/requests"] {
         assert_eq!(get(closed, Some("word"), true).await.0, 401, "{closed}");
     }

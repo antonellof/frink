@@ -19,6 +19,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- Coding-agent sessions (`--agent-dir`) run Claude Code (2.1.358) as well as pi. It asks
+  this server before every tool, and the same calls wait for the page's answer. Neither
+  your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
+  memory files are loaded, and commands get the listed variables only. It needs a
+  context of more than 24,000 tokens (#1113).
+
 ### Changed
 
 - Studio lists **Coding agents** right under New chat (#1145).

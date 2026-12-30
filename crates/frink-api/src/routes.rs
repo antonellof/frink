@@ -215,6 +215,9 @@ pub const ADMIN_AGENT_ANSWER: &str = "/admin/agents/sessions/{session_id}/answer
 pub const ADMIN_AGENT_STOP: &str = "/admin/agents/sessions/{session_id}/stop";
 /// Removes an ended session's own folder.
 pub const ADMIN_AGENT_DELETE: &str = "/admin/agents/sessions/{session_id}/delete";
+/// Where the program of a session asks before a tool runs, as an MCP client.
+/// Not for a page.
+pub const ADMIN_AGENT_ASK: &str = "/admin/agents/sessions/{session_id}/ask";
 
 /// Counters, uptime, and the recent-request ring buffer.
 pub const ADMIN_STATS: &str = "/admin/stats";
