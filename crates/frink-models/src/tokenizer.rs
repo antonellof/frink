@@ -574,14 +574,15 @@ impl GgufBpeTokenizer {
         }
         match self.style {
             BpeEncodingStyle::Gpt2 => {
-                // Fall back to first remapped-byte character (GPT-2 base).
+                // llama.cpp looks the piece's UTF-8 bytes up one at a
+                // time and drops those with no token
+                // (`llama-vocab.cpp:1131-1146`). A byte on its own spells
+                // a token only where it is ASCII.
                 piece
                     .chars()
-                    .next()
-                    .and_then(|c| self.token_to_id.get(&c.to_string()))
-                    .copied()
-                    .map(|id| vec![id])
-                    .unwrap_or_else(|| vec![0])
+                    .filter(char::is_ascii)
+                    .filter_map(|c| self.token_to_id.get(c.to_string().as_str()).copied())
+                    .collect()
             }
             BpeEncodingStyle::SpmWhitespace => {
                 // llama.cpp non-byte-encoded BPE: unknown pieces → `<0xXX>`.

@@ -154,24 +154,6 @@ pub const ENCODER_ARCHS: &[(&str, EncoderSpec)] = &[
 /// `jina-bert-v2.cpp:5` assigns this as a literal; no key carries it.
 const JINA_V2_ALIBI_MAX_BIAS: f32 = 8.0;
 
-/// A `WeightMatrix` copy for the three slices of a split fused QKV.
-///
-/// `WeightMatrix` is not `Clone` (a quantized one owns its bytes and a
-/// folded one an `Arc`), and the encoder needs three owned matrices out
-/// of one fused tensor, so this dequantizes into an owned F32 matrix
-/// (`Bf16` for a BF16 one, which multiplies apart). Only the fused path
-/// reaches it, and only at load.
-fn clone_matrix(m: &frink_core::WeightMatrix) -> frink_core::WeightMatrix {
-    let (base, _) = m.scale_parts();
-    let cols = base.cols();
-    let mut data = Vec::with_capacity(base.rows() * cols);
-    for r in 0..base.rows() {
-        data.extend_from_slice(&base.dequant_row(r));
-    }
-    let copy = base.plain_float_like(frink_core::Tensor::new(data, vec![base.rows(), cols]));
-    m.scaled_like(copy)
-}
-
 /// Reads and checks `bert.*` hparams. Fails closed on anything the
 /// graph in [`crate::bert_encoder`] does not implement.
 pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadError> {
@@ -491,7 +473,7 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                 false
             }
         };
-        let split = if fused_qkv {
+        let (wq, wk, wv) = if fused_qkv {
             let fused = load_weight_matrix(file, &format!("{b}.attn_qkv.weight"))?;
             let q_rows = hp.n_head * hp.head_dim();
             let kv_rows = hp.n_head_kv * hp.head_dim();
@@ -503,12 +485,13 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                     q_rows + 2 * kv_rows
                 )));
             }
-            Some(crate::qkv_fused::split_fused_weight(
+            crate::qkv_fused::split_fused_weight(
                 &fused,
                 crate::qkv_fused::FusedQkvRows::from_widths(q_rows, kv_rows),
-            )?)
+            )?
         } else {
-            None
+            let split = |x: &str| load_weight_matrix(file, &format!("{b}.attn_{x}.weight"));
+            (split("q")?, split("k")?, split("v")?)
         };
         if hp.arch != "jina-bert-v2" {
             reject_tensor(
@@ -552,20 +535,11 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
         let attn_norm = format!("{b}.attn_norm.weight");
 
         layers.push(BertLayer {
-            wq: match split.as_ref() {
-                Some((q, _, _)) => clone_matrix(q),
-                None => load_weight_matrix(file, &format!("{b}.attn_q.weight"))?,
-            },
+            wq,
             bq: load_f32_vec_optional(file, &format!("{b}.attn_q.bias"))?,
-            wk: match split.as_ref() {
-                Some((_, k, _)) => clone_matrix(k),
-                None => load_weight_matrix(file, &format!("{b}.attn_k.weight"))?,
-            },
+            wk,
             bk: load_f32_vec_optional(file, &format!("{b}.attn_k.bias"))?,
-            wv: match split.as_ref() {
-                Some((_, _, v)) => clone_matrix(v),
-                None => load_weight_matrix(file, &format!("{b}.attn_v.weight"))?,
-            },
+            wv,
             bv: load_f32_vec_optional(file, &format!("{b}.attn_v.bias"))?,
             wo: load_weight_matrix(file, &format!("{b}.attn_output.weight"))?,
             bo: load_f32_vec_optional(file, &format!("{b}.attn_output.bias"))?,
