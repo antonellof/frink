@@ -19,6 +19,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Changed
+
+- Studio lists **Coding agents** right under New chat (#1145).
+
+### Fixed
+
+- A question's card on Studio's Coding agents page keeps its buttons in reach in a low
+  window. Yes locks again when folded lines are opened or the width changes, until the
+  new end has been in view (#1145).
+
 ## [0.93.0] - 2026-12-30
 
 ### Added
