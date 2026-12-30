@@ -6,6 +6,8 @@
 //! gate plus a bias for the place in the block. A token's score of a block
 //! is the lightning indexer's, with weights of the token's own.
 
+use std::sync::Arc;
+
 use frink_core::matmul::layer_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -21,14 +23,14 @@ pub struct Indexer {
     /// `indexer.attn_k`, `[dim, n_embd]`.
     pub k: WeightMatrix,
     /// `indexer.k_norm`: a LayerNorm's weight and bias.
-    pub k_norm: Vec<f32>,
-    pub k_norm_bias: Vec<f32>,
+    pub k_norm: Arc<[f32]>,
+    pub k_norm_bias: Arc<[f32]>,
     /// `indexer.proj`, `[heads, n_embd]`: a token's weight of each head.
     pub proj: WeightMatrix,
     /// `indexer_compressor_gate`, `[dim, n_embd]`.
     pub gate: WeightMatrix,
     /// `indexer_compressor_ape`, `[kpool][dim]`.
-    pub ape: Vec<f32>,
+    pub ape: Arc<[f32]>,
 }
 
 /// The key of one block from its members' `[key | gate]` rows

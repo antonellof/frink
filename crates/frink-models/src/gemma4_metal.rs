@@ -82,6 +82,10 @@ fn prefill_mat(m: &WeightMatrix) -> Option<PrefillMatMetal<'_>> {
     match m {
         WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => {
             let (rows, cols) = (t.shape[0], t.shape[1]);
+            // The per-row kernel a wider one takes reads no half rows.
+            if cols > 32 && !cols.is_multiple_of(32) {
+                return None;
+            }
             frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, rows, cols)?;
             Some(PrefillMatMetal::F32 {
                 weights: &t.data,

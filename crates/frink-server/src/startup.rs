@@ -420,8 +420,9 @@ pub(crate) async fn run(
             ),
             model::LoadedModel::Glm5Next(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the GLM-5.3-Flash \
-                 engine, which runs on the host CPU only (#1100). Unset it; \
-                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
+                 engine, which runs whole on Metal (-ngl all) or whole on the CPU (-ngl 0, #1100) \
+                 and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
+                 experts' host memory on the CPU."
             ),
             model::LoadedModel::Encoder(_) => {
                 tracing::warn!(

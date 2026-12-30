@@ -19,6 +19,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- GLM-5.3-Flash (`glm5-next`) runs whole on Metal with `-ngl all`, prefill and
+  decode, held to libllama's CPU and Metal answers on synthetic files. No real
+  checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
+  #1100).
+
 ## [0.91.0] - 2026-12-30
 
 ### Added

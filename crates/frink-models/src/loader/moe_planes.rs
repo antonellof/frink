@@ -124,21 +124,79 @@ pub(super) fn try_build_moe_packed_q4_planes(
     Some(planes.with_scales(scales))
 }
 
+/// What the product of each matrix of a plane is multiplied by, `None`
+/// where none has a scale.
+#[cfg(feature = "metal")]
+fn plane_scales<'a>(matrices: impl Iterator<Item = &'a WeightMatrix>) -> Option<Vec<f32>> {
+    let scales: Vec<_> = matrices.map(|m| m.scale_parts().1).collect();
+    scales
+        .iter()
+        .any(Option::is_some)
+        .then(|| scales.iter().map(|s| s.unwrap_or(1.0)).collect())
+}
+
 /// What each expert's gate, up and down products are multiplied by, for
 /// [`MoePackedQ4Planes::with_scales`]. The outer `None` is a layer with
 /// more scaled experts than the kernel takes.
 #[cfg(feature = "metal")]
 fn expert_scales(experts: &[ExpertWeights]) -> Option<[Option<Vec<f32>>; 3]> {
-    let role = |of: fn(&ExpertWeights) -> &WeightMatrix| {
-        let scales: Vec<_> = experts.iter().map(|e| of(e).scale_parts().1).collect();
-        scales
-            .iter()
-            .any(Option::is_some)
-            .then(|| scales.iter().map(|s| s.unwrap_or(1.0)).collect::<Vec<_>>())
-    };
+    let role = |of: fn(&ExpertWeights) -> &WeightMatrix| plane_scales(experts.iter().map(of));
     let scales = [role(|e| &e.gate), role(|e| &e.up), role(|e| &e.down)];
     let fits = experts.len() <= frink_metal::gpu::MAX_SCALED_EXPERTS;
     (fits || scales.iter().all(Option::is_none)).then_some(scales)
+}
+
+/// F32 matrices of one shape copied side by side: their bytes, the rows of
+/// one, and the bytes from one to the next.
+#[cfg(feature = "metal")]
+fn f32_plane<'a>(
+    experts: impl Iterator<Item = &'a WeightMatrix>,
+) -> Option<(WeightBytes, usize, usize)> {
+    let (mut bytes, mut shape, mut n) = (Vec::new(), None, 0);
+    for m in experts {
+        let WeightMatrix::F32(t) = m.scale_parts().0 else {
+            return None;
+        };
+        if *shape.get_or_insert((t.shape[0], t.shape[1])) != (t.shape[0], t.shape[1]) {
+            return None;
+        }
+        bytes.extend(t.data.iter().flat_map(|v| v.to_le_bytes()));
+        n += 1;
+    }
+    let stride = bytes.len() / n.max(1);
+    Some((WeightBytes::Owned(bytes), shape?.0, stride))
+}
+
+/// One matrix a head of one tensor, as [`pack_experts`] takes a layer's
+/// experts.
+#[cfg(feature = "metal")]
+pub(crate) struct HeadPlane {
+    pub(crate) bytes: WeightBytes,
+    pub(crate) kind: &'static str,
+    pub(crate) rows: usize,
+    pub(crate) scales: Option<Vec<f32>>,
+}
+
+/// `heads` as one plane of a kind with an id kernel, or `None`.
+#[cfg(feature = "metal")]
+pub(crate) fn pack_heads(heads: &[WeightMatrix]) -> Option<HeadPlane> {
+    let scales = plane_scales(heads.iter());
+    if scales.is_some() && heads.len() > frink_metal::gpu::MAX_SCALED_EXPERTS {
+        return None;
+    }
+    let (bytes, rows, kind) = match contiguous_plane(heads.iter().map(|h| h.scale_parts().0)) {
+        Some(p) => (p.bytes, p.rows, metal_packed_kind(p.kind)?),
+        None => {
+            let (bytes, rows, _) = f32_plane(heads.iter())?;
+            (bytes, rows, "F32")
+        }
+    };
+    Some(HeadPlane {
+        bytes,
+        kind,
+        rows,
+        scales,
+    })
 }
 
 /// The planes a dedicated engine's Metal run indexes: the file's own when
@@ -147,23 +205,6 @@ fn expert_scales(experts: &[ExpertWeights]) -> Option<[Option<Vec<f32>>; 3]> {
 /// side.
 #[cfg(feature = "metal")]
 pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Planes> {
-    fn f32_plane<'a>(
-        experts: impl Iterator<Item = &'a WeightMatrix>,
-    ) -> Option<(WeightBytes, usize, usize)> {
-        let (mut bytes, mut shape, mut n) = (Vec::new(), None, 0);
-        for m in experts {
-            let WeightMatrix::F32(t) = m.scale_parts().0 else {
-                return None;
-            };
-            if *shape.get_or_insert((t.shape[0], t.shape[1])) != (t.shape[0], t.shape[1]) {
-                return None;
-            }
-            bytes.extend(t.data.iter().flat_map(|v| v.to_le_bytes()));
-            n += 1;
-        }
-        let stride = bytes.len() / n.max(1);
-        Some((WeightBytes::Owned(bytes), shape?.0, stride))
-    }
     if let Some(mapped) = try_build_moe_packed_q4_planes(experts) {
         return Some(mapped);
     }
