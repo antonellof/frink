@@ -38,6 +38,8 @@ beam_defaults_tiny                       match                        make_beam_
 beam_nogatebias_tiny                     both-fail                    make_beam_fixture.py OUT --no-gate-bias  # refusal evidence: beam.cpp:83 creates attn_gate.bias REQUIRED
 beam_tiny                                match                        make_beam_fixture.py OUT
 beam_zerotempscale_tiny                  both-fail                    make_beam_fixture.py OUT --zero-temp-scale  # refusal evidence: beam.cpp:43-45 throws on attention.temperature_scale = 0
+bert_xlmr_mean_tiny                      refused                      make_nomic_bert_moe_fixture.py OUT --bert
+bert_xlmr_rank_tiny                      refused                      make_nomic_bert_moe_fixture.py OUT --bert-rank
 bienenelfe1_no_bias_tiny                 both-fail                    make_bienenelfe1_fixture.py OUT --no-bias  # refusal evidence: exp_probs_b is REQUIRED upstream (bienenelfe1.cpp:54)
 bienenelfe1_softmax_tiny                 match                        make_bienenelfe1_fixture.py OUT --softmax
 bienenelfe1_tiny                         match                        make_bienenelfe1_fixture.py OUT
@@ -240,6 +242,15 @@ minicpm3_noqrank_tiny                    both-fail                    make_minic
 minicpm3_plain_tiny                      match                        make_minicpm3_fixture.py OUT --plain
 minicpm3_q8_tiny                         match                        make_minicpm3_fixture.py OUT --q8
 minicpm3_tiny                            match                        make_minicpm3_fixture.py OUT
+modern_bert_cls_tiny                     refused                      make_modern_bert_fixture.py OUT --cls
+modern_bert_granite_tiny                 refused                      make_modern_bert_fixture.py OUT --granite
+modern_bert_last_tiny                    refused                      make_modern_bert_fixture.py OUT --last
+modern_bert_mean_tiny                    refused                      make_modern_bert_fixture.py OUT
+modern_bert_mmbert_tiny                  refused                      make_modern_bert_fixture.py OUT --mmbert
+modern_bert_none_tiny                    refused                      make_modern_bert_fixture.py OUT --none
+modern_bert_q8_tiny                      refused                      make_modern_bert_fixture.py OUT --q8
+modern_bert_rank_cls_tiny                refused                      make_modern_bert_fixture.py OUT --rank-cls
+modern_bert_rank_tiny                    refused                      make_modern_bert_fixture.py OUT --rank
 muse_glimmer15_mmproj_q4_1_tiny          both-fail                    make_muse_glimmer_mmproj_fixture.py OUT --q4-1  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 muse_glimmer15_mmproj_tiny               both-fail                    make_muse_glimmer_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 muse_glimmer_mmproj_tiny                 both-fail                    make_muse_glimmer_mmproj_fixture.py OUT --v1  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
@@ -387,6 +398,11 @@ nemotron_h_output_tiny                   match                        make_nemot
 nemotron_h_tiny                          match                        make_nemotron_h_fixture.py OUT
 nemotron_tiny                            match                        make_nemotron_fixture.py OUT
 neo_bert_tiny                            refused                      make_neo_bert_fixture.py OUT
+nomic_bert_moe_cls_tiny                  refused                      make_nomic_bert_moe_fixture.py OUT --cls
+nomic_bert_moe_last_tiny                 refused                      make_nomic_bert_moe_fixture.py OUT --last
+nomic_bert_moe_mean_tiny                 refused                      make_nomic_bert_moe_fixture.py OUT
+nomic_bert_moe_none_tiny                 refused                      make_nomic_bert_moe_fixture.py OUT --none
+nomic_bert_moe_q8_tiny                   refused                      make_nomic_bert_moe_fixture.py OUT --q8
 nomic_bert_tiny                          refused                      make_nomic_bert_fixture.py OUT
 olmo2_tiny                               match                        make_olmo2_fixture.py OUT
 olmo2_yarn_legacy_tiny                   match                        make_olmo2_fixture.py OUT --yarn-legacy

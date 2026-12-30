@@ -122,7 +122,9 @@ def run(work, words):
         cmd = [os.path.join(work, "image_rgb")] + args
     else:
         raise SystemExit(f"{MANIFEST}: unknown dumper kind {kind!r}")
-    out = subprocess.run(cmd, env=env, capture_output=True, text=kind != "rgb")
+    # libllama's log cuts a long token list by bytes, so it may not decode.
+    text = {} if kind == "rgb" else {"text": True, "errors": "replace"}
+    out = subprocess.run(cmd, env=env, capture_output=True, **text)
     if out.returncode != 0:
         err = out.stderr if isinstance(out.stderr, str) else out.stderr.decode(errors="replace")
         return None, err.strip().splitlines()[-1:] or ["exit %d" % out.returncode]

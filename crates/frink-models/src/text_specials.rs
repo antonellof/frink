@@ -12,6 +12,10 @@ use crate::tokenizer::should_add_bos_token;
 const DEFAULT_CLS_ID: u32 = 101;
 const DEFAULT_SEP_ID: u32 = 102;
 
+/// The pre-tokenizers of `llama-vocab.cpp:2879-2885`, whose pairs have a
+/// separator unless the file says no.
+const ADD_SEP_PRE: [&str; 3] = ["jina-v1-en", "jina-v2-code", "roberta-bpe"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextSpecials {
     /// `[CLS] text [SEP]`, whatever the flags say
@@ -42,6 +46,7 @@ impl TextSpecials {
                 sep: sep.unwrap_or(DEFAULT_SEP_ID),
             };
         }
+        let pre = file.metadata_str("tokenizer.ggml.pre").unwrap_or_default();
         let flag = |name: &str, default: bool| {
             file.metadata_bool(&format!("tokenizer.ggml.add_{name}_token"))
                 .unwrap_or(default)
@@ -51,8 +56,9 @@ impl TextSpecials {
         let unigram = model == "t5";
         Self::Flagged {
             bos: bos.filter(|_| should_add_bos_token(file)),
-            eos: id("eos").filter(|_| flag("eos", unigram)),
-            sep: sep.filter(|_| flag("sep", false)),
+            // The server's pair ends in SEP where a file has no EOS.
+            eos: id("eos").or(sep).filter(|_| flag("eos", unigram)),
+            sep: sep.filter(|_| flag("sep", ADD_SEP_PRE.contains(&pre))),
         }
     }
 

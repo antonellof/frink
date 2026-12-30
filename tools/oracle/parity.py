@@ -113,6 +113,7 @@ def observe(frink, dumper, path, prompt=GRAPH_PROMPT, config=GOLDENS):
     # is killed with frink rather than orphaned. Every fixture
     # finishes in seconds; a minute is a hang, not a slow file.
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         errors="replace",
                          env=env, start_new_session=True)
     try:
         out, _ = p.communicate(timeout=60)
@@ -139,7 +140,9 @@ def observe(frink, dumper, path, prompt=GRAPH_PROMPT, config=GOLDENS):
     if frink_failed:
         try:
             probe = subprocess.run([dumper, path, os.devnull] + prompt.split(","),
-                                   capture_output=True, text=True, timeout=60)
+                                   capture_output=True, text=True, timeout=60,
+                                   # The log cuts a long token list by bytes.
+                                   errors="replace")
             ref_ok = probe.returncode == 0
         except subprocess.TimeoutExpired:
             ref_ok = False
