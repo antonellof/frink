@@ -26,7 +26,9 @@ pub const DEEPSEEK32: Family = Family {
     name: "DeepSeek-V3.2",
     source: "deepseek32.cpp",
     index_pairs: Pairing::Neox,
-    k_norm_eps: 1e-6,
+    k_norm_eps: Some(1e-6),
+    query_latent: true,
+    learned_freqs: false,
     yarn: Ok(YarnLogMul::Read {
         deepseek2_mscale_rule: false,
     }),

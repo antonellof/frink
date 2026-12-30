@@ -8,7 +8,7 @@
 //! with an epsilon no key sets, and `attention.indexer.types` says which
 //! layers choose for the ones after them.
 
-use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
+use frink_gguf::{ShardedGguf, TensorSource};
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
@@ -23,7 +23,9 @@ pub const GLM_DSA: Family = Family {
     name: "GLM-5.2",
     source: "glm-dsa.cpp",
     index_pairs: Pairing::Norm,
-    k_norm_eps: 0.0,
+    k_norm_eps: Some(0.0),
+    query_latent: true,
+    learned_freqs: false,
     yarn: Err(
         "llama.cpp applies it to both rotations and to the attention's scale \
          (glm-dsa.cpp:202-207), and no golden holds that for this architecture yet",
@@ -50,29 +52,17 @@ fn own_indexers(
         ..
     }: &Trunk,
 ) -> Result<Vec<bool>, LoadError> {
-    let no = |why: String| GLM_DSA.no(why);
-    let name = GLM_DSA.key("attention.indexer.types");
-    let bool_of = |v: &GgufValue| {
-        v.as_bool()
-            .ok_or_else(|| no(format!("`{name}` holds {v:?}, not a bool")))
-    };
-    let own = match file.metadata(&name) {
+    const TYPES: &str = "attention.indexer.types";
+    let own = match GLM_DSA.layer_flags(file, TYPES, n_layer)? {
+        Some(own) => own,
         None if n_ctx_train < 1 << 20 => vec![true; n_layer],
         None => (0..n_layer).map(default_own_indexer).collect(),
-        Some(GgufValue::Array(items)) if items.len() != n_layer => {
-            return Err(no(format!(
-                "`{name}` holds {} entries for {n_layer} trunk layers: llama.cpp throws \
-                 \"wrong array length\" (llama-model-loader.cpp:480-482)",
-                items.len()
-            )))
-        }
-        Some(GgufValue::Array(items)) => items.iter().map(bool_of).collect::<Result<_, _>>()?,
-        Some(v) => vec![bool_of(v)?; n_layer],
     };
     if own.first() == Some(&false) {
-        return Err(no(format!(
-            "layer 0 is a shared indexer layer (`{name}`): there is no earlier one whose choice \
-             it could read, and llama.cpp aborts on it (glm-dsa.cpp:336)"
+        return Err(GLM_DSA.no(format!(
+            "layer 0 is a shared indexer layer (`{}`): there is no earlier one whose choice \
+             it could read, and llama.cpp aborts on it (glm-dsa.cpp:336)",
+            GLM_DSA.key(TYPES)
         )));
     }
     Ok(own)

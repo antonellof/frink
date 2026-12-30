@@ -95,7 +95,9 @@ fn every_form_of_its_own_is_visible() {
         ("the window's head width in the scale", |a| {
             a.shape.kq_scale = 0.25
         }),
-        ("the key's norm", |a| a.rope_norm = None),
+        ("the key's norm", |a| {
+            a.rows.as_mut().unwrap().rope_norm = None
+        }),
         ("the gate", |a| a.gate = None),
     ];
     let golden = read_golden("dots3note_long");

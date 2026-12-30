@@ -95,6 +95,7 @@ pub mod minicpm5_moe;
 pub mod minimax_01;
 pub mod minimax_m2;
 pub mod mistral3;
+pub mod mistral_large4;
 pub mod mpt;
 pub mod muse_glimmer;
 pub mod muse_spark;

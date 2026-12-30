@@ -10,6 +10,7 @@ use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
+use super::gain::HeadGain;
 use super::index::{IndexKeys, Indexer};
 use super::HeadRope;
 use crate::gdn::sigmoid;
@@ -30,26 +31,47 @@ pub struct LatentShape {
     /// The positions a token reads, its own among them, where a window
     /// chooses them and not an indexer (`LLAMA_SWA_TYPE_STANDARD`).
     pub window: Option<usize>,
+    /// The channels of a row, and of a query, that stay 0 after the latent:
+    /// on a layer that rotates nothing in a model whose others do
+    /// (`mistral-large4.cpp:247-252`).
+    pub blank: usize,
+    /// The earlier layer whose rows this one reads, having none of its own.
+    pub rows_from: Option<usize>,
+}
+
+/// `attn_q_a` and its RMS norm: the query latent.
+pub struct QueryLatent {
+    pub a: WeightMatrix,
+    pub norm: Arc<[f32]>,
+}
+
+/// What makes a layer's rows.
+pub struct RowMaker {
+    /// `attn_kv_a_mqa`: the latent, then the channels that are rotated.
+    pub kv_a: WeightMatrix,
+    pub kv_a_norm: Arc<[f32]>,
+    /// `attn_k_norm`: an RMS norm of a row's last channels before they are
+    /// rotated.
+    pub rope_norm: Option<Arc<[f32]>>,
 }
 
 /// One layer's tensors.
 pub struct LatentAttn {
     pub shape: LatentShape,
-    pub q_a: WeightMatrix,
-    pub q_a_norm: Arc<[f32]>,
-    pub q_b: WeightMatrix,
-    /// `attn_kv_a_mqa`: the latent, then the channels that are rotated.
-    pub kv_a: WeightMatrix,
-    pub kv_a_norm: Arc<[f32]>,
+    /// `None` makes the queries of the layer's input.
+    pub q_a: Option<QueryLatent>,
+    /// `attn_q_b`, or `attn_q` without a query latent.
+    pub q: WeightMatrix,
+    /// `attn_ssmax`, on the queries as they meet the rows.
+    pub gain: Option<HeadGain>,
+    /// `None` where `shape.rows_from` names a layer.
+    pub rows: Option<RowMaker>,
     /// `attn_k_b`, a matrix a head from its channels that are not rotated
     /// to a latent.
     pub k_b: Vec<WeightMatrix>,
     /// `attn_v_b`, a matrix a head from a latent to its value.
     pub v_b: Vec<WeightMatrix>,
     pub wo: WeightMatrix,
-    /// `attn_k_norm`: an RMS norm of a row's last channels before they are
-    /// rotated.
-    pub rope_norm: Option<Arc<[f32]>>,
     /// `attn_gate`: a sigmoid a head, of the layer's input, on what the
     /// head answers.
     pub gate: Option<WeightMatrix>,
@@ -84,6 +106,16 @@ fn by_head(w: &[WeightMatrix], x: &[f32], n: usize, packed: bool) -> Vec<f32> {
             _ => w.apply_unpacked(row, n),
         })
         .collect()
+}
+
+/// `rows` of `of.value` channels, each followed by zeros up to `of.width`.
+fn with_blanks(rows: &[f32], of: LatentRows) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rows.len() / of.value * of.width);
+    for row in rows.chunks_exact(of.value) {
+        out.extend_from_slice(row);
+        out.resize(out.len() + of.width - of.value, 0.0);
+    }
+    out
 }
 
 /// The query heads `q`, `[tokens][n_head][of.width]`, over the rows each
@@ -134,12 +166,9 @@ fn attend(
 
 impl LatentAttn {
     pub fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
-        let mut m = vec![
-            (&self.q_a, "attn_q_a"),
-            (&self.q_b, "attn_q_b"),
-            (&self.kv_a, "attn_kv_a_mqa"),
-            (&self.wo, "attn_output"),
-        ];
+        let mut m = vec![(&self.q, "attn_q"), (&self.wo, "attn_output")];
+        m.extend(self.q_a.iter().map(|q| (&q.a, "attn_q_a")));
+        m.extend(self.rows.iter().map(|r| (&r.kv_a, "attn_kv_a_mqa")));
         m.extend(self.gate.iter().map(|w| (w, "attn_gate")));
         m.extend(self.k_b.iter().map(|w| (w, "attn_k_b")));
         m.extend(self.v_b.iter().map(|w| (w, "attn_v_b")));
@@ -155,20 +184,35 @@ impl LatentAttn {
     }
 
     /// The widths of a cached row.
-    pub fn rows(&self) -> LatentRows {
+    pub fn row(&self) -> LatentRows {
+        let value = self.k_b[0].rows();
+        let turned = self.shape.rope.as_ref().map_or(0, |r| r.n_rot);
         LatentRows {
-            width: self.kv_a.rows(),
-            value: self.kv_a_norm.len(),
+            width: value + turned + self.shape.blank,
+            value,
         }
     }
 
-    /// The query heads in the latent's space, `[n][n_head][width]`: what
-    /// `attn_k_b` makes of a head's first channels, and its last ones
-    /// rotated.
+    /// The query heads as they meet the rows, `[n][n_head][width]`.
     fn queries(&self, qr: &[f32], n: usize, start: usize) -> Vec<f32> {
-        let q = mul_mat(&self.q_b, qr, n);
+        let mut q = self.unscaled_queries(qr, n, start);
+        if let Some(gain) = &self.gain {
+            gain.apply(&mut q, self.row().width, start);
+        }
+        q
+    }
+
+    /// What `attn_k_b` makes of a head's first channels, and its last ones
+    /// rotated or blank.
+    fn unscaled_queries(&self, qr: &[f32], n: usize, start: usize) -> Vec<f32> {
+        let q = mul_mat(&self.q, qr, n);
+        let of = self.row();
         let Some(rope) = &self.shape.rope else {
-            return by_head(&self.k_b, &q, n, false);
+            let absorbed = by_head(&self.k_b, &q, n, false);
+            return match self.shape.blank {
+                0 => absorbed,
+                _ => with_blanks(&absorbed, of),
+            };
         };
         let still = self.k_b[0].cols();
         let head = still + rope.n_rot;
@@ -177,7 +221,6 @@ impl LatentAttn {
             .flat_map(|h| &h[..still])
             .copied()
             .collect();
-        let of = self.rows();
         let mut out = Vec::with_capacity(q.len() / head * of.width);
         for (i, (absorbed, head)) in by_head(&self.k_b, &unrotated, n, false)
             .chunks_exact(of.value)
@@ -194,10 +237,12 @@ impl LatentAttn {
 
     /// `kept` holds the positions each token of the batch reads: written
     /// here by a layer with an indexer, read by one without, and left alone
-    /// by one with a window.
+    /// by one with a window. `source` is the cache of the layer that
+    /// `shape.rows_from` names.
     pub fn forward(
         &self,
         cache: &mut LayerCache,
+        source: Option<&LayerCache>,
         kept: &mut Vec<Vec<usize>>,
         Batch { x, n, start, graph }: Batch<'_>,
     ) -> Vec<f32> {
@@ -206,37 +251,44 @@ impl LatentAttn {
             rms_eps,
             ref rope,
             window,
+            blank,
             ..
         } = self.shape;
-        let qr: Vec<f32> = mul_mat(&self.q_a, x, n)
-            .chunks_exact(self.q_a_norm.len())
-            .flat_map(|r| rms_norm(r, &self.q_a_norm, rms_eps))
-            .collect();
+        let latent = self.q_a.as_ref().map(|q| -> Vec<f32> {
+            let rows = mul_mat(&q.a, x, n);
+            let rows = rows.chunks_exact(q.norm.len());
+            rows.flat_map(|r| rms_norm(r, &q.norm, rms_eps)).collect()
+        });
+        let qr = latent.as_deref().unwrap_or(x);
         if let (Some(ix), Some(keys)) = (&self.indexer, &mut cache.index) {
-            *kept = ix.select(keys, x, &qr, n, start);
+            *kept = ix.select(keys, x, qr, n, start);
         }
-        let q = self.queries(&qr, n, start);
-        let of = self.rows();
-        for (i, row) in mul_mat(&self.kv_a, x, n)
-            .chunks_exact_mut(of.width)
-            .enumerate()
-        {
-            let (latent, turned) = row.split_at_mut(of.value);
-            latent.copy_from_slice(&rms_norm(latent, &self.kv_a_norm, rms_eps));
-            if let Some(gamma) = &self.rope_norm {
-                turned.copy_from_slice(&rms_norm(turned, gamma, rms_eps));
+        let q = self.queries(qr, n, start);
+        let of = self.row();
+        if let Some(make) = &self.rows {
+            let mut made = mul_mat(&make.kv_a, x, n);
+            for (i, row) in made.chunks_exact_mut(of.width - blank).enumerate() {
+                let (latent, turned) = row.split_at_mut(of.value);
+                latent.copy_from_slice(&rms_norm(latent, &make.kv_a_norm, rms_eps));
+                if let Some(gamma) = &make.rope_norm {
+                    turned.copy_from_slice(&rms_norm(turned, gamma, rms_eps));
+                }
+                if let Some(rope) = rope {
+                    rope.turn(turned, start + i);
+                }
             }
-            if let Some(rope) = rope {
-                rope.turn(turned, start + i);
+            if blank > 0 {
+                made = with_blanks(&made, of);
             }
-            cache.latent.extend_from_f32(row);
+            cache.latent.extend_from_f32(&made);
         }
+        let latent = &source.unwrap_or(cache).latent;
 
         // The two parts of a rotated head are joined token by token, so the
         // plain graph's product meets the tokens of a head apart.
         let read_with = match rope {
-            None => graph.with_packed_q(),
-            Some(_) => graph,
+            None if blank == 0 => graph.with_packed_q(),
+            _ => graph,
         };
         let score = Score::scaled(kq_scale, None);
         let in_window = window.map(|w| {
@@ -246,7 +298,7 @@ impl LatentAttn {
                 .collect::<Vec<_>>()
         });
         let kept = in_window.as_ref().unwrap_or(kept);
-        let out = attend(&q, &cache.latent, of, score, kept, start, read_with);
+        let out = attend(&q, latent, of, score, kept, start, read_with);
         // Flash attention leaves the heads of a token together, the plain
         // graph the tokens of a head.
         let packed = graph != AttnGraph::Flash;

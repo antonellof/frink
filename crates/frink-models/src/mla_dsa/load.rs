@@ -4,7 +4,8 @@
 use frink_core::kv_q8::rotation_block;
 use frink_gguf::ShardedGguf;
 
-use super::attn::{LatentAttn, LatentShape};
+use super::attn::{LatentAttn, LatentShape, QueryLatent, RowMaker};
+use super::gain::HeadGain;
 use super::index::{hadamard, BlockPool, Indexer};
 use super::HeadRope;
 use crate::loader::required::check_shape;
@@ -27,7 +28,9 @@ const INDEXER_TENSORS: [&str; 7] = [
 #[derive(Debug, Clone)]
 pub struct AttnDims {
     pub n_embd: usize,
-    pub q_lora: usize,
+    /// `attention.q_lora_rank`; `None` makes the queries of the layer's
+    /// input, by `attn_q`.
+    pub q_lora: Option<usize>,
     /// `attention.kv_lora_rank`: the latent.
     pub kv_lora: usize,
     /// `attention.key_length_mla`: a query head, the rotated channels
@@ -37,6 +40,9 @@ pub struct AttnDims {
     pub v_head: usize,
     /// Whether there is an `attn_k_norm` and an `attn_gate`.
     pub normed_and_gated: bool,
+    /// Whether there is an `attn_ssmax`, and on a layer with an indexer an
+    /// `indexer.ssmax` and an `indexer.q_norm`.
+    pub ssmax: bool,
     pub shape: LatentShape,
 }
 
@@ -86,6 +92,7 @@ pub fn load_attn(
         k_head,
         v_head,
         normed_and_gated,
+        ssmax,
         ref shape,
     } = *dims;
     let nh = shape.n_head;
@@ -94,6 +101,22 @@ pub fn load_attn(
         let name = format!("blk.{il}.{name}.weight");
         check_shape(file, &name, &dims)?;
         split_expert_tensor(file, &name, nh)
+    };
+    let query_latent = |q_lora| -> Result<_, LoadError> {
+        Ok(QueryLatent {
+            a: r.mat("attn_q_a", &[d, q_lora])?,
+            norm: r.vec("attn_q_a_norm", &[q_lora])?.into(),
+        })
+    };
+    let rows = || -> Result<_, LoadError> {
+        Ok(RowMaker {
+            kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora + n_rot])?,
+            kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?.into(),
+            rope_norm: normed_and_gated
+                .then(|| r.vec("attn_k_norm", &[n_rot]))
+                .transpose()?
+                .map(Into::into),
+        })
     };
     if index.is_none() {
         // The converter may leave a shared layer's in.
@@ -105,22 +128,30 @@ pub fn load_attn(
     }
     Ok(LatentAttn {
         shape: shape.clone(),
-        q_a: r.mat("attn_q_a", &[d, q_lora])?,
-        q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?.into(),
-        q_b: r.mat("attn_q_b", &[q_lora, nh * k_head])?,
-        kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora + n_rot])?,
-        kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?.into(),
+        q_a: q_lora.map(query_latent).transpose()?,
+        q: match q_lora {
+            Some(q_lora) => r.mat("attn_q_b", &[q_lora, nh * k_head])?,
+            None => r.mat("attn_q", &[d, nh * k_head])?,
+        },
+        gain: ssmax
+            .then(|| head_gain(&r, "attn_ssmax", nh))
+            .transpose()?,
+        rows: shape.rows_from.is_none().then(rows).transpose()?,
         k_b: by_head("attn_k_b", [k_head - n_rot, kv_lora, nh])?,
         v_b: by_head("attn_v_b", [kv_lora, v_head, nh])?,
         wo: r.mat("attn_output", &[nh * v_head, d])?,
-        rope_norm: normed_and_gated
-            .then(|| r.vec("attn_k_norm", &[n_rot]))
-            .transpose()?
-            .map(Into::into),
         gate: normed_and_gated
             .then(|| r.mat("attn_gate", &[d, nh]))
             .transpose()?,
         indexer: index.map(|ix| load_indexer(&r, dims, ix)).transpose()?,
+    })
+}
+
+/// `name`'s weight and bias, a value a head.
+fn head_gain(r: &Reader<'_>, name: &str, heads: usize) -> Result<HeadGain, LoadError> {
+    Ok(HeadGain {
+        s: r.vec(name, &[heads])?.into(),
+        b: r.named(&format!("{name}.bias"), &[heads])?.into(),
     })
 }
 
@@ -133,10 +164,19 @@ fn load_indexer(r: &Reader<'_>, of: &AttnDims, ix: &IndexDims) -> Result<Indexer
             ape: r.vec("indexer_compressor_ape", &[dim, block])?.into(),
         })
     };
+    let q_norm = || -> Result<_, LoadError> {
+        let weight = r.vec("indexer.q_norm", &[d])?.into();
+        Ok((weight, r.named("indexer.q_norm.bias", &[d])?.into()))
+    };
     Ok(Indexer {
         heads: ix.heads,
         kept: ix.kept,
-        q_b: r.mat("indexer.attn_q_b", &[of.q_lora, ix.heads * dim])?,
+        q_b: r.mat("indexer.attn_q_b", &[of.q_lora.unwrap_or(d), ix.heads * dim])?,
+        q_norm: of.ssmax.then(q_norm).transpose()?,
+        gain: of
+            .ssmax
+            .then(|| head_gain(r, "indexer.ssmax", ix.heads))
+            .transpose()?,
         k: r.mat("indexer.attn_k", &[d, dim])?,
         k_norm: r.vec("indexer.k_norm", &[dim])?.into(),
         k_norm_bias: r.named("indexer.k_norm.bias", &[dim])?.into(),

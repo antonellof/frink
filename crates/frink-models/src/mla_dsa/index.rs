@@ -13,6 +13,7 @@ use frink_core::matmul::layer_norm;
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
 
+use super::gain::HeadGain;
 use super::HeadRope;
 use crate::models::deepseek4::compress::gated_sum;
 use crate::models::deepseek4::graph::mul_mat;
@@ -34,14 +35,19 @@ pub struct Indexer {
     pub heads: usize,
     /// How many keys a token keeps.
     pub kept: usize,
-    /// `indexer.attn_q_b`, `[heads * dim, q_lora]`.
+    /// `indexer.attn_q_b`, `[heads * dim, q_lora]`, or of the layer's input.
     pub q_b: WeightMatrix,
+    /// `indexer.q_norm`: a LayerNorm's weight and bias, of the layer's input,
+    /// where the queries are made of that and not of the query latent.
+    pub q_norm: Option<(Arc<[f32]>, Arc<[f32]>)>,
+    /// `indexer.ssmax`, on the queries before they are rotated.
+    pub gain: Option<HeadGain>,
     /// `indexer.attn_k`, `[dim, n_embd]`.
     pub k: WeightMatrix,
     /// `indexer.k_norm`: a LayerNorm's weight and bias.
     pub k_norm: Arc<[f32]>,
     pub k_norm_bias: Arc<[f32]>,
-    /// `f_norm_eps`.
+    /// `f_norm_eps`, of `q_norm` too.
     pub k_norm_eps: f32,
     /// `indexer.proj`, `[heads, n_embd]`: a token's weight of each head.
     pub proj: WeightMatrix,
@@ -158,7 +164,8 @@ impl Indexer {
     }
 
     /// Caches the keys of the tokens at `start..start + n`, `x` their
-    /// input to the layer and `qr` their query latents, and returns the
+    /// input to the layer and `qr` what their queries are made of where
+    /// `q_norm` does not say otherwise, and returns the
     /// positions each reads, ascending.
     pub(crate) fn select(
         &self,
@@ -181,7 +188,15 @@ impl Indexer {
             let scale = 1.0 / (width as f32).sqrt();
             let mut weights = mul_mat(&self.proj, x, n);
             weights.iter_mut().for_each(|w| *w *= scale);
-            let q = mul_mat(&self.q_b, qr, n);
+            let normed = self.q_norm.as_ref().map(|(w, b)| -> Vec<f32> {
+                let rows = x.chunks_exact(w.len());
+                rows.flat_map(|r| layer_norm(r, w, b, self.k_norm_eps))
+                    .collect()
+            });
+            let mut q = mul_mat(&self.q_b, normed.as_deref().unwrap_or(qr), n);
+            if let Some(gain) = &self.gain {
+                gain.apply(&mut q, self.dim(), start);
+            }
             (self.turned(q, self.heads, start), weights)
         });
         (0..n)

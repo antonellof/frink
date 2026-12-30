@@ -259,6 +259,8 @@ minicpm3_noqrank_tiny                    both-fail                    make_minic
 minicpm3_plain_tiny                      match                        make_minicpm3_fixture.py OUT --plain
 minicpm3_q8_tiny                         match                        make_minicpm3_fixture.py OUT --q8
 minicpm3_tiny                            match                        make_minicpm3_fixture.py OUT
+mistral_large4_plain_tiny                match                        make_mistral_large4_fixture.py OUT --plain
+mistral_large4_tiny                      match                        make_mistral_large4_fixture.py OUT
 muse_glimmer15_mmproj_q4_1_tiny          both-fail                    make_muse_glimmer_mmproj_fixture.py OUT --q4-1  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 muse_glimmer15_mmproj_tiny               both-fail                    make_muse_glimmer_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 muse_glimmer_mmproj_tiny                 both-fail                    make_muse_glimmer_mmproj_fixture.py OUT --v1  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

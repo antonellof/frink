@@ -1,7 +1,7 @@
 //! The keys of a model on [`super::engine`], which its graphs read alike.
 //! What one of them reads another way is in its [`Family`].
 
-use frink_gguf::TensorSource;
+use frink_gguf::{GgufValue, TensorSource};
 use frink_moe::GatingFunction;
 
 use super::attn::LatentShape;
@@ -9,9 +9,9 @@ use super::engine::{Header, MlaDsaHparams};
 use super::load::{AttnDims, IndexDims};
 use super::{HeadRope, Pairing};
 use crate::layer_shapes::{read_u64_per_layer, read_u64_trunk_layers};
-use crate::loader::required::{refuse, req_f32, req_u64};
-use crate::loader::LoadError;
-use crate::mla_yarn::{kq_scale, resolve_mla_yarn, YarnLogMul};
+use crate::loader::required::{check_shape, refuse, req_f32, req_u64};
+use crate::loader::{load_f32_vec, LoadError};
+use crate::mla_yarn::{kq_scale, resolve_mla_yarn, PeScaling, YarnLogMul};
 use crate::models::deepseek4::moe::Routing;
 use crate::mtp_blocks::{trunk_layers, TrunkLayers};
 
@@ -27,8 +27,13 @@ pub struct Family {
     /// How an indexer head pairs the channels it rotates
     /// (`get_rope_params_indexer`). An attention head turns neighbours.
     pub index_pairs: Pairing,
-    /// `hparams.f_norm_eps`, of the index key's LayerNorm. No key sets it.
-    pub k_norm_eps: f32,
+    /// `hparams.f_norm_eps`, of the indexer's LayerNorms. `None` where
+    /// `attention.layer_norm_epsilon` says it, and has to.
+    pub k_norm_eps: Option<f32>,
+    /// Whether the queries are made of a latent (`attn_q_a`).
+    pub query_latent: bool,
+    /// Whether `rope_freqs` has a learned divisor for each rotated pair.
+    pub learned_freqs: bool,
     /// How YaRN's keys are read, or why a file with them is refused.
     pub yarn: Result<YarnLogMul, &'static str>,
     /// Whether `expert_gating_func` may be left out, for a sigmoid.
@@ -135,6 +140,55 @@ impl Family {
         )))
     }
 
+    /// `yarn`'s divisors times `rope_freqs`', which ggml divides the angles
+    /// by before it scales them (`ggml_rope_cache_init`, `rope_yarn`).
+    fn with_learned_freqs(
+        &self,
+        file: &impl TensorSource,
+        n_rot: usize,
+        k_head: usize,
+        yarn: Option<PeScaling>,
+    ) -> Result<PeScaling, LoadError> {
+        const NAME: &str = "rope_freqs.weight";
+        check_shape(file, NAME, &[n_rot / 2])?;
+        let learned = load_f32_vec(file, NAME)?;
+        let mut scaling = yarn.unwrap_or_else(|| PeScaling {
+            freq_factors: vec![1.0; learned.len()],
+            pe_magnitude: 1.0,
+            kq_scale: kq_scale(None, k_head),
+        });
+        for (factor, learned) in scaling.freq_factors.iter_mut().zip(learned) {
+            *factor *= learned;
+        }
+        Ok(scaling)
+    }
+
+    /// A flag a layer: one for all, or an array as long as the trunk.
+    pub fn layer_flags(
+        &self,
+        file: &impl TensorSource,
+        name: &str,
+        n_layer: usize,
+    ) -> Result<Option<Vec<bool>>, LoadError> {
+        let name = self.key(name);
+        let bool_of = |v: &GgufValue| {
+            v.as_bool()
+                .ok_or_else(|| self.no(format!("`{name}` holds {v:?}, not a bool")))
+        };
+        Ok(Some(match file.metadata(&name) {
+            None => return Ok(None),
+            Some(GgufValue::Array(items)) if items.len() != n_layer => {
+                return Err(self.no(format!(
+                    "`{name}` holds {} entries for {n_layer} trunk layers: llama.cpp throws \
+                     \"wrong array length\" (llama-model-loader.cpp:480-482)",
+                    items.len()
+                )))
+            }
+            Some(GgufValue::Array(items)) => items.iter().map(bool_of).collect::<Result<_, _>>()?,
+            Some(v) => vec![bool_of(v)?; n_layer],
+        }))
+    }
+
     /// The attention's widths and its rotation.
     fn attention(
         &self,
@@ -176,19 +230,27 @@ impl Family {
             let name = self.key("rope.scaling.type");
             return Err(self.no(format!("`{name}` = yarn: {why}")));
         }
+        let yarn = match self.learned_freqs {
+            true => Some(self.with_learned_freqs(file, n_rot, k_head, yarn)?),
+            false => yarn,
+        };
+        let q_lora = || self.count(file, "attention.q_lora_rank");
         Ok(AttnDims {
             n_embd,
-            q_lora: self.count(file, "attention.q_lora_rank")?,
+            q_lora: self.query_latent.then(q_lora).transpose()?,
             kv_lora: self.count(file, "attention.kv_lora_rank")?,
             k_head,
             v_head,
             normed_and_gated: false,
+            ssmax: false,
             shape: LatentShape {
                 n_head,
                 kq_scale: kq_scale(yarn.as_ref(), k_head),
                 rms_eps,
                 rope: Some(HeadRope::new(n_rot, theta, Pairing::Norm, yarn)),
                 window: None,
+                blank: 0,
+                rows_from: None,
             },
         })
     }
@@ -245,7 +307,10 @@ impl Family {
             heads: self.count(file, "attention.indexer.head_count")?,
             head_dim: self.count(file, "attention.indexer.key_length")?,
             kept: self.count(file, "attention.indexer.top_k")?,
-            k_norm_eps: self.k_norm_eps,
+            k_norm_eps: match self.k_norm_eps {
+                Some(eps) => eps,
+                None => req_f32(file, &key("attention.layer_norm_epsilon"))?,
+            },
             rope: rope.map(|r| r.paired(self.index_pairs)),
             rotated: true,
             block: None,
@@ -278,6 +343,7 @@ impl Family {
                     .unwrap_or(0) as usize,
                 rms_eps,
                 n_expert: experts.n_expert as usize,
+                logit_cap: None,
             },
             own_indexer,
             trunk,
