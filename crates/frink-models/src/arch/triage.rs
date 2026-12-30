@@ -190,11 +190,4 @@ pub(super) const NO_UPSTREAM_ARCH: &str =
 
 /// Triaged rows of the generic **NEOX**-RoPE group. Same rules as
 /// [`NORM_ROPE_TRIAGED`].
-pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[(
-    "grovemoe",
-    TriageClass::NewCode,
-    "a SECOND bank of experts (`src/models/grovemoe.cpp:57-59,137,153`), and \
-         llama.cpp's graph for it diverges from the reference model in two places \
-         (`:148-152`, `llama-graph.cpp:2035-2039`), so there is no single graph to \
-         match; refused until upstream settles it",
-)];
+pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[];

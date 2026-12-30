@@ -169,7 +169,7 @@ fn the_gpu_router_predicate_admits_only_routing_it_reproduces() {
     let mut no_shared = host_decoder(base.clone(), 2, 8);
     no_shared.layers[0].moe.shared_experts.clear();
     let topk = |cfg| {
-        Decoder::topk_launch_matches_host(&no_shared.layers[0], cfg, frink_moe::GluAct::Swiglu)
+        Decoder::topk_launch_matches_host(&no_shared.layers[0].moe, cfg, frink_moe::GluAct::Swiglu)
     };
     assert!(topk(&base), "the plain layer must stay eligible");
     assert!(!topk(&before), "and off the per-token top-k launch");

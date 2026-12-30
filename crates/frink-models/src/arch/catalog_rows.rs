@@ -418,14 +418,14 @@ pub(super) const ROWS: &[ArchProfile] = &[
     // `nvidia/llama-embed-nemotron-8b`; `conversion/base.py:1629`).
     // llama.cpp therefore computes no logits for it at all, and
     // generating from it computed something llama.cpp never does
-    // (#421). It is an embedding model, deferred until the embedding
-    // path serves it checked against llama.cpp's `t_embd`.
+    // (#421). It is an embedding model, and `crate::models::llama_embed`
+    // serves it as one, checked against llama.cpp's `t_embd`.
     ArchProfile::deferred(
         "llama-embed",
         DeferredEncoderEmbedding,
         "embedding model: llama.cpp builds no output head for it \
              (llama-embed.cpp:3-5 -> llama.cpp:238-244), so there are no logits to \
-             generate from; its pooled embedding is not yet checked against llama.cpp",
+             generate from -- served by frink_models::EmbeddingModel on /v1/embeddings",
     ),
     ArchProfile::deferred(
         "modern-bert",

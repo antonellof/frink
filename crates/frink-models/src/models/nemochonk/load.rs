@@ -399,6 +399,7 @@ fn load_moe(
             exps_norm: None,
             latent: None,
             expert_norms: None,
+            chunk: None,
             parallel_sum_scale: None,
             parallel: None,
             activation_counts: RoutingCounts::new(ne, used).into(),

@@ -356,6 +356,25 @@ fn register_decoder(
                     .iter()
                     .map(|t| n(t)),
             );
+            // The second bank (`frink_models::chunk_experts`).
+            if let Some(ExpertBacking::Resident(chunks)) =
+                layer.moe.chunk.as_ref().map(|c| &c.bank.experts)
+            {
+                for (e, ex) in chunks.iter().enumerate() {
+                    for (m, t) in [
+                        (&ex.gate, "ffn_gate_chexps"),
+                        (&ex.up, "ffn_up_chexps"),
+                        (&ex.down, "ffn_down_chexps"),
+                    ] {
+                        collector.register_expert(m, &n(t), e, chunks.len());
+                    }
+                }
+                reg.expert_stacks.extend(
+                    ["ffn_gate_chexps", "ffn_up_chexps", "ffn_down_chexps"]
+                        .iter()
+                        .map(|t| n(t)),
+                );
+            }
             if has(&n("ffn_gate_inp")) {
                 dense(collector, &mut reg, &layer.moe.router, n("ffn_gate_inp"));
             }

@@ -27,6 +27,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
   by the context. On Metal its attention stays on the CPU. Held to libllama on
   synthetic files; no real checkpoint has been run (#1121).
+- GroveMoE (`grovemoe`) runs, on the CPU and Metal, with its second bank of
+  experts. Frink refused it because llama.cpp's graph was not the original
+  model's; llama.cpp has since fixed both places. Held to libllama on synthetic
+  files; no real checkpoint has been run (#1121).
+- `llama-embed`, Llama's layers as an embedding model, is served on
+  `/v1/embeddings` and `/v1/score`, on the CPU and Metal: masked as the file's
+  `attention.causal` says, pooled as its `pooling_type` says. Held to libllama's
+  vectors on synthetic files; no real checkpoint has been run (#1121).
 
 ### Fixed
 

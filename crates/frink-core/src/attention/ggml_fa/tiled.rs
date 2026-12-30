@@ -120,6 +120,36 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
     )
 }
 
+/// [`causal_gqa_attention_prefill_tiled`] for a batch whose every query
+/// sees all `n_kv` rows of the store: a non-causal text or image.
+#[allow(clippy::too_many_arguments)]
+pub fn non_causal_gqa_attention_tiled(
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    v_head_dim: usize,
+    n_q: usize,
+    n_kv: usize,
+    score: Score,
+) -> Vec<f32> {
+    tiled(
+        q,
+        k_cache,
+        v_cache,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        v_head_dim,
+        n_q,
+        Visible::All { n_kv },
+        score,
+        None,
+    )
+}
+
 /// Which keys a query row sees: the causal prefix (and its window),
 /// every key with no mask at all (a vision encoder's attention,
 /// `ggml_flash_attn_ext` with a null mask, [`super::bidirectional`]),
