@@ -116,6 +116,10 @@ prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
 
+The GPU's tensor units, which an M5 has and CI's Mac has not, make no
+difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit
+for digit, since a batch of up to 8 rows takes no GEMM.
+
 **Ties.** `glm_dsa_tiny` keeps 64 positions, and 3 of its 974 choices from 230
 tokens tie at a score of exactly 0 on the cut. There libllama's CPU, its Metal
 and frink each keep others
