@@ -132,6 +132,10 @@ pub struct MoeFacts {
     /// both tensors are then REQUIRED on a routed layer. `None`: neither
     /// is created.
     pub expert_norms: Option<&'static str>,
+    /// `chunk_experts`: the lines where the graph runs a second bank of
+    /// experts, one a group, on the first one's routing (`grovemoe`).
+    /// `None`: one bank.
+    pub chunk_experts: Option<&'static str>,
     /// The shared-expert count the graph creates on every routed layer
     /// without reading `expert_shared_count` (`ergo.cpp:70-72` creates
     /// one, and nothing reads the key, so it is dead here too). `None`:
@@ -626,6 +630,7 @@ impl ArchFacts {
             value_experts: None,
             per_layer_expert_width: None,
             expert_norms: None,
+            chunk_experts: None,
             shared_expert_count_literal: None,
             dense_by_router_absence: None,
             selection_bias_tensor: SELECTION_BIAS,
@@ -771,6 +776,8 @@ impl ArchFacts {
                 // No table: `clover_moe` and `ergo` are in `crate::models`.
                 per_layer_expert_width: None,
                 expert_norms: None,
+                // No table: `grovemoe` is in `crate::models`.
+                chunk_experts: None,
                 shared_expert_count_literal: None,
                 // No table: `jamba` and `hy_v3` are in `crate::models`.
                 dense_by_router_absence: None,

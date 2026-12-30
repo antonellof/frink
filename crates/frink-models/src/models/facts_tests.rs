@@ -202,6 +202,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 value_experts: def.and_then(|f| f.moe.value_experts),
                 per_layer_expert_width: def.and_then(|f| f.moe.per_layer_expert_width),
                 expert_norms: def.and_then(|f| f.moe.expert_norms),
+                chunk_experts: def.and_then(|f| f.moe.chunk_experts),
                 shared_expert_count_literal: def.and_then(|f| f.moe.shared_expert_count_literal),
                 dense_by_router_absence: def.and_then(|f| f.moe.dense_by_router_absence),
                 selection_bias_tensor: def

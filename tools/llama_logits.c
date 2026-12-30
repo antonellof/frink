@@ -281,6 +281,13 @@ static struct llama_model * load_model(const char * path, bool vocab_only) {
     const char * ngl = getenv("LLAMA_LOGITS_NGL");
     mparams.n_gpu_layers = (ngl && !vocab_only) ? atoi(ngl) : 0;
     mparams.vocab_only   = vocab_only;
+    // LLAMA_LOGITS_REPACK=0 keeps the CPU's weights as the file has them.
+    // At the pin `repack.cpp`'s forward_mul_mat_id has room for one row
+    // per token and expert, and GroveMoE's chunk bank may send two.
+    const char * repack = getenv("LLAMA_LOGITS_REPACK");
+    if (repack && strcmp(repack, "0") == 0) {
+        mparams.use_extra_bufts = false;
+    }
 
     struct llama_model * model = llama_model_load_from_file(path, mparams);
     if (!model) {

@@ -364,6 +364,8 @@ impl Decoder {
             || moe.ffn_sub_norm.is_some()
             || moe.dense_bias.is_some()
             || moe.parallel_sum_scale.is_some()
+            // The run has one bank (`crate::chunk_experts`).
+            || moe.chunk.is_some()
             || self.config.moe.routed_weight_before_ffn
             || self.config.router_input != crate::router_input::RouterInput::NormedFfnInput
             || !Self::metal_can_serve_model(&self.config, self.lora_attached())

@@ -704,6 +704,14 @@ impl Decoder {
                     )?),
                     _ => None,
                 },
+                // `crate::chunk_experts`, on a routed layer of a row that
+                // has the second bank.
+                chunk: match facts.moe.chunk_experts {
+                    Some(_) if !is_dense_layer => Some(Box::new(
+                        crate::chunk_experts::ChunkExperts::load(file, &arch, l, &config)?,
+                    )),
+                    _ => None,
+                },
                 parallel_sum_scale,
                 // The dense FFN's biases (`crate::proj_bias`), on a dense
                 // layer; a routed layer's experts carry none on the

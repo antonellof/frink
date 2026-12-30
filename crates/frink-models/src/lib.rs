@@ -26,6 +26,7 @@ mod c_number;
 pub mod capability;
 pub mod chat_prompt;
 pub mod chat_template;
+pub mod chunk_experts;
 pub mod chunked_swa;
 pub mod clamp_kqv;
 pub mod config;

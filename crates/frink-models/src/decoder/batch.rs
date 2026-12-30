@@ -5,9 +5,10 @@
 //! splitting it would be a rewrite rather than a move.
 
 use crate::skip_stream::SkipStream;
+use frink_core::attention::ggml_fa::tiled;
 use frink_core::attention::{causal_gqa_attention_row, AttnGraph};
 use frink_core::cache::KvCache;
-use frink_core::kv_store::KvRows;
+use frink_core::kv_store::{KvDtype, KvRows, KvTypes};
 #[cfg(feature = "metal")]
 use frink_moe::GluAct;
 use rayon::prelude::*;
@@ -869,8 +870,14 @@ impl Decoder {
                 // samples while doing the *same* KV work as this one - at
                 // `pp512` the 512-wide window covers the whole prompt.
                 // A non-causal batch (`BatchRows::keys_for_query`) takes
-                // the per-query path too: the blocked and one-chunk
-                // kernels attend causally.
+                // the per-query path too, the blocked kernel attending
+                // causally, unless ggml runs it tiled.
+                let tiled_whole = rows.non_causal()
+                    && !mul_mat
+                    && sinks.is_none()
+                    && batch_window == crate::config::BatchWindow::Uniform(None)
+                    && attend == KvTypes::same(KvDtype::F16)
+                    && tiled::takes_tiled(batch_size, v_head_dim);
                 let blocked = match (batch_window, sinks) {
                     _ if one_chunk || mul_mat || rows.non_causal() => None,
                     (crate::config::BatchWindow::Uniform(window), None) => Some(window),
@@ -878,6 +885,18 @@ impl Decoder {
                     | (crate::config::BatchWindow::PerQuery, _) => None,
                 };
                 let mut attn_out_batch = match blocked {
+                    None if tiled_whole => tiled::non_causal_gqa_attention_tiled(
+                        &q_batch,
+                        cache_k,
+                        cache_v,
+                        n_heads,
+                        n_kv_heads,
+                        head_dim,
+                        v_head_dim,
+                        batch_size,
+                        base_seq_len + batch_size,
+                        score,
+                    ),
                     Some(window) => self.prefill_attention_blocked(
                         &q_batch,
                         cache_k,

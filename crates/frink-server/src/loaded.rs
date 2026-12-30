@@ -302,14 +302,11 @@ impl ActiveModel {
         }
     }
 
-    /// The tokenizer this checkpoint carries. An encoder's is real and
-    /// is reported as such -- `EmbeddingModel` only accepts
-    /// `tokenizer.ggml.model = "bert"`, so WordPiece is a fact about
-    /// it, not a default.
+    /// The tokenizer this checkpoint carries, an encoder's included.
     pub(crate) fn tokenizer_kind(&self) -> &'static str {
         match &self.loaded {
             Loaded::Generative(m) => m.tokenizer_kind(),
-            Loaded::Encoder(_) => "gguf-wordpiece",
+            Loaded::Encoder(e) => e.tokenizer_kind(),
         }
     }
 

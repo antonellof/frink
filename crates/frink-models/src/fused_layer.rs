@@ -278,6 +278,7 @@ impl<'a> LayerFfnParts<'a> {
             exps_norm,
             latent,
             expert_norms,
+            chunk,
             parallel_sum_scale,
             parallel,
             // Telemetry, and the fused path keeps it: the host body
@@ -299,6 +300,8 @@ impl<'a> LayerFfnParts<'a> {
             // Nor the norms between the experts and the combine
             // (`crate::expert_norms`).
             || expert_norms.is_some()
+            // Nor a second bank (`crate::chunk_experts`).
+            || chunk.is_some()
             || parallel_sum_scale.is_some()
             || parallel.is_some()
             || layer.attn.post_attn_norm.is_some()

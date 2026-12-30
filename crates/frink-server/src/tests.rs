@@ -4,6 +4,7 @@ use frink_models::config::test_dense_fixture;
 mod cache_and_sessions;
 mod chat_fields;
 mod decode_paths;
+mod embedding_routes;
 mod live_stream;
 mod model_lifecycle;
 mod native_wire;
