@@ -541,7 +541,9 @@ the draft model, and while any model loads.
 
 Fetches one model from the Hugging Face Hub into the model directory.
 `file` is a path within the repo, or a `*` glob resolved against its file
-list (sorted, first match, root-level only). Any part of a split model
+list, folders included. A glob that matches several models fails the task
+with their names; projectors, drafts and imatrix files count only when no
+model matches. Any part of a split model
 (`…-00002-of-00003.gguf`) stands for all of it: one task fetches every
 part, with one progress over their whole size.
 

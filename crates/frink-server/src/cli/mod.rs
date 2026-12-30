@@ -727,60 +727,6 @@ fn cli_bind_addr(args: &ServerArgs, env_addr: Option<&str>) -> Option<String> {
     Some(SocketAddr::new(host, port).to_string())
 }
 
-/// Resolves a `-hf` reference to a local path, downloading it once.
-///
-/// Progress goes to STDERR, not stdout: stdout carries the
-/// `frink.server.ready` line a supervising process parses, and a
-/// progress bar in the middle of it would break that contract.
-fn resolve_hf_repo(spec: &str, file: Option<&str>, offline: bool) -> anyhow::Result<String> {
-    let mut hf = frink_models::hub::HfRef::parse(spec);
-    if let Some(f) = file {
-        hf.file = Some(f.to_string());
-    }
-    eprintln!(
-        "frink: resolving {} {}{}",
-        hf.repo,
-        if offline {
-            "in the cache"
-        } else {
-            "on the Hub"
-        },
-        hf.quant
-            .as_deref()
-            .map(|q| format!(" ({q})"))
-            .unwrap_or_default()
-    );
-
-    let mut last = std::time::Instant::now();
-    let mut draw = move |done: u64, total: Option<u64>| {
-        if last.elapsed() < std::time::Duration::from_millis(200) {
-            return;
-        }
-        last = std::time::Instant::now();
-        let mib = done as f64 / 1024.0 / 1024.0;
-        match total {
-            Some(t) if t > 0 => {
-                eprint!(
-                    "\r  {mib:>9.1} MiB  {:5.1}%",
-                    (done as f64 / t as f64) * 100.0
-                )
-            }
-            _ => eprint!("\r  {mib:>9.1} MiB"),
-        }
-    };
-
-    let (path, downloaded) = hf
-        .ensure_local_with(offline, &mut draw)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    if downloaded {
-        eprintln!();
-        eprintln!("frink: downloaded {}", path.display());
-    } else {
-        eprintln!("frink: using cached {}", path.display());
-    }
-    Ok(path.to_string_lossy().into_owned())
-}
-
 /// `--cors-origins` values llama.cpp gives a meaning frink does not
 /// have, refused by name before `FRINK_CORS_ORIGINS` would read them as
 /// something else (`security::parse_cors_origins` refuses `*` too, but
@@ -850,7 +796,9 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         unsafe { std::env::set_var("FRINK_MODEL_PATH", model) };
     }
     if let Some(spec) = &args.hf_repo {
-        let path = resolve_hf_repo(spec, args.hf_file.as_deref(), args.offline)?;
+        let path =
+            frink_models::hub::hf_ref::for_command(spec, args.hf_file.as_deref(), args.offline)
+                .map_err(anyhow::Error::msg)?;
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var("FRINK_MODEL_PATH", &path) };
     }

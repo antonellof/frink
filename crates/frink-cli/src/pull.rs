@@ -1,4 +1,4 @@
-//! Download GGUF checkpoints from Hugging Face Hub via the `hf` CLI.
+//! `frink pull`, the older spelling of `frink download`.
 
 use std::path::PathBuf;
 
@@ -10,11 +10,11 @@ pub struct PullArgs {
     /// Hugging Face repo id (`org/model`).
     pub repo: String,
 
-    /// Glob of files to fetch (default: all `*.gguf` shards).
+    /// File or glob naming one model, with all its parts.
     #[arg(long = "file", default_value = "*.gguf")]
     pub file_pattern: String,
 
-    /// Directory to store downloads (passed to `hf download --local-dir`).
+    /// Directory to store downloads.
     #[arg(long = "dir")]
     pub local_dir: Option<PathBuf>,
 }

@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 
 use frink_api::admin::HubSource;
 use frink_gguf::{GgmlType, GgufFile, ShardName};
-
-use super::download::Origin;
+use frink_models::hub::fetch::Origin;
 
 /// One checkpoint found on disk, described from its header.
 #[derive(Debug, Clone, PartialEq)]
@@ -297,9 +296,12 @@ pub(crate) fn discover(dirs: &[PathBuf]) -> Vec<Discovered> {
                 (gguf_entry(&path), dir.as_path())
             } else if is_checkpoint_dir(&path) {
                 (checkpoint_entry(&path), dir.as_path())
-            } else if let Some((first, source)) = Origin::read(&path) {
+            } else if let Some((first, from)) = Origin::read(&path) {
                 let entry = gguf_entry(&first).map(|entry| Discovered {
-                    source: Some(source),
+                    source: Some(HubSource {
+                        repo: from.repo,
+                        file: from.file,
+                    }),
                     ..entry
                 });
                 (entry, path.as_path())
