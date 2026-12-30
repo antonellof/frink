@@ -647,6 +647,12 @@ A bitmap has two hex digits a byte, and expert 0 is the lowest bit of the
 first byte. `reading` holds the reads that were started ahead of their use; a
 read nobody announced does not show. `held` is null while the store is busy.
 
+After a start with a saved profile (`FRINK_EXPERT_PROFILE`) the empty room is
+filled in the background with the experts earlier runs used most. They appear in
+`held` as each arrives. Their reads are in neither `reading` nor the counters,
+which hold only what answers asked for, so `held` can grow while `bytes_read`
+stays at 0. `uses` starts at 0 all the same: it counts this load alone.
+
 A model without routed experts has no `layers`. When the experts are not
 streamed (`FRINK_EXPERT_CACHE_BYTES`) there is no `store`: the weights are mapped
 from the file or copied whole, and which pages of a mapped file are in memory
@@ -676,8 +682,8 @@ changed.
   whole batch on the device report their choices only while a stream is open:
   Metal prompt processing, batches of requests on Metal, greedy steps chosen
   on the device, Qwen4 and GLM-5.3-Flash on Metal, and the Inkling 2, Kimi,
-  GLM-5.2 and DeepSeek-V2 family engines everywhere. K2-Horizon's value experts, a second router, are
-  not reported at all. What CUDA, ROCm and Vulkan report was not checked.
+  GLM-5.2 and DeepSeek-V2 family engines everywhere. K2-Horizon's value experts,
+  a second router, are not reported at all. What CUDA, ROCm and Vulkan report was not checked.
 - A stream is not a request to the server's statistics, and does not keep a
   model in memory. It ends when its model goes. `shutdown` is said by a server
   that stops in order (`--exit-on-stdin-close`); one that is killed just cuts

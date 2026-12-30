@@ -25,7 +25,8 @@ pub struct Residents {
     /// The experts held, in no order.
     pub keys: Vec<ExpertKey>,
     /// Reads started early that no acquire has taken yet. A miss nobody
-    /// announced is read without appearing here.
+    /// announced is read without appearing here, and so is what
+    /// [`ExpertStore::warm`] reads: that is seen once it is held.
     pub reading: Vec<ExpertKey>,
 }
 

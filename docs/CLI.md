@@ -71,7 +71,7 @@ flag of its tool.
 | cli, server | `--reasoning-effort` | Refused beside a `--chat-template-kwargs` that sets `reasoning_effort` to another value | Same |
 | cli, server | `--reasoning-preserve` | Refused beside a `--chat-template-kwargs` that sets `preserve_reasoning` to the other value. `--no-reasoning-preserve` likewise | Same |
 | cli, server | `-fa` | `on` / `auto` accepted; `off` runs on the CPU with `-ctk f32 -ctv f32` and is refused elsewhere, with `--mmproj`, and for the engines whose attention is their own (MLA, Kimi, GLM-5.2, the encoders). A bare `-fa` means `auto` | llama.cpp's graph without flash attention is written for an f32 cache on the CPU |
-| cli, server | `-lm` | `dio` is refused; `auto` is `mmap`. Locking also covers the packings and widened matrices the CPU computes from, and leaves streamed experts alone. 1-D tensors such as norms are not locked | Direct I/O is used for streamed experts only |
+| cli, server | `-lm` | `dio` is refused; `auto` is `mmap`. Locking also covers the packings and widened matrices the CPU computes from, and streamed experts are locked in the cache that holds them under `auto` too ([Expert streaming](CONFIG.md#expert-streaming)). 1-D tensors such as norms are not locked | Direct I/O is used for streamed experts only |
 | bench | `-lm` | As on the CLI; one mode per run | Run the command once per value |
 | bench | `-p` | One value per run; lists and ranges are refused | Run the command once per value |
 | bench | `-n` | One value per run, as `-p` | Same |
