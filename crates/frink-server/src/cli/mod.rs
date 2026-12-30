@@ -298,6 +298,15 @@ pub struct ServerArgs {
     #[arg(long = "cors-origins", value_name = "ORIGINS")]
     cors_origins: Option<String>,
 
+    /// A project folder in which Frink Studio may run coding agents, and in
+    /// the folders below it. Give it once for each project. Without it no
+    /// agent can be run.
+    ///
+    /// The server then listens on a loopback address only, and prints a link
+    /// for Studio with a secret that is new at each start.
+    #[arg(long = "agent-dir", value_name = "DIR")]
+    pub(crate) agent_dir: Vec<PathBuf>,
+
     /// Threads that process HTTP requests, llama.cpp's
     /// `--threads-http`. Sets `FRINK_TOKIO_WORKERS`. A count below 1
     /// (llama.cpp's default is `-1`) keeps frink's own default, as it

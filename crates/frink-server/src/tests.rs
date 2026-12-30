@@ -187,6 +187,7 @@ pub(crate) fn test_state_at(
         slot_records: slots::SlotRecords::default(),
         expert_watchers: Default::default(),
         api_keys: None,
+        agents: None,
     }
 }
 
@@ -219,7 +220,7 @@ pub(crate) fn test_app_with_state(state: Arc<AppState>) -> Router {
     // would race every other test in the process.
     Router::new()
         .route(frink_api::routes::HEALTH, get(health))
-        .merge(protected_routes())
+        .merge(protected_routes(&state))
         .with_state(state)
 }
 

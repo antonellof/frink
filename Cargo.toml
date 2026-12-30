@@ -39,7 +39,7 @@ serde = { version = "1", features = ["derive"] }
 # is parsed (RUSTSEC-2026-0650), and that aborts the server.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 axum = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

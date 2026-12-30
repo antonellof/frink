@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- `--agent-dir DIR` on the server: it can run pi in a project's folder for a web page,
+  and each command, change to a file and read outside the folder waits for the page's
+  answer. Off by default, on loopback only, and behind a secret that is new at each
+  start. Studio's page for it is not there yet (#1113).
 - `frink start claude`, and the same for `pi`, `opencode` and `codex`: opens a coding
   agent on a local model. It joins the running server or starts one that stops with
   the last agent, tells the agent for this session only, and passes no cloud key on.

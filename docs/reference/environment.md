@@ -26,7 +26,7 @@ its variable. llama.cpp's `LLAMA_ARG_*` variables work too, for the
 | `FRINK_API_KEY` | The key, or several with commas | `--api-key` |
 | `FRINK_ALLOW_UNAUTHENTICATED_REMOTE` | `1` lets it listen beyond this machine without a key | |
 | `FRINK_TLS_CERT`, `FRINK_TLS_KEY` | Certificate and key for HTTPS | `--ssl-cert-file`, `--ssl-key-file` |
-| `FRINK_CORS_ORIGINS` | Web pages that may call the server | `--cors-origins` |
+| `FRINK_CORS_ORIGINS` | Web pages that may call the server, [agent sessions](agent-sessions.md) included | `--cors-origins` |
 | `FRINK_RATE_LIMIT_PER_MINUTE` | Requests in a minute, for the whole server | |
 
 ## Where it runs
@@ -64,7 +64,7 @@ its variable. llama.cpp's `LLAMA_ARG_*` variables work too, for the
 
 | Variable | What it does | Default |
 |---|---|---|
-| `FRINK_CACHE` | Where `-hf` keeps downloads, `expert-profiles/`, and `frink start` its servers' logs | `~/.cache/frink` |
+| `FRINK_CACHE` | Where `-hf` keeps downloads, `expert-profiles/`, `frink start` its servers' logs, and `agents/` the [agent sessions](agent-sessions.md) | `~/.cache/frink` |
 | `FRINK_CONVERSATIONS_DIR` | Where conversations are kept | `./frink-conversations` |
 | `FRINK_SLOT_SAVE_PATH` | Where [saved prompts](managing.md#saved-prompts) go | off |
 

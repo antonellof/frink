@@ -12,6 +12,7 @@
 
 use crate::ApiError;
 use frink_core::argv::parse_csv_row;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The highest `priority` a request may ask for, from the key it came
 /// with. No limit on a server without keys, or for a key without one.
@@ -44,12 +45,34 @@ impl PriorityCap {
 
 /// Every key the server accepts. Never empty: a server with no keys has
 /// no ring.
-pub(crate) struct KeyRing(Vec<(String, PriorityCap)>);
+pub(crate) struct KeyRing {
+    keys: Vec<(String, PriorityCap)>,
+    guests: Mutex<Vec<String>>,
+}
+
+/// A word that opens the routes a coding agent's model needs
+/// ([`crate::limits::require_api_key`]) for as long as this is held.
+pub(crate) struct Guest {
+    ring: Arc<KeyRing>,
+    word: String,
+}
+
+impl Guest {
+    pub(crate) fn word(&self) -> &str {
+        &self.word
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        self.ring.guests().retain(|word| *word != self.word);
+    }
+}
 
 /// Keys stay out of logs and panics.
 impl std::fmt::Debug for KeyRing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KeyRing({} keys)", self.0.len())
+        write!(f, "KeyRing({} keys)", self.keys.len())
     }
 }
 
@@ -105,9 +128,12 @@ impl KeyRing {
                 keys.len()
             ));
         }
-        let ring = KeyRing(keys.into_iter().zip(caps).collect());
-        for (i, (key, cap)) in ring.0.iter().enumerate() {
-            if ring.0[..i].iter().any(|(k, c)| k == key && c != cap) {
+        let ring = KeyRing {
+            keys: keys.into_iter().zip(caps).collect(),
+            guests: Mutex::default(),
+        };
+        for (i, (key, cap)) in ring.keys.iter().enumerate() {
+            if ring.keys[..i].iter().any(|(k, c)| k == key && c != cap) {
                 return Err(format!(
                     "API key number {} is listed twice with different priority limits",
                     i + 1
@@ -120,11 +146,32 @@ impl KeyRing {
     /// The limit of `presented`, or `None` when the server does not
     /// accept it.
     pub(crate) fn cap_of(&self, presented: &str) -> Option<PriorityCap> {
-        self.0.iter().find(|(k, _)| k == presented).map(|(_, c)| *c)
+        self.keys
+            .iter()
+            .find(|(k, _)| k == presented)
+            .map(|(_, c)| *c)
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.keys.len()
+    }
+
+    fn guests(&self) -> MutexGuard<'_, Vec<String>> {
+        self.guests.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Accepts `word`, which nobody else can know, until the guest is
+    /// dropped.
+    pub(crate) fn admit_guest(self: &Arc<Self>, word: String) -> Guest {
+        self.guests().push(word.clone());
+        Guest {
+            ring: Arc::clone(self),
+            word,
+        }
+    }
+
+    pub(crate) fn is_guest(&self, presented: &str) -> bool {
+        self.guests().iter().any(|word| word == presented)
     }
 }
 

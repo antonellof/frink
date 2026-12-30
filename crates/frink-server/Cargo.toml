@@ -48,6 +48,7 @@ frink-cuda = { workspace = true }
 frink-metal = { workspace = true }
 ureq = { workspace = true }
 futures-util = "0.3"
+libc = { workspace = true }
 # `tls-rustls-no-provider`, not `tls-rustls`: the latter is defined as
 # `["tls-rustls-no-provider", "rustls/aws-lc-rs"]`, and that one feature
 # was the ONLY thing pulling aws-lc-rs (and its C/assembly aws-lc-sys)

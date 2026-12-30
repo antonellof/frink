@@ -676,6 +676,7 @@ dependencies = [
  "frink-safetensors",
  "futures-util",
  "http-body-util",
+ "libc",
  "rustls",
  "serde",
  "serde_json",

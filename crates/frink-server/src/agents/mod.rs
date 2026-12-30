@@ -21,7 +21,7 @@ use std::path::Path;
 mod claude;
 mod codex;
 mod opencode;
-mod pi;
+pub(crate) mod pi;
 
 /// The variable the server's key travels in, to the agents that can be
 /// told the name of one.

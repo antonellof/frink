@@ -27,6 +27,11 @@ fn parse_bind_ip(addr: &str) -> Option<IpAddr> {
     IpAddr::from_str(host).ok()
 }
 
+/// Whether `addr` is surely a loopback address. A host name is not sure.
+pub(crate) fn is_loopback(addr: &str) -> bool {
+    parse_bind_ip(addr).is_some_and(|ip| ip.is_loopback())
+}
+
 /// Fail-closed check for whether `frink-server` may bind `addr_str`.
 /// Refuses to start when the address is not (confirmably) loopback and
 /// no API key is configured -- otherwise a `FRINK_ADDR=0.0.0.0:8383`
