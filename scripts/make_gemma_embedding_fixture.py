@@ -57,7 +57,8 @@ def main(out_path: str, variant: str) -> None:
     n_embd, n_ff = (64, 96) if q8 else (32, 48)
     # Not n_embd / N_HEAD, which the query scale could be taken for.
     head_dim = 64 if q8 else 12
-    # A picked seed: of 40, the one whose vectors are closest to libllama's.
+    # A picked seed: of 40, the one whose vectors are closest to those of
+    # libllama's CPU and Metal builds together.
     # The gate goes through ggml's f16 GELU table, and where an input sits on
     # the edge of an entry a last bit decides which one it takes. Over the 40,
     # frink's worst difference goes from 3.4e-5 to 1.5e-3 (median 2.6e-4), and

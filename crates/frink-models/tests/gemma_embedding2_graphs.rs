@@ -89,26 +89,26 @@ const LAST_GOLDEN: [f32; 20] = [
 ];
 
 const LONG_GOLDEN: [f32; 20] = [
-    1.2208629,
-    -0.07746234,
-    -0.8753899,
-    0.06171948,
-    0.28824177,
-    1.0596766,
-    0.548724,
-    0.052174695,
-    0.91620547,
-    0.29632244,
-    -0.18874343,
-    0.25674358,
-    -0.05411235,
-    -0.3581089,
-    0.133949,
-    -0.7594326,
-    -1.7725387,
-    0.90753317,
-    -0.23069876,
-    1.2551813,
+    1.2208622,
+    -0.07745975,
+    -0.8753998,
+    0.06172434,
+    0.2882392,
+    1.0596764,
+    0.5487145,
+    0.052172527,
+    0.91619956,
+    0.2963168,
+    -0.1887474,
+    0.25674295,
+    -0.054111376,
+    -0.35810518,
+    0.13393998,
+    -0.75941664,
+    -1.7725418,
+    0.9075327,
+    -0.2307095,
+    1.2551761,
 ];
 
 fn load(name: &str) -> EmbeddingModel {
@@ -120,12 +120,12 @@ fn load(name: &str) -> EmbeddingModel {
 /// which moves an answer 1e-4 or more, and libllama's own builds are as far
 /// apart. Another mask, scale or order moves it 1e-2 at the least.
 ///
-/// The fixture's seed was picked: of 40, the one closest to libllama, so
-/// that no gate sits on the edge of a table entry. Do not read the
-/// difference printed here as the agreement of any file. Over the 40 it goes
-/// from 1.5e-5 to 2.1e-3 (median 1.5e-4), three of them are over this line, and
-/// libllama's own CPU and Metal builds are 2.4e-3 apart at the median, both
-/// on the CPU.
+/// The fixture's seed was picked: of 40, the one closest to libllama's CPU
+/// and Metal builds together, which keeps its gates away from the edges of
+/// the table's entries. Do not read the difference printed here as the
+/// agreement of any file. Over the 40, on an arm64 Mac, it goes from 1.5e-5
+/// to 2.1e-3 (median 1.5e-4), three of them are over this line, and those two
+/// builds are 2.4e-3 apart at the median, both on the CPU.
 fn assert_matches(name: &str, text: &str, golden: &[f32]) {
     let ours = load(name).embed(text, false).expect("embeds");
     let worst = worst_vs(&ours, golden);

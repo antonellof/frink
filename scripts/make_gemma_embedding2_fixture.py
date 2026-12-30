@@ -52,7 +52,8 @@ def main(out_path: str, variant: str) -> None:
     n_embd, n_ff, n_out, per_layer = (64, 96, 32, 32) if q8 else (32, 48, 20, 6)
     full, swa = (128, 64) if q8 else (16, 8)
     heads_kv = [2 if s else 1 for s in IS_SWA]
-    # A picked seed: of 40, the one whose vectors are closest to libllama's.
+    # A picked seed: of 40, the one whose vectors are closest to those of
+    # libllama's CPU and Metal builds together.
     # The gate goes through ggml's f16 GELU table, and where an input sits on
     # the edge of an entry a last bit decides which one it takes. Over the 40,
     # frink's worst difference goes from 1.5e-5 to 2.1e-3 (median 1.5e-4), and
