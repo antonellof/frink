@@ -502,3 +502,87 @@ pub fn launch_routed_rows(
     }
     Ok(crate::host_copy::read(&scratch.expert_out, n * hidden))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::few_row::IdOp;
+
+    /// A plane of more matrices than the device can list in one threadgroup,
+    /// as a slab of thousands of slots is: experts far apart in it give the
+    /// rows they give side by side in a small one, through the matvec and
+    /// through the GEMM, whose lists the host writes.
+    ///
+    /// Sabotage: cut `experts` to 1024 in `Products::list`.
+    #[test]
+    #[ignore = "needs a real Metal GPU"]
+    fn an_expert_gives_its_rows_from_a_slab_of_thousands() {
+        const D: usize = 64;
+        const SLOTS: usize = 3000;
+        // An exponent near 127 and 32 codes, a block.
+        let stride = D * (D / 32 * 17);
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as u8
+        };
+        let used: [i32; 5] = [2999, 0, 1024, 1023, 2047];
+        let mut plane = || -> (Vec<u8>, Vec<u8>) {
+            let mut large: Vec<u8> = (0..SLOTS * stride)
+                .map(|i| if i % 17 == 0 { 0 } else { next() })
+                .collect();
+            let exponent = large.iter_mut().step_by(17);
+            exponent
+                .enumerate()
+                .for_each(|(i, b)| *b = 124 + (i % 5) as u8);
+            let row = |&e: &i32| large[e as usize * stride..][..stride].to_vec();
+            let small = used.iter().flat_map(row).collect();
+            (large, small)
+        };
+        let planes = [plane(), plane(), plane()];
+        let packed = |large: bool| {
+            let of = |i: usize| -> PlaneBytes<'_> {
+                let (l, s) = &planes[i];
+                if large { &l[..] } else { &s[..] }.into()
+            };
+            MoePackedQ4 {
+                gate: of(0),
+                up: of(1),
+                down: of(2),
+                gate_stride: stride,
+                up_stride: stride,
+                down_stride: stride,
+                n_experts: if large { SLOTS } else { used.len() },
+                ffn_rows: D,
+                hidden_rows: D,
+                gate_row_bytes: stride / D,
+                up_row_bytes: stride / D,
+                down_row_bytes: stride / D,
+                gate_kind: "MXFP4",
+                up_kind: "MXFP4",
+                down_kind: "MXFP4",
+                scales: Default::default(),
+            }
+        };
+        let rows = 90;
+        let x: Vec<f32> = (0..rows * D).map(|i| (i as f32 * 0.37).sin()).collect();
+        let near: Vec<i32> = (0..rows as i32).map(|i| i * i % 5).collect();
+        let far: Vec<i32> = near.iter().map(|&i| used[i as usize]).collect();
+        for (tokens, path) in [(4, IdPath::PerSlot), (90, IdPath::Gemm)] {
+            let op = IdOp {
+                tokens,
+                experts: 256,
+            };
+            assert_eq!(IdPaths::of(&packed(true), op).down, path);
+            let run = |ids: &[i32], large| {
+                launch_routed_rows(&x, ids, &packed(large), Some(10.0), op).unwrap()
+            };
+            let (got, want) = (run(&far, true), run(&near, false));
+            assert!(
+                want.iter().any(|v| v.abs() > 1e-3),
+                "a zero compares nothing"
+            );
+            assert_eq!(got, want, "{path:?}");
+        }
+    }
+}

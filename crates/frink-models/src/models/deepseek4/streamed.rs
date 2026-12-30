@@ -53,6 +53,10 @@ use crate::routed_batch::run_expert_f32;
 /// bytes on their way to the slab.
 const LOT: usize = 32;
 
+/// Layers whose experts are read ahead behind a miss. The next guesses go
+/// about as far, and what is read waits outside the slab.
+const EXPECTED_LAYERS: usize = 4;
+
 /// What the device runs of an engine came to, in counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeviceCounts {
@@ -286,7 +290,7 @@ impl<'e, 'd, 'a> Batch<'e, 'd, 'a> {
             self.counts.missed += 1;
             self.counts.in_vain += (guesses.len() - i - 1) as u64;
             let after = guesses[i + 1..].iter().map(|g| g.il).chain(self.open);
-            for later in after.collect::<Vec<_>>() {
+            for later in after.take(EXPECTED_LAYERS).collect::<Vec<_>>() {
                 self.expect(later)?;
             }
             self.open = None;
