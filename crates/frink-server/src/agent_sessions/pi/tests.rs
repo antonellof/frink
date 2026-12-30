@@ -11,8 +11,7 @@ fn pi() -> Pi {
         greeted: false,
         resume: None,
         ready: false,
-        asked: HashMap::new(),
-        allowed: HashMap::new(),
+        allowed: Allowed::default(),
     }
 }
 
@@ -101,6 +100,7 @@ fn only_our_extensions_question_is_one() {
         tool: "bash".into(),
         input: json!({"command": "ls"}),
         real: None,
+        notes: Vec::new(),
     };
     assert_eq!(asked, [Heard::Asks(question)]);
     for bad in [
@@ -284,6 +284,9 @@ fn a_conversation_is_continued_from_our_folder_only() {
             dir: &dir,
             resume: Some(resume),
             nonce: "n",
+            env: &[],
+            ask_url: "",
+            ask_word: "",
         });
         opened.map(|o| (o.continued, o.launch.args.last().cloned().unwrap()))
     };

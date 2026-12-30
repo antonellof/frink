@@ -61,7 +61,7 @@ const CLEARED: &[&str] = &[
 /// The name to ask for. Claude Code knows the context of a model by its
 /// name, and takes the server's word only for a name it does not know.
 /// The server answers whatever name a request has.
-fn model_name(served: &str) -> &str {
+pub(crate) fn model_name(served: &str) -> &str {
     let lower = served.to_ascii_lowercase();
     let known = ["claude", "opus", "sonnet", "haiku", "fable", "[1m]"];
     if known.iter().any(|word| lower.contains(word)) {
@@ -71,12 +71,10 @@ fn model_name(served: &str) -> &str {
     }
 }
 
-pub(super) fn prepare(target: &Target, session: &Session) -> Launch {
+/// All of the environment but the key.
+pub(crate) fn environment(target: &Target) -> Vec<(&'static str, String)> {
     let model = model_name(&target.model);
-    let mut env: Vec<(&'static str, String)> = vec![
-        ("ANTHROPIC_BASE_URL", target.base.clone()),
-        ("ANTHROPIC_AUTH_TOKEN", target.key_or_none().to_string()),
-    ];
+    let mut env = vec![("ANTHROPIC_BASE_URL", target.base.clone())];
     env.extend(MODELS.iter().map(|name| (*name, model.to_string())));
     if let Some(context) = target.context {
         env.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", context.to_string()));
@@ -85,6 +83,13 @@ pub(super) fn prepare(target: &Target, session: &Session) -> Launch {
         env.push(("CLAUDE_CODE_MAX_OUTPUT_TOKENS", output.to_string()));
     }
     env.extend(FIXED.iter().map(|(name, value)| (*name, value.to_string())));
+    env
+}
+
+pub(super) fn prepare(target: &Target, session: &Session) -> Launch {
+    let model = model_name(&target.model);
+    let mut env = environment(target);
+    env.push(("ANTHROPIC_AUTH_TOKEN", target.key_or_none().to_string()));
 
     let mut block: Map<String, Value> = env
         .iter()

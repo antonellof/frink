@@ -18,8 +18,10 @@ use frink_api::agents::{AgentAnswer, AgentEventsQuery, AgentMessage, AgentSessio
 use frink_api::routes as paths;
 use tokio::sync::watch;
 
+use super::bounds::Bounds;
 use super::guard;
 use super::history::{End, History};
+use super::mcp;
 use super::run::is_set;
 use super::session::{no, No, Order, Place};
 use super::{AgentSessions, Served};
@@ -42,6 +44,13 @@ pub(crate) fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             Arc::clone(state),
             guard::check,
         ))
+        // It has a check of its own, since no page calls it. A question may
+        // be as long as a line that a program writes, to be refused as one.
+        .merge(
+            Router::new()
+                .route(&axum_path(paths::ADMIN_AGENT_ASK), post(mcp::hear))
+                .route_layer(DefaultBodyLimit::max(Bounds::default().line_bytes)),
+        )
 }
 
 impl IntoResponse for No {
@@ -51,7 +60,7 @@ impl IntoResponse for No {
 }
 
 /// The guard lets nothing by without them.
-fn sessions(state: &AppState) -> Result<Arc<AgentSessions>, No> {
+pub(super) fn sessions(state: &AppState) -> Result<Arc<AgentSessions>, No> {
     let off = || {
         no(
             StatusCode::NOT_FOUND,
