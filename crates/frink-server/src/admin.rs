@@ -84,7 +84,9 @@ pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Response {
                 ModelState::Loaded
             } else if Some(&d.id) == loading_id.as_ref() {
                 ModelState::Loading
-            } else if last_error.as_ref().is_some_and(|(id, _)| *id == d.id) {
+            } else if d.incomplete.is_some()
+                || last_error.as_ref().is_some_and(|(id, _)| *id == d.id)
+            {
                 ModelState::Error
             } else {
                 ModelState::Available
@@ -98,8 +100,10 @@ pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Response {
                 context_length: d.context_length,
                 param_count: d.param_count,
                 source: d.source,
+                incomplete: d.incomplete.is_some(),
                 error: if state_of == ModelState::Error {
-                    last_error.as_ref().map(|(_, msg)| msg.clone())
+                    d.incomplete
+                        .or_else(|| last_error.as_ref().map(|(_, msg)| msg.clone()))
                 } else {
                     None
                 },
@@ -146,6 +150,9 @@ pub(crate) async fn load_model(
             "not_found",
         );
     };
+    if let Some(refusal) = incomplete_refusal(target) {
+        return refusal;
+    }
     let mmproj = match req.mmproj.as_deref().map(|id| find_projector(&found, id)) {
         None => None,
         Some(Ok(projector)) => Some(projector.path.display().to_string()),
@@ -191,6 +198,20 @@ pub(crate) async fn load_model(
     });
 
     (StatusCode::ACCEPTED, Json(TaskAccepted { task_id })).into_response()
+}
+
+/// Why a split model with files missing is not loaded, before the one that
+/// serves is touched.
+fn incomplete_refusal(target: &Discovered) -> Option<Response> {
+    let why = target.incomplete.as_ref()?;
+    Some(json_error(
+        StatusCode::CONFLICT,
+        &format!(
+            "'{}' cannot be loaded, {why}; download it again or delete it",
+            target.id
+        ),
+        "model_incomplete",
+    ))
 }
 
 /// The projector a load names, by its inventory id. A file that is no
@@ -536,6 +557,7 @@ mod tests {
             context_length: None,
             param_count: None,
             source: None,
+            incomplete: None,
         };
         let found = [
             entry("text", Some("qwen2vl")),
