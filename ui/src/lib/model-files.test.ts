@@ -64,3 +64,9 @@ test("a model that only embeds is not offered for a chat", () => {
   assert.ok(can(null, "/m/checkpoint"));
   for (const arch of ["bert", "nomic-bert", "gemma-embedding", "clip", null]) assert.ok(!can(arch), `${arch}`);
 });
+
+test("a model with files missing is not offered for a chat", () => {
+  const split = { arch: "llama", path: "/m/a-00001-of-00005.gguf" };
+  assert.ok(canChat(split));
+  assert.ok(!canChat({ ...split, incomplete: true }));
+});

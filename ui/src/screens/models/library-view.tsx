@@ -112,13 +112,17 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
             {isActive ? <Badge tone="ok">loaded</Badge> : null}
             {entry.state === "error" ? (
               <Badge tone="err" title={entry.error ?? undefined}>
-                error
+                {entry.incomplete ? "incomplete" : "error"}
               </Badge>
             ) : null}
           </div>
-          <p className="truncate text-xs text-faint">{facts.join(" · ")}</p>
+          <p className="truncate text-xs text-faint">
+            {entry.incomplete
+              ? `${entry.error ?? "incomplete"}. Download it again, or delete it under ⓘ`
+              : facts.join(" · ")}
+          </p>
         </div>
-        {kind === "model" ? (
+        {kind === "model" && !entry.incomplete ? (
           <>
             {isEmbedder(entry) ? null : (
               <Speed name={entry.id} bytes={entry.size_bytes} speeds={speeds} />
@@ -174,7 +178,7 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
               </Link>
             </Button>
           </div>
-        ) : kind === "model" ? (
+        ) : kind === "model" && !entry.incomplete ? (
           <Button
             size="sm"
             disabled={library.loadingId !== null || inventory.models.some((m) => m.state === "loading")}
