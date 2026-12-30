@@ -218,11 +218,12 @@ if __name__ == "__main__":
     args.add_argument("--kind", required=True, choices=[*KINDS, "NVFP4", "F16"])
     args.add_argument("--tied", action="store_true", help="no output.weight")
     args.add_argument("--experts", type=int, default=0, help="route the FFN (NVFP4 only)")
-    # Half of all seeds put some activation within a last bit of a Q8_0
-    # rounding tie, where a host's summation order picks the code and libllama
-    # and frink may part by 1e-4 in KL (#901). The NVFP4 files take the first
-    # seed on which frink's NEON, AVX2 and generic orders agree over the
-    # oracle's 32 steps and libllama's top two are 0.05 apart at each.
+    # Most seeds put some activation within a last bit of a Q8_0 rounding
+    # tie, where a host's f32 arithmetic picks the code, so that libllama's
+    # x86 and arm64 answers part. The NVFP4 files take the first seed on
+    # which every mix of frink's NEON and x86 bodies (the dot, the Q8_0
+    # quantizer, the f32 dot, exp) agrees over the oracle's 32 steps and
+    # libllama's top two are 0.05 apart at each.
     args.add_argument("--seed", type=lambda s: int(s, 0), default=0x0895)
     args.add_argument("--suppress", default="", help="ids for tokenizer.ggml.suppress_tokens, 3,7")
     a = args.parse_args()
