@@ -21,20 +21,35 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- GLM-5.3-Flash (`glm5-next`) runs whole on Metal with `-ngl all`, prefill and
+  decode, held to libllama's CPU and Metal answers on synthetic files. No real
+  checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
+  #1100).
+
+## [0.91.0] - 2026-12-30
+
+### Added
+
 - Images for Qwen4 with its mmproj (`--mmproj`, `--image`, and the server's
   image parts), on the CPU and Metal, held to libmtmd on synthetic files (#1086).
 - `--mtp` drafts for Qwen4 with its MTP block, on the CPU and Metal, in
   `frink run` and the server. `-md` takes the block in a file of its own, and the
   n-gram types of `--spec-type` work too. The answer is the one without a
   drafter, and the drafts are held to libllama's (#1086).
-- GLM-5.3-Flash (`glm5-next`) runs on the CPU and, with `-ngl all`, whole on
-  Metal, as a text model on an engine of its own held to libllama on synthetic
-  files. No real checkpoint has been run
+- GLM-5.3-Flash (`glm5-next`) runs on the CPU as a text model, on an engine of
+  its own held to libllama on synthetic files. No real checkpoint has been run
   ([docs/plans/glm5-next.md](docs/plans/glm5-next.md), #1100).
 - `NVFP4` models run on the CPU and on Metal, with the scale their files hold
   beside every projection, one an expert on a routed layer (#1093).
 - A `.scale` beside a weight of any other kind is applied as well, so older
   BitNet exports, which were refused, run (#1093).
+
+### Fixed
+
+- A split model with files missing was listed as ready to load. It is now marked
+  as incomplete in `GET /admin/models` and in Studio, is not offered in the chat's
+  menu, a load of it is refused before the serving model is touched, and deleting
+  it removes the pieces that a stopped download left.
 
 ## [0.90.0] - 2026-12-30
 
