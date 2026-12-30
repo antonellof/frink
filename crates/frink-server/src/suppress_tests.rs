@@ -94,6 +94,8 @@ async fn both_loops_never_sample_a_suppressed_token() {
             let body = json!({
                 "prompt": spec["prompt"], "n_predict": spec["n_predict"],
                 "temperature": 0, "repeat_penalty": repeat, "logit_bias": bias,
+                // As the golden is written.
+                "skip_special_tokens": false,
             });
             let text = content(&app, body).await;
             assert_eq!(text, want["text"], "{}, batched {batched}", case["name"]);

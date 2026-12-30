@@ -168,6 +168,15 @@ impl Model {
         }
     }
 
+    /// The tokens llama-server writes only under `--special`.
+    pub(crate) fn control_tokens(&self) -> frink_models::tokenizer::HiddenTokens {
+        match self.view() {
+            ModelView::Gguf(m) => m.tokenizer.control_tokens(),
+            ModelView::Kimi(m) => m.tokenizer.control_tokens(),
+            ModelView::Engine(m) => m.tokenizer.control_tokens(),
+        }
+    }
+
     /// The tokens the checkpoint is never to sample. `None` for a Kimi
     /// directory, which has no GGUF header to list them.
     pub(crate) fn suppressed_tokens(&self) -> Option<&SuppressedTokens> {

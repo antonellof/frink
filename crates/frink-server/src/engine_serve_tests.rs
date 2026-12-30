@@ -297,9 +297,11 @@ async fn a_failed_batch_fails_its_request<E: frink_models::Engine>(
     };
     let request = serde_json::json!({
         "model": model_name, "prompt": "hi", "max_tokens": N, "temperature": 0.0,
+        "skip_special_tokens": false,
     });
     let streamed = serde_json::json!({
         "prompt": "hi", "n_predict": N, "temperature": 0.0, "stream": true,
+        "skip_special_tokens": false,
     });
     let named = "the batch's decode step failed on the device: a test said so";
     for batch in [1, 3] {

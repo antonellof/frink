@@ -50,8 +50,9 @@ const TABLE: &str = include_str!("../tests/llama_cpp_flags.txt");
 /// `--mmproj-offload`/`--no-mmproj-offload` on both: 127 to 126 and
 /// 192 to 191. `--load-mode` listed as different on all three: 125, 190
 /// and 19. `--spec-type` on the server, and `--spec-default` and the twelve
-/// `--spec-ngram-*` sizes on both, took 13 and 14 off.
-const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 115), ("server", 180), ("bench", 20)];
+/// `--spec-ngram-*` sizes on both, took 13 and 14 off. `--special`: one
+/// off each.
+const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 114), ("server", 179), ("bench", 20)];
 
 /// `LLAMA_ARG_*` variables on llama-server flags that frink-server does
 /// not read. Same ratchet.

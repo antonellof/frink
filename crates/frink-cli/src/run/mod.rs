@@ -819,6 +819,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         tokenizer: &tokenizer,
         stop_tokens: &run_stops(&args, &stop_tokens),
         stop_strings: &[],
+        special: args.special_text(),
     };
     let generated = looped
         .run(

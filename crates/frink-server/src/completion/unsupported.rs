@@ -177,7 +177,7 @@ pub(super) const UNSUPPORTED: &[Unsupported] = &[
     off_when_empty(
         "preserved_tokens",
         "writing chosen special tokens into the text is not implemented; \
-         `skip_special_tokens: false` keeps the one that ended the answer",
+         `skip_special_tokens: false` writes all of them",
     ),
     off_when_false(
         "reasoning_control",

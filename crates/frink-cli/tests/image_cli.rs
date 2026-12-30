@@ -157,6 +157,8 @@ mod decodes {
             "--repeat-penalty",
             "1.0",
             "--ignore-eos",
+            // The golden's ids are compared by their text.
+            "--special",
             "-n",
             &n,
         ]);

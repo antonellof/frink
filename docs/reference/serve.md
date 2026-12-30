@@ -78,6 +78,7 @@ Used when a request does not say. A value in the request always wins.
 | `-s`, `--seed` N | The seed | a new one each time |
 | `-l`, `--logit-bias` ID±N | Raises or lowers one token | |
 | `--ignore-eos` | Goes on after the model wants to stop | |
+| `-sp`, `--special` | Writes control tokens on the plain completion routes, and the token that ends an answer | |
 | `--grammar` TEXT, `--grammar-file` FILE | A GBNF grammar | |
 | `-j`, `--json-schema` TEXT, `-jf`, `--json-schema-file` FILE | A JSON schema | |
 

@@ -109,6 +109,9 @@ pub(crate) struct SamplingDefaults {
     /// `--ignore-eos`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ignore_eos: Option<bool>,
+    /// `--special`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) special: Option<bool>,
     /// `-l`, each entry as typed: `TOKEN_ID(+/-)BIAS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) logit_bias: Option<Vec<String>>,
@@ -214,6 +217,7 @@ impl SamplingDefaults {
             // these.
             seed: _,
             ignore_eos: _,
+            special: _,
             logit_bias: _,
             grammar: _,
             grammar_file: _,

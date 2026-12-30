@@ -165,6 +165,7 @@ fn base(temperature: f32, seed: u64) -> GenerationParams {
         interleave_choices: false,
         logit_bias: crate::logit_bias::LogitBias::default(),
         keep_special_tokens: false,
+        control_text: Default::default(),
         truncate_prompt_tokens: None,
         token_mask: crate::token_mask::TokenMask::default(),
         reasoning: None,
