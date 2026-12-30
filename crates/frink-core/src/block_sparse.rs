@@ -4,8 +4,7 @@
 //! Ported from FreeToken's `models/minimax_m3/args.py` selection rule.
 //! This is the *decision* half -- which blocks are visible. The
 //! attention itself is then an ordinary masked pass over the positions
-//! those blocks cover, which
-//! [`crate::attention::causal_mla_attention_sparse`] already does.
+//! those blocks cover.
 //!
 //! # Four rules, and one of them is what stops a NaN
 //!
@@ -176,8 +175,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// The positions a block selection covers, ascending and
-/// causally clipped -- the form
-/// [`crate::attention::causal_mla_attention_sparse`] takes.
+/// causally clipped.
 pub fn positions_of_blocks(
     blocks: &[usize],
     query_pos: usize,

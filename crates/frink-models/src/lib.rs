@@ -5,7 +5,7 @@
 //! overwritten from real `config.json` / GGUF metadata. Status of what
 //! actually runs: `docs/MODELS.md`. Presets `glm_5_2` / `deepseek_v4_pro`
 //! / `kimi_k3` are sketches for synthetic tests — not real-checkpoint
-//! support. Dedicated engines live in `glm52_*`, `kimi_*` and
+//! support. Dedicated engines live in `mla_dsa`, `kimi_*` and
 //! `models::{deepseek4, glm5_next, inkling2, nemochonk, qwen4exp}`.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -70,9 +70,6 @@ pub mod gemma4_gguf_loader;
 pub(crate) mod gemma4_metal;
 pub mod gemma4_sequence;
 pub mod gguf_tokenizer;
-pub mod glm52_decoder;
-pub mod glm52_gguf_loader;
-pub mod glm_dsa;
 pub mod gpu_layers;
 pub mod grammar;
 pub mod grammar_sampler;
@@ -115,6 +112,7 @@ pub(crate) mod device_plan;
 pub mod minimax_engine;
 pub mod mla;
 pub mod mla_arch;
+pub mod mla_dsa;
 pub mod mla_gguf_loader;
 pub mod mla_longrope;
 pub mod mla_q_proj;
@@ -213,13 +211,13 @@ pub use draft_model::{DraftModelSpeculator, DraftWeights, VocabMismatch};
 pub use embedding_model::{is_embedding_arch, EmbedError, EmbeddingModel};
 pub use encoder::{EncodeError, PairSequence, TextEncoder};
 pub use engine::{
-    Engine, ExpertMap, Glm52Engine, KimiEngine, MlaDenseFfn, MlaEngine, MlaLayerFfn,
-    MlaLayerWeights, MlaMoeFfn, MlaMoeRuntime, TextTokenizer,
+    Engine, ExpertMap, KimiEngine, MlaDenseFfn, MlaEngine, MlaLayerFfn, MlaLayerWeights, MlaMoeFfn,
+    MlaMoeRuntime, TextTokenizer,
 };
 pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
-    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_glm5_next_engine_from_path,
-    load_inkling2_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
+    load_gemma4_engine_from_path, load_glm5_next_engine_from_path, load_inkling2_engine_from_path,
+    load_mla_dsa_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
     load_qwen4exp_engine_from_path, metal_only_engine_issue, select_engine_kind, EngineSelectError,
     SelectedEngineKind, ServedEngine,
 };
@@ -233,6 +231,7 @@ pub use kv_budget::{
     CTX_AUTO_GRANULARITY, FLASH_ATTN_ENV,
 };
 pub use loader::LoadError;
+pub use mla_dsa::engine::MlaDsaEngine;
 pub use models::deepseek4::{
     is_deepseek4_arch, Deepseek4Engine, Deepseek4Hparams, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
 };
@@ -240,6 +239,7 @@ pub use models::gemma4_assistant::{
     Gemma4Assistant, Gemma4AssistantDrafter, GEMMA4_ASSISTANT_ARCH,
 };
 pub use models::glm5_next::{Glm5NextEngine, Glm5NextHparams, GLM5_NEXT_ARCH};
+pub use models::glm_dsa::GLM_DSA_ARCH;
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
 pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use models::qwen4exp::{

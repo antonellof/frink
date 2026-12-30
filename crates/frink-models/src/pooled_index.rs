@@ -51,6 +51,11 @@ impl PooledIndex {
         }
     }
 
+    /// A key per finished block.
+    pub fn keys(&self) -> &KvBuf {
+        &self.blocks
+    }
+
     /// Leaves the first `len` positions and the keys of the blocks they
     /// finish.
     pub fn truncate(&mut self, block: usize, width: usize, len: usize) {
@@ -59,7 +64,8 @@ impl PooledIndex {
     }
 }
 
-/// How many of the finished blocks a token keeps.
+/// How many of the finished blocks a token keeps. A block of one is a
+/// position with a key of its own (`crate::mla_dsa`).
 #[derive(Clone, Copy)]
 pub(crate) struct Choice {
     /// Positions a block holds.
@@ -74,12 +80,13 @@ impl Choice {
         seen / self.block > self.kept
     }
 
-    /// The positions that token reads, ascending. `query` gives its query
+    /// The positions that token reads, ascending, by a key a finished
+    /// block. `query` gives its query
     /// heads and a weight a head ([`sparse_index::scores`]), and is asked
     /// only when the choice is cut.
     pub fn positions<'a>(
         self,
-        index: &PooledIndex,
+        keys: &KvBuf,
         seen: usize,
         query: impl FnOnce() -> (&'a [f32], &'a [f32]),
     ) -> Vec<usize> {
@@ -88,7 +95,7 @@ impl Choice {
         }
         let (q, weights) = query();
         let finished = seen / self.block;
-        let scores = sparse_index::scores(q, weights, &index.blocks, finished);
+        let scores = sparse_index::scores(q, weights, keys, finished);
         sparse_index::top(&scores, self.kept)
             .into_iter()
             .flat_map(|b| b * self.block..(b + 1) * self.block)

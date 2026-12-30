@@ -10,7 +10,7 @@
 //!   AND key channel ([`kda`]);
 //! - multi-head latent attention without a rotation, over the positions
 //!   an indexer keeps: the best blocks of `attention.indexer.kpool`
-//!   positions, and the unfinished one ([`dsa`], [`index`]). A layer
+//!   positions, and the unfinished one ([`crate::mla_dsa`]). A layer
 //!   without an indexer of its own reads what the last one kept.
 //!
 //! One module per part, the layer walk in [`graph`], the keys and tensors
@@ -19,9 +19,7 @@
 //!
 //! Plan, evidence and what is refused: `docs/plans/glm5-next.md`.
 
-mod dsa;
 mod graph;
-mod index;
 mod kda;
 mod load;
 #[cfg(feature = "metal")]
@@ -37,13 +35,13 @@ use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
-use frink_moe::{ExpertWeights, GluAct};
 
 use crate::decoder::{ExpertBacking, MoeWeights, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
+use crate::mla_dsa::attn::{LatentAttn, LayerCache};
 use crate::models::deepseek4::graph::N_UBATCH;
 use crate::models::deepseek4::hc::{HcParams, HcSite};
-use crate::models::deepseek4::moe::Moe;
+use crate::models::deepseek4::moe::Ffn;
 
 pub use load::load_glm5_next_engine;
 
@@ -117,13 +115,7 @@ pub enum LayerKind {
 /// A layer's token mixer.
 pub enum Mixer {
     Linear(Box<kda::Kda>),
-    Latent(Box<dsa::Dsa>),
-}
-
-pub enum Ffn {
-    /// The first `leading_dense_block_count` layers.
-    Dense(Box<ExpertWeights>, GluAct),
-    Routed(Box<Moe>),
+    Latent(Box<LatentAttn>),
 }
 
 /// One layer's tensors.
@@ -165,7 +157,7 @@ pub struct Glm5NextEngine {
 /// One layer's history.
 enum LayerState {
     Linear(RecurrentState),
-    Latent(dsa::LayerCache),
+    Latent(LayerCache),
 }
 
 /// One sequence's history. With `device` set the layers' is there, and
@@ -196,41 +188,6 @@ impl Mixer {
             Mixer::Linear(k) => k.matrices(),
             Mixer::Latent(a) => a.matrices(),
         }
-    }
-}
-
-impl Ffn {
-    fn routed(&self) -> Option<&MoeWeights> {
-        match self {
-            Ffn::Dense(..) => None,
-            Ffn::Routed(m) => Some(&m.routed),
-        }
-    }
-
-    fn routed_mut(&mut self) -> Option<&mut MoeWeights> {
-        match self {
-            Ffn::Dense(..) => None,
-            Ffn::Routed(m) => Some(&mut m.routed),
-        }
-    }
-
-    fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
-        let (glus, router) = match self {
-            Ffn::Dense(w, _) => (std::slice::from_ref(&**w), None),
-            Ffn::Routed(m) => (&m.routed.shared_experts[..], Some(&m.routed.router)),
-        };
-        let glus = glus.iter().flat_map(|w| {
-            [
-                (&w.gate, "ffn_gate"),
-                (&w.up, "ffn_up"),
-                (&w.down, "ffn_down"),
-            ]
-        });
-        router
-            .map(|r| (r, "ffn_gate_inp"))
-            .into_iter()
-            .chain(glus)
-            .collect()
     }
 }
 
@@ -320,7 +277,7 @@ impl Engine for Glm5NextEngine {
         if !state.on_device() {
             let layers = self.weights.layers.iter().map(|l| match &l.mixer {
                 Mixer::Linear(k) => LayerState::Linear(k.zero_state()),
-                Mixer::Latent(_) => LayerState::Latent(dsa::LayerCache::new(self.kv_dtype)),
+                Mixer::Latent(a) => LayerState::Latent(a.new_cache(self.kv_dtype)),
             });
             state.layers = layers.collect();
         }

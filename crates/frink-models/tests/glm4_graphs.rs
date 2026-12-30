@@ -160,8 +160,7 @@ fn the_loaded_layers_are_glm4_cpps() {
         });
     }
     // The MLA loader refuses the architecture up front.
-    let file = frink_gguf::GgufFile::open(graph_fixture_path(GLM4)).unwrap();
-    match frink_models::glm52_gguf_loader::read_glm52_hparams(&file) {
+    match frink_models::load_mla_dsa_engine_from_path(graph_fixture_path(GLM4).as_ref()) {
         Err(LoadError::UnsupportedArchitecture(arch)) => assert_eq!(arch, "glm4"),
         Err(other) => panic!("expected the architecture refused up front, got {other:?}"),
         Ok(_) => panic!("the GLM-5.2 loader must not accept a glm4 file"),

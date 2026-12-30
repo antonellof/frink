@@ -111,7 +111,7 @@ pub(in crate::models) fn site<'a>(
 }
 
 /// `n` heads' matrices as the run takes them.
-pub(in crate::models) fn heads(p: &HeadPlane, n: usize) -> HeadsMetal<'_> {
+pub(crate) fn heads(p: &HeadPlane, n: usize) -> HeadsMetal<'_> {
     HeadsMetal {
         weights: p.bytes.as_slice(),
         kind: p.kind,
@@ -124,7 +124,7 @@ pub(in crate::models) fn heads(p: &HeadPlane, n: usize) -> HeadsMetal<'_> {
 /// A routed layer and its shared expert, `hashed` the batch's experts where
 /// the token's id names them ([`Selection::ByToken`]). A watched layer's
 /// choices go to `report`; DeepSeek-V4 reads them itself and has none.
-pub(in crate::models) fn routed<'a>(
+pub(crate) fn routed<'a>(
     m: &'a Moe,
     plan: &'a RoutedPlan,
     hashed: Option<&'a [i32]>,
@@ -140,6 +140,9 @@ pub(in crate::models) fn routed<'a>(
     };
     if matches!(m.selection, Selection::ByToken(_)) != hashed.is_some() {
         return Err("a hash-routed layer without its tokens' experts");
+    }
+    if m.routing.groups.0 > 1 {
+        return Err("experts chosen by group");
     }
     let least_sum = match m.routing.weight_norm {
         WeightNorm::Off => None,

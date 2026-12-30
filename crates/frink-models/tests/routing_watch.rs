@@ -107,7 +107,7 @@ fn every_dedicated_engine_with_experts_reports_them() {
     let open = |name: &str| ShardedGguf::open(graph_fixture_path(name)).expect(name);
     let mla = frink_models::mla_gguf_loader::load_mla_engine(&open("deepseek2"));
     reports("deepseek2", &mla.unwrap());
-    let glm = frink_models::glm52_gguf_loader::load_glm52_engine(&open("glm_dsa"));
+    let glm = frink_models::models::glm_dsa::load_glm_dsa_engine(&open("glm_dsa"));
     reports("glm_dsa", &glm.unwrap());
     for name in ["inkling2", "inkling2_loop"] {
         let engine = frink_models::models::inkling2::load_inkling2_engine(&open(name));

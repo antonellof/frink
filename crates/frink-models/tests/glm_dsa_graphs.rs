@@ -1,5 +1,5 @@
-//! GLM-5.2 (`glm-dsa`) on its own engine, checked against llama.cpp
-//! itself on files with the keys llama.cpp's converter writes (#660).
+//! GLM-5.2 (`glm-dsa`) on the engine of latent attention with an indexer
+//! (`frink_models::mla_dsa`), checked against llama.cpp itself on files with the keys llama.cpp's converter writes (#660).
 //!
 //! Until #660 the loader required `attention.qk_nope_head_dim` and
 //! `attention.qk_rope_head_dim`, HF `config.json` names no converter
@@ -20,10 +20,13 @@
 //!
 //! Each `GOLDEN` is llama.cpp's `glm-dsa` graph over the fixture,
 //! through `scripts/gptoss_reference_logits.cpp` linked against
-//! libllama at the pin (f32 K/V, so the comparison is not a measurement
-//! of f16 rounding). `frink parity --tokens 3,7,11,19,23,5
-//! --decode-steps 32` says MATCH on all four, first token and decode
-//! (`tools/oracle/fixtures.tsv`).
+//! libllama at the pin with F32 K/V and flash attention off, so the
+//! comparison is not a measurement of f16 rounding: frink runs the same
+//! graph here (`-ctk f32 -ctv f32 -fa off`).
+//! `fixtures/decode_steps/glm_dsa*.txt` are 32 greedy steps of the same
+//! program; the `_f16` ones have the pin's defaults, F16 K/V and flash
+//! attention, which are frink's too. `tools/oracle/goldens.tsv` holds the
+//! commands, and Metal is `glm_dsa_metal.rs`.
 //!
 //! The indexer scores are `sum_h relu(q_h . k) * w_h`, so a key every
 //! head scores below zero scores exactly 0, and two such keys tie.
@@ -33,6 +36,10 @@
 //! rare enough that no tie lands on the `top_k` boundary of the parity
 //! run. With two heads one did, at position 20, and the two engines
 //! kept different zero-score keys (measured, then designed out).
+//! `_long` starts at 230 positions of `glm_dsa_topk`. The plain fixture is
+//! not run that far: its 64 kept positions reach down to the zeros there,
+//! and 3 of its 974 choices are ties, which libllama's CPU and Metal break
+//! differently.
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_glm_dsa_fixture.py \
@@ -41,9 +48,15 @@
 //! ```
 
 mod common;
-use common::{assert_close, graph_fixture_path, kl_vs_golden, worst_vs, GRAPH_PROMPT, GRAPH_TOL};
+use common::engine_golden::{
+    aperiodic_prompt, assert_engine_matches_golden, greedy, read_golden, worst_rows, STEPS,
+};
+use common::{assert_close, kl_vs_golden, tolerance, worst_vs, GRAPH_PROMPT, GRAPH_TOL};
+use frink_core::attention::FlashAttn;
+use frink_core::kv_store::KvDtype;
 use frink_models::engine::Engine;
-use frink_models::{load_glm52_engine_from_path, Glm52Engine, LoadError, ServedEngine};
+use frink_models::mla_dsa::engine::MlaDsaLayer;
+use frink_models::{LoadError, MlaDsaEngine};
 
 const PLAIN: &str = "glm_dsa";
 const TOPK: &str = "glm_dsa_topk";
@@ -255,20 +268,20 @@ const GLM_DSA_SOFTMAX_GOLDEN: [f32; 48] = [
     -1.9251382,
 ];
 
-fn load(name: &str) -> Result<Glm52Engine, LoadError> {
+fn load(name: &str) -> Result<MlaDsaEngine, LoadError> {
     // On the pinned backend, before anything loads: the goldens are
     // host arithmetic, and `assert_close` pinning after the decode was
     // too late to keep a `--features metal` build off the GPU (#762).
     common::backend();
-    match load_glm52_engine_from_path(std::path::Path::new(&graph_fixture_path(name)))? {
-        ServedEngine::Glm52(g) => Ok(g),
-        _ => panic!("`{name}` is served by the GLM-5.2 engine"),
-    }
+    let mut engine = common::glm_dsa::load(name)?;
+    engine.kv_dtype = KvDtype::F32;
+    engine.flash_attn = FlashAttn::Off;
+    Ok(engine)
 }
 
-/// The engine has one body, token by token; the last position's logits
-/// over the six-token prompt.
-fn decode(engine: &Glm52Engine) -> Vec<f32> {
+/// The last position's logits over the six-token prompt, fed token by
+/// token.
+fn decode(engine: &MlaDsaEngine) -> Vec<f32> {
     let mut state = Engine::new_state(engine);
     let mut out = Vec::new();
     for (pos, &tok) in GRAPH_PROMPT.iter().enumerate() {
@@ -299,26 +312,23 @@ fn every_glm_dsa_fixture_matches_llama_cpp() {
 /// `leading_dense_block_count`, not from which tensors exist.
 #[test]
 fn the_layer_kinds_come_from_the_keys() {
+    let indexers = |e: &MlaDsaEngine| -> Vec<bool> {
+        let layers = e.weights.layers.iter();
+        layers.map(|l| l.attn.indexer.is_some()).collect()
+    };
     let plain = load(PLAIN).expect("loads");
-    let full: Vec<bool> = plain
-        .weights
-        .layers
-        .iter()
-        .map(|l| l.is_full_indexer_layer)
-        .collect();
-    assert_eq!(full, vec![true, false, true]);
-    assert!(plain.weights.layers[1].attn.indexer.is_none());
-    assert_eq!(plain.cfg.indexer.top_k, 64);
-    assert_eq!(plain.cfg.indexer.k_norm_eps, 0.0);
+    assert_eq!(indexers(&plain), [true, false, true]);
+    let first = plain.weights.layers[0].attn.indexer.as_ref().unwrap();
+    assert_eq!((first.kept, first.k_norm_eps), (64, 0.0));
+    let routed = |l: &MlaDsaLayer| l.ffn.routed().is_some();
+    let layers = &plain.weights.layers;
+    assert_eq!(
+        layers.iter().map(routed).collect::<Vec<_>>(),
+        [false, true, true]
+    );
 
     let defaults = load(DEFAULTS).expect("loads");
-    assert!(defaults
-        .weights
-        .layers
-        .iter()
-        .all(|l| l.is_full_indexer_layer && l.attn.indexer.is_some()));
-    assert!(!defaults.cfg.expert_weights_norm);
-    assert_eq!(defaults.cfg.expert_weights_scale, 0.0);
+    assert_eq!(indexers(&defaults), [true; 3]);
 }
 
 /// The HF names alone are a file llama.cpp refuses ("GLM_DSA
@@ -343,5 +353,44 @@ fn report_kl_against_llama_cpp() {
             kl_vs_golden(&out, golden),
             worst_vs(&out, golden)
         );
+    }
+}
+
+/// 32 greedy steps from six tokens, over which `glm_dsa_topk` comes to
+/// leave most of its history out, and from 230. Sabotage: keeping one
+/// position more than `top_k` turns the `_topk` ones red.
+#[test]
+fn a_greedy_decode_is_llama_cpps() {
+    let topk = load(TOPK).expect("loads");
+    assert_engine_matches_golden(&topk, "glm_dsa_topk", &GRAPH_PROMPT, &[6], GRAPH_TOL);
+    let long = aperiodic_prompt();
+    assert_engine_matches_golden(&topk, "glm_dsa_topk_long", &long, &[230], GRAPH_TOL);
+}
+
+/// As a run without a flag, on both sides: F16 K/V and flash attention,
+/// whose tiled kernel takes the 230 tokens and whose other one the rest.
+/// The tolerance is a few latents rounded to the other half: libllama parts
+/// from itself by 1.2e-4 when only the prompt's cut changes, frink from it
+/// by 1.8e-4 on an M5, and an F32 cache by 6.7e-3.
+#[test]
+fn the_default_cache_is_llama_cpps() {
+    const F16_TOL: f32 = 5e-4;
+    common::backend();
+    let topk = common::glm_dsa::load(TOPK).expect("loads");
+    assert_engine_matches_golden(&topk, "glm_dsa_topk_f16", &GRAPH_PROMPT, &[6], F16_TOL);
+    let long = aperiodic_prompt();
+    assert_engine_matches_golden(&topk, "glm_dsa_topk_f16_long", &long, &[230], F16_TOL);
+}
+
+/// Wherever the batches end, the answer is the one batch's.
+#[test]
+fn a_batch_boundary_changes_nothing() {
+    let engine = load(TOPK).expect("loads");
+    let golden = read_golden("glm_dsa_topk_long");
+    for batches in [vec![1; 230], vec![2, 228], vec![63, 100, 67]] {
+        let rows = greedy(&engine, &golden.prompt, &batches, STEPS);
+        let worst = worst_rows(&rows, &golden.logits);
+        eprintln!("{} batches: {worst:e}", batches.len());
+        assert!(worst < tolerance(GRAPH_TOL), "{worst:e}");
     }
 }

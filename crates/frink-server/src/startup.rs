@@ -262,7 +262,7 @@ pub(crate) async fn run(
             m.name,
             m.tokenizer.kind()
         ),
-        model::LoadedModel::Glm52(g) => tracing::info!(
+        model::LoadedModel::MlaDsa(g) => tracing::info!(
             "loaded GLM-5.2 GGUF '{}' (tokenizer={})",
             g.name,
             g.tokenizer.kind()
@@ -364,7 +364,7 @@ pub(crate) async fn run(
                      ignoring expert VRAM budget"
                 );
             }
-            model::LoadedModel::Glm52(_) => {
+            model::LoadedModel::MlaDsa(_) => {
                 tracing::warn!(
                     "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model is GLM-5.2 DSA -- \
                      GPU expert placement not wired yet; ignoring"
@@ -519,7 +519,7 @@ pub(crate) async fn run(
                 model::LoadedModel::Kimi(_)
                 | model::LoadedModel::Mla(_)
                 | model::LoadedModel::Gemma4(_)
-                | model::LoadedModel::Glm52(_)
+                | model::LoadedModel::MlaDsa(_)
                 | model::LoadedModel::Inkling2(_)
                 | model::LoadedModel::Deepseek4(_)
                 | model::LoadedModel::Nemochonk(_)

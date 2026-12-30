@@ -52,9 +52,10 @@
 //! dispatch to this yet) or into `frink_core::cache::KvCache` (which
 //! assumes K and V share one `head_dim`, whereas MLA's K head dim
 //! `qk_nope_head_dim + qk_rope_head_dim` and V head dim `v_head_dim`
-//! generally differ) — both are handled by `kimi_decoder` (Kimi K3;
-//! `rope: None`) and `glm_dsa`/`glm52_decoder` (GLM-5.2; `rope: Some`),
-//! the dedicated decoders that consume this module. Tested here against
+//! generally differ): `kimi_decoder` (Kimi K3; `rope: None`) and the MLA
+//! engine (`crate::mla_gguf_loader`; `rope: Some`) consume this module.
+//! GLM-5.2 itself does not any more: it caches the absorbed row
+//! (`crate::mla_dsa`). Tested here against
 //! synthetic weights, cross-validated against independent Python
 //! transcriptions of the same real reference algorithms for both
 //! rope-disabled and rope-enabled paths.

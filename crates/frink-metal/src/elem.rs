@@ -912,3 +912,49 @@ pub(crate) mod tests {
         assert_eq!(read_f32(&buf, n), x, "a cap of 0 applies nothing");
     }
 }
+
+const COPY_COLS_KERNEL_SRC: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// `out[r][c] = x[r][c]` for `c < n`: a band of a batch's columns, each
+// side's rows a stride of its own apart. Mamba-1's `dt_proj` reads the
+// first `dt_rank` of each `x_proj` row, and a rotated head is its latent
+// channels beside its rotated ones.
+kernel void copy_cols(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    constant uint& n [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    constant uint& x_stride [[buffer(4)]],
+    constant uint& out_stride [[buffer(5)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= n * rows) return;
+    const uint r = i / n;
+    const uint c = i - r * n;
+    out[(size_t)r * out_stride + c] = x[(size_t)r * x_stride + c];
+}
+"#;
+
+/// `n` columns of `rows` rows from `x` to `out`, each with its rows' stride
+/// in floats.
+pub(crate) fn encode_copy_cols(
+    encoder: &crate::bind::Enc,
+    device: &crate::bind::Dev,
+    (x, x_stride): (crate::bind::At<'_>, usize),
+    (out, out_stride): (crate::bind::At<'_>, usize),
+    n: usize,
+    rows: usize,
+) -> Result<(), MetalError> {
+    use crate::bind::{bind, elementwise, u};
+    let pipe = ensure_pipeline(device, COPY_COLS_KERNEL_SRC, "copy_cols")?;
+    encoder.setComputePipelineState(&pipe.0);
+    bind(
+        encoder,
+        &[x, out],
+        &[u(n), u(rows), u(x_stride), u(out_stride)],
+    );
+    elementwise(encoder, n * rows);
+    Ok(())
+}

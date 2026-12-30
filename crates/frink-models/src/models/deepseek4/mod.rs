@@ -19,14 +19,14 @@
 
 mod attend;
 mod cache;
-pub(super) mod compress;
-pub(super) mod graph;
+pub(crate) mod compress;
+pub(crate) mod graph;
 pub(super) mod hc;
 mod history;
-pub(super) mod load;
+pub(crate) mod load;
 #[cfg(feature = "metal")]
-pub(super) mod metal;
-pub(super) mod moe;
+pub(crate) mod metal;
+pub(crate) mod moe;
 pub(super) mod select;
 #[cfg(feature = "metal")]
 mod streamed;

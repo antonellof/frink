@@ -105,23 +105,6 @@ kernel void ssm_group_rms_norm(
         row[i] = dims.w != 0u ? row[i] * scale * w[i] : row[i] * scale;
     }
 }
-
-// `out[r][c] = x[r * stride + c]` for `c < n`: one column band of a
-// batch of rows made contiguous, for the projection that reads it
-// (Mamba-1's `dt_proj` reads the first `dt_rank` of each `x_proj` row).
-kernel void ssm_copy_cols(
-    device const float* x [[buffer(0)]],
-    device float* out [[buffer(1)]],
-    constant uint4& dims [[buffer(2)]],
-    uint i [[thread_position_in_grid]]
-) {
-    const uint n = dims.x;
-    if (i >= n * dims.z) {
-        return;
-    }
-    const uint r = i / n;
-    out[i] = x[(size_t)r * dims.y + (i - r * n)];
-}
 "#;
 
 /// The conv, its bias and SiLU over `rows` tokens of `width` channels
@@ -241,30 +224,6 @@ pub(crate) fn encode_group_rms_norm(
             depth: 1,
         },
     );
-    Ok(())
-}
-
-/// `out = x[.., ..n]`: the first `n` floats of each of `rows` rows
-/// `stride` apart, made contiguous.
-pub(crate) fn encode_copy_cols(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    x: (&ProtocolObject<dyn MTLBuffer>, usize),
-    stride: usize,
-    out: &ProtocolObject<dyn MTLBuffer>,
-    n: usize,
-    rows: usize,
-) -> Result<(), MetalError> {
-    let pipe = ensure_pipeline(device, SSM_DECODE_KERNEL_SRC, "ssm_copy_cols")?;
-    encoder.setComputePipelineState(&pipe.0);
-    // SAFETY: as `encode_skip_gate`'s.
-    unsafe {
-        encoder.setBuffer_offset_atIndex(Some(x.0), x.1, 0);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 1);
-        let mut dims: [u32; 4] = [n as u32, stride as u32, rows as u32, 0];
-        encoder.setBytes_length_atIndex(NonNull::new(dims.as_mut_ptr() as *mut _).unwrap(), 16, 2);
-    }
-    dispatch_1d(encoder, &pipe.0, n * rows);
     Ok(())
 }
 
@@ -644,7 +603,12 @@ pub(crate) fn encode_mamba1<P: SsmProj>(
         None => b.x_db,
         Some(buf) => {
             mrs.begin_op(encoder, &[b.x_db], &[buf]);
-            encode_copy_cols(encoder, device, (b.x_db, 0), x_db_w, buf, w.dt_rank, rows)?;
+            use crate::bind;
+            let (from, to) = (
+                (bind::At::of(b.x_db), x_db_w),
+                (bind::At::of(buf), w.dt_rank),
+            );
+            crate::elem::encode_copy_cols(encoder, device, from, to, w.dt_rank, rows)?;
             mrs.end_op(&[b.x_db], &[buf]);
             buf
         }

@@ -132,7 +132,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::dedicated("yi", NO_UPSTREAM_ARCH),
     ArchProfile::dedicated(
         "glm-dsa",
-        "use frink_models::glm52_decoder / glm52_gguf_loader (DSA), not the generic GQA \
+        "runs on frink_models::mla_dsa (latent attention with an indexer), not on the generic GQA \
          Decoder",
     ),
     ArchProfile::dedicated(
@@ -155,7 +155,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
     // (`tests/glm4_graphs.rs`); see `AUDITED_GENERIC_GQA`.
     // `glm4moe` -- GLM-4.5 / GLM-4.5-Air / GLM-4.6 -- was HERE as a
     // `dedicated` refusal, twice over: first pointing at
-    // `glm52_gguf_loader` (which asks for a `q_lora_rank` no glm4moe
+    // GLM-5.2's loader (which asks for a `q_lora_rank` no glm4moe
     // file carries; it is not MLA), then naming the ONE thing that
     // was missing, its pre-FFN norm stored as
     // `blk.N.post_attention_norm` (`glm4-moe.cpp:75,215`, gpt-oss's

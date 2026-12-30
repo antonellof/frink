@@ -7,16 +7,17 @@
 
 use crate::capability::{resolve_profile, ArchPath, DecoderFamily};
 use crate::decoder::Decoder;
-use crate::engine::{Engine, Glm52Engine, KimiEngine, MlaEngine};
+use crate::engine::{Engine, KimiEngine, MlaEngine};
 use crate::gemma4_engine::Gemma4Engine;
 use crate::gemma4_gguf_loader;
-use crate::glm52_gguf_loader;
 use crate::loader::LoadError;
+use crate::mla_dsa::engine::MlaDsaEngine;
 use crate::mla_gguf_loader;
 use crate::models::deepseek4::{
     is_deepseek4_arch, Deepseek4Engine, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
 };
 use crate::models::glm5_next::{Glm5NextEngine, GLM5_NEXT_ARCH};
+use crate::models::glm_dsa::GLM_DSA_ARCH;
 use crate::models::inkling2::Inkling2Engine;
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
@@ -38,7 +39,7 @@ pub enum EngineSelectError {
 pub enum SelectedEngineKind {
     /// Standard / Phi / Gemma / Qwen3 GQA path via [`Decoder`].
     GenericDecoder,
-    /// Kimi / GLM / DeepSeek dedicated stacks (separate loaders).
+    /// Kimi's dedicated stack (its own loader).
     DedicatedStack,
     /// MLA memory engines (DeepSeek2 / Mistral4) — fail-closed for generic.
     Mla,
@@ -65,6 +66,9 @@ pub enum SelectedEngineKind {
     /// attention over indexed blocks, on DeepSeek-V4's residual streams;
     /// host or Metal.
     Glm5Next,
+    /// Latent attention with a lightning indexer under plain residual
+    /// blocks (`glm-dsa`); host, or whole on Metal.
+    MlaDsa,
 }
 
 /// Resolve which engine kind a GGUF `general.architecture` should use.
@@ -91,6 +95,7 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
         ArchPath::DedicatedOnly { .. } if arch == GLM5_NEXT_ARCH => {
             Ok(SelectedEngineKind::Glm5Next)
         }
+        ArchPath::DedicatedOnly { .. } if is_mla_dsa_arch(arch) => Ok(SelectedEngineKind::MlaDsa),
         ArchPath::DedicatedOnly { reason } => match profile.family {
             DecoderFamily::Dedicated => Ok(SelectedEngineKind::DedicatedStack),
             DecoderFamily::Mla => Ok(SelectedEngineKind::Mla),
@@ -114,11 +119,7 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
         SelectedEngineKind::GenericDecoder => Ok(()),
         SelectedEngineKind::DedicatedStack => Err(EngineSelectError::DedicatedUnavailable(
             arch.to_string(),
-            if is_glm52_arch(arch) {
-                "use load_glm52_engine_from_path / ServedEngine::Glm52 — not generic Decoder"
-            } else {
-                "use the dedicated Kimi/GLM/DeepSeek loader, not generic Decoder"
-            },
+            "use the dedicated Kimi loader, not generic Decoder",
         )),
         SelectedEngineKind::Mla => Err(EngineSelectError::DedicatedUnavailable(
             arch.to_string(),
@@ -148,6 +149,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_glm5_next_engine_from_path / ServedEngine::Glm5Next — not generic Decoder",
         )),
+        SelectedEngineKind::MlaDsa => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_mla_dsa_engine_from_path / ServedEngine::MlaDsa — not generic Decoder",
+        )),
         SelectedEngineKind::RecurrentHybrid => {
             let _ = crate::recurrent_engine::RecurrentEngine::reject(arch);
             let _ = crate::hybrid_engine::HybridEngine::reject(arch);
@@ -171,7 +176,6 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
 pub enum ServedEngine {
     Decoder(Box<Decoder>),
     Kimi(KimiEngine),
-    Glm52(Glm52Engine),
     Mla(MlaEngine),
     // Boxed: the Gemma-4 engine is ~200 bytes larger than any other
     // variant, so inlining it would pad every `ServedEngine` to its size.
@@ -181,6 +185,7 @@ pub enum ServedEngine {
     Nemochonk(Box<NemochonkEngine>),
     Qwen4exp(Box<Qwen4expEngine>),
     Glm5Next(Box<Glm5NextEngine>),
+    MlaDsa(Box<MlaDsaEngine>),
 }
 
 impl ServedEngine {
@@ -188,7 +193,6 @@ impl ServedEngine {
         match self {
             Self::Decoder(d) => Engine::vocab_size(d.as_ref()),
             Self::Kimi(k) => Engine::vocab_size(k),
-            Self::Glm52(g) => Engine::vocab_size(g),
             Self::Mla(m) => Engine::vocab_size(m),
             Self::Gemma4(g) => Engine::vocab_size(g.as_ref()),
             Self::Inkling2(e) => Engine::vocab_size(e.as_ref()),
@@ -196,6 +200,7 @@ impl ServedEngine {
             Self::Nemochonk(e) => Engine::vocab_size(e.as_ref()),
             Self::Qwen4exp(e) => Engine::vocab_size(e.as_ref()),
             Self::Glm5Next(e) => Engine::vocab_size(e.as_ref()),
+            Self::MlaDsa(e) => Engine::vocab_size(e.as_ref()),
         }
     }
 }
@@ -222,6 +227,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not MLA",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not MLA",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not MLA",
+                    SelectedEngineKind::MlaDsa => "indexed latent attention, not plain MLA",
                     SelectedEngineKind::Mla => unreachable!(),
                 },
             ));
@@ -266,8 +272,8 @@ fn mla_kv_pair_refusal(ctk: &str, ctv: &str) -> Option<String> {
 /// GLM-4-0414 are plain GQA and run on the generic decoder
 /// (`tests/glm4moe_graphs.rs`, `tests/glm4_graphs.rs`); both used to be
 /// sent to this loader for MLA keys their graphs never read.
-fn is_glm52_arch(arch: &str) -> bool {
-    arch == "glm-dsa"
+fn is_mla_dsa_arch(arch: &str) -> bool {
+    arch == GLM_DSA_ARCH
 }
 
 fn is_inkling2_arch(arch: &str) -> bool {
@@ -297,53 +303,23 @@ fn is_gemma4_arch(arch: &str) -> bool {
     crate::gemma4_engine::GEMMA4_ARCHES.contains(&arch)
 }
 
-/// Open a GLM-5.2 / GLM4-family GGUF and build [`ServedEngine::Glm52`].
-pub fn load_glm52_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
+/// Open a GGUF of latent attention with an indexer (`glm-dsa`) and build
+/// [`ServedEngine::MlaDsa`]. Its experts are resident.
+pub fn load_mla_dsa_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
     let file = frink_gguf::ShardedGguf::open(path)?;
     let arch = file
         .metadata_str("general.architecture")
         .unwrap_or("unknown");
-    if !is_glm52_arch(arch) {
-        return Err(LoadError::DedicatedArchitectureRequired(
-            arch.to_string(),
-            "not a GLM-5.2 architecture (expected glm-dsa)",
-        ));
-    }
-    match select_engine_kind(arch) {
-        Ok(SelectedEngineKind::DedicatedStack) => {}
-        Ok(other) => {
-            return Err(LoadError::DedicatedArchitectureRequired(
-                arch.to_string(),
-                match other {
-                    SelectedEngineKind::GenericDecoder => "generic decoder arch, not GLM DSA",
-                    SelectedEngineKind::Mla => "MLA arch, not GLM DSA",
-                    SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not GLM DSA",
-                    SelectedEngineKind::EncoderDecoder => "encoder-decoder, not GLM DSA",
-                    SelectedEngineKind::Gemma4 => "gemma4 dedicated, not GLM DSA",
-                    SelectedEngineKind::Inkling2 => "inkling2 dedicated, not GLM DSA",
-                    SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not GLM DSA",
-                    SelectedEngineKind::Nemochonk => "nemochonk dedicated, not GLM DSA",
-                    SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not GLM DSA",
-                    SelectedEngineKind::Glm5Next => "glm5-next dedicated, not GLM DSA",
-                    SelectedEngineKind::DedicatedStack => unreachable!(),
-                },
-            ));
-        }
-        Err(EngineSelectError::Unknown(a)) => {
-            return Err(LoadError::UnsupportedArchitecture(a));
-        }
-        Err(EngineSelectError::OutOfScope(a, r)) => {
-            return Err(LoadError::UnsupportedFeature(a, r.to_string()));
-        }
-        Err(EngineSelectError::DedicatedUnavailable(a, r)) => {
-            return Err(LoadError::DedicatedArchitectureRequired(a, r));
-        }
-    }
-    crate::refuse_flash_attn_off(arch)
+    let mut engine = match arch {
+        GLM_DSA_ARCH => crate::models::glm_dsa::load_glm_dsa_engine(&file)?,
+        _ => return Err(LoadError::UnsupportedArchitecture(arch.to_string())),
+    };
+    engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype(engine.hp.name, types))
         .map_err(|e| LoadError::UnsupportedFeature(arch.to_string(), e))?;
-    Ok(ServedEngine::Glm52(glm52_gguf_loader::load_glm52_engine(
-        &file,
-    )?))
+    engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
+        .map_err(|e| LoadError::UnsupportedFeature(arch.to_string(), e))?;
+    Ok(ServedEngine::MlaDsa(Box::new(engine)))
 }
 
 /// Open a Gemma-4 GGUF and build [`ServedEngine::Gemma4`].
@@ -374,6 +350,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not Gemma4",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not Gemma4",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not Gemma4",
+                    SelectedEngineKind::MlaDsa => "indexed latent attention, not Gemma4",
                     SelectedEngineKind::Gemma4 => unreachable!(),
                 },
             ));
@@ -572,7 +549,7 @@ mod tests {
         assert!(ensure_generic_decoder("glm4").is_ok());
         assert_eq!(
             select_engine_kind("glm-dsa").unwrap(),
-            SelectedEngineKind::DedicatedStack
+            SelectedEngineKind::MlaDsa
         );
     }
 

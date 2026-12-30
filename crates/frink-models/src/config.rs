@@ -1099,8 +1099,8 @@ impl ModelConfig {
 }
 
 /// GLM-5.2 (Z.ai) **structural sketch only** — not a supported real
-/// inference path. Real DSA lives in `glm_dsa` / `glm52_decoder` and is
-/// not wired into `Decoder` / `frink-server`. This preset drives
+/// inference path. The real one is `models::glm_dsa` on
+/// `mla_dsa`, not `Decoder`. This preset drives
 /// smoke/bench with synthetic GQA weights only (~744B / ~40B active
 /// hparams as published placeholders).
 pub fn glm_5_2() -> ModelConfig {
@@ -1164,7 +1164,7 @@ pub fn glm_5_2() -> ModelConfig {
         rope_freqs_short: None,
         rope_orig_ctx: None,
         // Placeholder GQA path; real GLM-5.2 DSA uses interleaved RoPE
-        // via `glm_dsa`/`mla`, not this preset's Decoder path.
+        // via `mla_dsa`, not this preset's Decoder path.
         rope_layout: RopeLayout::Neox,
         qk_norm_style: crate::capability::QkNormStyle::WholeVector,
         swa_layers: crate::swa_layers::SwaLayers::All,

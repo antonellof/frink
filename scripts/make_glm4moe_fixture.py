@@ -4,8 +4,8 @@ coverage test.
 
 `glm4moe` is what GLM-4.5, GLM-4.5-Air and GLM-4.6 tag. frink refused
 it until 2026-09-12, and the refusal had two lives: first "use
-`frink_models::glm52_decoder` / `glm52_gguf_loader`" -- and that loader
-cannot read a `glm4moe` file at all: `read_glm52_hparams` requires
+GLM-5.2's loader" -- and that loader
+cannot read a `glm4moe` file at all: it required
 `{arch}.attention.q_lora_rank`, `kv_lora_rank`, `qk_nope_head_dim` and
 `qk_rope_head_dim`, and **GLM-4.5 is not an MLA model**. This fixture is
 the proof: a file llama.cpp itself loads and runs as `glm4moe`, carrying

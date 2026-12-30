@@ -6,8 +6,7 @@
 //!   block ([`PrefillFfnBlock`]) and the matrices of the parts only this
 //!   graph has.
 //! - [`Glm5NextDevice`] is one sequence's state: the delta nets' two
-//!   recurrences, each latent-attention layer's f16 latents, and its
-//!   indexer's f16 keys.
+//!   recurrences, and each latent-attention layer's rows and index keys.
 //! - [`Glm5NextRun`] is one batch. The order of its calls is the engine's
 //!   walk, the same one the host takes (ADR 0004).
 //!
@@ -15,14 +14,10 @@
 //! command buffer is committed. Nothing else crosses but the logits.
 //!
 //! The matrix products are the crate's GEMMs, few-row and per-row kernels
-//! by the batch's width (`crate::few_row`); those of a matrix a head
-//! (`attn_k_b`, `attn_v_b`) are the routed experts' id kernels, every head
-//! an expert every token takes ([`HeadsMetal`]). The delta rule is
-//! `crate::gdn_chunk`'s with a decay a channel, the attention
-//! `gqa_prefill`'s with the latents bound as K and as V, and the choice of
-//! blocks `crate::block_index`'s. The streams are `crate::streams`, a
-//! block's key `crate::block_pool`. What only this graph has is in
-//! [`kernels`].
+//! by the batch's width (`crate::few_row`). The delta rule is
+//! `crate::gdn_chunk`'s with a decay a channel, and the sparse latent
+//! attention `crate::latent_attn`. The streams are `crate::streams`. What
+//! only this graph has is in [`kernels`].
 
 mod kernels;
 mod run;
@@ -35,14 +30,13 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
-use crate::block_index::Blocks;
 use crate::gdn::{DeltaShape, HeadMapKind};
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
-use crate::row_store::RowStore;
+use crate::latent_attn::LatentStore;
 use crate::streams::{Streams, STREAMS};
 
-pub use crate::by_head::HeadsMetal;
+pub use crate::latent_attn::{HeadsMetal, IndexerMetal, LatentMetal, PoolMetal};
 pub use crate::streams::SiteMetal;
 pub use run::Glm5NextRun;
 
@@ -105,94 +99,6 @@ impl KdaMetal<'_> {
     }
 }
 
-/// `indexer.*` and `indexer_compressor_*`.
-pub struct IndexerMetal<'a> {
-    /// Positions a block holds.
-    pub block: usize,
-    /// Blocks a token keeps.
-    pub kept: usize,
-    pub heads: usize,
-    /// Reads the attention's `q_a`, normed.
-    pub q_b: MulMmSgLaunch<'a>,
-    pub k: MulMmSgLaunch<'a>,
-    /// `[dim]` each.
-    pub k_norm: &'a Arc<[f32]>,
-    pub k_norm_bias: &'a Arc<[f32]>,
-    pub k_norm_eps: f32,
-    pub proj: MulMmSgLaunch<'a>,
-    pub gate: MulMmSgLaunch<'a>,
-    /// `[block][dim]`.
-    pub ape: &'a Arc<[f32]>,
-}
-
-impl IndexerMetal<'_> {
-    fn blocks(&self) -> Blocks {
-        Blocks {
-            block: self.block,
-            kept: self.kept,
-            heads: self.heads,
-            dim: self.k_norm.len(),
-        }
-    }
-
-    fn fits(&self, d: usize, q_lora: usize) -> bool {
-        let b = self.blocks();
-        b.block > 0
-            && b.kept > 0
-            && b.dim > 0
-            && self.q_b.rows == b.heads * b.dim
-            && cols_of(&self.q_b) == q_lora
-            && self.proj.rows == b.heads
-            && [&self.k, &self.gate].iter().all(|m| m.rows == b.dim)
-            && [&self.k, &self.gate, &self.proj]
-                .iter()
-                .all(|m| cols_of(m) == d)
-            && self.k_norm_bias.len() == b.dim
-            && self.ape.len() == b.block * b.dim
-    }
-}
-
-/// Latent attention: one normed latent a position, K and V both.
-pub struct LatentMetal<'a> {
-    pub n_head: usize,
-    /// `attention.key_length_mla`, whose root the scores are divided by.
-    pub k_head_dim: usize,
-    pub q_a: MulMmSgLaunch<'a>,
-    pub q_a_norm: &'a Arc<[f32]>,
-    pub q_b: MulMmSgLaunch<'a>,
-    pub kv_a: MulMmSgLaunch<'a>,
-    pub kv_a_norm: &'a Arc<[f32]>,
-    pub k_b: HeadsMetal<'a>,
-    pub v_b: HeadsMetal<'a>,
-    pub wo: MulMmSgLaunch<'a>,
-    /// `None` reads what the last layer with one kept.
-    pub indexer: Option<IndexerMetal<'a>>,
-}
-
-/// The widest latent the attention kernel has threadgroup memory for.
-const MAX_LATENT: usize = 4096;
-
-impl LatentMetal<'_> {
-    fn latent(&self) -> usize {
-        self.kv_a_norm.len()
-    }
-
-    fn fits(&self, d: usize) -> bool {
-        let (nh, q_lora, latent) = (self.n_head, self.q_a_norm.len(), self.latent());
-        self.q_a.rows == q_lora
-            && cols_of(&self.q_a) == d
-            && self.q_b.rows == nh * self.k_head_dim
-            && cols_of(&self.q_b) == q_lora
-            && self.kv_a.rows == latent
-            && cols_of(&self.kv_a) == d
-            && self.k_b.fits(nh, latent, self.k_head_dim)
-            && self.v_b.fits(nh, self.v_b.rows, latent)
-            && self.wo.rows == d
-            && cols_of(&self.wo) == nh * self.v_b.rows
-            && self.indexer.as_ref().is_none_or(|ix| ix.fits(d, q_lora))
-    }
-}
-
 /// A layer's token mixer.
 // One per layer and batch, borrowed: boxing the larger form would
 // allocate per layer.
@@ -238,6 +144,13 @@ impl Glm5NextMetal<'_> {
         }
     }
 
+    fn latent_layers(&self) -> impl Iterator<Item = &LatentMetal<'_>> {
+        self.layers.iter().filter_map(|l| match &l.mixer {
+            MixerMetal::Latent(a) => Some(a),
+            MixerMetal::Linear(_) => None,
+        })
+    }
+
     /// Whether every width agrees with every other and with what the
     /// kernels serve. A model that passes is not refused later: the run
     /// itself only fails to allocate or to compile.
@@ -248,8 +161,6 @@ impl Glm5NextMetal<'_> {
         };
         let d = self.n_embd;
         ok(self.ones.len() == self.width(), "the streams' width")?;
-        // The choice in force: a layer without an indexer reads the last.
-        let mut chosen = false;
         for l in &self.layers {
             ok(
                 l.hc_attn.fits(d) && l.hc_ffn.fits(d),
@@ -268,21 +179,12 @@ impl Glm5NextMetal<'_> {
                     )?;
                     ok(k.fits(d), "the delta attention's shape")?;
                 }
-                MixerMetal::Latent(a) => {
-                    ok(
-                        a.latent() <= MAX_LATENT,
-                        "attention.kv_lora_rank is above 4096",
-                    )?;
-                    ok(
-                        a.fits(d),
-                        "the latent attention's shape, or attn_k_b's or attn_v_b's kind",
-                    )?;
-                    chosen |= a.indexer.is_some();
-                    ok(chosen, "a layer that shares an indexer before there is one")?;
-                }
+                // Below, with every other of its kind.
+                MixerMetal::Latent(_) => (),
             }
             ok(l.ffn.fits(d), "the feed-forward's shape")?;
         }
+        crate::latent_attn::check(self.latent_layers(), d)?;
         ok(
             self.output_norm.len() == d && cols_of(&self.output) == d,
             "the output's widths",
@@ -290,27 +192,15 @@ impl Glm5NextMetal<'_> {
     }
 }
 
-/// Positions a sequence's stores hold before they first grow.
-const FIRST_CAPACITY: usize = 256;
-
-/// An indexer's history: each position's normed key and pool gate, and the
-/// key of each finished block.
-struct IndexStore {
-    keys: RowStore,
-    gates: RowStore,
-    pooled: RowStore,
-    block: usize,
-}
-
 /// One layer's history.
 enum LayerDevice {
     /// The delta state, and the last inputs of Q's, K's and V's
     /// convolution.
-    Linear { ssm: Buf, conv: [Buf; 3] },
-    Latent {
-        latents: RowStore,
-        index: Option<IndexStore>,
+    Linear {
+        ssm: Buf,
+        conv: [Buf; 3],
     },
+    Latent(LatentStore),
 }
 
 /// One sequence's state on the device.
@@ -341,22 +231,7 @@ impl Glm5NextDevice {
                         conv: [history()?, history()?, history()?],
                     }
                 }
-                MixerMetal::Latent(a) => LayerDevice::Latent {
-                    latents: RowStore::half(device, a.latent(), FIRST_CAPACITY)?,
-                    index: match &a.indexer {
-                        None => None,
-                        Some(ix) => {
-                            let b = ix.blocks();
-                            let blocks = FIRST_CAPACITY.div_ceil(b.block);
-                            Some(IndexStore {
-                                keys: RowStore::half(device, b.dim, FIRST_CAPACITY)?,
-                                gates: RowStore::half(device, b.dim, FIRST_CAPACITY)?,
-                                pooled: RowStore::half(device, b.dim, blocks)?,
-                                block: b.block,
-                            })
-                        }
-                    },
-                },
+                MixerMetal::Latent(a) => LayerDevice::Latent(LatentStore::new(device, a)?),
             })
         });
         Ok(Self {
@@ -370,15 +245,8 @@ impl Glm5NextDevice {
         let device = &shared_metal()?.device;
         let (held, total) = (self.n_past, self.n_past + n);
         for l in &mut self.layers {
-            let LayerDevice::Latent { latents, index } = l else {
-                continue;
-            };
-            latents.reserve(device, total, held)?;
-            if let Some(ix) = index {
-                ix.keys.reserve(device, total, held)?;
-                ix.gates.reserve(device, total, held)?;
-                ix.pooled
-                    .reserve(device, total.div_ceil(ix.block), held / ix.block)?;
+            if let LayerDevice::Latent(store) = l {
+                store.reserve(device, total, held)?;
             }
         }
         Ok(())
