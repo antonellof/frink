@@ -25,6 +25,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   decode, held to libllama's CPU and Metal answers on synthetic files. No real
   checkpoint has been run ([docs/plans/glm5-next.md](docs/plans/glm5-next.md),
   #1100).
+- DeepSeek-V4 (`deepseek4`) with its experts in memory runs whole on Metal with
+  `-ngl all`, held to libllama's own Metal build on synthetic files. A real
+  file has run on the CPU alone, for one short prompt
+  ([docs/plans/deepseek4.md](docs/plans/deepseek4.md), #1110).
+- `frink inspect --all` lists every tensor of a file (#1110).
 
 ## [0.91.0] - 2026-12-30
 
@@ -39,11 +44,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - GLM-5.3-Flash (`glm5-next`) runs on the CPU as a text model, on an engine of
   its own held to libllama on synthetic files. No real checkpoint has been run
   ([docs/plans/glm5-next.md](docs/plans/glm5-next.md), #1100).
-- DeepSeek-V4 (`deepseek4`) with its experts in memory runs whole on Metal with
-  `-ngl all`, held to libllama's own Metal build on synthetic files. A real
-  file has run on the CPU alone, for one short prompt
-  ([docs/plans/deepseek4.md](docs/plans/deepseek4.md), #1110).
-- `frink inspect --all` lists every tensor of a file (#1110).
 - `NVFP4` models run on the CPU and on Metal, with the scale their files hold
   beside every projection, one an expert on a routed layer (#1093).
 - A `.scale` beside a weight of any other kind is applied as well, so older
