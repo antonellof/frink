@@ -355,7 +355,7 @@ pub(crate) fn run_generation_emit(
         Model::Kimi(m) => on_engine!(m, None),
         Model::Mla(m) => on_engine!(m, m.bos_id),
         Model::Gemma4(m) => on_engine!(m, m.bos_id),
-        Model::Glm52(m) => on_engine!(m, m.bos_id),
+        Model::MlaDsa(m) => on_engine!(m, m.bos_id),
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
         Model::Nemochonk(m) => on_engine!(m, m.bos_id),

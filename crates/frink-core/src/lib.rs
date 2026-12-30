@@ -87,7 +87,7 @@ pub use attention::{
     causal_gqa_attention_paged_sinks, causal_gqa_attention_prefill,
     causal_gqa_attention_prefill_shared_kv, causal_gqa_attention_prefill_shared_kv_windowed,
     causal_gqa_attention_sinks, causal_gqa_attention_softcap, causal_gqa_attention_windowed,
-    causal_gqa_attention_windowed_softcap, lightning_indexer_topk,
+    causal_gqa_attention_windowed_softcap,
 };
 pub use cache::{
     KvBlockPool, KvCache, KvPoolExhausted, PagedKvCache, PagedKvStore, PagedStoreExhausted,

@@ -69,7 +69,7 @@ flag of its tool.
 | cli, server | `-rea` | Refused beside a `--chat-template-kwargs` that sets `enable_thinking` to the other value | frink does not keep the order across two flags |
 | cli, server | `--reasoning-effort` | Refused beside a `--chat-template-kwargs` that sets `reasoning_effort` to another value | Same |
 | cli, server | `--reasoning-preserve` | Refused beside a `--chat-template-kwargs` that sets `preserve_reasoning` to the other value. `--no-reasoning-preserve` likewise | Same |
-| cli, server | `-fa` | `on` / `auto` accepted; `off` runs on the CPU with `-ctk f32 -ctv f32` and is refused elsewhere, with `--mmproj`, and for the engines whose attention is their own (MLA, Kimi, GLM-5.2, the encoders). A bare `-fa` means `auto` | llama.cpp's graph without flash attention is written for an f32 cache on the CPU |
+| cli, server | `-fa` | `on` / `auto` accepted; `off` runs on the CPU with `-ctk f32 -ctv f32` and is refused elsewhere, with `--mmproj`, and for the engines whose attention is their own (MLA, Kimi, the encoders). A bare `-fa` means `auto` | llama.cpp's graph without flash attention is written for an f32 cache on the CPU |
 | cli, server | `-lm` | `dio` is refused; `auto` is `mmap`. Locking also covers the packings and widened matrices the CPU computes from, and streamed experts are locked in the cache that holds them under `auto` too ([Expert streaming](CONFIG.md#expert-streaming)). 1-D tensors such as norms are not locked | Direct I/O is used for streamed experts only |
 | bench | `-lm` | As on the CLI; one mode per run | Run the command once per value |
 | bench | `-p` | One value per run; lists and ranges are refused | Run the command once per value |
@@ -184,6 +184,8 @@ a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSee
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
 run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. For Qwen4 and
 GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
+GLM-5.2 runs whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with its larger matrix
+products on the device, and says so.
 
 A `CONTROL` or `UNKNOWN` token is not printed, as in llama-completion.
 `--special` prints it, and the token that ends the answer. A
@@ -244,8 +246,9 @@ llama.cpp's CPU does (its tiled and split-KV paths take only K and V of
 one type). A `q8_0` half whose heads are not a whole number of
 32-element blocks is refused at load, in llama.cpp's words and naming
 the flag; the dedicated engines (Gemma-4, Inkling 2,
-DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `q8_0` and
-a pair that differs by name, the MLA engine refuses a pair that differs
+DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2) refuse `q8_0` and
+a pair that differs by name (llama.cpp runs `q8_0` for GLM-5.2 and GLM-5.3-Flash:
+[a gap](plans/mla-dsa.md#the-attention)), the MLA engine refuses a pair that differs
 as llama.cpp does, and slot files refuse a `q8_0` cache and a pair that
 differs. `q4_0` exists only in the Metal device store; on the CPU it
 falls back to `f16` and the startup banner says so. On Metal the
@@ -780,7 +783,7 @@ was right; `attention_scale = 1` amplifies each engine's flips.
 
 `LLAMA_LOGITS_FLASH_ATTN=0` turns flash attention off on BOTH sides when
 the cache is f32. Over another cache frink keeps it on, and the engines
-with a softmax of their own (MLA, GLM-5.2) follow neither setting; the
+with a softmax of their own (MLA) follow neither setting; the
 report's `attention:` line says whether the two sides ran the same
 graph. llama.cpp turns flash attention off for Grok by itself.
 `FRINK_CTK` sets the K cache type and `FRINK_CTV` the V cache

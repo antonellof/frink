@@ -388,17 +388,18 @@ pub enum KvLayout {
     /// scalars per token per layer, and K/V are reconstructed from it
     /// on the fly. One vector, not two -- there is no `* 2` here.
     ///
-    /// **frink does not run this form today.** `mla::mla_forward_token`
-    /// (and therefore `kimi_decoder`, `glm_dsa`, `glm52_decoder`)
-    /// caches the *expanded* per-head K and V, so a real frink MLA run
-    /// costs [`KvLayout::MlaExpanded`]. This variant is what the
-    /// absorbed form would cost, and is the right number to plan
-    /// against only once a decoder actually caches the latent.
+    /// `crate::mla_dsa` (GLM-5.2, GLM-5.3-Flash) caches this, in the K/V
+    /// store's type, and beside it one key a position for the indexer
+    /// (`indexer.key_length` elements), which this variant does not count:
+    /// no plan is made for those engines
+    /// (`crate::residency_report::unpriced_reason`).
+    /// `mla::mla_forward_token` (`kimi_decoder`, the MLA engine) caches the
+    /// expanded per-head K and V, [`KvLayout::MlaExpanded`].
     MlaLatent {
         kv_lora_rank: usize,
         qk_rope_head_dim: usize,
     },
-    /// MLA as frink actually caches it: per-head K of
+    /// MLA with its keys and values expanded: per-head K of
     /// `qk_nope_head_dim + qk_rope_head_dim` and per-head V of
     /// `v_head_dim`, both materialised (`mla::mla_forward_token`'s
     /// `k_cache`/`v_cache`). K and V head dims differ, which is exactly

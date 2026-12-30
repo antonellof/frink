@@ -76,7 +76,7 @@ pub(in crate::models) fn sublayer(
 }
 
 /// Where a batch runs: it holds the streams between the sublayers.
-pub(in crate::models) trait BatchExec {
+pub(crate) trait BatchExec {
     type Out;
 
     /// Layer `il`'s token mixer, inside its hyper-connection.
@@ -95,7 +95,7 @@ pub(in crate::models) trait BatchExec {
 
 /// The layers in order: DeepSeek-V4's and GLM-5.3-Flash's walk, on the host
 /// and on the device.
-pub(in crate::models) fn walk<E: BatchExec>(n_layer: usize, mut exec: E) -> E::Out {
+pub(crate) fn walk<E: BatchExec>(n_layer: usize, mut exec: E) -> E::Out {
     let mut il = 0;
     while il < n_layer {
         exec.mixer(il);

@@ -1,0 +1,232 @@
+//! The device run of latent attention with an indexer: a layer's weights
+//! described to `frink_metal::latent_attn`, for whichever engine has one,
+//! and [`MlaDsaEngine`]'s own run on `frink_metal::mla_dsa`.
+//!
+//! A sequence whose state is on the device ([`new_device`]) runs every
+//! batch as one command buffer with one wait, through the host's
+//! [`walk`]. The host dequantizes the tokens' embedding rows and nothing
+//! else. What the run cannot take is known before a sequence starts
+//! ([`MlaDsaEngine::device_refusal`]), and such a sequence runs on the
+//! host, every matrix product choosing its own backend. A batch that
+//! cannot be encoded or that the GPU fails ends its sequence with that
+//! error ([`crate::Engine::failure`]) rather than continue somewhere else.
+
+use frink_core::kernel_registry as reg;
+use frink_core::kv_store::KvDtype;
+use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
+use frink_metal::gpu::MetalError;
+use frink_metal::latent_attn::{IndexerMetal, LatentMetal, MetalRopeLayout, PoolMetal, TurnMetal};
+use frink_metal::mla_dsa::{LayerMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun};
+use frink_metal::routed_log::RoutedLog;
+
+use super::attn::LatentAttn;
+use super::engine::MlaDsaEngine;
+use super::index::Indexer;
+use super::HeadRope;
+use crate::config::RopeLayout;
+use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
+use crate::loader::{pack_heads, HeadPlane};
+use crate::metal_launch::gemm;
+use crate::models::deepseek4::graph::{walk, BatchExec};
+use crate::models::deepseek4::metal::{heads, routed};
+use crate::models::deepseek4::moe::Ffn;
+
+/// `attn_k_b` and `attn_v_b`, their heads side by side.
+pub(crate) struct LatentPlan {
+    k_b: HeadPlane,
+    v_b: HeadPlane,
+}
+
+impl LatentPlan {
+    pub(crate) fn new(a: &LatentAttn) -> Result<Self, Refused> {
+        let what = "attn_k_b or attn_v_b is not one plane of a kind with Metal kernels";
+        let pack = |heads: &[WeightMatrix]| pack_heads(heads).ok_or(what);
+        Ok(Self {
+            k_b: pack(&a.k_b)?,
+            v_b: pack(&a.v_b)?,
+        })
+    }
+}
+
+fn turn(rope: &HeadRope) -> TurnMetal {
+    TurnMetal {
+        n_rot: rope.n_rot,
+        freq_base: rope.cfg.theta,
+        layout: match rope.cfg.layout {
+            RopeLayout::Norm => MetalRopeLayout::Norm,
+            RopeLayout::Neox => MetalRopeLayout::Neox,
+        },
+    }
+}
+
+fn indexer(ix: &Indexer) -> Result<IndexerMetal<'_>, Refused> {
+    let m = |m| launch(m, "the indexer's weights have no Metal kernel");
+    let pool = match &ix.pool {
+        None => None,
+        Some(p) => Some(PoolMetal {
+            block: p.block,
+            gate: m(&p.gate)?,
+            ape: &p.ape,
+        }),
+    };
+    Ok(IndexerMetal {
+        kept: ix.kept,
+        heads: ix.heads,
+        q_b: m(&ix.q_b)?,
+        k: m(&ix.k)?,
+        k_norm: &ix.k_norm,
+        k_norm_bias: &ix.k_norm_bias,
+        k_norm_eps: ix.k_norm_eps,
+        proj: m(&ix.proj)?,
+        turn: ix.rope.as_ref().map(turn),
+        rotated: ix.rotation.is_some(),
+        pool,
+    })
+}
+
+/// `a` as the device takes it, `plan` made of it.
+pub(crate) fn latent<'a>(
+    a: &'a LatentAttn,
+    plan: &'a LatentPlan,
+) -> Result<LatentMetal<'a>, Refused> {
+    let m = |m| launch(m, "the latent attention's weights have no Metal kernel");
+    let n_head = a.shape.n_head;
+    Ok(LatentMetal {
+        n_head,
+        k_head_dim: a.q_b.rows() / n_head,
+        q_a: m(&a.q_a)?,
+        q_a_norm: &a.q_a_norm,
+        q_b: m(&a.q_b)?,
+        kv_a: m(&a.kv_a)?,
+        kv_a_norm: &a.kv_a_norm,
+        k_b: heads(&plan.k_b, n_head),
+        v_b: heads(&plan.v_b, n_head),
+        wo: m(&a.wo)?,
+        turn: a.shape.rope.as_ref().map(turn),
+        indexer: a.indexer.as_ref().map(indexer).transpose()?,
+    })
+}
+
+/// What the run reads beside the engine's own tensors, a layer each: the
+/// packed heads, and a routed layer's experts.
+pub(super) struct DevicePlan(Vec<(LatentPlan, Option<RoutedPlan>)>);
+
+impl MlaDsaEngine {
+    fn plan(&self) -> Result<&DevicePlan, Refused> {
+        let built = self.device_plan.get_or_init(|| {
+            let layers = self.weights.layers.iter().map(|l| {
+                let routed = l.ffn.routed().map(RoutedPlan::new).transpose()?;
+                Ok((LatentPlan::new(&l.attn)?, routed))
+            });
+            let plan = DevicePlan(layers.collect::<Result<_, Refused>>()?);
+            self.describe(&plan, None)?.check().map_err(unsupported)?;
+            Ok(plan)
+        });
+        built.as_ref().map_err(|e| *e)
+    }
+
+    /// With `chosen`, a watched layer's routing goes there, under the
+    /// layer's index.
+    fn describe<'a>(
+        &'a self,
+        plan: &'a DevicePlan,
+        chosen: Option<&'a RoutedLog>,
+    ) -> Result<MlaDsaMetal<'a>, Refused> {
+        let w = &self.weights;
+        let layers = w.layers.iter().zip(&plan.0).enumerate();
+        let layers = layers.map(|(il, (l, (heads, experts)))| {
+            Ok(LayerMetal {
+                attn_norm: &l.attn_norm,
+                attn: latent(&l.attn, heads)?,
+                ffn_norm: &l.ffn_norm,
+                ffn: match (&l.ffn, experts) {
+                    (Ffn::Dense(w, act), _) => glu(w, *act)?,
+                    (Ffn::Routed(m), Some(plan)) => {
+                        routed(m, plan, None, chosen.map(|log| log.slot(il)))?
+                    }
+                    (Ffn::Routed(_), None) => return Err("a routed layer without its experts"),
+                },
+            })
+        });
+        Ok(MlaDsaMetal {
+            n_embd: self.hp.n_embd,
+            rms_eps: self.hp.rms_eps,
+            layers: layers.collect::<Result<_, Refused>>()?,
+            output_norm: &w.output_norm,
+            output: gemm(&w.output).ok_or("output's weights have no Metal kernel")?,
+        })
+    }
+
+    /// Why the device cannot run this engine whole as it is set up, or
+    /// `None` when it runs all of it. Ask after `kv_dtype` is set.
+    pub fn device_refusal(&self) -> Option<Refused> {
+        if self.kv_dtype != KvDtype::F16 {
+            return Some("the K/V store is not f16, which the device's is (-ctk)");
+        }
+        self.plan().err()
+    }
+
+    /// Records the device run in the kernel registry when Metal is what
+    /// this process runs on, as a slow path when the file cannot have it.
+    pub(super) fn probe_device_run(&self) {
+        if !reg::enabled() || !metal_dense_enabled() {
+            return;
+        }
+        let outcome = match self.device_refusal() {
+            None => reg::Outcome::Hit,
+            Some(_) => reg::Outcome::slow_path("the host body"),
+        };
+        let run = reg::Lookup::new(reg::Backend::Metal, "mla_dsa.device_run", None);
+        reg::record_build(run.with_role(self.hp.arch), outcome);
+    }
+}
+
+/// A sequence's device state when Metal is selected and serves the
+/// engine, or why it could not be allocated. A refusal is
+/// [`MlaDsaEngine::notes`]' to say.
+pub(super) fn new_device(engine: &MlaDsaEngine) -> Result<Option<MlaDsaDevice>, String> {
+    if !metal_dense_enabled() || engine.device_refusal().is_some() {
+        return Ok(None);
+    }
+    let model = engine.describe(engine.plan()?, None)?;
+    let name = engine.hp.name;
+    let device = MlaDsaDevice::new(&model);
+    let device = device.map_err(|e| format!("{name}'s state was not allocated on Metal: {e}"))?;
+    Ok(Some(device))
+}
+
+/// One batch on the device, from its tokens' embedding rows.
+pub(super) fn forward(
+    engine: &MlaDsaEngine,
+    device: &mut MlaDsaDevice,
+    rows: &[f32],
+    want_logits: bool,
+) -> Result<Vec<f32>, String> {
+    let chosen = RoutedLog::new();
+    let model = engine.describe(engine.plan()?, Some(&chosen))?;
+    let run = MlaDsaRun::begin(device, &model, rows, want_logits);
+    let run = run.map_err(|e| e.to_string())?;
+    let logits = walk(engine.hp.n_layer, run).map_err(|e| e.to_string())?;
+    for (il, experts) in chosen.read() {
+        if let Some(m) = engine.weights.layers[il].ffn.routed() {
+            m.activation_counts.observe(experts);
+        }
+    }
+    Ok(logits)
+}
+
+impl BatchExec for MlaDsaRun<'_, '_> {
+    type Out = Result<Vec<f32>, MetalError>;
+
+    fn mixer(&mut self, il: usize) {
+        MlaDsaRun::mixer(self, il);
+    }
+
+    fn ffn(&mut self, il: usize) {
+        MlaDsaRun::ffn(self, il);
+    }
+
+    fn finish(self) -> Self::Out {
+        MlaDsaRun::finish(self)
+    }
+}

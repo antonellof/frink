@@ -95,7 +95,7 @@ def run(work, words):
     """words: <kind> [ENV=V ...] <dumper args...>. Returns stdout."""
     kind, rest = words[0], words[1:]
     env = dict(os.environ)
-    while rest and re.match(r"^[A-Z_]+=", rest[0]):
+    while rest and re.match(r"^[A-Z0-9_]+=", rest[0]):
         k, v = rest.pop(0).split("=", 1)
         env[k] = v.replace("$F", FIXTURES)
     args = [a for w in rest for a in expand(w)]

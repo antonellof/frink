@@ -1,13 +1,15 @@
 //! The feed-forward (`deepseek4.cpp:1258-1298`): routed experts through
 //! `build_moe_ffn`, plus one always-on shared expert. GLM-5.3-Flash's
-//! ([`crate::models::glm5_next`]) is the same with a sigmoid router.
+//! ([`crate::models::glm5_next`]) is the same with a sigmoid router, and
+//! [`crate::mla_dsa`]'s with whatever its header says.
 //!
 //! The routed experts live in the generic decoder's [`MoeWeights`], so a
 //! layer is resident or streamed through the same store, and which one
 //! decides only where the bytes come from.
 
+use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::{
-    route_hash, route_top_k_biased, ExpertWeights, GatingFunction, GluAct, RoutingDecision,
+    route_hash, route_top_k_grouped_biased, ExpertWeights, GatingFunction, GluAct, RoutingDecision,
     SelectionRule, WeightNorm,
 };
 
@@ -32,6 +34,9 @@ pub struct Routing {
     pub weight_norm: WeightNorm,
     /// `expert_weights_scale`.
     pub scale: f32,
+    /// `expert_group_count` and `expert_group_used_count`; one group is no
+    /// filter.
+    pub groups: (usize, usize),
 }
 
 /// One layer's feed-forward.
@@ -43,8 +48,15 @@ pub struct Moe {
     pub shared_act: GluAct,
 }
 
+/// A layer's feed-forward, where a file's first layers route nothing.
+pub enum Ffn {
+    /// One of the first `leading_dense_block_count` layers.
+    Dense(Box<ExpertWeights>, GluAct),
+    Routed(Box<Moe>),
+}
+
 /// `build_ffn` with a parallel gate: a gated linear unit over `n` tokens.
-pub(in crate::models) fn glu(w: &ExpertWeights, act: GluAct, x: &[f32], n: usize) -> Vec<f32> {
+pub(crate) fn glu(w: &ExpertWeights, act: GluAct, x: &[f32], n: usize) -> Vec<f32> {
     let (up, gate) = (mul_mat(&w.up, x, n), mul_mat(&w.gate, x, n));
     mul_mat(&w.down, &act.apply(&gate, &up), n)
 }
@@ -56,12 +68,15 @@ impl Moe {
             gating,
             weight_norm,
             scale,
+            groups,
         } = self.routing;
         match &self.selection {
-            Selection::Scored => route_top_k_biased(
+            Selection::Scored => route_top_k_grouped_biased(
                 logits,
                 self.routed.exp_probs_bias.as_deref(),
                 SelectionRule::BiasAfterGating,
+                groups.0,
+                groups.1,
                 k,
                 gating,
                 weight_norm,
@@ -94,5 +109,48 @@ impl Moe {
         let sum = routed_batch::run(&self.routed, self.expert_act, &routes, x, d);
         out.iter_mut().zip(&sum).for_each(|(o, s)| *o += s);
         out
+    }
+}
+
+impl Ffn {
+    /// `tokens.len()` tokens, `x` their normed hidden states.
+    pub fn forward(&self, tokens: &[usize], x: &[f32]) -> Vec<f32> {
+        match self {
+            Ffn::Dense(w, act) => glu(w, *act, x, tokens.len()),
+            Ffn::Routed(m) => m.forward(tokens, x),
+        }
+    }
+
+    pub fn routed(&self) -> Option<&MoeWeights> {
+        match self {
+            Ffn::Dense(..) => None,
+            Ffn::Routed(m) => Some(&m.routed),
+        }
+    }
+
+    pub fn routed_mut(&mut self) -> Option<&mut MoeWeights> {
+        match self {
+            Ffn::Dense(..) => None,
+            Ffn::Routed(m) => Some(&mut m.routed),
+        }
+    }
+
+    pub fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
+        let (glus, router) = match self {
+            Ffn::Dense(w, _) => (std::slice::from_ref(&**w), None),
+            Ffn::Routed(m) => (&m.routed.shared_experts[..], Some(&m.routed.router)),
+        };
+        let glus = glus.iter().flat_map(|w| {
+            [
+                (&w.gate, "ffn_gate"),
+                (&w.up, "ffn_up"),
+                (&w.down, "ffn_down"),
+            ]
+        });
+        router
+            .map(|r| (r, "ffn_gate_inp"))
+            .into_iter()
+            .chain(glus)
+            .collect()
     }
 }

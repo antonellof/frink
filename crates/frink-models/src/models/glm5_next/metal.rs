@@ -20,19 +20,19 @@ use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
 use frink_metal::glm5_next::{
-    Glm5NextDevice, Glm5NextMetal, Glm5NextRun, IndexerMetal, KdaMetal, LatentMetal, LayerMetal,
-    MixerMetal,
+    Glm5NextDevice, Glm5NextMetal, Glm5NextRun, KdaMetal, LayerMetal, MixerMetal,
 };
 use frink_metal::gpu::MetalError;
 use frink_metal::routed_log::RoutedLog;
 
-use super::{dsa::Dsa, index::Indexer, kda::Kda, Ffn, Glm5NextEngine, Mixer};
+use super::{kda::Kda, Glm5NextEngine, Mixer};
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
-use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
+use crate::mla_dsa::metal::{latent, LatentPlan};
 use crate::models::deepseek4::graph::{walk, BatchExec};
 use crate::models::deepseek4::hc::HC_MULT;
-use crate::models::deepseek4::metal::{heads, routed, site};
+use crate::models::deepseek4::metal::{routed, site};
+use crate::models::deepseek4::moe::Ffn;
 
 /// What the run reads beside the engine's own tensors.
 pub(crate) struct DevicePlan {
@@ -50,8 +50,7 @@ struct LayerPlan {
 enum MixerPlan {
     /// `ssm_conv1d_{q,k,v}` apart: each projection has its convolution.
     Linear([Arc<[f32]>; 3]),
-    /// `attn_k_b` and `attn_v_b`, their heads side by side.
-    Latent { k_b: HeadPlane, v_b: HeadPlane },
+    Latent(LatentPlan),
 }
 
 impl MixerPlan {
@@ -63,14 +62,7 @@ impl MixerPlan {
                     k.taps[i * each..(i + 1) * each].into()
                 }))
             }
-            Mixer::Latent(a) => {
-                let what = "attn_k_b or attn_v_b is not one plane of a kind with Metal kernels";
-                let pack = |heads: &[WeightMatrix]| pack_heads(heads).ok_or(what);
-                Self::Latent {
-                    k_b: pack(&a.k_b)?,
-                    v_b: pack(&a.v_b)?,
-                }
-            }
+            Mixer::Latent(a) => Self::Latent(LatentPlan::new(a)?),
         })
     }
 }
@@ -115,48 +107,6 @@ impl Glm5NextEngine {
         })
     }
 
-    fn indexer<'a>(&'a self, ix: &'a Indexer) -> Result<IndexerMetal<'a>, Refused> {
-        let m = |m: &'a WeightMatrix| launch(m, "the indexer's weights have no Metal kernel");
-        let hp = self.hp.index;
-        Ok(IndexerMetal {
-            block: hp.block,
-            kept: hp.kept,
-            heads: hp.heads,
-            q_b: m(&ix.q_b)?,
-            k: m(&ix.k)?,
-            k_norm: &ix.k_norm,
-            k_norm_bias: &ix.k_norm_bias,
-            k_norm_eps: self.hp.norm_eps,
-            proj: m(&ix.proj)?,
-            gate: m(&ix.gate)?,
-            ape: &ix.ape,
-        })
-    }
-
-    fn latent<'a>(
-        &'a self,
-        a: &'a Dsa,
-        k_b: &'a HeadPlane,
-        v_b: &'a HeadPlane,
-    ) -> Result<LatentMetal<'a>, Refused> {
-        let m =
-            |m: &'a WeightMatrix| launch(m, "the latent attention's weights have no Metal kernel");
-        let n_head = self.hp.n_head;
-        Ok(LatentMetal {
-            n_head,
-            k_head_dim: self.hp.mla.k_head_dim,
-            q_a: m(&a.q_a)?,
-            q_a_norm: &a.q_a_norm,
-            q_b: m(&a.q_b)?,
-            kv_a: m(&a.kv_a)?,
-            kv_a_norm: &a.kv_a_norm,
-            k_b: heads(k_b, n_head),
-            v_b: heads(v_b, n_head),
-            wo: m(&a.wo)?,
-            indexer: a.indexer.as_ref().map(|ix| self.indexer(ix)).transpose()?,
-        })
-    }
-
     /// With `chosen`, a watched layer's routing goes there, under the
     /// layer's index.
     fn describe<'a>(
@@ -173,8 +123,8 @@ impl Glm5NextEngine {
                     (Mixer::Linear(k), MixerPlan::Linear(taps)) => {
                         MixerMetal::Linear(self.delta(k, taps)?)
                     }
-                    (Mixer::Latent(a), MixerPlan::Latent { k_b, v_b }) => {
-                        MixerMetal::Latent(self.latent(a, k_b, v_b)?)
+                    (Mixer::Latent(a), MixerPlan::Latent(plan)) => {
+                        MixerMetal::Latent(latent(a, plan)?)
                     }
                     _ => return Err("a plan made for another model"),
                 },

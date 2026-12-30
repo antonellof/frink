@@ -552,8 +552,7 @@ fn load_moe_ffn(
         up: load_weight_matrix(file, &format!("blk.{l}.ffn_up_shexp.weight"))?,
         down: load_weight_matrix(file, &format!("blk.{l}.ffn_down_shexp.weight"))?,
     };
-    // See the note in `glm52_gguf_loader`: the on-disk name has no
-    // `ffn_` prefix. Optional here on purpose -- llama.cpp declares it
+    // The on-disk name has no `ffn_` prefix. Optional here on purpose -- llama.cpp declares it
     // TENSOR_NOT_REQUIRED for `deepseek2`, which also covers V2-era
     // checkpoints with no routing bias at all -- which is exactly why the
     // wrong name was silent rather than a load error, and a real
