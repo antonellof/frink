@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-30
+
 ### Added
 
 - Qwen4 (`qwen4exp`, Qwen4-35B-A3B and Qwen3.8-Flash-Next) runs on the CPU and,
