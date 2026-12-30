@@ -675,11 +675,13 @@ changed.
 - `partial` is set once some choices went uncounted. The paths that route a
   whole batch on the device report their choices only while a stream is open:
   Metal prompt processing, batches of requests on Metal, greedy steps chosen
-  on the device, Qwen4 and GLM-5.3-Flash on Metal, and the Inkling 2, Kimi, GLM-5.2 and DeepSeek-V2
-  family engines everywhere. K2-Horizon's value experts, a second router, are
+  on the device, Qwen4 and GLM-5.3-Flash on Metal, and the Inkling 2, Kimi,
+  GLM-5.2 and DeepSeek-V2 family engines everywhere. K2-Horizon's value experts, a second router, are
   not reported at all. What CUDA, ROCm and Vulkan report was not checked.
 - A stream is not a request to the server's statistics, and does not keep a
-  model in memory. It ends when its model goes.
+  model in memory. It ends when its model goes. `shutdown` is said by a server
+  that stops in order (`--exit-on-stdin-close`); one that is killed just cuts
+  the line.
 - Eight streams may be open at once; the next is a `429` of type
   `too_many_watchers`. A stream of a model without routed experts is a `409` of
   type `no_routed_experts`. Without a model both forms are a `503`.
