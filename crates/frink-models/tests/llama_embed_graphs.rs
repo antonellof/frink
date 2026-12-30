@@ -231,8 +231,12 @@ fn the_pooled_vector_is_llama_cpps() {
     assert_matches("llama_embed_causal", TEXT, &CAUSAL_GOLDEN);
 }
 
+/// From 64 rows ggml's attention is the tiled one, and so is frink's for
+/// both masks. The mean is 5.1e-6 away with it and 1.3e-5 without, both
+/// inside the tolerance: this holds the masks over a long text, not the
+/// choice of kernel.
 #[test]
-fn a_long_text_takes_the_tiled_attention_both_ways() {
+fn a_long_text_is_llama_cpps_both_ways() {
     assert_matches("llama_embed_mean", LONG, &LONG_GOLDEN);
     assert_matches("llama_embed_causal", LONG, &CAUSAL_LONG_GOLDEN);
 }

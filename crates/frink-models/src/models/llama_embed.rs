@@ -11,9 +11,8 @@
 //!   `{arch}.attention.causal` says (`llama-model.cpp:1400`, causal
 //!   without the key). The converter writes false for the bidirectional
 //!   checkpoints it registers under this name (`conversion/llama.py`'s
-//!   `LlamaBidirectionalModel`). K and V are cast to f16 for ggml's flash
-//!   attention, as a cache of the default type holds them, whatever
-//!   `-ctk` says.
+//!   `LlamaBidirectionalModel`). Flash attention casts K and V to f16, as
+//!   the decoder reads the text's own rows (`KvTypes::attention`).
 //! - **Pooling**: `{arch}.pooling_type`, every row without the key
 //!   (`llama-context.cpp:332-337`), by [`crate::pooling`].
 //!
@@ -24,7 +23,6 @@
 //! Evidence: `tests/llama_embed_graphs.rs`, against `t_embd` as
 //! `tools/llama_logits.c --embed` pools it, and `llama_embed_metal.rs`.
 
-use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 
 use crate::decoder::RowAttention;
@@ -86,7 +84,6 @@ impl LlamaEmbed {
         }
         let llama = as_llama(file)?;
         let mut config = ModelConfig::from_gguf(&llama)?;
-        config.kv_types = KvTypes::same(KvDtype::F16);
         let n_ctx_train = file
             .metadata_u64(&format!("{ARCH}.context_length"))
             .ok_or_else(|| LoadError::MissingHparam(format!("{ARCH}.context_length")))?

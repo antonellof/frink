@@ -554,6 +554,8 @@ impl Decoder {
         attention: RowAttention,
     ) -> Result<Vec<Vec<f32>>, String> {
         let mut caches = self.config.new_kv_caches();
+        #[cfg(feature = "metal")]
+        self.lend_f16_arena(&mut caches, tokens.len())?;
         if attention == RowAttention::Causal {
             return Ok(self.forward_hidden_batch(tokens, 0, &mut caches));
         }

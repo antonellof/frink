@@ -155,6 +155,8 @@ const LONG_GOLDEN: [f32; 64] = [
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn the_pooled_vector_on_metal_is_llama_cpps_metal() {
+    // The graph keeps no cache, so the cache's type is not its business.
+    std::env::set_var("FRINK_CTK", "q8_0");
     pin_backend(Backend::Metal);
     let model = EmbeddingModel::from_gguf_path(graph_fixture_path("llama_embed_q8")).unwrap();
     for (text, golden) in [(TEXT, &GOLDEN), (LONG, &LONG_GOLDEN)] {

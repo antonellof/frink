@@ -134,6 +134,37 @@ impl Decoder {
             .ok();
     }
 
+    /// Gives empty `kv_caches` device rows in f16, room for `rows`,
+    /// whatever `-ctk` says: for a graph that keeps no cache, whose
+    /// attention reads the text's own K and V cast to f16
+    /// ([`Decoder::hidden_rows`]). The forward keeps an arena that fits
+    /// ([`Self::ensure_metal_arena`]).
+    #[cfg(feature = "metal")]
+    pub(super) fn lend_f16_arena(
+        &self,
+        kv_caches: &mut [KvCache],
+        rows: usize,
+    ) -> Result<(), String> {
+        if !super::metal_eligibility::metal_attn_switched_on() {
+            return Ok(());
+        }
+        let arena = (0..self.layers.len())
+            .map(|_| {
+                frink_metal::attn::MetalKvBuffers::with_capacity_dtype(
+                    self.config.n_kv_heads,
+                    self.config.head_dim,
+                    rows,
+                    frink_metal::attn::MetalKvDtype::F16,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("no room on the Metal device for the text's K and V: {e}"))?;
+        if let Some(first) = kv_caches.first_mut() {
+            first.metal_arena = Some(arena);
+        }
+        Ok(())
+    }
+
     /// Advance the host [`KvCache`] over the positions a Metal prefill
     /// kernel just wrote to the device.
     ///
