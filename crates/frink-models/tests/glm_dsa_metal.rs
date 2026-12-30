@@ -1,0 +1,148 @@
+//! GLM-5.2 whole on Metal (`frink_metal::mla_dsa`), held to libllama's own
+//! Metal build at the pin over the same file: `-ngl 99`, its f16 cache and
+//! flash attention (`fixtures/decode_steps/glm_dsa_topk_metal*.txt`,
+//! `tools/oracle/goldens.tsv`).
+//!
+//! The long golden's prompt is cut in batches of 7. Up to 8 rows every
+//! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,
+//! which rounds both operands to half, and with four positions kept of 230
+//! the rounding alone then chooses others: libllama's Metal parts from its
+//! own CPU by whole logits there.
+//!
+//! A binary of its own: a process computes on one backend.
+#![cfg(feature = "metal")]
+
+mod common;
+use std::sync::atomic::Ordering::Relaxed;
+
+use common::engine_golden::{cut, greedy, read_golden, worst_rows, STEPS};
+use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
+use frink_core::attention::FlashAttn;
+use frink_core::kv_store::KvDtype;
+use frink_metal::metal_waits_on_this_thread;
+use frink_models::{Engine, MlaDsaEngine};
+
+/// Held by every test: one counts the process's dispatches.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn load(name: &str) -> MlaDsaEngine {
+    pin_backend(Backend::Metal);
+    common::glm_dsa::load(name).expect("loads")
+}
+
+/// llama.cpp's tokens and, within `tol`, its logits.
+fn check(engine: &MlaDsaEngine, golden: &str, batches: &[usize], tol: f32) {
+    let g = read_golden(golden);
+    let rows = greedy(engine, &g.prompt, batches, STEPS);
+    let worst = worst_rows(&rows, &g.logits);
+    let what = format!("{golden} in {} batches from {}", batches.len(), batches[0]);
+    eprintln!("{what}: worst |delta logit| {worst:e}");
+    let tokens: Vec<usize> = rows.iter().map(|r| argmax(r)).collect();
+    assert_eq!(tokens, g.tokens, "{what}: worst {worst:e}");
+    assert!(worst < tol, "{what}: {worst:e}");
+}
+
+const TOL: f32 = 1e-3;
+
+#[test]
+#[ignore = "needs Metal"]
+fn a_greedy_decode_is_llama_cpps_own_metal() {
+    let _alone = alone();
+    let engine = load("glm_dsa_topk");
+    assert_eq!(engine.device_refusal(), None);
+    assert!(engine.new_state().on_device());
+    check(&engine, "glm_dsa_topk_metal", &[6], TOL);
+    let long = read_golden("glm_dsa_topk_metal_long").prompt;
+    for rows in [1, 7, 8] {
+        let batches = cut(&long, rows);
+        check(&engine, "glm_dsa_topk_metal_long", &batches, TOL);
+    }
+}
+
+/// One command buffer and one wait a batch, a prompt past one ubatch being
+/// two, over the first growth of the stores.
+#[test]
+#[ignore = "needs Metal"]
+fn a_batch_is_one_submission() {
+    let _alone = alone();
+    let engine = load("glm_dsa_topk");
+    let mut state = engine.new_state();
+    let prompt: Vec<usize> = (0..600).map(|i| 3 + (i * 7919 + 13) % 45).collect();
+    let waits = |f: &mut (dyn FnMut() + Send)| {
+        frink_core::par::decode_step(None, || {
+            let before = metal_waits_on_this_thread();
+            f();
+            metal_waits_on_this_thread() - before
+        })
+    };
+    let short = waits(&mut || drop(engine.prefill(&prompt[..40], 0, &mut state)));
+    let token = waits(&mut || drop(engine.forward_token(3, 40, &mut state)));
+    let past = waits(&mut || drop(engine.prefill(&prompt, 41, &mut state)));
+    assert_eq!([short, token, past], [1, 1, 2]);
+}
+
+/// A sequence decodes across every growth of its stores: 600 tokens, whose
+/// rows a narrower cut gives too.
+#[test]
+#[ignore = "needs Metal"]
+fn a_growing_store_keeps_its_rows() {
+    let _alone = alone();
+    let engine = load("glm_dsa_topk");
+    let prompt: Vec<usize> = common::engine_golden::aperiodic_prompt_of(600);
+    let end = |rows: usize| greedy(&engine, &prompt, &cut(&prompt, rows), 4);
+    let worst = worst_rows(&end(8), &end(5));
+    eprintln!("600 tokens by 8 and by 5: {worst:e}");
+    assert!(worst < TOL, "{worst:e}");
+}
+
+/// A batch the device did not finish ends its own sequence, by name, and
+/// no other.
+#[test]
+#[ignore = "needs Metal"]
+fn a_failed_batch_ends_its_own_sequence() {
+    let _alone = alone();
+    let engine = load("glm_dsa_topk");
+    let (mut failed, mut other) = (engine.new_state(), engine.new_state());
+    engine.prefill(&GRAPH_PROMPT, 0, &mut failed);
+    engine.prefill(&GRAPH_PROMPT, 0, &mut other);
+    engine.fail_batch.store(1, Relaxed);
+    assert!(engine.forward_token(24, 6, &mut failed).is_empty());
+    let why = engine.failure(&failed).expect("named").to_string();
+    assert!(why.contains("a test said so"), "{why}");
+    assert!(engine.failure(&other).is_none());
+    assert_eq!(engine.forward_token(24, 6, &mut other).len(), 48);
+}
+
+/// What the device does not take whole is named, and runs as it did before
+/// there was a whole run: on the host, its larger products on the device.
+#[test]
+#[ignore = "needs Metal"]
+fn what_the_device_does_not_take_whole_runs_on_the_host_and_says_why() {
+    let _alone = alone();
+    let mut f32_cache = load("glm_dsa_topk");
+    f32_cache.kv_dtype = KvDtype::F32;
+    f32_cache.flash_attn = FlashAttn::Off;
+    let softmax = load("glm_dsa_softmax");
+    for (engine, why) in [(&f32_cache, "not f16"), (&softmax, "gating function")] {
+        assert!(engine.device_refusal().expect("refused").contains(why));
+        let notes = engine.notes();
+        assert!(notes[0].contains(why), "{notes:?}");
+        assert!(!engine.new_state().on_device());
+        assert_eq!(
+            engine
+                .prefill(&GRAPH_PROMPT, 0, &mut engine.new_state())
+                .len(),
+            48
+        );
+    }
+    let golden = read_golden("glm_dsa_topk");
+    let got = f32_cache.prefill(&GRAPH_PROMPT, 0, &mut f32_cache.new_state());
+    let worst = worst_vs(&got, &golden.logits[0]);
+    eprintln!("f32 rows on the host: {worst:e}");
+    assert!(worst < TOL, "{worst:e}");
+    assert!(load("glm_dsa_topk").notes().is_empty());
+}

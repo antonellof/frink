@@ -279,6 +279,16 @@ pub mod qwen4exp;
 /// buffer and one wait a batch (#1100).
 #[cfg(feature = "metal")]
 pub mod glm5_next;
+/// Latent attention with a lightning indexer, one layer of a batch at a
+/// time: GLM-5.3-Flash's and GLM-5.2's.
+#[cfg(feature = "metal")]
+pub mod latent_attn;
+
+/// A model that is latent attention with an indexer under plain residual
+/// blocks (GLM-5.2), whole on the device in one command buffer and one
+/// wait a batch.
+#[cfg(feature = "metal")]
+pub mod mla_dsa;
 
 /// DeepSeek-V4 on the device: the residual streams, the attention over a
 /// window and compressed blocks of the history, and the routed experts
@@ -307,6 +317,8 @@ pub use dispatch::{
     EncodeStats,
 };
 
+#[cfg(feature = "metal")]
+mod copy_cols;
 #[cfg(feature = "metal")]
 pub mod elem;
 

@@ -91,7 +91,7 @@ impl Indexer {
         let weights = vec![1.0 / (dim as f32).sqrt(); hp.index_heads];
         (0..n)
             .map(|i| {
-                choice.positions(cache, start + i + 1, || {
+                choice.positions(cache.keys(), start + i + 1, || {
                     let q = queries.as_ref().expect("scored whenever a choice is cut");
                     (&q[i * width..(i + 1) * width], &weights)
                 })

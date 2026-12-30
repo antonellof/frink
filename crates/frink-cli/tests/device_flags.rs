@@ -135,6 +135,67 @@ fn an_offload_of_deepseek4_is_done_or_refused() {
     an_offload_is_done_or_refused("deepseek4_tiny");
 }
 
+/// GLM-5.2 runs whole on Metal, or on the host with its matrix products on
+/// the device, and the run says which when it is not the first. A cache it
+/// does not have is refused, and a setting it does not read is named.
+///
+/// Sabotage: drop the notes from `run_mla_dsa_infer`, or `engine_kv_dtype`.
+#[test]
+fn an_offload_of_glm_dsa_is_done_or_explained() {
+    let fixture = "glm_dsa_topk_tiny";
+    let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
+    let host = answers(fixture, &["-ngl", "0"]);
+    for flags in [
+        &[][..],
+        &f32_cache,
+        &[&f32_cache[..], &["-fa", "off", "-ngl", "0"]].concat(),
+    ] {
+        assert_eq!(answers(fixture, flags), host, "{flags:?}");
+    }
+    let q8 = ["-ngl", "0", "-ctk", "q8_0", "-ctv", "q8_0"];
+    refuses(fixture, &q8, "it runs f16 (the default) or f32");
+    let mixed = ["-ngl", "0", "-ctk", "f32"];
+    refuses(fixture, &mixed, "keeps K and V at one type");
+
+    let said = |flags: &[&str], what: &str| {
+        let err = decode(fixture, flags).stderr;
+        String::from_utf8_lossy(&err).matches(what).count()
+    };
+    let (unread, partly) = (
+        "FRINK_EXPERT_CACHE_BYTES has no effect",
+        "K/V store is not f16",
+    );
+    assert_eq!(said(&["-ngl", "0"], unread), 0);
+    if cfg!(feature = "metal") {
+        assert_eq!(answers(fixture, &["-ngl", "all"]), host);
+        assert_eq!(said(&["-ngl", "all"], partly), 0);
+        let whole_not = [&["-ngl", "all"][..], &f32_cache].concat();
+        assert_eq!(answers(fixture, &whole_not), host);
+        assert_eq!(said(&whole_not, partly), 1);
+    }
+    let model = format!(
+        "{}/../frink-models/tests/fixtures/{fixture}.gguf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_frink"))
+        .env("FRINK_EXPERT_CACHE_BYTES", "1000")
+        .args([
+            "--allow-multiple-instances",
+            "-m",
+            &model,
+            "-p",
+            "a",
+            "-n",
+            "2",
+        ])
+        .args(["--temp", "0", "--no-cnv", "-ngl", "0"])
+        .output()
+        .expect("running frink");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(err.matches(unread).count(), 1, "{err}");
+}
+
 fn an_offload_is_done_or_refused(fixture: &str) {
     let host = answers(fixture, &["-ngl", "0"]);
     assert_eq!(answers(fixture, &[]), host);

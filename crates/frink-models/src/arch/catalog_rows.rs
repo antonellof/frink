@@ -132,7 +132,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::dedicated("yi", NO_UPSTREAM_ARCH),
     ArchProfile::dedicated(
         "glm-dsa",
-        "use frink_models::glm52_decoder / glm52_gguf_loader (DSA), not the generic GQA \
+        "runs on frink_models::mla_dsa (latent attention with an indexer), not on the generic GQA \
          Decoder",
     ),
     ArchProfile::dedicated(
@@ -155,7 +155,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
     // (`tests/glm4_graphs.rs`); see `AUDITED_GENERIC_GQA`.
     // `glm4moe` -- GLM-4.5 / GLM-4.5-Air / GLM-4.6 -- was HERE as a
     // `dedicated` refusal, twice over: first pointing at
-    // `glm52_gguf_loader` (which asks for a `q_lora_rank` no glm4moe
+    // GLM-5.2's loader (which asks for a `q_lora_rank` no glm4moe
     // file carries; it is not MLA), then naming the ONE thing that
     // was missing, its pre-FFN norm stored as
     // `blk.N.post_attention_norm` (`glm4-moe.cpp:75,215`, gpt-oss's
@@ -211,7 +211,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "dots3note",
         "a DSA indexer in front of an absorbed MLA (src/models/dots3note.cpp:2-3 \
          includes llama-kv-cache-dsa.h; its own header says it is deepseek32.cpp's \
-         indexer with step35.cpp's head-wise output gate). frink's DSA lives in the \
+         indexer with step35.cpp's head-wise output gate). frink's DSA lives in \
          GLM-5.2 engine and its MLA in frink_models::mla; this needs the pair plus \
          the gate",
     ),
@@ -266,8 +266,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "an MLA with a DSA lightning indexer (src/models/mistral-large4.cpp:25-33,239-305, \
          `glm-dsa`'s family), a per-head `s * log(pos + 1) + b` scale on Q (`:190-199,345`), \
          learned RoPE frequencies shared across layers (`:90`), NoPE layers by \
-         `rope_pattern` and cross-layer KV sharing (`:36-42`). frink's DSA lives in the \
-         GLM-5.2 engine, which has none of the rest",
+         `rope_pattern` and cross-layer KV sharing (`:36-42`). frink's DSA lives in \
+         `mla_dsa`, which has none of the rest",
     ),
     ArchProfile::dedicated(
         "metis16",

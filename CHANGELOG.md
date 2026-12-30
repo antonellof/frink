@@ -40,8 +40,20 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
   built from the file's flags as llama-server does it (#1144).
 
+- GLM-5.2 (`glm-dsa`) runs whole on Metal with `-ngl all`: a prompt batch or a token in
+  one command buffer. Held to libllama's own Metal build on synthetic files; no real
+  checkpoint has been run. What cannot run whole keeps its earlier split, larger matrix
+  products on the device, and says why on stderr (#1152).
+
 ### Changed
 
+- GLM-5.2's cache is now f16 and holds one compressed row a position, as in llama.cpp. It
+  was f32 with every head's K and V written out (#1152).
+- `-ctk` and `-ctv` had no effect on GLM-5.2. `f16` and `f32` now work, for both alike;
+  `q8_0`, and K and V of two types, are refused. `-fa off` works on the CPU over an f32
+  cache (#1152).
+- GLM-5.2 says that `FRINK_EXPERT_CACHE_BYTES` has no effect on it, which was so before
+  (#1152).
 - Studio lists **Coding agents** right under New chat (#1145).
 
 ### Fixed

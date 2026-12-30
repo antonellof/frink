@@ -181,7 +181,9 @@ pub(crate) fn activate_loaded_model(
         model::LoadedModel::Gemma4(m) => {
             (Loaded::Generative(Arc::new(Model::Gemma4(m))), None, None)
         }
-        model::LoadedModel::Glm52(m) => (Loaded::Generative(Arc::new(Model::Glm52(m))), None, None),
+        model::LoadedModel::MlaDsa(m) => {
+            (Loaded::Generative(Arc::new(Model::MlaDsa(m))), None, None)
+        }
         model::LoadedModel::Inkling2(m) => {
             (Loaded::Generative(Arc::new(Model::Inkling2(m))), None, None)
         }
@@ -287,7 +289,7 @@ pub(crate) fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'sta
         model::LoadedModel::Kimi(_) => Some("Kimi K3"),
         model::LoadedModel::Mla(_) => Some("MLA"),
         model::LoadedModel::Gemma4(_) => Some("Gemma-4"),
-        model::LoadedModel::Glm52(_) => Some("GLM-5.2"),
+        model::LoadedModel::MlaDsa(_) => Some("GLM-5.2"),
         model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
         model::LoadedModel::Deepseek4(_) => Some("DeepSeek-V4"),
         model::LoadedModel::Nemochonk(_) => Some("NemoChonk"),

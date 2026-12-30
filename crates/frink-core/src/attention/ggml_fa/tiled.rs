@@ -82,7 +82,7 @@ pub fn causal_gqa_attention_prefill_tiled(
         n_heads,
         n_kv_heads,
         head_dim,
-        v_head_dim,
+        (v_head_dim, v_head_dim),
         n_q,
         Visible::Causal { kv_prefix, window },
         score,
@@ -112,7 +112,7 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
         n_heads,
         n_kv_heads,
         head_dim,
-        head_dim,
+        (head_dim, head_dim),
         n_q,
         Visible::Chosen { kv_prefix, held },
         score,
@@ -142,7 +142,7 @@ pub fn non_causal_gqa_attention_tiled(
         n_heads,
         n_kv_heads,
         head_dim,
-        v_head_dim,
+        (v_head_dim, v_head_dim),
         n_q,
         Visible::All { n_kv },
         score,
@@ -375,7 +375,8 @@ pub fn attend_cells(
 }
 
 /// The tiled kernel over the rows [`Visible`] names. One body for the
-/// causal decoder prefill and the bidirectional vision encoder.
+/// causal decoder prefill and the bidirectional vision encoder. V is the
+/// first `vd` of each `v_width` floats of `v_cache`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tiled(
     q: &[f32],
@@ -384,7 +385,7 @@ pub(crate) fn tiled(
     n_heads: usize,
     n_kv_heads: usize,
     head_dim: usize,
-    v_head_dim: usize,
+    (vd, v_width): (usize, usize),
     n_q: usize,
     visible_rows: Visible<'_>,
     score: Score,
@@ -392,9 +393,9 @@ pub(crate) fn tiled(
 ) -> Vec<f32> {
     const TQ: usize = super::GGML_FA_TILE_Q;
     const TK: usize = GGML_FA_TILE_KV;
-    let (hd, vd) = (head_dim, v_head_dim);
+    let hd = head_dim;
     let q_stride = n_heads * hd;
-    let (kv_stride, v_stride) = (n_kv_heads * hd, n_kv_heads * vd);
+    let (kv_stride, v_stride) = (n_kv_heads * hd, n_kv_heads * v_width);
     assert_eq!(q.len(), n_q * q_stride);
     let kv_len = visible_rows.kv_len(n_q);
     assert!(k_cache.len() >= kv_len * kv_stride);
@@ -441,7 +442,7 @@ pub(crate) fn tiled(
                         k_t[d * TK + t] = x;
                     }
                     v_t[t * vd..(t + 1) * vd]
-                        .copy_from_slice(&v_cache[(ic + t) * v_stride + kv_h * vd..][..vd]);
+                        .copy_from_slice(&v_cache[(ic + t) * v_stride + kv_h * v_width..][..vd]);
                 }
                 for (r, kq_r) in kq.iter_mut().enumerate() {
                     let qr = &q[(b0 + r) * q_stride + h * hd..][..hd];

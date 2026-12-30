@@ -12,24 +12,14 @@ use objc2_metal::{
 };
 
 use super::kernels;
-use super::{
-    Buf, Glm5NextDevice, Glm5NextMetal, HeadsMetal, IndexStore, IndexerMetal, KdaMetal,
-    LatentMetal, LayerDevice, MixerMetal, SiteMetal,
-};
-use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, PrefillAttnKernel};
+use super::{Buf, Glm5NextDevice, Glm5NextMetal, KdaMetal, LayerDevice, MixerMetal, SiteMetal};
 use crate::bind::At;
-use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
-use crate::block_pool::{encode_pool, Pool};
-use crate::by_head::{encode_by_head, HeadSlots};
 use crate::gdn::GateAct;
 use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
 use crate::gdn_head::{encode_conv_silu_strided, encode_l2_norm_heads_rows, ConvRows};
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, raise, slot, stream_lens, Enc};
-use crate::gpu::{
-    mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, shared_metal, MetalError,
-    MulMmSgLaunch,
-};
-use crate::row_store::store_rows;
+use crate::gpu::{resident_f32_shared, shared_metal, MetalError, MulMmSgLaunch};
+use crate::latent_attn::LatentPass;
 use crate::scratch_pool::Scratch;
 use crate::streams::{
     encode_reduce, encode_site_read, encode_site_write, StreamBufs, MIX, STREAMS,
@@ -50,7 +40,7 @@ mod own {
     pub const REDUCED: usize = 4;
     /// Four quarters: the gates of the output's mean.
     pub const QUARTERS: usize = 5;
-    /// Between the two factors of a low-rank product, or of a norm.
+    /// Between the two factors of a low-rank product.
     pub const LOW: usize = 6;
     /// The delta attention: a projection, Q, K and V out of their
     /// convolutions, the log decay, `beta`, the output gate, and the
@@ -64,32 +54,8 @@ mod own {
     pub const OUT_GATE: usize = 13;
     pub const O: usize = 14;
     pub const Y: usize = 15;
-    /// The latent attention: the query latent, the heads' queries before
-    /// and after `attn_k_b`, the position's latent, and the answer before
-    /// and after `attn_v_b`.
-    pub const QR: usize = 16;
-    pub const HEAD_Q: usize = 17;
-    pub const ABSORBED: usize = 18;
-    pub const LATENT: usize = 19;
-    pub const ATTENDED: usize = 20;
-    pub const HEAD_V: usize = 21;
-    /// Every token's slot of every head, and the GEMM's tiles over them.
-    pub const HEAD_IDS: usize = 22;
-    pub const TILES: usize = 23;
-    pub const LISTS: usize = 24;
-    /// The indexer: a key before and after its norm, a pool gate, the keys
-    /// of the blocks this batch finishes, the queries, the heads' weights,
-    /// the scores and the blocks kept.
-    pub const RAW_KEY: usize = 25;
-    pub const KEY: usize = 26;
-    pub const POOL_GATE: usize = 27;
-    pub const POOLED: usize = 28;
-    pub const QUERY: usize = 29;
-    pub const WEIGHTS: usize = 30;
-    pub const SCORES: usize = 31;
-    pub const KEPT: usize = 32;
-    pub const LOGITS: usize = 33;
-    pub const COUNT: usize = 34;
+    pub const LOGITS: usize = 16;
+    pub const COUNT: usize = 17;
 }
 
 /// One batch in flight. See the module docs.
@@ -103,9 +69,7 @@ pub struct Glm5NextRun<'d, 'a> {
     sc: Scratch,
     own: Scratch,
     n: usize,
-    /// What the last layer with an indexer chose in `own::KEPT`, `None`
-    /// while its tokens read every position.
-    chosen: Option<Blocks>,
+    latents: LatentPass,
     want_logits: bool,
     err: Option<MetalError>,
 }
@@ -127,7 +91,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         dev.reserve(n)?;
         let shared = shared_metal()?;
         let device = shared.device.clone();
-        let (lens, mut own_lens) = scratch_lens(dev, model, n);
+        let (lens, mut own_lens) = scratch_lens(model, n);
         if want_logits {
             own_lens[own::LOGITS] = model.output.rows;
         }
@@ -144,9 +108,8 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         ] {
             own.write(i, data).ok_or(MetalError::CommandFailed)?;
         }
-        if let Some(heads) = latent_layers(model).map(|a| a.n_head).next() {
-            head_slots(&own).write(n, heads);
-        }
+        let batch = (n, dev.n_past);
+        let latents = LatentPass::begin(&device, model.latent_layers(), batch, model.rms_eps)?;
         let cmd = shared
             .queue
             .commandBuffer()
@@ -168,7 +131,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             sc,
             own,
             n,
-            chosen: None,
+            latents,
             want_logits,
             err: None,
         })
@@ -230,7 +193,11 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
                     let (ssm, conv) = (ssm.clone(), conv.clone());
                     run.delta(k, &ssm, &conv)?;
                 }
-                (MixerMetal::Latent(a), LayerDevice::Latent { .. }) => run.latent(a, il)?,
+                (MixerMetal::Latent(a), LayerDevice::Latent(store)) => {
+                    let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
+                    run.latents
+                        .encode(&mut run.enc, &run.device, a, store, x, out)?;
+                }
                 _ => return Err(MetalError::Unsupported("a state made for another model")),
             }
             run.write()
@@ -341,160 +308,6 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         encode_gemm(encoder, dev, &k.wo, buf(own::Y), self.sc.buf(slot::OUT), n)
     }
 
-    /// Each head's rows of slot `x` through its own matrix into `out`.
-    fn by_head(&mut self, w: &HeadsMetal<'_>, x: usize, out: usize) -> Result<(), MetalError> {
-        let bound = resident_weight_buffer(&self.device, w.weights)?;
-        let encoder = self.enc.span("g5n_by_head")?;
-        let buf = |i: usize| self.own.buf(i);
-        encode_by_head(
-            encoder,
-            &self.device,
-            w,
-            &bound,
-            [x, out].map(buf),
-            head_slots(&self.own),
-            self.n,
-        )
-    }
-
-    /// `build_dsa_layer` for layer `il`.
-    fn latent(&mut self, a: &LatentMetal<'_>, il: usize) -> Result<(), MetalError> {
-        let (n, start) = (self.n, self.dev.n_past);
-        self.project(&a.q_a, own::LOW)?;
-        self.norm(own::LOW, a.q_a_norm, Some(own::QR), n)?;
-        let (qr, head_q) = (self.own.buf(own::QR), self.own.buf(own::HEAD_Q));
-        encode_gemm(&self.enc.encoder, &self.device, &a.q_b, qr, head_q, n)?;
-        self.by_head(&a.k_b, own::HEAD_Q, own::ABSORBED)?;
-        self.project(&a.kv_a, own::LOW)?;
-        self.norm(own::LOW, a.kv_a_norm, Some(own::LATENT), n)?;
-        if let Some(ix) = &a.indexer {
-            self.chosen = self.index(ix, il)?.then(|| ix.blocks());
-        }
-
-        let LayerDevice::Latent { latents, .. } = &self.dev.layers[il] else {
-            return Err(MetalError::Unsupported("a state made for another model"));
-        };
-        let encoder = self.enc.span("g5n_attend")?;
-        let (dev, buf) = (&self.device, |i: usize| self.own.buf(i));
-        store_rows(encoder, dev, buf(own::LATENT), latents, start, n)?;
-        let width = a.latent();
-        // The kernel divides by the root of a row's width, the graph by
-        // that of `key_length_mla`.
-        let scale = (width as f32 / a.k_head_dim as f32).sqrt();
-        let elems = (n * a.n_head * width) as u32;
-        crate::elem::encode_scale(encoder, dev, buf(own::ABSORBED), scale, elems)?;
-        let mask = AttnMask {
-            blocks: self.chosen.map(|b| KeptBlocks {
-                ids: buf(own::KEPT),
-                kept: b.kept as u32,
-                block: b.block as u32,
-            }),
-            ..AttnMask::default()
-        };
-        encode_gqa_prefill(
-            encoder,
-            dev,
-            buf(own::ABSORBED),
-            &latents.buf,
-            &latents.buf,
-            buf(own::ATTENDED),
-            a.n_head as u32,
-            1,
-            width as u32,
-            n as u32,
-            start as u32,
-            None,
-            mask,
-            PrefillAttnKernel::Auto,
-            false,
-        )?;
-        self.by_head(&a.v_b, own::ATTENDED, own::HEAD_V)?;
-        let (v, out) = (self.own.buf(own::HEAD_V), self.sc.buf(slot::OUT));
-        encode_gemm(&self.enc.encoder, &self.device, &a.wo, v, out, n)
-    }
-
-    /// `build_kpool_select` for layer `il`: stores the tokens' keys and
-    /// gates and the keys of the blocks they finish. `true` when a token
-    /// has more finished blocks than it keeps, and `KEPT` then holds its
-    /// choice.
-    fn index(&mut self, ix: &IndexerMetal<'_>, il: usize) -> Result<bool, MetalError> {
-        let (n, start, b) = (self.n, self.dev.n_past, ix.blocks());
-        self.project(&ix.k, own::RAW_KEY)?;
-        self.project(&ix.gate, own::POOL_GATE)?;
-        let LayerDevice::Latent {
-            index:
-                Some(IndexStore {
-                    keys,
-                    gates,
-                    pooled,
-                    ..
-                }),
-            ..
-        } = &self.dev.layers[il]
-        else {
-            return Err(MetalError::Unsupported("a state made for another model"));
-        };
-        let resident = |v| resident_f32_shared(&self.device, v);
-        let (w, bias, ape) = (
-            resident(ix.k_norm)?,
-            resident(ix.k_norm_bias)?,
-            resident(ix.ape)?,
-        );
-        let encoder = self.enc.span("g5n_index_keys")?;
-        let (dev, buf) = (&self.device, |i: usize| self.own.buf(i));
-        crate::vision::encode_layer_norm_rows(
-            encoder,
-            dev,
-            buf(own::RAW_KEY),
-            buf(own::KEY),
-            Some(&*w.buffer),
-            Some(&*bias.buffer),
-            b.dim,
-            n,
-            ix.k_norm_eps,
-        )?;
-        store_rows(encoder, dev, buf(own::KEY), keys, start, n)?;
-        store_rows(encoder, dev, buf(own::POOL_GATE), gates, start, n)?;
-        let (had, finished) = (start / b.block, (start + n) / b.block);
-        if finished > had {
-            let from = [&*keys.buf, &*gates.buf, &*ape.buffer].map(At::of);
-            let (to, new) = (buf(own::POOLED), finished - had);
-            let pool = Pool {
-                first: had,
-                blocks: new,
-                block: b.block,
-                dim: b.dim,
-                overlap: false,
-                base: 0,
-                half: true,
-            };
-            encode_pool(encoder, dev, from, At::of(to), pool)?;
-            store_rows(encoder, dev, to, pooled, had, new)?;
-        }
-        if finished <= b.kept {
-            return Ok(false);
-        }
-        encode_gemm(encoder, dev, &ix.q_b, buf(own::QR), buf(own::QUERY), n)?;
-        let (x, weights) = (self.sc.buf(slot::XN), buf(own::WEIGHTS));
-        encode_gemm(encoder, dev, &ix.proj, x, weights, n)?;
-        let scale = 1.0 / ((b.heads * b.dim) as f32).sqrt();
-        crate::elem::encode_scale(encoder, dev, weights, scale, (n * b.heads) as u32)?;
-        encode_select_weighted(
-            encoder,
-            dev,
-            At::of(buf(own::QUERY)),
-            At::of(&pooled.buf),
-            At::of(buf(own::SCORES)),
-            At::of(buf(own::KEPT)),
-            score_stride(finished),
-            n,
-            start,
-            b,
-            HeadWeights::PerToken(At::of(weights)),
-        )?;
-        Ok(true)
-    }
-
     /// The mean of the last token's streams, normed, through `output`.
     fn head(&mut self) -> Result<(), MetalError> {
         let (m, d) = (self.model, self.model.n_embd);
@@ -553,26 +366,8 @@ fn stream_bufs(own: &Scratch) -> StreamBufs<'_> {
     }
 }
 
-fn head_slots(own: &Scratch) -> HeadSlots<'_> {
-    HeadSlots {
-        ids: own.buf(own::HEAD_IDS),
-        tiles: own.buf(own::TILES),
-        lists: own.buf(own::LISTS),
-    }
-}
-
-fn latent_layers<'m, 'a>(
-    model: &'m Glm5NextMetal<'a>,
-) -> impl Iterator<Item = &'m LatentMetal<'a>> {
-    model.layers.iter().filter_map(|l| match &l.mixer {
-        MixerMetal::Latent(a) => Some(a),
-        MixerMetal::Linear(_) => None,
-    })
-}
-
 /// The lengths of a batch's two scratches.
 fn scratch_lens(
-    dev: &Glm5NextDevice,
     model: &Glm5NextMetal<'_>,
     n: usize,
 ) -> ([usize; slot::COUNT], [usize; own::COUNT]) {
@@ -596,38 +391,12 @@ fn scratch_lens(
         let mut rows = |slots: &[usize], width: usize| {
             slots.iter().for_each(|&s| raise(&mut own, s, n * width));
         };
-        let a = match &l.mixer {
-            MixerMetal::Linear(k) => {
-                rows(&[own::LOW], k.decay[0].rows.max(k.gate[0].rows));
-                rows(&[own::BETA], k.n_head);
-                rows(&[own::PROJ, own::Q, own::K, own::V], k.d_inner());
-                let rest = [own::DECAY, own::OUT_GATE, own::O, own::Y];
-                rows(&rest, k.d_inner());
-                continue;
-            }
-            MixerMetal::Latent(a) => a,
-        };
-        let (heads, latent) = (a.n_head, a.latent());
-        rows(&[own::LOW], latent.max(a.q_a.rows));
-        rows(&[own::QR], a.q_a.rows);
-        rows(&[own::LATENT], latent);
-        rows(&[own::HEAD_Q], a.q_b.rows);
-        rows(&[own::ABSORBED, own::ATTENDED], heads * latent);
-        rows(&[own::HEAD_V], heads * a.v_b.rows);
-        rows(&[own::HEAD_IDS, own::LISTS], heads);
-        raise(&mut own, own::TILES, mm_id_tpe_words(n * heads, heads));
-        let Some(ix) = &a.indexer else { continue };
-        let b = ix.blocks();
-        let finished = (dev.n_past + n) / b.block;
-        for s in [own::RAW_KEY, own::KEY, own::POOL_GATE] {
-            raise(&mut own, s, n * b.dim);
-        }
-        raise(&mut own, own::POOLED, n.div_ceil(b.block) * b.dim);
-        if finished > b.kept {
-            raise(&mut own, own::QUERY, n * b.heads * b.dim);
-            raise(&mut own, own::WEIGHTS, n * b.heads);
-            raise(&mut own, own::SCORES, n * score_stride(finished));
-            raise(&mut own, own::KEPT, n * b.kept);
+        if let MixerMetal::Linear(k) = &l.mixer {
+            rows(&[own::LOW], k.decay[0].rows.max(k.gate[0].rows));
+            rows(&[own::BETA], k.n_head);
+            rows(&[own::PROJ, own::Q, own::K, own::V], k.d_inner());
+            let rest = [own::DECAY, own::OUT_GATE, own::O, own::Y];
+            rows(&rest, k.d_inner());
         }
     }
     (lens, own)

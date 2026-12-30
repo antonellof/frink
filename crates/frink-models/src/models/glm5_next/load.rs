@@ -5,41 +5,29 @@
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
-use frink_moe::{ExpertWeights, GatingFunction};
+use frink_moe::GatingFunction;
 
-use super::dsa::Dsa;
-use super::index::Indexer;
 use super::kda::Kda;
 use super::{
-    Ffn, Glm5NextEngine, Glm5NextHparams, Glm5NextLayer, Glm5NextWeights, IndexHparams, KdaHparams,
+    Glm5NextEngine, Glm5NextHparams, Glm5NextLayer, Glm5NextWeights, IndexHparams, KdaHparams,
     LayerKind, Mixer, MlaHparams, GLM5_NEXT_ARCH,
 };
 use crate::act_layers::{clamp_form, read_f32_per_layer, SwigluClamps};
 use crate::decoder::MoeWeights;
 use crate::layer_shapes::read_u64_per_layer;
-use crate::loader::required::{check_shape, opt_integers, refuse, req_f32, req_u64};
+use crate::loader::required::{opt_integers, refuse, req_f32, req_u64};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
-use crate::loader::{split_expert_tensor, LoadError};
+use crate::loader::LoadError;
+use crate::mla_dsa::attn::{LatentAttn, LatentShape};
+use crate::mla_dsa::load::{load_attn, AttnDims, IndexDims};
 use crate::models::deepseek4::hc::{HcParams, HC_MULT};
-use crate::models::deepseek4::load::{load_moe, MoeShape, Reader};
-use crate::models::deepseek4::moe::{Routing, Selection};
+use crate::models::deepseek4::load::{load_dense, load_moe, MoeShape, Reader};
+use crate::models::deepseek4::moe::{Ffn, Routing, Selection};
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
 
 /// `LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID`, and what an absent or zero
 /// key means (`:34-37`).
 const GATING_SIGMOID: u64 = 2;
-
-/// The tensors of an indexer, by the names a layer without one may carry
-/// them under too.
-const INDEXER_TENSORS: [&str; 7] = [
-    "indexer.k_norm.weight",
-    "indexer.k_norm.bias",
-    "indexer.proj.weight",
-    "indexer.attn_k.weight",
-    "indexer.attn_q_b.weight",
-    "indexer_compressor_gate.weight",
-    "indexer_compressor_ape.weight",
-];
 
 fn no(why: impl Into<String>) -> LoadError {
     refuse(GLM5_NEXT_ARCH, why)
@@ -240,6 +228,7 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
         scale: file
             .metadata_f32(&key("expert_weights_scale"))
             .unwrap_or(0.0),
+        groups: (1, 1),
     };
     let n_dense = file
         .metadata_u64(&key("leading_dense_block_count"))
@@ -339,58 +328,41 @@ fn load_kda(r: &Reader<'_>, hp: &Glm5NextHparams) -> Result<Kda, LoadError> {
     })
 }
 
-fn load_indexer(r: &Reader<'_>, hp: &Glm5NextHparams) -> Result<Indexer, LoadError> {
-    let (d, ix) = (hp.n_embd, hp.index);
-    let dim = ix.head_dim;
-    Ok(Indexer {
-        q_b: r.mat("indexer.attn_q_b", &[hp.mla.q_lora, ix.heads * dim])?,
-        k: r.mat("indexer.attn_k", &[d, dim])?,
-        k_norm: r.vec("indexer.k_norm", &[dim])?.into(),
-        k_norm_bias: r.named("indexer.k_norm.bias", &[dim])?.into(),
-        proj: r.mat("indexer.proj", &[d, ix.heads])?,
-        gate: r.mat("indexer_compressor_gate", &[d, dim])?,
-        ape: r.vec("indexer_compressor_ape", &[dim, ix.block])?.into(),
-    })
-}
-
-fn load_dsa(
+fn load_latent(
     file: &ShardedGguf,
     il: usize,
     hp: &Glm5NextHparams,
     indexer: bool,
-) -> Result<Dsa, LoadError> {
-    let r = Reader::block(file, il);
-    let (d, nh) = (hp.n_embd, hp.n_head);
+) -> Result<LatentAttn, LoadError> {
     let MlaHparams {
         q_lora,
         kv_lora,
         k_head_dim,
         v_head_dim,
     } = hp.mla;
-    let by_head = |name: &str, dims: [usize; 3]| {
-        let name = format!("blk.{il}.{name}.weight");
-        check_shape(file, &name, &dims)?;
-        split_expert_tensor(file, &name, nh)
+    let dims = AttnDims {
+        n_embd: hp.n_embd,
+        q_lora,
+        kv_lora,
+        k_head: k_head_dim,
+        v_head: v_head_dim,
+        shape: LatentShape {
+            n_head: hp.n_head,
+            kq_scale: 1.0 / (k_head_dim as f32).sqrt(),
+            rms_eps: hp.rms_eps,
+            rope: None,
+        },
     };
-    if !indexer {
-        // The converter may leave a shared layer's in (`:154`).
-        for name in INDEXER_TENSORS.map(|t| format!("blk.{il}.{t}")) {
-            if file.find_tensor(&name).is_some() {
-                file.note_consumed(&name);
-            }
-        }
-    }
-    Ok(Dsa {
-        q_a: r.mat("attn_q_a", &[d, q_lora])?,
-        q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?.into(),
-        q_b: r.mat("attn_q_b", &[q_lora, nh * k_head_dim])?,
-        kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora])?,
-        kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?.into(),
-        k_b: by_head("attn_k_b", [k_head_dim, kv_lora, nh])?,
-        v_b: by_head("attn_v_b", [kv_lora, v_head_dim, nh])?,
-        wo: r.mat("attn_output", &[nh * v_head_dim, d])?,
-        indexer: indexer.then(|| load_indexer(&r, hp)).transpose()?,
-    })
+    let index = IndexDims {
+        heads: hp.index.heads,
+        head_dim: hp.index.head_dim,
+        kept: hp.index.kept,
+        k_norm_eps: hp.norm_eps,
+        rope: None,
+        rotated: false,
+        block: Some(hp.index.block),
+    };
+    load_attn(file, il, &dims, indexer.then_some(&index))
 }
 
 fn load_ffn(
@@ -401,18 +373,14 @@ fn load_ffn(
 ) -> Result<Ffn, LoadError> {
     let d = header.hp.n_embd;
     if il < header.n_dense {
-        let dense = ExpertWeights {
-            gate: r.mat("ffn_gate", &[d, header.n_ff])?,
-            up: r.mat("ffn_up", &[d, header.n_ff])?,
-            down: r.mat("ffn_down", &[header.n_ff, d])?,
-        };
-        return Ok(Ffn::Dense(Box::new(dense), header.clamps.dense(il)));
+        return load_dense(r, d, header.n_ff, header.clamps.dense(il));
     }
     let shape = MoeShape {
         n_embd: d,
         n_expert: header.hp.n_expert,
         n_ff_exp: header.n_ff_exp[il] as usize,
         n_expert_shared: header.n_expert_shared,
+        bias_optional: false,
     };
     let moe = load_moe(
         r,
@@ -453,7 +421,7 @@ pub fn load_glm5_next_engine(
             mixer: match *kind {
                 LayerKind::Linear => Mixer::Linear(Box::new(load_kda(&r, hp)?)),
                 LayerKind::Latent { indexer } => {
-                    Mixer::Latent(Box::new(load_dsa(file, il, hp, indexer)?))
+                    Mixer::Latent(Box::new(load_latent(file, il, hp, indexer)?))
                 }
             },
             hc_ffn: r.hc_site("ffn", d)?,
