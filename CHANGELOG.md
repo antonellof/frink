@@ -66,6 +66,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- DeepSeek-V4's tool calls came out as text. A token a file marks as user-defined or
+  control lost the characters GPT-2's byte map lacks when it was generated: the
+  `｜` around `DSML`, and the runs of spaces GPT-NeoX and MPT indent with. It is now
+  its own text, as in llama.cpp (#1125).
 - On Metal, an expert cache larger than the device's largest buffer was put in
   host memory, from which the GPU copied every expert. It is now cut to what the
   device holds, and the load says so (#406).
