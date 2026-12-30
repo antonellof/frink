@@ -13,15 +13,25 @@ export function useExpertsOffer(modelId: string | null): Offer {
   });
   useEffect(() => {
     const gone = new AbortController();
-    getJson<ExpertsView>(routes.adminExperts, { signal: gone.signal }).then(
-      (view) => setAsked({ modelId, offer: offerOf(view) }),
-      (error: unknown) => {
-        if (gone.signal.aborted) return;
-        const why = error instanceof ApiError ? refusal(error) : String(error);
-        setAsked({ modelId, offer: { state: "none", why, view: null } });
-      },
-    );
-    return () => gone.abort();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const ask = () =>
+      getJson<ExpertsView>(routes.adminExperts, { signal: gone.signal }).then(
+        (view) => setAsked({ modelId, offer: offerOf(view) }),
+        (error: unknown) => {
+          if (gone.signal.aborted) return;
+          const known = error instanceof ApiError;
+          const why = known ? refusal(error) : String(error);
+          setAsked({ modelId, offer: { state: "none", why, view: null } });
+          // There is a model, so this was the moment and not the server.
+          if (modelId && known && (error.status === 0 || error.status >= 500))
+            retry = setTimeout(ask, 10_000);
+        },
+      );
+    void ask();
+    return () => {
+      gone.abort();
+      clearTimeout(retry);
+    };
   }, [modelId]);
   return asked.modelId === modelId ? asked.offer : UNKNOWN;
 }

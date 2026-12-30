@@ -13,8 +13,17 @@ import {
 } from "./experts.ts";
 
 const RETRY_MS = 3000;
+/** While the server is away or holds no model. Asking wakes no model. */
+const AWAY_MS = 10_000;
+/** The server says something every 15 s. A proxy can keep a line open whose
+ * other end is gone, so a longer silence is a lost connection. */
+const SILENCE_MS = 40_000;
+/** By then it should have spoken: no time to wait when an answer begins. */
+const OVERDUE_MS = 17_000;
 /** Words change at most this often: nobody reads ten a second. */
 const WORDS_MS = 500;
+
+const LOST = "The connection was lost. Trying again.";
 
 export type FeedState = {
   activity: Activity | null;
@@ -35,6 +44,8 @@ export class ExpertsFeed {
   private wordsTimer: ReturnType<typeof setTimeout> | undefined;
   private rateTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private silence: ReturnType<typeof setTimeout> | undefined;
+  private heardAt = 0;
   private connection: AbortController | null = null;
   private readonly open: Open;
 
@@ -69,12 +80,16 @@ export class ExpertsFeed {
     this.connection?.abort();
     this.connection = null;
     clearTimeout(this.retry);
+    clearTimeout(this.silence);
     clearTimeout(this.wordsTimer);
     clearTimeout(this.rateTimer);
     this.wordsTimer = undefined;
   }
 
   answerBegins() {
+    if (this.connection && Date.now() - this.heardAt > OVERDUE_MS) this.disconnect();
+    // Whatever it waited for: there is a model now, or soon.
+    this.connect();
     if (this.state.activity) startAnswer(this.state.activity);
     this.changed(true, true);
   }
@@ -108,11 +123,22 @@ export class ExpertsFeed {
     } else if (event.type === "end") {
       this.disconnect();
       this.say(ENDED[event.reason]);
-      if (event.reason === "swapped") this.again();
+      this.again(event.reason === "swapped" ? RETRY_MS : AWAY_MS);
     }
   }
 
+  private heard() {
+    this.heardAt = Date.now();
+    clearTimeout(this.silence);
+    this.silence = setTimeout(() => {
+      this.disconnect();
+      this.say(LOST);
+      this.connect();
+    }, SILENCE_MS);
+  }
+
   private async follow(connection: AbortController) {
+    let wait = RETRY_MS;
     try {
       const body = await this.open(`${routes.adminExperts}?stream=true`, connection.signal);
       const reader = body.getReader();
@@ -121,24 +147,27 @@ export class ExpertsFeed {
         if (!connection.signal.aborted) this.take(event);
       });
       for (;;) {
+        this.heard();
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || connection.signal.aborted) break;
         read(decoder.decode(value, { stream: true }));
       }
       if (connection.signal.aborted) return;
-      this.say("The connection was lost. Trying again.");
+      this.say(LOST);
     } catch (cause) {
       if (connection.signal.aborted) return;
       const refused = cause instanceof ApiError && cause.status !== 0;
-      this.say(refused ? refusal(cause) : "The connection was lost. Trying again.");
+      this.say(refused ? refusal(cause) : LOST);
+      if (refused && cause.status >= 500) wait = AWAY_MS;
       // It would say the same again, but for a place that gets free.
-      if (refused && cause.status !== 429) return;
+      else if (refused && cause.status !== 429) return;
     }
     this.connection = null;
-    this.again();
+    clearTimeout(this.silence);
+    this.again(wait);
   }
 
-  private again() {
-    this.retry = setTimeout(() => this.connect(), RETRY_MS);
+  private again(wait: number) {
+    this.retry = setTimeout(() => this.connect(), wait);
   }
 }

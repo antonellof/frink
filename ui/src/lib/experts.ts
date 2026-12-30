@@ -89,12 +89,14 @@ function applyHeld(activity: Activity, held: Held) {
 }
 
 /** What a stream begins with. After a break in the same load, the answer
- * that was being followed still is. */
+ * that was being followed still is. A server that was started again counts its
+ * loads from zero again, but then the uses are fewer than before. */
 export function begin(view: ExpertsView, now: number, before: Activity | null = null): Activity {
   const goesOn =
     before?.view.load_id === view.load_id &&
     before.view.model === view.model &&
-    before.layers.length === view.layers.length;
+    before.layers.length === view.layers.length &&
+    view.layers.every(({ uses }, l) => before.layers[l].uses.every((n, e) => uses[e] >= n));
   const activity: Activity = {
     view,
     layers: view.layers.map((layer, l) => ({

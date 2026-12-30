@@ -77,6 +77,16 @@ test("changes add up, and this answer counts from where it began", () => {
   });
 });
 
+test("a server started again has the same load id and does not go on", () => {
+  const a = begin(view(), 0);
+  startAnswer(a);
+  const again = begin(view({ layers: [layer(2, [1, 0, 0, 0]), layer(7, [0, 0, 0, 0])] }), 5, a);
+  assert.equal(again.since, "look");
+  assert.equal(summary(again, "answer").used, 0);
+  apply(again, change({ uses: [[0, [0, 2]]] }), 6);
+  assert.deepEqual(summary(again, "answer").busiest.map((b) => b.uses), [2]);
+});
+
 test("a break in the same load goes on with the answer; another load does not", () => {
   const a = begin(view(), 0);
   startAnswer(a);
