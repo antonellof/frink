@@ -57,6 +57,7 @@ pub(crate) fn decode_error_response(e: generate::DecodeError) -> ApiError {
         // a 501 before rendering -- and a 500 when it is not, because
         // then it is this server's decode path that skipped a seam.
         generate::DecodeError::ReasoningBudget { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+        generate::DecodeError::DeviceFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     tracing::warn!("decode error: {e}");
     let mut body = serde_json::json!({"error": {"message": e.to_string()}});

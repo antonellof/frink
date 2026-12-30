@@ -132,9 +132,9 @@ impl GdnHparams {
     }
 
     /// Whether the device kernels compute this block: one epsilon for the
-    /// norms and the l2 norms, and a silu output gate.
+    /// norms and the l2 norms.
     pub fn device_agrees(self, rms_eps: f32) -> bool {
-        self.l2_eps.device_agrees(rms_eps) && self.out_gate.device_agrees()
+        self.l2_eps.device_agrees(rms_eps)
     }
 
     pub fn key_dim(self) -> usize {
@@ -624,6 +624,7 @@ impl Gdn {
             a: &self.a,
             ssm_norm: &self.norm,
             eps: rms_eps,
+            out_gate: h.out_gate.metal(),
             out_proj: &out_proj,
             fold_y: fold_y.as_ref(),
             ffn: ffn_launches.as_ref().map(|l| l.as_metal()),
@@ -712,6 +713,7 @@ impl Gdn {
             a: &self.a,
             ssm_norm: &self.norm,
             eps: rms_eps,
+            out_gate: h.out_gate.metal(),
             out_proj: &out_proj,
             fold_y: fold_y.as_ref(),
             ffn: None,

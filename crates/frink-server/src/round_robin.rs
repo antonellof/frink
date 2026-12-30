@@ -102,9 +102,10 @@ mod tests {
     }
 
     impl DecodeEngine for Scripted {
-        fn step(&mut self, _token: usize, pos: usize) -> Vec<f32> {
+        fn step(&mut self, _token: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
             self.steps += 1;
-            peaked(self.vocab, self.script.get(pos + 1).copied().unwrap_or(0))
+            let next = self.script.get(pos + 1).copied().unwrap_or(0);
+            Ok(peaked(self.vocab, next))
         }
     }
 

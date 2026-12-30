@@ -8,6 +8,8 @@
 //! places are dead, here an end-of-sequence token does, and a token that
 //! is one itself still reads what came before it.
 
+use std::sync::Arc;
+
 use frink_core::ggml_f32::{contracted, silu_row, vec_sum};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
@@ -72,11 +74,11 @@ pub struct Ple {
     /// `ple_value`, `[n_embd, n_embd]`.
     pub value: WeightMatrix,
     /// `ple_norm_{key,query,conv}`, `[streams][n_embd]`.
-    pub key_norm: Vec<f32>,
-    pub query_norm: Vec<f32>,
-    pub conv_norm: Vec<f32>,
+    pub key_norm: Arc<[f32]>,
+    pub query_norm: Arc<[f32]>,
+    pub conv_norm: Arc<[f32]>,
     /// `ple_conv1d`, `[streams * n_embd][kernel]`, the oldest tap first.
-    pub conv: Vec<f32>,
+    pub conv: Arc<[f32]>,
 }
 
 /// What the tokens before a batch leave behind.

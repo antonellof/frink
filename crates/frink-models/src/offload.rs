@@ -11,6 +11,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::gpu_layers::GpuLayers;
+
 /// Where `-dev` asked the model to run.
 ///
 /// llama.cpp's `-dev` takes a device list (`CUDA0,Vulkan1`); frink
@@ -63,6 +65,18 @@ impl OffloadDevice {
         } else {
             OffloadDevice::None
         }
+    }
+}
+
+/// Whether `-ngl` and `-dev` name an offload, which an engine that cannot
+/// do it refuses. `auto` and no flag leave the place to the engine, and
+/// `-ngl 0`, `-dev cpu` and `-dev none` each mean the host.
+pub fn asks_for_a_device(layers: Option<GpuLayers>, device: Option<OffloadDevice>) -> bool {
+    match (layers, device) {
+        (Some(GpuLayers::Count(0)), _) => false,
+        (_, Some(OffloadDevice::Cpu | OffloadDevice::None)) => false,
+        (Some(GpuLayers::All | GpuLayers::Count(_)), _) => true,
+        (None | Some(GpuLayers::Auto), device) => device.is_some_and(|d| d != OffloadDevice::Auto),
     }
 }
 
@@ -308,6 +322,29 @@ mod tests {
         }
         assert_eq!("ROCm".parse::<OffloadDevice>(), Ok(OffloadDevice::Rocm));
         assert!("hip".parse::<OffloadDevice>().is_err());
+    }
+
+    /// Sabotage: drop the `Count(0)` arm.
+    #[test]
+    fn a_named_device_or_count_asks_for_an_offload() {
+        use GpuLayers::{All, Auto, Count};
+        for (layers, device) in [
+            (Some(All), None),
+            (Some(Count(1)), Some(OffloadDevice::Auto)),
+            (None, Some(OffloadDevice::Metal)),
+            (Some(Auto), Some(OffloadDevice::Cuda)),
+        ] {
+            assert!(asks_for_a_device(layers, device), "{layers:?} {device:?}");
+        }
+        for (layers, device) in [
+            (None, None),
+            (Some(Auto), Some(OffloadDevice::Auto)),
+            (Some(Count(0)), Some(OffloadDevice::Metal)),
+            (Some(All), Some(OffloadDevice::Cpu)),
+            (None, Some(OffloadDevice::None)),
+        ] {
+            assert!(!asks_for_a_device(layers, device), "{layers:?} {device:?}");
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ use super::*;
 /// MoE indexed simdgroup GEMM (`kernel_mul_mm_id_*`).
 pub fn mul_mm_id_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
     match kind {
+        "F32" => Some(("f32_mul_mm_id", 128, 32)),
         "Q4_K" => Some(("q4_k_mul_mm_id", 144, 256)),
         "Q8_0" => Some(("q8_0_mul_mm_id", 34, 32)),
         "Q4_0" => Some(("q4_0_mul_mm_id", 18, 32)),
@@ -24,6 +25,7 @@ pub fn mul_mm_id_f16_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
     mul_mm_id_meta(kind).map(|(base, bb, be)| {
         (
             match base {
+                "f32_mul_mm_id" => "f32_mul_mm_id_f16",
                 "q4_k_mul_mm_id" => "q4_k_mul_mm_id_f16",
                 "q8_0_mul_mm_id" => "q8_0_mul_mm_id_f16",
                 "q4_0_mul_mm_id" => "q4_0_mul_mm_id_f16",
@@ -185,7 +187,7 @@ pub(crate) fn encode_mul_mm_id_f16(
                 idx,
             );
         }
-        enc.setThreadgroupMemoryLength_atIndex(8192, 0);
+        enc.setThreadgroupMemoryLength_atIndex(f32_tiles::smem(8192), 0);
         dispatch_counted(
             enc,
             MTLSize {
@@ -492,6 +494,7 @@ pub(crate) fn encode_moe_prefill_ffn(
         spans.span(cmd_buf, encoder, "moe_gate_up")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
         let (x, feed) = match paths.gate_up {
+            IdPath::Gemm if f32_tiles::on() => (x_f32, Feed::GemmF32(x_f32)),
             IdPath::Gemm => {
                 mrs.begin_op(enc, &[x_f32], &[x_half]);
                 let n = (n_tokens * hidden) as u32;
@@ -520,6 +523,7 @@ pub(crate) fn encode_moe_prefill_ffn(
         // staging convert folded in, and f32 for the matvec.
         // gpt-oss's clamped form takes the expert biases with it.
         let (act, down_feed) = match paths.down {
+            IdPath::Gemm if f32_tiles::on() => (f32_slots, Feed::GemmF32(f32_slots)),
             IdPath::Gemm => (half_slots, Feed::GemmHalf(half_slots)),
             IdPath::PerSlot => (f32_slots, Feed::PerSlot(f32_slots)),
         };
@@ -536,18 +540,18 @@ pub(crate) fn encode_moe_prefill_ffn(
                     act,
                     ffn,
                     n_slots,
-                    paths.down == IdPath::Gemm,
+                    matches!(down_feed, Feed::GemmHalf(_)),
                 )?;
                 mrs.end_op(&[gate_buf, up_buf, route_ids], &[act]);
             }
             None => {
                 mrs.begin_op(enc, &[gate_buf, up_buf], &[act]);
                 let n = (n_slots * ffn) as u32;
-                match paths.down {
-                    IdPath::Gemm => crate::elem::encode_act_mul_f32_to_f16(
+                match down_feed {
+                    Feed::GemmHalf(_) => crate::elem::encode_act_mul_f32_to_f16(
                         enc, device, gate_buf, up_buf, act, n, false,
                     )?,
-                    IdPath::PerSlot => {
+                    Feed::GemmF32(_) | Feed::PerSlot(_) => {
                         crate::elem::encode_silu_mul(enc, device, gate_buf, up_buf, act, n)?
                     }
                 }
@@ -686,7 +690,7 @@ pub(crate) fn encode_mul_mm_id(
                 idx,
             );
         }
-        enc.setThreadgroupMemoryLength_atIndex(8192, 0);
+        enc.setThreadgroupMemoryLength_atIndex(f32_tiles::smem(8192), 0);
         dispatch_counted(
             enc,
             MTLSize {

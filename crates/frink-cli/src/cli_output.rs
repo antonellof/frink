@@ -161,12 +161,15 @@ pub fn warm_up(decoder: &Decoder, enabled: bool) {
 /// scratch sequence and `forward_token` to touch the kernels, so a
 /// fourth engine gets warmed the day it is added and not the day
 /// somebody notices its prompt figure is wrong.
-pub fn warm_up_engine<E: Engine>(engine: &E, enabled: bool) {
+pub fn warm_up_engine<E: Engine>(
+    engine: &E,
+    enabled: bool,
+) -> Result<(), frink_models::StepFailed> {
     if !enabled {
-        return;
+        return Ok(());
     }
     let mut scratch = engine.new_state();
-    let _ = engine.forward_token(0, 0, &mut scratch);
+    engine.try_forward_token(0, 0, &mut scratch).map(drop)
 }
 
 /// What a finished run reports.

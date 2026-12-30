@@ -157,6 +157,11 @@ impl SpanClock {
         Ok(())
     }
 
+    /// The clock out of a run that cannot be taken apart, off after.
+    pub(crate) fn take(&mut self) -> Self {
+        Self(self.0.take())
+    }
+
     /// After the command buffer has completed: read every span's
     /// timestamps and account them under `tag`, printing a table every
     /// `every` command buffers.

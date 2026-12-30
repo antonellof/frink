@@ -55,7 +55,7 @@ pub struct GreedyRun {
 
 /// The device did not finish a step. Its tokens and the rows it wrote are
 /// not to be read, nor those of a step launched after it.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the batch's decode step failed on the device: {0}")]
 pub struct StepFailed(pub String);
 

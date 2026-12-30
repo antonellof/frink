@@ -87,8 +87,9 @@ pub(super) fn run_nemochonk_infer(
     })
 }
 
-/// Qwen4 (`qwen4exp`) via [`frink_models::Qwen4expEngine`], on the
-/// host, its experts streamed when the budget says so.
+/// Qwen4 (`qwen4exp`) via [`frink_models::Qwen4expEngine`], on the host
+/// or whole on Metal, its experts streamed when the budget says so, which
+/// the host alone does.
 pub(super) fn run_qwen4exp_infer(
     args: InferArgs,
     path: &Path,
@@ -105,6 +106,9 @@ pub(super) fn run_qwen4exp_infer(
         engine.kv_dtype = frink_models::engine_kv_dtype("Qwen4", super::host_kv_types_for(args)?)
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = super::flash_attn_for(args)?;
+        if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
+            engine.require_device().map_err(anyhow::Error::msg)?;
+        }
         Ok(engine)
     })
 }
@@ -185,17 +189,17 @@ fn run_token_engine<E: Engine>(
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
+    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, 0, &mut state);
+        let l = engine.try_forward_token(0, 0, &mut state)?;
         pos = 1;
         l
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.prefill(&tokens, pos, &mut state);
+        let last = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         last
     };
@@ -214,7 +218,7 @@ fn run_token_engine<E: Engine>(
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;
@@ -315,17 +319,17 @@ pub(super) fn run_gemma4_infer(
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
+    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, 0, &mut state);
+        let l = engine.try_forward_token(0, 0, &mut state)?;
         pos = 1;
         l
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.prefill(&tokens, pos, &mut state);
+        let last = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         last
     };
@@ -344,7 +348,7 @@ pub(super) fn run_gemma4_infer(
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;
@@ -438,17 +442,17 @@ pub(super) fn run_glm52_infer(
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
+    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, 0, &mut state);
+        let l = engine.try_forward_token(0, 0, &mut state)?;
         pos = 1;
         l
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.prefill(&tokens, pos, &mut state);
+        let last = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         last
     };
@@ -467,7 +471,7 @@ pub(super) fn run_glm52_infer(
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;
@@ -622,19 +626,19 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
              generic decoder speculates); refusing rather than decoding without the draft"
         );
     }
-    // The Inkling 2 engine's device path is Metal's (#693 step 4): its
-    // matvecs and its biased attention. A build without Metal has none,
+    // Some engines' device path is Metal's. A build without it has none,
     // so an explicit offload there is refused rather than run on the
     // host; with Metal, all layers or none, as for every dedicated engine.
     let explicit_offload = matches!(n_gpu_layers, GpuLayers::All)
         || matches!(n_gpu_layers, GpuLayers::Count(n) if *n > 0);
-    if frink_models::INKLING2_ARCHES.contains(&arch) && explicit_offload && !cfg!(feature = "metal")
-    {
-        anyhow::bail!(
-            "--n-gpu-layers: the {arch} engine's device path is Metal only (no CUDA or Vulkan \
-             path yet, #693); refusing rather than running every layer on the host. Pass -ngl 0, \
-             or build with --features metal"
-        );
+    if let Some(issue) = frink_models::metal_only_engine_issue(arch) {
+        if explicit_offload && !cfg!(feature = "metal") {
+            anyhow::bail!(
+                "--n-gpu-layers: the {arch} engine's device path is Metal only (no CUDA or \
+                 Vulkan path yet, {issue}); refusing rather than running every layer on the \
+                 host. Pass -ngl 0, or build with --features metal"
+            );
+        }
     }
     if frink_models::is_host_only_arch(arch) && explicit_offload {
         anyhow::bail!(

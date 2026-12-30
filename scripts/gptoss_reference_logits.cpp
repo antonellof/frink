@@ -36,6 +36,10 @@
 // (they must add up to it) instead of one, and `REF_N_UBATCH=N` sizes
 // the ubatch apart from the batch.
 //
+// `REF_NGL=N` offloads, in a libllama built with a GPU backend (every
+// golden but the `metal` ones of `tools/oracle/goldens.tsv` is the CPU's),
+// and `REF_KV_F16=1` keeps the K/V in f16, llama.cpp's own default.
+//
 // `REF_DECODE_STEPS=N` switches to a GREEDY DECODE dump instead: the
 // prompt is still one batch, then the argmax is fed back N-1 times, each
 // as its OWN one-token `llama_decode`, so llama.cpp's single-token decode
@@ -92,7 +96,8 @@ int main(int argc, char ** argv) {
     llama_backend_init();
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;
+    const char * ngl_env = getenv("REF_NGL");
+    mparams.n_gpu_layers = ngl_env ? atoi(ngl_env) : 0;
 
     llama_model * model = llama_model_load_from_file(model_path, mparams);
     if (!model) {
@@ -121,8 +126,9 @@ int main(int argc, char ** argv) {
     // F32 KV. llama.cpp defaults to an F16 cache, which alone puts a
     // ~1e-4 floor under any comparison and would hide a real error of
     // that size in the graph under test.
-    cparams.type_k    = GGML_TYPE_F32;
-    cparams.type_v    = GGML_TYPE_F32;
+    const ggml_type kv_type = getenv("REF_KV_F16") ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    cparams.type_k    = kv_type;
+    cparams.type_v    = kv_type;
     // ggml's CPU flash-attention kernel accumulates V in F16
     // (`VKQ16`), which is a second ~1e-4 floor. frink's CPU attention
     // is plain F32, so compare against the F32 reference path.

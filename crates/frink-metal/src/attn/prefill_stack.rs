@@ -343,6 +343,7 @@ fn encode_prefill_dense_layer(
             sinks: resident.extras.sinks(),
             window: window_u32(layer.window),
             visible: None,
+            blocks: None,
         },
     )?;
 

@@ -73,6 +73,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod f32_tiles;
 mod gemm_src;
 mod matvec_encode;
 mod matvec_fused;

@@ -11,7 +11,7 @@
 //! [`frink_models::load_nemochonk_engine_from_path`] for Mistral 5
 //! (`nemochonk`, on the CPU),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
-//! (`qwen4exp`, on the CPU), or
+//! (`qwen4exp`, on the CPU or Metal), or
 //! [`frink_models::load_glm52_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
@@ -145,7 +145,7 @@ pub enum LoadedModel {
     Deepseek4(EngineLoaded<Deepseek4Engine>),
     /// Mistral 5 (`nemochonk`), on the host.
     Nemochonk(EngineLoaded<NemochonkEngine>),
-    /// Qwen4 (`qwen4exp`), on the host.
+    /// Qwen4 (`qwen4exp`), on the host or on Metal.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),
     /// An encoder-only embedding checkpoint (`bert`/BGE). It has no
     /// output head, so it never reaches any of the decoder loaders --
@@ -493,8 +493,8 @@ pub(crate) fn load_nemochonk_checkpoint(
     Ok(loaded)
 }
 
-/// Qwen4, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
+/// Qwen4, on the host or on Metal, its experts streamed through a store
+/// of `budget` bytes when given, which the host alone reads.
 pub(crate) fn load_qwen4exp_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -514,6 +514,9 @@ pub(crate) fn load_qwen4exp_checkpoint(
         frink_models::engine_kv_dtype("Qwen4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    if crate::cli::offload_ask().is_explicit() {
+        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
+    }
     Ok(loaded)
 }
 

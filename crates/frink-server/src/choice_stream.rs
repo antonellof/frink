@@ -110,7 +110,7 @@ impl ChoiceStream {
         let row = std::mem::take(&mut self.logits);
         self.logits = match self.draw(&row, ctx, decode_one, emit)? {
             Drawn::Live(next) => {
-                let logits = engine.step(next, self.pos);
+                let logits = engine.step(next, self.pos)?;
                 self.pos += 1;
                 logits
             }

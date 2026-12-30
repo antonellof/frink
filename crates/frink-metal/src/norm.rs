@@ -38,6 +38,8 @@ using namespace metal;
 // ADD: `h[row] += add[row]` first (h is then the residual stream and
 // is written back); otherwise `h` is read only and `add` is unused.
 // OUT4/OUT: float4/float, or half4/half for the prefill GEMM.
+// `weight` holds `gammas` rows, taken in turn: one for every caller but
+// Qwen4's streams, each normed by its own.
 template <bool ADD, typename OUT4, typename OUT>
 kernel void rms_norm_rows(
     device float* h [[buffer(0)]],
@@ -46,6 +48,7 @@ kernel void rms_norm_rows(
     device OUT* out [[buffer(3)]],
     constant uint& n [[buffer(4)]],
     constant float& eps [[buffer(5)]],
+    constant uint& gammas [[buffer(6)]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
     uint row [[threadgroup_position_in_grid]],
@@ -56,6 +59,7 @@ kernel void rms_norm_rows(
     device float* hr = h + row * n;
     device const float* ar = add + row * n;
     device OUT* orow = out + row * n;
+    device const float* wr = weight + (row % gammas) * n;
     const bool vec4 = (n % 4u) == 0u;
     float partial = 0.0f;
     if (vec4) {
@@ -94,7 +98,7 @@ kernel void rms_norm_rows(
     float inv_rms = rsqrt(total / float(n) + eps);
     if (vec4) {
         device const float4* h4 = (device const float4*)hr;
-        device const float4* w4 = (device const float4*)weight;
+        device const float4* w4 = (device const float4*)wr;
         device OUT4* o4 = (device OUT4*)orow;
         const uint n4 = n / 4u;
         for (uint i = tid; i < n4; i += tg) {
@@ -102,7 +106,7 @@ kernel void rms_norm_rows(
         }
     } else {
         for (uint i = tid; i < n; i += tg) {
-            orow[i] = OUT(hr[i] * inv_rms * weight[i]);
+            orow[i] = OUT(hr[i] * inv_rms * wr[i]);
         }
     }
 }
@@ -174,6 +178,7 @@ pub(crate) fn encode_rms_norm_at(
             h_off_bytes: x_off_bytes,
             add: None,
             weight,
+            gammas: 1,
             out,
             out_off_bytes,
             out_half: false,
@@ -206,11 +211,45 @@ pub(crate) fn encode_rms_norm_batch(
             h_off_bytes: 0,
             add: None,
             weight,
+            gammas: 1,
             out,
             out_off_bytes: 0,
             out_half: false,
             n,
             rows: batch,
+            eps,
+        },
+    )
+}
+
+/// [`encode_rms_norm_batch`] with `gammas` weight rows taken in turn:
+/// `rows` rows, row `r` scaled by weight row `r % gammas`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_rms_norm_streams(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    x: &ProtocolObject<dyn MTLBuffer>,
+    weight: &ProtocolObject<dyn MTLBuffer>,
+    gammas: usize,
+    out: &ProtocolObject<dyn MTLBuffer>,
+    n: usize,
+    rows: usize,
+    eps: f32,
+) -> Result<(), MetalError> {
+    encode_norm_rows(
+        encoder,
+        device,
+        NormRows {
+            h: x,
+            h_off_bytes: 0,
+            add: None,
+            weight,
+            gammas: gammas as u32,
+            out,
+            out_off_bytes: 0,
+            out_half: false,
+            n: n as u32,
+            rows: rows as u32,
             eps,
         },
     )
@@ -236,6 +275,7 @@ pub(crate) fn encode_rms_norm_f32_to_f16_batch(
             h_off_bytes: 0,
             add: None,
             weight,
+            gammas: 1,
             out,
             out_off_bytes: 0,
             out_half: true,
@@ -284,6 +324,7 @@ pub(crate) fn encode_add_rms_norm_batch(
             h_off_bytes: 0,
             add: Some(add),
             weight,
+            gammas: 1,
             out,
             out_off_bytes: 0,
             out_half: false,
@@ -318,6 +359,7 @@ pub(crate) fn encode_add_rms_norm_f32_to_f16_batch(
             h_off_bytes: 0,
             add: Some(add),
             weight,
+            gammas: 1,
             out,
             out_off_bytes: 0,
             out_half: true,
@@ -336,6 +378,8 @@ struct NormRows<'a> {
     /// `Some`: `h += add` before the norm, and `h` is written back.
     add: Option<&'a ProtocolObject<dyn MTLBuffer>>,
     weight: &'a ProtocolObject<dyn MTLBuffer>,
+    /// Rows of `weight`: row `r` is scaled by row `r % gammas`.
+    gammas: u32,
     out: &'a ProtocolObject<dyn MTLBuffer>,
     out_off_bytes: usize,
     /// `out` is `half` rows rather than `f32`.
@@ -399,6 +443,12 @@ fn encode_norm_rows(
             NonNull::new(&mut eps_f as *mut f32 as *mut _).unwrap(),
             4,
             5,
+        );
+        let mut gammas = r.gammas;
+        encoder.setBytes_length_atIndex(
+            NonNull::new(&mut gammas as *mut u32 as *mut _).unwrap(),
+            4,
+            6,
         );
         // One float per simdgroup (simd_sum path).
         encoder.setThreadgroupMemoryLength_atIndex(((tg as usize) / 32) * 4, 0);
@@ -558,6 +608,7 @@ mod tests {
                             h_off_bytes: 0,
                             add: add.then_some(&*a_buf),
                             weight: &w_buf,
+                            gammas: 1,
                             out: &out,
                             out_off_bytes: 0,
                             out_half: half_out,

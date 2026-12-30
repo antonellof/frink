@@ -3,57 +3,11 @@
 //! tests, `#[ignore]`d: `cargo test -p frink-metal --features metal --
 //! --ignored inkling`.
 
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice};
+use objc2_metal::MTLBuffer;
 
 use super::kernels::{self, At};
+use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::gpu::shared_metal;
-
-type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
-type Dev = Retained<ProtocolObject<dyn MTLDevice>>;
-
-fn buf(dev: &Dev, v: &[f32]) -> Buf {
-    crate::attn::upload_f32(dev, v).expect("buffer")
-}
-
-fn read(b: &Buf, n: usize) -> Vec<f32> {
-    crate::host_copy::read::<f32>(b, n)
-}
-
-/// Encodes `f` into one serial command buffer and waits for it.
-fn run(f: impl FnOnce(&ProtocolObject<dyn objc2_metal::MTLComputeCommandEncoder>, &Dev)) {
-    let shared = shared_metal().expect("metal");
-    let cmd = shared.queue.commandBuffer().expect("cmd");
-    let enc = cmd.computeCommandEncoder().expect("enc");
-    f(&enc, &shared.device);
-    enc.endEncoding();
-    cmd.commit();
-    crate::dispatch::wait_counted(&cmd);
-}
-
-/// A deterministic pseudo-random vector in `[-scale, scale)`.
-fn noise(n: usize, seed: u32, scale: f32) -> Vec<f32> {
-    let mut s = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
-    (0..n)
-        .map(|_| {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            ((s as f32 / u32::MAX as f32) * 2.0 - 1.0) * scale
-        })
-        .collect()
-}
-
-fn close(got: &[f32], want: &[f32], tol: f32, what: &str) {
-    assert_eq!(got.len(), want.len(), "{what}: length");
-    for (i, (g, w)) in got.iter().zip(want).enumerate() {
-        assert!(
-            (g - w).abs() <= tol * w.abs().max(1.0),
-            "{what}[{i}]: gpu {g} vs host {w}"
-        );
-    }
-}
 
 fn rms_scale(x: &[f32], eps: f32) -> f32 {
     let ss: f32 = x.iter().map(|v| v * v).sum();

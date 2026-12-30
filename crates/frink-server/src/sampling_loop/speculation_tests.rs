@@ -15,7 +15,7 @@ use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::StopTokens;
 
 use super::{sample_until_stop, DecodeEngine};
-use crate::generate::{FinishReason, GenerationParams};
+use crate::generate::{DecodeError, FinishReason, GenerationParams};
 use crate::grammar_request::GrammarType;
 
 const PIECES: [&str; 10] = [
@@ -61,10 +61,10 @@ struct Hashed {
 }
 
 impl DecodeEngine for Hashed {
-    fn step(&mut self, token: usize, pos: usize) -> Vec<f32> {
+    fn step(&mut self, token: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
         assert_eq!(pos, self.fed.len(), "fed at the wrong position");
         self.fed.push(token);
-        row_after(self.seed, &self.fed)
+        Ok(row_after(self.seed, &self.fed))
     }
 
     /// The right continuation, cut at a random length and most often
@@ -92,13 +92,8 @@ impl DecodeEngine for Hashed {
     }
 
     fn batch(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
-        Some(
-            tokens
-                .iter()
-                .enumerate()
-                .map(|(i, &t)| self.step(t, pos + i))
-                .collect(),
-        )
+        let fed = tokens.iter().enumerate();
+        fed.map(|(i, &t)| self.step(t, pos + i).ok()).collect()
     }
 
     fn truncate(&mut self, pos: usize) {
@@ -384,7 +379,7 @@ fn a_right_draft_earns_one_extra_token() {
     };
     struct Fixed<'a>(&'a mut Hashed, Vec<usize>);
     impl DecodeEngine for Fixed<'_> {
-        fn step(&mut self, t: usize, pos: usize) -> Vec<f32> {
+        fn step(&mut self, t: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
             self.0.step(t, pos)
         }
         fn draft(&mut self, _: &[usize], _: &[usize], _: usize) -> Vec<usize> {

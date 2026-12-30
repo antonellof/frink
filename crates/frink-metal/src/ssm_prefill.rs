@@ -180,7 +180,7 @@ impl SsmNeed {
 }
 
 fn attn_norm(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &Arc<[f32]>,
     eps: f32,
@@ -204,7 +204,7 @@ fn attn_norm(
 /// A conv layer into the run. Its history region of `slot::CONV_HIST`
 /// starts `hist_at` floats in and already holds the window.
 pub(crate) fn encode_conv_layer(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &PrefillConvLayer<'_>,
     hist_at: usize,
@@ -254,7 +254,7 @@ pub(crate) fn encode_conv_layer(
 
 /// A Mamba-1 layer into the run.
 pub(crate) fn encode_mamba1_layer(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &PrefillMambaLayer<'_, PrefillMamba1<'_>>,
     sc: &crate::scratch_pool::Scratch,
@@ -287,7 +287,7 @@ pub(crate) fn encode_mamba1_layer(
 /// The Mamba-2 block over `attn_norm(h)` in `slot::XN`, into `out`: a
 /// Mamba-2 layer's whole branch, or Falcon-H1's beside its attention.
 pub(crate) fn encode_mamba2_block(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     m: &PrefillMamba2<'_>,
     sc: &crate::scratch_pool::Scratch,
@@ -314,7 +314,7 @@ pub(crate) fn encode_mamba2_block(
 
 /// A Mamba-2 layer into the run.
 pub(crate) fn encode_mamba2_layer(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &PrefillMambaLayer<'_, PrefillMamba2<'_>>,
     sc: &crate::scratch_pool::Scratch,

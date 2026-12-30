@@ -839,6 +839,7 @@ fn failure_code(error: &DecodeError) -> &'static str {
         // Likewise: the budget named a family, or reached the sampler
         // in a shape, this server cannot enforce.
         DecodeError::ReasoningBudget { .. } => "invalid_reasoning_budget",
+        DecodeError::DeviceFailed(_) => "server_error",
     }
 }
 

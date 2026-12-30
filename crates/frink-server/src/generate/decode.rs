@@ -668,13 +668,13 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     };
     progress(0);
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, pos, &mut state);
+        let l = engine.try_forward_token(0, pos, &mut state)?;
         pos += 1;
         l
     } else {
         // Batched where the engine has a batched prompt path (Gemma-4 on
         // Metal), one token at a time otherwise; see `Engine::prefill`.
-        let l = engine.prefill(&tokens, pos, &mut state);
+        let l = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         l
     };
@@ -699,11 +699,10 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
         stop_tokens,
         params,
         |ids| tokenizer.decode_bytes(ids),
-        &mut |next: usize, pos: usize| {
-            if first_token_at.is_none() {
-                first_token_at = Some(std::time::Instant::now());
-            }
-            engine.forward_token(next, pos, &mut state)
+        &mut Stepper {
+            engine,
+            state: &mut state,
+            first_token_at: &mut first_token_at,
         },
         &mut emit,
         &|id: usize| tokenizer.decode(&[id]),
@@ -726,4 +725,19 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
         |ids| tokenizer.decode(ids),
     );
     Ok((vec![(finish, probs)], Vec::new(), Vec::new(), usage))
+}
+
+/// A dedicated engine and its sequence, fed by the sampling loop.
+struct Stepper<'a, E: Engine> {
+    engine: &'a E,
+    state: &'a mut E::State,
+    first_token_at: &'a mut Option<std::time::Instant>,
+}
+
+impl<E: Engine> crate::sampling_loop::DecodeEngine for Stepper<'_, E> {
+    fn step(&mut self, token: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
+        self.first_token_at
+            .get_or_insert_with(std::time::Instant::now);
+        Ok(self.engine.try_forward_token(token, pos, self.state)?)
+    }
 }

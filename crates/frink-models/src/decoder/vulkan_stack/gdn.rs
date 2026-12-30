@@ -83,7 +83,7 @@ impl<'a> GdnMixer<'a> {
             return None;
         };
         let h = gdn.h;
-        if !h.out_gate.device_agrees() {
+        if h.out_gate != crate::gdn_out_gate::OutGate::Silu {
             return None;
         }
         if h.d_conv > GDN_MAX_TAPS || h.head_dim > GDN_MAX_HEAD_DIM || cache.positions() != pos {

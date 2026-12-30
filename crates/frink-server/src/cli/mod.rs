@@ -625,6 +625,13 @@ pub(crate) struct OffloadAsk {
     pub(crate) mmproj_offload: Option<bool>,
 }
 
+impl OffloadAsk {
+    /// [`frink_models::offload::asks_for_a_device`] of the two flags.
+    pub(crate) fn is_explicit(&self) -> bool {
+        frink_models::offload::asks_for_a_device(self.layers, self.device)
+    }
+}
+
 /// Set once by [`record_offload_ask`], from `run_server` alone: unset
 /// (nothing asked) in a process that never parsed a command line, so a
 /// test that applies `-ngl 99` cannot change what another test loads.
@@ -653,8 +660,8 @@ pub(crate) fn offload_ask() -> OffloadAsk {
 }
 
 /// Refuses `-ngl`/`-dev` asking for a device `arch`'s engine has no
-/// path on, as `frink run` does. The Inkling 2 engine's device path is
-/// Metal's (#693): with `metal_build`, `-ngl all` (or `-dev metal`) runs
+/// path on, as `frink run` does. The device path of the engines of
+/// [`frink_models::metal_only_engine_issue`] is Metal's: with `metal_build`, `-ngl all` (or `-dev metal`) runs
 /// it there; without, an explicit offload is refused, and `-dev` naming
 /// CUDA, ROCm or Vulkan is refused on every build. The engines of
 /// [`frink_models::is_host_only_arch`] have no device path at all (#538),
@@ -682,9 +689,9 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
         }
         return Ok(());
     }
-    if !frink_models::INKLING2_ARCHES.contains(&arch) {
+    let Some(issue) = frink_models::metal_only_engine_issue(arch) else {
         return Ok(());
-    }
+    };
     if offload
         && matches!(
             device,
@@ -693,7 +700,7 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
     {
         anyhow::bail!(
             "--device {}: the {arch} engine's device path is Metal only (no CUDA, ROCm or \
-             Vulkan path yet, #693); refusing rather than serving every layer on the host. \
+             Vulkan path yet, {issue}); refusing rather than serving every layer on the host. \
              Pass -ngl 0{}",
             device.map(OffloadDevice::as_str).unwrap_or_default(),
             if metal_build { " or -dev metal" } else { "" }
@@ -703,7 +710,7 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
     if !metal_build && (explicit_layers || explicit_metal) {
         anyhow::bail!(
             "--n-gpu-layers / --device: the {arch} engine's device path is Metal only (no \
-             CUDA or Vulkan path yet, #693), and this build has no Metal; refusing rather than \
+             CUDA or Vulkan path yet, {issue}), and this build has no Metal; refusing rather than \
              serving every layer on the host. Pass -ngl 0, or build with --features metal"
         );
     }

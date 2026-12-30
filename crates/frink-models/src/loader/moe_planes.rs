@@ -122,6 +122,51 @@ pub(super) fn try_build_moe_packed_q4_planes(
     ))
 }
 
+/// The planes a dedicated engine's Metal run indexes: the file's own when
+/// it maps them ([`try_build_moe_packed_q4_planes`]), and for a file kept
+/// in f32, whose tensors are loaded one by one, a copy of them side by
+/// side.
+#[cfg(feature = "metal")]
+pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Planes> {
+    fn f32_plane<'a>(
+        experts: impl Iterator<Item = &'a WeightMatrix>,
+    ) -> Option<(WeightBytes, usize, usize)> {
+        let (mut bytes, mut shape, mut n) = (Vec::new(), None, 0);
+        for m in experts {
+            let WeightMatrix::F32(t) = m else { return None };
+            if *shape.get_or_insert((t.shape[0], t.shape[1])) != (t.shape[0], t.shape[1]) {
+                return None;
+            }
+            bytes.extend(t.data.iter().flat_map(|v| v.to_le_bytes()));
+            n += 1;
+        }
+        let stride = bytes.len() / n.max(1);
+        Some((WeightBytes::Owned(bytes), shape?.0, stride))
+    }
+    if let Some(mapped) = try_build_moe_packed_q4_planes(experts) {
+        return Some(mapped);
+    }
+    let (gate, ffn, gate_stride) = f32_plane(experts.iter().map(|e| &e.gate))?;
+    let (up, up_rows, up_stride) = f32_plane(experts.iter().map(|e| &e.up))?;
+    let (down, hidden, down_stride) = f32_plane(experts.iter().map(|e| &e.down))?;
+    (up_rows == ffn).then(|| {
+        MoePackedQ4Planes::new(
+            gate,
+            up,
+            down,
+            gate_stride,
+            up_stride,
+            down_stride,
+            experts.len(),
+            ffn,
+            hidden,
+            "F32",
+            "F32",
+            "F32",
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

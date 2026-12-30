@@ -61,7 +61,7 @@ pub fn takes_batch(rows: usize) -> bool {
 /// Whether a batch of `rows` can be staged as `half`: only where every
 /// matmul over it is the GEMM, which rounds it to `half` in any case.
 pub(crate) fn stages_half(rows: usize) -> bool {
-    rows > ROWS_MAX
+    rows > ROWS_MAX && !crate::gpu::f32_tiles::on()
 }
 
 /// The kernel a batch of activation rows takes.
