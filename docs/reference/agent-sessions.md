@@ -97,7 +97,9 @@ a link that leaves it. There is no "always".
   static host has to be told to send that header**: a page cannot say it in its HTML.
 - A question is shown as plain text, each character in its own place, spaces included. The
   card shows its notes first. The part that does not fit scrolls, and **Yes** works once its
-  end has been in view, which is at once when all of it fits. Lines of a file that do not
+  end has been in view, which is at once when all of it fits. At another width, or when
+  folded lines are opened, that starts again. In a low window all of the card scrolls and
+  the buttons stay in sight. Lines of a file that do not
   change, and those past the first 400, are counted and one press away; of the latter it
   says how many are added and removed. They do not have to be opened for a yes.
 - A file is called new only when the server says that nothing is at its path.

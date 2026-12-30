@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-12-30
+
 ### Added
 
 - `--agent-dir DIR` on the server: it can run Claude Code (2.1.358) or pi (1.10.0) in a

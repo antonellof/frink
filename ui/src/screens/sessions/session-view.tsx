@@ -6,6 +6,7 @@ import { Notice, Skeleton } from "@/components/ui/feedback";
 import { agentsOffer, sayWhy, saySession, stopSession } from "@/lib/agent-sessions";
 import { heldTo, openAsks } from "@/lib/agent-transcript";
 import { useFollowing, useSessionFeed } from "@/lib/use-agents";
+import { cn } from "@/lib/utils";
 import { Conversation } from "@/screens/sessions/conversation";
 import { MessageBox } from "@/screens/sessions/message-box";
 import { QuestionCard } from "@/screens/sessions/question-card";
@@ -80,35 +81,37 @@ export function SessionView({ id, offer }: { id: string; offer: Offered }) {
         {state === "ended" || refused ? null : <StopButton key={atWork ? "turn" : "program"} id={id} atWork={atWork} />}
       </header>
 
-      <div
-        ref={box}
-        onScroll={(e) => {
-          const { scrollHeight, clientHeight, scrollTop } = e.currentTarget;
-          setAtEnd(scrollHeight - clientHeight - scrollTop < 40);
-        }}
-        className="relative min-h-0 flex-1 overflow-y-auto"
-      >
-        {begun ? (
-          <Conversation items={transcript.items} isRunning={state === "starting" || state === "working"} />
-        ) : refused ? null : (
-          <Skeleton className="mx-auto mt-4 h-40 max-w-3xl" />
-        )}
-      </div>
-
-      <div ref={foot} className="relative mx-auto w-full max-w-3xl shrink-0 space-y-2 px-3 pt-2 pb-3">
-        <p role="status" className="sr-only">
-          {waits ? "The agent asks a question and waits for your answer." : ""}
-        </p>
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={box}
+          onScroll={(e) => {
+            const { scrollHeight, clientHeight, scrollTop } = e.currentTarget;
+            setAtEnd(scrollHeight - clientHeight - scrollTop < 40);
+          }}
+          className="relative h-full overflow-y-auto"
+        >
+          {begun ? (
+            <Conversation items={transcript.items} isRunning={state === "starting" || state === "working"} />
+          ) : refused ? null : (
+            <Skeleton className="mx-auto mt-4 h-40 max-w-3xl" />
+          )}
+        </div>
         {atEnd ? null : (
           <Button
             size="iconSm"
             aria-label="To the end"
-            className="absolute -top-9 left-1/2 -translate-x-1/2 rounded-full shadow-pop"
+            className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-pop"
             onClick={toEnd}
           >
             <ArrowDown />
           </Button>
         )}
+      </div>
+
+      <div ref={foot} className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2 px-3 pt-2 pb-3">
+        <p role="status" className="sr-only">
+          {waits ? "The agent asks a question and waits for your answer." : ""}
+        </p>
         {refused ? <Notice tone="err">{trouble}</Notice> : null}
         {line === "lost" ? (
           <Notice tone="warn">The connection to the server was lost. Trying again. {trouble}</Notice>
@@ -126,27 +129,30 @@ export function SessionView({ id, offer }: { id: string; offer: Offered }) {
           />
         ) : null}
         {refused ? null : (
-          <MessageBox
-            label="Message to the agent"
-            placeholder={
-              waits
-                ? "It waits for your answer above"
-                : atWork
-                  ? "The agent is at work"
-                  : state === "ended"
-                    ? "Write to go on: the agent starts again"
-                    : "Write to the agent"
-            }
-            send="Send"
-            blocked={atWork ? "A message can be sent when the agent has finished its turn" : null}
-            onSend={async (text) => {
-              await saySession(id, text);
-              // Another page may have ended the line of this one meanwhile.
-              feed.connect();
-              void agentsOffer.look();
-              toEnd();
-            }}
-          />
+          // In a low window the question gets its room: nothing can be sent now.
+          <div className={cn("shrink-0", waits && "[@media(max-height:480px)]:not-focus-within:hidden")}>
+            <MessageBox
+              label="Message to the agent"
+              placeholder={
+                waits
+                  ? "It waits for your answer above"
+                  : atWork
+                    ? "The agent is at work"
+                    : state === "ended"
+                      ? "Write to go on: the agent starts again"
+                      : "Write to the agent"
+              }
+              send="Send"
+              blocked={atWork ? "A message can be sent when the agent has finished its turn" : null}
+              onSend={async (text) => {
+                await saySession(id, text);
+                // Another page may have ended the line of this one meanwhile.
+                feed.connect();
+                void agentsOffer.look();
+                toEnd();
+              }}
+            />
+          </div>
         )}
       </div>
     </div>
