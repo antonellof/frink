@@ -41,8 +41,8 @@
 //! "load hparams.n_layer_nextn before n_layer() calls"); re-measured
 //! at `604cc430` (#441), the loaders that create the blocks are the
 //! old sixteen plus `exaone4` (in `crate::models::exaone4`) and eight
-//! more: `bailingmoe3`, `dots3note` and `glm5-next` (refused by name for
-//! other things), `qwen4exp` (on its own engine), `clef` (deferred; `qwen35`'s
+//! more: `bailingmoe3` and `dots3note` (refused by name for other
+//! things), `glm5-next` and `qwen4exp` (on their own engines), `clef` (deferred; `qwen35`'s
 //! loader), `mistral4` (`deepseek2`'s loader, `models.h:1624-1631`),
 //! and the two that frink serves, `mellum` and `nemotron_h_moe`, whose
 //! MTP files frink refused before. `nemotron_h` shares

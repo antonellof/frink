@@ -124,6 +124,10 @@ pub fn delta_step(
 /// the state whose values are all zero never leaves zero, so the state
 /// here is `[n_v_heads][value_dim][head_dim]` and holds the rest.
 ///
+/// The decay is one a head, or one a head and KEY channel, when `g` is
+/// `[n_v_heads][head_dim]` (Kimi's delta attention: the op's `kda` case,
+/// `ops.cpp`, where `g`'s first dimension is the head's width).
+///
 /// `k`, `v` and `beta` gain a leading `[updates]`; `out` is
 /// `[n_v_heads][value_dim]`. Rounded as `ggml_gated_delta_net` rounds:
 /// its rows are independent, so each is decayed, corrected and read in
@@ -153,7 +157,11 @@ pub fn delta_product_step(
     assert_eq!(q.len(), n_k_heads * s);
     assert_eq!(k.len(), updates * n_k_heads * s);
     assert_eq!(v.len(), updates * n_v_heads * value_dim);
-    assert_eq!(g.len(), n_v_heads);
+    assert!(
+        [n_v_heads, n_v_heads * s].contains(&g.len()),
+        "a decay a head, or a head and key channel"
+    );
+    let decays = g.len() / n_v_heads;
     assert_eq!(beta.len(), updates * n_v_heads);
     assert_eq!(out.len(), n_v_heads * value_dim);
     assert!(n_k_heads > 0 && n_v_heads.is_multiple_of(n_k_heads), ":308");
@@ -165,9 +173,18 @@ pub fn delta_product_step(
     crate::par::chunks_mut2_by(state, out, value_dim * s, value_dim, 1, |h, st, oh| {
         let kh = map.k_head(h, n_k_heads, n_v_heads);
         let qh = &q[kh * s..(kh + 1) * s];
-        let decay = g[h].exp();
+        let g = &g[h * decays..(h + 1) * decays];
+        let by_channel: Vec<f32> = match g {
+            [_] => Vec::new(),
+            g => g.iter().map(|g| g.exp()).collect(),
+        };
+        let whole = g[0].exp();
         for ((j, row), o) in st.chunks_exact_mut(s).enumerate().zip(oh) {
-            row.iter_mut().for_each(|x| *x *= decay);
+            if decays == 1 {
+                row.iter_mut().for_each(|x| *x *= whole);
+            } else {
+                row.iter_mut().zip(&by_channel).for_each(|(x, d)| *x *= d);
+            }
             for u in 0..updates {
                 let kk = &k[(u * n_k_heads + kh) * s..][..s];
                 let want = v[(u * n_v_heads + h) * value_dim + j];
@@ -244,6 +261,46 @@ mod tests {
                     assert_eq!(read, 0.0, "a padded row holds nothing");
                 }
             }
+        }
+    }
+
+    /// One decay for a whole head is that decay in every key channel, and
+    /// two channels that decay apart are the KEY's: scaling channel `i` of
+    /// the state is scaling channel `i` of what a query reads it with.
+    #[test]
+    fn a_decay_per_channel_is_over_the_keys() {
+        let (heads, s) = (2usize, 4usize);
+        let dims = DeltaDims {
+            n_k_heads: heads,
+            n_v_heads: heads,
+            head_dim: s,
+            map: HeadMap::Tiled,
+        };
+        let wave =
+            |n: usize, f: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * f).sin()).collect() };
+        let start = wave(dims.state_len(), 0.91);
+        let (q, k, v) = (
+            wave(heads * s, 0.37),
+            wave(heads * s, 0.53),
+            wave(heads * s, 0.71),
+        );
+        let run = |g: &[f32], beta: &[f32], q: &[f32]| {
+            let (mut state, mut out) = (start.clone(), vec![0f32; heads * s]);
+            delta_step(dims, &mut state, q, &k, &v, g, beta, &mut out);
+            (state, out)
+        };
+        let beta = [0.3, 0.8];
+        let by_head = [-0.3f32, -0.05];
+        let spread: Vec<f32> = by_head.iter().flat_map(|&g| [g; 4]).collect();
+        assert_eq!(run(&by_head, &beta, &q), run(&spread, &beta, &q));
+
+        let apart = wave(heads * s, 1.7);
+        // Without an update the read is `S · (exp(g) * q)`.
+        let (_, got) = run(&apart, &[0.0; 2], &q);
+        let turned: Vec<f32> = q.iter().zip(&apart).map(|(q, g)| q * g.exp()).collect();
+        let (_, want) = run(&[0.0; 2], &[0.0; 2], &turned);
+        for (a, b) in got.iter().zip(&want) {
+            assert!((a - b).abs() < 1e-6, "{a} {b}");
         }
     }
 

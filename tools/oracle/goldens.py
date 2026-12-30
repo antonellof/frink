@@ -52,10 +52,21 @@ def long_prompt():
     return " ".join(str(3 + (i * 7919 + 13) % 45) for i in range(230))
 
 
+def aperiodic_prompt():
+    # `aperiodic_prompt()` in tests/common/engine_golden.rs. `long_prompt`
+    # repeats after 45 tokens.
+    out, x = [], 1
+    for _ in range(230):
+        x = (x * 1103515245 + 12345) % 2**31
+        out.append(str(3 + (x >> 16) % 45))
+    return " ".join(out)
+
+
 MACROS = {
     "@GRAPH": lambda: GRAPH_PROMPT,
     "@LLAMA4_LONG": llama4_long_prompt,
     "@LONG": long_prompt,
+    "@APERIODIC": aperiodic_prompt,
 }
 
 

@@ -169,6 +169,20 @@ async fn a_qwen4exp_gguf_is_served_with_the_engines_own_tokens() {
         .await;
 }
 
+/// A `glm5-next` GGUF likewise.
+///
+/// Sabotage: drop the `SelectedEngineKind::Glm5Next` branch in
+/// `model::load_gguf_file`.
+#[tokio::test]
+async fn a_glm5_next_gguf_is_served_with_the_engines_own_tokens() {
+    streams_and_serves_its_own_tokens(
+        "glm5_next_q8",
+        model::load_glm5_next_checkpoint,
+        Model::Glm5Next,
+    )
+    .await;
+}
+
 async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
     name: &str,
     load: impl Fn(&str, &frink_gguf::ShardedGguf, Option<u64>) -> anyhow::Result<model::EngineLoaded<E>>,

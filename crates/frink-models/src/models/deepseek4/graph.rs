@@ -6,7 +6,7 @@ use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::attend::Batch;
-use super::hc::{collapse, redistribute, reduce, HcSite, HC_MULT};
+use super::hc::{collapse, redistribute, reduce, HcParams, HcSite, HC_MULT};
 use super::select::Selections;
 use super::{Deepseek4Engine, Deepseek4State};
 use crate::models::inkling2::graph::f32_mul_mat;
@@ -32,7 +32,7 @@ pub(crate) fn mul_mat(w: &WeightMatrix, x: &[f32], n: usize) -> Vec<f32> {
 }
 
 /// One token's pre gates.
-type Pre = [f32; HC_MULT];
+pub(in crate::models) type Pre = [f32; HC_MULT];
 
 /// One sublayer inside its hyper-connection: the streams reduced, normed,
 /// run through `f`, and redistributed (`build_hc_pre`, `build_hc_post`).
@@ -40,17 +40,17 @@ type Pre = [f32; HC_MULT];
 /// The streams are reduced with this site's own pre gates, or where
 /// `lagged` holds the previous sublayer's, with those, leaving this one's
 /// there for the next.
-fn sublayer(
-    engine: &Deepseek4Engine,
+pub(in crate::models) fn sublayer(
+    hc: HcParams,
     site: &HcSite,
     norm: &[f32],
     streams: &mut [f32],
     lagged: Option<&mut Vec<Pre>>,
     f: impl FnOnce(&[f32]) -> Vec<f32>,
 ) {
-    let hp = &engine.hp;
-    let width = HC_MULT * hp.n_embd;
-    let gates = site.gates(streams, streams.len() / width, hp.hc);
+    let n_embd = norm.len();
+    let width = HC_MULT * n_embd;
+    let gates = site.gates(streams, streams.len() / width, hc);
     let own: Vec<Pre> = gates.iter().map(|g| g.pre).collect();
     let pre = match lagged {
         Some(previous) => std::mem::replace(previous, own),
@@ -59,12 +59,12 @@ fn sublayer(
     let cur: Vec<f32> = streams
         .chunks_exact(width)
         .zip(&pre)
-        .flat_map(|(s, pre)| rms_norm(&reduce(s, pre), norm, hp.rms_eps))
+        .flat_map(|(s, pre)| rms_norm(&reduce(s, pre), norm, hc.rms_eps))
         .collect();
     let out = f(&cur);
     for ((s, out), g) in streams
         .chunks_exact_mut(width)
-        .zip(out.chunks_exact(hp.n_embd))
+        .zip(out.chunks_exact(n_embd))
         .zip(&gates)
     {
         redistribute(s, out, g);
@@ -136,7 +136,7 @@ pub(super) fn forward(
             e.add(il, found, &mut streams, n, hp.rms_eps);
         }
         sublayer(
-            engine,
+            hp.hc,
             &layer.hc_attn,
             &layer.attn_norm,
             &mut streams,
@@ -154,12 +154,12 @@ pub(super) fn forward(
             },
         );
         sublayer(
-            engine,
+            hp.hc,
             &layer.hc_ffn,
             &layer.ffn_norm,
             &mut streams,
             lagged.as_mut(),
-            |cur| layer.moe.forward(hp, tokens, cur),
+            |cur| layer.moe.forward(tokens, cur),
         );
     }
     if !want_logits {

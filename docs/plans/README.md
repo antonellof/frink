@@ -31,6 +31,9 @@ become ADRs and the plan is deleted; git history is the archive
 - **[`qwen4exp.md`](qwen4exp.md)**, Qwen4 on its own engine (#1086): the
   graph, how it is held to libllama, its MTP block as a drafter, and the image
   step left.
+- **[`glm5-next.md`](glm5-next.md)**, GLM-5.3-Flash on its own engine
+  (#1100): the graph, how it is held to libllama, and the Metal, MTP and
+  image steps left.
 - **[`amd.md`](amd.md)**, ROCm on RDNA and CDNA, the Ryzen AI NPU spike,
   and Vulkan for every Radeon (#494).
 - **[`multimodal.md`](multimodal.md)**, image input through an mmproj

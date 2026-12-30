@@ -361,6 +361,7 @@ pub(crate) fn run_generation_emit(
                 None => on_engine!(m, m.bos_id),
             }
         }
+        Model::Glm5Next(m) => on_engine!(m, m.bos_id),
     };
 
     let mut full = chunks[0].concat();

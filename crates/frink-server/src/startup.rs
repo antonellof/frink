@@ -326,6 +326,16 @@ pub(crate) async fn run(
                 "resident"
             }
         ),
+        model::LoadedModel::Glm5Next(m) => tracing::info!(
+            "loaded GLM-5.3-Flash GGUF '{}' (tokenizer={}, experts {})",
+            m.name,
+            m.tokenizer.kind(),
+            if m.engine.expert_store().is_some() {
+                "streamed"
+            } else {
+                "resident"
+            }
+        ),
         // `model::load_encoder_checkpoint` has already logged the
         // dimensions, the pooling rule and which endpoint serves it.
         model::LoadedModel::Encoder(_) => {}
@@ -407,6 +417,11 @@ pub(crate) async fn run(
                  engine, which runs whole on Metal (-ngl all) or whole on the CPU (-ngl 0, #1086) and \
                  places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
                  experts' host memory on the CPU."
+            ),
+            model::LoadedModel::Glm5Next(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the GLM-5.3-Flash \
+                 engine, which runs on the host CPU only (#1100). Unset it; \
+                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
             ),
             model::LoadedModel::Encoder(_) => {
                 tracing::warn!(
@@ -531,6 +546,7 @@ pub(crate) async fn run(
                 | model::LoadedModel::Deepseek4(_)
                 | model::LoadedModel::Nemochonk(_)
                 | model::LoadedModel::Qwen4exp(_)
+                | model::LoadedModel::Glm5Next(_)
                 | model::LoadedModel::Encoder(_) => {
                     panic!(
                         "FRINK_KV_BYTE_BUDGET requires a GGUF decoder model \

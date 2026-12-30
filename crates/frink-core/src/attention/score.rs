@@ -126,6 +126,7 @@ mod tests {
         let mul_mat = AttnGraph::MulMat {
             n_tokens: 1,
             first_cell: 0,
+            packed_q: false,
         };
         type Kernel<'a> = Box<dyn Fn(&[f32], Score) -> Vec<f32> + 'a>;
         let kernels: [(&str, Kernel<'_>); 5] = [

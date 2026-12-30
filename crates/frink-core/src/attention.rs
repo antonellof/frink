@@ -306,9 +306,9 @@ pub fn causal_gqa_attention_row<'a>(
 /// (`s*scale + mv` in the one-chunk flash kernel, `soft_max_ext` off
 /// it), so the bias is NOT multiplied by the score scale. A key outside
 /// `window` is skipped whatever its bias says, and so is one whose bias
-/// is `-inf`. Inkling 2's relative attention and the indexer masks of NemoChonk
-/// and Qwen4 are the callers
-/// (`frink_models::models::{inkling2, nemochonk, qwen4exp}`).
+/// is `-inf`. Inkling 2's relative attention and the indexer masks of NemoChonk,
+/// Qwen4 and GLM-5.3-Flash are the callers
+/// (`frink_models::models::{inkling2, nemochonk, qwen4exp, glm5_next}`).
 ///
 /// `graph` picks the arithmetic, as `cparams.flash_attn` does upstream.
 #[allow(clippy::too_many_arguments)]
@@ -321,6 +321,7 @@ pub fn causal_gqa_attention_biased<'a>(
     head_dim: usize,
     seq_len: usize,
     window: Option<usize>,
+    score: Score,
     bias: &[f32],
     sinks: Option<&[f32]>,
     graph: AttnGraph,
@@ -344,7 +345,6 @@ pub fn causal_gqa_attention_biased<'a>(
         }
         None => 0,
     };
-    let scale = 1.0 / (head_dim as f32).sqrt();
     let group_size = (n_heads / n_kv_heads.max(1)).max(1);
     let mut out = vec![0f32; n_heads * head_dim];
     let rows = ContiguousRows {
@@ -357,8 +357,8 @@ pub fn causal_gqa_attention_biased<'a>(
     let head = HeadTerms {
         q,
         head_dim,
-        scale,
-        attn_softcap: None,
+        scale: score.kq_scale(head_dim),
+        attn_softcap: score.softcap,
         sinks,
         alibi: None,
         q_pos: seq_len as f32 - 1.0,

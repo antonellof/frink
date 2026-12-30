@@ -197,6 +197,7 @@ pub const CLAMP_BEFORE_SILU: &[(&str, &str)] = &[
         "src/llama-graph.cpp:2273,2692 at 752103e9 (own engine)",
     ),
     ("hy_v4", "src/llama-graph.cpp:2228 (refused: dedicated)"),
+    ("glm5-next", "src/llama-graph.cpp:2348,2779 (own engine)"),
     (
         "dflash",
         "src/llama-graph.cpp:1834,2228 when dsv4_hc_mult > 0 (deferred)",
