@@ -459,6 +459,27 @@ mod tests {
         assert!(t.decode_bytes(&[95]).is_empty() && t.decode_bytes(&[19]).is_empty());
     }
 
+    /// What a generated answer shows for a special, not only the prompt
+    /// echo (#1125): libllama's `llama_token_to_piece` at `447c7e64` on
+    /// this vocabulary. DeepSeek-V4 opens a tool call with `｜DSML｜`,
+    /// and GPT-NeoX indents with entries that are runs of spaces.
+    #[test]
+    fn a_generated_special_is_its_own_text_as_in_libllama() {
+        let f = fixture("bpe-specials-test-vocab.gguf");
+        let t = super::super::GgufBpeTokenizer::from_gguf(&f).unwrap();
+        for (id, text) in [
+            (256, "｜DSML｜"),
+            (257, "    "),
+            (258, "<｜end▁of▁sentence｜>"),
+            (259, "Ġ▁<0x41>"),
+            (32, " "),
+        ] {
+            assert_eq!(t.decode(&[id]), text, "id {id}");
+            assert_eq!(t.render(&[id]), text, "id {id}");
+        }
+        assert_eq!(t.decode(&[60, 256, 97, 62]), "<｜DSML｜a>");
+    }
+
     /// A special is its own text, never the normal piece decoding: a
     /// DeepSeek-style `<｜begin▁of▁sentence｜>` keeps its `▁` and its
     /// full-width bars, which the SPM unescape and the GPT-2 byte map

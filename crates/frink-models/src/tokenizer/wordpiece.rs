@@ -253,13 +253,12 @@ impl GgufWordPieceTokenizer {
     /// evidence that this tokenizer is right, which is why the tests
     /// that matter compare ids against llama.cpp instead.
     pub fn decode(&self, ids: &[u32]) -> String {
-        let mut out = String::new();
-        for id in self.special_tokens.rendered_ids(ids) {
+        let bytes = self.special_tokens.decode_with(ids, |id, out| {
             if let Some(token) = self.id_to_token.get(id as usize) {
-                out.push_str(&token.replace(PHANTOM_SPACE, " "));
+                out.extend(token.replace(PHANTOM_SPACE, " ").into_bytes());
             }
-        }
-        out
+        });
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 }
 

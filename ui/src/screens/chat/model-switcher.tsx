@@ -13,10 +13,11 @@ import {
 import { ModelIcon } from "@/components/model-icon";
 import { ModelLabel } from "@/components/model-label";
 import { Button } from "@/components/ui/button";
-import { fmtBytes } from "@/lib/format";
+import { fmtBytes, fmtDuration } from "@/lib/format";
 import { imageServerInfo, type ImageServer } from "@/lib/image-server";
 import { canChat, projectorFor } from "@/lib/model-files";
 import { marks, menuSections, onMarksChange } from "@/lib/model-marks";
+import { useSeconds } from "@/lib/use-seconds";
 import { cn } from "@/lib/utils";
 import { useModelsContext } from "@/screens/chat/use-models";
 
@@ -38,14 +39,20 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   rows.at(at < 0 && step < 0 ? -1 : (at + step) % rows.length)?.focus();
 }
 
+/** What a load says while it runs, since a large file takes a while. */
+function LoadingNote() {
+  const seconds = useSeconds();
+  return <>Loading… {seconds ? fmtDuration(seconds) : null}</>;
+}
+
 /**
  * Switch the served model without leaving the conversation.
  *
  * A window, not a menu on the button: the button is in the middle of a new
  * chat, and the list is taller than the room above it. It says that a swap
  * is for everyone the server answers. The button shows a spinner with the
- * target's name until the server has a verdict, also after the window is
- * closed (`use-models.ts`).
+ * target's name until the server has a verdict, and so does the row in the
+ * window, which stays open until the model is in (`use-models.ts`).
  */
 export function ModelSwitcher({
   active,
@@ -65,9 +72,6 @@ export function ModelSwitcher({
   onImage: (on: boolean) => void;
 }) {
   const { inventory, unsupported, loading, error, refresh, swap } = useModelsContext();
-  // Controlled, so that picking an entry closes the window: the
-  // button carries the spinner from there on, and an error re-opens
-  // nothing -- it is shown the next time it is opened.
   const [query, setQuery] = useState("");
   useEffect(() => {
     if (open) void refresh();
@@ -93,7 +97,7 @@ export function ModelSwitcher({
   const pick = (id: string) => {
     onImage(false);
     if (id === inventory?.active) setOpen(false);
-    else void swap(id, () => setOpen(false));
+    else void swap(id).then((loaded) => loaded && setOpen(false));
   };
 
   return (
@@ -103,7 +107,7 @@ export function ModelSwitcher({
           type="button"
           aria-label={`Model: ${loading ?? active ?? "none"}`}
           aria-busy={!!loading}
-          className="flex h-6 min-w-0 items-center gap-1.5 rounded-md bg-inset px-1.5 text-xs hover:bg-line-strong/60"
+          className="flex h-6 max-w-48 min-w-0 items-center gap-1.5 rounded-md bg-inset px-1.5 text-xs hover:bg-line-strong/60"
         >
           {loading ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin" />
@@ -114,7 +118,7 @@ export function ModelSwitcher({
               <Box className="size-3.5 shrink-0" aria-hidden />
             </ModelIcon>
           )}
-          <ModelLabel id={loading ?? ((imageOn ? imageModel || "Image server" : active) || "No model")} />
+          <ModelLabel short id={loading ?? ((imageOn ? imageModel || "Image server" : active) || "No model")} />
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -191,7 +195,7 @@ export function ModelSwitcher({
                             aria-current={isActive || undefined}
                             disabled={!!loading || isLoading}
                             onClick={() => pick(entry.id)}
-                            className={cn(ROW, isActive && "bg-inset")}
+                            className={cn(ROW, isActive && !loading && "bg-inset", isLoading && "bg-inset disabled:opacity-100")}
                           >
                             {isLoading ? (
                               <Loader2 className="size-4 shrink-0 animate-spin" />
@@ -204,11 +208,13 @@ export function ModelSwitcher({
                             <span className="min-w-0 flex-1">
                               <ModelLabel id={entry.id} className="text-sm" />
                               <span className="mt-0.5 block truncate text-xs text-faint">
-                                {isLoading
-                                  ? "loading…"
-                                  : [entry.quant, entry.arch, fmtBytes(entry.size_bytes)]
-                                      .filter(Boolean)
-                                      .join(" · ")}
+                                {isLoading ? (
+                                  <>
+                                    <LoadingNote /> · {fmtBytes(entry.size_bytes)}
+                                  </>
+                                ) : (
+                                  [entry.quant, entry.arch, fmtBytes(entry.size_bytes)].filter(Boolean).join(" · ")
+                                )}
                               </span>
                             </span>
                             {projectorFor(entry, files) ? (

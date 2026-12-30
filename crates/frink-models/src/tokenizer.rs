@@ -669,32 +669,22 @@ impl GgufBpeTokenizer {
     /// The raw bytes, before any UTF-8 decision is made about them.
     /// See [`GgufBpeTokenizer::decode`] and `frink_server::utf8_stream`.
     pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
-        match self.style {
-            BpeEncodingStyle::Gpt2 => {
-                let bytes: Vec<u8> = self
-                    .special_tokens
-                    .rendered_ids(ids)
-                    .filter_map(|id| self.id_to_token.get(id as usize))
-                    .flat_map(|token| token.chars())
-                    .filter_map(|c| self.unicode_to_byte.get(&c).copied())
-                    .collect();
-                bytes
+        self.special_tokens.decode_with(ids, |id, out| {
+            let Some(token) = self.id_to_token.get(id as usize) else {
+                return;
+            };
+            match self.style {
+                BpeEncodingStyle::Gpt2 => out.extend(
+                    token
+                        .chars()
+                        .filter_map(|c| self.unicode_to_byte.get(&c).copied()),
+                ),
+                BpeEncodingStyle::SpmWhitespace => match spm_byte_fallback_value(token) {
+                    Some(b) => out.push(b),
+                    None => out.extend(token.replace(SPM_SPACE, " ").into_bytes()),
+                },
             }
-            BpeEncodingStyle::SpmWhitespace => {
-                let mut bytes: Vec<u8> = Vec::new();
-                for id in self.special_tokens.rendered_ids(ids) {
-                    let Some(token) = self.id_to_token.get(id as usize) else {
-                        continue;
-                    };
-                    if let Some(b) = spm_byte_fallback_value(token) {
-                        bytes.push(b);
-                    } else {
-                        bytes.extend(token.replace(SPM_SPACE, " ").into_bytes());
-                    }
-                }
-                bytes
-            }
-        }
+        })
     }
 }
 
@@ -1079,18 +1069,15 @@ impl GgufSpmTokenizer {
         // on its own. Found and fixed via real-world testing (a real
         // downloaded checkpoint's generated text was printing literal
         // "<0x0A>" instead of a newline).
-        let mut bytes: Vec<u8> = Vec::new();
-        for id in self.special_tokens.rendered_ids(ids) {
+        self.special_tokens.decode_with(ids, |id, out| {
             let Some(token) = self.vocab.token(id) else {
-                continue;
+                return;
             };
-            if let Some(b) = Self::byte_fallback_value(token) {
-                bytes.push(b);
-            } else {
-                bytes.extend(token.replace('\u{2581}', " ").into_bytes());
+            match Self::byte_fallback_value(token) {
+                Some(b) => out.push(b),
+                None => out.extend(token.replace('\u{2581}', " ").into_bytes()),
             }
-        }
-        bytes
+        })
     }
 
     /// llama.cpp's `llama_detokenize(remove_special = false,

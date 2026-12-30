@@ -371,15 +371,13 @@ impl GgufUnigramTokenizer {
     /// (`token_to_byte`), and an UNUSED or UNDEFINED one as nothing
     /// (`SpecialTokenTable::renders_nothing`).
     pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for id in self.special_tokens.rendered_ids(ids) {
+        self.special_tokens.decode_with(ids, |id, out| {
             if let Some(&byte) = self.byte_values.get(&id) {
                 out.push(byte);
             } else if let Some(token) = self.vocab.token(id) {
                 out.extend_from_slice(token.replace('\u{2581}', " ").as_bytes());
             }
-        }
-        out
+        })
     }
 
     /// llama.cpp's `llama_detokenize(remove_special = false,
