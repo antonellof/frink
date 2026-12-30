@@ -172,6 +172,11 @@ fn synthetic_dense_deepseek2_with(
         ));
         if q_form != QForm::Direct {
             tensors.push(f32_tensor(
+                &format!("blk.{l}.attn_q_a_norm.weight"),
+                vec![q_lora as u64],
+                vec![1.0; q_lora],
+            ));
+            tensors.push(f32_tensor(
                 &format!("blk.{l}.attn_q_a.weight"),
                 vec![q_lora as u64, h as u64],
                 vec![0.01; h * q_lora],
@@ -189,6 +194,11 @@ fn synthetic_dense_deepseek2_with(
                 vec![0.01; h * n_heads * q_head],
             ));
         }
+        tensors.push(f32_tensor(
+            &format!("blk.{l}.attn_kv_a_norm.weight"),
+            vec![kv_lora as u64],
+            vec![1.0; kv_lora],
+        ));
         tensors.push(f32_tensor(
             &format!("blk.{l}.attn_kv_a_mqa.weight"),
             vec![(kv_lora + qk_rope) as u64, h as u64],
@@ -354,7 +364,7 @@ fn rope_scaling_is_yarn_with_an_original_context_or_nothing() {
     );
     let served = synthetic_dense_deepseek2_with(2, 0, QForm::LowRank, Some("none"));
     let engine = load_and_forward(&served, "scaling_none");
-    assert!(engine.yarn.is_none());
+    assert!(engine.pe_scaling.is_none());
 }
 
 #[test]
@@ -408,6 +418,16 @@ fn push_mla_attn_tensors(
         &format!("blk.{l}.attn_q_b.weight"),
         vec![(n_heads * q_head) as u64, q_lora as u64],
         vec![0.01; q_lora * n_heads * q_head],
+    ));
+    tensors.push(f32_tensor(
+        &format!("blk.{l}.attn_q_a_norm.weight"),
+        vec![q_lora as u64],
+        vec![1.0; q_lora],
+    ));
+    tensors.push(f32_tensor(
+        &format!("blk.{l}.attn_kv_a_norm.weight"),
+        vec![kv_lora as u64],
+        vec![1.0; kv_lora],
     ));
     tensors.push(f32_tensor(
         &format!("blk.{l}.attn_kv_a_mqa.weight"),
@@ -700,4 +720,22 @@ fn the_group_keys_reach_the_router() {
     assert_eq!((hp.n_expert_groups, hp.n_group_used), (3, 1));
     let moe = load_mla_engine(&file).unwrap().moe.unwrap();
     assert_eq!((moe.n_expert_groups, moe.n_group_used), (3, 1));
+}
+
+/// `create_tensor`'s shapes: `attn_kv_b` is sliced by the head widths and
+/// `attn_kv_a_norm` divides the compressed KV channel by channel, so one
+/// of another size is refused rather than read out of step.
+#[test]
+fn a_projection_or_norm_of_another_width_is_refused() {
+    let m = WeightMatrix::F32(frink_core::tensor::Tensor::new(vec![0.0; 6], vec![2, 3]));
+    assert!(check_shape("blk.0.attn_kv_b.weight", &m, 2, 3).is_ok());
+    let err = check_shape("blk.0.attn_kv_b.weight", &m, 3, 2).unwrap_err();
+    assert!(err.to_string().contains("2x3"), "{err}");
+
+    let name = "blk.0.attn_kv_a_norm.weight";
+    let file =
+        crate::test_source::StubSource::with_tensors(&[]).with_f32_tensor(name, &[2], &[1.0; 2]);
+    assert_eq!(load_norm(&file, name.into(), 2).unwrap(), [1.0; 2]);
+    assert!(load_norm(&file, name.into(), 3).is_err());
+    assert!(load_norm(&file, "blk.1.attn_kv_a_norm.weight".into(), 2).is_err());
 }

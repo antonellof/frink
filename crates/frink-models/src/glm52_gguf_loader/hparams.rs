@@ -281,7 +281,7 @@ pub fn read_glm52_hparams(
     if let Some(_yarn) = crate::mla_yarn::resolve_mla_yarn(
         file,
         &arch,
-        crate::mla_yarn::YarnLogMul::NotRead,
+        Some(crate::mla_yarn::YarnLogMul::NotRead),
         qk_rope_head_dim,
         k_mla,
         rope_theta,

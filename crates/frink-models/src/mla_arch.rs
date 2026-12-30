@@ -1,5 +1,5 @@
 //! **THE MLA ENGINE'S PER-ARCHITECTURE DECISIONS** -- one table for the
-//! three places `deepseek2`, `mistral4` and `plm` differ in what
+//! places `deepseek2`, `mistral4`, `plm` and `minicpm3` differ in what
 //! `mla_gguf_loader` builds, so the loader reads a row instead of
 //! restating an `if arch ==` chain at each site.
 //!
@@ -16,11 +16,15 @@
 //! `build_arch_graph` line; its hparams and tensors are `deepseek2`'s),
 //! so it is `deepseek2`'s row under a second name.
 //!
+//! `minicpm3` (`crate::models::minicpm3`) is `deepseek2`'s low-rank Q
+//! with no lite rule, SwiGLU, literal multipliers, LongRoPE's factor pair
+//! (`crate::mla_longrope`) and the NEOX layout.
+//!
 //! What does NOT differ and so is not a column: `attn_kv_a_mqa` /
 //! `attn_kv_a_norm` / `attn_kv_b` / `attn_output` and the attention
 //! graph between them (`plm.cpp:84-166` is `deepseek2.cpp`'s naive
-//! branch line for line), NORM RoPE on the `pe` slices
-//! (`llama-model.cpp:2588-2592` lists both), `kq_scale =
+//! branch line for line), the rotation of the `pe` slices (in
+//! the catalog row's layout, NORM for all but `minicpm3`), `kq_scale =
 //! 1/sqrt(n_embd_head_k)` with no YaRN term (`plm.cpp:50`;
 //! `deepseek2.cpp:312-319` has one, which is why a scaled `deepseek2`
 //! is refused in the loader).
@@ -41,6 +45,7 @@
 use frink_moe::GluAct;
 
 use crate::mla_yarn::YarnLogMul;
+use crate::scalar_multipliers::MultiplierDefaults;
 
 /// How the row projects Q; the type it produces is
 /// `crate::mla_q_proj::MlaQProj`.
@@ -52,6 +57,9 @@ pub enum QProjRule {
     LoraUnlessLite,
     /// Always direct; the key is never read (`plm.cpp:32`).
     Direct,
+    /// `attention.q_lora_rank` is REQUIRED and Q always low-rank, whatever
+    /// the layer count (`minicpm3.cpp:5,35-37`).
+    Lora,
 }
 
 /// One architecture the MLA engine serves. Its LM head is the
@@ -68,7 +76,13 @@ pub struct MlaArch {
     pub dense_act: GluAct,
     /// Whether the loader reads `yarn_log_multiplier`, and whether
     /// the DeepSeek-V2 `mscale` rule applies (`crate::mla_yarn`).
-    pub yarn_log_mul: YarnLogMul,
+    /// `None` refuses YaRN for the row.
+    pub yarn: Option<YarnLogMul>,
+    /// The literals the graph scales the embedding, each branch and the
+    /// normed stream by, with no key to override them
+    /// (`minicpm3.cpp:65-67`); [`MultiplierDefaults::FromFileOnly`], no
+    /// literal, where it has no such scale.
+    pub multipliers: MultiplierDefaults,
     /// Where the row's decisions are read from.
     pub lines: &'static str,
 }
@@ -79,9 +93,10 @@ pub const MLA_ENGINE_ARCHS: &[MlaArch] = &[
         name: "deepseek2",
         q_proj: QProjRule::LoraUnlessLite,
         dense_act: GluAct::Swiglu,
-        yarn_log_mul: YarnLogMul::Read {
+        yarn: Some(YarnLogMul::Read {
             deepseek2_mscale_rule: true,
-        },
+        }),
+        multipliers: MultiplierDefaults::FromFileOnly,
         lines: "src/models/deepseek2.cpp:8,11-13,34-37,92-96,104-115,129-131",
     },
     MlaArch {
@@ -90,18 +105,21 @@ pub const MLA_ENGINE_ARCHS: &[MlaArch] = &[
         dense_act: GluAct::Swiglu,
         // The key is read through deepseek2's loader, but
         // `llama-context.cpp:210` tests `LLM_ARCH_DEEPSEEK2`.
-        yarn_log_mul: YarnLogMul::Read {
+        yarn: Some(YarnLogMul::Read {
             deepseek2_mscale_rule: false,
-        },
+        }),
+        multipliers: MultiplierDefaults::FromFileOnly,
         lines: "src/models/mistral4.cpp (deepseek2's loader and graph)",
     },
     MlaArch {
         name: "plm",
         q_proj: QProjRule::Direct,
         dense_act: GluAct::ReluSqr,
-        yarn_log_mul: YarnLogMul::NotRead,
+        yarn: Some(YarnLogMul::NotRead),
+        multipliers: MultiplierDefaults::FromFileOnly,
         lines: "src/models/plm.cpp:23-24,32,39-40,181-187",
     },
+    crate::models::minicpm3::MLA,
 ];
 
 /// The row for an architecture, or `None` for one this engine does not
@@ -175,16 +193,16 @@ mod tests {
         // The one column that differs, and why: the loader is shared,
         // the arch test in llama-context.cpp is not.
         assert!(matches!(
-            ds.yarn_log_mul,
-            YarnLogMul::Read {
+            ds.yarn,
+            Some(YarnLogMul::Read {
                 deepseek2_mscale_rule: true
-            }
+            })
         ));
         assert!(matches!(
-            m4.yarn_log_mul,
-            YarnLogMul::Read {
+            m4.yarn,
+            Some(YarnLogMul::Read {
                 deepseek2_mscale_rule: false
-            }
+            })
         ));
         assert!(matches!(
             (ds.dense_act, m4.dense_act),

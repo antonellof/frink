@@ -486,7 +486,7 @@ fn yarn_matches_llama_cpp_in_both_generations_and_both_forms() {
         (YARN_LEGACY, &DEEPSEEK2_YARN_LEGACY_GOLDEN),
     ] {
         let engine = load(name).unwrap_or_else(|e| panic!("{name} loads: {e}"));
-        let yarn = engine.yarn.as_ref().expect("the file declares YaRN");
+        let yarn = engine.pe_scaling.as_ref().expect("the file declares YaRN");
         assert_eq!(
             yarn.freq_factors.len(),
             2,
@@ -505,8 +505,8 @@ fn yarn_matches_llama_cpp_in_both_generations_and_both_forms() {
     }
     // The two generations differ in `kq_scale` alone (`mscale^2`,
     // `mscale = 1 + 0.1 * L * ln 4`), and the numbers say so.
-    let v2 = load(YARN_V2).unwrap().yarn.unwrap();
-    let v3 = load(YARN_V3).unwrap().yarn.unwrap();
+    let v2 = load(YARN_V2).unwrap().pe_scaling.unwrap();
+    let v3 = load(YARN_V3).unwrap().pe_scaling.unwrap();
     assert_eq!(v2.freq_factors, v3.freq_factors);
     let l2 = 0.707f32;
     let expect2 = (1.0 + 0.1 * l2 * 4f32.ln()).powi(2) / 12f32.sqrt();
@@ -535,22 +535,22 @@ fn each_yarn_piece_is_visible_in_the_logits() {
         GRAPH_TOL,
         "baseline",
     );
-    let yarn = engine.yarn.clone().unwrap();
+    let yarn = engine.pe_scaling.clone().unwrap();
 
-    engine.yarn.as_mut().unwrap().freq_factors = vec![1.0; 2];
+    engine.pe_scaling.as_mut().unwrap().freq_factors = vec![1.0; 2];
     let worst = worst_vs(&decode(&engine), &DEEPSEEK2_YARN_V2_GOLDEN);
     assert!(worst > 1e-4, "frequency rewrite not seen: {worst}");
-    engine.yarn = Some(yarn.clone());
+    engine.pe_scaling = Some(yarn.clone());
 
-    engine.yarn.as_mut().unwrap().kq_scale = 1.0 / 12f32.sqrt();
+    engine.pe_scaling.as_mut().unwrap().kq_scale = 1.0 / 12f32.sqrt();
     let worst = worst_vs(&decode(&engine), &DEEPSEEK2_YARN_V2_GOLDEN);
     assert!(worst > 1e-4, "kq_scale not seen: {worst}");
-    engine.yarn = Some(yarn.clone());
+    engine.pe_scaling = Some(yarn.clone());
 
-    engine.yarn = None;
+    engine.pe_scaling = None;
     let worst = worst_vs(&decode(&engine), &DEEPSEEK2_YARN_V2_GOLDEN);
     assert!(worst > 1e-3, "YaRN dropped entirely not seen: {worst}");
-    engine.yarn = Some(yarn);
+    engine.pe_scaling = Some(yarn);
     assert_close(
         &decode(&engine),
         &DEEPSEEK2_YARN_V2_GOLDEN,

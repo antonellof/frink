@@ -137,7 +137,18 @@ pub struct MoeFacts {
     /// one, and nothing reads the key, so it is dead here too). `None`:
     /// the key, else the tensor probe.
     pub shared_expert_count_literal: Option<(usize, &'static str)>,
+    /// `moe_interleave`: the lines where the graph runs a layer dense
+    /// because the FILE has no `ffn_gate_inp` for it, with no key involved
+    /// (`jamba`, `hy_v3`). `None`: every layer past the dense lead routes.
+    pub dense_by_router_absence: Option<&'static str>,
+    /// The selection bias's name after `blk.N.`. `exp_probs_b.bias`
+    /// everywhere but `hy_v3`, which creates it with no suffix
+    /// (`hy-v3.cpp:59`).
+    pub selection_bias_tensor: &'static str,
 }
+
+/// [`MoeFacts::selection_bias_tensor`] of every graph but `hy_v3`.
+pub const SELECTION_BIAS: &str = "exp_probs_b.bias";
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +627,8 @@ impl ArchFacts {
             per_layer_expert_width: None,
             expert_norms: None,
             shared_expert_count_literal: None,
+            dense_by_router_absence: None,
+            selection_bias_tensor: SELECTION_BIAS,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -759,6 +772,9 @@ impl ArchFacts {
                 per_layer_expert_width: None,
                 expert_norms: None,
                 shared_expert_count_literal: None,
+                // No table: `jamba` and `hy_v3` are in `crate::models`.
+                dense_by_router_absence: None,
+                selection_bias_tensor: SELECTION_BIAS,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),

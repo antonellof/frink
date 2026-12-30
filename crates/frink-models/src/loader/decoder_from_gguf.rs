@@ -438,7 +438,11 @@ impl Decoder {
             let is_dense_layer = config.layer_is_dense(l)
                 || config.moe.n_experts <= 1
                 || shape.ffn_dim == 0
-                || crate::moe_interleave::dense_by_router_absence(&arch, file, l);
+                || crate::moe_interleave::dense_by_router_absence(
+                    facts.moe.dense_by_router_absence,
+                    file,
+                    l,
+                );
             // The ungated experts (`nemotron-h.cpp:82-86,209-215`: a null
             // gate into `build_moe_ffn`, `LLM_FFN_RELU_SQR`) are spelled
             // the way the dense ungated FFN is (`load_dense_expert`): the
@@ -639,17 +643,18 @@ impl Decoder {
             // Optional: only the DeepSeek-V3-lineage MoE recipes carry
             // it, and this same generic loader serves OLMoE / Qwen2-MoE /
             // Mixtral, which do not.
+            let bias_name = format!("blk.{l}.{}", facts.moe.selection_bias_tensor);
             let exp_probs_bias = if is_dense_layer {
                 None
             } else {
-                load_f32_vec_optional(file, &format!("blk.{l}.exp_probs_b.bias"))?
+                load_f32_vec_optional(file, &bias_name)?
             };
             if let Some(bias) = &exp_probs_bias {
                 if bias.len() != config.moe.n_experts {
                     return Err(LoadError::UnsupportedFeature(
                         arch.clone(),
                         format!(
-                            "blk.{l}.exp_probs_b.bias has {} entries but the model has {} experts",
+                            "{bias_name} has {} entries but the model has {} experts",
                             bias.len(),
                             config.moe.n_experts
                         ),
@@ -665,7 +670,7 @@ impl Decoder {
                     return Err(LoadError::UnsupportedFeature(
                         arch.clone(),
                         format!(
-                            "blk.{l}.exp_probs_b.bias together with expert groups \
+                            "{bias_name} together with expert groups \
                              ({:?}): llama.cpp masks the biased scores per group \
                              before a global top-k, which is not the per-group \
                              top-k frink implements",

@@ -266,8 +266,10 @@ pub fn run() {
             .count();
         // So does a routed layer between two dense ones (`llama4`'s
         // `interleave_moe_layer_step` of 2): a run per stretch of dense
-        // layers, and the first one is already counted.
-        let dense = |li: usize| d.config.layer_is_dense(li);
+        // layers, and the first one is already counted. Asked of the layer
+        // and not of the config, which does not know the layers that are
+        // dense for want of a router (`hy_v3`).
+        let dense = |li: usize| d.layers[li].moe.n_experts() <= 1;
         let dense_runs = (0..d.layers.len())
             .filter(|&li| dense(li) && (li == 0 || !dense(li - 1)))
             .count();

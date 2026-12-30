@@ -28,7 +28,7 @@ routing are written in Rust, with no C or C++ engine underneath.
 Commands and flags are the same as in llama.cpp, the reference it is
 tested against.
 
-- **Models.** 117 architectures run with a logit comparison against the
+- **Models.** 118 architectures run with a logit comparison against the
   reference implementation, dense and mixture-of-experts. Any other is
   refused with an error that names what is missing.
 - **Quantization.** K-quants, the IQ types, MXFP4, F16 and BF16.
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/antonellof/frink/main/scripts/insta
 
 This installs `frink` and `frink-server` into `~/.local/bin`, for macOS
 arm64 (Metal) and Linux x86_64 (CPU). `FRINK_INSTALL_DIR` changes the
-folder and `FRINK_VERSION=v0.91.0` pins a version.
+folder and `FRINK_VERSION=v0.92.0` pins a version.
 
 With Cargo, choose the backend as a feature: `metal`, `cuda`, or none
 for the CPU.
@@ -125,7 +125,7 @@ engine to Rust programs. The `frink` crate on crates.io is unrelated.
 
 ```toml
 [dependencies]
-frink-inference = "0.91"
+frink-inference = "0.92"
 ```
 
 ```rust,no_run

@@ -230,6 +230,13 @@ fixtures/decode_steps/k2_horizon.txt decode REF_DECODE_STEPS=32 $F/k2_horizon_ti
 minicpm5_moe_graphs.rs:MINICPM5_GOLDEN logits $F/minicpm5_moe_tiny.gguf @GRAPH
 minicpm5_moe_graphs.rs:MINICPM5_SOFTMAX_GOLDEN logits $F/minicpm5_moe_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm5_moe.txt decode REF_DECODE_STEPS=32 $F/minicpm5_moe_tiny.gguf @GRAPH
+hy_v3_graphs.rs:HY_V3_GOLDEN logits $F/hy_v3_tiny.gguf @GRAPH
+hy_v3_graphs.rs:HY_V3_SOFTMAX_GOLDEN logits $F/hy_v3_softmax_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v3.txt decode REF_DECODE_STEPS=32 $F/hy_v3_tiny.gguf @GRAPH
+fixtures/decode_steps/minicpm3.txt decode REF_DECODE_STEPS=32 $F/minicpm3_tiny.gguf @GRAPH
+fixtures/decode_steps/minicpm3_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/minicpm3_tiny.gguf @GRAPH
+fixtures/decode_steps/minicpm3_plain.txt decode REF_DECODE_STEPS=32 $F/minicpm3_plain_tiny.gguf @GRAPH
+fixtures/decode_steps/minicpm3_q8_metal.txt metal REF_NGL=99 REF_DECODE_STEPS=32 $F/minicpm3_q8_tiny.gguf @GRAPH
 ricursive_graphs.rs:RICURSIVE_GOLDEN logits $F/ricursive_tiny.gguf @GRAPH
 ricursive_graphs.rs:RICURSIVE_PLAIN_GOLDEN logits $F/ricursive_plain_tiny.gguf @GRAPH
 fixtures/decode_steps/ricursive.txt decode REF_DECODE_STEPS=32 $F/ricursive_tiny.gguf @GRAPH

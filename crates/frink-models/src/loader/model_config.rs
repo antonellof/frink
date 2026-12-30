@@ -395,7 +395,14 @@ impl ModelConfig {
             None => None,
         };
         let first_moe_layer = (n_dense_leading_layers..n_layers)
-            .find(|&il| !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step)))
+            .find(|&il| {
+                !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step))
+                    && !crate::moe_interleave::dense_by_router_absence(
+                        facts.moe.dense_by_router_absence,
+                        file,
+                        il,
+                    )
+            })
             .unwrap_or(n_layers.saturating_sub(1));
         let shexp_probe = format!("blk.{first_moe_layer}.ffn_gate_shexp.weight");
         let n_shared_experts = match (

@@ -128,12 +128,13 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `qwen35moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen3next` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `clover_moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
+| `hy_v3` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `minicpm3` | TextGeneration | Mla | KvMla | dedicated |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `gemma4` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `gemma4-assistant` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `phi4` | TextGeneration | PhiFamily | KvGqa | generic-gqa |
 | `minimax-m3` | TextGeneration | Dedicated | KvGqa | dedicated |
-| `minicpm3` | TextGeneration | Mla | KvMla | dedicated |
 | `deepseek2` | TextGeneration | Mla | KvMla | dedicated |
 | `plm` | TextGeneration | Mla | KvMla | dedicated |
 | `deepseek32` | TextGeneration | Mla | KvDsa | dedicated |
@@ -196,7 +197,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `chameleon` | DeferredMultimodal | StandardGqa | None | deferred |
 | `hunyuan_vl` | DeferredMultimodal | StandardGqa | None | deferred |
 | `paddleocr` | DeferredMultimodal | StandardGqa | None | deferred |
-| `hy_v3` | DeferredMultimodal | StandardGqa | None | deferred |
 | `deepseek2-ocr` | DeferredMultimodal | StandardGqa | None | deferred |
 | `dream` | DeferredDiffusion | StandardGqa | None | deferred |
 | `llada` | DeferredDiffusion | StandardGqa | None | deferred |

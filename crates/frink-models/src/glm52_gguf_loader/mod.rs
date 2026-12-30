@@ -252,6 +252,8 @@ pub fn glm52_mla_config(hp: &Glm52GgufHparams) -> Glm52MlaConfig {
         v_head_dim: hp.v_head_dim,
         rope: crate::config::MlaRopeConfig {
             theta: hp.rope_theta,
+            // `llama_model_rope_type`'s GLM_DSA row.
+            layout: crate::config::RopeLayout::Norm,
         },
     }
 }

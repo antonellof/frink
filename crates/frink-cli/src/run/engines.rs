@@ -209,7 +209,8 @@ fn run_engine<E: Engine>(
         tokenizer.kind()
     );
     let load_t = Instant::now();
-    let engine = load(path, &args)?;
+    let mut engine = load(path, &args)?;
+    engine.apply_runtime_context(ctx_size);
     eprintln!("frink: loaded in {:.2}s", load_t.elapsed().as_secs_f64());
 
     let (tokens, with_images) =

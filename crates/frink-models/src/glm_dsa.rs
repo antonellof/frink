@@ -281,13 +281,13 @@ pub fn glm52_attn_forward_token(
     let mut query = weights.q_b_proj.apply(&qr); // [n_heads*q_head_dim], nope first then rope
     for h in 0..cfg.num_heads {
         let q_rot_h = &mut query[h * q_head_dim + cfg.qk_nope_head_dim..(h + 1) * q_head_dim];
-        apply_rope_interleaved(q_rot_h, pos, cfg.rope.theta);
+        crate::mla::rotate_pe(q_rot_h, pos, &cfg.rope, None);
     }
 
     let kv_cmpr_pe = weights.kv_a_proj_with_mqa.apply(hidden);
     let (kv_cmpr_raw, k_pe_raw) = kv_cmpr_pe.split_at(cfg.kv_lora_rank);
     let mut k_pe = k_pe_raw.to_vec();
-    apply_rope_interleaved(&mut k_pe, pos, cfg.rope.theta);
+    crate::mla::rotate_pe(&mut k_pe, pos, &cfg.rope, None);
     let kv_cmpr = rms_norm(kv_cmpr_raw, &weights.kv_a_layernorm, rms_norm_eps);
 
     let mut key_step = vec![0f32; cfg.num_heads * q_head_dim];
@@ -691,7 +691,10 @@ mod tests {
             qk_nope_head_dim: QK_NOPE_HEAD_DIM,
             qk_rope_head_dim: QK_ROPE_HEAD_DIM,
             v_head_dim: V_HEAD_DIM,
-            rope: MlaRopeConfig { theta: ROPE_THETA },
+            rope: MlaRopeConfig {
+                theta: ROPE_THETA,
+                layout: crate::config::RopeLayout::Norm,
+            },
         }
     }
 

@@ -38,10 +38,10 @@ supported stops at load with the reason.
 | Ai2 | OLMo, OLMo 2, Olmo 3, OLMoE | `olmo`, `olmo2`, `olmoe` |
 | Hugging Face | SmolLM2, SmolLM3 | `llama`, `smollm3` |
 | MiniMax | Text-01, M1, M2 | `minimax-01`, `minimax-m2` |
-| OpenBMB | MiniCPM, MiniCPM5, MiniCPM5 MoE | `minicpm`, `llama`, `minicpm5_moe` |
+| OpenBMB | MiniCPM, MiniCPM3, MiniCPM5, MiniCPM5 MoE | `minicpm`, `minicpm3`, `llama`, `minicpm5_moe` |
 | LG | EXAONE 3, EXAONE 4, EXAONE-MoE | `exaone`, `exaone4`, `exaone-moe` |
 | Baidu | ERNIE 4.5 | `ernie4_5`, `ernie4_5-moe` |
-| Tencent | Hunyuan | `hunyuan-dense`, `hunyuan-moe` |
+| Tencent | Hunyuan, HY V3 | `hunyuan-dense`, `hunyuan-moe`, `hy_v3` |
 | ByteDance | Seed-OSS | `seed_oss` |
 | Ant Group | Ling | `bailingmoe`, `bailingmoe2` |
 | TII | Falcon, Falcon-H1, FalconMamba | `falcon`, `falcon-h1`, `mamba` |

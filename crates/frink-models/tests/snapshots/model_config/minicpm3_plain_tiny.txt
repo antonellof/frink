@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/minicpm3_plain_tiny.gguf
+config: REFUSED: architecture 'minicpm3' cannot use the generic Decoder: MiniCPM3 is an MLA model (src/models/minicpm3.cpp:5-6,35-42) and needs the MLA engine, not generic GQA
