@@ -53,6 +53,7 @@ pub(crate) fn generate_engine<T: TextTokenizer>(
     bos_id: Option<usize>,
     prompt: crate::prompt_input::Prompt<'_>,
     params: &GenerationParams,
+    ceiling: Option<&crate::budget::ContextCeiling>,
     mut emit: impl FnMut(&str),
     // A `Vec` for the same reason `generate` returns one: two shapes
     // for "what this request produced" is one more chance for a caller
@@ -71,6 +72,17 @@ pub(crate) fn generate_engine<T: TextTokenizer>(
             vocab_size,
         });
     }
+
+    // The same answer `generate` gives: a prompt with no room left is
+    // refused before it is read, and `max_tokens` is what is left.
+    let max_tokens = match ceiling {
+        Some(ceiling) => ceiling.fit(prompt_tokens, params.max_tokens)?,
+        None => params.max_tokens,
+    };
+    let params = &GenerationParams {
+        max_tokens,
+        ..params.clone()
+    };
 
     let prefill_start = std::time::Instant::now();
     let progress = |done| {

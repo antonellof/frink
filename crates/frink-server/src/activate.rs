@@ -109,7 +109,7 @@ pub(crate) fn activate_loaded_model(
     draft: Option<&server_draft::ServerDraft>,
     mmproj: Option<Arc<media::ImageEncoder>>,
 ) -> Activated {
-    match loaded {
+    let (loaded, batcher, ceiling) = match loaded {
         model::LoadedModel::Gguf(g) => {
             let decoder = Arc::new(g.decoder);
             let tokenizer = Arc::new(g.tokenizer);
@@ -166,8 +166,8 @@ pub(crate) fn activate_loaded_model(
             None,
         ),
         // The dedicated engines serve one request at a time, each from a
-        // fresh state: no batcher to share decode steps with, and no
-        // ceiling, because their KV is not the `Decoder`'s shape.
+        // fresh state: no batcher to share decode steps with. Their
+        // ceiling is one for all of them, below.
         model::LoadedModel::Mla(m) => (Loaded::Generative(Arc::new(Model::Mla(m))), None, None),
         model::LoadedModel::Gemma4(m) => {
             (Loaded::Generative(Arc::new(Model::Gemma4(m))), None, None)
@@ -203,7 +203,15 @@ pub(crate) fn activate_loaded_model(
         // KV cache to price a context against. Handing it either would
         // be pricing a cost it does not have.
         model::LoadedModel::Encoder(e) => (Loaded::Encoder(e), None, None),
-    }
+    };
+    // `-c` holds for every engine, not the `Decoder` alone (#1129).
+    let ceiling = match &loaded {
+        Loaded::Generative(_) => {
+            ceiling.or_else(|| budget::ContextCeiling::of_engine(path).map(Arc::new))
+        }
+        Loaded::Encoder(_) => None,
+    };
+    (loaded, batcher, ceiling)
 }
 
 /// The models a server starts with: the generation model, and the

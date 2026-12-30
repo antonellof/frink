@@ -66,6 +66,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- `-c` was ignored for models on an engine of their own (DeepSeek-V4, Qwen4,
+  GLM-5.3-Flash, Mistral 5, Gemma 4 and others): a sequence had no limit. It holds for
+  every model now, and without it the limit is the context the model was trained on, as
+  in llama.cpp. `/props` reports it, so `frink start` tells the agent (#1129).
 - DeepSeek-V4's tool calls came out as text. A token a file marks as user-defined or
   control lost the characters GPT-2's byte map lacks when it was generated: the
   `｜` around `DSML`, and the runs of spaces GPT-NeoX and MPT indent with. It is now
