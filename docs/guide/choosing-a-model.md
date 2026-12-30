@@ -47,6 +47,11 @@ are needed. By default Frink decides when it loads the model;
 `FRINK_SSD_STREAMING` and `FRINK_EXPERT_CACHE_BYTES`
 [control it](../CONFIG.md#expert-streaming). A dense model has to fit.
 
+It is slower than a model that fits. Before it runs, Frink prints how much of the
+model is in memory, how much is read from disk, and how many experts it can keep.
+It remembers which experts were used most, as counts and never text, and
+[reads those first](../CONFIG.md#between-runs) the next time.
+
 ## Downloading
 
 ```bash

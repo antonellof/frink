@@ -495,6 +495,7 @@ pub fn apply_flags(args: &mut InferArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     args.apply_llama_flags()?;
+    frink_models::expert_profile::keep_from_env().map_err(anyhow::Error::msg)?;
     apply_backend_env(args)
 }
 
