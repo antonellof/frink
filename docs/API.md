@@ -675,7 +675,7 @@ changed.
 - `partial` is set once some choices went uncounted. The paths that route a
   whole batch on the device report their choices only while a stream is open:
   Metal prompt processing, batches of requests on Metal, greedy steps chosen
-  on the device, Qwen4 on Metal, and the Inkling 2, Kimi, GLM-5.2 and DeepSeek-V2
+  on the device, Qwen4 and GLM-5.3-Flash on Metal, and the Inkling 2, Kimi, GLM-5.2 and DeepSeek-V2
   family engines everywhere. K2-Horizon's value experts, a second router, are
   not reported at all. What CUDA, ROCm and Vulkan report was not checked.
 - A stream is not a request to the server's statistics, and does not keep a

@@ -23,6 +23,10 @@ pub mod gpu;
 #[cfg(feature = "metal")]
 pub mod hadamard;
 
+/// The blocks of positions a sparse attention keeps, scored and chosen.
+#[cfg(feature = "metal")]
+mod block_index;
+
 /// Copies between host slices and buffers, and what binding an argument
 /// may assume.
 #[cfg(feature = "metal")]
@@ -254,9 +258,22 @@ pub mod inkling;
 #[cfg(feature = "metal")]
 pub mod qwen4exp;
 
+/// GLM-5.3-Flash whole on the device: the residual streams, the delta
+/// attention and the latent attention over chosen blocks in one command
+/// buffer and one wait a batch (#1100).
+#[cfg(feature = "metal")]
+pub mod glm5_next;
+
 #[cfg(feature = "metal")]
 #[doc(hidden)]
 pub use gpu::f32_tiles::tiles_as_f32;
+/// For tests that hold a GEMM's rounding to libllama's: whether this
+/// process multiplies on the GPU's tensor units, whose rounding is another.
+#[cfg(feature = "metal")]
+#[doc(hidden)]
+pub fn gemm_on_tensor_units() -> bool {
+    tensor_mm::has_tensor()
+}
 
 /// Argument binding for the model runs' own kernels.
 #[cfg(feature = "metal")]

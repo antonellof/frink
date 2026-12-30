@@ -257,6 +257,8 @@ mod tests {
                 router_w: &router_w,
                 top_k,
                 renormalize: false,
+                gate: Default::default(),
+                clamp: None,
                 packed: packed(
                     leak(gate.clone()),
                     leak(up.clone()),
@@ -288,6 +290,8 @@ mod tests {
                 router_w: &router_w,
                 top_k,
                 renormalize: false,
+                gate: Default::default(),
+                clamp: None,
                 packed: packed(
                     leak(scatter(&gate, gate_stride, 11)),
                     leak(scatter(&up, gate_stride, 12)),

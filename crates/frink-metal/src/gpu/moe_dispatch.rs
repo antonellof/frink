@@ -54,6 +54,25 @@ pub struct PlaneScales<'a> {
     pub down: Option<&'a [f32]>,
 }
 
+/// How a token's router logits choose and weigh its experts.
+#[derive(Clone, Copy, Default)]
+pub enum RouteGate<'a> {
+    /// A softmax over the experts.
+    #[default]
+    Softmax,
+    /// A sigmoid each (`expert_gating_func` 2).
+    Sigmoid {
+        /// `exp_probs_b`, `[n_experts]`: added to the score an expert is
+        /// chosen by and not to its weight.
+        selection_bias: Option<&'a std::sync::Arc<[f32]>>,
+        /// The least the chosen weights' sum is taken for where
+        /// [`PrefillMoeMetal::renormalize`] divides by it.
+        least_sum: f32,
+        /// `expert_weights_scale`, 1 for none.
+        scale: f32,
+    },
+}
+
 /// Routed-expert FFN description for one fused-prefill-stack layer
 /// (`PrefillFfnMetal::Moe`). `router_w` is the F32 `ffn_gate_inp` plane
 /// `[n_experts, hidden]`; the experts come from the same packed planes
@@ -63,6 +82,10 @@ pub struct PrefillMoeMetal<'a> {
     pub top_k: usize,
     /// `norm_topk_prob`: renormalize the selected probabilities.
     pub renormalize: bool,
+    pub gate: RouteGate<'a>,
+    /// The limit of the experts' SwiGLU, bounded in front of the SiLU
+    /// (`ggml_swiglu_clamp`). `None` is the plain one.
+    pub clamp: Option<f32>,
     pub packed: MoePackedQ4<'a>,
     /// gpt-oss's router bias, expert biases and clamped SwiGLU; `None`
     /// is the plain SwiGLU MoE.
@@ -106,6 +129,15 @@ impl PrefillMoeMetal<'_> {
             && mul_mm_id_f16_meta(self.packed.gate_kind).is_some()
             && mul_mm_id_f16_meta(self.packed.up_kind).is_some()
             && mul_mm_id_f16_meta(self.packed.down_kind).is_some()
+            && match self.gate {
+                RouteGate::Softmax => true,
+                RouteGate::Sigmoid { selection_bias, .. } => {
+                    self.oai.is_none()
+                        && self.n_router_experts() >= self.top_k
+                        && selection_bias.is_none_or(|b| b.len() == self.n_router_experts())
+                }
+            }
+            && (self.clamp.is_none() || self.oai.is_none())
             && match self.expert_slots {
                 None => true,
                 // gpt-oss's expert biases are indexed by the ids the

@@ -9,6 +9,8 @@
 //! each running sum over the streams as it builds that loop
 //! ([`add_scaled`]).
 
+use std::sync::Arc;
+
 use frink_core::ggml_f32::{add_scaled, contracted};
 use frink_core::matmul::rms_scale;
 use frink_core::weight_matrix::WeightMatrix;
@@ -25,7 +27,7 @@ pub const HC_MIX: usize = (2 + HC_MULT) * HC_MULT;
 pub struct HcSite {
     pub fun: WeightMatrix,
     /// `[HC_MIX]`.
-    pub base: Vec<f32>,
+    pub base: Arc<[f32]>,
     /// The scales of the pre gates, the post gates and the mix.
     pub scale: [f32; 3],
 }

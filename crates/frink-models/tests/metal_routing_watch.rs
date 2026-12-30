@@ -238,6 +238,30 @@ fn the_dedicated_device_runs_report_what_the_host_chooses() {
     let mut state = host.new_state();
     assert!(!state.on_device());
     assert_eq!(got, counts(&host, &mut state), "qwen4exp");
+    assert_eq!(device.expert_map().placement.device.as_str(), "metal");
+    assert_eq!(host.expert_map().placement.device.as_str(), "cpu");
+
+    for name in ["glm5_next", "glm5_next_open"] {
+        let mut engine = common::glm5_next::load(name, None);
+        let mut state = engine.new_state();
+        assert!(!state.on_device(), "{name}");
+        assert_eq!(
+            engine.expert_map().placement.device.as_str(),
+            "cpu",
+            "{name}"
+        );
+        let want = counts(&engine, &mut state);
+        engine.kv_dtype = frink_core::kv_store::KvDtype::F16;
+        let mut state = engine.new_state();
+        assert!(state.on_device(), "{name}");
+        assert_eq!(
+            engine.expert_map().placement.device.as_str(),
+            "metal",
+            "{name}"
+        );
+        assert_eq!(counts(&engine, &mut state), want, "{name}");
+        assert!(want.iter().flatten().sum::<u64>() > 0, "{name}");
+    }
 
     // Its core layers run more than once a token.
     let name = "inkling2_loop_metal";

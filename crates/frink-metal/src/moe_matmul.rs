@@ -18,7 +18,7 @@ use crate::few_row::{id_path, IdOp, IdPath};
 use crate::gpu::{
     encode_moe_down_id, encode_moe_matvec_id, encode_mul_mm_id, encode_mul_mm_id_f16,
     ensure_pipeline, memory_barrier_resources, moe_row_blocks, moe_x_stride, mul_mm_id_f16_meta,
-    mul_mm_id_meta, MetalError, MoePackedQ4, MoePackedResident,
+    mul_mm_id_meta, MetalError, MoePackedQ4, MoePackedResident, ResidentWeightBuffer,
 };
 use crate::moe_ids::IdsBinding;
 
@@ -75,6 +75,63 @@ pub(crate) struct IdSlots<'a> {
     pub(crate) lists: &'a Buf,
 }
 
+/// One plane of matrices of one shape, side by side.
+pub(crate) struct IdPlane<'a> {
+    pub(crate) kind: &'static str,
+    pub(crate) w: &'a ResidentWeightBuffer,
+    /// Bytes from one matrix to the next, and of a row.
+    pub(crate) stride: usize,
+    pub(crate) row_bytes: usize,
+    /// Rows of one matrix.
+    pub(crate) rows: usize,
+    pub(crate) n: usize,
+    /// What each matrix's product is multiplied by.
+    pub(crate) scales: Option<&'a [f32]>,
+    /// Whether the activations have a row a slot, or a row a token.
+    pub(crate) x_per_slot: bool,
+}
+
+impl<'a> IdPlane<'a> {
+    fn of(packed: &MoePackedQ4<'a>, bound: &'a MoePackedResident, plane: Plane) -> Self {
+        let (kind, w, stride, row_bytes, rows, scales) = match plane {
+            Plane::Gate => (
+                packed.gate_kind,
+                &bound.gate,
+                packed.gate_stride,
+                packed.gate_row_bytes,
+                packed.ffn_rows,
+                packed.scales.gate,
+            ),
+            Plane::Up => (
+                packed.up_kind,
+                &bound.up,
+                packed.up_stride,
+                packed.up_row_bytes,
+                packed.ffn_rows,
+                packed.scales.up,
+            ),
+            Plane::Down => (
+                packed.down_kind,
+                &bound.down,
+                packed.down_stride,
+                packed.down_row_bytes,
+                packed.hidden_rows,
+                packed.scales.down,
+            ),
+        };
+        Self {
+            kind,
+            w,
+            stride,
+            row_bytes,
+            rows,
+            n: packed.n_experts,
+            scales,
+            x_per_slot: plane == Plane::Down,
+        }
+    }
+}
+
 /// `out[slot] = plane[ids[slot]] · x`, where `x` has a row a token for
 /// gate and up and a row a slot for down.
 #[allow(clippy::too_many_arguments)]
@@ -88,29 +145,35 @@ pub(crate) fn encode_id_plane(
     out: &Buf,
     slots: &IdSlots<'_>,
 ) -> Result<(), MetalError> {
-    let (kind, w, stride, row_bytes, rows) = match plane {
-        Plane::Gate => (
-            packed.gate_kind,
-            &bound.gate,
-            packed.gate_stride,
-            packed.gate_row_bytes,
-            packed.ffn_rows,
-        ),
-        Plane::Up => (
-            packed.up_kind,
-            &bound.up,
-            packed.up_stride,
-            packed.up_row_bytes,
-            packed.ffn_rows,
-        ),
-        Plane::Down => (
-            packed.down_kind,
-            &bound.down,
-            packed.down_stride,
-            packed.down_row_bytes,
-            packed.hidden_rows,
-        ),
-    };
+    encode_id_product(
+        enc,
+        device,
+        &IdPlane::of(packed, bound, plane),
+        feed,
+        out,
+        slots,
+    )
+}
+
+/// `out[slot] = plane[ids[slot]] · x` over any plane.
+pub(crate) fn encode_id_product(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    plane: &IdPlane<'_>,
+    feed: Feed<'_>,
+    out: &Buf,
+    slots: &IdSlots<'_>,
+) -> Result<(), MetalError> {
+    let IdPlane {
+        kind,
+        w,
+        stride,
+        row_bytes,
+        rows,
+        n,
+        scales,
+        x_per_slot,
+    } = *plane;
     let (stride, row_bytes_u, rows) = (stride as u32, row_bytes as u32, rows as u32);
     let (n_tokens, top_k) = (slots.n_tokens as u32, slots.top_k as u32);
     let n_slots = slots.n_tokens * slots.top_k;
@@ -138,19 +201,19 @@ pub(crate) fn encode_id_plane(
                 out,
                 slots.lists,
                 slots.tiles,
-                packed.n_experts as u32,
+                n as u32,
                 n_tokens,
                 top_k,
                 rows,
                 cols,
                 row_bytes_u,
-                u32::from(plane == Plane::Down),
+                u32::from(x_per_slot),
             )
         }
         Feed::PerSlot(x) => {
             let ids = IdsBinding::whole(slots.ids);
             let blocks = moe_row_blocks(row_bytes, kind)?;
-            if plane == Plane::Down {
+            if x_per_slot {
                 encode_moe_down_id(
                     enc,
                     device,
@@ -191,7 +254,7 @@ pub(crate) fn encode_id_plane(
     };
     encoded?;
     let ids = IdsBinding::whole(slots.ids);
-    encode_plane_scale(enc, device, packed, plane, out, ids, n_slots)
+    encode_slot_scales(enc, device, scales, n, rows as usize, out, ids, n_slots)
 }
 
 /// The most experts a scaled plane may have: their values are copied into
@@ -235,10 +298,35 @@ pub(crate) fn encode_plane_scale(
         Plane::Up => (packed.scales.up, packed.ffn_rows),
         Plane::Down => (packed.scales.down, packed.hidden_rows),
     };
+    encode_slot_scales(
+        enc,
+        device,
+        scales,
+        packed.n_experts,
+        rows,
+        out,
+        ids,
+        n_slots,
+    )
+}
+
+/// Each slot of `out`, `rows` values, times the scale of its matrix, one
+/// of `n`.
+#[allow(clippy::too_many_arguments)]
+fn encode_slot_scales(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    scales: Option<&[f32]>,
+    n: usize,
+    rows: usize,
+    out: &Buf,
+    ids: IdsBinding<'_>,
+    n_slots: usize,
+) -> Result<(), MetalError> {
     let Some(scales) = scales else {
         return Ok(());
     };
-    if scales.len() != packed.n_experts || scales.len() > MAX_SCALED_EXPERTS {
+    if scales.len() != n || scales.len() > MAX_SCALED_EXPERTS {
         return Err(MetalError::Unsupported("one scale an expert, 1024 at most"));
     }
     memory_barrier_resources(enc, &[out]);

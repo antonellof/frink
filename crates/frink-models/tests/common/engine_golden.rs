@@ -96,6 +96,42 @@ pub fn greedy<E: Engine>(
     out
 }
 
+/// `prompt` in batches of at most `rows`.
+pub fn cut(prompt: &[usize], rows: usize) -> Vec<usize> {
+    prompt.chunks(rows).map(<[usize]>::len).collect()
+}
+
+/// The rows of `tokens` fed after `prompt`, whichever ones the engine
+/// would have chosen.
+pub fn forced<E: Engine>(
+    engine: &E,
+    state: &mut E::State,
+    prompt: &[usize],
+    batches: &[usize],
+    tokens: &[usize],
+) -> Vec<Vec<f32>> {
+    let (mut at, mut last) = (0, Vec::new());
+    for &b in batches {
+        last = engine.prefill(&prompt[at..at + b], at, state);
+        at += b;
+    }
+    let mut rows = vec![last];
+    for (i, &t) in tokens[..tokens.len() - 1].iter().enumerate() {
+        rows.push(engine.forward_token(t, prompt.len() + i, state));
+    }
+    rows
+}
+
+/// The median over the steps of each row's distance. The largest is one
+/// step where a rounding chose another block.
+pub fn median_row(got: &[Vec<f32>], want: &[Vec<f32>], what: &str) -> f32 {
+    let mut each: Vec<f32> = got.iter().zip(want).map(|(a, b)| worst_vs(a, b)).collect();
+    each.sort_by(f32::total_cmp);
+    let (median, worst) = (each[each.len() / 2], each[each.len() - 1]);
+    eprintln!("{what}: |delta logit| median {median:e}, worst {worst:e}");
+    median
+}
+
 pub fn worst_rows(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
     assert_eq!(a.len(), b.len());
     a.iter()
