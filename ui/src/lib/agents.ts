@@ -99,3 +99,26 @@ export OPENAI_API_KEY=${quoted(keyOf(t))}`,
 
 /** An agent's own instructions are often longer than this. */
 export const AGENT_CONTEXT = 24_000;
+
+/** What `frink start` can open: the table in `crates/frink-server/src/agents`. */
+export const STARTERS = [
+  { id: "claude", name: "Claude Code" },
+  { id: "pi", name: "pi" },
+  { id: "opencode", name: "OpenCode" },
+  { id: "codex", name: "Codex" },
+] as const;
+
+/** Where `frink start` looks when no port is named. */
+const START_PORT = "8383";
+
+/**
+ * The command that opens each agent on the server at `base`. None for a
+ * server that is not on this machine: the command only joins one that is.
+ */
+export function startCommands(base: string): { id: string; name: string; command: string }[] {
+  const url = URL.canParse(base) ? new URL(base) : null;
+  if (url?.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) return [];
+  const port = url.port || "80";
+  const where = port === START_PORT ? "" : ` --port ${port}`;
+  return STARTERS.map(({ id, name }) => ({ id, name, command: `frink start ${id}${where}` }));
+}

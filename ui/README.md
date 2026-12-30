@@ -102,7 +102,7 @@ id the response carried, with the counters and sparklines above it.
 
 <img src="../docs/assets/studio-activity.webp" alt="Activity" width="100%" />
 
-**Connect.** The base URL and key this app uses, the settings that point
+**Connect.** The base URL and key this app uses, the `frink start` commands, the settings that point
 Claude Code, Codex, OpenCode and other tools at this server, and snippets for
 curl and the OpenAI SDK, all filled in from the model the server reports right
 now. The image server's address is set here too.

@@ -36,6 +36,7 @@
 
 mod activate;
 mod admin;
+pub mod agents;
 mod answer_tokens;
 mod anthropic;
 mod api_error;
@@ -162,8 +163,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use admin::usable::{usable_models, UsableModel};
 use cli::apply_cli_overrides;
-pub use cli::{ServerArgs, BUILT_WITH_CUDA, BUILT_WITH_METAL};
+pub use cli::{
+    asked::{first_key, Asked},
+    ServerArgs, BUILT_WITH_CUDA, BUILT_WITH_METAL,
+};
 
 use frink_core::cache::KvBlockPool;
 use frink_models::kimi_tokenizer::KimiTokenizer;

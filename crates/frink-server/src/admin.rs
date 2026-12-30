@@ -26,6 +26,7 @@ pub(crate) mod discover;
 pub(crate) mod download;
 #[cfg(test)]
 mod test_files;
+pub(crate) mod usable;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
