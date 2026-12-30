@@ -262,7 +262,7 @@ fn streamed_experts_answer_the_same() {
     let path = graph_fixture_path("grovemoe_q8");
     assert_store_backed_matches_resident(&path, || {
         let file = frink_gguf::GgufFile::open(graph_fixture_path("grovemoe_q8")).unwrap();
-        ModelConfig::from_gguf(&file).unwrap()
+        common::golden_config(&file).unwrap()
     });
 }
 

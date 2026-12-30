@@ -53,7 +53,7 @@ pub enum EncodeError {
     },
     #[error(
         "sequence of {got} tokens exceeds the {max} this checkpoint was trained on \
-         ({{arch}}.context_length), which is the context it runs in"
+         (its `context_length`), which is the context it runs in"
     )]
     PastContext { got: usize, max: usize },
     /// The decoder under an embedding model declined the rows.
