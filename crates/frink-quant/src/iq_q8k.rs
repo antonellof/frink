@@ -463,17 +463,7 @@ mod x86 {
     use std::arch::x86_64::*;
 
     use super::*;
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    unsafe fn hsum(accum: __m256) -> f32 {
-        let hi = _mm256_extractf128_ps(accum, 1);
-        let lo = _mm256_castps256_ps128(accum);
-        let s = _mm_add_ps(lo, hi);
-        let s = _mm_hadd_ps(s, s);
-        let s = _mm_hadd_ps(s, s);
-        _mm_cvtss_f32(s)
-    }
+    use crate::kquant_vec_dot::x86::hsum_float_8;
 
     /// The decoded block against Q8_K, 32 lanes per step: the weight's
     /// sign moves onto the activation for `maddubs`, and each 16-lane
@@ -515,7 +505,7 @@ mod x86 {
             let d = B::d(block) * act.d[b];
             accum = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), accum);
         }
-        B::FACTOR * hsum(accum)
+        B::FACTOR * hsum_float_8(accum)
     }
 }
 
@@ -650,7 +640,13 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
                 // SAFETY: AVX2 and FMA detected; whole blocks, one act block each.
-                close(unsafe { x86::dot_avx2::<B>(&bytes, &act) }, want, what);
+                let got = unsafe { x86::dot_avx2::<B>(&bytes, &act) };
+                close(got, want, what);
+                assert_eq!(
+                    got.to_bits(),
+                    avx2_order::<B>(&bytes, &act).to_bits(),
+                    "{what}"
+                );
             }
         }
     }

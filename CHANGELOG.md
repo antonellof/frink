@@ -34,6 +34,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   expert and embedding kernels. On CUDA, ROCm and Vulkan their products run on
   the host. `NVFP4` and PrismML's `PQ2_0` are still refused (#1093).
 
+### Fixed
+
+- The IQ kinds and `TQ1_0` on x86 close an AVX2 row's eight sums in ggml's order
+  (`hsum_float_8`); they paired the lanes differently, a last-bit difference in a
+  product (#1093).
+
 ## [0.89.0] - 2026-12-29
 
 ### Added
