@@ -252,6 +252,10 @@ pub mod inkling;
 #[cfg(feature = "metal")]
 pub mod qwen4exp;
 
+#[cfg(feature = "metal")]
+#[doc(hidden)]
+pub use gpu::f32_tiles::tiles_as_f32;
+
 /// Argument binding for the model runs' own kernels.
 #[cfg(feature = "metal")]
 mod bind;

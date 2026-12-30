@@ -13,6 +13,10 @@ so `git diff` afterwards is the list of goldens that are not libllama's
 current answer. Exit status is 1 only when a dumper could not answer
 at all; a rewrite is left for the caller's diff to report.
 
+A `metal` golden is a `decode` one answered by the same dumper over a
+libllama at the pin built with Metal. No CI host has that build, so the
+row records the invocation and is skipped here.
+
 Why a tolerance and not bit equality: the checked-in goldens are CI's
 answer (the portable, fixed-ISA libllama of tools/oracle/llama_build.sh
 on a GitHub ubuntu runner), and the tolerance leaves room for a printed
@@ -189,6 +193,8 @@ def check(work, words, tol):
     target, kind = words[0], words[1]
     if kind == "numpy":
         return target, "SKIP", None, " ".join(words[2:])
+    if kind == "metal":
+        return target, "SKIP", None, "libllama's Metal build answers it, which CI does not have"
     out, err = run(work, words[1:])
     if out is None:
         return target, "FAIL", None, "dumper: " + " ".join(err)

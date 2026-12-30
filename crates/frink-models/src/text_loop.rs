@@ -56,7 +56,7 @@ impl TextLoop<'_> {
         &self,
         mut logits: Vec<f32>,
         mut draw: impl FnMut(&[f32], PenaltyWindow<'_>) -> Result<Option<usize>, E>,
-        mut forward: impl FnMut(usize, usize) -> Vec<f32>,
+        mut forward: impl FnMut(usize, usize) -> Result<Vec<f32>, E>,
         mut sink: impl FnMut(&str) -> Result<ControlFlow<()>, E>,
     ) -> Result<Decoded, E> {
         let mut ids = Vec::with_capacity(self.max_new.min(4096));
@@ -90,7 +90,7 @@ impl TextLoop<'_> {
                     ended: Ended::Cancelled,
                 });
             }
-            logits = forward(next, ids.len() - 1);
+            logits = forward(next, ids.len() - 1)?;
         }
         let tail = text.finish();
         if !tail.is_empty() {
@@ -158,7 +158,7 @@ mod tests {
                 |token, n| {
                     fed.push(token);
                     assert_eq!(fed.len(), n + 1, "each token is decoded once, in order");
-                    Vec::new()
+                    Ok(Vec::new())
                 },
                 |piece| {
                     out.push_str(piece);

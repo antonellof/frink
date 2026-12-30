@@ -82,6 +82,10 @@ pub enum DecodeError {
     /// is an error and not a fallback.
     #[error("reasoning budget could not be enforced: {detail}")]
     ReasoningBudget { detail: String },
+    /// The device did not finish a batch of this request, and its rows are
+    /// lost. The model is not: the next request starts its own.
+    #[error(transparent)]
+    DeviceFailed(#[from] frink_models::StepFailed),
 }
 
 impl DecodeError {
@@ -98,6 +102,8 @@ impl DecodeError {
             // same way on every retry.
             DecodeError::GrammarConstraint { .. } => None,
             DecodeError::ReasoningBudget { .. } => None,
+            // Out of memory stays so; nothing says when it would not.
+            DecodeError::DeviceFailed(_) => None,
             // Retrying an over-budget request changes nothing: the
             // ceiling it hit is the whole server, not the current load.
             DecodeError::KvBudgetExceeded { .. } => None,

@@ -155,7 +155,7 @@ pub(crate) fn encode_mul_mm_sg_f16(
                 idx,
             );
         }
-        enc.setThreadgroupMemoryLength_atIndex(smem, 0);
+        enc.setThreadgroupMemoryLength_atIndex(f32_tiles::smem(smem), 0);
         dispatch_counted(
             enc,
             MTLSize {
@@ -203,7 +203,7 @@ pub(crate) fn encode_gemm_tiles(
                 idx,
             );
         }
-        enc.setThreadgroupMemoryLength_atIndex(smem, 0);
+        enc.setThreadgroupMemoryLength_atIndex(f32_tiles::smem(smem), 0);
         dispatch_counted(
             enc,
             MTLSize {

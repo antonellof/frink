@@ -12,7 +12,8 @@
 //! ([`Qwen4expEngine::device_refusal`]): a front end refuses `-ngl` with
 //! it, and a run that asked for no device goes to the host and says why.
 //! There is no third way: a batch that cannot be encoded or that the GPU
-//! fails stops with that error rather than continue somewhere else.
+//! fails ends its sequence with that error ([`crate::Engine::failure`])
+//! rather than continue somewhere else. The engine goes on serving others.
 
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
@@ -284,21 +285,20 @@ impl Qwen4expEngine {
 }
 
 /// A sequence's device state when Metal is selected and serves the
-/// engine. Refused, it runs on the host, which is said on stderr: a front
+/// engine, or why it could not be allocated. Refused, it runs on the host, which is said on stderr: a front
 /// end that was asked for the device has refused before this.
-pub(super) fn new_device(engine: &Qwen4expEngine) -> Option<Qwen4expDevice> {
+pub(super) fn new_device(engine: &Qwen4expEngine) -> Result<Option<Qwen4expDevice>, String> {
     if !metal_dense_enabled() {
-        return None;
+        return Ok(None);
     }
     if let Some(why) = engine.device_refusal() {
         eprintln!("frink: Qwen4 runs on the host, not on Metal: {why}");
-        return None;
+        return Ok(None);
     }
-    let device = engine.plan().and_then(|plan| {
-        let model = engine.describe(plan)?;
-        Qwen4expDevice::new(&model).map_err(unsupported)
-    });
-    Some(device.unwrap_or_else(|why| panic!("Qwen4's state was not allocated on Metal: {why}")))
+    let model = engine.describe(engine.plan()?)?;
+    let device = Qwen4expDevice::new(&model);
+    let device = device.map_err(|e| format!("Qwen4's state was not allocated on Metal: {e}"))?;
+    Ok(Some(device))
 }
 
 /// One batch on the device.
@@ -308,16 +308,11 @@ pub(super) fn forward(
     embedded: &[f32],
     found: &[f32],
     want_logits: bool,
-) -> Vec<f32> {
-    let mut run = || -> Result<Vec<f32>, String> {
-        let model = engine.describe(engine.plan()?)?;
-        let run = Qwen4expRun::begin(device, &model, embedded, found);
-        let run = run.map_err(|e| e.to_string())?;
-        walk(&engine.weights, run, want_logits).map_err(|e| e.to_string())
-    };
-    // The trait has no way to return it, and going on elsewhere would be a
-    // silent change of backend halfway through an answer.
-    run().unwrap_or_else(|why| panic!("a Qwen4 batch failed on Metal: {why}"))
+) -> Result<Vec<f32>, String> {
+    let model = engine.describe(engine.plan()?)?;
+    let run = Qwen4expRun::begin(device, &model, embedded, found);
+    let run = run.map_err(|e| e.to_string())?;
+    walk(&engine.weights, run, want_logits).map_err(|e| e.to_string())
 }
 
 impl BatchExec for Qwen4expRun<'_, '_> {

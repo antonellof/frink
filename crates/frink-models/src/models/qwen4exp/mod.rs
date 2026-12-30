@@ -33,6 +33,7 @@ mod ple;
 #[cfg(test)]
 mod tests;
 
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
@@ -41,7 +42,7 @@ use frink_core::kv_store::KvDtype;
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
-use crate::decoder::ExpertBacking;
+use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::Engine;
 use crate::gdn::Gdn;
 use crate::models::deepseek4::graph::N_UBATCH;
@@ -136,6 +137,10 @@ pub struct Qwen4expEngine {
     /// take this file; built on first use.
     #[cfg(feature = "metal")]
     pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
+    /// For tests: the batch, counted from 1 over every sequence, that is
+    /// reported as failed by the device. 0 is none.
+    #[doc(hidden)]
+    pub fail_batch: AtomicUsize,
 }
 
 /// One layer's history.
@@ -152,6 +157,9 @@ pub struct Qwen4expState {
     ple: Option<ple::PleState>,
     #[cfg(feature = "metal")]
     device: Option<frink_metal::qwen4exp::Qwen4expDevice>,
+    /// Set by the batch the device did not finish, and by a device with no
+    /// room for the sequence. No batch runs after it, here or on the host.
+    failed: Option<StepFailed>,
 }
 
 impl Qwen4expState {
@@ -215,6 +223,11 @@ impl Qwen4expEngine {
         })
     }
 
+    /// Counts a batch towards `fail_batch`, and whether this is the one.
+    fn batch_fails(&self) -> bool {
+        self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
+    }
+
     fn output(&self) -> &WeightMatrix {
         self.weights
             .output
@@ -264,12 +277,20 @@ impl Engine for Qwen4expEngine {
     type State = Qwen4expState;
 
     fn new_state(&self) -> Qwen4expState {
+        #[cfg(feature = "metal")]
+        let (device, failed) = match metal::new_device(self) {
+            Ok(device) => (device, None),
+            Err(why) => (None, Some(StepFailed(why))),
+        };
+        #[cfg(not(feature = "metal"))]
+        let failed = None;
         let mut state = Qwen4expState {
             n_past: 0,
             layers: Vec::new(),
             ple: self.weights.ple.as_ref().map(|p| p.zero_state()),
             #[cfg(feature = "metal")]
-            device: metal::new_device(self),
+            device,
+            failed,
         };
         if !state.on_device() {
             let layers = self.weights.layers.iter().map(|l| match &l.mixer {
@@ -283,6 +304,10 @@ impl Engine for Qwen4expEngine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn failure<'s>(&self, state: &'s Qwen4expState) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {

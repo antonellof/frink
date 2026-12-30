@@ -189,17 +189,17 @@ fn run_token_engine<E: Engine>(
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
+    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, 0, &mut state);
+        let l = engine.try_forward_token(0, 0, &mut state)?;
         pos = 1;
         l
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.prefill(&tokens, pos, &mut state);
+        let last = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         last
     };
@@ -218,7 +218,7 @@ fn run_token_engine<E: Engine>(
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;
@@ -319,17 +319,17 @@ pub(super) fn run_gemma4_infer(
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
+    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, 0, &mut state);
+        let l = engine.try_forward_token(0, 0, &mut state)?;
         pos = 1;
         l
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.prefill(&tokens, pos, &mut state);
+        let last = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         last
     };
@@ -348,7 +348,7 @@ pub(super) fn run_gemma4_infer(
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;
@@ -442,17 +442,17 @@ pub(super) fn run_glm52_infer(
     // builds every pipeline and allocates every buffer, and that
     // cost divided by a short prompt is what made this line read
     // 12.64 t/s where llama.cpp reads 197.7 for the same file.
-    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled());
+    crate::cli_output::warm_up_engine(&engine, args.warmup_enabled())?;
     let prefill_t = Instant::now();
     let mut pos = 0usize;
     let logits = if tokens.is_empty() {
-        let l = engine.forward_token(0, 0, &mut state);
+        let l = engine.try_forward_token(0, 0, &mut state)?;
         pos = 1;
         l
     } else {
         // `Engine::prefill`: batched where the engine has a batched
         // prompt path (Gemma-4 on Metal), one token at a time otherwise.
-        let last = engine.prefill(&tokens, pos, &mut state);
+        let last = engine.try_prefill(&tokens, pos, &mut state)?;
         pos += tokens.len();
         last
     };
@@ -471,7 +471,7 @@ pub(super) fn run_glm52_infer(
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| engine.forward_token(token, pos + n, &mut state),
+            |token, n| Ok(engine.try_forward_token(token, pos + n, &mut state)?),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;

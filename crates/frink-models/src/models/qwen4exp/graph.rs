@@ -3,6 +3,7 @@
 //! ([`Host`]) or of the device (`super::metal`).
 
 use super::{hc, LayerState, Mixer, Qwen4expEngine, Qwen4expState, Qwen4expWeights};
+use crate::decoder::StepFailed;
 use crate::models::deepseek4::graph::mul_mat;
 
 /// Where a batch runs. It holds the streams, the reduced input or answer
@@ -73,6 +74,12 @@ pub(super) fn forward(
     state: &mut Qwen4expState,
     want_logits: bool,
 ) -> Vec<f32> {
+    if state.failed.is_none() && engine.batch_fails() {
+        state.failed = Some(StepFailed("a test said so".to_string()));
+    }
+    if state.failed.is_some() {
+        return Vec::new();
+    }
     assert_eq!(
         start_pos, state.n_past,
         "Qwen4's recurrent layers are fed in order"
@@ -86,7 +93,11 @@ pub(super) fn forward(
     state.n_past += n;
     #[cfg(feature = "metal")]
     if let Some(device) = &mut state.device {
-        return super::metal::forward(engine, device, &embedded, &found, want_logits);
+        let row = super::metal::forward(engine, device, &embedded, &found, want_logits);
+        return row.unwrap_or_else(|why| {
+            state.failed = Some(StepFailed(why));
+            Vec::new()
+        });
     }
     let hp = &engine.hp;
     let mut streams = Vec::with_capacity(n * hp.streams * hp.n_embd);

@@ -631,6 +631,7 @@ pub fn load_qwen4exp_engine(
         flash_attn: Default::default(),
         #[cfg(feature = "metal")]
         device_plan: Default::default(),
+        fail_batch: Default::default(),
     };
     engine.probe_kernels();
     drop(host);

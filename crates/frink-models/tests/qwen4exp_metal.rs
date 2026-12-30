@@ -1,6 +1,8 @@
 //! Qwen4 whole on Metal (`frink_metal::qwen4exp`): libllama's goldens for
-//! the f32 fixtures of `qwen4exp_graphs.rs`, and frink's host for the
-//! Q8_0 one, whose golden is the int-dot kernels' (`qwen4exp_int_dot.rs`).
+//! the f32 fixtures of `qwen4exp_graphs.rs`, and for the Q8_0 one libllama's
+//! own Metal build at the pin, `-ngl 99` with its f16 cache. The CPU's
+//! answer to that file is another one: its Q8_0 product rounds the
+//! activations to Q8_0 and Metal's does not.
 //!
 //! # What a batch's width decides
 //!
@@ -12,18 +14,18 @@
 //! own Metal build at the pin, given the same tokens and an f16 cache, is
 //! 0.13 from its CPU golden on `qwen4exp_dense_long`, 0.10 on
 //! `qwen4exp_long` and 4.6 on `qwen4exp_merged_long`, with one, one and
-//! four of the 32 greedy choices different. So one wide batch is checked
-//! on the first two, feeding the golden's tokens.
+//! four of the 32 greedy choices different. So the kernels as they ship are
+//! checked here on the first two, feeding the golden's tokens, and
+//! `qwen4exp_metal_f32_tiles.rs` holds every layout's wide batch to the
+//! narrow ones' distance with that rounding taken out.
 //!
-//! A binary of its own: a process computes on one backend, and the host
-//! runs here only for a state made under a `HostScope`.
+//! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
 
 mod common;
 use common::engine_golden::{greedy, long_prompt, read_golden, worst_rows, STEPS};
 use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
-use frink_core::weight_matrix::HostScope;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Engine, Qwen4expEngine};
 
@@ -149,30 +151,17 @@ fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
     }
 }
 
-/// Q8_0 matrices, experts and a Q8_0 router, against the host.
+/// Q8_0 matrices, experts and a Q8_0 router: what llama.cpp answers with
+/// the same file on Metal, tokens and logits.
 #[test]
 #[ignore = "needs Metal"]
-fn q8_0_answers_as_the_host_does() {
+fn q8_0_is_llama_cpps_own_metal() {
     let _alone = alone();
     let engine = load("qwen4exp_q8");
-    let host = || {
-        let _host = HostScope::new();
-        engine.new_state()
-    };
-    assert!(!host().on_device());
-    let long = long_prompt();
-    let tokens: Vec<usize> = long.iter().rev().copied().take(12).collect();
-    for (prompt, rows, tol) in [
-        (&GRAPH_PROMPT[..], 6, 1e-2),
-        (&long, 1, 1e-2),
-        (&long, 8, 1e-2),
-        (&long, 230, 9.0),
-    ] {
-        let batches = cut(prompt, rows);
-        let want = forced(&engine, &mut host(), prompt, &batches, &tokens);
-        let got = forced(&engine, &mut engine.new_state(), prompt, &batches, &tokens);
-        let median = median_row(&got, &want, &format!("q8, batches of {rows}"));
-        assert!(median < tol, "batches of {rows}: {median:e}");
+    check(&engine, "qwen4exp_q8_metal", &[6], 2e-2);
+    for rows in [1, 7, 8] {
+        let batches = cut(&long_prompt(), rows);
+        check(&engine, "qwen4exp_q8_metal_long", &batches, 2e-2);
     }
 }
 

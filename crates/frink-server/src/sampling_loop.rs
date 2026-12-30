@@ -151,7 +151,7 @@ fn speculate(
     }
     choice.logits = match next {
         Some(t) => {
-            let logits = engine.step(t, choice.pos);
+            let logits = engine.step(t, choice.pos)?;
             choice.pos += 1;
             logits
         }
@@ -192,8 +192,9 @@ pub(crate) const DRAFT_NGRAM: usize = 2;
 /// is what every caller did before this trait existed. A blanket impl
 /// keeps plain closures working for the tests that only need a step.
 pub(crate) trait DecodeEngine {
-    /// Feed one token at `pos`, returning the next position's logits.
-    fn step(&mut self, token: usize, pos: usize) -> Vec<f32>;
+    /// Feed one token at `pos`, returning the next position's logits, or
+    /// the error that ends the request.
+    fn step(&mut self, token: usize, pos: usize) -> Result<Vec<f32>, DecodeError>;
 
     /// Up to `max` tokens continuing `history`, or empty for none.
     fn draft(&mut self, _prompt: &[usize], _history: &[usize], _max: usize) -> Vec<usize> {
@@ -219,8 +220,8 @@ pub(crate) trait DecodeEngine {
 /// A plain step closure is an engine that never speculates, so the
 /// callers that only have a forward keep working unchanged.
 impl<F: FnMut(usize, usize) -> Vec<f32>> DecodeEngine for F {
-    fn step(&mut self, token: usize, pos: usize) -> Vec<f32> {
-        self(token, pos)
+    fn step(&mut self, token: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
+        Ok(self(token, pos))
     }
 }
 
@@ -317,9 +318,9 @@ mod tests {
     }
 
     impl DecodeEngine for Scripted {
-        fn step(&mut self, _token: usize, pos: usize) -> Vec<f32> {
+        fn step(&mut self, _token: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
             self.steps += 1;
-            self.row(pos + 1)
+            Ok(self.row(pos + 1))
         }
 
         fn draft(&mut self, _p: &[usize], _h: &[usize], max: usize) -> Vec<usize> {
@@ -467,8 +468,8 @@ mod tests {
     fn a_json_object_answer_stops_on_eog_once_the_object_closes() {
         struct Constant(Vec<f32>);
         impl DecodeEngine for Constant {
-            fn step(&mut self, _token: usize, _pos: usize) -> Vec<f32> {
-                self.0.clone()
+            fn step(&mut self, _token: usize, _pos: usize) -> Result<Vec<f32>, DecodeError> {
+                Ok(self.0.clone())
             }
         }
         const EOG: usize = 3;
