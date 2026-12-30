@@ -69,7 +69,11 @@ fn quant_sensitivity_settles_on_the_host() {
 /// engine's `HostScope` sends its matvecs to the device.
 #[test]
 fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
-    for fixture in ["deepseek4_mxfp4_tiny", "nemochonk_mxfp4_tiny"] {
+    for fixture in [
+        "deepseek4_mxfp4_tiny",
+        "nemochonk_mxfp4_tiny",
+        "qwen4exp_q8_tiny",
+    ] {
         let model = format!(
             "{}/../frink-models/tests/fixtures/{fixture}.gguf",
             env!("CARGO_MANIFEST_DIR")

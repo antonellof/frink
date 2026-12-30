@@ -199,24 +199,15 @@ fn absent_parts_are_absent() {
     assert_eq!(read(&file, &none).unwrap().candidates, None);
 }
 
-/// Only the Engram table stays on disk, and only in this architecture:
-/// Gemma-4 has a tensor of the same name and holds it in memory.
-#[test]
-fn only_the_engram_table_is_read_by_row() {
-    assert!(is_read_by_row(DEEPSEEK41_ARCH, TABLE));
-    assert!(!is_read_by_row("gemma4", TABLE));
-    assert!(!is_read_by_row(DEEPSEEK41_ARCH, "token_embd.weight"));
-}
-
 /// A table with fewer rows than the hash can name is refused at load.
 #[test]
 fn a_table_too_small_for_its_hash_is_refused() {
     let file = fixture();
-    let err = |width, rows| match Table::open(&file, width, rows) {
+    let err = |width, rows| match RowTable::open(&file, DEEPSEEK41_ARCH, width, rows) {
         Ok(_) => panic!("{width} x {rows} must be refused"),
         Err(e) => e.to_string(),
     };
-    assert!(Table::open(&file, 32, 546).is_ok());
+    assert!(RowTable::open(&file, DEEPSEEK41_ARCH, 32, 546).is_ok());
     assert!(err(32, 547).contains("too few"));
     assert!(err(64, 546).contains("embedding_length_per_layer_input"));
 }

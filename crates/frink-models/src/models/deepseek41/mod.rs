@@ -24,13 +24,14 @@ pub mod engram;
 
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 
-use crate::loader::required::{refuse, req_u64};
+use crate::loader::required::{opt_integers, refuse, req_u64};
 use crate::loader::LoadError;
 use crate::models::deepseek4::compress::Geometry;
 use crate::models::deepseek4::hc::HC_MULT;
 use crate::models::deepseek4::load::Reader;
 use crate::models::deepseek4::select::{Candidates, History};
-use engram::{Engram, Hash, Site, Table, TABLE};
+use crate::row_table::RowTable;
+use engram::{Engram, Hash, Site};
 
 pub const DEEPSEEK41_ARCH: &str = "deepseek41";
 
@@ -38,12 +39,6 @@ pub const DEEPSEEK41_ARCH: &str = "deepseek41";
 /// room for over all Engram layers.
 const MAX_MULTIPLIERS: usize = 8;
 const MAX_COLUMNS: usize = 64;
-
-/// Whether `arch` reads `tensor` from disk row by row, so that it is
-/// never in memory and no budget should count it.
-pub fn is_read_by_row(arch: &str, tensor: &str) -> bool {
-    arch == DEEPSEEK41_ARCH && tensor == TABLE
-}
 
 fn no(why: impl Into<String>) -> LoadError {
     refuse(DEEPSEEK41_ARCH, why)
@@ -53,22 +48,12 @@ fn key(name: &str) -> String {
     format!("{DEEPSEEK41_ARCH}.{name}")
 }
 
-/// An array of integers, each through `read`; `None` when it is absent.
 fn integers<T>(
     file: &impl TensorSource,
     name: &str,
     read: impl Fn(&GgufValue) -> Option<T>,
 ) -> Result<Option<Vec<T>>, LoadError> {
-    let k = key(name);
-    match file.metadata(&k) {
-        None => Ok(None),
-        Some(GgufValue::Array(items)) => items
-            .iter()
-            .map(|v| read(v).ok_or_else(|| no(format!("`{k}` holds {v:?}"))))
-            .collect::<Result<_, _>>()
-            .map(Some),
-        Some(other) => Err(no(format!("`{k}` is not an array: {other:?}"))),
-    }
+    opt_integers(file, DEEPSEEK41_ARCH, name, read)
 }
 
 fn counts(file: &impl TensorSource, name: &str) -> Result<Option<Vec<u64>>, LoadError> {
@@ -341,7 +326,7 @@ pub(super) fn load_engram(
         hash,
         width,
     } = header;
-    let table = Table::open(file, width, hash.n_rows())?;
+    let table = RowTable::open(file, DEEPSEEK41_ARCH, width, hash.n_rows())?;
     let sites = layers
         .into_iter()
         .map(|layer| {

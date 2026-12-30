@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- Qwen4 (`qwen4exp`, Qwen4-35B-A3B and Qwen3.8-Flash-Next) runs on the CPU as
+  a text model, on an engine of its own held to libllama on synthetic files. No
+  real checkpoint has been run ([docs/plans/qwen4exp.md](docs/plans/qwen4exp.md),
+  #1086).
 - Studio can have several chats open in tabs, as llama.cpp's web UI can: they
   show once there are two, an answer goes on in a tab that is not shown, and a
   reload keeps them (#1068).

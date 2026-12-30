@@ -186,6 +186,15 @@ pub const MROPE_READERS: &[MropeReader] = &[
         embedding_rows: EmbeddingRowsRule::Refused,
         lines: "src/models/qwen35moe.cpp:9; llama-model.cpp:4073-4082",
     },
+    // On its own engine (`crate::models::qwen4exp`): the full attention
+    // and the indexer's queries and pooled keys rotate alike.
+    MropeReader {
+        arch: "qwen4exp",
+        on_text: MropeOnText::Neox(MultiRope::Imrope),
+        sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Refused,
+        lines: "src/models/qwen4exp.cpp:52,1099,1165,1410; llama-model.cpp:4073-4082",
+    },
     // Qwen2-VL and Qwen2.5-VL: one text graph (`conversion/qwenvl.py:
     // 14-22` writes both as `qwen2vl`).
     MropeReader {
@@ -501,14 +510,16 @@ mod tests {
     use crate::test_source::StubSource;
 
     #[test]
-    fn every_reader_is_a_generic_row_with_the_matching_text_layout() {
+    fn every_reader_is_a_served_row_with_the_matching_text_layout() {
         for r in MROPE_READERS {
             let arch = r.arch;
             let profile = crate::capability::resolve_profile(arch).unwrap_or_else(|| {
                 panic!("`{arch}` ({}) is not a registered architecture", r.lines)
             });
-            let crate::capability::ArchPath::GenericGqa { rope } = profile.path else {
-                panic!("`{arch}` is not on the generic path");
+            let rope = match profile.path {
+                crate::capability::ArchPath::GenericGqa { rope } => rope,
+                _ if arch == crate::QWEN4EXP_ARCH => profile.rope,
+                _ => panic!("`{arch}` is not on the generic path"),
             };
             // The decision follows from the text layout, and the table
             // must say the same thing the profile does.
@@ -521,7 +532,8 @@ mod tests {
                 }
             }
             assert!(
-                crate::capability::AUDITED_GENERIC_GQA.contains(&arch),
+                crate::capability::AUDITED_GENERIC_GQA.contains(&arch)
+                    || arch == crate::QWEN4EXP_ARCH,
                 "{arch}"
             );
         }

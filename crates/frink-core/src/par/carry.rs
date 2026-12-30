@@ -22,7 +22,8 @@
 //!
 //! [`Carry`] is the ONE list of thread-local *settings* a moved step
 //! reads. It is captured by value on the submitting thread and adopted
-//! on the worker for exactly the length of the job.
+//! on the worker for exactly the length of the job. A join's branches
+//! adopt it too ([`super::join2`]): a stolen one is moved work as well.
 //!
 //! [`Carry::adopt`] destructures `self` exhaustively, with no `..`, so a
 //! field added to `Carry` and not adopted does not compile. That is the

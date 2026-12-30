@@ -41,8 +41,8 @@
 //! "load hparams.n_layer_nextn before n_layer() calls"); re-measured
 //! at `604cc430` (#441), the loaders that create the blocks are the
 //! old sixteen plus `exaone4` (in `crate::models::exaone4`) and eight
-//! more: `bailingmoe3`, `dots3note`, `glm5-next` and `qwen4exp`
-//! (refused by name for other things), `clef` (deferred; `qwen35`'s
+//! more: `bailingmoe3`, `dots3note` and `glm5-next` (refused by name for
+//! other things), `qwen4exp` (on its own engine), `clef` (deferred; `qwen35`'s
 //! loader), `mistral4` (`deepseek2`'s loader, `models.h:1624-1631`),
 //! and the two that frink serves, `mellum` and `nemotron_h_moe`, whose
 //! MTP files frink refused before. `nemotron_h` shares
@@ -92,6 +92,7 @@ pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("hy-v3", "src/models/hy-v3.cpp:74"),
     ("mistral4", "src/models/models.h:1624 (deepseek2.cpp:88)"),
     ("nemochonk", "src/models/nemochonk.cpp:102"),
+    ("qwen4exp", "src/models/qwen4exp.cpp:376"),
 ];
 
 /// Does `arch`'s graph subtract `nextn_predict_layers` from its layer

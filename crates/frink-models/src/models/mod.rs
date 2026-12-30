@@ -279,7 +279,6 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen35moe::DEF,
     qwen3next::DEF,
     clover_moe::DEF,
-    qwen4exp::DEF,
 ];
 
 /// How many names [`AUDITED`] holds: every name of every definition with

@@ -75,14 +75,17 @@ pub(super) struct GdnBound {
 
 impl<'a> GdnMixer<'a> {
     /// The layer's block as the stack runs it, or `None`: a recurrent
-    /// block that is not the gated delta net, a conv wider or a head
-    /// wider than the shaders hold, a cache that is not at `pos`, a
+    /// block that is not the gated delta net, an output gate the shaders
+    /// do not compute, a conv wider or a head wider than they hold, a cache that is not at `pos`, a
     /// state of another size, or a projection with no shader.
     pub(super) fn of(layer: &'a LayerWeights, cache: &KvCache, pos: usize) -> Option<Self> {
         let Some(SsmBlock::Gdn(gdn)) = layer.attn.ssm.as_ref() else {
             return None;
         };
         let h = gdn.h;
+        if !h.out_gate.device_agrees() {
+            return None;
+        }
         if h.d_conv > GDN_MAX_TAPS || h.head_dim > GDN_MAX_HEAD_DIM || cache.positions() != pos {
             return None;
         }

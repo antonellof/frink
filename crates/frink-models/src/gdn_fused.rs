@@ -24,7 +24,8 @@
 //!
 //! `qwen35` and, since `752103e9`, `qwen35moe` read them, in the same
 //! layout (`qwen35moe.cpp:92-105`, `build_qkvz` `:265-285`,
-//! `:405-424`). `qwen3next.cpp` creates the pairs alone, so a file of
+//! `:405-424`), and `qwen4exp` (`qwen4exp.cpp`, `create_merged`).
+//! `qwen3next.cpp` creates the pairs alone, so a file of
 //! it carrying a fused tensor does not load upstream, and is refused
 //! here by name.
 
@@ -37,7 +38,7 @@ use crate::loader::{load_weight_matrix, slice_quantized_rows, LoadError};
 /// Architectures whose graph creates the fused tensors
 /// (`grep -l LLM_TENSOR_ATTN_QKV_GATE src/models/*.cpp` over the
 /// delta-net graphs at `752103e9`).
-pub const FUSED_ARCHITECTURES: &[&str] = &["qwen35", "qwen35moe"];
+pub const FUSED_ARCHITECTURES: &[&str] = &["qwen35", "qwen35moe", "qwen4exp"];
 
 /// `blk.N.attn_qkv_gate.weight`'s suffix.
 pub const QKV_GATE: &str = "attn_qkv_gate.weight";

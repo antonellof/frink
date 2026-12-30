@@ -354,13 +354,7 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
     //    (`frink_models::mrope::MropeRotation::text_divisors`);
     //    `tests/qwen2vl_graphs.rs` and `tests/qwen3vl_graphs.rs` pin it
     //    against libllama with and without such a band.
-    //  * `qwen4exp` -- `llama_model_rope_type` answers `IMROPE` for it
-    //    as it does for `qwen35` (`llama-model.cpp`), and the row is a
-    //    NEW CODE refusal on its delta-net and its hybrid memory index,
-    //    so nothing rotates today; the NEOX layout it carries is what
-    //    IMROPE is on text positions (`frink_models::mrope`).
     const DECLARED: &[&str] = &[
-        "qwen4exp",
         "phi4",
         "granite-moe",
         "granite-hybrid",

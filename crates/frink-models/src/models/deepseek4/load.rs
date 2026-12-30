@@ -363,6 +363,19 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The tensors outside every block.
+    pub fn top(file: &'a ShardedGguf) -> Self {
+        Self {
+            file,
+            prefix: String::new(),
+        }
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        let name = format!("{}{name}.weight", self.prefix);
+        self.file.find_tensor(&name).is_some()
+    }
+
     pub fn mat(&self, name: &str, dims: &[usize]) -> Result<WeightMatrix, LoadError> {
         let name = format!("{}{name}.weight", self.prefix);
         check_shape(self.file, &name, dims)?;
@@ -373,6 +386,16 @@ impl<'a> Reader<'a> {
         let name = format!("{}{name}.weight", self.prefix);
         check_shape(self.file, &name, dims)?;
         load_f32_vec(self.file, &name)
+    }
+
+    /// [`Self::vec`] of a tensor the graph multiplies or adds element by
+    /// element, for which ggml has a kernel in F32 alone.
+    pub fn f32s(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
+        let full = format!("{}{name}.weight", self.prefix);
+        match self.file.find_tensor(&full).map(|t| t.dtype) {
+            Some(t) if t != GgmlType::F32 => Err(LoadError::UnsupportedDtype(full, t)),
+            _ => self.vec(name, dims),
+        }
     }
 
     fn hc_site(&self, site: &str, n_embd: usize) -> Result<HcSite, LoadError> {
@@ -606,10 +629,7 @@ pub fn load_deepseek4_engine(
     let Header { hp, trunk, engram } = read_hparams(file, arch)?;
     note_mtp_blocks_skipped(file, &trunk);
     let d = hp.n_embd;
-    let top = Reader {
-        file,
-        prefix: String::new(),
-    };
+    let top = Reader::top(file);
     let clamps = SwigluClamps::new(
         hp.clamp_exp.clone(),
         hp.clamp_shexp.clone(),

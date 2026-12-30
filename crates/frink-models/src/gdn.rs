@@ -53,9 +53,8 @@
 //! cuts them by row into the same matrices.
 
 use frink_core::gdn::{delta_step, gdn_l2_norm, DeltaDims, HeadMap};
-use frink_core::ggml_f32::{silu_row, vec_silu};
+use frink_core::ggml_f32::vec_silu;
 use frink_core::mamba2::{conv_step, softplus};
-use frink_core::matmul::rms_norm;
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
@@ -92,6 +91,8 @@ pub struct GdnHparams {
     pub map: HeadMap,
     /// The q / k l2 norm's epsilon (`crate::gdn_l2_eps`).
     pub l2_eps: crate::gdn_l2_eps::L2Eps,
+    /// The output gate's activation (`crate::gdn_out_gate`).
+    pub out_gate: crate::gdn_out_gate::OutGate,
 }
 
 impl GdnHparams {
@@ -109,6 +110,7 @@ impl GdnHparams {
             n_v_heads: read("time_step_rank")?,
             map: head_map(arch),
             l2_eps: crate::gdn_l2_eps::L2Eps::of(arch),
+            out_gate: crate::gdn_out_gate::OutGate::of(arch),
         };
         let d_inner = read("inner_size")?;
         if h.d_conv < 2
@@ -127,6 +129,12 @@ impl GdnHparams {
             ));
         }
         Ok(h)
+    }
+
+    /// Whether the device kernels compute this block: one epsilon for the
+    /// norms and the l2 norms, and a silu output gate.
+    pub fn device_agrees(self, rms_eps: f32) -> bool {
+        self.l2_eps.device_agrees(rms_eps) && self.out_gate.device_agrees()
     }
 
     pub fn key_dim(self) -> usize {
@@ -448,13 +456,7 @@ impl Gdn {
                 let o = &o_all[r * value_dim..(r + 1) * value_dim];
                 let y = &mut ys[r * value_dim..(r + 1) * value_dim];
                 let z = &z_all[r * value_dim..(r + 1) * value_dim];
-                for hd in 0..n_v {
-                    let normed_head = rms_norm(&o[hd * s..(hd + 1) * s], &self.norm, rms_eps);
-                    let gate = silu_row(&z[hd * s..(hd + 1) * s]);
-                    for i in 0..s {
-                        y[hd * s + i] = normed_head[i] * gate[i];
-                    }
-                }
+                h.out_gate.norm_gated(o, z, &self.norm, rms_eps, y);
             }
             return self.out_proj.apply_batch(&ys, rows);
         }
@@ -499,13 +501,7 @@ impl Gdn {
             // rms_norm(o, ssm_norm) * silu(z).
             let y = &mut ys[r * value_dim..(r + 1) * value_dim];
             let z = &z_all[r * value_dim..(r + 1) * value_dim];
-            for hd in 0..n_v {
-                let normed_head = rms_norm(&o[hd * s..(hd + 1) * s], &self.norm, rms_eps);
-                let gate = silu_row(&z[hd * s..(hd + 1) * s]);
-                for i in 0..s {
-                    y[hd * s + i] = normed_head[i] * gate[i];
-                }
-            }
+            h.out_gate.norm_gated(&o, z, &self.norm, rms_eps, y);
         }
         if rows == 1 {
             self.out_proj.apply(&ys)
@@ -589,10 +585,7 @@ impl Gdn {
         ffn: Option<&crate::fused_layer::LayerFfnParts<'_>>,
         f: impl FnOnce(&frink_metal::gdn_branch::BranchWeights<'_>) -> R,
     ) -> Option<R> {
-        // One epsilon for the norms and the l2 norms (`crate::gdn_l2_eps`).
-        if !frink_core::weight_matrix::metal_dense_enabled()
-            || !self.h.l2_eps.device_agrees(rms_eps)
-        {
+        if !frink_core::weight_matrix::metal_dense_enabled() || !self.h.device_agrees(rms_eps) {
             return None;
         }
         let h = self.h;
@@ -688,10 +681,7 @@ impl Gdn {
         rest: Option<(&crate::fused_layer::LayerFfnParts<'_>, &[f32])>,
         host_proj: Option<(&[f32], &[f32], &[f32], &[f32])>,
     ) -> Option<Vec<f32>> {
-        // One epsilon for the norms and the l2 norms (`crate::gdn_l2_eps`).
-        if !frink_core::weight_matrix::metal_dense_enabled()
-            || !self.h.l2_eps.device_agrees(rms_eps)
-        {
+        if !frink_core::weight_matrix::metal_dense_enabled() || !self.h.device_agrees(rms_eps) {
             return None;
         }
         let h = self.h;
@@ -833,7 +823,7 @@ impl Gdn {
 }
 
 #[inline]
-fn sigmoid(x: f32) -> f32 {
+pub(crate) fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
@@ -855,6 +845,7 @@ pub const INTERVAL_RECURRENT_ARCHITECTURES: &[(&str, Option<usize>, AttnShape)] 
     ("qwen35", Some(4), AttnShape::Gdn),
     ("qwen35moe", Some(4), AttnShape::Gdn),
     ("qwen3next", Some(4), AttnShape::Gdn),
+    ("qwen4exp", Some(4), AttnShape::Gdn),
     // `clover-moe.cpp:22-31`: the same rule over every layer (there is
     // no MTP block), the interval REQUIRED and refused at 0.
     ("clover_moe", None, AttnShape::Gdn),
@@ -954,6 +945,8 @@ pub fn recurrent_layers(
 mod tests {
     use super::*;
     use frink_core::Tensor;
+    #[cfg(feature = "metal")]
+    use frink_core::{ggml_f32::silu_row, matmul::rms_norm};
 
     fn hp() -> GdnHparams {
         GdnHparams {
@@ -963,6 +956,7 @@ mod tests {
             n_v_heads: 2,
             map: HeadMap::Tiled,
             l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+            out_gate: crate::gdn_out_gate::OutGate::Silu,
         }
     }
 
@@ -1025,7 +1019,7 @@ mod tests {
             m.conv_and_gates_for_rows(rows, &qkv, &gates, &gates, &mut state, eps);
         let (mut want_q, mut want_k, mut want_v) = (Vec::new(), Vec::new(), Vec::new());
         for row in qkv.chunks_exact(conv_dim) {
-            let mut row = silu_row(row);
+            let mut row = frink_core::ggml_f32::silu_row(row);
             let (qk, values) = row.split_at_mut(2 * h.key_dim());
             for head in qk.chunks_exact_mut(h.head_dim) {
                 gdn_l2_norm(head, eps);
@@ -1060,6 +1054,7 @@ mod tests {
                 n_v_heads: 48,
                 map: HeadMap::Tiled,
                 l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+                out_gate: crate::gdn_out_gate::OutGate::Silu,
             },
             GdnHparams {
                 d_conv: 2,
@@ -1068,6 +1063,7 @@ mod tests {
                 n_v_heads: 2,
                 map: HeadMap::Grouped,
                 l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+                out_gate: crate::gdn_out_gate::OutGate::Silu,
             },
         ] {
             let n_embd = 8;
@@ -1186,6 +1182,7 @@ mod tests {
                 n_v_heads: 48,
                 map: HeadMap::Tiled,
                 l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+                out_gate: crate::gdn_out_gate::OutGate::Silu,
             },
             GdnHparams {
                 d_conv: 2,
@@ -1194,6 +1191,7 @@ mod tests {
                 n_v_heads: 4,
                 map: HeadMap::Grouped,
                 l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+                out_gate: crate::gdn_out_gate::OutGate::Silu,
             },
         ] {
             let n_embd = 16;
@@ -1351,6 +1349,7 @@ mod tests {
             n_v_heads: 48,
             map: HeadMap::Tiled,
             l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
+            out_gate: crate::gdn_out_gate::OutGate::Silu,
         };
         let (n_embd, ffn_dim) = (64usize, 96usize);
         let mut seed = 31_337u32;
