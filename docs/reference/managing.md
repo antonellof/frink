@@ -11,7 +11,7 @@ The guide is [The server](../guide/server.md). With `--api-key`, all routes here
 {"state": "ready",
  "model": {"id": "local", "tokenizer": "gguf-bpe", "synthetic_weights": false},
  "capabilities": [{"id": "metal", "available": true, "reason": "available", "detail": "…"}],
- "version": "0.91.0", "uptime_seconds": 12.5}
+ "version": "0.92.0", "uptime_seconds": 12.5}
 ```
 
 `capabilities` says for `cpu`, `metal`, `cuda` and others whether each can be used and, if

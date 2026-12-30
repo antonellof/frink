@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/antonellof/frink/main/scripts/insta
 
 This installs `frink` and `frink-server` into `~/.local/bin`, for macOS
 arm64 (Metal) and Linux x86_64 (CPU). `FRINK_INSTALL_DIR` changes the
-folder and `FRINK_VERSION=v0.91.0` pins a version.
+folder and `FRINK_VERSION=v0.92.0` pins a version.
 
 With Cargo, choose the backend as a feature: `metal`, `cuda`, or none
 for the CPU.
@@ -97,6 +97,11 @@ Every option is under [frink run](docs/reference/run.md) and
 
 <img src="docs/assets/studio-chat.webp" alt="Frink Studio chat" width="100%" />
 
+DeepSeek-V4-Flash, 144 GB, on a Mac with 128 GB of memory: Studio shows which experts
+work on an answer, and which are in memory or on disk.
+
+<img src="docs/assets/studio-experts.webp" alt="The experts of DeepSeek-V4-Flash at work, beside a chat" width="100%" />
+
 ## Performance
 
 Speed relative to llama.cpp on the same file and machine. Every
@@ -120,7 +125,7 @@ engine to Rust programs. The `frink` crate on crates.io is unrelated.
 
 ```toml
 [dependencies]
-frink-inference = "0.91"
+frink-inference = "0.92"
 ```
 
 ```rust,no_run

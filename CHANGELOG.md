@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-30
+
 ### Added
 
 - `frink start claude`, and the same for `pi`, `opencode` and `codex`: opens a coding
@@ -56,6 +58,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- Studio: the experts' grid icon is at the top right of the chat; **Create an image**
+  is in the `+` menu alone; the message box shows a model by name and size. The model
+  window stays open while a model loads and says for how long, and an answer that is
+  slow to start says how many tokens are being read (#1124).
 - `frink run`'s `--repeat-penalty` is 1.0 (off) by default, as in llama.cpp. It
   was 1.1, which gave other tokens than llama.cpp for the same command. Pass
   `--repeat-penalty 1.1` for the old behaviour.
