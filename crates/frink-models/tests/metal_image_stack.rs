@@ -351,7 +351,7 @@ fn metal_rows_of_several_images_through_the_fused_arms_match_the_host() {
 /// [`ROUTED`]: `qwen3vlmoe`, whose layers route on the device between the
 /// deepstack adds.
 ///
-/// Sabotage: skip `rows.add_deepstack` after a routed layer.
+/// Sabotage: the same as for [`ONE`]; red.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn metal_image_rows_through_routed_layers_match_the_host() {
