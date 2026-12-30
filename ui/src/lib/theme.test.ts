@@ -22,7 +22,7 @@ const css = readFileSync(
 );
 
 /** The tokens that name a state. */
-const SEMANTIC = ["ok", "ok-soft", "warn", "warn-soft", "err", "err-soft"];
+const SEMANTIC = ["ok", "ok-soft", "warn", "warn-soft", "err", "err-soft", "live"];
 
 /** `--name: value` pairs from one brace-delimited block. */
 function declarations(block: string): Map<string, string> {

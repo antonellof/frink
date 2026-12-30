@@ -49,6 +49,36 @@ samplers, and a file to move all of it to another browser. A dot marks what you
 changed, and the arrow beside it takes the default back. The sun or moon beside it
 changes between light and dark.
 
+### Experts at work
+
+A mixture-of-experts model is made of many small networks, called experts, and uses a
+few of them in each layer for each piece of text. The grid icon in the message box
+opens a panel that shows them while the model answers: a row for each layer, a square
+for each expert. A square lights up when its expert is used and fades; the grey under
+it is how often it was used, in this answer or since the model was loaded. Point at a
+square, or go through them with the arrow keys, for its numbers, or press "Show as a
+table". The button beside Close opens the same view as a page, `/ui/experts`.
+
+Over the grid is where the model is: what is on disk, what is held in memory, and what
+the CPU and the GPU compute. When experts are
+[streamed from disk](../CONFIG.md#expert-streaming) it has the room set aside for them, how
+much is read from the file now, and a hollow square for an expert that is on disk only.
+A half-full square is one being read ahead of its use.
+
+Good to know:
+
+- The counts are the whole server's. Two answers at once are counted together.
+- A drafted token that was then rejected counts too: its experts did the work.
+- What was used while nobody was looking may be missing from "since the model was
+  loaded"; the panel says when it is.
+- Nothing here says what an expert is good at.
+- The system may answer a read of the file from its own cache, so the speed can be
+  higher than the disk's.
+- For a mapped file only the system knows which pages are in memory, so the panel does
+  not claim it.
+- The button is grey, with the reason in its tooltip, for a model without experts and
+  for a server that is too old.
+
 ### Tools
 
 **Tools** in the `+` menu chooses what the model may call. All are

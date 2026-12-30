@@ -54,6 +54,7 @@ export const routes = {
   adminTasks: "/admin/tasks",
   adminHost: "/admin/host",
   adminStats: "/admin/stats",
+  adminExperts: "/admin/experts",
   adminTaskCancel: (taskId: string) =>
     `/admin/tasks/${encodeURIComponent(taskId)}/cancel`,
 } as const;
@@ -244,6 +245,19 @@ export async function getJson<T = unknown>(
     throw new ApiError(0, `cannot reach ${baseUrl()}: ${reason(cause)}`, null);
   }
   return parse<T>(response);
+}
+
+/** The body of an answer that goes on. */
+export async function openStream(path: string, signal: AbortSignal) {
+  let response: Response;
+  try {
+    response = await fetch(url(path), { headers: headers(), signal });
+  } catch (cause) {
+    if (isAbort(cause)) throw cause;
+    throw new ApiError(0, `cannot reach ${baseUrl()}: ${reason(cause)}`, null);
+  }
+  if (!response.ok || !response.body) return parse<never>(response);
+  return response.body;
 }
 
 export async function postJson<T = unknown>(
