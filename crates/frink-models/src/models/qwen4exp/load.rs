@@ -158,6 +158,8 @@ pub(super) fn ple_header(
     }
     let kernel = count(file, "ple.conv_kernel")?;
     let eos = req_u64(file, &key("ple.eos_token_id"))? as usize;
+    // 0 is upstream's "not said" (`qwen4exp.cpp:138`).
+    let image = file.metadata_u64(&key("ple.image_token_id")).unwrap_or(0) as usize;
     let width = count(file, "embedding_length_per_layer_input")?;
     if width * n_heads != n_embd {
         return Err(no(format!(
@@ -206,6 +208,7 @@ pub(super) fn ple_header(
             buckets: narrow(buckets),
             offsets: narrow(offsets),
             eos,
+            image: if image == 0 { eos } else { image },
         },
         kernel,
         width,
@@ -269,7 +272,8 @@ fn heads(
     }
     let rotation =
         crate::mrope::read_rotation(file, QWEN4EXP_ARCH, head_dim.min(index_head_dim), n_rot)
-            .map_err(no)?;
+            .map_err(no)?
+            .ok_or_else(|| no("`rope.dimension_sections` declares no M-RoPE"))?;
     Ok(Heads {
         n_head,
         n_head_kv,
@@ -277,7 +281,7 @@ fn heads(
         rope: Rope {
             theta: file.metadata_f32(&key("rope.freq_base")).unwrap_or(10000.0),
             n_rot,
-            divisors: rotation.and_then(|r| r.text_divisors()).map(Arc::from),
+            band_stream: rotation.band_stream,
         },
     })
 }

@@ -188,7 +188,11 @@ pub(crate) fn activate_loaded_model(
         ),
         model::LoadedModel::Qwen4exp(loaded) => {
             let draft = draft.cloned();
-            let model = Model::Qwen4exp(Qwen4expModel { loaded, draft });
+            let model = Model::Qwen4exp(Qwen4expModel {
+                loaded,
+                draft,
+                mmproj,
+            });
             (Loaded::Generative(Arc::new(model)), None, None)
         }
         // No batcher and no ceiling, and neither is an omission: an

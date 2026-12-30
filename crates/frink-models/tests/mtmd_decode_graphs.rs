@@ -43,87 +43,13 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm};
+use common::mmproj::fixture;
+use common::mtmd_golden::*;
 use frink_models::decoder::{EmbdPositions, RowAttention, RowLayout};
-use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, tokenize, Chunk, ChunkRows, EncoderDevice, Evaluated, ImageRows, PromptText,
-    TextVocab, DEFAULT_MEDIA_MARKER,
+    eval_chunks, Chunk, ChunkRows, EncoderDevice, Evaluated, ImageRows,
 };
-use frink_models::tokenizer::{GgufSpmTokenizer, SpecialTokens};
 use frink_models::Decoder;
-
-/// The image rows carry the mmproj's own spread (5e-3 against libmtmd,
-/// `common::mmproj::TOL`) into the text model, so the logits are held to
-/// the same line rather than to `GRAPH_TOL`.
-const TOL: f32 = 5e-3;
-
-struct Golden {
-    prompt: String,
-    n_batch: usize,
-    chunks: Vec<String>,
-    n_past: usize,
-    tokens: Vec<usize>,
-    logits: Vec<Vec<f32>>,
-}
-
-fn golden(name: &str) -> Golden {
-    let text = std::fs::read_to_string(fixture(&format!("mtmd_decode/{name}.txt"))).unwrap();
-    let mut g = Golden {
-        prompt: String::new(),
-        n_batch: 0,
-        chunks: Vec::new(),
-        n_past: 0,
-        tokens: Vec::new(),
-        logits: Vec::new(),
-    };
-    for line in text.lines() {
-        let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
-        match head {
-            "prompt" => g.prompt = rest.to_string(),
-            "n_batch" => g.n_batch = rest.parse().unwrap(),
-            "chunk" => g.chunks.push(rest.to_string()),
-            "n_past" => g.n_past = rest.parse().unwrap(),
-            "tokens" => g.tokens = rest.split(' ').map(|t| t.parse().unwrap()).collect(),
-            "logits" => g
-                .logits
-                .push(rest.split(' ').map(|v| v.parse().unwrap()).collect()),
-            _ => assert!(line.starts_with('#'), "{name}: unread line {line:?}"),
-        }
-    }
-    assert_eq!(g.logits.len(), g.tokens.len(), "{name}");
-    g
-}
-
-/// The chunk lines `tools/oracle/mtmd_decode.cpp` prints: an image's
-/// with the position it starts at, counted as `mtmd_helper_eval_chunks`
-/// advances `n_past` (a token by one, an image by `n_pos`). Its first two
-/// numbers are one past the last row's `x` and `y` at position 0
-/// (`mtmd_image_tokens_get_decoder_pos`): the grid under M-RoPE, the row
-/// count twice at text positions (`MTMD_POS_TYPE_NORMAL`).
-fn chunk_lines(chunks: &[Chunk], layout: RowLayout) -> Vec<String> {
-    let mut t0 = 0;
-    chunks
-        .iter()
-        .map(|chunk| match chunk {
-            Chunk::Text(ids) => {
-                t0 += ids.len();
-                let ids: Vec<String> = ids.iter().map(usize::to_string).collect();
-                format!("text {}", ids.join(" "))
-            }
-            Chunk::Image(img) => {
-                let (x, y) = match layout {
-                    RowLayout::Mrope => (img.nx, img.ny),
-                    RowLayout::Text => (img.n_tokens(), img.n_tokens()),
-                };
-                let n_pos = img.n_pos(layout);
-                let line = format!("image {x} {y} {} {n_pos} {t0}", img.n_tokens());
-                t0 += n_pos;
-                line
-            }
-        })
-        .collect()
-}
 
 /// What a sabotage does to a run, for the tests that prove the decode
 /// can tell the rules apart.
@@ -165,16 +91,6 @@ enum Decode {
     Paged,
 }
 
-struct Run {
-    chunks: Vec<String>,
-    n_past: usize,
-    tokens: Vec<usize>,
-    logits: Vec<Vec<f32>>,
-    /// The caches after the decode, for the Metal test's evidence.
-    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
-    kv: Vec<frink_core::cache::KvCache>,
-}
-
 /// How a run is served: the encoder's device and the decode's body.
 #[derive(Clone, Copy)]
 struct Serve {
@@ -189,41 +105,10 @@ const HOST: Serve = Serve {
 };
 
 fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve: Serve) -> Run {
-    let tower = VisionTower::open(fixture(&format!("{mmproj}_tiny.gguf"))).unwrap();
-    // One encode per image or tile, as libmtmd encodes them: no served
-    // graph batches images (`support_batch` is false for them).
-    let images = images
-        .iter()
-        .map(|image| {
-            tower
-                .encode_image_on(&read_ppm(&format!("{image}.ppm")), serve.encoder)
-                .unwrap()
-        })
-        .collect();
-
     let path = fixture(&format!("{text}_tiny.gguf"));
+    let chunks = chunks_of(mmproj, &path, images, g, serve.encoder);
     let file = frink_gguf::GgufFile::open(&path).unwrap();
-    let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();
-    let encode = |t: &str, s: SpecialTokens| -> Vec<usize> {
-        tok.encode(t, s).into_iter().map(|i| i as usize).collect()
-    };
-    let vocab = TextVocab {
-        encode: &encode,
-        find: &|t| tok.find_piece(t).map(|id| id as usize),
-    };
-    let config = common::golden_config(&file).unwrap();
-    let decoder: Decoder = common::load_decoder(&path, config);
-    let bos = file
-        .metadata_u64("tokenizer.ggml.bos_token_id")
-        .map(|v| v as usize);
-    let prompt = PromptText {
-        text: &g.prompt,
-        marker: DEFAULT_MEDIA_MARKER,
-        specials: SpecialTokens::Parse,
-        first: bos.filter(|_| frink_models::tokenizer::should_add_bos_token(&file)),
-        last: None,
-    };
-    let chunks = tokenize(&prompt, images, &tower.image_markers(), &vocab).unwrap();
+    let decoder: Decoder = common::load_decoder(&path, common::golden_config(&file).unwrap());
     let lines = chunk_lines(&chunks, decoder.embedding_rows().unwrap().layout);
 
     let mut kv = common::graph_caches(&decoder);
@@ -347,32 +232,8 @@ fn check_run(
 ) -> ((f32, f64), Run) {
     let g = golden(name);
     let got = run(mmproj, text, images, &g, Edit::None, serve);
-    assert_eq!(got.chunks, g.chunks, "{name}: mtmd_tokenize's chunks");
-    assert_eq!(
-        got.n_past, g.n_past,
-        "{name}: the position after the prompt"
-    );
-    let mut worst = 0f32;
-    let mut kl = 0f64;
-    for (step, (a, b)) in got.logits.iter().zip(&g.logits).enumerate() {
-        let w = common::worst_vs(a, b);
-        assert!(w <= tol, "{name}: step {step} logits off by {w}");
-        worst = worst.max(w);
-        kl = kl.max(common::kl_vs_golden(a, b));
-    }
-    assert_eq!(got.tokens, g.tokens, "{name}: greedy tokens");
-    eprintln!("{name}: worst {worst:.3e}, max KL {kl:.3e}");
-    ((worst, kl), got)
+    (judge(name, &g, &got, tol), got)
 }
-
-/// One golden: its name, projector, text tower and images, in prompt
-/// order.
-type GoldenRow = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static [&'static str],
-);
 
 /// The three images of `qwen3vl_three` and `qwen3vl_three_b5`.
 const THREE: &[&str] = &["tall", "large", "small"];
@@ -651,7 +512,8 @@ fn the_table_names_every_mtmd_golden() {
         })
         .collect();
     on_disk.sort();
-    let mut listed: Vec<String> = GOLDENS.iter().map(|g| g.0.to_string()).collect();
+    let all = GOLDENS.iter().chain(&common::mtmd_qwen4exp::GOLDENS);
+    let mut listed: Vec<String> = all.map(|g| g.0.to_string()).collect();
     listed.sort();
     assert_eq!(listed, on_disk);
 }
@@ -982,11 +844,13 @@ fn rows_of_the_wrong_width_are_refused() {
     };
     let mut kv = common::graph_caches(&decoder);
     let err = eval_chunks(&decoder, &[Chunk::Image(img)], 0, 16, &mut kv).unwrap_err();
-    assert!(err.contains("not this model's"), "{err}");
+    assert!(err.to_string().contains("not this model's"), "{err}");
 }
 
 #[path = "mtmd_decode_graphs/paged.rs"]
 mod paged;
+#[path = "mtmd_decode_graphs/qwen4exp.rs"]
+mod qwen4exp;
 #[path = "mtmd_decode_graphs/tiled.rs"]
 mod tiled;
 

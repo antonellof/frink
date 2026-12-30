@@ -40,7 +40,7 @@ use crate::gdn_prefill_attn::PrefillAttnBlock;
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use kernels::Blocks;
 
-pub use run::{Answer, InputRows, Qwen4expRun, Wanted};
+pub use run::{Answer, InputRows, Positions, Qwen4expRun, Wanted};
 
 type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 
@@ -170,6 +170,28 @@ impl Qwen4expMetal<'_> {
         }
     }
 
+    /// Whether `at` places each of `n` rows after `held` and each block
+    /// they finish, band by band.
+    fn placed(&self, held: usize, n: usize, at: &Positions<'_>) -> bool {
+        self.layers.iter().all(|l| match &l.mixer {
+            MixerMetal::Linear(_) => true,
+            MixerMetal::Full {
+                attn,
+                head_dim,
+                indexer,
+                ..
+            } => {
+                let finished = |ix: &IndexerMetal<'_>| (held + n) / ix.block - held / ix.block;
+                at.rows.len() == n
+                    && at.band_stream.len()
+                        == crate::rope_positions::rope_bands(attn.rope, *head_dim)
+                    && indexer
+                        .as_ref()
+                        .is_none_or(|ix| at.blocks.len() == finished(ix))
+            }
+        })
+    }
+
     /// Whether every width agrees with every other and with what the
     /// kernels serve. A model that passes is not refused later: the run
     /// itself only fails to allocate or to compile.
@@ -269,6 +291,8 @@ enum LayerDevice {
 
 /// One sequence's state on the device.
 pub struct Qwen4expDevice {
+    /// Rows held. Where they are for the rotation comes with each batch
+    /// ([`Positions`]).
     n_past: usize,
     layers: Vec<LayerDevice>,
     /// The n-gram convolution's last inputs.

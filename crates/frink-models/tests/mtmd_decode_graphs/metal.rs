@@ -264,3 +264,18 @@ fn metal_image_positions_are_not_interchangeable() {
         }
     }
 }
+
+/// Qwen4 whole on the device, on the goldens whose batches are narrow: a
+/// product over more than 8 rows rounds both operands to half there, and
+/// this small random model carries that far (`tests/qwen4exp_metal.rs`,
+/// whose bound this is). `tests/qwen4exp_metal_f32_tiles.rs` has the others.
+///
+/// Sabotage: place the rows or the blocks of the indexer at their row number
+/// in `Qwen4expRun::begin`; red.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn metal_decodes_qwen4_through_an_image_as_libmtmd_does() {
+    if metal_pinned() {
+        common::mtmd_qwen4exp::hold(8, 2e-2, common::qwen4exp::load_on_metal);
+    }
+}

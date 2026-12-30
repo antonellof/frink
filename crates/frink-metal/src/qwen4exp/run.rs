@@ -24,7 +24,7 @@ use crate::gdn_prefill::{
 use crate::gdn_prefill_attn::PrefillAttnBlock;
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::rope::EncodedPositions;
-use crate::rope_positions::RopePositions;
+use crate::rope_positions::{ResidentPositions, RopePositions};
 use crate::scratch_pool::Scratch;
 
 /// The run's own scratch, beside the blocks' (`gdn_prefill::slot`).
@@ -78,6 +78,32 @@ pub enum InputRows<'r> {
     Streams(&'r [f32]),
 }
 
+/// Where a batch's rows are for the rotations, `[t, y, x, z]` each, apart
+/// from which rows of the sequence they are: the two part at an image.
+#[derive(Clone, Copy, Default)]
+pub struct Positions<'r> {
+    pub rows: &'r [[usize; 4]],
+    /// The key of each block of the indexer that the batch finishes.
+    pub blocks: &'r [[usize; 4]],
+    /// Which of the four turns each band.
+    pub band_stream: &'r [u8],
+}
+
+impl Positions<'_> {
+    fn upload(
+        &self,
+        device: &Retained<ProtocolObject<dyn MTLDevice>>,
+        pos: &[[usize; 4]],
+    ) -> Result<Option<ResidentPositions>, MetalError> {
+        if pos.is_empty() {
+            return Ok(None);
+        }
+        let band_stream = self.band_stream;
+        let at = RopePositions::Streams { pos, band_stream };
+        at.upload(device, pos.len(), band_stream.len()).map(Some)
+    }
+}
+
 /// What a batch is to hand back.
 #[derive(Clone, Copy)]
 pub struct Wanted {
@@ -108,6 +134,9 @@ pub struct Qwen4expRun<'d, 'a> {
     /// layer has read them all.
     tokens: usize,
     rows: usize,
+    /// [`Positions`], one upload for every layer.
+    rows_at: Option<ResidentPositions>,
+    blocks_at: Option<ResidentPositions>,
     want: Wanted,
     err: Option<MetalError>,
 }
@@ -121,6 +150,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
         model: &'d Qwen4expMetal<'a>,
         input: InputRows<'_>,
         found: &[f32],
+        at: Positions<'_>,
         want: Wanted,
     ) -> Result<Self, MetalError> {
         let (d, width) = (model.n_embd, model.width());
@@ -135,9 +165,12 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             _ => 0,
         };
         let paired = matches!(input, InputRows::Pairs(_));
+        // Streams have been through the layers.
+        let mixes = !matches!(input, InputRows::Streams(_));
         if n == 0
             || rows.len() != n * per_token
             || found.len() != wanted
+            || mixes && !model.placed(dev.n_past, n, &at)
             || paired && model.pair.is_none()
             || want.logit_rows > n
         {
@@ -174,6 +207,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             own.write(own::FOUND, found)
                 .ok_or(MetalError::CommandFailed)?;
         }
+        let (rows_at, blocks_at) = (at.upload(&device, at.rows)?, at.upload(&device, at.blocks)?);
         let cmd = shared
             .queue
             .commandBuffer()
@@ -196,6 +230,8 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             own,
             tokens: n,
             rows: n,
+            rows_at,
+            blocks_at,
             want,
             err: None,
         };
@@ -221,7 +257,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             streams: false,
         };
         let input = InputRows::Streams(streams);
-        let run = Qwen4expRun::begin(&mut nothing, model, input, &[], want)?;
+        let run = Qwen4expRun::begin(&mut nothing, model, input, &[], Positions::default(), want)?;
         Ok(run.finish()?.logits)
     }
 
@@ -425,6 +461,9 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
         let model = self.model;
         self.guarded(|run| {
             let start = run.dev.n_past;
+            let rows_at = run.rows_at.as_ref();
+            let rows_at = rows_at.ok_or(MetalError::Unsupported("rows without positions"))?;
+            let rows_at = rows_at.encoded();
             match (&model.layers[il].mixer, &run.dev.layers[il]) {
                 (MixerMetal::Linear(g), LayerDevice::Linear { ssm, conv }) => {
                     encode_gdn_block(&mut run.enc, &run.device, g, ssm, conv, &run.sc, run.rows)
@@ -439,6 +478,8 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                             own: &run.own,
                             n: run.rows,
                             start,
+                            rows_at,
+                            blocks_at: run.blocks_at.as_ref(),
                             eps: model.eps,
                         };
                         if step.encode(ix, attn, keys)? {
@@ -456,7 +497,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                         kv,
                         &run.sc,
                         run.rows,
-                        start,
+                        rows_at,
                         mask,
                     )
                 }
@@ -630,8 +671,8 @@ fn scratch_lens(
     (lens, own)
 }
 
-/// `build_qsa_sel` for the `n` tokens from position `start` on, `x` the
-/// layer's input.
+/// `build_qsa_sel` for the `n` rows from row `start` on, `x` the layer's
+/// input.
 struct IndexStep<'r> {
     enc: &'r mut Enc,
     device: &'r Retained<ProtocolObject<dyn MTLDevice>>,
@@ -639,6 +680,9 @@ struct IndexStep<'r> {
     own: &'r Scratch,
     n: usize,
     start: usize,
+    rows_at: EncodedPositions<'r>,
+    /// Of the blocks the batch finishes, if any.
+    blocks_at: Option<&'r ResidentPositions>,
     eps: f32,
 }
 
@@ -706,10 +750,9 @@ impl IndexStep<'_> {
                 new as u32,
                 self.eps,
             )?;
-            // A block's key turns by its first position.
-            let first: Vec<usize> = (had..finished).map(|i| i * b.block).collect();
-            let bands = crate::rope_positions::rope_bands(attn.rope, b.dim);
-            let at = RopePositions::Rows(&first).upload(dev, new, bands)?;
+            let at = self
+                .blocks_at
+                .ok_or(MetalError::Unsupported("blocks without positions"))?;
             turn(pooled, 1, at.encoded(), new)?;
             crate::elem::encode_f32_to_f16_at(
                 encoder,
@@ -736,7 +779,7 @@ impl IndexStep<'_> {
             n as u32,
             self.eps,
         )?;
-        turn(query, b.heads, EncodedPositions::Run(start as u32), n)?;
+        turn(query, b.heads, self.rows_at, n)?;
         kernels::encode_select(
             encoder,
             dev,

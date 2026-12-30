@@ -19,3 +19,24 @@ pub fn load(name: &str, expert_cache_bytes: Option<u64>) -> Qwen4expEngine {
     engine.flash_attn = super::golden_flash_attn();
     engine
 }
+
+/// [`load`] with Metal picked and the f16 cache it keeps.
+#[cfg(feature = "metal")]
+pub fn load_for_metal(name: &str, expert_cache_bytes: Option<u64>) -> Qwen4expEngine {
+    super::pin_backend(super::Backend::Metal);
+    std::env::set_var("FRINK_CPU_INT_DOT", "0");
+    let mut engine = load(name, expert_cache_bytes);
+    engine.kv_dtype = KvDtype::F16;
+    engine.flash_attn = Default::default();
+    engine
+}
+
+/// An engine whose sequences are on the device.
+#[cfg(feature = "metal")]
+pub fn load_on_metal(name: &str) -> Qwen4expEngine {
+    let engine = load_for_metal(name, None);
+    assert_eq!(engine.device_refusal(), None, "{name}");
+    let state = frink_models::Engine::new_state(&engine);
+    assert!(state.on_device(), "{name}");
+    engine
+}

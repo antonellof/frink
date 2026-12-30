@@ -192,7 +192,7 @@ pub const MROPE_READERS: &[MropeReader] = &[
         arch: "qwen4exp",
         on_text: MropeOnText::Neox(MultiRope::Imrope),
         sections: SectionsRead::Required,
-        embedding_rows: EmbeddingRowsRule::Refused,
+        embedding_rows: EmbeddingRowsRule::Plain,
         lines: "src/models/qwen4exp.cpp:52,1099,1165,1410; llama-model.cpp:4073-4082",
     },
     // Qwen2-VL and Qwen2.5-VL: one text graph (`conversion/qwenvl.py:

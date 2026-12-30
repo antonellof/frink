@@ -212,6 +212,31 @@ mod decodes {
         );
     }
 
+    /// Qwen4, on its own engine: two images side by side, and one in a
+    /// file that names no image token. The goldens are of whole images, as
+    /// `-b`'s default leaves them.
+    ///
+    /// On the host alone. A whole image is a batch of more than eight rows,
+    /// which Metal multiplies in half precision, and the random model's
+    /// tokens do not survive that; `frink-models`' `mtmd_decode_graphs` and
+    /// `qwen4exp_metal_f32_tiles` hold the device to these goldens.
+    ///
+    /// Sabotage: resume the text after an image at the row count
+    /// (`Placed::resume_at`); red.
+    #[test]
+    fn qwen4_through_the_cli() {
+        for (golden, text, images) in [
+            ("qwen4exp_two", "qwen4exp_vision", &["tall", "small"][..]),
+            (
+                "qwen4exp_merged_small",
+                "qwen4exp_merged_vision",
+                &["small"],
+            ),
+        ] {
+            check_on(Engine::Host, golden, "qwen4exp_mmproj", text, images, None);
+        }
+    }
+
     /// Gemma 3 (step 7): the image between `<start_of_image>` and
     /// `<end_of_image>`, at text positions, decoded with causal attention
     /// off, on both engines. Greedy tokens alone do not tell the
@@ -478,6 +503,32 @@ mod decodes {
             ],
             "the mmproj is not this model's",
         );
+        // The same of Qwen4's engine, a draft beside an image on it, and
+        // an engine that takes none.
+        let qwen4 = path("qwen4exp_vision_tiny.gguf");
+        let own = path("qwen4exp_mmproj_tiny.gguf");
+        let deepseek4 = path("deepseek4_tiny.gguf");
+        for (model, mmproj, drafter, why) in [
+            (&qwen4, &mmproj, "none", "the mmproj is not this model's"),
+            (&qwen4, &own, "ngram-simple", "--image with a draft model"),
+            (&deepseek4, &own, "none", "has no multimodal projector"),
+        ] {
+            let args = [
+                "-m",
+                model,
+                "--mmproj",
+                mmproj,
+                "--image",
+                &small,
+                "-p",
+                "x",
+                "-n",
+                "1",
+                "--spec-type",
+                drafter,
+            ];
+            refusal(&args, why);
+        }
         // A marker count that is not the image count, either way.
         let two = format!("{small},{small}");
         refusal(

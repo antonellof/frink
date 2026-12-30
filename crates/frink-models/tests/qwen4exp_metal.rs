@@ -24,7 +24,8 @@
 
 mod common;
 use common::engine_golden::{greedy, long_prompt, read_golden, worst_rows, STEPS};
-use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
+use common::qwen4exp::{load_for_metal, load_on_metal as load};
+use common::{argmax, worst_vs, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Engine, Qwen4expEngine};
@@ -44,23 +45,6 @@ const LAYOUTS: [&str; 5] = [
     "qwen4exp_mtp",
     "qwen4exp_q8",
 ];
-
-fn load_with(name: &str, expert_cache_bytes: Option<u64>) -> Qwen4expEngine {
-    pin_backend(Backend::Metal);
-    std::env::set_var("FRINK_CPU_INT_DOT", "0");
-    let mut engine = common::qwen4exp::load(name, expert_cache_bytes);
-    engine.kv_dtype = KvDtype::F16;
-    engine.flash_attn = Default::default();
-    engine
-}
-
-/// An engine whose sequences are on the device.
-fn load(name: &str) -> Qwen4expEngine {
-    let engine = load_with(name, None);
-    assert_eq!(engine.device_refusal(), None, "{name}");
-    assert!(engine.new_state().on_device(), "{name}");
-    engine
-}
 
 /// `prompt` in batches of at most `rows`.
 fn cut(prompt: &[usize], rows: usize) -> Vec<usize> {
@@ -199,9 +183,9 @@ fn a_batch_is_one_submission() {
 #[ignore = "needs Metal"]
 fn what_the_device_cannot_run_is_refused_by_name() {
     let _alone = alone();
-    let mut f32_cache = load_with("qwen4exp", None);
+    let mut f32_cache = load_for_metal("qwen4exp", None);
     f32_cache.kv_dtype = KvDtype::F32;
-    let streamed = load_with("qwen4exp_q8", Some(16 * 1024));
+    let streamed = load_for_metal("qwen4exp_q8", Some(16 * 1024));
     for (engine, why) in [(&f32_cache, "not f16"), (&streamed, "streamed")] {
         let refusal = engine.device_refusal().expect("refused");
         assert!(refusal.contains(why), "{refusal}");

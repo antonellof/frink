@@ -29,6 +29,17 @@ pub struct Hash {
     pub buckets: Vec<u32>,
     pub offsets: Vec<u32>,
     pub eos: usize,
+    /// The token an image's row counts as: `ple.image_token_id`, or `eos`
+    /// in a file that does not say.
+    pub image: usize,
+}
+
+/// What a batch asks the table for.
+pub enum Fed<'a> {
+    /// Tokens at `[pos..]`.
+    Tokens(&'a [usize], usize),
+    /// `n` rows of the image at this position.
+    Image(usize, usize),
 }
 
 impl Hash {
@@ -38,6 +49,49 @@ impl Hash {
         ends.map(|(&o, &b)| o as usize + b as usize)
             .max()
             .unwrap_or(0)
+    }
+
+    /// The rows of each of `fed`'s tokens, after what `recent` holds.
+    ///
+    /// The token `d` back is looked up by position, as the last one at or
+    /// before `p - d`, because positions part from rows at an image
+    /// (`llama_kv_cache::get_prev_tokens`). A token after an image finds
+    /// it at every position the image spans. An image's rows share one
+    /// position, so theirs is counted by row instead, but only inside the
+    /// ubatch: before its first row upstream goes back from the image's
+    /// position. The rows an ubatch cuts off from their image therefore
+    /// see the text in front of the image, and where it is cut is part of
+    /// the answer.
+    fn ids(&self, recent: &mut Vec<(usize, usize)>, fed: Fed<'_>) -> Vec<u32> {
+        let mut ids = Vec::new();
+        let n = match fed {
+            Fed::Tokens(tokens, pos) => {
+                recent.extend(tokens.iter().enumerate().map(|(i, &t)| (pos + i, t)));
+                tokens.len()
+            }
+            Fed::Image(n, pos) => {
+                if recent.last().is_none_or(|&(p, _)| p != pos) {
+                    recent.push((pos, self.image));
+                }
+                n
+            }
+        };
+        let mut history = Vec::with_capacity(self.n_gram);
+        for i in 0..n {
+            history.clear();
+            for d in (0..self.n_gram).rev() {
+                let at = match fed {
+                    Fed::Tokens(_, pos) => (pos + i).checked_sub(d),
+                    Fed::Image(_, pos) => pos.checked_sub(d.saturating_sub(i)),
+                };
+                // Newest first: nearly always among the last few.
+                let held = at.and_then(|at| recent.iter().rev().find(|&&(p, _)| p <= at));
+                history.extend(held.map(|&(_, token)| token));
+            }
+            self.rows(&history, &mut ids);
+        }
+        recent.drain(..recent.len().saturating_sub(self.n_gram));
+        ids
     }
 
     /// The rows of the token at the end of `history`, order by order.
@@ -84,8 +138,9 @@ pub struct Ple {
 /// What the tokens before a batch leave behind.
 #[derive(Clone)]
 pub struct PleState {
-    /// The last `n_gram - 1` tokens.
-    recent: Vec<usize>,
+    /// The last `n_gram` positions that hold a token, each with the last
+    /// token there: an image is one entry, whatever its rows.
+    recent: Vec<(usize, usize)>,
     /// The convolution's inputs, `[(kernel - 1) * dilation]` rows.
     history: Vec<f32>,
 }
@@ -135,18 +190,10 @@ impl Ple {
         }
     }
 
-    /// What the table holds for `tokens`, `[n][n_embd]`: one gather for
-    /// the ubatch, before its first layer.
-    pub fn lookup(&self, state: &mut PleState, tokens: &[usize]) -> Vec<f32> {
-        let before = state.recent.len();
-        state.recent.extend_from_slice(tokens);
-        let mut ids = Vec::new();
-        for end in before + 1..=state.recent.len() {
-            self.hash.rows(&state.recent[..end], &mut ids);
-        }
-        let old = state.recent.len().saturating_sub(self.hash.n_gram - 1);
-        state.recent.drain(..old);
-        let mut rows = self.table.gather(&ids);
+    /// What the table holds for `fed`, `[n][n_embd]`: one gather for the
+    /// ubatch, before its first layer.
+    pub fn lookup(&self, state: &mut PleState, fed: Fed<'_>) -> Vec<f32> {
+        let mut rows = self.table.gather(&self.hash.ids(&mut state.recent, fed));
         if let Some(scale) = self.scale {
             rows.iter_mut().for_each(|v| *v *= scale);
         }
@@ -215,6 +262,7 @@ mod tests {
             buckets: vec![101, 103, 107, 109],
             offsets: vec![0, 101, 204, 311],
             eos: EOS,
+            image: EOS,
         };
         assert_eq!(hash.n_rows(), 420);
         let mut out = Vec::new();

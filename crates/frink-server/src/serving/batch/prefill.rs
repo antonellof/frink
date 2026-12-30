@@ -15,6 +15,7 @@ use std::sync::mpsc::Sender;
 use frink_core::cache::KvCache;
 use frink_models::mmproj::cursor::{Batch, CacheRows, ChunkRun, Cursor, ImageSlice};
 use frink_models::mmproj::decode::{prompt_rows, text_tokens, Chunk, ENDS_WITH_AN_IMAGE};
+use frink_models::mmproj::target::CachedDecoder;
 use frink_models::tokenizer::StopTokens;
 use frink_models::Decoder;
 use std::sync::Arc;
@@ -252,8 +253,13 @@ impl PrefillState {
             Some(Batch::Image(slice)) => {
                 let (run, decoder) = (&mut self.run, &self.decoder);
                 let mut decode = |slice: ImageSlice<'_>, host_kv, caches: &mut [KvCache]| {
-                    run.decode_image(decoder, &chunks, slice, host_kv, caches)
-                        .map_err(DecodeError::Unsupported)
+                    let mut target = CachedDecoder {
+                        decoder,
+                        caches,
+                        host_kv,
+                    };
+                    run.decode_image(&mut target, &chunks, slice)
+                        .map_err(DecodeError::from)
                 };
                 match &mut self.kv {
                     RowKv::Contiguous(caches) => decode(slice, host_kv, caches)?,

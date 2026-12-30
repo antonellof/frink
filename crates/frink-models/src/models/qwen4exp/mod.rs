@@ -27,11 +27,13 @@ mod attend;
 mod ffn;
 mod graph;
 mod hc;
+mod images;
 mod index;
 mod load;
 #[cfg(feature = "metal")]
 mod metal;
 mod mtp;
+mod placed;
 mod ple;
 mod rewind;
 #[cfg(test)]
@@ -49,9 +51,11 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::Engine;
 use crate::gdn::Gdn;
+use crate::mmproj::target::ImageTarget;
 use crate::models::deepseek4::graph::N_UBATCH;
 use crate::speculative::target::Seen;
 use graph::{Answer, Input, Rows, Want};
+use placed::Placed;
 
 pub use load::load_qwen4exp_engine;
 pub use mtp::{Qwen4expDrafter, Qwen4expHead};
@@ -112,13 +116,13 @@ pub enum LayerKind {
 }
 
 /// The rotation of the attention's queries and keys and the indexer's:
-/// IMROPE on text positions ([`crate::mrope`]).
+/// IMROPE ([`crate::mrope`]).
 #[derive(Debug, Clone)]
 pub struct Rope {
     pub theta: f32,
     pub n_rot: usize,
-    /// `None` when no band sits on the fourth stream.
-    pub divisors: Option<Arc<[f32]>>,
+    /// `[n_rot / 2]`: which of a row's four positions turns each band.
+    pub band_stream: Arc<[u8]>,
 }
 
 /// A layer's token mixer.
@@ -186,7 +190,7 @@ enum LayerState {
 /// One sequence's history. With `device` set the layers' is there, and
 /// `layers` is empty.
 pub struct Qwen4expState {
-    n_past: usize,
+    placed: Placed,
     layers: Vec<LayerState>,
     ple: Option<ple::PleState>,
     #[cfg(feature = "metal")]
@@ -210,6 +214,14 @@ impl Qwen4expEngine {
     /// The attention graph of a ubatch of `n_tokens`.
     pub(crate) fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
         self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
+    }
+
+    /// The rows a block of the indexer holds, one number for the file.
+    fn index_block(&self) -> Option<usize> {
+        self.hp.layers.iter().find_map(|l| match l {
+            LayerKind::Full { block } => *block,
+            LayerKind::Linear => None,
+        })
     }
 
     fn routed(&self) -> impl Iterator<Item = &crate::decoder::MoeWeights> {
@@ -372,7 +384,7 @@ impl Engine for Qwen4expEngine {
         #[cfg(not(feature = "metal"))]
         let failed = None;
         let mut state = Qwen4expState {
-            n_past: 0,
+            placed: Placed::default(),
             layers: Vec::new(),
             ple: self.weights.ple.as_ref().map(|p| p.zero_state()),
             #[cfg(feature = "metal")]
@@ -391,6 +403,16 @@ impl Engine for Qwen4expEngine {
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn image_target<'a>(
+        &'a self,
+        state: &'a mut Qwen4expState,
+    ) -> Option<Box<dyn ImageTarget + 'a>> {
+        Some(Box::new(images::Images {
+            engine: self,
+            state,
+        }))
     }
 
     fn failure<'s>(&self, state: &'s Qwen4expState) -> Option<&'s StepFailed> {

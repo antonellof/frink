@@ -9,6 +9,7 @@ use frink_models::{Qwen4expDrafter, Qwen4expEngine, Qwen4expSequence};
 
 use super::*;
 use crate::draft_tally::Rounds;
+use crate::media::MediaPrompt;
 use crate::sampling_loop::DecodeEngine;
 use crate::server_draft::ServerDraft;
 
@@ -19,6 +20,14 @@ pub(crate) trait EngineSequence: DecodeEngine {
     /// Runs the whole prompt, batched where the engine has a batched prompt
     /// path ([`Engine::prefill`]), and returns the row after it.
     fn prompt(&mut self, tokens: &[usize]) -> Result<Vec<f32>, DecodeError>;
+
+    /// Runs a prompt with images, and returns the row after it and where
+    /// the next token goes.
+    fn media(&mut self, _prompt: &MediaPrompt) -> Result<(Vec<f32>, usize), DecodeError> {
+        Err(DecodeError::Unsupported(
+            "image input: this engine's sequence takes no image".into(),
+        ))
+    }
 
     /// When the first token was fed back: the moment it was sampled.
     fn first_step_at(&self) -> Option<std::time::Instant>;
@@ -54,7 +63,8 @@ pub(crate) fn generate_engine<T: TextTokenizer>(
     let vocab_size = sequence.vocab_size();
     // `Parse`, as the GGUF path above. See `Model::encode`.
     let tokens = prompt.tokens(tokenizer, bos_id);
-    let prompt_tokens = tokens.len();
+    let media = prompt.media();
+    let prompt_tokens = media.map_or(tokens.len(), |m| m.key.rows().0);
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         return Err(DecodeError::TokenOutOfVocab {
             token: bad,
@@ -71,13 +81,15 @@ pub(crate) fn generate_engine<T: TextTokenizer>(
     progress(0);
     // An empty prompt needs one position to sample from.
     let fed: &[usize] = if tokens.is_empty() { &[0] } else { &tokens };
-    let logits = sequence.prompt(fed)?;
-    let pos = fed.len();
+    let (logits, pos) = match media {
+        Some(media) => sequence.media(media)?,
+        None => (sequence.prompt(fed)?, fed.len()),
+    };
     let prefill_secs = prefill_start.elapsed().as_secs_f64();
     if let Some(feed) = &params.serving {
-        // `pos` is every position just run: the whole prompt, or the
-        // one bootstrap token an empty prompt needs.
-        feed.prefilled(prefill_start, pos);
+        // Every row just run: the whole prompt, or the one bootstrap
+        // token an empty prompt needs.
+        feed.prefilled(prefill_start, prompt_tokens.max(1));
     }
     progress(prompt_tokens);
     let decode_start = std::time::Instant::now();
@@ -143,6 +155,14 @@ impl<E: Engine> EngineSequence for Stepper<'_, E> {
 
     fn prompt(&mut self, tokens: &[usize]) -> Result<Vec<f32>, DecodeError> {
         Ok(self.engine.try_prefill(tokens, 0, &mut self.state)?)
+    }
+
+    fn media(&mut self, prompt: &MediaPrompt) -> Result<(Vec<f32>, usize), DecodeError> {
+        let target = self.engine.image_target(&mut self.state);
+        let mut target = target.ok_or_else(|| {
+            DecodeError::Unsupported("image input: this engine takes no image".into())
+        })?;
+        crate::media::prefill_target(&mut *target, prompt)
     }
 
     fn first_step_at(&self) -> Option<std::time::Instant> {

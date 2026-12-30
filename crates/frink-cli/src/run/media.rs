@@ -35,12 +35,14 @@ use std::path::Path;
 
 use frink_gguf::TensorSource;
 use frink_models::mmproj::config::VisionTower;
+use frink_models::mmproj::cursor::{ChunkRun, Cursor};
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, prompt_rows, text_tokens, tokenize, Chunk, EncoderDevice,
+    eval_run, image_backend_refusal, prompt_rows, text_tokens, tokenize, Chunk, EncoderDevice,
     Evaluated, PromptText, TextVocab, DEFAULT_MEDIA_MARKER,
 };
 use frink_models::mmproj::image::decode_image;
 use frink_models::mmproj::preprocess::RgbImage;
+use frink_models::mmproj::target::ImageTarget;
 use frink_models::tokenizer::SpecialTokens;
 
 use super::*;
@@ -83,7 +85,7 @@ pub(super) fn encoder_device(args: &InferArgs) -> EncoderDevice {
 }
 
 /// `--mmproj` and `--image` read and checked, before the text model is
-/// loaded. `None` when neither was given.
+/// loaded. `None` when neither was given, refused beside a drafter.
 pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
     let paths = image_paths(args);
     let Some(mmproj) = args.mmproj.as_deref() else {
@@ -107,11 +109,21 @@ pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
     let images = paths
         .iter()
         .map(|p| read_image(Path::new(p)))
-        .collect::<anyhow::Result<_>>()?;
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let encoder = encoder_device(args);
+    if !images.is_empty() {
+        eprintln!("frink: vision encoder on {}", encoder.as_str());
+        if speculation::drafters(args)?.is_some() {
+            anyhow::bail!(
+                "--image with a draft model: speculative decoding through an image is not \
+                 implemented (docs/plans/multimodal.md); drop one of the two"
+            );
+        }
+    }
     Ok(Some(Media {
         tower,
         images,
-        encoder: encoder_device(args),
+        encoder,
     }))
 }
 
@@ -190,13 +202,13 @@ pub(super) fn tokenize_prompt(
     })
 }
 
-/// `mtmd_helper_eval_chunks` from position 0 into `caches`.
+/// `mtmd_helper_eval_chunks` into `target`, which is empty.
 pub(super) fn prefill(
-    decoder: &Decoder,
+    target: &mut dyn ImageTarget,
     prompt: Tokenized,
-    caches: &mut [KvCache],
 ) -> anyhow::Result<Prefilled> {
-    let Evaluated { logits, n_past } = eval_chunks(decoder, &prompt.chunks, 0, N_BATCH, caches)
+    let run = ChunkRun::from_start(Cursor::default());
+    let Evaluated { logits, n_past } = eval_run(target, &prompt.chunks, run, N_BATCH)
         .map_err(|e| anyhow::anyhow!("--image: {e}"))?;
     Ok(Prefilled {
         logits,
