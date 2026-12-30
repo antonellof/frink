@@ -228,8 +228,8 @@ kernel void gdn_delta_step_coalesced(
 "#;
 
 /// The gated output norm that follows the recurrence: per head,
-/// `rms_norm(o, weight) * silu(z)` (`qwen35.cpp:311-313`, llama.cpp's
-/// `build_norm_gated`). One threadgroup per head, the sum of squares
+/// `rms_norm(o, weight) * gate(z)` (`qwen35.cpp:311-313`, llama.cpp's
+/// `build_norm_gated`; the gate is a [`GateAct`]). One threadgroup per head, the sum of squares
 /// reduced in threadgroup memory.
 ///
 /// It lives beside the recurrence because the two are always adjacent
@@ -246,6 +246,7 @@ kernel void gdn_gated_norm(
     device float* y [[buffer(3)]],
     constant uint2& dims [[buffer(4)]],
     constant float& eps [[buffer(5)]],
+    constant uint& sigmoid_gate [[buffer(6)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tcount [[threads_per_threadgroup]]
@@ -271,10 +272,19 @@ kernel void gdn_gated_norm(
     for (uint i = tid; i < S; i += tcount) {
         const float normed = o[base + i] * inv * weight[i];
         const float zi = z[base + i];
-        y[base + i] = normed * (zi / (1.0f + exp(-zi)));
+        const float num = sigmoid_gate != 0u ? 1.0f : zi;
+        y[base + i] = normed * (num / (1.0f + exp(-zi)));
     }
 }
 "#;
+
+/// What the output gate's logits go through: `silu` in Qwen3.5's block
+/// (`qwen35.cpp:171-178`), `sigmoid` in Qwen4's (`qwen4exp.cpp:842`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateAct {
+    Silu,
+    Sigmoid,
+}
 
 /// Encodes the gated norm over `n_v_heads` heads of `head_dim`.
 #[allow(clippy::too_many_arguments)]
@@ -284,6 +294,7 @@ pub fn encode_gated_norm(
     n_heads: usize,
     head_dim: usize,
     eps: f32,
+    gate: GateAct,
     o: &ProtocolObject<dyn MTLBuffer>,
     z: &ProtocolObject<dyn MTLBuffer>,
     weight: &ProtocolObject<dyn MTLBuffer>,
@@ -303,6 +314,12 @@ pub fn encode_gated_norm(
         encoder.setBytes_length_atIndex(NonNull::new(dims.as_mut_ptr() as *mut _).unwrap(), 8, 4);
         let mut e = eps;
         encoder.setBytes_length_atIndex(NonNull::new(&mut e as *mut f32 as *mut _).unwrap(), 4, 5);
+        let mut sigmoid = u32::from(gate == GateAct::Sigmoid);
+        encoder.setBytes_length_atIndex(
+            NonNull::new(&mut sigmoid as *mut u32 as *mut _).unwrap(),
+            4,
+            6,
+        );
     }
     // A power of two so the reduction's halving loop covers the group,
     // and at most the 256 floats of scratch the kernel declares.

@@ -34,7 +34,7 @@ use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueu
 use std::sync::Arc;
 
 use crate::attn::MetalKvBuffers;
-use crate::gdn::{buffer_no_copy, encode_delta_step_at, encode_gated_norm, DeltaShape};
+use crate::gdn::{buffer_no_copy, encode_delta_step_at, encode_gated_norm, DeltaShape, GateAct};
 use crate::gdn_head::{encode_conv_silu, encode_gates, encode_l2_norm_heads, HeadShape};
 use crate::gpu::{encode_matvec, resident_weight_buffer, shared_metal, MatvecLaunch, MetalError};
 use crate::hadamard::FoldPlan;
@@ -55,6 +55,7 @@ pub struct BranchWeights<'a> {
     /// The model's RMS epsilon, inside the root of the l2 norms and of
     /// the gated norm.
     pub eps: f32,
+    pub out_gate: GateAct,
     /// `blk.N.ssm_out.weight`, and the rotation its input needs.
     pub out_proj: &'a MatvecLaunch<'a>,
     pub fold_y: Option<&'a FoldPlan<'a>>,
@@ -554,6 +555,7 @@ unsafe fn encode_layer(
         h.n_v_heads,
         h.head_dim,
         w.eps,
+        w.out_gate,
         o_buf,
         z_buf,
         &norm_buf.buffer,

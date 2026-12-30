@@ -38,10 +38,10 @@ mod tensors;
 
 pub(crate) use expert_source::{is_streamable_expert, note_streamed};
 pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
-#[cfg(feature = "metal")]
-pub(crate) use moe_planes::metal_packed_kind;
 #[cfg_attr(not(feature = "metal"), allow(unused_imports))]
 pub(crate) use moe_planes::{contiguous_plane, ExpertPlane};
+#[cfg(feature = "metal")]
+pub(crate) use moe_planes::{metal_packed_kind, pack_experts};
 pub(crate) use mtp_input::MtpInput;
 pub(crate) use rope_scaling::yarn_scaling_from_gguf;
 pub use tensor_audit::assert_every_tensor_consumed;

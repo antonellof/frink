@@ -563,43 +563,8 @@ impl InklingDevice {
         (k.to_vec(), v.to_vec(), conv)
     }
 
-    /// Room for one more token in every slot: a full slot's store is
-    /// reallocated at twice its capacity and its rows copied over. The
-    /// copy is device memory to device memory through the shared
-    /// mapping (unified memory), between tokens.
+    /// Room for one more token in every slot.
     fn reserve_one(&mut self) -> Result<(), MetalError> {
-        for s in &mut self.slots {
-            let kv = &mut s.kv;
-            if kv.seq_len < kv.capacity() {
-                continue;
-            }
-            let mut grown = MetalKvBuffers::with_capacity_dtype(
-                kv.n_kv_heads,
-                kv.head_dim,
-                (kv.capacity() * 2).max(INITIAL_KV_CAPACITY),
-                MetalKvDtype::F16,
-            )?;
-            let bytes = kv.seq_len * kv.n_kv_heads * kv.head_dim * 2;
-            // SAFETY: both stores are shared f16 buffers; the old one
-            // holds `seq_len` rows (`bytes` bytes) and the new one has
-            // room for at least as many; no command buffer is in flight
-            // between tokens, and the two allocations are distinct.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    kv.k.contents().as_ptr() as *const u8,
-                    grown.k.contents().as_ptr() as *mut u8,
-                    bytes,
-                );
-                std::ptr::copy_nonoverlapping(
-                    kv.v.contents().as_ptr() as *const u8,
-                    grown.v.contents().as_ptr() as *mut u8,
-                    bytes,
-                );
-            }
-            grown.seq_len = kv.seq_len;
-            grown.host_rows_real = kv.host_rows_real;
-            *kv = grown;
-        }
-        Ok(())
+        self.slots.iter_mut().try_for_each(|s| s.kv.reserve(1))
     }
 }

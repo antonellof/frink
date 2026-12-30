@@ -12,6 +12,8 @@
 //! which upstream runs by default; the output's reduction has no layer
 //! number and is plain ggml ops ([`Reduce::collapse`]).
 
+use std::sync::Arc;
+
 use frink_core::ggml_f32::{running_sum, silu_row};
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
@@ -22,7 +24,7 @@ use crate::models::deepseek4::hc::sigmoid;
 /// What turns the streams into the gate that reduces them.
 pub struct Reduce {
     /// `*_norm`, `[streams][n_embd]`: each stream is normed on its own.
-    pub norm: Vec<f32>,
+    pub norm: Arc<[f32]>,
     /// `*_down`, from every stream to the low rank. In front of a layer's
     /// site it may hold the site's `inject` rows too, after its own.
     pub down: WeightMatrix,
@@ -173,7 +175,7 @@ mod tests {
     #[test]
     fn a_reduction_gates_every_element_and_averages_the_streams() {
         let reduce = Reduce {
-            norm: vec![1.0, 1.0, 2.0, 4.0],
+            norm: vec![1.0, 1.0, 2.0, 4.0].into(),
             down: mat(1, 4, vec![0.0; 4]),
             up: mat(4, 1, vec![0.0; 4]),
         };
@@ -193,7 +195,7 @@ mod tests {
     /// The joined rows are the low rank first, then the write weights.
     #[test]
     fn joined_rows_are_the_separate_ones() {
-        let norm = vec![1.0, 0.5, 2.0, 1.5];
+        let norm: Arc<[f32]> = vec![1.0, 0.5, 2.0, 1.5].into();
         let down = vec![0.3, -0.7, 0.2, 0.9];
         let inject = vec![1.0, 0.1, -0.4, 0.2, -0.6, 0.8, 0.5, -1.0];
         let up = || mat(4, 1, vec![2.0, -1.0, 0.5, 3.0]);

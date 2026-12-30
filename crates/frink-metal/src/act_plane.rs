@@ -34,7 +34,8 @@ impl<'a> ActPlane<'a> {
     /// The capacity in halves a plane of up to `rows` rows of `width`
     /// needs: a shorter batch staged as f32 may reuse the same buffer.
     pub(crate) fn halves(rows: usize, width: usize) -> usize {
-        rows.max(2 * rows.min(crate::few_row::ROWS_MAX)) * width
+        let halves = rows.max(2 * rows.min(crate::few_row::ROWS_MAX)) * width;
+        crate::gpu::f32_tiles::smem(halves)
     }
 
     pub(crate) fn is_half(&self) -> bool {

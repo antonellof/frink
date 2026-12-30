@@ -136,6 +136,9 @@ kernel void gdn_conv_silu(
 // is negative, summed in the same order. It leaves the history alone;
 // `gdn_conv_state` advances it after, since rows read the old history
 // that the advance overwrites.
+//
+// Taps are `dilation` rows apart (Qwen4's n-gram convolution; 1
+// everywhere else), so the history is `(d_conv - 1) * dilation` rows.
 kernel void gdn_conv_silu_par(
     device const float* state [[buffer(0)]],
     device const float* taps [[buffer(1)]],
@@ -144,6 +147,7 @@ kernel void gdn_conv_silu_par(
     constant uint4& dims [[buffer(4)]],
     device const float* bias [[buffer(5)]],
     constant uint& has_bias [[buffer(6)]],
+    constant uint& dilation [[buffer(7)]],
     uint i [[thread_position_in_grid]]
 ) {
     const uint width = dims.x;
@@ -156,10 +160,11 @@ kernel void gdn_conv_silu_par(
     const uint r = i / width;
     const uint c = i - r * width;
     device const float* t = taps + (size_t)c * d_conv;
+    const int reach = int((d_conv - 1u) * dilation);
     float acc = 0.0f;
     for (uint j = 0; j + 1 < d_conv; ++j) {
-        const int src = int(r + j) - int(d_conv - 1u);
-        const float v = src < 0 ? state[(size_t)(int(d_conv - 1u) + src) * width + c]
+        const int src = int(r + j * dilation) - reach;
+        const float v = src < 0 ? state[(size_t)(reach + src) * width + c]
                                 : x[(size_t)src * x_stride + c];
         acc += v * t[j];
     }
@@ -170,24 +175,25 @@ kernel void gdn_conv_silu_par(
     out[(size_t)r * width + c] = acc / (1.0f + exp(-acc));
 }
 
-// The history after `rows` inputs: the last `d_conv - 1` of (old
+// The history after `rows` inputs: the last `reach` rows of (old
 // history, inputs), one thread per channel, in place (slot j reads slot
 // j + rows, never a slot already written).
 kernel void gdn_conv_state(
     device float* state [[buffer(0)]],
     device const float* x [[buffer(2)]],
     constant uint4& dims [[buffer(4)]],
+    constant uint& dilation [[buffer(7)]],
     uint c [[thread_position_in_grid]]
 ) {
     const uint width = dims.x;
-    const uint d_conv = dims.y;
+    const uint reach = (dims.y - 1u) * dilation;
     const uint rows = dims.z;
     const uint x_stride = dims.w;
     if (c >= width) {
         return;
     }
-    for (uint j = 0; j + 1 < d_conv; ++j) {
-        const int src = int(rows + j) - int(d_conv - 1u);
+    for (uint j = 0; j < reach; ++j) {
+        const int src = int(rows + j) - int(reach);
         state[(size_t)j * width + c] = src < 0
             ? state[(size_t)(j + rows) * width + c]
             : x[(size_t)src * x_stride + c];
@@ -297,6 +303,7 @@ pub fn encode_conv_silu_rows(
         ConvRows {
             width,
             d_conv: shape.d_conv,
+            dilation: 1,
             state,
             taps,
             bias: None,
@@ -314,6 +321,8 @@ pub fn encode_conv_silu_rows(
 pub struct ConvRows<'b> {
     pub width: usize,
     pub d_conv: usize,
+    /// Rows between two taps; `state` is `(d_conv - 1) * dilation` rows.
+    pub dilation: usize,
     pub state: &'b ProtocolObject<dyn MTLBuffer>,
     pub taps: &'b ProtocolObject<dyn MTLBuffer>,
     /// The channel bias a Mamba block adds before the SiLU.
@@ -334,14 +343,14 @@ pub fn encode_conv_silu_strided(
 ) -> Result<(), MetalError> {
     // The window is held in registers, so the tap count is bounded by
     // the array the kernel declares; every real export is 4.
-    if c.d_conv == 0 || c.d_conv > 8 || c.rows == 0 || c.x_stride < c.width {
+    if c.d_conv == 0 || c.d_conv > 8 || c.dilation == 0 || c.rows == 0 || c.x_stride < c.width {
         return Err(MetalError::CommandFailed);
     }
     // Rows are a serial loop in `gdn_conv_silu`'s one thread a channel,
     // which a prompt batch spends most of its time in: past a few rows the
     // (row, channel) grid and its history step are the faster pair, with
-    // the same sums.
-    let par = c.rows >= PAR_CONV_ROWS;
+    // the same sums. Only that pair reads a dilation.
+    let par = c.rows >= PAR_CONV_ROWS || c.dilation > 1;
     let name = if par {
         "gdn_conv_silu_par"
     } else {
@@ -379,6 +388,12 @@ pub fn encode_conv_silu_strided(
             NonNull::new(&mut has_bias as *mut u32 as *mut _).unwrap(),
             4,
             6,
+        );
+        let mut dilation = c.dilation as u32;
+        encoder.setBytes_length_atIndex(
+            NonNull::new(&mut dilation as *mut u32 as *mut _).unwrap(),
+            4,
+            7,
         );
     }
     match state_pipe {

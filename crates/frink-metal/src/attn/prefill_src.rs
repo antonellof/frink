@@ -223,6 +223,8 @@ kernel void gqa_prefill(
     constant uint& window [[buffer(12)]],
     device const uint2* visible [[buffer(13)]],
     constant uint& has_visible [[buffer(14)]],
+    device const uint* kept [[buffer(15)]],
+    constant uint2& blocks [[buffer(16)]],
     uint2 tgpig [[threadgroup_position_in_grid]],
     uint2 tid_tg [[thread_position_in_threadgroup]],
     uint2 tg_size [[threads_per_threadgroup]],
@@ -245,6 +247,13 @@ kernel void gqa_prefill(
         kv_lo = visible[qi].x;
         causal_len = visible[qi].y;
     }
+    // The kept blocks' keys and then the unfinished block's, in place of
+    // all of them (`AttnMask::blocks`).
+    const uint finished = blocks.x > 0u ? causal_len / blocks.y : 0u;
+    const bool choose = blocks.x > 0u && finished > blocks.x;
+    const uint picked = blocks.x * blocks.y;
+    const uint tail = finished * blocks.y;
+    const uint n_keys = choose ? picked + causal_len - tail : causal_len;
 
     threadgroup float* m_sh = shared;
     threadgroup float* s_sh = shared + tg;
@@ -262,7 +271,12 @@ kernel void gqa_prefill(
         my_acc[d] = 0.0f;
     }
 
-    for (uint t = kv_lo + tid; t < causal_len; t += tg) {
+    for (uint i = kv_lo + tid; i < n_keys; i += tg) {
+        uint t = i;
+        if (choose) {
+            t = i < picked ? kept[qi * blocks.x + i / blocks.y] * blocks.y + i % blocks.y
+                           : tail + (i - picked);
+        }
         device const half* k_t =
             k_cache + (t * n_kv_heads + kv_h) * head_dim;
         float dot = 0.0f;

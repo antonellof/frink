@@ -128,7 +128,7 @@ impl ServerEngine<'_, '_> {
 }
 
 impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
-    fn step(&mut self, next: usize, pos: usize) -> Vec<f32> {
+    fn step(&mut self, next: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
         // The block the checkpoint was taken for is settled.
         self.checkpoint = None;
         if self.first_token_at.get().is_none() {
@@ -148,12 +148,12 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
             if let Some((l, features)) = self.kv.step_tapped(self.decoder, next, pos, &layers) {
                 d.observe_target(pos, &[next], &features);
                 self.sync_after_step();
-                return l;
+                return Ok(l);
             }
         }
         let l = self.kv.step(self.decoder, next, pos);
         self.sync_after_step();
-        l
+        Ok(l)
     }
 
     fn draft(&mut self, prompt: &[usize], history: &[usize], max: usize) -> Vec<usize> {

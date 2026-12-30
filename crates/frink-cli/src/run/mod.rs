@@ -819,7 +819,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         .run(
             logits,
             |row, window| step.next(row, &sampling, window),
-            |token, n| decoder.forward_token(token, pos + n, &mut caches),
+            |token, n| Ok(decoder.forward_token(token, pos + n, &mut caches)),
             |piece| print_piece(&mut stdout, piece),
         )?
         .ids;

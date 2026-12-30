@@ -18,7 +18,7 @@ use super::{Decoder, LayerWeights};
 use crate::fused_layer::LayerFfnParts;
 use crate::layer_shapes::AttnShape;
 use frink_core::KvCache;
-use frink_metal::gdn_prefill_attn::PrefillAttnLayer;
+use frink_metal::gdn_prefill_attn::{PrefillAttnBlock, PrefillAttnLayer};
 use frink_metal::prefill_run::PrefillRunLayer;
 
 /// An attention layer a device run serves whole, before its kernels
@@ -203,19 +203,21 @@ impl Decoder {
         let p = self.resident_attn_parts(l, start_pos, cache, RunKind::Prefill)?;
         let attn = PrefillAttnLayer {
             attn_norm: p.attn_norm,
-            eps: p.eps,
-            fold_x: p.fold_x,
-            q: p.q.mul_mm_sg_launch()?,
-            k: p.k.mul_mm_sg_launch()?,
-            v: p.v.mul_mm_sg_launch()?,
-            n_heads: p.n_heads,
-            q_gate: p.q_gate,
-            extras: p.extras,
-            rope: p.rope,
-            layer_rope: p.layer_rope,
-            q_scale: p.q_scale,
-            o_proj: p.o.mul_mm_sg_launch()?,
-            fold_branch: p.fold_branch,
+            block: PrefillAttnBlock {
+                eps: p.eps,
+                fold_x: p.fold_x,
+                q: p.q.mul_mm_sg_launch()?,
+                k: p.k.mul_mm_sg_launch()?,
+                v: p.v.mul_mm_sg_launch()?,
+                n_heads: p.n_heads,
+                q_gate: p.q_gate,
+                extras: p.extras,
+                rope: p.rope,
+                layer_rope: p.layer_rope,
+                q_scale: p.q_scale,
+                o_proj: p.o.mul_mm_sg_launch()?,
+                fold_branch: p.fold_branch,
+            },
             ffn: p.ffn.prefill_launches()?,
         };
         Some((attn, p.n_kv_heads))
@@ -525,7 +527,7 @@ mod tests {
     use frink_core::weight_matrix::{QuantKind, WeightBytes};
     use frink_core::WeightMatrix;
     use frink_metal::attn::{LayerRope, MetalKvBuffers, MetalKvDtype, MetalRope, MetalRopeLayout};
-    use frink_metal::gdn_prefill_attn::PrefillAttnLayer;
+    use frink_metal::gdn_prefill_attn::{PrefillAttnBlock, PrefillAttnLayer};
     use frink_metal::prefill_run::PrefillRunLayer;
     use std::sync::Arc;
 
@@ -785,36 +787,38 @@ mod tests {
         }
         let layer = PrefillAttnLayer {
             attn_norm: &attn_norm,
-            eps,
-            fold_x: fold_x.metal_plan(n_embd),
-            q: launch(&wq),
-            k: launch(&wk),
-            v: launch(&wv),
-            n_heads,
-            q_gate: true,
-            extras: frink_metal::attn::AttnExtras {
-                q_bias: None,
-                k_bias: None,
-                v_bias: None,
-                q_norm: Some(&q_norm),
-                k_norm: Some(&k_norm),
-                v_norm: None,
-                attn_logit_softcap: None,
-                sinks: None,
-                o_bias: None,
+            block: PrefillAttnBlock {
+                eps,
+                fold_x: fold_x.metal_plan(n_embd),
+                q: launch(&wq),
+                k: launch(&wk),
+                v: launch(&wv),
+                n_heads,
+                q_gate: true,
+                extras: frink_metal::attn::AttnExtras {
+                    q_bias: None,
+                    k_bias: None,
+                    v_bias: None,
+                    q_norm: Some(&q_norm),
+                    k_norm: Some(&k_norm),
+                    v_norm: None,
+                    attn_logit_softcap: None,
+                    sinks: None,
+                    o_bias: None,
+                },
+                rope: MetalRope {
+                    layout: MetalRopeLayout::Neox,
+                    rot_dim: Some(rot),
+                    attn_factor: 1.0,
+                },
+                layer_rope: Some(LayerRope {
+                    theta,
+                    freq_factors: None,
+                }),
+                q_scale: None,
+                o_proj: launch(&wo),
+                fold_branch: fold_o.metal_plan(q_width),
             },
-            rope: MetalRope {
-                layout: MetalRopeLayout::Neox,
-                rot_dim: Some(rot),
-                attn_factor: 1.0,
-            },
-            layer_rope: Some(LayerRope {
-                theta,
-                freq_factors: None,
-            }),
-            q_scale: None,
-            o_proj: launch(&wo),
-            fold_branch: fold_o.metal_plan(q_width),
             ffn: ffn.prefill_launches().expect("Q8_0 has a GEMM"),
         };
         let mut kv =

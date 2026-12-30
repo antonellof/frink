@@ -4,9 +4,9 @@
 //!
 //! `qwen35.cpp:171-178` multiplies each head's normed output by
 //! `silu(z)`; `qwen4exp.cpp` by `sigmoid(z)`, its one numerical
-//! difference from Qwen3.5's block. The Metal and Vulkan kernels spell
-//! the first alone, so a layer with the other stays on the host
-//! ([`OutGate::device_agrees`]).
+//! difference from Qwen3.5's block. The Metal kernel takes either
+//! (`frink_metal::gdn::GateAct`); the Vulkan one spells the first alone,
+//! so a layer with the other stays off that stack.
 
 use frink_core::ggml_f32::silu_row;
 use frink_core::matmul::rms_norm;
@@ -34,9 +34,13 @@ impl OutGate {
         }
     }
 
-    /// Whether the device kernels compute this gate.
-    pub fn device_agrees(self) -> bool {
-        self == OutGate::Silu
+    /// The Metal kernel's argument.
+    #[cfg(feature = "metal")]
+    pub fn metal(self) -> frink_metal::gdn::GateAct {
+        match self {
+            OutGate::Silu => frink_metal::gdn::GateAct::Silu,
+            OutGate::Sigmoid => frink_metal::gdn::GateAct::Sigmoid,
+        }
     }
 
     /// One token's gated output, written to `y`: per head of `norm.len()`
@@ -75,7 +79,6 @@ mod tests {
         // `sigmoid(0)` halves it.
         assert_eq!(gated("qwen4exp", 0.0), [1.0, 0.5, 1.0, 0.5]);
         assert_eq!(gated("qwen35", 0.0), [0.0; 4]);
-        assert!(OutGate::of("qwen35moe").device_agrees());
-        assert!(!OutGate::of("qwen4exp").device_agrees());
+        assert_eq!(OutGate::of("qwen35moe"), OutGate::Silu);
     }
 }

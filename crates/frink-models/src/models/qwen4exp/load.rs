@@ -2,6 +2,8 @@
 //! (`:47-477`). Every header upstream throws on is refused here by name,
 //! before a size in the file sizes an allocation.
 
+use std::sync::Arc;
+
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::HostScope;
 use frink_gguf::{GgmlType, GgufValue, ShardedGguf, TensorSource};
@@ -281,7 +283,7 @@ fn heads(
         rope: Rope {
             theta: file.metadata_f32(&key("rope.freq_base")).unwrap_or(10000.0),
             n_rot,
-            divisors: rotation.and_then(|r| r.text_divisors()),
+            divisors: rotation.and_then(|r| r.text_divisors()).map(Arc::from),
         },
     })
 }
@@ -404,12 +406,10 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
 
 /// The norm of the streams, stored `[n_embd, streams]` or flat
 /// (`TENSOR_ALLOW_RESHAPE`).
-fn stream_norm(r: &Reader<'_>, name: &str, hp: &Qwen4expHparams) -> Result<Vec<f32>, LoadError> {
-    let flat = r.f32s(name, &[hp.n_embd * hp.streams]);
-    match flat {
-        Ok(v) => Ok(v),
-        Err(_) => r.f32s(name, &[hp.n_embd, hp.streams]),
-    }
+fn stream_norm(r: &Reader<'_>, name: &str, hp: &Qwen4expHparams) -> Result<Arc<[f32]>, LoadError> {
+    r.f32s(name, &[hp.n_embd * hp.streams])
+        .or_else(|_| r.f32s(name, &[hp.n_embd, hp.streams]))
+        .map(Arc::from)
 }
 
 /// `hc_{site}_*`: the merged `[down | inject]` when the file has it.
@@ -453,16 +453,16 @@ fn load_attention(
         block: block.unwrap_or(0),
         wq: r.mat("indexer.q_proj", &[d, ih * id])?,
         wk: r.mat("indexer.k_proj", &[d, id])?,
-        q_norm: r.f32s("indexer.q_norm", &[id])?,
-        k_norm: r.f32s("indexer.k_norm", &[id])?,
+        q_norm: r.f32s("indexer.q_norm", &[id])?.into(),
+        k_norm: r.f32s("indexer.k_norm", &[id])?.into(),
     };
     Ok(Attention {
         wq: r.mat("attn_q", &[d, 2 * hd * hp.n_head])?,
         wk: r.mat("attn_k", &[d, hd * hp.n_head_kv])?,
         wv: r.mat("attn_v", &[d, hd * hp.n_head_kv])?,
         wo: r.mat("attn_output", &[hd * hp.n_head, d])?,
-        q_norm: r.f32s("attn_q_norm", &[hd])?,
-        k_norm: r.f32s("attn_k_norm", &[hd])?,
+        q_norm: r.f32s("attn_q_norm", &[hd])?.into(),
+        k_norm: r.f32s("attn_k_norm", &[hd])?.into(),
         indexer: block.is_some().then_some(indexer),
     })
 }
@@ -563,7 +563,7 @@ fn load_ple(file: &ShardedGguf, header: &Header) -> Result<Option<Ple>, LoadErro
         key_norm: stream_norm(&r, "ple_norm_key", hp)?,
         query_norm: stream_norm(&r, "ple_norm_query", hp)?,
         conv_norm: stream_norm(&r, "ple_norm_conv", hp)?,
-        conv,
+        conv: conv.into(),
     }))
 }
 
@@ -577,9 +577,9 @@ pub fn load_qwen4exp_engine(
     if arch != QWEN4EXP_ARCH {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     }
-    // The engine runs on the host in every build; held here too, so that
+    // Streamed experts run on the host in every build (`super::metal`), so
     // the expert store's slots are host memory.
-    let _host = HostScope::new();
+    let host = HostScope::new();
     let header = read_hparams(file)?;
     let hp = &header.hp;
     note_mtp_blocks_skipped(file, &header.trunk);
@@ -629,8 +629,14 @@ pub fn load_qwen4exp_engine(
         weights,
         kv_dtype: KvDtype::F16,
         flash_attn: Default::default(),
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: Default::default(),
     };
     engine.probe_kernels();
+    drop(host);
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
     frink_core::kernel_registry::seal_or_error()
         .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)

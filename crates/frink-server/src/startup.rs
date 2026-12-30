@@ -414,8 +414,9 @@ pub(crate) async fn run(
             ),
             model::LoadedModel::Qwen4exp(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the Qwen4 \
-                 engine, which runs on the host CPU only (#1086). Unset it; \
-                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
+                 engine, which runs whole on Metal (-ngl all) or whole on the CPU (-ngl 0, #1086) and \
+                 places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
+                 experts' host memory on the CPU."
             ),
             model::LoadedModel::Glm5Next(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the GLM-5.3-Flash \

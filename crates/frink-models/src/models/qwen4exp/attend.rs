@@ -3,6 +3,8 @@
 //! gate, `[q | gate]` head by head, over every position so far or over the
 //! ones the indexer keeps ([`super::index`]).
 
+use std::sync::Arc;
+
 use frink_core::attention::ggml_fa::tiled::{causal_gqa_attention_prefill_tiled, takes_tiled};
 use frink_core::attention::{causal_gqa_attention_biased, AttnGraph, Score};
 use frink_core::kv_store::{KvBuf, KvDtype};
@@ -34,8 +36,8 @@ pub struct Attention {
     pub wk: WeightMatrix,
     pub wv: WeightMatrix,
     pub wo: WeightMatrix,
-    pub q_norm: Vec<f32>,
-    pub k_norm: Vec<f32>,
+    pub q_norm: Arc<[f32]>,
+    pub k_norm: Arc<[f32]>,
     /// `None` where the layer's compress ratio is 0: it reads everything.
     pub indexer: Option<Indexer>,
 }

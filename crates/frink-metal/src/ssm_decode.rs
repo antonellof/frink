@@ -148,6 +148,7 @@ pub(crate) fn encode_conv_bias_silu(
         crate::gdn_head::ConvRows {
             width,
             d_conv,
+            dilation: 1,
             state,
             taps,
             bias: Some(bias),

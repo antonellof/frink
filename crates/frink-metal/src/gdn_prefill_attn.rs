@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use crate::attn::{AttnExtras, LayerRope, MetalKvBuffers, MetalKvDtype, MetalRope};
 use crate::gdn_prefill::{
-    cols_of, encode_fold, encode_gemm, encode_wo_tail, fold_ok, slot, wo_tail_supported, Enc,
+    cols_of, encode_ffn_tail, encode_fold, encode_gemm, encode_wo, fold_ok, raise, slot, Enc,
     PrefillFfn,
 };
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
@@ -57,12 +57,21 @@ kernel void q_gate_split_rows(
 }
 "#;
 
-/// One attention layer as the prefill run takes it. Built by the caller
-/// once per layer and checked by [`Self::is_supported`] before anything
-/// is encoded.
+/// One attention layer as the prefill run takes it: a pre-norm, the
+/// block, and the FFN. Built by the caller once per layer and checked by
+/// [`Self::is_supported`] before anything is encoded.
 pub struct PrefillAttnLayer<'a> {
-    /// `blk.N.attn_norm.weight`; the model's RMS epsilon is `eps`.
+    /// `blk.N.attn_norm.weight`, at the block's epsilon.
     pub attn_norm: &'a Arc<[f32]>,
+    pub block: PrefillAttnBlock<'a>,
+    pub ffn: PrefillFfn<'a>,
+}
+
+/// The attention alone, from its input in `slot::XN` to `wo`'s output in
+/// `slot::OUT`: what a graph with another residual than
+/// `h += attn(norm(h))` runs (`crate::qwen4exp`).
+pub struct PrefillAttnBlock<'a> {
+    /// The model's RMS epsilon.
     pub eps: f32,
     /// The rotation `wq`, `wk` and `wv` share on their input.
     pub fold_x: Option<FoldPlan<'a>>,
@@ -84,15 +93,26 @@ pub struct PrefillAttnLayer<'a> {
     pub q_scale: Option<f32>,
     pub o_proj: MulMmSgLaunch<'a>,
     pub fold_branch: Option<FoldPlan<'a>>,
-    pub ffn: PrefillFfn<'a>,
 }
 
 impl PrefillAttnLayer<'_> {
+    pub fn is_supported(&self, kv: &MetalKvBuffers, rows: usize, start_pos: usize) -> bool {
+        let hidden = self.attn_norm.len();
+        self.block.is_supported(hidden, kv, rows, start_pos) && self.ffn.fits(hidden)
+    }
+}
+
+impl PrefillAttnBlock<'_> {
     /// Whether every width agrees with every other, with the mirror and
     /// with what the kernels serve, for a batch of `rows` at
     /// `start_pos`.
-    pub fn is_supported(&self, kv: &MetalKvBuffers, rows: usize, start_pos: usize) -> bool {
-        let hidden = self.attn_norm.len();
+    pub fn is_supported(
+        &self,
+        hidden: usize,
+        kv: &MetalKvBuffers,
+        rows: usize,
+        start_pos: usize,
+    ) -> bool {
         let (hd, n_kv) = (kv.head_dim, kv.n_kv_heads);
         let q_width = self.n_heads * hd;
         let kv_width = n_kv * hd;
@@ -120,7 +140,7 @@ impl PrefillAttnLayer<'_> {
             && cols_of(&self.o_proj) == q_width
             && fold_ok(self.fold_x.as_ref(), hidden)
             && fold_ok(self.fold_branch.as_ref(), q_width)
-            && wo_tail_supported(&self.o_proj, self.fold_branch.as_ref(), &self.ffn, hidden)
+            && self.o_proj.rows == hidden
             && norm_ok(e.q_norm)
             && norm_ok(e.k_norm)
             && e.v_norm.is_none()
@@ -136,6 +156,18 @@ impl PrefillAttnLayer<'_> {
                 .layer_rope
                 .and_then(|r| r.freq_factors)
                 .is_none_or(|ff| ff.len() == rot / 2)
+    }
+
+    /// As [`crate::gdn_prefill::PrefillFfnBlock::raise_lens`].
+    pub(crate) fn raise_lens(&self, kv: &MetalKvBuffers, lens: &mut [usize], rows: usize) {
+        let q_width = self.n_heads * kv.head_dim;
+        raise(lens, slot::AQ, rows * self.q.rows);
+        for s in [slot::AQR, slot::AG, slot::AATT] {
+            raise(lens, s, rows * q_width);
+        }
+        for s in [slot::AK, slot::AV] {
+            raise(lens, s, rows * kv.elems_per_token());
+        }
     }
 }
 
@@ -183,7 +215,7 @@ pub(crate) fn encode_q_gate_split(
 /// (`falcon-h1.cpp:156-160`), summed into the branch after `wo`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_attn_layer(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &PrefillAttnLayer<'_>,
     beside: Option<&crate::ssm_prefill::PrefillMamba2<'_>>,
@@ -194,8 +226,7 @@ pub(crate) fn encode_attn_layer(
 ) -> Result<(), MetalError> {
     let b = |i: usize| sc.buf(i);
     let hidden = w.attn_norm.len();
-    let (hd, n_kv) = (kv.head_dim, kv.n_kv_heads);
-    let (q_width, kv_width) = (w.n_heads * hd, n_kv * hd);
+    let eps = w.block.eps;
     let attn_norm = resident_f32_shared(device, w.attn_norm)?;
 
     let encoder = enc.span("pf_attn_norm")?;
@@ -207,11 +238,46 @@ pub(crate) fn encode_attn_layer(
         b(slot::XN),
         hidden as u32,
         rows as u32,
-        w.eps,
+        eps,
     )?;
     if let Some(m) = beside {
         crate::ssm_prefill::encode_mamba2_block(enc, device, m, sc, b(slot::SSM_OUT), rows)?;
     }
+    let mask = crate::attn::AttnMask::default();
+    encode_attn_block(enc, device, &w.block, kv, sc, rows, start_pos, mask)?;
+    if beside.is_some() {
+        // `falcon-h1.cpp:160`: `attn_out + ssm_out`, before the one
+        // residual add.
+        let encoder = enc.span("pf_parallel_add")?;
+        crate::elem::encode_vec_add(
+            encoder,
+            device,
+            b(slot::OUT),
+            b(slot::SSM_OUT),
+            (rows * hidden) as u32,
+        )?;
+    }
+    encode_ffn_tail(enc, device, &w.ffn, eps, sc, rows, hidden)
+}
+
+/// The block over `rows` rows of `slot::XN` into `slot::OUT`, appending
+/// them to `kv` as [`encode_attn_layer`] does. `mask` is what each query
+/// may read of the cache.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_attn_block(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    w: &PrefillAttnBlock<'_>,
+    kv: &MetalKvBuffers,
+    sc: &crate::scratch_pool::Scratch,
+    rows: usize,
+    start_pos: usize,
+    mask: crate::attn::AttnMask<'_>,
+) -> Result<(), MetalError> {
+    let b = |i: usize| sc.buf(i);
+    let hidden = w.o_proj.rows;
+    let (hd, n_kv) = (kv.head_dim, kv.n_kv_heads);
+    let (q_width, kv_width) = (w.n_heads * hd, n_kv * hd);
     let encoder = enc.span("pf_fold_x")?;
     encode_fold(
         encoder,
@@ -307,7 +373,7 @@ pub(crate) fn encode_attn_layer(
         n_kv as u32,
         hd as u32,
         w.extras.attn_logit_softcap,
-        crate::attn::AttnMask::default(),
+        mask,
     )?;
     if w.q_gate {
         let encoder = enc.span("pf_attn_gate")?;
@@ -319,16 +385,6 @@ pub(crate) fn encode_attn_layer(
             (rows * q_width) as u32,
         )?;
     }
-    encode_wo_tail(
-        enc,
-        device,
-        &w.o_proj,
-        w.fold_branch.as_ref(),
-        &w.ffn,
-        w.eps,
-        b(slot::AATT),
-        beside.map(|_| b(slot::SSM_OUT)),
-        sc,
-        rows,
-    )
+    let fold = w.fold_branch.as_ref();
+    encode_wo(enc, device, &w.o_proj, fold, b(slot::AATT), sc, rows)
 }

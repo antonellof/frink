@@ -74,3 +74,14 @@ pub(crate) fn matvec<'a>(m: &'a WeightMatrix) -> Option<frink_metal::gpu::Matvec
         }
     }
 }
+
+/// A batched launch for `m`: the quantized GEMM, or f32 rows
+/// (`frink_metal::gpu::f32_mul_mm_sg_launch`), which
+/// `WeightMatrix::mul_mm_sg_launch` leaves out for the runs whose f32
+/// matrices have a path of their own. `None` as [`matvec`].
+pub(crate) fn gemm(m: &WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'_>> {
+    match m.f32_rows() {
+        Some(t) => frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, t.shape[0], t.shape[1]),
+        None => m.mul_mm_sg_launch(),
+    }
+}

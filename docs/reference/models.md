@@ -18,7 +18,7 @@ supported stops at load with the reason.
 | Alibaba | Qwen, Qwen2.5, Qwen3 | `qwen`, `qwen2`, `qwen3` |
 | | Qwen2-MoE, Qwen3-MoE | `qwen2moe`, `qwen3moe` |
 | | Qwen3-Next, Qwen3.5, Qwen3.8 | `qwen3next`, `qwen35`, `qwen35moe` |
-| | Qwen4, Qwen3.8-Flash-Next (CPU only) | `qwen4exp` |
+| | Qwen4 (CPU and Metal) | `qwen4exp` |
 | Mistral | Mistral, Mixtral, Mistral Small, Ministral 3 | `llama`, `mistral3` |
 | | Mistral Large 3, Mistral 5 | `deepseek2`, `mistral4`, `nemochonk` |
 | Google | Gemma 1, 2 and 3 | `gemma`, `gemma2`, `gemma3` |

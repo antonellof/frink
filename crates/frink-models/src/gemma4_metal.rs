@@ -76,8 +76,8 @@ struct DeviceKv {
 }
 
 /// A batched launch for `m`: the quantized GEMM, or f32 rows (which
-/// the GEMM takes 32 columns at a time; any other width stays on the
-/// host).
+/// the GEMM takes 32 columns at a time; a wider row that is not a
+/// multiple of that stays on the host).
 fn prefill_mat(m: &WeightMatrix) -> Option<PrefillMatMetal<'_>> {
     match m {
         WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => {

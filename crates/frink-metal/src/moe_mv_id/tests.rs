@@ -73,6 +73,10 @@ type Kind = (
 fn kind(name: &str) -> Kind {
     use frink_quant::low_bit::{dequant_codes, LowBit};
     match name {
+        "F32" => (128, 32, |b| {
+            let floats = b.as_chunks::<4>().0.iter();
+            Ok(floats.map(|v| f32::from_le_bytes(*v)).collect())
+        }),
         "Q2_K" => (84, 256, frink_quant::dequant_q2_k),
         "Q3_K" => (110, 256, frink_quant::dequant_q3_k),
         "IQ4_NL" => (18, 32, frink_quant::dequant_iq4_nl),
@@ -104,6 +108,11 @@ fn kind(name: &str) -> Kind {
 fn blocks(name: &str, n_blocks: usize, seed: u32) -> Vec<u8> {
     if crate::gen_kinds::by_name(name).is_some() {
         return crate::gen_kinds::test_blocks(name, seed, n_blocks);
+    }
+    if name == "F32" {
+        let bytes = crate::k_quant_check::pseudo_bytes(seed, n_blocks * 32);
+        let floats = bytes.into_iter().map(|b| (f32::from(b) - 127.5) / 256.0);
+        return floats.flat_map(f32::to_le_bytes).collect();
     }
     let (bb, _, _) = kind(name);
     let mut w = crate::k_quant_check::pseudo_bytes(seed, n_blocks * bb);

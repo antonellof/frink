@@ -669,6 +669,7 @@ mod tests {
                 sinks: None,
                 window: t.window.map_or(0, |w| w as u32),
                 visible: None,
+                blocks: None,
             },
         );
         enc.endEncoding();

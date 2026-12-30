@@ -6,6 +6,7 @@
 //! so what is pinned here is that the server serves the engine's own
 //! tokens, not that the tokens are right.
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +15,9 @@ use frink_models::tokenizer::SpecialTokens;
 use frink_models::Engine;
 
 use crate::response_cache::ResponseCache;
-use crate::tests::{get_json_uri, post_json_uri, test_app_with_state, test_state};
+use crate::tests::{
+    get_json_uri, post_json_uri, post_sse_raw_uri, test_app_with_state, test_state,
+};
 use crate::{model, Model};
 
 fn fixture(name: &str) -> String {
@@ -234,6 +237,65 @@ async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
             Some(want_text.as_str()),
             "{budget:?}: {body}"
         );
+    }
+}
+
+/// A batch the device does not finish fails its own request, by name, at
+/// the prompt or in the middle of the answer, streamed or not, and the
+/// next request is answered in full.
+///
+/// Sabotage: return the row from `Engine::try_forward_token` without asking
+/// `Engine::failure`, and the request ends in a panic.
+#[tokio::test]
+async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next() {
+    const N: usize = 6;
+    let path = fixture("qwen4exp_q8");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    let mut loaded = model::load_qwen4exp_checkpoint(&path, &file, None).unwrap();
+    // An answer that runs its length, so that the third batch is in it.
+    loaded.stop_tokens = frink_models::tokenizer::StopTokens::from_eos(None);
+    let want = engine_greedy(&loaded, "hi", N);
+    let want = loaded.tokenizer.decode(&want);
+    let model_name = loaded.name.clone();
+    let state = Arc::new(test_state(
+        Model::Qwen4exp(loaded),
+        // Every request is decoded.
+        ResponseCache::new(4, Duration::ZERO),
+    ));
+    let app = test_app_with_state(state.clone());
+    let served = state.active().expect("a model");
+    let fail = |batch: usize| {
+        let Ok(Model::Qwen4exp(m)) = served.generative().map(|m| &**m) else {
+            panic!("another engine")
+        };
+        let left = m.engine.fail_batch.swap(batch, Relaxed);
+        assert_eq!(left, 0, "the failing batch ran");
+    };
+    let request = serde_json::json!({
+        "model": model_name, "prompt": "hi", "max_tokens": N, "temperature": 0.0,
+    });
+    let streamed = serde_json::json!({
+        "prompt": "hi", "n_predict": N, "temperature": 0.0, "stream": true,
+    });
+    let named = "the batch's decode step failed on the device: a test said so";
+    for batch in [1, 3] {
+        fail(batch);
+        let (status, body) = post_json_uri(&app, "/v1/completions", request.clone()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{batch}: {body}");
+        assert_eq!(body["error"]["message"], named, "{batch}: {body}");
+
+        fail(batch);
+        let events = post_sse_raw_uri(&app, "/completion", streamed.clone()).await;
+        assert!(events.contains(named), "{batch}: {events}");
+        // The first batch is the prompt's, and each one after it feeds a
+        // token already sent.
+        let sent = events.matches("\"content\"").count();
+        assert_eq!(sent, batch - 1, "{batch}: {events}");
+
+        fail(0);
+        let (status, body) = post_json_uri(&app, "/v1/completions", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{batch}: {body}");
+        assert_eq!(body["choices"][0]["text"], want, "{batch}: {body}");
     }
 }
 

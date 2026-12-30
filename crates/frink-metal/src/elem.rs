@@ -221,12 +221,24 @@ pub(crate) fn encode_f32_to_f16(
     dst: &ProtocolObject<dyn MTLBuffer>,
     n: u32,
 ) -> Result<(), MetalError> {
+    encode_f32_to_f16_at(encoder, device, src, dst, 0, n)
+}
+
+/// [`encode_f32_to_f16`] writing from half `at` of `dst` on.
+pub(crate) fn encode_f32_to_f16_at(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    src: &ProtocolObject<dyn MTLBuffer>,
+    dst: &ProtocolObject<dyn MTLBuffer>,
+    at: usize,
+    n: u32,
+) -> Result<(), MetalError> {
     let pipe = ensure_pipeline(device, VEC_ADD_KERNEL_SRC, "f32_to_f16")?;
     encoder.setComputePipelineState(&pipe.0);
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(src), 0, 0);
-        encoder.setBuffer_offset_atIndex(Some(dst), 0, 1);
+        encoder.setBuffer_offset_atIndex(Some(dst), at * 2, 1);
         let mut n_u = n;
         encoder.setBytes_length_atIndex(
             NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),

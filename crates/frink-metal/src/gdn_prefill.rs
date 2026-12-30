@@ -33,7 +33,7 @@ use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLComputeCommandEncoder, MTLDevi
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use crate::gdn::{buffer_no_copy, encode_gated_norm, DeltaShape};
+use crate::gdn::{buffer_no_copy, encode_gated_norm, DeltaShape, GateAct};
 use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs};
 use crate::gdn_head::{
     encode_conv_silu_rows, encode_gates_rows, encode_l2_norm_heads_rows, HeadShape,
@@ -127,15 +127,23 @@ kernel void gdn_gate_proj_rows(
 /// The tile [`GATE_PROJ_SRC`] gives a simdgroup: `(rows, outputs)`.
 const GATE_PROJ_TILE: (usize, usize) = (8, 8);
 
-/// One recurrent layer as the prefill run takes it. Built by the
-/// caller once per layer, and checked by [`Self::is_supported`] before
-/// anything is encoded.
+/// One recurrent layer as the prefill run takes it: a pre-norm, the
+/// block, and the FFN. Built by the caller once per layer, and checked by
+/// [`Self::is_supported`] before anything is encoded.
 pub struct PrefillGdnLayer<'a> {
+    /// `blk.N.attn_norm.weight`, at the block's epsilon.
+    pub attn_norm: &'a Arc<[f32]>,
+    pub block: PrefillGdnBlock<'a>,
+    pub ffn: PrefillFfn<'a>,
+}
+
+/// The gated delta net alone, from its input in `slot::XN` to
+/// `ssm_out`'s in `slot::OUT`: what a graph with another residual than
+/// `h += block(norm(h))` runs (`crate::qwen4exp`).
+pub struct PrefillGdnBlock<'a> {
     pub shape: DeltaShape,
     pub head: HeadShape,
-    /// `blk.N.attn_norm.weight` and the model's RMS epsilon, which the
-    /// l2 norms and the gated norm use too.
-    pub attn_norm: &'a Arc<[f32]>,
+    /// The model's RMS epsilon, which the l2 norms and the gated norm use.
     pub eps: f32,
     pub qkv: MulMmSgLaunch<'a>,
     pub z: MulMmSgLaunch<'a>,
@@ -148,9 +156,9 @@ pub struct PrefillGdnLayer<'a> {
     pub dt_bias: &'a Arc<[f32]>,
     pub a: &'a Arc<[f32]>,
     pub ssm_norm: &'a Arc<[f32]>,
+    pub out_gate: GateAct,
     pub out_proj: MulMmSgLaunch<'a>,
     pub fold_y: Option<FoldPlan<'a>>,
-    pub ffn: PrefillFfn<'a>,
 }
 
 /// The two gate projections, as the checkpoint stores them.
@@ -178,10 +186,16 @@ impl GateProj<'_> {
     }
 }
 
-/// The dense half of the layer: `h += down(silu(gate(n)) * up(n))`
-/// with `n = rms_norm(h + branch)`.
+/// The dense half of the layer: `h += ffn(n)` with
+/// `n = rms_norm(h + branch)`.
 pub struct PrefillFfn<'a> {
     pub norm: &'a Arc<[f32]>,
+    pub block: PrefillFfnBlock<'a>,
+}
+
+/// `down(silu(gate(n)) * up(n))` alone, from `slot::XN` to `slot::OUT`,
+/// and on a routed layer the experts' sum in `slot::MOE_OUT`.
+pub struct PrefillFfnBlock<'a> {
     pub gate: MulMmSgLaunch<'a>,
     pub up: MulMmSgLaunch<'a>,
     pub down: MulMmSgLaunch<'a>,
@@ -203,12 +217,17 @@ pub struct PrefillRouted<'a> {
 }
 
 impl PrefillFfn<'_> {
+    pub(crate) fn fits(&self, hidden: usize) -> bool {
+        self.norm.len() == hidden && self.block.fits(hidden)
+    }
+}
+
+impl PrefillFfnBlock<'_> {
     /// Whether the widths agree with each other and with `hidden`. A
     /// routed FFN takes no rotation: the router and the shared gate read
     /// the normed input in the basis the experts do.
     pub(crate) fn fits(&self, hidden: usize) -> bool {
-        self.norm.len() == hidden
-            && self.gate.rows == self.up.rows
+        self.gate.rows == self.up.rows
             && cols_of(&self.gate) == hidden
             && cols_of(&self.up) == hidden
             && self.down.rows == hidden
@@ -224,6 +243,33 @@ impl PrefillFfn<'_> {
                     && self.fold_act.is_none()
             })
     }
+
+    /// Raises `lens` to what `rows` rows of this block need, over the
+    /// stream's own slots ([`stream_lens`]).
+    pub(crate) fn raise_lens(&self, lens: &mut [usize], rows: usize) {
+        raise(lens, slot::GATE, rows * self.gate.rows);
+        raise(lens, slot::UP, rows * self.gate.rows);
+        if self.routed.is_some() {
+            // Half the floats would hold the f16 copy; a whole width
+            // keeps the pool's sizes few.
+            raise(lens, slot::XN16, rows * self.down.rows);
+            raise(lens, slot::MOE_OUT, rows * self.down.rows);
+        }
+    }
+}
+
+pub(crate) fn raise(lens: &mut [usize], slot: usize, n: usize) {
+    lens[slot] = lens[slot].max(n);
+}
+
+/// The lengths of a run's scratch before any layer has raised them: the
+/// residual stream's slots, and one float for a slot no layer uses.
+pub(crate) fn stream_lens(rows: usize, hidden: usize) -> [usize; slot::COUNT] {
+    let mut lens = [1; slot::COUNT];
+    for s in [slot::H, slot::XN, slot::OUT] {
+        lens[s] = rows * hidden;
+    }
+    lens
 }
 
 /// One layer's recurrent state as the host owns it: two page-aligned
@@ -245,14 +291,19 @@ pub(crate) fn fold_ok(plan: Option<&FoldPlan<'_>>, width: usize) -> bool {
 }
 
 impl PrefillGdnLayer<'_> {
+    pub fn is_supported(&self) -> bool {
+        let hidden = self.attn_norm.len();
+        self.block.is_supported(hidden) && self.ffn.fits(hidden)
+    }
+}
+
+impl PrefillGdnBlock<'_> {
     /// Whether every width agrees with every other and with what the
     /// kernels serve, so a run is refused before it encodes anything
     /// rather than halfway through a state it has already advanced.
-    pub fn is_supported(&self) -> bool {
+    pub fn is_supported(&self, hidden: usize) -> bool {
         let h = self.head;
-        let hidden = self.attn_norm.len();
         let (conv_dim, value_dim) = (h.conv_dim(), h.value_dim());
-        let f = &self.ffn;
         h.n_k_heads > 0
             && h.n_v_heads > 0
             && h.head_dim.is_power_of_two()
@@ -278,7 +329,21 @@ impl PrefillGdnLayer<'_> {
             && cols_of(&self.out_proj) == value_dim
             && fold_ok(self.fold_x.as_ref(), hidden)
             && fold_ok(self.fold_y.as_ref(), value_dim)
-            && f.fits(hidden)
+    }
+
+    /// As [`PrefillFfnBlock::raise_lens`].
+    pub(crate) fn raise_lens(&self, lens: &mut [usize], rows: usize) {
+        let h = self.head;
+        for (width, slots) in [
+            (h.conv_dim(), &[slot::QKV, slot::CONV][..]),
+            (h.value_dim(), &[slot::Z, slot::O, slot::Y]),
+            (
+                h.n_v_heads,
+                &[slot::BETA_IN, slot::ALPHA_IN, slot::BETA, slot::G],
+            ),
+        ] {
+            slots.iter().for_each(|&s| raise(lens, s, rows * width));
+        }
     }
 }
 
@@ -429,10 +494,10 @@ fn encode_gate_proj(
 /// The run's encoder, and the clock that splits it into `pf_*` spans
 /// under `FRINK_METAL_KERNEL_TIMING` (serial spans: the steps rely on a
 /// serial encoder's ordering). Off, `span` hands back the one encoder.
-pub(crate) struct Enc<'c> {
+pub(crate) struct Enc {
     pub(crate) encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
     pub(crate) spans: crate::kernel_timing::SpanClock,
-    pub(crate) cmd: &'c ProtocolObject<dyn MTLCommandBuffer>,
+    pub(crate) cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     /// [`RunOptions::residual_scale`], read by every residual add.
     pub(crate) residual_scale: Option<f32>,
 }
@@ -446,12 +511,13 @@ pub struct RunOptions {
     pub residual_scale: Option<f32>,
 }
 
-impl Enc<'_> {
+impl Enc {
     pub(crate) fn span(
         &mut self,
         label: &'static str,
     ) -> Result<&ProtocolObject<dyn MTLComputeCommandEncoder>, MetalError> {
-        self.spans.span_serial(self.cmd, &mut self.encoder, label)?;
+        self.spans
+            .span_serial(&self.cmd, &mut self.encoder, label)?;
         Ok(&self.encoder)
     }
 }
@@ -463,17 +529,15 @@ impl Enc<'_> {
 ///
 /// As [`crate::prefill_run::launch_prefill_run`] for this layer's `state`.
 pub(crate) unsafe fn encode_layer(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &PrefillGdnLayer<'_>,
     state: &PrefillGdnState,
     sc: &crate::scratch_pool::Scratch,
     rows: usize,
 ) -> Result<(), MetalError> {
-    let h = w.head;
     let hidden = w.attn_norm.len();
-    let (key_dim, value_dim, conv_dim) = (h.key_dim(), h.value_dim(), h.conv_dim());
-    if state.conv_len != h.conv_state_len() {
+    if state.conv_len != w.block.head.conv_state_len() {
         return Err(MetalError::CommandFailed);
     }
     // SAFETY: the caller's contract, forwarded.
@@ -483,24 +547,42 @@ pub(crate) unsafe fn encode_layer(
     let conv_state = unsafe { buffer_no_copy(device, state.conv_ptr, state.conv_bytes) }
         .ok_or(MetalError::BufferAllocFailed)?;
     let attn_norm = resident_f32_shared(device, w.attn_norm)?;
+    let encoder = enc.span("pf_attn_norm")?;
+    crate::norm::encode_rms_norm_batch(
+        encoder,
+        device,
+        sc.buf(slot::H),
+        &attn_norm.buffer,
+        sc.buf(slot::XN),
+        hidden as u32,
+        rows as u32,
+        w.block.eps,
+    )?;
+    encode_gdn_block(enc, device, &w.block, &ssm_buf, &conv_state, sc, rows)?;
+    encode_ffn_tail(enc, device, &w.ffn, w.block.eps, sc, rows, hidden)
+}
+
+/// The block over `rows` rows of `slot::XN` into `slot::OUT`, advancing
+/// the layer's recurrent state in the two buffers.
+pub(crate) fn encode_gdn_block(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    w: &PrefillGdnBlock<'_>,
+    ssm: &ProtocolObject<dyn MTLBuffer>,
+    conv_state: &ProtocolObject<dyn MTLBuffer>,
+    sc: &crate::scratch_pool::Scratch,
+    rows: usize,
+) -> Result<(), MetalError> {
+    let h = w.head;
+    let hidden = w.out_proj.rows;
+    let (key_dim, value_dim, conv_dim) = (h.key_dim(), h.value_dim(), h.conv_dim());
     let taps = resident_f32_shared(device, w.conv1d)?;
     let dt = resident_f32_shared(device, w.dt_bias)?;
     let a = resident_f32_shared(device, w.a)?;
     let ssm_norm = resident_f32_shared(device, w.ssm_norm)?;
     let b = |i: usize| sc.buf(i);
-    let (n, eps) = (rows as u32, w.eps);
+    let eps = w.eps;
 
-    let encoder = enc.span("pf_attn_norm")?;
-    crate::norm::encode_rms_norm_batch(
-        encoder,
-        device,
-        b(slot::H),
-        &attn_norm.buffer,
-        b(slot::XN),
-        hidden as u32,
-        n,
-        eps,
-    )?;
     let encoder = enc.span("pf_gdn_gate_proj")?;
     // BEFORE the rotation: the gate projections are stored unfolded
     // and read `attn_norm(x)` in the primal basis; the fold below
@@ -557,7 +639,7 @@ pub(crate) unsafe fn encode_layer(
         encoder,
         device,
         h,
-        &conv_state,
+        conv_state,
         &taps.buffer,
         b(slot::QKV),
         b(slot::CONV),
@@ -583,7 +665,7 @@ pub(crate) unsafe fn encode_layer(
         device,
         w.shape,
         rows,
-        &ssm_buf,
+        ssm,
         ChunkInputs {
             q: (b(slot::CONV), 0),
             k: (b(slot::CONV), key_dim),
@@ -601,6 +683,7 @@ pub(crate) unsafe fn encode_layer(
         rows * h.n_v_heads,
         h.head_dim,
         eps,
+        w.out_gate,
         b(slot::O),
         b(slot::Z),
         &ssm_norm.buffer,
@@ -616,9 +699,7 @@ pub(crate) unsafe fn encode_layer(
         w.fold_y.as_ref(),
     )?;
     let encoder = enc.span("pf_gdn_out")?;
-    encode_gemm(encoder, device, &w.out_proj, b(slot::Y), b(slot::OUT), rows)?;
-
-    encode_ffn_tail(enc, device, &w.ffn, eps, sc, rows, hidden)
+    encode_gemm(encoder, device, &w.out_proj, b(slot::Y), b(slot::OUT), rows)
 }
 
 /// `h += out; h += down(silu(gate(n)) * up(n))` with `n = rms_norm(h)`,
@@ -627,7 +708,7 @@ pub(crate) unsafe fn encode_layer(
 /// tail ([`PrefillAttnTail`]), which has the same shape after `wo`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_ffn_tail(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     f: &PrefillFfn<'_>,
     eps: f32,
@@ -650,6 +731,30 @@ pub(crate) fn encode_ffn_tail(
         rows as u32,
         eps,
     )?;
+    encode_ffn_block(enc, device, &f.block, sc, rows, hidden)?;
+    let parts: &[usize] = match f.block.routed {
+        None => &[slot::OUT],
+        Some(_) => &[slot::OUT, slot::MOE_OUT],
+    };
+    for &part in parts {
+        encode_residual_scale(enc, device, b(part), rows * hidden)?;
+        let encoder = enc.span("pf_residual")?;
+        crate::elem::encode_vec_add(encoder, device, b(slot::H), b(part), (rows * hidden) as u32)?;
+    }
+    Ok(())
+}
+
+/// The FFN over `rows` rows of `slot::XN`: the dense or the shared expert
+/// into `slot::OUT`, and a routed layer's experts into `slot::MOE_OUT`.
+pub(crate) fn encode_ffn_block(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    f: &PrefillFfnBlock<'_>,
+    sc: &crate::scratch_pool::Scratch,
+    rows: usize,
+    hidden: usize,
+) -> Result<(), MetalError> {
+    let b = |i: usize| sc.buf(i);
     let encoder = enc.span("pf_fold_ffn")?;
     encode_fold(
         encoder,
@@ -687,15 +792,6 @@ pub(crate) fn encode_ffn_tail(
         let encoder = enc.span("pf_shared_gate")?;
         crate::gdn_moe::encode_shared_gate(encoder, device, g, b(slot::XN), b(slot::OUT), rows)?;
     }
-    encode_residual_scale(enc, device, b(slot::OUT), rows * hidden)?;
-    let encoder = enc.span("pf_residual")?;
-    crate::elem::encode_vec_add(
-        encoder,
-        device,
-        b(slot::H),
-        b(slot::OUT),
-        (rows * hidden) as u32,
-    )?;
     let Some(r) = &f.routed else {
         return Ok(());
     };
@@ -707,7 +803,7 @@ pub(crate) fn encode_ffn_tail(
     crate::gpu::encode_moe_prefill_ffn(
         &mut enc.encoder,
         &mut enc.spans,
-        enc.cmd,
+        &enc.cmd,
         &mut crate::mem_ranges::MemRanges::new(),
         device,
         &r.moe,
@@ -718,21 +814,12 @@ pub(crate) fn encode_ffn_tail(
         b(slot::XN16),
         b(slot::MOE_OUT),
         rows,
-    )?;
-    encode_residual_scale(enc, device, b(slot::MOE_OUT), rows * hidden)?;
-    let encoder = enc.span("pf_moe_residual")?;
-    crate::elem::encode_vec_add(
-        encoder,
-        device,
-        b(slot::H),
-        b(slot::MOE_OUT),
-        (rows * hidden) as u32,
     )
 }
 
 /// `buf[..n] *= residual_scale`, when the run has one.
 fn encode_residual_scale(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     buf: &ProtocolObject<dyn MTLBuffer>,
     n: usize,
@@ -748,7 +835,7 @@ fn encode_residual_scale(
 /// on a layer with none (a pure Mamba model's, `mamba.cpp:110-117`)
 /// the residual add alone.
 pub(crate) fn encode_tail(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     ffn: Option<&PrefillFfn<'_>>,
     eps: f32,
@@ -777,34 +864,34 @@ pub(crate) fn encode_tail(
 /// `branch` in place.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_wo_tail(
-    enc: &mut Enc<'_>,
+    enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     o_proj: &MulMmSgLaunch<'_>,
     fold: Option<&FoldPlan<'_>>,
     ffn: &PrefillFfn<'_>,
     eps: f32,
     branch: &ProtocolObject<dyn MTLBuffer>,
-    beside: Option<&ProtocolObject<dyn MTLBuffer>>,
+    sc: &crate::scratch_pool::Scratch,
+    rows: usize,
+) -> Result<(), MetalError> {
+    encode_wo(enc, device, o_proj, fold, branch, sc, rows)?;
+    encode_ffn_tail(enc, device, ffn, eps, sc, rows, o_proj.rows)
+}
+
+/// `wo` over `branch`, folded in place first, into `slot::OUT`.
+pub(crate) fn encode_wo(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    o_proj: &MulMmSgLaunch<'_>,
+    fold: Option<&FoldPlan<'_>>,
+    branch: &ProtocolObject<dyn MTLBuffer>,
     sc: &crate::scratch_pool::Scratch,
     rows: usize,
 ) -> Result<(), MetalError> {
     let encoder = enc.span("pf_fold_o")?;
     encode_fold(encoder, device, branch, cols_of(o_proj), rows, fold)?;
     let encoder = enc.span("pf_o_proj")?;
-    encode_gemm(encoder, device, o_proj, branch, sc.buf(slot::OUT), rows)?;
-    // `falcon-h1.cpp:160`: `attn_out + ssm_out`, before the one
-    // residual add.
-    if let Some(m) = beside {
-        let encoder = enc.span("pf_parallel_add")?;
-        crate::elem::encode_vec_add(
-            encoder,
-            device,
-            sc.buf(slot::OUT),
-            m,
-            (rows * o_proj.rows) as u32,
-        )?;
-    }
-    encode_ffn_tail(enc, device, ffn, eps, sc, rows, o_proj.rows)
+    encode_gemm(encoder, device, o_proj, branch, sc.buf(slot::OUT), rows)
 }
 
 /// The widths [`encode_wo_tail`] serves: `wo` writes the stream and the

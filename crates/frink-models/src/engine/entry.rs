@@ -45,6 +45,8 @@
 
 use frink_core::par;
 
+use crate::decoder::StepFailed;
+
 /// A decoder that can run one incremental forward step given a token id
 /// and position, updating its own per-layer state in place.
 ///
@@ -125,6 +127,36 @@ pub trait Engine: Sync {
             last = self.forward_token(tok, start_pos + i, state);
         }
         last
+    }
+
+    /// Why this sequence stopped, once the device failed one of its
+    /// batches. Its history is lost with the batch, so every row from there
+    /// on is empty. An engine that finishes its batches elsewhere never
+    /// says so.
+    fn failure<'s>(&self, _state: &'s Self::State) -> Option<&'s StepFailed> {
+        None
+    }
+
+    /// [`Engine::forward_token`], or why there is no row.
+    fn try_forward_token(
+        &self,
+        token_id: usize,
+        pos: usize,
+        state: &mut Self::State,
+    ) -> Result<Vec<f32>, StepFailed> {
+        let row = self.forward_token(token_id, pos, state);
+        self.failure(state).cloned().map_or(Ok(row), Err)
+    }
+
+    /// [`Engine::prefill`], or why there is no row.
+    fn try_prefill(
+        &self,
+        tokens: &[usize],
+        start_pos: usize,
+        state: &mut Self::State,
+    ) -> Result<Vec<f32>, StepFailed> {
+        let row = self.prefill(tokens, start_pos, state);
+        self.failure(state).cloned().map_or(Ok(row), Err)
     }
 }
 

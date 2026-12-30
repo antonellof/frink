@@ -45,6 +45,22 @@ pub(crate) struct AttnMask<'a> {
     /// `gqa_prefill` kernel reads it, so [`encode_gqa_prefill`] serves a
     /// mask that carries one with that kernel and refuses to name another.
     pub visible: Option<&'a ProtocolObject<dyn MTLBuffer>>,
+    /// The blocks of keys each query reads in place of the causal range
+    /// (Qwen4's sparse attention). [`Self::visible`]'s kernel alone reads
+    /// it too.
+    pub blocks: Option<KeptBlocks<'a>>,
+}
+
+/// What a query of a block-sparse layer reads: the `kept` blocks of
+/// `block` keys at `ids[qi * kept..]`, and the keys past the last block
+/// finished at or before it. A query with no more than `kept` finished
+/// blocks reads every key up to itself, and its ids are never read.
+#[derive(Clone, Copy)]
+pub(crate) struct KeptBlocks<'a> {
+    /// `[n_q][kept]` u32.
+    pub ids: &'a ProtocolObject<dyn MTLBuffer>,
+    pub kept: u32,
+    pub block: u32,
 }
 
 impl AttnMask<'_> {
@@ -59,6 +75,7 @@ impl AttnMask<'_> {
     ) {
         bind_sinks(encoder, self.sinks, dummy, 10, 11);
         bind_sinks(encoder, self.visible, dummy, 13, 14);
+        let mut blocks = self.blocks.map_or([0u32; 2], |b| [b.kept, b.block]);
         let mut w = self.window;
         // SAFETY: as in `bind_sinks`.
         unsafe {
@@ -66,6 +83,12 @@ impl AttnMask<'_> {
                 NonNull::new(&mut w as *mut u32 as *mut _).unwrap(),
                 4,
                 12,
+            );
+            encoder.setBuffer_offset_atIndex(Some(self.blocks.map_or(dummy, |b| b.ids)), 0, 15);
+            encoder.setBytes_length_atIndex(
+                NonNull::new(blocks.as_mut_ptr() as *mut _).unwrap(),
+                8,
+                16,
             );
         }
     }
@@ -245,8 +268,8 @@ pub(crate) fn encode_gqa_prefill_with_kv(
     attn_softcap: Option<f32>,
     mask: AttnMask<'_>,
 ) -> Result<(), MetalError> {
-    // `visible` holds one range per query of the whole batch.
-    assert!(mask.visible.is_none() || lanes.len() == 1);
+    // Both hold an entry per query of the whole batch.
+    assert!(mask.visible.is_none() && mask.blocks.is_none() || lanes.len() == 1);
     let q_width = (n_heads * head_dim) as usize;
     let attend = |lane: &AttnLane<'_>, q: RowsAt<'_>, k: _, v: _, dequantized: bool| {
         encode_gqa_prefill(
@@ -771,9 +794,11 @@ pub(crate) fn encode_gqa_prefill<'a>(
 ) -> Result<(), MetalError> {
     let (q, out) = (q.into(), out.into());
     let softcap = attn_softcap.filter(|&c| c > 0.0).unwrap_or(0.0);
-    // Only `gqa_prefill` reads per-query ranges (`AttnMask::visible`):
-    // any other kernel would attend causally and answer fluently wrong.
-    let kernel = match (mask.visible.is_some(), kernel) {
+    // Only `gqa_prefill` reads per-query keys (`AttnMask::visible`,
+    // `AttnMask::blocks`): any other kernel would attend causally and
+    // answer fluently wrong.
+    let per_query = mask.visible.is_some() || mask.blocks.is_some();
+    let kernel = match (per_query, kernel) {
         (true, PrefillAttnKernel::Auto | PrefillAttnKernel::Legacy) => PrefillAttnKernel::Legacy,
         (true, _) => {
             return Err(MetalError::Unsupported(

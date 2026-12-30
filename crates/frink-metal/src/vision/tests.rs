@@ -146,7 +146,7 @@ fn a_product_of_any_width_is_the_half_staged_sum() {
 /// block's first sixteen in the low nibbles.
 fn q4_1(w: &[f32]) -> Vec<u8> {
     let mut out = Vec::new();
-    for b in w.chunks_exact(32) {
+    for b in w.as_chunks::<32>().0 {
         let (lo, hi) = b
             .iter()
             .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));

@@ -18,7 +18,7 @@ use frink_models::engine_factory::{
 use frink_models::tokenizer::{
     GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer, SpecialTokens,
 };
-use frink_models::GEMMA4_ARCHES;
+use frink_models::{StepFailed, GEMMA4_ARCHES};
 use std::path::Path;
 
 enum Tok {
@@ -98,7 +98,7 @@ pub fn greedy_token_ids(
                 anyhow::bail!("expected Inkling2Engine for an inkling2 checkpoint");
             };
             return Ok((
-                greedy_engine(engine.as_ref(), &tokens, eos, n),
+                greedy_engine(engine.as_ref(), &tokens, eos, n)?,
                 tokens.len(),
             ));
         }
@@ -129,9 +129,9 @@ fn greedy_engine<E: Engine + ?Sized>(
     tokens: &[usize],
     eos: Option<usize>,
     n: usize,
-) -> Vec<Top2> {
+) -> Result<Vec<Top2>, StepFailed> {
     let mut state = engine.new_state();
-    let mut logits = engine.prefill(tokens, 0, &mut state);
+    let mut logits = engine.try_prefill(tokens, 0, &mut state)?;
     let mut out = Vec::with_capacity(n);
     for pos in (tokens.len()..).take(n) {
         let step = top2(&logits);
@@ -140,9 +140,9 @@ fn greedy_engine<E: Engine + ?Sized>(
         if Some(next) == eos {
             break;
         }
-        logits = engine.forward_token(next, pos, &mut state);
+        logits = engine.try_forward_token(next, pos, &mut state)?;
     }
-    out
+    Ok(out)
 }
 
 /// The two highest logits. The first index wins a tie, as a greedy
@@ -332,7 +332,7 @@ fn forced_logits(
             .and_then(|types| frink_models::engine_kv_dtype("Gemma-4", types))
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // Inkling 2 on its own engine, token by token, on the host store the
     // dumper keeps (like for like, as for Gemma-4 above).
@@ -344,7 +344,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // DeepSeek-V4 and V4.1 likewise, their experts streamed when the variable the
     // run command reads says so.
@@ -360,7 +360,7 @@ fn forced_logits(
             .and_then(|types| frink_models::engine_kv_dtype("DeepSeek-V4", types))
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // And Mistral 5.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Nemochonk)) {
@@ -372,7 +372,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // And Qwen4.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
@@ -384,7 +384,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // And GLM-5.3-Flash.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Glm5Next)) {
@@ -396,7 +396,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // The MLA engine (`deepseek2` / `mistral4` / `plm`) has one body,
     // token by token, so its prefill is a decode loop; the distribution
@@ -408,7 +408,7 @@ fn forced_logits(
         let ServedEngine::Mla(engine) = served else {
             anyhow::bail!("expected MlaEngine for an MLA checkpoint");
         };
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     // GLM-5.2 (`glm-dsa`) on its own engine, token by token like the
     // MLA one. Until #660 no converter-written file loaded, so nothing
@@ -418,7 +418,7 @@ fn forced_logits(
         let ServedEngine::Glm52(engine) = served else {
             anyhow::bail!("expected Glm52Engine for a glm-dsa checkpoint");
         };
-        return Ok(engine_rows(&engine, prompt, forced));
+        return Ok(engine_rows(&engine, prompt, forced)?);
     }
     let mut config =
         ModelConfig::from_gguf_with_rope(file, &rope).context("reading model config")?;
@@ -449,14 +449,14 @@ fn engine_rows<E: Engine + ?Sized>(
     engine: &E,
     prompt: &[usize],
     forced: &[usize],
-) -> Vec<Vec<f32>> {
+) -> Result<Vec<Vec<f32>>, StepFailed> {
     let mut state = engine.new_state();
     let mut rows = Vec::with_capacity(forced.len() + 1);
-    rows.push(engine.prefill(prompt, 0, &mut state));
+    rows.push(engine.try_prefill(prompt, 0, &mut state)?);
     for (pos, &tok) in (prompt.len()..).zip(forced) {
-        rows.push(engine.forward_token(tok, pos, &mut state));
+        rows.push(engine.try_forward_token(tok, pos, &mut state)?);
     }
-    rows
+    Ok(rows)
 }
 
 /// Tokenize a prompt the same way verify/parity do, without loading weights.

@@ -25,6 +25,10 @@ changed under us.
   not a second source of truth: CI regenerates it and fails when it
   differs. Kernel goldens checked against independent NumPy references
   are unaffected.
+- A golden answered by libllama's Metal build is the same cache, for a
+  file whose CPU answer is another one. No CI host has that build, so
+  its row in `tools/oracle/goldens.tsv` keeps the invocation and CI
+  does not regenerate it.
 
 ## Consequences
 

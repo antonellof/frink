@@ -20,9 +20,8 @@
 
 use std::ptr::NonNull;
 
-use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
+use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder};
 
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
@@ -356,79 +355,13 @@ kernel void ink_add(
 }
 "#;
 
-/// A buffer bound at a byte offset.
-#[derive(Clone, Copy)]
-pub(crate) struct At<'a> {
-    pub(crate) buf: &'a ProtocolObject<dyn MTLBuffer>,
-    pub(crate) off: usize,
-}
-
-impl<'a> At<'a> {
-    pub(crate) fn of(buf: &'a ProtocolObject<dyn MTLBuffer>) -> Self {
-        Self { buf, off: 0 }
-    }
-
-    /// Row `i` of `width` floats.
-    pub(crate) fn row(buf: &'a ProtocolObject<dyn MTLBuffer>, i: usize, width: usize) -> Self {
-        Self {
-            buf,
-            off: i * width * 4,
-        }
-    }
-}
-
-type Enc = ProtocolObject<dyn MTLComputeCommandEncoder>;
-type Dev = Retained<ProtocolObject<dyn MTLDevice>>;
-
-/// Binds `bufs` at indices `0..` and the `u32`/`f32` constants after.
-fn bind(enc: &Enc, bufs: &[At<'_>], consts: &[[u8; 4]]) {
-    // SAFETY: every bound buffer outlives the command buffer (the run
-    // holds them until its wait), and `setBytes` copies each 4-byte
-    // constant out of the live slice before returning.
-    unsafe {
-        for (i, b) in bufs.iter().enumerate() {
-            enc.setBuffer_offset_atIndex(Some(b.buf), b.off, i);
-        }
-        for (j, c) in consts.iter().enumerate() {
-            enc.setBytes_length_atIndex(
-                NonNull::new(c.as_ptr() as *mut _).unwrap(),
-                4,
-                bufs.len() + j,
-            );
-        }
-    }
-}
-
-fn u(v: usize) -> [u8; 4] {
-    (v as u32).to_ne_bytes()
-}
-
-fn f(v: f32) -> [u8; 4] {
-    v.to_ne_bytes()
-}
-
-fn size(w: usize, h: usize) -> MTLSize {
-    MTLSize {
-        width: w,
-        height: h,
-        depth: 1,
-    }
-}
+pub(crate) use crate::bind::At;
+use crate::bind::{bind, elementwise, f, row_threads, size, u, Dev, Enc};
 
 fn pipe(enc: &Enc, dev: &Dev, name: &'static str) -> Result<(), MetalError> {
     let p = ensure_pipeline(dev, INKLING_KERNEL_SRC, name)?;
     enc.setComputePipelineState(&p.0);
     Ok(())
-}
-
-/// One thread per element, 256 to a threadgroup.
-fn elementwise(enc: &Enc, n: usize) {
-    dispatch_counted(enc, size(n.div_ceil(256), 1), size(256, 1));
-}
-
-/// Threads for a row reduction of `width`: whole simdgroups, at most 1024.
-fn row_threads(width: usize) -> usize {
-    width.next_multiple_of(32).clamp(32, 1024)
 }
 
 /// `ink_mix`: `n_q` queries `[n_q, n]` against the `rows` of `pool`.
