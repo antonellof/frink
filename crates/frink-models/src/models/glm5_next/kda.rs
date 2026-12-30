@@ -6,6 +6,8 @@
 //! Kimi K3's engine has the same recurrence token by token from its own
 //! tensors ([`crate::kda`]); this one follows ggml's op, a ubatch at a time.
 
+use std::sync::Arc;
+
 use frink_core::gdn::{delta_step, gdn_l2_norm, DeltaDims, HeadMap};
 use frink_core::ggml_f32::vec_silu;
 use frink_core::mamba2::{conv_step, softplus};
@@ -33,15 +35,15 @@ pub struct Kda {
     /// `ssm_f_a` then `ssm_f_b`: the decay gate, at low rank.
     pub decay: [WeightMatrix; 2],
     /// `ssm_dt.bias`, `[d_inner]`.
-    pub decay_bias: Vec<f32>,
+    pub decay_bias: Arc<[f32]>,
     /// `ssm_a`, `[n_head]`, stored negative.
-    pub a: Vec<f32>,
+    pub a: Arc<[f32]>,
     /// `ssm_beta`, `[n_head, n_embd]`.
     pub beta: WeightMatrix,
     /// `ssm_g_a` then `ssm_g_b`: the output gate, at low rank.
     pub gate: [WeightMatrix; 2],
     /// `ssm_norm`, `[head_dim]`.
-    pub norm: Vec<f32>,
+    pub norm: Arc<[f32]>,
     pub wo: WeightMatrix,
 }
 
@@ -99,7 +101,7 @@ impl Kda {
         let projected = self.qkv.each_ref().map(|w| mul_mat(w, x, n));
         let mut decay = two(&self.decay);
         for row in decay.chunks_exact_mut(d_inner) {
-            for (c, (g, bias)) in row.iter_mut().zip(&self.decay_bias).enumerate() {
+            for (c, (g, bias)) in row.iter_mut().zip(self.decay_bias.iter()).enumerate() {
                 *g = log_decay(*g + bias, self.a[c / hd], hp.kda.gate_lower_bound);
             }
         }

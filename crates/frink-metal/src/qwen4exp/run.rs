@@ -18,6 +18,7 @@ use super::{
 };
 use crate::attn::{AttnMask, KeptBlocks, MetalKvBuffers};
 use crate::bind::At;
+use crate::block_index::score_stride;
 use crate::gdn_prefill::{
     cols_of, encode_ffn_block, encode_gdn_block, encode_gemm, raise, slot, stream_lens, Enc,
 };
@@ -59,12 +60,6 @@ mod own {
     /// The streams handed back.
     pub const TAPPED: usize = 19;
     pub const COUNT: usize = 20;
-}
-
-/// Blocks a row of the scores has room for: a power of two, so that a
-/// growing sequence takes few sizes from the scratch pool.
-fn score_stride(finished: usize) -> usize {
-    finished.next_power_of_two()
 }
 
 /// What a batch starts from.

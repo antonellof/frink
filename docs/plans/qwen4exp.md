@@ -48,8 +48,8 @@ executors share one order of layers (`graph.rs`, `BatchExec`).
 |---|---|
 | Delta net, gated attention, dense and routed FFN | the prefill stack's own blocks (`gdn_prefill.rs`, `gdn_prefill_attn.rs`), called without its residual add. The output gate's activation is a parameter of `gdn_gated_norm` |
 | Stream norms, the convolution | `rms_norm_rows` with one gamma a stream, and Mamba's convolution with a dilation |
-| Block choice | `q4x_pool`, `q4x_score` and `q4x_top`; the attention kernel then reads the kept blocks and the unfinished one (`AttnMask::blocks`) |
-| Stream reduction and write, the n-gram gate, the last row | `q4x_low`, `q4x_reduce`, `q4x_write`, `q4x_match`, `q4x_take` |
+| Block choice | `q4x_pool`, then `block_score` and `block_top` (`block_index.rs`), which GLM-5.3-Flash shares; the attention kernel then reads the kept blocks and the unfinished one (`AttnMask::blocks`) |
+| Stream reduction and write, the n-gram gate, the last row | `q4x_low`, `q4x_reduce`, `q4x_write`, `q4x_match`, `block_take` |
 | F32 experts, which the fixtures have | `f32` entries of the `mul_mv_id` and `mul_mm_id` kernels |
 
 On the host: the token embedding's rows, the n-gram hash and its rows, which
@@ -276,9 +276,9 @@ between CI's x86 host and an Arm Mac. libllama, given the one or the other,
 answered three of the first six prompts with other tokens, one from the first
 step, and random changes of that size do the same. From CI's rows frink's CPU
 gave CI's tokens on all six, within 0.00023. So those three prompts were changed
-to ones that both hosts' rows answer alike, the logits within 0.021. Out of 12000
-tried for each, none for `qwen4exp_large` or `qwen4exp_large_b5` also stood six
-random changes of up to 0.0023: the ones taken stand five. An oracle on a third
+to ones that both hosts' rows answer alike, the logits within 0.021. Few prompts
+also stand random changes of up to 0.0023: the ones taken for `qwen4exp_large` and
+`qwen4exp_large_b5` stand five of the six tried. An oracle on a third
 kind of host may still give those two other tokens.
 
 A prompt with an image is not drafted for. The CLI refuses the pair, the server

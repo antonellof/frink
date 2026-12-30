@@ -1,5 +1,6 @@
 //! `glm5-next` (GLM-5.3-Flash): `src/models/glm5-next.cpp` at the pin
-//! (`447c7e64`), as a text model on its own engine, on the host CPU.
+//! (`447c7e64`), as a text model on its own engine, on the host CPU or
+//! whole on Metal ([`metal`]).
 //!
 //! Two kinds of layer, over the four hyper-connected residual streams and
 //! the routed experts of DeepSeek-V4
@@ -23,8 +24,13 @@ mod graph;
 mod index;
 mod kda;
 mod load;
+#[cfg(feature = "metal")]
+mod metal;
 #[cfg(test)]
 mod tests;
+
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
@@ -33,7 +39,7 @@ use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_moe::{ExpertWeights, GluAct};
 
-use crate::decoder::{ExpertBacking, MoeWeights};
+use crate::decoder::{ExpertBacking, MoeWeights, StepFailed};
 use crate::engine::Engine;
 use crate::models::deepseek4::graph::N_UBATCH;
 use crate::models::deepseek4::hc::{HcParams, HcSite};
@@ -123,17 +129,17 @@ pub enum Ffn {
 /// One layer's tensors.
 pub struct Glm5NextLayer {
     pub hc_attn: HcSite,
-    pub attn_norm: Vec<f32>,
+    pub attn_norm: Arc<[f32]>,
     pub mixer: Mixer,
     pub hc_ffn: HcSite,
-    pub ffn_norm: Vec<f32>,
+    pub ffn_norm: Arc<[f32]>,
     pub ffn: Ffn,
 }
 
 pub struct Glm5NextWeights {
     pub tok_embd: WeightMatrix,
     pub layers: Vec<Glm5NextLayer>,
-    pub output_norm: Vec<f32>,
+    pub output_norm: Arc<[f32]>,
     pub output: WeightMatrix,
 }
 
@@ -146,6 +152,14 @@ pub struct Glm5NextEngine {
     pub kv_dtype: KvDtype,
     /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
     pub flash_attn: FlashAttn,
+    /// What the device run reads beside the weights, or why it cannot
+    /// take this file; built on first use.
+    #[cfg(feature = "metal")]
+    pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
+    /// For tests: the batch, counted from 1 over every sequence, that is
+    /// reported as failed by the device. 0 is none.
+    #[doc(hidden)]
+    pub fail_batch: AtomicUsize,
 }
 
 /// One layer's history.
@@ -154,10 +168,26 @@ enum LayerState {
     Latent(dsa::LayerCache),
 }
 
-/// One sequence's history.
+/// One sequence's history. With `device` set the layers' is there, and
+/// `layers` is empty.
 pub struct Glm5NextState {
     n_past: usize,
     layers: Vec<LayerState>,
+    #[cfg(feature = "metal")]
+    device: Option<frink_metal::glm5_next::Glm5NextDevice>,
+    /// Set by the batch the device did not finish, and by a device with no
+    /// room for the sequence. No batch runs after it, here or on the host.
+    failed: Option<StepFailed>,
+}
+
+impl Glm5NextState {
+    /// Whether the sequence runs on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 impl Mixer {
@@ -231,8 +261,23 @@ impl Glm5NextEngine {
         })
     }
 
-    /// Resolves every kernel the engine will take, before the registry is
-    /// sealed. Call under a [`HostScope`]: the engine runs nowhere else.
+    /// Refuses, by what is missing, an offload that was asked for and
+    /// that a sequence would not get. Ask after `kv_dtype` is set.
+    pub fn require_device(&self) -> Result<(), String> {
+        #[cfg(feature = "metal")]
+        let refusal = || self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        let refusal = || None;
+        crate::offload::whole_on_metal("GLM-5.3-Flash", refusal)
+    }
+
+    /// Counts a batch towards `fail_batch`, and whether this is the one.
+    fn batch_fails(&self) -> bool {
+        self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
+    }
+
+    /// Resolves every kernel the engine takes on the host, before the
+    /// registry is sealed. Call under a [`HostScope`].
     fn probe_kernels(&self) {
         if !reg::enabled() {
             return;
@@ -254,18 +299,36 @@ impl Engine for Glm5NextEngine {
     type State = Glm5NextState;
 
     fn new_state(&self) -> Glm5NextState {
-        let of = |l: &Glm5NextLayer| match &l.mixer {
-            Mixer::Linear(k) => LayerState::Linear(k.zero_state()),
-            Mixer::Latent(_) => LayerState::Latent(dsa::LayerCache::new(self.kv_dtype)),
+        #[cfg(feature = "metal")]
+        let (device, failed) = match metal::new_device(self) {
+            Ok(device) => (device, None),
+            Err(why) => (None, Some(StepFailed(why))),
         };
-        Glm5NextState {
+        #[cfg(not(feature = "metal"))]
+        let failed = None;
+        let mut state = Glm5NextState {
             n_past: 0,
-            layers: self.weights.layers.iter().map(of).collect(),
+            layers: Vec::new(),
+            #[cfg(feature = "metal")]
+            device,
+            failed,
+        };
+        if !state.on_device() {
+            let layers = self.weights.layers.iter().map(|l| match &l.mixer {
+                Mixer::Linear(k) => LayerState::Linear(k.zero_state()),
+                Mixer::Latent(_) => LayerState::Latent(dsa::LayerCache::new(self.kv_dtype)),
+            });
+            state.layers = layers.collect();
         }
+        state
     }
 
     fn vocab_size(&self) -> usize {
         self.hp.n_vocab
+    }
+
+    fn failure<'s>(&self, state: &'s Glm5NextState) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {
@@ -297,6 +360,9 @@ impl Engine for Glm5NextEngine {
             last = frink_core::par::decode_step(self.widest_layer_macs(), || {
                 graph::forward(self, chunk, pos, state, i + 1 == n_chunks)
             });
+            if state.failed.is_some() {
+                return Vec::new();
+            }
         }
         last
     }

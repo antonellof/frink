@@ -330,11 +330,11 @@ fn load_kda(r: &Reader<'_>, hp: &Glm5NextHparams) -> Result<Kda, LoadError> {
         ],
         taps: [taps("q")?, taps("k")?, taps("v")?].concat(),
         decay: two("ssm_f")?,
-        decay_bias: r.named("ssm_dt.bias", &[d_inner])?,
-        a: r.named("ssm_a", &[nh])?,
+        decay_bias: r.named("ssm_dt.bias", &[d_inner])?.into(),
+        a: r.named("ssm_a", &[nh])?.into(),
         beta: r.mat("ssm_beta", &[d, nh])?,
         gate: two("ssm_g")?,
-        norm: r.vec("ssm_norm", &[hd])?,
+        norm: r.vec("ssm_norm", &[hd])?.into(),
         wo: r.mat("attn_output", &[d_inner, d])?,
     })
 }
@@ -345,11 +345,11 @@ fn load_indexer(r: &Reader<'_>, hp: &Glm5NextHparams) -> Result<Indexer, LoadErr
     Ok(Indexer {
         q_b: r.mat("indexer.attn_q_b", &[hp.mla.q_lora, ix.heads * dim])?,
         k: r.mat("indexer.attn_k", &[d, dim])?,
-        k_norm: r.vec("indexer.k_norm", &[dim])?,
-        k_norm_bias: r.named("indexer.k_norm.bias", &[dim])?,
+        k_norm: r.vec("indexer.k_norm", &[dim])?.into(),
+        k_norm_bias: r.named("indexer.k_norm.bias", &[dim])?.into(),
         proj: r.mat("indexer.proj", &[d, ix.heads])?,
         gate: r.mat("indexer_compressor_gate", &[d, dim])?,
-        ape: r.vec("indexer_compressor_ape", &[dim, ix.block])?,
+        ape: r.vec("indexer_compressor_ape", &[dim, ix.block])?.into(),
     })
 }
 
@@ -382,10 +382,10 @@ fn load_dsa(
     }
     Ok(Dsa {
         q_a: r.mat("attn_q_a", &[d, q_lora])?,
-        q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?,
+        q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?.into(),
         q_b: r.mat("attn_q_b", &[q_lora, nh * k_head_dim])?,
         kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora])?,
-        kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?,
+        kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?.into(),
         k_b: by_head("attn_k_b", [k_head_dim, kv_lora, nh])?,
         v_b: by_head("attn_v_b", [kv_lora, v_head_dim, nh])?,
         wo: r.mat("attn_output", &[nh * v_head_dim, d])?,
@@ -436,9 +436,9 @@ pub fn load_glm5_next_engine(
     if arch != GLM5_NEXT_ARCH {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     }
-    // The engine runs on the host in every build; held here too, so that
-    // the expert store's slots are host memory.
-    let _host = HostScope::new();
+    // Held here too, so that the expert store's slots are host memory: a
+    // sequence on the device streams no expert.
+    let host = HostScope::new();
     let header = read_hparams(file)?;
     let hp = &header.hp;
     note_mtp_blocks_skipped(file, &header.trunk);
@@ -449,7 +449,7 @@ pub fn load_glm5_next_engine(
         let r = Reader::block(file, il);
         layers.push(Glm5NextLayer {
             hc_attn: r.hc_site("attn", d)?,
-            attn_norm: r.vec("attn_norm", &[d])?,
+            attn_norm: r.vec("attn_norm", &[d])?.into(),
             mixer: match *kind {
                 LayerKind::Linear => Mixer::Linear(Box::new(load_kda(&r, hp)?)),
                 LayerKind::Latent { indexer } => {
@@ -457,7 +457,7 @@ pub fn load_glm5_next_engine(
                 }
             },
             hc_ffn: r.hc_site("ffn", d)?,
-            ffn_norm: r.vec("ffn_norm", &[d])?,
+            ffn_norm: r.vec("ffn_norm", &[d])?.into(),
             ffn: load_ffn(&r, il, &header, &mut routed)?,
         });
     }
@@ -472,7 +472,7 @@ pub fn load_glm5_next_engine(
     let weights = Glm5NextWeights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
         layers,
-        output_norm: top.vec("output_norm", &[d])?,
+        output_norm: top.vec("output_norm", &[d])?.into(),
         output: top.mat("output", &[d, hp.n_vocab])?,
     };
     crate::loader::assert_every_tensor_consumed(file)?;
@@ -481,8 +481,14 @@ pub fn load_glm5_next_engine(
         weights,
         kv_dtype: KvDtype::F16,
         flash_attn: Default::default(),
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: Default::default(),
     };
     engine.probe_kernels();
+    drop(host);
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
     frink_core::kernel_registry::seal_or_error()
         .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)
