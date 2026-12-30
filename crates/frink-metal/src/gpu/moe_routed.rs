@@ -52,6 +52,7 @@ pub(crate) fn routed_scratch(
 
 /// The router over `n_tokens` rows of `x`, and its choice into `routes`,
 /// where the experts are already if the gate has them given.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_route(
     pass: &mut Pass<'_>,
     moe: &PrefillMoeMetal<'_>,
