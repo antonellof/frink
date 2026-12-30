@@ -232,7 +232,10 @@ fn each_of_the_rows_decisions_is_visible_in_the_logits() {
 
     // The file's `rope.freq_base` replaced by another.
     let rope = engine.mla_cfg.rope.expect("plm rotates its pe slices");
-    engine.mla_cfg.rope = Some(frink_models::config::MlaRopeConfig { theta: 500.0 });
+    engine.mla_cfg.rope = Some(frink_models::config::MlaRopeConfig {
+        theta: 500.0,
+        layout: frink_models::config::RopeLayout::Norm,
+    });
     assert!(
         worst_vs(&decode(&engine), &PLM_GOLDEN) > 1e-2,
         "rope theta not seen"

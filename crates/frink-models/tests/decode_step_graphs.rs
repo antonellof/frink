@@ -149,6 +149,9 @@ const GOLDENS: &[(&str, f32)] = &[
     // layer, `exp_probs_b` and a shared expert under sigmoid routing from
     // no gating key (`crate::models::minicpm5_moe`).
     ("minicpm5_moe", GRAPH_TOL),
+    // `447c7e64`: dense layers 0 and 2 told by the absent router, and
+    // the per-head Q and K norms (`crate::models::hy_v3`).
+    ("hy_v3", GRAPH_TOL),
     // `752103e9`: the value residual on every layer, a per-layer clamped
     // SwiGLU, the per-element gate and NoPE full layers under a window of
     // 3 (`crate::models::ricursive`).

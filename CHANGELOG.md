@@ -19,8 +19,23 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
+  model; it is a text one. Held to libllama on synthetic files; no real
+  checkpoint has been run (#1121).
+- MiniCPM3 (`minicpm3`) runs on the MLA engine, with LongRoPE's factors picked
+  by the context. On Metal its attention stays on the CPU. Held to libllama on
+  synthetic files; no real checkpoint has been run (#1121).
+
 ### Fixed
 
+- The MLA engine (`deepseek2`, `mistral4`, `plm`) refuses by name a file without
+  `attn_q_a_norm` or `attn_kv_a_norm`, which libllama refuses too and which ran
+  with norms of one, and a `rope.scaling.factor` with no `rope.scaling.type`,
+  which llama.cpp scales by and frink ignored. A file with no
+  `attention.value_length` takes `embedding_length / head_count` for it, as
+  llama.cpp does, where the width of the unrotated key part was used (#1121).
 - `-c` was ignored for models on an engine of their own (DeepSeek-V4, Qwen4,
   GLM-5.3-Flash, Mistral 5, Gemma 4 and others): a sequence had no limit. It holds for
   every model now, and without it the limit is the context the model was trained on, as

@@ -203,6 +203,11 @@ hrm_text_deep_tiny                       match                        make_hrm_t
 hrm_text_tiny                            match                        make_hrm_text_fixture.py OUT
 hunyuan_dense_tiny                       match                        make_hunyuan_dense_fixture.py OUT
 hunyuan_moe_tiny                         match                        make_hunyuan_moe_fixture.py OUT
+hy_v3_mtp_tiny                           match                        make_hy_v3_fixture.py OUT --mtp
+hy_v3_noqnorm_tiny                       both-fail                    make_hy_v3_fixture.py OUT --no-q-norm  # refusal evidence: hy-v3.cpp:52 creates attn_q_norm.weight REQUIRED
+hy_v3_softmax_tiny                       match                        make_hy_v3_fixture.py OUT --softmax
+hy_v3_suffixed_bias_tiny                 both-fail                    make_hy_v3_fixture.py OUT --suffixed-bias  # refusal evidence: hy-v3.cpp:59 creates blk.N.exp_probs_b with no suffix, so the .bias one is a tensor too many
+hy_v3_tiny                               match                        make_hy_v3_fixture.py OUT
 idefics3_mmproj_f16_tiny                 both-fail                    make_idefics3_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 idefics3_mmproj_tiny                     both-fail                    make_idefics3_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 idefics3_noedge_mmproj_tiny              both-fail                    make_idefics3_mmproj_fixture.py OUT --no-edge  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
@@ -220,6 +225,12 @@ deepseek4_mtp_tiny                       match                        make_deeps
 deepseek4_mxfp4_tiny                     match                        make_deepseek4_fixture.py OUT --mxfp4
 deepseek4_q8_tiny                        match                        make_deepseek4_fixture.py OUT --q8
 deepseek4_tiny                           match                        make_deepseek4_fixture.py OUT
+minicpm3_kvheads_tiny                    both-fail                    make_minicpm3_fixture.py OUT --kv-heads  # refusal evidence: minicpm3.cpp:42 builds K and V for every head; libllama aborts on the two-head cache
+minicpm3_noqnorm_tiny                    both-fail                    make_minicpm3_fixture.py OUT --no-q-norm  # refusal evidence: minicpm3.cpp:35 creates attn_q_a_norm.weight REQUIRED
+minicpm3_noqrank_tiny                    both-fail                    make_minicpm3_fixture.py OUT --no-q-rank  # refusal evidence: minicpm3.cpp:5 reads attention.q_lora_rank REQUIRED
+minicpm3_plain_tiny                      match                        make_minicpm3_fixture.py OUT --plain
+minicpm3_q8_tiny                         match                        make_minicpm3_fixture.py OUT --q8
+minicpm3_tiny                            match                        make_minicpm3_fixture.py OUT
 muse_glimmer15_mmproj_q4_1_tiny          both-fail                    make_muse_glimmer_mmproj_fixture.py OUT --q4-1  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 muse_glimmer15_mmproj_tiny               both-fail                    make_muse_glimmer_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 muse_glimmer_mmproj_tiny                 both-fail                    make_muse_glimmer_mmproj_fixture.py OUT --v1  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

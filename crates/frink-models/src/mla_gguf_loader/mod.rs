@@ -1,32 +1,36 @@
-//! DeepSeek-2 / Mistral-4 / PLM GGUF → [`crate::engine::MlaEngine`].
+//! DeepSeek-2 / Mistral-4 / PLM / MiniCPM3 GGUF → [`crate::engine::MlaEngine`].
 //!
 //! Tensor names follow llama.cpp `deepseek2` / `mistral4` (same graph)
 //! and `plm` (the same attention on a dense model): `blk.{i}.attn_q_a|
 //! attn_q_b` OR `attn_q` (`crate::mla_q_proj`), `attn_kv_a_mqa|
-//! attn_kv_b|attn_output` plus optional `attn_q_a_norm` /
+//! attn_kv_b|attn_output` plus `attn_q_a_norm` (low-rank Q) and
 //! `attn_kv_a_norm`. Dense FFN: `ffn_{gate,up,down}` (SwiGLU) or
 //! `ffn_{up,down}` alone (PLM's ReLU-squared). MoE after
 //! `leading_dense_block_count` uses `ffn_gate_inp` + packed
 //! `ffn_{gate,up,down}_exps` + shared `ffn_{gate,up,down}_shexp`
-//! (fail-closed if any are missing). The three places the
+//! (fail-closed if any are missing). The places the
 //! architectures differ are one table, `crate::mla_arch`.
 //!
-//! `use_output_gate` is off (classic DeepSeek-2). RoPE uses interleaved
-//! Norm layout via [`crate::config::MlaRopeConfig`]; YaRN is
-//! `crate::mla_yarn`, resolved from the keys at load and handed to the
+//! `use_output_gate` is off (classic DeepSeek-2). RoPE takes
+//! the catalog row's layout via [`crate::config::MlaRopeConfig`]; YaRN is
+//! `crate::mla_yarn` and LongRoPE's pair `crate::mla_longrope`,
+//! resolved at load and handed to the
 //! forward pass.
 
+use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 use frink_moe::GatingFunction;
 
 use crate::config::{MlaConfig, MlaRopeConfig};
 use crate::engine::{
-    MlaDenseFfn, MlaEngine, MlaLayerFfn, MlaLayerWeights, MlaMoeFfn, MlaMoeRuntime,
+    Engine, MlaDenseFfn, MlaEngine, MlaLayerFfn, MlaLayerWeights, MlaMoeFfn, MlaMoeRuntime,
+    MlaMultipliers,
 };
 use crate::loader::LoadError;
 use crate::loader::{load_f32_vec, load_weight_matrix, split_expert_tensor};
 use crate::mla::{MlaAttnWeights, MlaKvB, MlaQProj};
 use crate::mla_arch::{mla_arch, MlaArch, QProjRule};
+use crate::scalar_multipliers::MultiplierDims;
 
 /// Hyperparameters read from `{arch}.*` GGUF metadata.
 #[derive(Debug, Clone)]
@@ -47,9 +51,11 @@ pub struct Deepseek2Hparams {
     pub v_head_dim: usize,
     pub rms_norm_eps: f32,
     pub rope_theta: f32,
+    /// The catalog row's (`ArchProfile::rope`).
+    pub rope_layout: crate::config::RopeLayout,
     /// YaRN, resolved from the keys (`crate::mla_yarn`); `None` for a
     /// file declaring no scaling.
-    pub yarn: Option<crate::mla_yarn::MlaYarn>,
+    pub yarn: Option<crate::mla_yarn::PeScaling>,
     /// Layers `[0, leading_dense)` use dense SwiGLU; rest require MoE.
     pub leading_dense_block_count: usize,
     pub n_expert: usize,
@@ -89,6 +95,20 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
     // never runs, decided once for every loader in `crate::mtp_blocks`.
     let block_count = meta_u64(file, &p("block_count"))? as usize;
     let n_layer = crate::mtp_blocks::trunk_layers(file, &arch, block_count)?.n_layers;
+    // What this graph requires or refuses, as the generic loader asks it
+    // (`crate::models::ArchFacts`).
+    let facts = crate::models::ArchFacts::of(&arch);
+    let refusal = facts.refusal(file, &arch, n_layer).or_else(|| {
+        crate::rope_factors::uncreated_factor_refusal(
+            file,
+            &arch,
+            facts.scaling.rope_factors,
+            file.metadata_str(&p("rope.scaling.type")),
+        )
+    });
+    if let Some(why) = refusal {
+        return Err(LoadError::UnsupportedFeature(arch, why));
+    }
     // The common loader's expert keys and asserts (`crate::expert_counts`,
     // #655): no used count is refused there, never defaulted.
     let experts = crate::expert_counts::read_expert_counts(file, &arch, block_count)?;
@@ -113,6 +133,7 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
             0 => None,
             rank => Some(rank),
         },
+        QProjRule::Lora => Some(meta_u64(file, &p("attention.q_lora_rank"))? as usize),
     };
     let kv_lora_rank = meta_u64(file, &p("attention.kv_lora_rank"))? as usize;
     // `attention.qk_nope_head_dim` and `attention.qk_rope_head_dim` ARE
@@ -166,7 +187,8 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
     let v_head_dim = meta_u64(file, &p("attention.value_length_mla"))
         .or_else(|_| meta_u64(file, &p("attention.value_length")))
         .or_else(|_| meta_u64(file, &p("attention.v_head_dim")))
-        .unwrap_or(qk_nope_head_dim as u64) as usize;
+        // `llama-model.cpp:1785`: seeded before the keys are read.
+        .unwrap_or((hidden_dim / n_heads.max(1)) as u64) as usize;
     let leading_dense = file
         .metadata_u64(&p("leading_dense_block_count"))
         .unwrap_or(n_layer as u64) as usize;
@@ -184,7 +206,7 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
     let yarn = crate::mla_yarn::resolve_mla_yarn(
         file,
         &arch,
-        row.yarn_log_mul,
+        row.yarn,
         qk_rope_head_dim,
         qk_nope_head_dim + qk_rope_head_dim,
         rope_theta,
@@ -266,6 +288,9 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
         v_head_dim,
         rms_norm_eps,
         rope_theta,
+        rope_layout: facts
+            .profile
+            .map_or(crate::config::RopeLayout::Norm, |p| p.rope),
         yarn,
         leading_dense_block_count: leading_dense.min(n_layer),
         n_expert,
@@ -290,6 +315,40 @@ fn load_f32_vec_optional(
     Ok(Some(load_f32_vec(file, name)?))
 }
 
+/// `attn_q_a_norm` / `attn_kv_a_norm`, flag 0 on every graph here
+/// (`deepseek2.cpp:106,109`, `plm.cpp:34`, `minicpm3.cpp:35-36`): a file
+/// without one, or with one of another width, does not load upstream.
+fn load_norm(file: &impl TensorSource, name: String, width: usize) -> Result<Vec<f32>, LoadError> {
+    require_tensor(file, &name)?;
+    let norm = load_f32_vec(file, &name)?;
+    if norm.len() != width {
+        return Err(LoadError::UnsupportedFeature(
+            name,
+            format!(
+                "{} entries where the projection it norms has {width}",
+                norm.len()
+            ),
+        ));
+    }
+    Ok(norm)
+}
+
+/// `create_tensor`'s shape check on a projection the forward pass slices
+/// by the hparams' widths.
+fn check_shape(name: &str, m: &WeightMatrix, rows: usize, cols: usize) -> Result<(), LoadError> {
+    if (m.rows(), m.cols()) == (rows, cols) {
+        return Ok(());
+    }
+    Err(LoadError::UnsupportedFeature(
+        name.to_string(),
+        format!(
+            "is {}x{} where the file's head and rank widths give {rows}x{cols}",
+            m.rows(),
+            m.cols()
+        ),
+    ))
+}
+
 fn load_mla_attn(
     file: &impl TensorSource,
     layer_idx: usize,
@@ -299,8 +358,7 @@ fn load_mla_attn(
     let q = match hp.q_lora_rank {
         Some(rank) => MlaQProj::LowRank {
             a: load_weight_matrix(file, &format!("blk.{l}.attn_q_a.weight"))?,
-            norm: load_f32_vec_optional(file, &format!("blk.{l}.attn_q_a_norm.weight"))?
-                .unwrap_or_else(|| vec![1.0; rank]),
+            norm: load_norm(file, format!("blk.{l}.attn_q_a_norm.weight"), rank)?,
             b: load_weight_matrix(file, &format!("blk.{l}.attn_q_b.weight"))?,
         },
         None => {
@@ -340,7 +398,12 @@ fn load_mla_attn(
         file.find_tensor(&k_b_name).is_some(),
         file.find_tensor(&v_b_name).is_some(),
     ) {
-        (true, false, false) => MlaKvB::Combined(load_weight_matrix(file, &combined)?),
+        (true, false, false) => {
+            let m = load_weight_matrix(file, &combined)?;
+            let rows = hp.n_heads * (hp.qk_nope_head_dim + hp.v_head_dim);
+            check_shape(&combined, &m, rows, hp.kv_lora_rank)?;
+            MlaKvB::Combined(m)
+        }
         (false, true, true) => {
             // ne = [qk_nope, kv_lora, n_head] and [kv_lora, v_head, n_head]
             // (`deepseek2.cpp:120-122`): the per-head leading split is
@@ -393,8 +456,11 @@ fn load_mla_attn(
         }
     };
 
-    let kv_a_ln = load_f32_vec_optional(file, &format!("blk.{l}.attn_kv_a_norm.weight"))?
-        .unwrap_or_else(|| vec![1.0; hp.kv_lora_rank]);
+    let kv_a_ln = load_norm(
+        file,
+        format!("blk.{l}.attn_kv_a_norm.weight"),
+        hp.kv_lora_rank,
+    )?;
 
     Ok(MlaAttnWeights {
         q,
@@ -566,28 +632,48 @@ pub fn load_mla_engine(file: &impl TensorSource) -> Result<MlaEngine, LoadError>
         None
     };
 
-    Ok(MlaEngine {
+    let mla_cfg = MlaConfig {
+        num_heads: hp.n_heads,
+        q_lora_rank: hp.q_lora_rank.unwrap_or(0),
+        kv_lora_rank: hp.kv_lora_rank,
+        qk_nope_head_dim: hp.qk_nope_head_dim,
+        qk_rope_head_dim: hp.qk_rope_head_dim,
+        v_head_dim: hp.v_head_dim,
+        use_output_gate: false,
+        rope: Some(MlaRopeConfig {
+            theta: hp.rope_theta,
+            layout: hp.rope_layout,
+        }),
+    };
+    let literals = hp.row.multipliers.values(MultiplierDims {
+        head_dim: hp.qk_nope_head_dim + hp.qk_rope_head_dim,
+        n_layer: hp.n_layer,
+        n_embd: hp.hidden_dim,
+    });
+    let long_rope = crate::mla_longrope::MlaLongRope::read(file, &hp.arch, hp.qk_rope_head_dim)?;
+
+    let mut engine = MlaEngine {
         embedding,
         layers,
         final_norm,
         output_head,
-        mla_cfg: MlaConfig {
-            num_heads: hp.n_heads,
-            q_lora_rank: hp.q_lora_rank.unwrap_or(0),
-            kv_lora_rank: hp.kv_lora_rank,
-            qk_nope_head_dim: hp.qk_nope_head_dim,
-            qk_rope_head_dim: hp.qk_rope_head_dim,
-            v_head_dim: hp.v_head_dim,
-            use_output_gate: false,
-            rope: Some(MlaRopeConfig {
-                theta: hp.rope_theta,
-            }),
-        },
+        mla_cfg,
         rms_norm_eps: hp.rms_norm_eps,
         hidden_dim: hp.hidden_dim,
         moe,
-        yarn: hp.yarn,
-    })
+        pe_scaling: hp.yarn,
+        long_rope,
+        multipliers: MlaMultipliers {
+            embedding: literals.embedding.unwrap_or(1.0),
+            residual: literals.residual.unwrap_or(1.0),
+            pre_head: literals.logit.unwrap_or(1.0),
+        },
+    };
+    // llama.cpp's default `n_ctx` is `context_length`.
+    if let Some(ctx) = file.metadata_u64(&format!("{}.context_length", hp.arch)) {
+        engine.apply_runtime_context(ctx as usize);
+    }
+    Ok(engine)
 }
 
 #[cfg(test)]

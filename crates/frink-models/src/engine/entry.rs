@@ -102,6 +102,12 @@ pub trait Engine: Sync {
         None
     }
 
+    /// Re-picks what llama.cpp decides from the run's context size
+    /// (`n_ctx`), before the first token: LongRoPE's factor set
+    /// (`crate::config::longrope_factors`). Loaders pick for the file's
+    /// own `context_length`. Nothing to do for an engine with one set.
+    fn apply_runtime_context(&mut self, _ctx: usize) {}
+
     /// One decode step for `token_id` at position `pos`.
     ///
     /// Enters the CPU worker pool once for the whole call, so every

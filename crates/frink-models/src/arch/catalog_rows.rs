@@ -88,38 +88,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
         // the shared entry was wrong for M3.
         PerHead,
     ),
-    // MiniCPM3 is MLA, not generic GQA, and the catalog said
-    // otherwise: it claimed `StandardGqa`/`KvGqa`, which is false
-    // about the model rather than merely unaudited.
-    // `src/models/minicpm3.cpp:5-6` requires `q_lora_rank` and
-    // `kv_lora_rank`, and `:41-46` creates
-    // `attn_q_a`/`attn_q_b`/`attn_kv_a_mqa`/`attn_kv_b` -- the
-    // DeepSeek-2 tensor set. There is no `attn_q.weight` in any
-    // MiniCPM3 checkpoint, so the generic path could never have
-    // loaded one whatever the audit said.
-    //
-    // Reclassified 2026-09-01 by the unaudited-refusal triage. This
-    // is a MESSAGE-QUALITY fix, not a correctness one: the old
-    // failure was already a clean missing-tensor error. It stops the
-    // user being told "unaudited" for something that is not merely
-    // unaudited.
-    ArchProfile::new(
-        "minicpm3",
-        TextGeneration,
-        Mla,
-        KvMla,
-        Neox,
-        ArchPath::DedicatedOnly {
-            reason: "MiniCPM3 is an MLA model (src/models/minicpm3.cpp:5-6,41-46 -- \
-                     q_lora_rank/kv_lora_rank and the attn_q_a/attn_q_b/attn_kv_a_mqa/\
-                     attn_kv_b tensor set), so it needs the MLA engine and not the \
-                     generic GQA decoder. It ALSO hardcodes MiniCPM's multipliers with \
-                     no GGUF key to read them from -- scale_embd = 12.0, \
-                     scale_depth = 1.4, n_embd_base = 256 at :65-67, applied at :81 -- \
-                     which is the same blind spot `minicpm` is refused for",
-        },
-        WholeVector,
-    ),
     ArchProfile::new(
         "deepseek2",
         TextGeneration,
@@ -640,7 +608,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "vision-language; deferred",
     ),
     ArchProfile::deferred("paddleocr", DeferredMultimodal, "OCR multimodal; deferred"),
-    ArchProfile::deferred("hy_v3", DeferredMultimodal, "multimodal; deferred"),
     ArchProfile::deferred(
         "deepseek2-ocr",
         DeferredMultimodal,

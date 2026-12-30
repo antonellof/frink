@@ -572,7 +572,10 @@ fn rope_cfg() -> MlaConfig {
         qk_rope_head_dim: ROPE_QK_ROPE_HEAD_DIM,
         v_head_dim: ROPE_V_HEAD_DIM,
         use_output_gate: false,
-        rope: Some(MlaRopeConfig { theta: ROPE_THETA }),
+        rope: Some(MlaRopeConfig {
+            theta: ROPE_THETA,
+            layout: crate::config::RopeLayout::Norm,
+        }),
     }
 }
 

@@ -81,7 +81,7 @@
 //! | `refact` | `:42-48` | by scaling type | no RoPE (ALiBi) | **unread** |
 //! | `llada` | `:46` | | `nullptr` `:99-102` | not served |
 //! | `cogvlm` | `:36` | | `ggml_rope`, no factors `:116-117` | not served |
-//! | `minicpm3` | `:54-55` | | `get_rope_factors` `:94,165-175` | MLA, not here |
+//! | `minicpm3` | `:54-55` | LongRoPE pair | `get_rope_factors`, through `build_rope` `:165-171` | applied, on the MLA engine (`crate::mla_longrope`) |
 //! | `gemma4`, `gemma4-assistant` | `:96`, `:68` | | full layers only | own loader |
 //! | `eagle3`, `dflash` | `:99`, `:324` | | `get_rope_factors`, layer 0's | draft heads |
 //!
@@ -259,6 +259,7 @@ mod tests {
             ("llama4", Freqs),
             ("lfm3", Freqs),
             ("minicpm", Scaling),
+            ("minicpm3", Pair),
             ("mistral3", Scaling),
             ("nanbeige", Freqs),
             ("phi3", Pair),

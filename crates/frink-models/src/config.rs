@@ -99,14 +99,15 @@ pub struct MlaConfig {
 
 /// RoPE parameters for the decoupled `q_rot`/`k_rot` slices of an MLA
 /// attention layer that does apply rotation (unlike Kimi K3 -- see
-/// `MlaConfig::rope`'s doc comment). Always the interleaved convention
-/// (`frink_core::attention::apply_rope_interleaved`) for every real
-/// architecture confirmed so far to use this (GLM-5.2's
-/// `rope_interleave: true`); a separate split-half variant isn't wired
-/// in here since no confirmed real user of it exists yet.
+/// `MlaConfig::rope`'s doc comment), applied in one place,
+/// `crate::mla::rotate_pe`.
 #[derive(Debug, Clone, Copy)]
 pub struct MlaRopeConfig {
     pub theta: f32,
+    /// Which channels pair up: the architecture's catalog row
+    /// (`ArchProfile::rope`). [`RopeLayout::Norm`] for every MLA graph
+    /// but `minicpm3`, which is in llama.cpp's NEOX group.
+    pub layout: RopeLayout,
 }
 
 /// KDA (Kimi Delta Attention) hyperparameters, verified against Kimi
@@ -860,7 +861,10 @@ impl ModelConfig {
     /// ordinary dense FFN rather than this model's MoE topology: the
     /// leading-dense prefix, and, where the loader honours the
     /// interleave step (`crate::moe_interleave`, `llama4.cpp:64`), a
-    /// layer with `(il + 1) % step != 0`.
+    /// layer with `(il + 1) % step != 0`. Not the layers a file makes
+    /// dense by leaving their router out (`jamba`, `hy_v3`): those the
+    /// loader reads off the tensors
+    /// (`crate::moe_interleave::dense_by_router_absence`).
     pub fn layer_is_dense(&self, layer_idx: usize) -> bool {
         layer_idx < self.n_dense_leading_layers
             || self

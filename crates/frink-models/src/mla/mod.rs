@@ -20,7 +20,7 @@
 //!    `frink_core::attention::apply_rope_interleaved`) — the opposite
 //!    of the natural-but-wrong assumption the Kimi K3 module doc above
 //!    warns against, for a *different* real architecture. Represented
-//!    here as `MlaConfig::rope: Some(MlaRopeConfig { theta })`. `k_rot`
+//!    here as `MlaConfig::rope: Some(MlaRopeConfig { .. })`. `k_rot`
 //!    is MQA-style (one shared vector per position, broadcast to every
 //!    head — see point 4) so it's rotated once, before broadcasting;
 //!    rotating a shared vector once then copying it into every head
@@ -60,15 +60,16 @@
 //! rope-disabled and rope-enabled paths.
 
 use frink_core::attention::{
-    apply_rope_interleaved, apply_rope_interleaved_with_freq_factors, causal_mla_attention_scaled,
+    apply_rope, apply_rope_interleaved, apply_rope_interleaved_with_freq_factors,
+    apply_rope_with_freq_factors, causal_mla_attention_scaled,
 };
 use frink_core::matmul::rms_norm;
 use frink_core::mla_absorbed::causal_mla_absorbed_attention;
 use frink_core::weight_matrix::WeightMatrix;
 
-use crate::config::MlaConfig;
+use crate::config::{MlaConfig, MlaRopeConfig, RopeLayout};
 pub use crate::mla_q_proj::MlaQProj;
-use crate::mla_yarn::{kq_scale, MlaYarn};
+use crate::mla_yarn::{kq_scale, PeScaling};
 
 pub struct MlaAttnWeights {
     /// Low-rank (`attn_q_a` / `attn_q_a_norm` / `attn_q_b`) or direct
@@ -139,9 +140,10 @@ impl MlaKvB {
 /// position before running attention over every position pushed so
 /// far.
 ///
-/// `yarn` is the file's YaRN (`crate::mla_yarn`), an argument rather
-/// than a field of `cfg` so no caller reaches the rotation or the
-/// softmax scale without having answered it: the `pe` bands are
+/// `scaling` is the file's RoPE scaling (YaRN, `crate::mla_yarn`, or
+/// LongRoPE's factors, `crate::mla_longrope`), an argument rather than a
+/// field of `cfg` so no caller reaches the rotation or the softmax scale
+/// without having answered it: the `pe` bands are
 /// divided by its factors, `q_pe` / `k_pe` multiplied by its magnitude
 /// after rotation, and the scale is its `kq_scale`. `None` is a plain
 /// file.
@@ -149,7 +151,7 @@ impl MlaKvB {
 pub fn mla_forward_token(
     weights: &MlaAttnWeights,
     cfg: &MlaConfig,
-    yarn: Option<&MlaYarn>,
+    scaling: Option<&PeScaling>,
     hidden: &[f32],
     rms_norm_eps: f32,
     k_cache: &mut Vec<f32>,
@@ -172,7 +174,7 @@ pub fn mla_forward_token(
     if let Some(rope) = &cfg.rope {
         for h in 0..cfg.num_heads {
             let q_rot_h = &mut query[h * q_head_dim + cfg.qk_nope_head_dim..(h + 1) * q_head_dim];
-            rotate_pe(q_rot_h, pos, rope.theta, yarn);
+            rotate_pe(q_rot_h, pos, rope, scaling);
         }
     }
 
@@ -186,10 +188,10 @@ pub fn mla_forward_token(
     // rotating each head's copy separately).
     let mut k_rot = k_rot_raw.to_vec();
     if let Some(rope) = &cfg.rope {
-        rotate_pe(&mut k_rot, pos, rope.theta, yarn);
+        rotate_pe(&mut k_rot, pos, rope, scaling);
     }
     let k_pass_c_normed = rms_norm(k_pass_c, &weights.kv_a_layernorm, rms_norm_eps);
-    let scale = kq_scale(yarn, q_head_dim);
+    let scale = kq_scale(scaling, q_head_dim);
 
     let attn_out = match &weights.kv_b {
         MlaKvB::Split { k_b, v_b } => absorbed_attention(
@@ -230,20 +232,31 @@ pub fn mla_forward_token(
 }
 
 /// `ggml_rope_ext` on one `pe` slice (`deepseek2.cpp:320-328`): the
-/// NORM-layout rotation with YaRN's per-band divisors when the file
-/// declares it, then ggml's `rope_yarn` magnitude on the rotated
-/// channels -- which is every channel of this slice, since `n_rot ==
-/// qk_rope`.
-fn rotate_pe(slice: &mut [f32], pos: usize, theta: f32, yarn: Option<&MlaYarn>) {
-    match yarn {
-        None => apply_rope_interleaved(slice, pos, theta),
-        Some(y) => {
-            apply_rope_interleaved_with_freq_factors(slice, pos, theta, &y.freq_factors);
-            if y.pe_magnitude != 1.0 {
-                for v in slice.iter_mut() {
-                    *v *= y.pe_magnitude;
-                }
-            }
+/// architecture's layout, with per-band divisors when the file scales
+/// them, then ggml's `rope_yarn` magnitude on the rotated channels --
+/// which is every channel of this slice, since `n_rot == qk_rope`.
+pub(crate) fn rotate_pe(
+    slice: &mut [f32],
+    pos: usize,
+    rope: &MlaRopeConfig,
+    scaling: Option<&PeScaling>,
+) {
+    let theta = rope.theta;
+    let Some(s) = scaling else {
+        return match rope.layout {
+            RopeLayout::Norm => apply_rope_interleaved(slice, pos, theta),
+            RopeLayout::Neox => apply_rope(slice, pos, theta),
+        };
+    };
+    match rope.layout {
+        RopeLayout::Norm => {
+            apply_rope_interleaved_with_freq_factors(slice, pos, theta, &s.freq_factors)
+        }
+        RopeLayout::Neox => apply_rope_with_freq_factors(slice, pos, theta, &s.freq_factors),
+    }
+    if s.pe_magnitude != 1.0 {
+        for v in slice.iter_mut() {
+            *v *= s.pe_magnitude;
         }
     }
 }

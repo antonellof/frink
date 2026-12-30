@@ -399,7 +399,10 @@ mod tests {
                 qk_nope_head_dim: QK_NOPE,
                 qk_rope_head_dim: QK_ROPE,
                 v_head_dim: V_HEAD_DIM,
-                rope: MlaRopeConfig { theta: 8_000_000.0 },
+                rope: MlaRopeConfig {
+                    theta: 8_000_000.0,
+                    layout: crate::config::RopeLayout::Norm,
+                },
             },
             indexer: IndexerConfig {
                 n_heads: IDX_N_HEADS,

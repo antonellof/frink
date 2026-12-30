@@ -33,7 +33,7 @@
 //! bands (`frink_core::attention::yarn_freq_factors`, the same
 //! function the generic path's goldens hold to 1e-14), ONE magnitude
 //! on `q_pe` and `k_pe` -- `attn_factor_org` -- and ONE softmax scale.
-//! [`MlaYarn`] is exactly those three, resolved once at load from the
+//! [`PeScaling`] is exactly those three, resolved once at load from the
 //! keys, and [`crate::mla::mla_forward_token`] takes it as an argument
 //! so no rotation site and no attention body can be reached without
 //! it answered. For the real files the magnitude comes out as
@@ -59,9 +59,10 @@ use frink_gguf::TensorSource;
 
 use crate::LoadError;
 
-/// The three YaRN quantities an MLA layer's attention needs.
+/// The three RoPE scaling quantities an MLA layer's attention needs:
+/// YaRN's, or LongRoPE's factors alone (`crate::mla_longrope`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct MlaYarn {
+pub struct PeScaling {
     /// One divisor per rotation band of the `qk_rope` slice
     /// (`qk_rope / 2` entries): ggml's `rope_yarn` ramp between the
     /// interpolated and extrapolated angle, in the per-band form the
@@ -98,17 +99,18 @@ fn get_mscale(scale: f32, mscale: f32) -> f32 {
 }
 
 /// The three quantities for a file, or `None` when it declares no
-/// scaling. `rope_attn_factor` is `rope.scaling.attn_factor` (1.0 when
+/// scaling. `log_mul` is the row's (`MlaArch::yarn`), `None` where YaRN
+/// is refused. `rope_attn_factor` is `rope.scaling.attn_factor` (1.0 when
 /// absent); `log_mul_key` is the raw `rope.scaling.yarn_log_multiplier`
 /// as written.
 pub fn resolve_mla_yarn(
     file: &impl TensorSource,
     arch: &str,
-    log_mul: YarnLogMul,
+    log_mul: Option<YarnLogMul>,
     qk_rope_head_dim: usize,
     qk_head_dim: usize,
     rope_theta: f32,
-) -> Result<Option<MlaYarn>, LoadError> {
+) -> Result<Option<PeScaling>, LoadError> {
     let key = |suffix: &str| format!("{arch}.{suffix}");
     let refuse = |reason: String| LoadError::UnsupportedFeature(arch.to_string(), reason);
     // The generic loader reads `yarn_ext_factor` / `yarn_attn_factor`
@@ -136,7 +138,16 @@ pub fn resolve_mla_yarn(
         .metadata_str(&key("rope.scaling.type"))
         .filter(|k| !k.eq_ignore_ascii_case("none"))
     else {
-        return Ok(None);
+        // No type is `linear` upstream, so a factor still rescales the
+        // rotation, and `attn_factor` its magnitude.
+        return match crate::loader::rope_scaling::unscaled_engine_refusal(
+            file,
+            arch,
+            "the MLA engine outside YaRN",
+        ) {
+            None => Ok(None),
+            Some(why) => Err(refuse(why)),
+        };
     };
     if !kind.eq_ignore_ascii_case("yarn") {
         return Err(LoadError::UnsupportedFeature(
@@ -147,6 +158,13 @@ pub fn resolve_mla_yarn(
             ),
         ));
     }
+    let Some(log_mul) = log_mul else {
+        return Err(refuse(format!(
+            "`{arch}.rope.scaling.type = yarn`: this graph folds no YaRN magnitude into its \
+             softmax scale and its converter writes no scaling type, so there is no reference \
+             run to match"
+        )));
+    };
     let orig_ctx = file
         .metadata_u64(&key("rope.scaling.original_context_length"))
         .map(|v| v as usize);
@@ -214,19 +232,19 @@ pub fn resolve_mla_yarn(
     let attn_factor_org = attn_factor * (1.0 + 0.1 * (1.0 / (1.0 / f)).ln());
     let mscale = attn_factor_org * (1.0 + 0.1 * l * (1.0 / (1.0 / f)).ln());
     let kq_scale = 1.0 * mscale * mscale / (qk_head_dim as f32).sqrt();
-    Ok(Some(MlaYarn {
+    Ok(Some(PeScaling {
         freq_factors: yarn_freq_factors(scaling, qk_rope_head_dim, rope_theta),
         pe_magnitude: attn_factor_org,
         kq_scale,
     }))
 }
 
-/// The softmax scale for a layer with or without YaRN: `kq_scale`
+/// The softmax scale for a layer with or without scaling: `kq_scale`
 /// when scaled, `1/sqrt(qk_nope + qk_rope)` otherwise
 /// (`deepseek2.cpp:446-448`; every `mscale` term is 1 without it).
-pub fn kq_scale(yarn: Option<&MlaYarn>, qk_head_dim: usize) -> f32 {
-    match yarn {
-        Some(y) => y.kq_scale,
+pub fn kq_scale(scaling: Option<&PeScaling>, qk_head_dim: usize) -> f32 {
+    match scaling {
+        Some(s) => s.kq_scale,
         None => 1.0 / (qk_head_dim as f32).sqrt(),
     }
 }
@@ -269,12 +287,33 @@ mod tests {
     #[test]
     fn no_scaling_is_the_plain_scale() {
         assert_eq!(kq_scale(None, 16), 0.25);
-        let y = MlaYarn {
+        let y = PeScaling {
             freq_factors: vec![1.0; 2],
             pe_magnitude: 1.0,
             kq_scale: 0.3,
         };
         assert_eq!(kq_scale(Some(&y), 16), 0.3);
+    }
+
+    /// An absent `rope.scaling.type` is `linear` upstream, so its factor
+    /// rescales the rotation. This returned "no scaling" and dropped it.
+    /// A factor of 1 is no scaling, and a row without YaRN refuses it.
+    #[test]
+    fn a_factor_with_no_type_and_yarn_on_a_row_without_it_are_refused() {
+        use frink_gguf::GgufValue as V;
+        let file = |factor| {
+            crate::test_source::StubSource::with_tensors(&[])
+                .with_key("minicpm3.rope.scaling.factor", V::F32(factor))
+        };
+        let resolve = |f: &crate::test_source::StubSource| {
+            resolve_mla_yarn(f, "minicpm3", None, 4, 8, 10_000.0)
+        };
+        assert!(resolve(&file(1.0)).unwrap().is_none());
+        let err = resolve(&file(4.0)).unwrap_err().to_string();
+        assert!(err.contains("factor 4"), "{err}");
+        let yarn = file(4.0).with_key("minicpm3.rope.scaling.type", V::String("yarn".into()));
+        let err = resolve(&yarn).unwrap_err().to_string();
+        assert!(err.contains("folds no YaRN magnitude"), "{err}");
     }
 
     /// The MLA engine builds YaRN for `ext_factor != 0` only: a declared
@@ -294,7 +333,7 @@ mod tests {
                 .with_key("deepseek2.rope.scaling.original_context_length", V::U32(16))
         };
         let resolve = |f: &crate::test_source::StubSource| {
-            resolve_mla_yarn(f, "deepseek2", YarnLogMul::NotRead, 4, 8, 10_000.0)
+            resolve_mla_yarn(f, "deepseek2", Some(YarnLogMul::NotRead), 4, 8, 10_000.0)
         };
         let err = resolve(&yarn().with_key("deepseek2.rope.scaling.yarn_ext_factor", V::F32(0.0)))
             .unwrap_err()
