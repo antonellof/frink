@@ -73,7 +73,11 @@ export function Diff({ rows, numbered }: { rows: Row[]; numbered: boolean }) {
           ))
         ),
       )}
-      {now.left ? <Rest onShow={() => setAll(true)}>{`${lines(now.left)} more, not shown.`}</Rest> : null}
+      {now.left.lines ? (
+        <Rest onShow={() => setAll(true)}>
+          {`${lines(now.left.lines)} more, not shown: ${fmtInt(now.left.added)} added, ${fmtInt(now.left.removed)} removed.`}
+        </Rest>
+      ) : null}
     </div>
   );
 }

@@ -51,8 +51,18 @@ test("no line is left out without being counted", () => {
   ]);
   for (const most of [0, 3, 8, 9, 16, Infinity]) {
     const now = drawn(pieces, most);
-    const said = now.pieces.reduce((n, piece) => n + piece.rows.length, 0) + now.left;
+    const said = now.pieces.reduce((n, piece) => n + piece.rows.length, 0) + now.left.lines;
     assert.equal(said, rows.length, `at most ${most}`);
     assert.ok(now.pieces.filter((p) => !p.hidden).flatMap((p) => p.rows).length <= most);
   }
+});
+
+test("what is left out says how much of it is added and removed", () => {
+  const pieces = folded(diffRows(["a", "b", "c", "d"], ["a", "x", "y", "z", "d"]));
+  const { added, removed, lines } = drawn(pieces, 2).left;
+  const all = pieces.flatMap((piece) => piece.rows).slice(2);
+  assert.equal(lines, all.length);
+  assert.equal(added, all.filter((row) => row.sign === "+").length);
+  assert.equal(removed, all.filter((row) => row.sign === "-").length);
+  assert.ok(added && removed && lines > added + removed);
 });

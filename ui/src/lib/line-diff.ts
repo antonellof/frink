@@ -118,16 +118,22 @@ export function folded(rows: Row[], around = 3): Piece[] {
   return pieces;
 }
 
-/** What of `pieces` is drawn when `most` rows may be, and how many rows that
- * leaves out beside those that a hidden piece counts itself. */
-export function drawn(pieces: Piece[], most: number): { pieces: Piece[]; left: number } {
+export type Left = { lines: number; added: number; removed: number };
+
+/** What of `pieces` is drawn when `most` rows may be, and what that leaves
+ * out beside the rows that a hidden piece counts itself. */
+export function drawn(pieces: Piece[], most: number): { pieces: Piece[]; left: Left } {
   const out: Piece[] = [];
-  let left = 0;
+  const left = { lines: 0, added: 0, removed: 0 };
   for (const piece of pieces) {
     const rows = piece.hidden && most > 0 ? piece.rows : piece.rows.slice(0, Math.max(0, most));
     if (rows.length) out.push({ ...piece, rows });
     if (!piece.hidden) most -= rows.length;
-    left += piece.rows.length - rows.length;
+    for (const row of piece.rows.slice(rows.length)) {
+      left.lines++;
+      if (row.sign === "+") left.added++;
+      if (row.sign === "-") left.removed++;
+    }
   }
   return { pieces: out, left };
 }

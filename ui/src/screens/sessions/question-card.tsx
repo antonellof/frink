@@ -5,12 +5,27 @@ import { askView, type AgentAsk, type AskView } from "@/lib/agent-ask";
 import { answerAsk, sayWhy } from "@/lib/agent-sessions";
 import { fmtDuration } from "@/lib/format";
 import { PressGuard } from "@/lib/press-guard";
+import { readOn, UNREAD, type Reading } from "@/lib/read-to-end";
 import { useNow } from "@/lib/use-seconds";
 import { cn } from "@/lib/utils";
 import { Diff, ExactText } from "@/screens/sessions/exact";
 
+/** What the reader should know first. Over the parts and never in their box,
+ * where it could be out of sight. */
+export function AskNotes({ notes }: Pick<AskView, "notes">) {
+  return (
+    <div className="space-y-2">
+      {notes.map((note, i) => (
+        <p key={i} className="exact text-code text-warn [word-break:normal]! [overflow-wrap:anywhere]!">
+          {note}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /** What a question is about, with everything that would be done. */
-export function AskParts({ view }: { view: AskView }) {
+export function AskParts({ view }: { view: Pick<AskView, "parts"> }) {
   return (
     <div className="space-y-2">
       {view.parts.map((part, i) => (
@@ -18,11 +33,6 @@ export function AskParts({ view }: { view: AskView }) {
           <p className="text-xs text-muted">{part.label}</p>
           {part.type === "text" ? <ExactText>{part.text}</ExactText> : <Diff rows={part.rows} numbered={part.numbered} />}
         </div>
-      ))}
-      {view.notes.map((note, i) => (
-        <p key={i} className="exact text-code text-warn">
-          {note}
-        </p>
       ))}
     </div>
   );
@@ -36,13 +46,14 @@ function useSettledPresses(row: RefObject<HTMLElement | null>) {
   /** Whether the press under way began in time. `null`: none that was seen. */
   const began = useRef<boolean | null>(null);
 
-  const look = () => {
+  /** `made`: when the press was, on the clock of `performance.now()`. */
+  const look = (made?: number) => {
     const buttons = [...(row.current?.querySelectorAll("button") ?? [])];
     const place = buttons.map((button) => {
       const { left, top } = button.getBoundingClientRect();
       return `${Math.round(left)},${Math.round(top)}`;
     });
-    return guard.settled(place.join() || null, performance.now());
+    return guard.settled(place.join() || null, performance.now(), made);
   };
   const newest = useRef(look);
   useEffect(() => {
@@ -50,32 +61,35 @@ function useSettledPresses(row: RefObject<HTMLElement | null>) {
   });
   useEffect(() => {
     const timer = setInterval(() => setSettled(newest.current()), 100);
-    // A tab that comes to the front shows it for the first time.
+    // A tab or a window that comes to the front shows it for the first
+    // time, and the click that brings it there is not an answer.
     const seen = () => guard.restart();
     document.addEventListener("visibilitychange", seen);
+    window.addEventListener("focus", seen);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", seen);
+      window.removeEventListener("focus", seen);
     };
   }, [guard]);
 
   return {
     settled,
     handlers: {
-      onPointerDownCapture: () => {
-        began.current = look();
+      onPointerDownCapture: (e: React.PointerEvent) => {
+        began.current = look(e.nativeEvent.timeStamp);
       },
       // Nor does such a press move the keyboard from No to Yes.
       onMouseDownCapture: (e: React.MouseEvent) => {
-        if (!look()) e.preventDefault();
+        if (!look(e.nativeEvent.timeStamp)) e.preventDefault();
       },
       onKeyDownCapture: (e: React.KeyboardEvent) => {
         // A key that is held down was pressed for something else.
         if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
-        else began.current = look();
+        else began.current = look(e.nativeEvent.timeStamp);
       },
       onClickCapture: (e: React.MouseEvent) => {
-        if (!look() || began.current === false) {
+        if (!look(e.nativeEvent.timeStamp) || began.current === false) {
           e.preventDefault();
           e.stopPropagation();
         }
@@ -125,13 +139,17 @@ export function QuestionCard({
   const [tall, setTall] = useState(false);
   const left = askedAt + answerWithin - useNow();
   const isOver = left <= 0;
+  const [notesBox, notesRead] = useReading();
+  const [partsBox, partsRead] = useReading();
+  const isRead = partsRead.done && (notesRead.done || !view.notes.length);
+  const hints = useId();
 
   useLayoutEffect(() => {
     if (mayTakeFocus()) no.current?.focus({ preventScroll: true });
   }, []);
 
   const answer = async (yes: boolean) => {
-    if (sent !== null || isOver) return;
+    if (sent !== null || isOver || (yes && !isRead)) return;
     setSent(yes);
     setError(null);
     try {
@@ -159,7 +177,19 @@ export function QuestionCard({
           {tall ? <Minimize2 /> : <Maximize2 />}
         </Button>
       </header>
-      <Whole className={tall ? "max-h-[65dvh]" : "max-h-[32dvh]"}>
+      {view.notes.length ? (
+        <Whole box={notesBox} reading={notesRead} label="What to know first" hint={`${hints}-notes`} className="max-h-[16dvh] pb-1">
+          <AskNotes notes={view.notes} />
+        </Whole>
+      ) : null}
+      <Whole
+        box={partsBox}
+        reading={partsRead}
+        label="What it asks for"
+        hint={`${hints}-parts`}
+        className={tall ? "max-h-[55dvh]" : "max-h-[32dvh]"}
+        isLast
+      >
         <AskParts view={view} />
       </Whole>
       <footer className="space-y-2 px-4 pt-2 pb-3">
@@ -179,7 +209,12 @@ export function QuestionCard({
               No
             </Button>
             {view.yes ? (
-              <Button aria-disabled={shut} className="aria-disabled:opacity-45" onClick={() => void answer(true)}>
+              <Button
+                aria-disabled={shut || !isRead}
+                aria-describedby={isRead ? undefined : `${hints}-notes ${hints}-parts`}
+                className="aria-disabled:opacity-45"
+                onClick={() => void answer(true)}
+              >
                 {view.yes}
               </Button>
             ) : null}
@@ -199,14 +234,13 @@ export function QuestionCard({
   );
 }
 
-/** A box that scrolls, and says so while there is more below. */
-function Whole({ className, children }: { className: string; children: React.ReactNode }) {
+function useReading(): [RefObject<HTMLDivElement | null>, Reading] {
   const box = useRef<HTMLDivElement>(null);
-  const [below, setBelow] = useState(0);
+  const [reading, setReading] = useState(UNREAD);
   useEffect(() => {
     const at = box.current;
     if (!at) return;
-    const look = () => setBelow(Math.max(0, Math.round(at.scrollHeight - at.clientHeight - at.scrollTop)));
+    const look = () => setReading((was) => readOn(was, at));
     const sizes = new ResizeObserver(look);
     sizes.observe(at);
     for (const child of at.children) sizes.observe(child);
@@ -216,28 +250,54 @@ function Whole({ className, children }: { className: string; children: React.Rea
       at.removeEventListener("scroll", look);
     };
   }, []);
+  return [box, reading];
+}
+
+/** A box that scrolls, and says so while there is more below. */
+function Whole({
+  box,
+  reading: { below, done },
+  label,
+  hint,
+  className,
+  isLast = false,
+  children,
+}: {
+  box: RefObject<HTMLDivElement | null>;
+  reading: Reading;
+  label: string;
+  /** The id of the line that says it. */
+  hint: string;
+  className: string;
+  /** Its line is always there, so that reading to the end does not move the buttons. */
+  isLast?: boolean;
+  children: React.ReactNode;
+}) {
+  const scrollOn = () => {
+    const at = box.current;
+    // The keyboard scrolls on from there, and is not lost with this button.
+    at?.focus({ preventScroll: true });
+    at?.scrollBy({ top: at.clientHeight * 0.9, behavior: "smooth" });
+  };
   return (
     <>
-      <div ref={box} tabIndex={0} role="group" aria-label="What it asks for" className={cn("relative overflow-y-auto px-4", className)}>
+      <div ref={box} tabIndex={0} role="group" aria-label={label} className={cn("relative overflow-y-auto px-4", className)}>
         {children}
       </div>
-      {/* Always there, so that reading to the end does not move the buttons. */}
-      <p className={cn("border-t px-4 pt-1.5 text-xs", below > 4 ? "border-line font-medium text-warn" : "border-transparent text-faint")}>
-        {below > 4 ? (
-          <>
-            There is more below.{" "}
-            <button
-              type="button"
-              className="link"
-              onClick={() => box.current?.scrollBy({ top: box.current.clientHeight * 0.9, behavior: "smooth" })}
-            >
-              Scroll on
-            </button>
-          </>
-        ) : (
-          "Nothing more below."
-        )}
-      </p>
+      {below || isLast ? (
+        <p id={hint} className={cn("border-t px-4 pt-1.5 text-xs", below ? "border-line font-medium text-warn" : "border-transparent text-faint")}>
+          {below ? (
+            <>
+              There is more below.{done ? "" : " You can say yes once you have seen the end."}{" "}
+              <button type="button" className="link" onClick={scrollOn}>
+                Scroll on
+              </button>
+            </>
+          ) : (
+            "Nothing more below."
+          )}
+        </p>
+      ) : null}
     </>
   );
 }

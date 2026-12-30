@@ -29,7 +29,7 @@ const COMMON = ["id", "call", "tool", "kind", "input", "notes"];
 const FIELDS: Record<string, string[]> = {
   command: ["command"],
   read: ["path"],
-  write: ["path", "content", "before"],
+  write: ["path", "content", "before", "new_file"],
   edit: ["path", "edits"],
 };
 
@@ -53,7 +53,13 @@ function known(ask: AgentAsk): Omit<AskView, "notes"> | null {
   if (kind === "read") return { question: "Read this file?", yes: "Yes, read it", parts: [path(ask.path)] };
   if (kind === "write" && isText(content) && (before === null || isText(before))) {
     const rows = diffRows(before === null ? [] : fileLines(before), fileLines(content));
-    const label = before === null ? "All it will hold" : "What changes in it";
+    // Only the server knows whether something is there that it does not show.
+    const label =
+      before !== null
+        ? "What changes in it"
+        : ask.new_file === true
+          ? "A new file, with all it will hold"
+          : "All it will hold. What it may replace is not shown";
     const parts: Part[] = [path(ask.path), { type: "diff", label, rows, numbered: true }];
     return { question: "Write this file?", yes: "Yes, write it", parts };
   }

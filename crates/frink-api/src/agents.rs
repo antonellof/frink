@@ -185,6 +185,10 @@ pub enum AskWhat {
         /// What the file holds now. `null` when there is none, or when a
         /// note says why it is not shown.
         before: Option<String>,
+        /// Nothing is at the path now. `false` when that is not known, as
+        /// in a history from before this field.
+        #[serde(default)]
+        new_file: bool,
     },
     Edit {
         path: String,

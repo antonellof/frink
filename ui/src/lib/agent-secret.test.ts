@@ -5,7 +5,7 @@ import { agentSecret, forgetAgentSecret, isThisComputer, takeAgentSecret } from 
 const SECRET = "0123456789abcdef".repeat(4);
 
 /** A tab at `hash`, with what a page can leave behind in it. */
-function tab(hash: string) {
+function tab(hash: string, top?: unknown) {
   const session = new Map<string, string>();
   const local = new Map<string, string>();
   const storage = (map: Map<string, string>) => ({
@@ -18,6 +18,7 @@ function tab(hash: string) {
     sessionStorage: storage(session),
     localStorage: storage(local),
     window: {
+      top,
       location: { hash, pathname: "/ui/sessions", search: "?a=1" },
       history: { state: { idx: 3 }, replaceState: (state: unknown, _: string, to: string) => {
         assert.deepEqual(state, { idx: 3 }, "the router's own state stays");
@@ -43,6 +44,18 @@ test("the secret leaves the address and stays in the tab alone", () => {
   forgetAgentSecret();
   assert.equal(agentSecret(), null);
   assert.equal(session.size, 0);
+});
+
+test("inside another page there is no secret", () => {
+  tab(`#agents=${SECRET}`);
+  takeAgentSecret();
+  // The same tab, and its storage, which a frame in it shares.
+  const { session, addresses } = tab(`#agents=${SECRET}`, { another: "window" });
+  session.set("frink.studio.agents", SECRET);
+  assert.equal(agentSecret(), null);
+  assert.equal(takeAgentSecret(), false);
+  assert.equal(addresses.length, 1, "and it is out of the address");
+  assert.equal(agentSecret(), null);
 });
 
 test("what cannot be a secret is taken out of the address and not kept", () => {

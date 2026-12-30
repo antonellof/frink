@@ -3,7 +3,7 @@
 // The wire is `frink_api::agents`; docs/reference/agent-sessions.md has the
 // rules. Each request carries the secret of the link (`agent-secret.ts`).
 import { ApiError, baseUrl, getJson, openStream, postJson, routes } from "./api.ts";
-import { agentSecret, forgetAgentSecret, isThisComputer } from "./agent-secret.ts";
+import { agentSecret, forgetAgentSecret, isFramed, isThisComputer } from "./agent-secret.ts";
 
 export type AgentState = "starting" | "idle" | "working" | "waiting" | "ended";
 
@@ -39,6 +39,10 @@ export type AgentsOffer =
   | { state: "on"; view: AgentsView; askedAt: number; trouble: string | null };
 
 function extra(): Record<string, string> {
+  if (isFramed())
+    throw new ApiError(0, "Another page shows Studio inside itself. Open Studio in a tab of its own.", {
+      error: { type: "agents_framed" },
+    });
   if (!isThisComputer(baseUrl()))
     throw new ApiError(
       0,

@@ -10,7 +10,14 @@ const SECRET = /^[0-9a-f]{16,256}$/i;
 
 let kept: string | null = null;
 
+/** Whether another page shows this one inside itself. It could lay
+ * something over it, so there are no sessions here then, and no secret. */
+export function isFramed(): boolean {
+  return window.top !== window.self;
+}
+
 export function agentSecret(): string | null {
+  if (isFramed()) return null;
   if (kept) return kept;
   try {
     const stored = sessionStorage.getItem(KEY) ?? "";
@@ -37,7 +44,7 @@ export function takeAgentSecret(): boolean {
   const found = IN_ADDRESS.exec(hash);
   if (!found) return false;
   window.history.replaceState(window.history.state, "", pathname + search);
-  if (!SECRET.test(found[1])) return false;
+  if (isFramed() || !SECRET.test(found[1])) return false;
   kept = found[1];
   try {
     sessionStorage.setItem(KEY, kept);

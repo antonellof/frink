@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { agentsOffer, answerAsk, offerFrom, openEvents, type AgentsView } from "./agent-sessions.ts";
 import { agentSecret, forgetAgentSecret, takeAgentSecret } from "./agent-secret.ts";
-import { ApiError } from "./api.ts";
+import { ApiError, getJson } from "./api.ts";
 
 const SECRET = "ab".repeat(32);
 const realFetch = globalThis.fetch;
-let sent: { url: string; secret: string | null; body: unknown }[] = [];
+let sent: { url: string; secret: string | null; redirect?: string; body: unknown }[] = [];
 
 /** A page with the secret, on a server that answers `status` and `body`. */
-function page(status: number, body: unknown, base = "") {
+function page(status: number, body: unknown, base = "", top?: unknown) {
   const session = new Map<string, string>();
   sent = [];
   Object.assign(globalThis, {
@@ -20,12 +20,13 @@ function page(status: number, body: unknown, base = "") {
     },
     localStorage: { getItem: (key: string) => (key === "frink.studio.baseUrl" ? base : null) },
     window: {
+      top,
       location: { hash: `#agents=${SECRET}`, pathname: "/", search: "", origin: "http://localhost:5173" },
       history: { state: null, replaceState() {} },
     },
     fetch: async (url: string, init: RequestInit) => {
       const headers = new Headers(init.headers);
-      sent.push({ url, secret: headers.get("x-frink-agents"), body: init.body && JSON.parse(String(init.body)) });
+      sent.push({ url, secret: headers.get("x-frink-agents"), redirect: init.redirect, body: init.body && JSON.parse(String(init.body)) });
       return new Response(JSON.stringify(body), { status });
     },
   });
@@ -47,6 +48,25 @@ test("the secret goes in a header, never in the address", async () => {
   assert.ok(!sent.some((one) => one.url.includes(SECRET)));
   assert.equal(sent[0].url, "/admin/agents/sessions/s%2F1/answer");
   assert.deepEqual(sent[0].body, { ask: "a", yes: true });
+});
+
+test("what carries the secret follows no redirect", async () => {
+  page(200, { folders: [] });
+  await answerAsk("s", "a", true);
+  await openEvents("/admin/agents/sessions/s/events", new AbortController().signal);
+  await agentsOffer.look();
+  assert.deepEqual(sent.map((one) => [one.secret, one.redirect]), Array(3).fill([SECRET, "error"]));
+  sent = [];
+  await getJson("/v1/models");
+  assert.deepEqual(sent.map((one) => [one.secret, one.redirect]), [[null, "follow"]]);
+});
+
+test("inside another page nothing is asked", async () => {
+  page(200, {}, "", { another: "window" });
+  await assert.rejects(answerAsk("s", "a", true), /tab of its own/);
+  await agentsOffer.look();
+  assert.equal(agentsOffer.get().state, "locked");
+  assert.equal(sent.length, 0);
 });
 
 test("a server elsewhere is not even asked", async () => {

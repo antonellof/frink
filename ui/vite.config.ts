@@ -2,6 +2,7 @@ import { fileURLToPath, URL } from "node:url";
 import { defineConfig, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { isThisComputer } from "./src/lib/agent-secret.ts";
 
 /** Where a dev server should forward API calls. */
 const BACKEND = process.env.FRINK_BACKEND ?? "http://127.0.0.1:8383";
@@ -29,13 +30,22 @@ const proxy: Record<string, ProxyOptions> = Object.fromEntries(
       changeOrigin: true,
       // A backend that dies in the middle of a stream: without this the
       // browser is never told and waits for good.
-      configure: (server) =>
+      configure: (server) => {
         server.on("proxyRes", (answer, _request, response) => {
           answer.on("close", () => answer.complete || response.destroy());
-        }),
+        });
+        // The secret of the agent sessions is for this computer. The page
+        // sees only this proxy, and cannot know that the backend is not.
+        if (!isThisComputer(BACKEND))
+          server.on("proxyReq", (request) => request.removeHeader("x-frink-agents"));
+      },
     },
   ]),
 );
+
+/** No other page may show Studio inside itself. A page cannot say this of
+ * itself in its HTML, so a static host has to send it too. */
+const headers = { "Content-Security-Policy": "frame-ancestors 'none'" };
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -45,9 +55,11 @@ export default defineConfig({
     },
   },
   server: {
+    headers,
     proxy,
   },
   preview: {
+    headers,
     proxy,
   },
   build: {

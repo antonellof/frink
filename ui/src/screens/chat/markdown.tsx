@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { isValidElement, memo, type ReactNode } from "react";
 import {
   MarkdownTextPrimitive,
   unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
@@ -15,6 +15,7 @@ import {
 import { drawingKind } from "@/lib/drawing";
 import { runnableLanguage } from "@/lib/run-code";
 import { lineBreaks } from "@/lib/line-breaks";
+import { otherTarget } from "@/lib/link-target";
 import { HighlightedCode } from "./code";
 import { DrawingBlock } from "./drawing-block";
 import { RunCodeBlock } from "./run-code-block";
@@ -93,6 +94,12 @@ const shared: Parameters<typeof memoizeMarkdownComponents>[0] = {
 
 const components = memoizeMarkdownComponents(shared);
 
+function textOf(node: ReactNode): string {
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children);
+  return typeof node === "string" || typeof node === "number" ? String(node) : "";
+}
+
 /** For a model that has read files nobody chose to send: the address of a
  * picture would carry what was in them to its host, so none is loaded, and a
  * block of code is code, without Run and without a drawing. */
@@ -100,6 +107,17 @@ const quiet = memoizeMarkdownComponents({
   ...shared,
   CodeHeader: PlainHeader,
   SyntaxHighlighter: PlainCode,
+  a: ({ children, href = "", ...props }) => {
+    const target = otherTarget(textOf(children), href);
+    return (
+      <>
+        <a target="_blank" rel="noopener noreferrer nofollow" href={href} {...props}>
+          {children}
+        </a>
+        {target ? <span className="break-all text-muted"> [goes to {target}]</span> : null}
+      </>
+    );
+  },
   img: ({ src, alt }) => (
     <span className="text-muted">
       [picture, not loaded: {[alt, src].filter(Boolean).join(", ")}]

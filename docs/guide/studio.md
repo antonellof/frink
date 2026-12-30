@@ -150,9 +150,10 @@ that was opened without it says so.
 Choose the agent and the folder, and write what it should do. You then see what it says,
 the tools it uses with their output, and each change to a file as a comparison of the
 lines. It reads files in the folder by itself. For everything else a card asks you first
-and shows all of the command, the path or the change. Read it to the end: a command you
-allow runs as you, without a sandbox. There is no "always". Without an answer it is no,
-after 10 minutes, or 30 seconds after you leave the page; the card counts the time.
+and shows all of the command, the path or the change. **Yes** works once you have
+scrolled to its end: a command you allow runs as you, without a sandbox. There is no
+"always". Without an answer it is no, after 10 minutes, or 30 seconds after you leave the
+page; the card counts the time.
 
 **Stop** ends the turn. A second press, or one between turns, ends the agent's program.
 A message starts it again in the same conversation, also after the server was restarted.

@@ -79,21 +79,30 @@ a link that leaves it. There is no "always".
 ## What the page does
 
 - It takes the secret out of the address as soon as it runs, and keeps it for that tab
-  (`sessionStorage`) until the tab is closed or the server refuses it. It sends it to an
-  address on this machine only. The browser's own list of visited pages may still have the
+  (`sessionStorage`) until the tab is closed or the server refuses it. It sends it only to
+  an API address on this machine, and follows no redirect with it. What answers there may
+  pass requests on: Studio's own Vite server drops the secret when its `FRINK_BACKEND` is
+  another machine, and any other proxy or tunnel is for you to judge. The browser's own list of visited pages may still have the
   link; the secret in it is worth nothing after the server's next start.
 - It keeps nothing else of a session. What you see comes from the server each time.
+- It shows no sessions, and does not read the secret, while another page has it in a
+  frame. Vite's servers also send `Content-Security-Policy: frame-ancestors 'none'`. **A
+  static host has to be told to send that header**: a page cannot say it in its HTML.
 - A question is shown as plain text, each character in its own place, spaces included. The
-  part that does not fit scrolls, and the card says so while there is more below. Lines of
-  a file that do not change, and those past the first 400, are counted and one press away.
+  card shows its notes first. The part that does not fit scrolls, and **Yes** works once its
+  end has been in view, which is at once when all of it fits. Lines of a file that do not
+  change, and those past the first 400, are counted and one press away; of the latter it
+  says how many are added and removed. They do not have to be opened for a yes.
+- A file is called new only when the server says that nothing is at its path.
 - What the page does not understand of a question is shown as the server sent it. If there
   is no text to show, there is no yes.
 - **No** has the keyboard, unless you are writing. A press counts only once the buttons
-  have stood still for half a second, so that a card which comes up or moves does not take
-  a click meant for something else.
+  have stood still for half a second before it, so that a card which comes up or moves does
+  not take a click meant for something else. That starts again when the window comes to the
+  front.
 - What the agent says is drawn as in a chat, but no picture is loaded, since its address
-  could carry what the agent has read, and code has no Run button. What a tool prints is
-  plain text.
+  could carry what the agent has read, and code has no Run button. A link whose text is
+  another address has its real one beside it. What a tool prints is plain text.
 - A tab out of sight goes on following an agent at work, one tab for each session. Leaving
   the page, closing the tab or going to another part of Studio does not stop the agent: its
   questions are then answered no after 30 seconds.
@@ -183,7 +192,7 @@ An event has a number `n`, a time `at` in milliseconds, and a `type`:
 | `user`, `text`, `thought`, `notice` | `text`. Successive `text` events are pieces of one answer |
 | `tool_started` | `call`, `tool`, `input` as JSON text |
 | `tool_ended` | `call`, `output`, `failed`. The output comes once, at the end |
-| `asked` | `ask`: `id`, `call`, `tool`, `kind` (`command`, `read`, `write`, `edit`, `other`) with its fields, `input`, `notes` |
+| `asked` | `ask`: `id`, `call`, `tool`, `kind` (`command`, `read`, `write`, `edit`, `other`) with its fields, `input`, `notes`. Of a `write`, `before` is what the file holds now, `null` when there is none or a note says why it is not shown, and `new_file` is true only when nothing is at the path |
 | `answered` | `ask`, `yes`, `by`: `user`, `timeout`, `no_page`, `stopped` or `ended` |
 | `turn_ended` | `stopped` |
 | `ended` | `reason`, `code`, `stderr` |

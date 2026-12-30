@@ -9,7 +9,7 @@ import type { Item, ToolItem } from "@/lib/agent-transcript";
 import { cn } from "@/lib/utils";
 import { QuietMarkdown } from "@/screens/chat/markdown";
 import { Output } from "@/screens/sessions/exact";
-import { AskParts } from "@/screens/sessions/question-card";
+import { AskNotes, AskParts } from "@/screens/sessions/question-card";
 
 /** Items drawn before the reader asks for the earlier ones. */
 const MOST_ITEMS = 150;
@@ -131,9 +131,12 @@ function ToolEntry({ item, isOver }: { item: ToolItem; isOver: boolean }) {
       {open ? (
         <div className="space-y-2 border-t border-line p-2.5">
           {view ? (
-            <div tabIndex={0} role="group" aria-label="What it asked for" className="relative max-h-96 overflow-y-auto">
-              <AskParts view={view} />
-            </div>
+            <>
+              {view.notes.length ? <AskNotes notes={view.notes} /> : null}
+              <div tabIndex={0} role="group" aria-label="What it asked for" className="relative max-h-96 overflow-y-auto">
+                <AskParts view={view} />
+              </div>
+            </>
           ) : <Output text={item.input} bad={false} />}
           {output === null ? null : (
             <>

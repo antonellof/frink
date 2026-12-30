@@ -34,6 +34,16 @@ test("a change shows every line that goes and that comes", () => {
   assert.ok(drawnText(ask("write", { path: "/p", content: "new\n", before: null })).includes("+new"));
 });
 
+test("a file is new only when the server says so", () => {
+  const label = (fields: Record<string, unknown>) =>
+    askView(ask("write", { path: "/p", content: "x\n", notes: [], ...fields })).parts[1].label;
+  assert.match(label({ before: null, new_file: true }), /^A new file/);
+  // Another server, or one that cannot tell.
+  for (const said of [false, undefined, "true"]) assert.match(label({ before: null, new_file: said }), /not shown$/);
+  assert.equal(label({ before: "y\n", new_file: false }), "What changes in it");
+  assert.deepEqual(askView(ask("write", { path: "/p", content: "", before: null, new_file: false })).notes, ["A note."]);
+});
+
 test("what this page does not know is shown as the server's JSON", () => {
   const odd = [
     ask("teleport", {}),

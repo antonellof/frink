@@ -3,6 +3,7 @@ import { KeyRound, PowerOff } from "lucide-react";
 import { Page, PageHeader } from "@/components/page";
 import { CopyButton } from "@/components/ui/copy-button";
 import { EmptyState, Skeleton } from "@/components/ui/feedback";
+import { isFramed } from "@/lib/agent-secret";
 import type { AgentsOffer } from "@/lib/agent-sessions";
 import { DOCS_URL } from "@/lib/screens";
 import { useAgentsWatched } from "@/lib/use-agents";
@@ -13,6 +14,16 @@ import { SessionView } from "@/screens/sessions/session-view";
 export function SessionsScreen() {
   const { sessionId } = useParams();
   const offer = useAgentsWatched();
+  if (isFramed())
+    return (
+      <Page className="max-w-4xl">
+        <PageHeader title="Coding agents" />
+        <EmptyState icon={PowerOff} title="Not inside another page">
+          Another page shows Studio inside itself and could lay something over a question. Open Studio in a tab of its
+          own.
+        </EmptyState>
+      </Page>
+    );
   if (offer.state === "on")
     return sessionId ? (
       <SessionView key={sessionId} id={sessionId} offer={offer} />

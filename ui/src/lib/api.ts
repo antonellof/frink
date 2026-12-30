@@ -236,13 +236,18 @@ function isAbort(cause: unknown): boolean {
   return cause instanceof Error && cause.name === "AbortError";
 }
 
-/** `extra` are headers of one route's own. */
+/** `extra` are headers of one route's own. They are for this server alone, so
+ * such a request does not follow a redirect. */
 type Sent = { signal?: AbortSignal; extra?: Record<string, string> };
+const own = (extra: Sent["extra"]): RequestInit => ({
+  headers: headers(extra),
+  redirect: extra ? "error" : "follow",
+});
 
 export async function getJson<T = unknown>(path: string, { signal, extra }: Sent = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url(path), { headers: headers(extra), signal });
+    response = await fetch(url(path), { ...own(extra), signal });
   } catch (cause) {
     if (isAbort(cause)) throw cause;
     throw new ApiError(0, `cannot reach ${baseUrl()}: ${reason(cause)}`, null);
@@ -254,7 +259,7 @@ export async function getJson<T = unknown>(path: string, { signal, extra }: Sent
 export async function openStream(path: string, signal: AbortSignal, extra?: Sent["extra"]) {
   let response: Response;
   try {
-    response = await fetch(url(path), { headers: headers(extra), signal });
+    response = await fetch(url(path), { ...own(extra), signal });
   } catch (cause) {
     if (isAbort(cause)) throw cause;
     throw new ApiError(0, `cannot reach ${baseUrl()}: ${reason(cause)}`, null);
@@ -271,6 +276,7 @@ export async function postJson<T = unknown>(
   let response: Response;
   try {
     response = await fetch(url(path), {
+      ...own(extra),
       method: "POST",
       headers: headers({ ...extra, "Content-Type": "application/json" }),
       body: payload === undefined ? "{}" : JSON.stringify(payload),
