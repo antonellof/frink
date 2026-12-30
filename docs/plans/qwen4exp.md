@@ -249,27 +249,37 @@ What is new is the text model's side (`images.rs`, `placed.rs`):
 On Metal an image's rows go through the same command buffer as a prompt's, with
 the positions uploaded once a batch. An image of more than eight rows meets the
 half-precision tiles [above](#on-metal), and so it does in libllama's own Metal
-build. Both were given the same image rows, libmtmd's from the CPU, and fed the
-golden's tokens, on an M5 Max with an f16 cache. Distance to the CPU's logits over
-the 32 steps, and how many of the 32 greedy choices are other than the CPU's:
+build. Both were measured on an M5 Max with an f16 cache, on the committed
+goldens' prompts, from the committed rows of libmtmd (`MTMD_ROWS`) and fed the
+goldens' tokens (`MTMD_FEED`). Distance to libllama's CPU over the 32 steps, and
+how many of the 32 greedy choices are other than the CPU's:
 
 | Case, rows a batch | libllama Metal: first, median, worst, other | frink Metal: first, median, worst, other | frink Metal, f32 tiles: worst, other | frink from libllama, both on Metal: median, worst, other |
 |---|---|---|---|---|
-| `qwen4exp_large`, 16 | 3.3, 0.60, 4.2, 11 | 3.3, 0.60, 4.2, 11 | 0.0029, 0 | 0.0035, 0.037, 0 |
-| `qwen4exp_large_b5`, 5 | 0.0015, 0.0008, 0.0032, 0 | 0.0015, 0.0008, 0.0032, 0 | 0.0032, 0 | 0.00004, 0.0002, 0 |
-| `qwen4exp_two`, whole | 0.20, 0.14, 1.0, 0 | 0.15, 0.14, 1.0, 0 | 0.0056, 0 | 0.071, 0.65, 0 |
-| `qwen4exp_apart`, whole | 0.025, 0.025, 0.59, 1 | 0.021, 0.024, 0.59, 1 | 0.0023, 0 | 0.0043, 0.014, 0 |
-| `qwen4exp_merged_small`, whole | 0.11, 0.027, 0.24, 0 | 1.3, 0.031, 1.3, 0 | 0.0088, 0 | 0.0057, 1.2, 0 |
-| `qwen4exp_merged_two_b5`, 5 | 0.0005, 0.0010, 0.012, 0 | 0.0005, 0.0009, 0.011, 0 | 0.011, 0 | 0.0001, 0.0003, 0 |
-| `qwen4exp_large`, whole | 2.4, 0.54, 4.0, 6 | 2.4, 0.54, 4.0, 6 | 0.0088, 0 | 0.012, 0.031, 0 |
-| `qwen4exp_large_b5`, whole | 3.2, 0.63, 4.8, 8 | 3.2, 0.63, 4.8, 8 | 0.53, 0 | 0.0046, 0.043, 0 |
-| `qwen4exp_merged_two_b5`, whole | 0.020, 0.017, 0.36, 1 | 0.016, 0.015, 0.14, 0 | 0.0019, 0 | 0.0098, 0.36, 1 |
+| `qwen4exp_large`, 16 | 0.16, 0.16, 1.4, 2 | 0.16, 0.17, 1.4, 2 | 0.0023, 0 | 0.0024, 0.0066, 0 |
+| `qwen4exp_large_b5`, 5 | 0.0006, 0.0005, 0.0020, 0 | 0.0006, 0.0005, 0.0020, 0 | 0.0020, 0 | 0.0001, 0.0001, 0 |
+| `qwen4exp_two`, whole | 0.15, 0.14, 1.0, 0 | 0.14, 0.14, 1.0, 0 | 0.0032, 0 | 0.0039, 0.022, 0 |
+| `qwen4exp_apart`, whole | 0.015, 0.013, 0.63, 1 | 0.012, 0.010, 0.63, 1 | 0.0054, 0 | 0.0046, 0.066, 0 |
+| `qwen4exp_merged_small`, whole | 0.098, 0.021, 0.19, 0 | 0.13, 0.023, 0.19, 0 | 0.0068, 0 | 0.0058, 0.037, 0 |
+| `qwen4exp_merged_two_b5`, 5 | 0.0008, 0.0007, 0.0037, 0 | 0.0008, 0.0007, 0.0037, 0 | 0.0037, 0 | 0.00004, 0.0002, 0 |
+| `qwen4exp_large`, whole | 0.79, 0.30, 2.3, 6 | 0.69, 0.37, 2.3, 7 | 0.0068, 0 | 0.016, 0.78, 2 |
+| `qwen4exp_large_b5`, whole | 0.53, 0.30, 3.3, 6 | 0.54, 0.31, 3.2, 7 | 0.0014, 0 | 0.0045, 1.1, 1 |
+| `qwen4exp_merged_two_b5`, whole | 0.13, 0.029, 0.38, 0 | 0.13, 0.017, 0.13, 0 | 0.0028, 0 | 0.0079, 0.39, 0 |
 
-The last three have no golden: the CPU is the oracle's build at that batch, with
-the same tokens fed. Where the two Metal builds choose differently, one step of
-the last row, frink has the CPU's token. The 1.3 of `qwen4exp_merged_small` is
-the first step alone and goes with the rounding: with f32 tiles no step is past
-0.0088.
+The last three are the cut cases run whole, against libllama's CPU at that batch.
+On the goldens the two Metal builds choose the same token at every step. Whole,
+they part at three of 96 steps, and with f32 tiles frink has the CPU's token at
+all of them.
+
+**How much a row's rounding moves.** libmtmd's own rows are up to 0.0023 apart
+between CI's x86 host and an Arm Mac. libllama, given the one or the other,
+answered three of the first six prompts with other tokens, one from the first
+step, and random changes of that size do the same. From CI's rows frink's CPU
+gave CI's tokens on all six, within 0.00023. So those three prompts were changed
+to ones that both hosts' rows answer alike, the logits within 0.021. Out of 12000
+tried for each, none for `qwen4exp_large` or `qwen4exp_large_b5` also stood six
+random changes of up to 0.0023: the ones taken stand five. An oracle on a third
+kind of host may still give those two other tokens.
 
 A prompt with an image is not drafted for. The CLI refuses the pair, the server
 refuses `--mmproj` beside a draft model at startup and leaves an n-gram drafter
@@ -281,7 +291,7 @@ both tensor layouts, by `tests/mtmd_decode_graphs.rs`: one image, two side by
 side or apart, one whose file names no image token, with the image whole and in
 batches of five. The projector's rows are checked against libmtmd's and the
 decode then takes libmtmd's own, because the random text model amplifies the
-tower's rounding. On Metal every logit is within 0.012 of libmtmd's in batches of
+tower's rounding. On Metal every logit is within 0.007 of libmtmd's in batches of
 five, and whole with f32 tiles (`tests/qwen4exp_metal_f32_tiles.rs`); the tower
 there is within 0.016 (`tests/mmproj_metal_graphs.rs`). The CLI's `image_cli.rs`
 and the server's `media/tests` run it end to end with frink's own rows, through

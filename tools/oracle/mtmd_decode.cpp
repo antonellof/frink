@@ -45,7 +45,9 @@
 // split-KV). `REF_NGL=N` offloads the text model, in a libllama built with
 // a GPU backend, and `MTMD_FEED="<id> ..."` feeds those tokens instead of
 // each step's argmax, so that two builds whose choices part still answer
-// for the same sequence: how docs/plans/qwen4exp.md measures Metal. Such a
+// for the same sequence, and `MTMD_ROWS=<file>` decodes the raw f32 rows in
+// it, image after image, in place of the encoder's, whose last bits differ
+// by host: how docs/plans/qwen4exp.md measures Metal. Such a
 // build at `REF_NGL=0` is no CPU reference: ggml still runs a product of 32
 // rows or more on the GPU. The mtmd context is
 // always `mtmd_context_params_default()` on the CPU, as tools/oracle/
@@ -89,6 +91,32 @@ static bool env_kv_type(const char * name, ggml_type & type) {
         return false;
     }
     return true;
+}
+
+// `mtmd_helper_eval_chunks` with the images' rows read from `path`.
+static int eval_with_rows(const char * path, mtmd_context * ctx, llama_context * lctx,
+                          const mtmd_input_chunks * chunks, int n_batch, llama_pos * n_past) {
+    std::FILE * f = std::fopen(path, "rb");
+    if (!f) {
+        return -1;
+    }
+    int res = 0;
+    const size_t n = mtmd_input_chunks_size(chunks);
+    for (size_t i = 0; i < n && res == 0; i++) {
+        const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks, i);
+        if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            res = mtmd_helper_eval_chunk_single(ctx, lctx, chunk, *n_past, 0, n_batch, i + 1 == n, n_past);
+            continue;
+        }
+        std::vector<float> rows(mtmd_input_chunk_get_n_tokens(chunk) *
+                                llama_model_n_embd_inp(llama_get_model(lctx)));
+        res = std::fread(rows.data(), sizeof(float), rows.size(), f) == rows.size()
+                  ? mtmd_helper_decode_image_chunk(ctx, lctx, chunk, rows.data(), *n_past, 0, n_batch, n_past,
+                                                   nullptr, nullptr)
+                  : -1;
+    }
+    std::fclose(f);
+    return res;
 }
 
 int main(int argc, char ** argv) {
@@ -213,8 +241,10 @@ int main(int argc, char ** argv) {
     }
 
     llama_pos n_past = 0;
-    if (mtmd_helper_eval_chunks(ctx, lctx, chunks, 0, 0, n_batch, true, &n_past) != 0) {
-        std::fprintf(stderr, "mtmd_helper_eval_chunks failed\n");
+    const char * rows_path = std::getenv("MTMD_ROWS");
+    if ((rows_path ? eval_with_rows(rows_path, ctx, lctx, chunks, n_batch, &n_past)
+                   : mtmd_helper_eval_chunks(ctx, lctx, chunks, 0, 0, n_batch, true, &n_past)) != 0) {
+        std::fprintf(stderr, "decoding the prompt failed\n");
         return 1;
     }
     printf("n_past %d\n", (int) n_past);
