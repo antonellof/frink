@@ -14,6 +14,8 @@ mod common;
 use common::engine_golden::{assert_engine_matches_golden, long_prompt};
 use common::t5::try_load;
 use common::{graph_fixture_path, worst_vs, GELU_STEP_TOL, GRAPH_PROMPT};
+use frink_models::decoder::StepFailed;
+use frink_models::encoder::EncodeError;
 use frink_models::pooling::PoolingType;
 use frink_models::{EmbeddingModel, Engine};
 
@@ -294,13 +296,50 @@ fn a_second_prompt_forgets_the_first() {
     let engine = try_load("t5").expect("loads");
     let mut state = engine.new_state();
     let answer = |prompt: &[usize], state: &mut _| {
-        let start = engine.encode_prompt(prompt, state).expect("an encoder");
+        let start = engine.encode_prompt(prompt, state).expect("encodes");
+        let start = start.expect("an encoder");
         let first = engine.forward_token(start, 0, state);
         (first, engine.forward_token(7, 1, state))
     };
     let want = answer(&GRAPH_PROMPT, &mut state);
     assert_ne!(answer(&[9, 8], &mut state), want);
     assert_eq!(answer(&GRAPH_PROMPT, &mut state), want);
+}
+
+/// An error and not a panic, whoever drives the engine.
+#[test]
+fn a_decoder_without_a_prompt_is_a_named_error() {
+    let engine = try_load("t5").expect("loads");
+    let mut state = engine.new_state();
+    let named = |r: Result<Vec<f32>, StepFailed>, why: &str| {
+        let err = r.expect_err(why).to_string();
+        assert!(err.contains(why), "{err}");
+    };
+    let unread = "the encoder has read no prompt";
+    named(engine.try_forward_token(0, 0, &mut state), unread);
+    named(engine.try_prefill(&[3, 7], 0, &mut state), unread);
+
+    let empty = engine.encode_prompt(&[], &mut state);
+    assert!(
+        matches!(empty, Err(EncodeError::EmptySequence)),
+        "{empty:?}"
+    );
+    let unknown = engine.encode_prompt(&[3, 52], &mut state);
+    assert!(
+        matches!(unknown, Err(EncodeError::TokenOutOfRange { id: 52, .. })),
+        "{unknown:?}"
+    );
+    named(engine.try_forward_token(0, 0, &mut state), unread);
+
+    // A prompt makes the state good again, and a position left out does not.
+    let start = engine.encode_prompt(&[3, 7], &mut state).unwrap().unwrap();
+    engine
+        .try_forward_token(start, 0, &mut state)
+        .expect("a row");
+    named(
+        engine.try_forward_token(3, 2, &mut state),
+        "not the next one",
+    );
 }
 
 fn embedder(name: &str) -> EmbeddingModel {

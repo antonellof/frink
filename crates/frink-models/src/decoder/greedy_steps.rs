@@ -32,7 +32,7 @@ fn chosen(decoder: &Decoder) -> impl Fn(Step) -> Result<Vec<usize>, StepFailed> 
             decoder.observe_routed(choice.routed);
             Ok(choice.tokens.into_iter().map(|id| id as usize).collect())
         }
-        Err(e) => Err(StepFailed(e.to_string())),
+        Err(e) => Err(StepFailed::Device(e.to_string())),
     }
 }
 
@@ -57,11 +57,22 @@ pub struct GreedyRun {
     decoder: Arc<Decoder>,
 }
 
-/// The device did not finish a step. Its tokens and the rows it wrote are
-/// not to be read, nor those of a step launched after it.
+/// Why a step has no row.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the batch's decode step failed on the device: {0}")]
-pub struct StepFailed(pub String);
+pub enum StepFailed {
+    /// The device did not finish the step. Its tokens and the rows it wrote
+    /// are not to be read, nor those of a step launched after it.
+    #[error("the batch's decode step failed on the device: {0}")]
+    Device(String),
+    /// An encoder-decoder's decoder was asked for a token before the encoder
+    /// read a prompt ([`crate::Engine::encode_prompt`]), or at a position
+    /// that is not the next one.
+    #[error(
+        "an encoder-decoder's decoder cannot run position {pos}: {why} (`Engine::encode_prompt` \
+         takes the prompt, and the decoder's tokens follow in order)"
+    )]
+    NotEncoded { pos: usize, why: &'static str },
+}
 
 impl GreedyRun {
     /// Launches the step that feeds what the newest one chooses, which may

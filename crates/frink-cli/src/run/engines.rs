@@ -240,7 +240,13 @@ fn run_engine<E: Engine>(
     }
     super::prompt::check_fits(prompt_rows, ctx_size)?;
 
-    let room = ctx_size - prompt_rows;
+    // An encoder's prompt is not in the cache: the decoder's text is there,
+    // from its start token.
+    let cached = match select_engine_kind(arch) {
+        Ok(SelectedEngineKind::EncoderDecoder) => 1,
+        _ => prompt_rows,
+    };
+    let room = ctx_size - cached;
     let max_new = if args.n_predict < 0 {
         room
     } else {
@@ -279,7 +285,7 @@ fn run_engine<E: Engine>(
     // An encoder-decoder answers from a start token, which is then all that
     // the penalties and the grammar see of a prompt
     // (`completion.cpp:527-541`).
-    let decoder_start = engine.encode_prompt(&tokens, &mut state);
+    let decoder_start = engine.encode_prompt(&tokens, &mut state)?;
     let tokens = decoder_start.map_or(tokens, |start| vec![start]);
     let (logits, pos) = if let Some(prompt) = with_images {
         let mut target = engine

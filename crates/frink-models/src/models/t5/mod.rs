@@ -34,6 +34,8 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::cross_attention::Heads;
+use crate::decoder::StepFailed;
+use crate::encoder::EncodeError;
 use crate::engine::{Engine, ExpertMap, Placement};
 use decoder::{LayerState, T5Decoder};
 
@@ -86,6 +88,7 @@ pub struct T5Engine {
 pub struct T5State {
     n_past: usize,
     layers: Option<Vec<LayerState>>,
+    failed: Option<StepFailed>,
 }
 
 pub(crate) fn embed(tok_embd: &WeightMatrix, tokens: impl Iterator<Item = usize>) -> Vec<f32> {
@@ -132,21 +135,43 @@ impl Engine for T5Engine {
         ExpertMap::none(Placement::products())
     }
 
-    fn encode_prompt(&self, tokens: &[usize], state: &mut T5State) -> Option<usize> {
+    fn encode_prompt(
+        &self,
+        tokens: &[usize],
+        state: &mut T5State,
+    ) -> Result<Option<usize>, EncodeError> {
+        *state = T5State::default();
+        if tokens.is_empty() {
+            return Err(EncodeError::EmptySequence);
+        }
+        let vocab_size = self.hp.n_vocab;
+        if let Some(&id) = tokens.iter().find(|&&t| t >= vocab_size) {
+            let id = u32::try_from(id).unwrap_or(u32::MAX);
+            return Err(EncodeError::TokenOutOfRange { id, vocab_size });
+        }
         frink_core::par::on_workers(|| {
             let rows = self.encoder_rows(tokens);
-            *state = T5State {
-                n_past: 0,
-                layers: Some(self.decoder.begin(&rows, tokens.len(), self.kv_dtype)),
-            };
+            state.layers = Some(self.decoder.begin(&rows, tokens.len(), self.kv_dtype));
         });
-        Some(self.start)
+        Ok(Some(self.start))
     }
 
+    /// Without a row, and with [`T5State::failed`] set, where the encoder has
+    /// read no prompt or `pos` is not the next position.
     fn forward_token_on_worker(&self, token: usize, pos: usize, state: &mut T5State) -> Vec<f32> {
-        assert_eq!(pos, state.n_past, "T5's decoder is fed in order");
-        let layers = state.layers.as_mut();
-        let layers = layers.expect("T5's decoder reads what `encode_prompt` wrote");
+        let n_past = state.n_past;
+        let layers = match state.layers.as_mut() {
+            Some(layers) if pos == n_past && state.failed.is_none() => layers,
+            layers => {
+                let why = match layers {
+                    Some(_) => "it is not the next one",
+                    None => "the encoder has read no prompt",
+                };
+                let failed = StepFailed::NotEncoded { pos, why };
+                state.failed.get_or_insert(failed);
+                return Vec::new();
+            }
+        };
         let x = self.tok_embd.dequant_row(token);
         let last = self
             .decoder
@@ -157,5 +182,9 @@ impl Engine for T5Engine {
             .as_ref()
             .unwrap_or(&self.tok_embd)
             .apply(&last)
+    }
+
+    fn failure<'s>(&self, state: &'s T5State) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 }

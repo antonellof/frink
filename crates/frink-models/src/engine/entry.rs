@@ -46,6 +46,7 @@
 use frink_core::par;
 
 use crate::decoder::StepFailed;
+use crate::encoder::EncodeError;
 use crate::engine::experts::ExpertMap;
 use crate::mmproj::target::ImageTarget;
 
@@ -131,9 +132,13 @@ pub trait Engine: Sync {
     /// starts anew, and gives the token its decoder starts from: what
     /// `llama_encode` and `llama_model_decoder_start_token` do. `None`,
     /// which every engine but an encoder-decoder says, when the prompt goes
-    /// to the decoder itself.
-    fn encode_prompt(&self, _tokens: &[usize], _state: &mut Self::State) -> Option<usize> {
-        None
+    /// to the decoder itself. After an error there is no prompt in `state`.
+    fn encode_prompt(
+        &self,
+        _tokens: &[usize],
+        _state: &mut Self::State,
+    ) -> Result<Option<usize>, EncodeError> {
+        Ok(None)
     }
 
     /// Runs a prompt: `tokens` at positions `start_pos..`, returning the
@@ -152,7 +157,7 @@ pub trait Engine: Sync {
     }
 
     /// Why this sequence stopped, once the device failed one of its
-    /// batches. Its history is lost with the batch, so every row from there
+    /// batches, or an encoder-decoder's prompt was never encoded. Its history is lost with the batch, so every row from there
     /// on is empty. An engine that finishes its batches elsewhere never
     /// says so.
     fn failure<'s>(&self, _state: &'s Self::State) -> Option<&'s StepFailed> {
