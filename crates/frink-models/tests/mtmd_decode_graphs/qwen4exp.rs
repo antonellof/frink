@@ -25,7 +25,7 @@ fn a_long_image_is_cut_at_the_ubatch() {
     let (nx, ny, width) = (30, 20, engine.embedding_rows().width);
     let rows = (0..nx * ny * width).map(|i| (i as f32 * 0.37).sin() * 0.1);
     let chunks = [
-        Chunk::Text(vec![1, 9, 17].into()),
+        Chunk::Text(vec![1, 9, 17]),
         Chunk::Image(ImageRows {
             data: rows.collect(),
             width,
@@ -33,7 +33,7 @@ fn a_long_image_is_cut_at_the_ubatch() {
             ny,
             attention: RowAttention::Causal,
         }),
-        Chunk::Text(vec![11].into()),
+        Chunk::Text(vec![11]),
     ];
     let logits = |n_batch: usize| {
         let mut state = engine.new_state();

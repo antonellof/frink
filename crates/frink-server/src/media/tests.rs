@@ -497,6 +497,9 @@ mod served {
             crate::model::LoadedModel::Qwen4exp(mut loaded) => {
                 let want = loaded.tokenizer.decode(&tokens);
                 loaded.chat_template = chat_template;
+                // The goldens' own cache, and what keeps this engine on the
+                // host in a Metal build (`served::qwen4exp`).
+                loaded.engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
                 let draft = None;
                 let model = crate::Qwen4expModel {
                     loaded,

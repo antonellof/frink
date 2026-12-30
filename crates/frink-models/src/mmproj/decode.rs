@@ -648,9 +648,9 @@ pub struct Evaluated {
 /// `mtmd_helper_eval_chunks(..., n_past, seq_id 0, n_batch, logits_last
 /// = true, ...)`: every chunk decoded into `kv_caches` in order, from
 /// position `n_past`, through the generic decoder, on whichever of the
-/// host and Metal bodies serve each layer. One running position across every chunk: each image
-/// starts at it and advances it by its longer side
-/// (`mtmd-helper.cpp:146-149`, `:201-202`). After each image the caches
+/// host and Metal bodies serve each layer. One running position across
+/// every chunk: each image starts at it and advances it by its longer
+/// side (`mtmd-helper.cpp:146-149`, `:201-202`). After each image the caches
 /// are told where the text resumes ([`ChunkRun::decode_image`]), which
 /// sets the lag to every slot past that position, so after several
 /// images it is the sum of what each image's rows ran ahead (as

@@ -653,7 +653,8 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
     if (mmproj.is_some() || !image.is_empty()) && !qwen4 {
         anyhow::bail!(
             "--mmproj / --image: the {arch} engine has no multimodal projector (image input is \
-             served on the generic decoder and for Qwen4, docs/plans/multimodal.md); refusing rather than dropping the image"
+             served on the generic decoder and for Qwen4, docs/plans/multimodal.md); \
+             refusing rather than dropping the image"
         );
     }
     let rope = rope.overrides()?;

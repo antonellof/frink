@@ -13,10 +13,10 @@ const QWEN4: Case = Case {
     images: &["small", "tall"],
 };
 
-/// The engine on the host whatever the build: on Metal the image's batches
-/// are over eight rows, which the kernels multiply in half precision, and
-/// this golden's tokens do not survive that. `qwen4exp_metal_f32_tiles` and
-/// `mtmd_decode_graphs` hold the device to it.
+/// On the host whatever the build, by the f32 cache the golden has: on Metal
+/// the image's batches are over eight rows, which the kernels multiply in half
+/// precision, and this golden's tokens do not survive that.
+/// `qwen4exp_metal_f32_tiles` and `mtmd_decode_graphs` hold the device to it.
 ///
 /// Sabotage: the row count for the position after an image
 /// (`Placed::resume_at`); the tokens go wrong.
