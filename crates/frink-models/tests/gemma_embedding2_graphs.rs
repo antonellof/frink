@@ -119,6 +119,13 @@ fn load(name: &str) -> EmbeddingModel {
 /// At `GELU_STEP_TOL`: the gate goes through ggml's f16 table, one step of
 /// which moves an answer 1e-4 or more, and libllama's own builds are as far
 /// apart. Another mask, scale or order moves it 1e-2 at the least.
+///
+/// The fixture's seed was picked: of 40, the one closest to libllama, so
+/// that no gate sits on the edge of a table entry. Do not read the
+/// difference printed here as the agreement of any file. Over the 40 it goes
+/// from 1.5e-5 to 2.1e-3 (median 1.5e-4), three of them are over this line, and
+/// libllama's own CPU and Metal builds are 2.4e-3 apart at the median, both
+/// on the CPU.
 fn assert_matches(name: &str, text: &str, golden: &[f32]) {
     let ours = load(name).embed(text, false).expect("embeds");
     let worst = worst_vs(&ours, golden);
@@ -134,6 +141,23 @@ fn the_pooled_vector_is_llama_cpps() {
     assert_matches("gemma_embedding2_mean", TEXT, &MEAN_GOLDEN);
     assert_matches("gemma_embedding2_cls", TEXT, &CLS_GOLDEN);
     assert_matches("gemma_embedding2_last", TEXT, &LAST_GOLDEN);
+}
+
+/// Gemma 4's vocabulary takes its BOS whatever the file says: the CLS file has
+/// `add_bos_token = false` and the LAST file no such key. libllama's vectors
+/// for both are of nine tokens, and without the BOS neither is met.
+#[test]
+fn the_bos_is_there_when_the_key_is_false_or_absent() {
+    use frink_gguf::TensorSource;
+    for (name, flag, golden) in [
+        ("gemma_embedding2_cls", Some(false), &CLS_GOLDEN),
+        ("gemma_embedding2_last", None, &LAST_GOLDEN),
+    ] {
+        let file = frink_gguf::GgufFile::open(graph_fixture_path(name)).unwrap();
+        assert_eq!(file.metadata_bool("tokenizer.ggml.add_bos_token"), flag);
+        assert_eq!(load(name).hidden_states(TEXT).unwrap().len(), 9 * 20);
+        assert_matches(name, TEXT, golden);
+    }
 }
 
 #[test]

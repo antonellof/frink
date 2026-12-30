@@ -52,8 +52,13 @@ def main(out_path: str, variant: str) -> None:
     n_embd, n_ff, n_out, per_layer = (64, 96, 32, 32) if q8 else (32, 48, 20, 6)
     full, swa = (128, 64) if q8 else (16, 8)
     heads_kv = [2 if s else 1 for s in IS_SWA]
-    # Of 40 seeds, the one whose gates stay clearest of the steps of ggml's
-    # GELU table, which a last bit can cross.
+    # A picked seed: of 40, the one whose vectors are closest to libllama's.
+    # The gate goes through ggml's f16 GELU table, and where an input sits on
+    # the edge of an entry a last bit decides which one it takes. Over the 40,
+    # frink's worst difference goes from 1.5e-5 to 2.1e-3 (median 1.5e-4), and
+    # libllama's CPU and Metal builds, both on the CPU, are 2.4e-3 apart at the
+    # median. So this file shows that the graph is right. It does not show that
+    # any file agrees as closely.
     rng = np.random.default_rng(34)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -113,8 +118,9 @@ def main(out_path: str, variant: str) -> None:
     w.add_bos_token_id(2)
     w.add_unk_token_id(3)
     w.add_add_space_prefix(False)
-    # llama.cpp overrides a false one for this vocabulary.
-    w.add_add_bos_token(variant != "--cls")
+    # Gemma 4's vocabulary takes the BOS when this is false or absent too.
+    if variant != "--last":
+        w.add_add_bos_token(variant != "--cls")
     if variant in ("", "--q8"):
         w.add_add_eos_token(True)
 

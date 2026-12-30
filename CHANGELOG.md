@@ -25,6 +25,20 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
   and its dense layers. On Metal the second one's attention stays on the CPU. Held to
   libllama on synthetic files; no real checkpoint has been run (#1144).
+
+### Fixed
+
+- **Wrong answers from some Gemma 4 files.** A file with a number of K/V heads for each
+  layer, as the converter writes it for a checkpoint with `num_global_key_value_heads`,
+  was read as having as many K/V heads as query heads (#1144).
+- **A prompt without its BOS on some Gemma 4 files.** With Gemma 4's vocabulary a prompt
+  now starts with the BOS also when `add_bos_token` is false or absent, as in llama.cpp.
+  The answers of such a file change (#1144).
+
+## [0.93.0] - 2026-12-30
+
+### Added
+
 - `--agent-dir DIR` on the server: it can run pi in a project's folder for a web page,
   and each command, change to a file and read outside the folder waits for the page's
   answer. Off by default, on loopback only, and behind a secret that is new at each
@@ -61,10 +75,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
-- A Gemma 4 file with a number of K/V heads for each layer, as the converter writes it
-  for a checkpoint with `num_global_key_value_heads`, was read as having as many as query
-  heads. Its prompt also starts with the BOS now whatever `add_bos_token` says, as in
-  llama.cpp (#1144).
 - A Gemma 4 file without `rope.freq_base` or `attention.head_count_kv` reads
   llama.cpp's defaults, 10000 and the number of heads. Frink took 1000000 and 1.
 - A `gemma4-assistant` file given as `-m` is refused by name. Frink took it for a
