@@ -137,6 +137,10 @@ changes nothing, on either side. libllama's CPU parts from its own Metal by
 f32 rows and no flash attention by at most 1.5e-5 at any of the five. A tolerance of 1e-3
 would therefore not hold at every length.
 
+The GPU's tensor units, which an M5 has and CI's Mac has not, make no
+difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit
+for digit, since a batch of up to 8 rows takes no GEMM.
+
 **Ties.** `glm_dsa_tiny` keeps 64 positions, and 3 of its 974 choices from 230
 tokens tie at a score of exactly 0 on the cut. There libllama's CPU, its Metal
 and frink each keep others
