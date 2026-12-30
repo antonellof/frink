@@ -157,6 +157,27 @@ pub enum LoadedModel {
     Encoder(Arc<frink_models::EmbeddingModel>),
 }
 
+impl LoadedModel {
+    /// Re-picks what llama.cpp decides from the run's `n_ctx`, LongRoPE's
+    /// factor set. The loaders picked for the file's `context_length`.
+    pub(crate) fn apply_runtime_context(&mut self, ctx: usize) {
+        use frink_models::Engine;
+        match self {
+            Self::Gguf(m) => m.decoder.config.apply_runtime_context(ctx),
+            Self::Kimi(m) => m.engine.apply_runtime_context(ctx),
+            Self::Mla(m) => m.engine.apply_runtime_context(ctx),
+            Self::Gemma4(m) => m.engine.apply_runtime_context(ctx),
+            Self::Glm52(m) => m.engine.apply_runtime_context(ctx),
+            Self::Inkling2(m) => m.engine.apply_runtime_context(ctx),
+            Self::Deepseek4(m) => m.engine.apply_runtime_context(ctx),
+            Self::Nemochonk(m) => m.engine.apply_runtime_context(ctx),
+            Self::Qwen4exp(m) => m.engine.apply_runtime_context(ctx),
+            Self::Glm5Next(m) => m.engine.apply_runtime_context(ctx),
+            Self::Encoder(_) => {}
+        }
+    }
+}
+
 /// Opens an encoder-only checkpoint, or refuses naming what it needs.
 ///
 /// Reached from [`load_gguf_file`] when the file's own

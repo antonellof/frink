@@ -102,18 +102,27 @@ pub(crate) fn price_batcher_config(path: Option<&str>) -> serving::batch::Batche
 /// to be forgotten, and the difference would only show up as a model
 /// that silently loses continuous batching after a swap.
 pub(crate) fn activate_loaded_model(
-    loaded: model::LoadedModel,
+    mut loaded: model::LoadedModel,
     enable_continuous_batching: bool,
     path: Option<&str>,
     paged_kv: Option<&generate::PagedKvConfig>,
     draft: Option<&server_draft::ServerDraft>,
     mmproj: Option<Arc<media::ImageEncoder>>,
 ) -> Activated {
+    // `-c` as it was asked for: a ledger may admit less, but llama.cpp
+    // picks by its `n_ctx`.
+    let asked = budget::asked_context();
+    if let Some(ctx) = asked {
+        loaded.apply_runtime_context(ctx);
+    }
     let (loaded, batcher, ceiling) = match loaded {
-        model::LoadedModel::Gguf(g) => {
+        model::LoadedModel::Gguf(mut g) => {
+            let config = price_batcher_config(path);
+            if let (None, Some(ctx)) = (asked, config.max_context) {
+                g.decoder.config.apply_runtime_context(ctx);
+            }
             let decoder = Arc::new(g.decoder);
             let tokenizer = Arc::new(g.tokenizer);
-            let config = price_batcher_config(path);
             // Prefill is still a per-token `forward_token` loop on both
             // paths (see `sched-chunked-prefill`: chunking bought
             // fairness, not a batched prefill kernel), so a sliding
