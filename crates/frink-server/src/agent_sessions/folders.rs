@@ -82,6 +82,30 @@ pub(super) fn holds(folder: &Path, path: &Path) -> bool {
         .is_ok_and(|real| real == path && real.starts_with(folder) && real.is_file())
 }
 
+/// Where `path` leads, links resolved. One that does not exist yet is placed
+/// in its nearest folder that does. `None` when that is not certain.
+pub(super) fn lead(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut at = path;
+    let mut rest = Vec::new();
+    loop {
+        match at.symlink_metadata() {
+            Ok(_) => {
+                // A link to nothing has no canonical form.
+                let real = at.canonicalize().ok()?;
+                return Some(rest.iter().rev().fold(real, |real, name| real.join(name)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        // `None` for a `..` as well.
+        rest.push(at.file_name()?);
+        at = at.parent()?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,7 @@ import { askView, type AgentAsk, type AskView } from "@/lib/agent-ask";
 import { answerAsk, sayWhy } from "@/lib/agent-sessions";
 import { fmtDuration } from "@/lib/format";
 import { PressGuard } from "@/lib/press-guard";
-import { readOn, UNREAD, type Reading } from "@/lib/read-to-end";
+import { edgeIn, readOn, UNREAD, type Reading } from "@/lib/read-to-end";
 import { useNow } from "@/lib/use-seconds";
 import { cn } from "@/lib/utils";
 import { Diff, ExactText } from "@/screens/sessions/exact";
@@ -139,8 +139,10 @@ export function QuestionCard({
   const [tall, setTall] = useState(false);
   const left = askedAt + answerWithin - useNow();
   const isOver = left <= 0;
-  const [notesBox, notesRead] = useReading();
-  const [partsBox, partsRead] = useReading();
+  const card = useRef<HTMLElement>(null);
+  const foot = useRef<HTMLElement>(null);
+  const [notesBox, notesRead] = useReading(card, foot);
+  const [partsBox, partsRead] = useReading(card, foot);
   const isRead = partsRead.done && (notesRead.done || !view.notes.length);
   const hints = useId();
 
@@ -162,7 +164,14 @@ export function QuestionCard({
   };
   const shut = sent !== null || isOver;
   return (
-    <section aria-labelledby={title} className="rounded-2xl border border-warn/50 bg-raised shadow-pop">
+    // It takes the room there is, from the parts first. In a low window
+    // (`low:`) nothing in it scrolls by itself, and all of it does, under the
+    // buttons, which are always in sight.
+    <section
+      ref={card}
+      aria-labelledby={title}
+      className="relative flex min-h-0 flex-col overflow-y-auto rounded-2xl border border-warn/50 bg-raised shadow-pop *:shrink-0"
+    >
       <header className="flex items-center gap-2 px-4 pt-3 pb-2">
         <h2 id={title} className="min-w-0 flex-1 text-sm font-semibold break-words">
           {view.question}
@@ -171,6 +180,7 @@ export function QuestionCard({
         <Button
           variant="ghost"
           size="iconSm"
+          className="low:hidden"
           aria-label={tall ? "Make the question smaller" : "Make the question larger"}
           onClick={() => setTall(!tall)}
         >
@@ -178,126 +188,149 @@ export function QuestionCard({
         </Button>
       </header>
       {view.notes.length ? (
-        <Whole box={notesBox} reading={notesRead} label="What to know first" hint={`${hints}-notes`} className="max-h-[16dvh] pb-1">
-          <AskNotes notes={view.notes} />
-        </Whole>
+        <>
+          <Whole box={notesBox} label="What to know first" className="max-h-[16dvh] pb-1">
+            <AskNotes notes={view.notes} />
+          </Whole>
+          {notesRead.below ? (
+            <p id={`${hints}-notes`} className={cn(MORE, "border-line low:hidden")}>
+              <More reading={notesRead} onScroll={() => scrollOn(notesBox, card)} />
+            </p>
+          ) : null}
+        </>
       ) : null}
       <Whole
         box={partsBox}
-        reading={partsRead}
         label="What it asks for"
-        hint={`${hints}-parts`}
-        className={tall ? "max-h-[55dvh]" : "max-h-[32dvh]"}
-        isLast
+        className={cn("min-h-16 shrink!", tall ? "max-h-[55dvh]" : "max-h-[32dvh]")}
       >
         <AskParts view={view} />
       </Whole>
-      <footer className="space-y-2 px-4 pt-2 pb-3">
-        {error ? (
-          <p role="alert" className="text-xs break-words text-err">
-            {error}
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div
-            ref={row}
-            {...handlers}
-            className={cn("flex gap-4 transition-opacity", !settled && !shut && "opacity-50")}
-          >
-            {/* `aria-disabled`: a button that is `disabled` would drop the focus. */}
-            <Button ref={no} aria-disabled={shut} className="min-w-20 focus:outline-2 focus:outline-offset-2 focus:outline-ink aria-disabled:opacity-45" onClick={() => void answer(false)}>
-              No
-            </Button>
-            {view.yes ? (
-              <Button
-                aria-disabled={shut || !isRead}
-                aria-describedby={isRead ? undefined : `${hints}-notes ${hints}-parts`}
-                className="aria-disabled:opacity-45"
-                onClick={() => void answer(true)}
-              >
-                {view.yes}
+      <footer ref={foot} className="sticky bottom-0 bg-raised">
+        {/* Always there, so that reading to the end does not move the buttons. */}
+        <p id={`${hints}-parts`} className={cn(MORE, partsRead.below ? "border-line" : "border-transparent")}>
+          {partsRead.below ? (
+            <More reading={partsRead} onScroll={() => scrollOn(partsBox, card)} />
+          ) : isRead ? (
+            <span className="font-normal text-faint">Nothing more below.</span>
+          ) : (
+            "You can say yes once you have seen the end of the notes above."
+          )}
+        </p>
+        <div className="space-y-2 px-4 pt-2 pb-3">
+          {error ? (
+            <p role="alert" className="text-xs break-words text-err">
+              {error}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div
+              ref={row}
+              {...handlers}
+              className={cn("flex gap-4 transition-opacity", !settled && !shut && "opacity-50")}
+            >
+              {/* `aria-disabled`: a button that is `disabled` would drop the focus. */}
+              <Button ref={no} aria-disabled={shut} className="min-w-20 focus:outline-2 focus:outline-offset-2 focus:outline-ink aria-disabled:opacity-45" onClick={() => void answer(false)}>
+                No
               </Button>
-            ) : null}
+              {view.yes ? (
+                <Button
+                  aria-disabled={shut || !isRead}
+                  aria-describedby={isRead ? undefined : `${hints}-notes ${hints}-parts`}
+                  className="aria-disabled:opacity-45"
+                  onClick={() => void answer(true)}
+                >
+                  {view.yes}
+                </Button>
+              ) : null}
+            </div>
+            <p className="min-w-0 flex-1 basis-52 text-xs text-muted tabular-nums">
+              {sent !== null
+                ? `You said ${sent ? "yes" : "no"}.`
+                : isOver
+                  ? "The time for an answer is over, so it is no."
+                  : isLost
+                    ? `Without the connection it is no after ${fmtDuration(pageWithin / 1000)}.`
+                    : `Without an answer it is no in ${fmtDuration(left / 1000)}, or ${fmtDuration(pageWithin / 1000)} after you leave this page.`}
+            </p>
           </div>
-          <p className="min-w-0 flex-1 basis-52 text-xs text-muted tabular-nums">
-            {sent !== null
-              ? `You said ${sent ? "yes" : "no"}.`
-              : isOver
-                ? "The time for an answer is over, so it is no."
-                : isLost
-                  ? `Without the connection it is no after ${fmtDuration(pageWithin / 1000)}.`
-                  : `Without an answer it is no in ${fmtDuration(left / 1000)}, or ${fmtDuration(pageWithin / 1000)} after you leave this page.`}
-          </p>
         </div>
       </footer>
     </section>
   );
 }
 
-function useReading(): [RefObject<HTMLDivElement | null>, Reading] {
+/** How far the reader is in a box of the card, whose foot covers its end. */
+function useReading(
+  card: RefObject<HTMLElement | null>,
+  foot: RefObject<HTMLElement | null>,
+): [RefObject<HTMLDivElement | null>, Reading] {
   const box = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState(UNREAD);
   useEffect(() => {
     const at = box.current;
-    if (!at) return;
-    const look = () => setReading((was) => readOn(was, at));
+    const holder = card.current;
+    if (!at || !holder) return;
+    const look = () => {
+      const { top, bottom } = holder.getBoundingClientRect();
+      const to = foot.current?.getBoundingClientRect().top ?? bottom;
+      const edge = edgeIn(at.getBoundingClientRect().bottom, top, to);
+      setReading((was) => readOn(was, at, edge));
+    };
     const sizes = new ResizeObserver(look);
-    sizes.observe(at);
-    for (const child of at.children) sizes.observe(child);
-    at.addEventListener("scroll", look, { passive: true });
+    for (const one of [holder, ...holder.children, ...at.children]) sizes.observe(one);
+    // The card's own scrolling, and on its way down that of the box.
+    holder.addEventListener("scroll", look, { passive: true, capture: true });
     return () => {
       sizes.disconnect();
-      at.removeEventListener("scroll", look);
+      holder.removeEventListener("scroll", look, { capture: true });
     };
-  }, []);
+  }, [card, foot]);
   return [box, reading];
 }
 
-/** A box that scrolls, and says so while there is more below. */
+function scrollOn(box: RefObject<HTMLElement | null>, card: RefObject<HTMLElement | null>) {
+  const at = box.current;
+  if (!at || !card.current) return;
+  // The keyboard scrolls on from there, and is not lost with the button.
+  at.focus({ preventScroll: true });
+  const scrolls = at.scrollHeight - at.clientHeight - at.scrollTop > 1 ? at : card.current;
+  scrolls.scrollBy({ top: scrolls.clientHeight * (scrolls === at ? 0.9 : 0.5), behavior: "smooth" });
+}
+
+const MORE = "border-t px-4 pt-1.5 text-xs font-medium text-warn";
+
+function More({ reading, onScroll }: { reading: Reading; onScroll: () => void }) {
+  return (
+    <>
+      There is more below.{reading.done ? "" : " You can say yes once you have seen the end."}{" "}
+      <button type="button" className="link" onClick={onScroll}>
+        Scroll on
+      </button>
+    </>
+  );
+}
+
 function Whole({
   box,
-  reading: { below, done },
   label,
-  hint,
   className,
-  isLast = false,
   children,
 }: {
   box: RefObject<HTMLDivElement | null>;
-  reading: Reading;
   label: string;
-  /** The id of the line that says it. */
-  hint: string;
   className: string;
-  /** Its line is always there, so that reading to the end does not move the buttons. */
-  isLast?: boolean;
   children: React.ReactNode;
 }) {
-  const scrollOn = () => {
-    const at = box.current;
-    // The keyboard scrolls on from there, and is not lost with this button.
-    at?.focus({ preventScroll: true });
-    at?.scrollBy({ top: at.clientHeight * 0.9, behavior: "smooth" });
-  };
   return (
-    <>
-      <div ref={box} tabIndex={0} role="group" aria-label={label} className={cn("relative overflow-y-auto px-4", className)}>
-        {children}
-      </div>
-      {below || isLast ? (
-        <p id={hint} className={cn("border-t px-4 pt-1.5 text-xs", below ? "border-line font-medium text-warn" : "border-transparent text-faint")}>
-          {below ? (
-            <>
-              There is more below.{done ? "" : " You can say yes once you have seen the end."}{" "}
-              <button type="button" className="link" onClick={scrollOn}>
-                Scroll on
-              </button>
-            </>
-          ) : (
-            "Nothing more below."
-          )}
-        </p>
-      ) : null}
-    </>
+    <div
+      ref={box}
+      tabIndex={0}
+      role="group"
+      aria-label={label}
+      className={cn("relative overflow-y-auto px-4 low:max-h-none! low:shrink-0! low:overflow-visible!", className)}
+    >
+      {children}
+    </div>
   );
 }

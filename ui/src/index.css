@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* A window with little height: a phone on its side, or one zoomed in. */
+@custom-variant low (@media (max-height: 600px));
+
 /* Frink Studio theme.
  *
  * Every colour is declared exactly once on `:root`, and the dark theme is

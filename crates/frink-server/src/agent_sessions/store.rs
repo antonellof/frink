@@ -115,6 +115,15 @@ pub(super) fn save(dir: &Path, about: &About) -> io::Result<()> {
 
 /// Writes a file whole or not at all, readable by the user alone.
 pub(super) fn write_private(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    write(dir, name, contents, 0o600)
+}
+
+/// The same for a program.
+pub(super) fn write_program(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    write(dir, name, contents, 0o700)
+}
+
+fn write(dir: &Path, name: &str, contents: &[u8], mode: u32) -> io::Result<()> {
     let part = dir.join(format!("{name}.part"));
     match std::fs::remove_file(&part) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -123,7 +132,7 @@ pub(super) fn write_private(dir: &Path, name: &str, contents: &[u8]) -> io::Resu
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
-        .mode(0o600)
+        .mode(mode)
         .open(&part)?;
     file.write_all(contents)?;
     std::fs::rename(part, dir.join(name))

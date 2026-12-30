@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::history::History;
+use super::mcp::Door;
 use super::store::{self, About};
 
 /// Why something was not done, for the page.
@@ -57,6 +58,9 @@ pub(super) struct Session {
     /// The way to the program, while one runs. Whoever starts one, ends one
     /// or deletes the session holds this meanwhile.
     pub run: tokio::sync::Mutex<Option<mpsc::Sender<Command>>>,
+    /// The way to it from the route of [`super::mcp`], for one that asks
+    /// there.
+    door: Mutex<Option<Arc<Door>>>,
 }
 
 fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,6 +81,7 @@ impl Session {
             }),
             gone: watch::Sender::new(false),
             run: tokio::sync::Mutex::new(None),
+            door: Mutex::new(None),
         })
     }
 
@@ -89,6 +94,14 @@ impl Session {
         let mut about = hold(&self.about);
         about.resume = Some(resume);
         store::save(&self.dir, &about)
+    }
+
+    pub(super) fn door(&self) -> Option<Arc<Door>> {
+        hold(&self.door).clone()
+    }
+
+    pub(super) fn set_door(&self, door: Option<Door>) {
+        *hold(&self.door) = door.map(Arc::new);
     }
 
     pub(super) fn state(&self) -> AgentState {
