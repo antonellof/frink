@@ -25,7 +25,7 @@ pub(super) fn estimate_gemma4_params(engine: &Gemma4Engine) -> u64 {
     for (il, &ffn) in hp.ffn_dims.iter().enumerate() {
         let hd = hp.head_dim(il) as u64;
         let nh = hp.n_heads as u64;
-        let nkv = hp.n_kv_heads as u64;
+        let nkv = hp.kv_heads(il) as u64;
         n += nh * hd * h; // q
         if hp.has_kv(il) {
             n += 2 * nkv * hd * h; // k, v

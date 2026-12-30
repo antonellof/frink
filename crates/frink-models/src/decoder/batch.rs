@@ -642,6 +642,12 @@ impl Decoder {
                                 window,
                                 self.metal_layer_rope(l),
                             ) {
+                                let ranges = rows.metal_ranges(metal_kvs[l].seq_len, window);
+                                let attention = if rows.non_causal() {
+                                    frink_metal::attn::BatchAttention::Visible(&ranges)
+                                } else {
+                                    frink_metal::attn::BatchAttention::Causal
+                                };
                                 let prefill_res = {
                                     frink_metal::attn::launch_prefill_attn_block(
                                         &q_batch,
@@ -655,7 +661,7 @@ impl Decoder {
                                         rows.metal_positions(),
                                         self.config.attn_logit_softcap,
                                         window,
-                                        rows.metal_attention(),
+                                        attention,
                                         false,
                                     )
                                     .map(

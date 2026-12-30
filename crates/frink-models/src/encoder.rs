@@ -220,10 +220,21 @@ pub trait TextEncoder: Sync {
         self.encode(tokens, None)
     }
 
+    /// What the graph does to each row after pooling it: nothing, unless
+    /// the checkpoint has dense modules (`build_dense_out`).
+    fn after_pooling(&self, pooled: Vec<f32>) -> Vec<f32> {
+        pooled
+    }
+
+    /// `hidden` pooled as `ty` says, and through [`Self::after_pooling`].
+    fn pool(&self, hidden: &[f32], ty: PoolingType) -> Result<Vec<f32>, EncodeError> {
+        Ok(self.after_pooling(pool(hidden, self.n_embd(), ty)?))
+    }
+
     /// [`Self::encode_tokens`] followed by the checkpoint's own pooling.
     /// Not L2-normalized — see [`crate::pooling::pool`].
     fn embed_tokens(&self, tokens: &[u32]) -> Result<Vec<f32>, EncodeError> {
         let hidden = self.encode_tokens(tokens)?;
-        Ok(pool(&hidden, self.n_embd(), self.pooling_type())?)
+        self.pool(&hidden, self.pooling_type())
     }
 }

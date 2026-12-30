@@ -88,6 +88,7 @@ use crate::config::ModelConfig;
 use crate::norm::NormOp;
 
 pub(crate) use attn_block::KvStep;
+pub(crate) use embd_rows::symmetric_keys;
 pub use embd_rows::{EmbdPositions, EmbeddingRowSpec, RowAttention, RowLayout};
 pub use greedy_steps::{GreedyRun, StepFailed};
 pub use kv_window::{KvWindowPolicy, KV_WINDOW_ENV};

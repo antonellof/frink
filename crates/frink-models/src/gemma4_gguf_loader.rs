@@ -12,6 +12,7 @@ use crate::gemma4_engine::{
 };
 use crate::loader::LoadError;
 use crate::loader::{load_f32_vec, load_weight_matrix};
+use frink_core::weight_matrix::WeightMatrix;
 
 fn meta_u64(file: &impl TensorSource, key: &str) -> Result<u64, LoadError> {
     file.metadata_u64(key)
@@ -106,15 +107,34 @@ pub(crate) fn read_layer_hparams(
         ffn_dims
     };
     let n_heads = meta_u64(file, &p("attention.head_count"))? as usize;
-    let n_kv_heads = file
-        .metadata_u64(&p("attention.head_count_kv"))
-        .map_or(n_heads, |n| n as usize);
+    // One number, or one for each block (`get_key_or_arr`).
+    let kv_heads_key = p("attention.head_count_kv");
+    let n_kv_heads = match meta_usize_array(file, &kv_heads_key) {
+        None if file.metadata(&kv_heads_key).is_none() => vec![n_heads; n_layer],
+        Some(one) if one.len() == 1 => vec![one[0]; n_layer],
+        Some(each) if each.len() == block_count => each[..n_layer].to_vec(),
+        _ => {
+            return Err(LoadError::MissingHparam(format!(
+                "{kv_heads_key}: expected one number or one for each of {block_count} blocks"
+            )))
+        }
+    };
     let head_dim_full = meta_u64(file, &p("attention.key_length"))? as usize;
     let head_dim_swa = file
         .metadata_u64(&p("attention.key_length_swa"))
         .unwrap_or(head_dim_full as u64) as usize;
     let sliding_window = meta_u64(file, &p("attention.sliding_window"))? as usize;
-    let is_swa = meta_bool_array(file, &p("attention.sliding_window_pattern"), n_layer)?;
+    let pattern_key = p("attention.sliding_window_pattern");
+    let is_swa = match crate::swa_layers::pattern_key_read(&arch) {
+        crate::swa_layers::PatternKeyRead::ArrayThenScalar => {
+            let trunk = crate::mtp_blocks::trunk_layers(file, &arch, block_count)?;
+            let seeded = crate::capability::default_swa_layout(&arch);
+            let layers =
+                crate::swa_layers::read_swa_layers(file, &arch, &pattern_key, &trunk, seeded)?;
+            (0..n_layer).map(|il| layers.slides(il)).collect()
+        }
+        _ => meta_bool_array(file, &pattern_key, n_layer)?,
+    };
     let shared_kv = file
         .metadata_u64(&p("attention.shared_kv_layers"))
         .unwrap_or(0) as usize;
@@ -293,6 +313,89 @@ pub(crate) fn load_layer(
         per_layer_post_norm: per_layer_post_norm.map(Into::into),
         out_scale,
     })
+}
+
+/// `attention.value_length` and its `_swa` twin, where the file has them,
+/// are the key lengths: `lines` throw otherwise.
+pub(crate) fn equal_head_widths(
+    file: &impl TensorSource,
+    hp: &Gemma4Hparams,
+    lines: &str,
+) -> Result<(), LoadError> {
+    for (value, head) in [
+        ("attention.value_length", hp.head_dim_full),
+        ("attention.value_length_swa", hp.head_dim_swa),
+    ] {
+        let width = file.metadata_u64(&format!("{}.{value}", hp.arch));
+        if width.is_some_and(|v| v as usize != head) {
+            return Err(LoadError::UnsupportedFeature(
+                hp.arch.clone(),
+                format!("{value} is not the key length {head}, which {lines} require"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn fits(
+    arch: &str,
+    name: &str,
+    m: &WeightMatrix,
+    rows: usize,
+    cols: usize,
+) -> Result<(), LoadError> {
+    if (m.rows(), m.cols()) == (rows, cols) {
+        return Ok(());
+    }
+    Err(LoadError::UnsupportedFeature(
+        arch.into(),
+        format!(
+            "{name} is {} by {}, and the file's keys make it {rows} by {cols}",
+            m.rows(),
+            m.cols()
+        ),
+    ))
+}
+
+/// What the graphs beside Gemma 4's own create REQUIRED in every layer and
+/// [`load_layer`] does not ask for: the output scale, K and V where the
+/// layer has its `own_kv` (and none where it has not), and the shapes.
+pub(crate) fn check_layer(
+    hp: &Gemma4Hparams,
+    il: usize,
+    layer: &Gemma4LayerWeights,
+    own_kv: bool,
+) -> Result<(), LoadError> {
+    let refused = |why: String| LoadError::UnsupportedFeature(hp.arch.clone(), why);
+    let name = |part: &str| format!("blk.{il}.{part}.weight");
+    if layer.out_scale.is_none() {
+        return Err(refused(format!("{} is absent", name("layer_output_scale"))));
+    }
+    let (n, heads, ffn) = (hp.hidden_dim, hp.n_heads * hp.head_dim(il), hp.ffn_dim(il));
+    match (&layer.attn.k_proj, &layer.attn.v_proj) {
+        (Some(k), Some(v)) if own_kv => {
+            let width = hp.kv_heads(il) * hp.head_dim(il);
+            fits(&hp.arch, &name("attn_k"), k, width, n)?;
+            fits(&hp.arch, &name("attn_v"), v, width, n)?;
+        }
+        (None, None) if !own_kv => {}
+        _ if own_kv => return Err(refused(format!("{} is absent", name("attn_v")))),
+        _ => {
+            return Err(refused(format!(
+                "blk.{il} has a K or V of its own, which llama.cpp never reads"
+            )))
+        }
+    }
+    for (part, m, rows, cols) in [
+        ("attn_q", &layer.attn.q_proj, heads, n),
+        ("attn_output", &layer.attn.o_proj, n, heads),
+        ("ffn_gate", &layer.ffn_gate, ffn, n),
+        ("ffn_up", &layer.ffn_up, ffn, n),
+        ("ffn_down", &layer.ffn_down, n, ffn),
+    ] {
+        fits(&hp.arch, &name(part), m, rows, cols)?;
+    }
+    Ok(())
 }
 
 /// Stops a MoE Gemma-4 checkpoint with an error that says what it is.

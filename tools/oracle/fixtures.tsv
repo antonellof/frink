@@ -147,9 +147,22 @@ gemma3_text_tiny                         match                        make_gemma
 gemma4_assistant_masked_tiny             both-fail                    make_gemma4_assistant_fixture.py OUT --masked  # refusal evidence: gemma4-assistant.cpp:39-40 create the masked embedding without a shape, and no file with it loads
 gemma4_assistant_tiny                    both-fail                    make_gemma4_assistant_fixture.py OUT  # a drafter, not a decoder, which libllama will not run without its target either: tests/gemma4_assistant_graphs.rs holds it to libllama through tools/oracle/mtp_reference.cpp
 gemma4_kv_as_v_tiny                      match                        make_gemma4_fixture.py OUT --no-full-attn-v
+gemma4_kv_heads_tiny                     match                        make_gemma4_fixture.py OUT --kv-heads-full 2
 gemma4_norope_freqs_tiny                 both-fail                    make_gemma4_fixture.py OUT --no-rope-freqs  # refusal evidence: gemma4.cpp:73,101-104 create rope_freqs.weight REQUIRED on the first full-attention layer; frink rotated without it (#729)
 gemma4_partial_rope_tiny                match                        make_gemma4_fixture.py OUT --rope-dim 4
 gemma4_tiny                              match                        make_gemma4_fixture.py OUT
+gemma_embedding2_cls_tiny                refused                      make_gemma_embedding2_fixture.py OUT --cls
+gemma_embedding2_last_tiny               refused                      make_gemma_embedding2_fixture.py OUT --last
+gemma_embedding2_mean_tiny               refused                      make_gemma_embedding2_fixture.py OUT
+gemma_embedding2_none_tiny               refused                      make_gemma_embedding2_fixture.py OUT --none
+gemma_embedding2_q8_tiny                 refused                      make_gemma_embedding2_fixture.py OUT --q8
+gemma_embedding_cls_tiny                 refused                      make_gemma_embedding_fixture.py OUT --cls
+gemma_embedding_dense2_tiny              refused                      make_gemma_embedding_fixture.py OUT --dense-only-2
+gemma_embedding_dense_tiny               refused                      make_gemma_embedding_fixture.py OUT --dense
+gemma_embedding_last_tiny                refused                      make_gemma_embedding_fixture.py OUT --last
+gemma_embedding_mean_tiny                refused                      make_gemma_embedding_fixture.py OUT
+gemma_embedding_none_tiny                refused                      make_gemma_embedding_fixture.py OUT --none
+gemma_embedding_q8_tiny                  refused                      make_gemma_embedding_fixture.py OUT --q8
 gemma_kv_q8_tiny                         match                        make_kv_q8_fixture.py OUT --gemma  # 96-wide heads and a Q the graph scales itself (#970); held at q8_0 bit for bit by tests/q8_0_host_kv_exact.rs
 gemma_tiny                               match                        make_gemma_fixture.py OUT
 glm4_mrope_tiny                          refused                      make_glm4_fixture.py OUT --mrope

@@ -78,7 +78,7 @@
 //       "tokenized <N> cases".
 //
 //   llama_logits --embed <model.gguf> <text>
-//       Prints n_embd floats, one per line, un-normalized, and prints
+//       Prints n_embd_out floats, one per line, un-normalized, and prints
 //       the token ids llama.cpp used to stderr.
 //
 // Exit codes: 0 ok, 1 failed, 2 bad arguments or a malformed case file,
@@ -856,7 +856,9 @@ static int cmd_embed(const char * model_path, const char * text) {
             fprintf(stderr, "no embeddings returned (pooling_type %d)\n", (int) pooling);
             rc = 1;
         } else {
-            const int32_t n_embd = llama_model_n_embd(model);
+            // The answer's width, which a projection after the last norm
+            // makes another than the model's.
+            const int32_t n_embd = llama_model_n_embd_out(model);
             fprintf(stderr, "pooling_type %d, n_tokens %d, ids:", (int) pooling, (int) n_tokens);
             for (int32_t i = 0; i < n_tokens; i++) {
                 fprintf(stderr, " %d", (int) toks[i]);

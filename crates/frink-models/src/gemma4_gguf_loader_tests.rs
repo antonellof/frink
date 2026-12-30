@@ -183,7 +183,7 @@ fn an_absent_key_reads_llama_cpps_default() {
     let absent = ["gemma4.rope.freq_base", "gemma4.attention.head_count_kv"];
     let whole = [("dimension_count", 16), ("dimension_count_swa", 8)];
     let hp = hparams_without(&absent, &whole).expect("hparams");
-    assert_eq!((hp.rope_theta, hp.n_kv_heads), (10_000.0, 4));
+    assert_eq!((hp.rope_theta, hp.kv_heads(4)), (10_000.0, 4));
 }
 
 /// #635: the RoPE widths as llama.cpp's `load_hparams` reads them.

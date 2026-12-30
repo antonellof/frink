@@ -24,7 +24,7 @@ are declared on; see [CLI.md](CLI.md#server-flags).
 
 | Variable | Purpose |
 |---|---|
-| `FRINK_MODEL_PATH` | GGUF path, a Hugging Face directory of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, or a Kimi dir; same as `-m`. An embedding model (a WordPiece encoder, `llama-embed`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
+| `FRINK_MODEL_PATH` | GGUF path, a Hugging Face directory of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, or a Kimi dir; same as `-m`. An embedding model (a WordPiece encoder, `llama-embed`, `gemma-embedding`, `gemma-embedding2`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
 | `FRINK_EMBEDDING_MODEL_PATH` | An embedding model served alongside a generative model in one process. Wins over an active one |
 | `FRINK_MODEL_DIR` | Extra directory `GET /admin/models` scans, `POST /admin/download` writes into and `POST /admin/models/delete` deletes from. Default: the directory holding `FRINK_MODEL_PATH`; with neither, downloads are refused (`412`) |
 | `FRINK_MMPROJ_PATH` | The multimodal projector for the model, what `-mm` / `--mmproj` sets. For the startup model; `/admin/models/load` names its own. Checked at startup and refused by name where it cannot serve ([API.md](API.md#image-input)) |
