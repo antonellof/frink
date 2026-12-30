@@ -5,6 +5,7 @@ import { Notice } from "@/components/ui/feedback";
 import { layerRow, summary, type Activity, type Span } from "@/lib/experts";
 import type { ExpertsFeed, FeedState } from "@/lib/experts-feed";
 import { fmtInt } from "@/lib/format";
+import { useMedia } from "@/lib/use-experts";
 import { cn } from "@/lib/utils";
 import { ExpertsGrid } from "./grid";
 import { ExpertsPlaces } from "./places";
@@ -111,11 +112,15 @@ function Fact({ name, className, children }: { name: string; className?: string;
 
 function Legend({ streamed }: { streamed: boolean }) {
   const mark = "inline-block size-3 shrink-0";
+  // The grid lights nothing then.
+  const calm = useMedia("(prefers-reduced-motion: reduce)");
   return (
     <ul aria-label="Legend" className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted [&_li]:flex [&_li]:items-center [&_li]:gap-1.5">
-      <li>
-        <span className={cn(mark, "bg-live")} /> in use now
-      </li>
+      {calm ? null : (
+        <li>
+          <span className={cn(mark, "bg-live")} /> in use now
+        </li>
+      )}
       <li>
         <span className={cn(mark, "bg-fg/13")} />
         <span className={cn(mark, "-ml-1 bg-fg/40")} />

@@ -69,6 +69,8 @@ Good to know:
 
 - The counts are the whole server's. Two answers at once are counted together.
 - A drafted token that was then rejected counts too: its experts did the work.
+- An answer the server takes from its response cache lights nothing: the model did not
+  run.
 - What was used while nobody was looking may be missing from "since the model was
   loaded"; the panel says when it is.
 - Nothing here says what an expert is good at.

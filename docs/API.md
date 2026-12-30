@@ -669,7 +669,8 @@ moved:
 changed.
 
 - The counts are the whole server's. Requests that run at once are counted
-  together, and a drafted token that is thrown away counts too.
+  together, and a drafted token that is thrown away counts too. An answer from
+  the response cache counts nothing: the model did not run.
 - Watching changes no token, and neither what the expert store evicts nor
   where experts are placed.
 - `partial` is set once some choices went uncounted. The paths that route a
