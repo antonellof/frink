@@ -28,6 +28,8 @@ fn run_never_samples_a_suppressed_token() {
         }
         cmd.env("FRINK_QUIET", "1")
             .args(["--allow-multiple-instances", "-dev", "none", "--no-cnv"])
+            // As the golden is written.
+            .arg("--special")
             .args(["-m", &format!("{TESTS}/fixtures/llama_suppress_tiny.gguf")])
             .args(["-p", spec["prompt"].as_str().unwrap(), "--temp", "0"])
             .args(["-n", &spec["n_predict"].to_string()])

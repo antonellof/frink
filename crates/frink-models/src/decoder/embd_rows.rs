@@ -326,8 +326,8 @@ impl Decoder {
         }
         Err(format!(
             "model `{}` decodes no embedding rows: image input is held to libmtmd for the \
-             Qwen-VL text towers (qwen2vl, qwen3vl), gemma3, mistral3, llama, qwen2, qwen3 and \
-             muse-glimmer only (docs/plans/multimodal.md)",
+             Qwen-VL text towers (qwen2vl, qwen3vl, qwen3vlmoe), gemma3, mistral3, llama, \
+             qwen2, qwen3 and muse-glimmer only (docs/plans/multimodal.md)",
             c.name
         ))
     }

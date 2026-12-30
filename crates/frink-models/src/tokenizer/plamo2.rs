@@ -202,6 +202,11 @@ impl GgufPlamo2Tokenizer {
         })
     }
 
+    /// See [`crate::GgufTokenizer::control_tokens`].
+    pub fn control_tokens(&self) -> super::HiddenTokens {
+        self.special_tokens.control_tokens()
+    }
+
     pub fn vocab_size(&self) -> usize {
         self.vocab.len()
     }

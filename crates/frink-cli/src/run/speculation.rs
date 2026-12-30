@@ -198,7 +198,8 @@ impl Answer<'_> {
 
         let mut stdout = io::stdout().lock();
         let decode_t = Instant::now();
-        let mut text = TextOut::new(tokenizer, &[]);
+        let mut text = TextOut::new(tokenizer, &[], args.special_text());
+        let mut end = None;
         let result = frink_models::speculative::speculative_decode_drawn(
             target,
             tokens,
@@ -210,13 +211,14 @@ impl Answer<'_> {
                     return Ok(Drawn::Ended(None));
                 };
                 if !args.ignore_eos && stop_tokens.contains(next) {
-                    return Ok(Drawn::Ended(Some(next)));
+                    end = Some(next);
+                    return Ok(Drawn::Ended(end));
                 }
                 let _ = print_piece(&mut stdout, &text.push(next).0)?;
                 Ok(Drawn::Live(next))
             },
         )?;
-        let _ = print_piece(&mut stdout, &text.finish())?;
+        let _ = print_piece(&mut stdout, &text.finish(end))?;
         let emitted = result.tokens_generated;
         let decode_secs = decode_t.elapsed().as_secs_f64();
         writeln!(stdout)?;

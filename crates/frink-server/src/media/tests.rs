@@ -424,6 +424,15 @@ mod served {
         images: &["tall", "small"],
     };
 
+    /// Three images through the Qwen3-VL merger and the routed
+    /// `qwen3vlmoe` text tower, the last two with nothing between them.
+    const QWEN3VLMOE: Case = Case {
+        golden: "qwen3vlmoe_three_b5",
+        text: "qwen3vlmoe_sections",
+        mmproj: "qwen3vl_mmproj",
+        images: &["tall", "large", "small"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -640,6 +649,15 @@ mod served {
         every_route_answers_libmtmds_tokens(MINICPMV).await;
     }
 
+    /// Three images through a routed text tower and the three routes.
+    ///
+    /// Sabotage: the deepstack rule dropped from `qwen3vlmoe`'s row
+    /// (`mrope::MROPE_READERS`); red.
+    #[tokio::test]
+    async fn qwen3vlmoe_images_reach_libmtmds_tokens_through_every_chat_route() {
+        every_route_answers_libmtmds_tokens(QWEN3VLMOE).await;
+    }
+
     /// An image's rows are counted before the encoder runs: a deployment
     /// whose context they fill refuses the request in `media::chunks`,
     /// with the refusal any prompt too long gets, rather than encoding
@@ -784,6 +802,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_minicpmv_images_reach_libmtmds_tokens_through_every_chat_route() {
         on_metal(MINICPMV).await;
+    }
+
+    /// [`qwen3vlmoe_images_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal, whose layers route there.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_qwen3vlmoe_images_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(QWEN3VLMOE).await;
     }
 
     /// Switches the Metal decode on, or says there is no GPU to.

@@ -622,7 +622,11 @@ pub async fn completions(
         truncate_prompt_tokens,
         token_mask,
         cache_salt,
-    } = req.unimplemented.params(call.attribution.priority_cap)?;
+    } = req
+        .unimplemented
+        .params(call.attribution.priority_cap, defaults.request)?;
+    let control_text =
+        crate::control_text::ControlText::raw(keep_special_tokens).resolved(active.generative()?);
     let params = GenerationParams {
         cache_salt,
         // Also on when `best_of` is ranking, because the score IS the
@@ -665,6 +669,7 @@ pub async fn completions(
             "/v1/completions",
         )?,
         keep_special_tokens,
+        control_text: control_text.clone(),
         truncate_prompt_tokens,
         token_mask,
         // This endpoint returns the text verbatim and never splits a
@@ -727,6 +732,15 @@ pub async fn completions(
     // id rather than its text (`crate::logprobs::piece_renderer`).
     let decode_piece =
         crate::logprobs::piece_renderer(req.unimplemented.tokens_as_ids(), &decode_any);
+    // A token of the ANSWER, drawn or an alternative, has the text it has
+    // in `text`, as in llama-server (`populate_token_probs`). The prompt's
+    // keep theirs: `echo` returns the prompt as it was sent.
+    let decode_written = |id: usize| match control_text.hides(id) {
+        true => String::new(),
+        false => decode_any(id),
+    };
+    let answer_piece =
+        crate::logprobs::piece_renderer(req.unimplemented.tokens_as_ids(), &decode_written);
     // The winners, in descending score, when `best_of` generated more
     // than the caller asked back (`crate::best_of`). A no-op when it
     // did not, so the ordinary path keeps generation order.
@@ -766,8 +780,9 @@ pub async fn completions(
                     &logprobs,
                     n_logprobs,
                     decode_piece.as_ref(),
+                    answer_piece.as_ref(),
                 ),
-                None => crate::logprobs::render(&logprobs, n_logprobs, decode_piece.as_ref()),
+                None => crate::logprobs::render(&logprobs, n_logprobs, answer_piece.as_ref()),
             };
             let text = match echoed {
                 Some(prefix) => format!("{prefix}{text}"),

@@ -346,14 +346,15 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
     //    NEOX band for band (`frink_models::mrope`), which
     //    `tests/qwen35_graphs.rs` pins against libllama with the
     //    sections in the file.
-    //  * `qwen2vl`, `qwen3vl` -- `llama_model_rope_type` answers
-    //    `MROPE` and `IMROPE` (`llama-model.cpp:4070-4082` at
+    //  * `qwen2vl`, `qwen3vl`, `qwen3vlmoe` -- `llama_model_rope_type`
+    //    answers `MROPE` and, for the last two, `IMROPE` (`llama-model.cpp:4070-4082` at
     //    `752103e9`) unconditionally. On text positions that is NEOX
     //    with the bands ggml gives the fourth position stream left at
     //    position 0, which frink folds into the per-band divisors
     //    (`frink_models::mrope::MropeRotation::text_divisors`);
-    //    `tests/qwen2vl_graphs.rs` and `tests/qwen3vl_graphs.rs` pin it
-    //    against libllama with and without such a band.
+    //    `tests/qwen2vl_graphs.rs`, `tests/qwen3vl_graphs.rs` and
+    //    `tests/qwen3vlmoe_graphs.rs` pin it against libllama with and
+    //    without such a band.
     const DECLARED: &[&str] = &[
         "phi4",
         "granite-moe",
@@ -364,6 +365,7 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
         "qwen35moe",
         "qwen2vl",
         "qwen3vl",
+        "qwen3vlmoe",
     ];
     let mut undeclared = Vec::new();
     for p in architecture_catalog() {

@@ -21,7 +21,7 @@
 //! to libmtmd's image embeddings. Every other projector type is refused
 //! by name ([`projector`]). [`decode`] tokenizes a prompt around an
 //! image, with the text [`markers`] gives each projector, and decodes it
-//! through the `qwen2vl`, `qwen3vl`, `gemma3`, `mistral3`, `llama`,
+//! through the `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `gemma3`, `mistral3`, `llama`,
 //! `qwen2`, `qwen3` or `muse-glimmer` text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found

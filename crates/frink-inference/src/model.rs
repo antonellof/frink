@@ -10,7 +10,7 @@ use std::path::Path;
 use frink_gguf::ShardedGguf;
 use frink_models::chat_prompt::ChatPrompt;
 use frink_models::expert_fit::{expert_budget, Beside, Weights};
-use frink_models::text_loop::{Ended, TextLoop};
+use frink_models::text_loop::{Ended, SpecialText, TextLoop};
 use frink_models::tokenizer::{
     prepend_bos, should_add_bos_token, SpecialTokens, StopTokens, SuppressedTokens,
 };
@@ -331,6 +331,7 @@ impl Model {
             tokenizer: &self.tokenizer,
             stop_tokens: &self.stop_tokens,
             stop_strings: &options.stop,
+            special: SpecialText::Written,
         }
         .run(
             logits,

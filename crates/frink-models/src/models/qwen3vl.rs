@@ -47,19 +47,40 @@ use super::ModelDef;
 use crate::arch::{ArchProfile, DecoderFamily, QkNormStyle};
 
 fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<String> {
-    if let Some(r) = super::qwen2vl::whole_head_rotates(file, arch, "qwen3vl.cpp:73") {
-        return Some(r);
-    }
+    super::qwen2vl::whole_head_rotates(file, arch, "qwen3vl.cpp:73")
+        .or_else(|| deepstack_past_the_layers(file, arch, n_layers, "qwen3vl.cpp:150-154"))
+        .or_else(|| {
+            head_off_the_vocabulary(
+                file,
+                "qwen3vl.cpp:173-185 puts -inf logits in front of a narrower head (the Qwen3-TTS \
+                 codec and forced-aligner heads, not a text model) and :27-29 throws on a wider \
+                 one",
+            )
+        })
+}
+
+/// `n_deepstack_layers` at least the layer count, which `add` (the
+/// upstream lines of the deepstack add) cannot run. `qwen3vlmoe` too.
+pub(super) fn deepstack_past_the_layers(
+    file: &dyn TensorSource,
+    arch: &str,
+    n_layers: usize,
+    add: &str,
+) -> Option<String> {
     let key = format!("{arch}.n_deepstack_layers");
-    if let Some(n_ds) = file.metadata_u64(&key) {
-        if n_ds >= n_layers as u64 {
-            return Some(format!(
-                "`{key}` is {n_ds} for {n_layers} layers: qwen3vl.cpp:150-154 adds a deepstack \
-                 slice after the last layer too, where the rows are already cut to the outputs, \
-                 and ggml_add aborts (ggml_can_repeat) on a prompt of more than one token"
-            ));
-        }
-    }
+    let n_ds = file.metadata_u64(&key)?;
+    (n_ds >= n_layers as u64).then(|| {
+        format!(
+            "`{key}` is {n_ds} for {n_layers} layers: {add} adds a deepstack slice after the last \
+             layer too, where the rows are already cut to the outputs, and ggml_add aborts \
+             (ggml_can_repeat) on a prompt of more than one token"
+        )
+    })
+}
+
+/// An `output.weight` whose rows are not the vocabulary's; `upstream` says
+/// what llama.cpp does with one.
+pub(super) fn head_off_the_vocabulary(file: &dyn TensorSource, upstream: &str) -> Option<String> {
     let n_vocab = match file.metadata("tokenizer.ggml.tokens") {
         Some(GgufValue::Array(tokens)) => tokens.len() as u64,
         _ => return None,
@@ -68,11 +89,7 @@ fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<S
         .find_tensor("output.weight")
         .and_then(|t| t.shape.get(1).copied())?;
     (rows != n_vocab).then(|| {
-        format!(
-            "`output.weight` has {rows} rows for a vocabulary of {n_vocab}: qwen3vl.cpp:173-185 \
-             puts -inf logits in front of a narrower head (the Qwen3-TTS codec and \
-             forced-aligner heads, not a text model) and :27-29 throws on a wider one"
-        )
+        format!("`output.weight` has {rows} rows for a vocabulary of {n_vocab}: {upstream}")
     })
 }
 

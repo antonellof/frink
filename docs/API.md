@@ -121,7 +121,7 @@ carries no keys decodes greedily.
 | `allowed_token_ids`, `bad_words` | All three generation wires, masked before the draw, also under a grammar. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
 | `echo` | On `/v1/completions`, prompt and completion come back as one `text`; with `logprobs` the arrays cover both, and after truncation it echoes the kept tokens. With `logprobs` it needs what `prompt_logprobs` needs, and is a **501** where that is. On `/v1/chat/completions`, `/v1/responses` and `/v1/messages` it is llama.cpp's field for a continued message: a stream sends that message too (see `continue_final_message`), and it changes nothing else. llama-server drops it on `/v1/messages`. **501** on `/completion` |
 | `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` (on `/completion`, the returned `prompt`) see the truncated prompt. Below 1 is a **400** |
-| `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. A single-token `stop` string still stops before the token |
+| `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. On `/v1/completions`, `/completion` and `/infill` it also writes the control tokens inside the answer ([Special tokens in the text](#special-tokens-in-the-text)). Absent, the server's `--special`. A single-token `stop` string still stops before the token |
 | `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged, and so is an answer that reports no tokens |
 | `use_beam_search`, `prompt_embeds` | 501 naming the field on all three generation wires. `use_beam_search: false` is served |
 | `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400. 501 on the Inkling format (see [Reasoning content](#reasoning-content)) |
@@ -908,6 +908,32 @@ Momentary pressure is a `503` with `Retry-After`, counted separately in
 `/metrics`. Every `503` carries `Retry-After: 1` unless the handler set
 its own.
 
+## Special tokens in the text
+
+On `/v1/completions`, `/completion` and `/infill` a token the vocabulary
+types `CONTROL` or `UNKNOWN` has no text in the answer, as in
+llama-server: a model that writes `<think>` as a control token answers
+without it. `--special` ([CLI.md](CLI.md#sampling-defaults)) or
+`skip_special_tokens: false` writes it. A `USER_DEFINED` token is always
+written. A hidden token still counts in `usage`, and a grammar still
+reads it.
+
+In `logprobs` a hidden token of the answer is `""`, drawn or an
+alternative, as in llama-server. `top_logprobs` on `/v1/completions` is
+keyed by text, so of several hidden alternatives only the likeliest is
+there; `return_tokens_as_token_ids` names each. The tokens of an echoed
+prompt, and `prompt_logprobs`, keep their text.
+
+The chat routes write every special token, because the reasoning and
+tool-call parsers find their markers in the text. llama-server writes
+only those the chat format names (`preserved_tokens`), so another control
+token inside a chat answer is in `content` here and not there. Its
+`logprobs` alternatives are `""` for every such token; here they have
+their text.
+
+A Kimi K3 directory is the exception: its tokenizer has no text for any
+special token, whatever is asked.
+
 ## Stop sequences
 
 A stop sequence is matched at two levels:
@@ -918,6 +944,10 @@ A stop sequence is matched at two levels:
 2. Text level. Everything else is matched on emitted text. Only an
    actual partial match is withheld, and it is released when the answer
    ends if the match never completes.
+
+A token hidden from the text ([above](#special-tokens-in-the-text)) is
+still matched at the token level. llama-server matches text only, so
+there a stop string that is a hidden token never stops.
 
 A partial match never reaches the wire. On the OpenAI routes a stop
 string reports `finish_reason: "stop"` and is trimmed from the answer.

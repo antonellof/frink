@@ -52,7 +52,7 @@ pub use eog::eog_token_ids;
 pub use fim::FimTokens;
 pub use plamo2::GgufPlamo2Tokenizer;
 use scored_vocab::ScoredVocab;
-pub use special::SpecialTokens;
+pub use special::{HiddenTokens, SpecialTokens};
 pub(crate) use special::{SpecialKind, SpecialTokenTable, TextOrSpecial};
 pub use suppress::SuppressedTokens;
 pub use unigram::GgufUnigramTokenizer;
@@ -505,6 +505,11 @@ impl GgufBpeTokenizer {
         })
     }
 
+    /// See [`crate::GgufTokenizer::control_tokens`].
+    pub fn control_tokens(&self) -> HiddenTokens {
+        self.special_tokens.control_tokens()
+    }
+
     pub fn vocab_size(&self) -> usize {
         self.id_to_token.len()
     }
@@ -889,6 +894,11 @@ impl GgufSpmTokenizer {
             prepend_scheme,
             rendering,
         })
+    }
+
+    /// See [`crate::GgufTokenizer::control_tokens`].
+    pub fn control_tokens(&self) -> HiddenTokens {
+        self.special_tokens.control_tokens()
     }
 
     pub fn vocab_size(&self) -> usize {

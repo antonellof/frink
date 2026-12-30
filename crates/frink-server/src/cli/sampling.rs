@@ -227,6 +227,12 @@ pub struct SamplingFlags {
     #[arg(long = "ignore-eos")]
     ignore_eos: bool,
 
+    /// Write special tokens, llama.cpp's `-sp`: control tokens on a raw
+    /// completion, and on every route the token that ends the answer. A
+    /// request's `skip_special_tokens` wins.
+    #[arg(long = "special", visible_alias = "sp")]
+    special: bool,
+
     /// A default logit bias, llama.cpp's `-l` / `--logit-bias
     /// TOKEN_ID(+/-)BIAS`. Repeatable. A request that carries
     /// `logit_bias` replaces the whole list, as upstream.
@@ -306,6 +312,7 @@ impl SamplingFlags {
             adaptive_decay: _,
             seed,
             ignore_eos,
+            special,
             logit_bias,
             grammar,
             grammar_file,
@@ -389,6 +396,9 @@ impl SamplingFlags {
         }
         if *ignore_eos {
             d.ignore_eos = Some(true);
+        }
+        if *special {
+            d.special = Some(true);
         }
         if !logit_bias.is_empty() {
             d.logit_bias = Some(logit_bias.clone());
@@ -519,6 +529,7 @@ mod tests {
             "-s",
             "42",
             "--ignore-eos",
+            "--special",
             "-l",
             "15043+1",
             "--logit-bias",
@@ -533,6 +544,7 @@ mod tests {
             SamplingDefaults {
                 seed: Some(42),
                 ignore_eos: Some(true),
+                special: Some(true),
                 logit_bias: Some(vec!["15043+1".to_string(), "2-inf".to_string()]),
                 json_schema: Some(r#"{"type": "boolean"}"#.to_string()),
                 ..SamplingDefaults::default()

@@ -40,6 +40,7 @@ The word `run` can be left out. The guide is [In the terminal](../guide/terminal
 |---|---|---|
 | `-n`, `--n-predict` N | The most tokens to generate. `-1` is no limit | 128 |
 | `--ignore-eos` | Goes on after the model wants to stop | |
+| `-sp`, `--special` | Prints control tokens, and the one that ends the answer | |
 | `-j`, `--json-schema` SCHEMA | Holds the answer to a JSON schema | |
 | `-jf`, `--json-schema-file` FILE | Reads the schema from a file | |
 | `--grammar` TEXT | Holds the answer to a GBNF grammar | |

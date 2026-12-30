@@ -198,7 +198,7 @@ fn an_encode_that_ends_early_gives_the_queue_slot_back() {
 #[tokio::test]
 async fn every_golden_is_answered_by_the_batch_scheduler() {
     for case in [
-        ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV,
+        ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV, QWEN3VLMOE,
     ] {
         for chunk in [3, 7, 512] {
             every_route_of(batched_app(case, chunk), case).await;
@@ -219,7 +219,7 @@ async fn on_metal_every_golden_is_answered_by_the_batch_scheduler() {
     }
     let before = frink_metal::metal_encode_stats().dispatches;
     for case in [
-        ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV,
+        ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV, QWEN3VLMOE,
     ] {
         for chunk in [3, 7, 512] {
             every_route_of(batched_app(case, chunk), case).await;

@@ -157,6 +157,8 @@ mod decodes {
             "--repeat-penalty",
             "1.0",
             "--ignore-eos",
+            // The golden's ids are compared by their text.
+            "--special",
             "-n",
             &n,
         ]);
@@ -209,6 +211,21 @@ mod decodes {
             "qwen3vl_mmproj",
             "qwen3vl_sections",
             "large",
+        );
+    }
+
+    /// The routed text tower behind the same projector: one image, and
+    /// three with the last two side by side.
+    #[test]
+    fn qwen3vlmoe_through_the_cli() {
+        let mmproj = "qwen3vl_mmproj";
+        check("qwen3vlmoe_large", mmproj, "qwen3vlmoe_text", "large");
+        check_images(
+            "qwen3vlmoe_three_b5",
+            mmproj,
+            "qwen3vlmoe_sections",
+            &["tall", "large", "small"],
+            None,
         );
     }
 
