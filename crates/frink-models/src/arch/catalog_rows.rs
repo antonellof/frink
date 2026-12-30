@@ -38,17 +38,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
         },
         PerHead,
     ),
-    ArchProfile::new(
-        "gemma4-assistant",
-        TextGeneration,
-        GemmaFamily,
-        KvIswa,
-        Neox,
-        ArchPath::DedicatedOnly {
-            reason: "use load_gemma4_engine_from_path / ServedEngine::Gemma4",
-        },
-        PerHead,
-    ),
     // Phi-4 GGUFs share the phi3 fused-QKV / fused gate+up graph
     // (PhiFamily). Many community checkpoints still tag `phi3`; admit
     // `phi4` the same way so either string can load. Receipts / head-dim
@@ -630,8 +619,15 @@ pub(super) const ROWS: &[ArchProfile] = &[
     // they need is an audio OUTPUT path, not a decoder arm.
     ArchProfile::deferred("pockettts", DeferredAudio, "text-to-speech; deferred"),
     ArchProfile::deferred("qwen3tts", DeferredAudio, "text-to-speech; deferred"),
-    // Two draft heads, run by `crate::eagle3` and `crate::dflash` behind
-    // `-md`; on its own neither has a target to read.
+    // Three draft heads, run by `crate::eagle3`, `crate::dflash` and
+    // `crate::models::gemma4_assistant` behind `-md`; on its own none has a
+    // target to read.
+    ArchProfile::deferred(
+        "gemma4-assistant",
+        EnumOnly,
+        "Gemma 4's drafter; not a standalone decoder target (pass it as -md with \
+             its target and --spec-type draft-mtp)",
+    ),
     ArchProfile::deferred(
         "eagle3",
         EnumOnly,

@@ -132,7 +132,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `minicpm3` | TextGeneration | Mla | KvMla | dedicated |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `gemma4` | TextGeneration | GemmaFamily | KvIswa | dedicated |
-| `gemma4-assistant` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `phi4` | TextGeneration | PhiFamily | KvGqa | generic-gqa |
 | `minimax-m3` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `deepseek2` | TextGeneration | Mla | KvMla | dedicated |
@@ -205,6 +204,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `wavtokenizer-dec` | DeferredAudio | StandardGqa | None | deferred |
 | `pockettts` | DeferredAudio | StandardGqa | None | deferred |
 | `qwen3tts` | DeferredAudio | StandardGqa | None | deferred |
+| `gemma4-assistant` | EnumOnly | StandardGqa | None | deferred |
 | `eagle3` | EnumOnly | StandardGqa | None | deferred |
 | `dflash` | EnumOnly | StandardGqa | None | deferred |
 | `clip` | EnumOnly | StandardGqa | None | deferred |

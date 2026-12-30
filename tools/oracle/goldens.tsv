@@ -332,6 +332,7 @@ fixtures/eagle3/eagle3_draft.txt eagle3 $F/dflash_target_tiny.gguf $F/eagle3_dra
 fixtures/eagle3/eagle3_own_draft.txt eagle3 $F/dflash_target_tiny.gguf $F/eagle3_own_draft_tiny.gguf 3 6 @GRAPH
 fixtures/eagle3/eagle3_residual_draft.txt eagle3 $F/dflash_target_tiny.gguf $F/eagle3_residual_draft_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/cohere2moe_mtp.txt mtp $F/cohere2moe_mtp_tiny.gguf 3 6 @GRAPH
+fixtures/mtp/gemma4_assistant.txt mtp MTP_ASSISTANT=$F/gemma4_assistant_tiny.gguf $F/gemma4_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/glm4moe_mtp.txt mtp $F/glm4moe_mtp_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/mellum_mtp.txt mtp $F/mellum_mtp_tiny.gguf 3 6 @GRAPH
 fixtures/mtp/qwen35_mtp.txt mtp $F/qwen35_mtp_tiny.gguf 3 6 @GRAPH

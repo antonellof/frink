@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/gemma4_assistant_masked_tiny.gguf
+config: REFUSED: architecture 'gemma4-assistant' requires unimplemented feature: architecture deferred from Frink text-generation scope: Gemma 4's drafter; not a standalone decoder target (pass it as -md with its target and --spec-type draft-mtp)

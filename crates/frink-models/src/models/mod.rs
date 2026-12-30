@@ -44,6 +44,7 @@ pub mod flint;
 pub mod gemma;
 pub mod gemma2;
 pub mod gemma3;
+pub mod gemma4_assistant;
 pub mod glm4;
 pub mod glm4moe;
 pub mod glm5_next;

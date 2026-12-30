@@ -231,6 +231,20 @@ fn a_kv_layer_without_attn_v_stays_on_the_host() {
     assert!(!e.metal_stacks_cover());
 }
 
+/// A target whose K/V stays on the device is refused with every drafter,
+/// and one the stacks do not hold is not: it runs on the host body.
+#[test]
+#[ignore = "needs Metal"]
+fn a_target_on_metal_is_not_drafted_for() {
+    use crate::models::gemma4_assistant::Gemma4Assistant;
+    let chosen = |e: &Gemma4Engine| Gemma4Assistant::chosen(&Default::default(), None, e);
+    let mut e = fixture();
+    let refused = chosen(&e).err().expect("refused");
+    assert!(refused.contains("on Metal is not drafted for"), "{refused}");
+    e.weights.layers[1].attn.v_proj = None;
+    assert!(chosen(&e).expect("on the host").is_none());
+}
+
 #[test]
 #[ignore = "needs Metal"]
 fn metal_decode_matches_the_host_body_across_the_window() {

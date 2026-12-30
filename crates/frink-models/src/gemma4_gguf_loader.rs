@@ -71,11 +71,22 @@ pub fn read_gemma4_hparams(file: &impl TensorSource) -> Result<Gemma4Hparams, Lo
     if !GEMMA4_ARCHES.contains(&arch.as_str()) {
         return Err(LoadError::UnsupportedArchitecture(arch));
     }
-    let p = |suffix: &str| format!("{arch}.{suffix}");
+    let block_count = meta_u64(file, &format!("{arch}.block_count"))? as usize;
     // The trunk: `block_count` minus the NextN/MTP blocks llama.cpp
     // never runs, decided once for every loader in `crate::mtp_blocks`.
-    let block_count = meta_u64(file, &p("block_count"))? as usize;
     let n_layer = crate::mtp_blocks::trunk_layers(file, &arch, block_count)?.n_layers;
+    read_layer_hparams(file, arch, n_layer, block_count)
+}
+
+/// The keys the drafter's file has too, for `n_layer` of its
+/// `block_count` blocks.
+pub(crate) fn read_layer_hparams(
+    file: &impl TensorSource,
+    arch: String,
+    n_layer: usize,
+    block_count: usize,
+) -> Result<Gemma4Hparams, LoadError> {
+    let p = |suffix: &str| format!("{arch}.{suffix}");
     // The common loader's expert asserts (`crate::expert_counts`, #655);
     // a MoE file that passes them is refused per layer below.
     crate::expert_counts::read_expert_counts(file, &arch, block_count)?;
@@ -97,7 +108,7 @@ pub fn read_gemma4_hparams(file: &impl TensorSource) -> Result<Gemma4Hparams, Lo
     let n_heads = meta_u64(file, &p("attention.head_count"))? as usize;
     let n_kv_heads = file
         .metadata_u64(&p("attention.head_count_kv"))
-        .unwrap_or(1) as usize;
+        .map_or(n_heads, |n| n as usize);
     let head_dim_full = meta_u64(file, &p("attention.key_length"))? as usize;
     let head_dim_swa = file
         .metadata_u64(&p("attention.key_length_swa"))
@@ -129,7 +140,7 @@ pub fn read_gemma4_hparams(file: &impl TensorSource) -> Result<Gemma4Hparams, Lo
     {
         return Err(LoadError::UnsupportedFeature(arch, why));
     }
-    let rope_theta = meta_f32(file, &p("rope.freq_base"), 1_000_000.0);
+    let rope_theta = meta_f32(file, &p("rope.freq_base"), 10_000.0);
     let rope_theta_swa = meta_f32(file, &p("rope.freq_base_swa"), 10_000.0);
     Ok(Gemma4Hparams {
         arch,
@@ -209,7 +220,7 @@ fn read_rot_dims(
     Ok((full, swa))
 }
 
-fn load_layer(
+pub(crate) fn load_layer(
     file: &impl TensorSource,
     hp: &Gemma4Hparams,
     il: usize,
@@ -348,11 +359,47 @@ fn refuse_moe_layer(
 }
 
 /// The llama.cpp lines that create `rope_freqs.weight` REQUIRED on the
-/// first full-attention layer of `arch` (one of [`GEMMA4_ARCHES`]).
+/// first full-attention layer of `arch` (one of [`GEMMA4_ARCHES`] or their
+/// drafter).
 fn rope_freqs_lines(arch: &str) -> &'static str {
     match arch {
         "gemma4-assistant" => "gemma4-assistant.cpp:45,67-69",
         _ => "gemma4.cpp:73,101-104",
+    }
+}
+
+/// `rope_freqs.weight`, what the full layers' RoPE divides by.
+pub(crate) fn load_rope_freqs(
+    file: &impl TensorSource,
+    hp: &Gemma4Hparams,
+) -> Result<Option<Vec<f32>>, LoadError> {
+    // `gemma4.cpp:73,101-104` and `gemma4-assistant.cpp:45,67-69`
+    // create it with flag `0` on the first full-attention layer, so a
+    // file with one and no `rope_freqs.weight` is refused (#729).
+    let lines = rope_freqs_lines(&hp.arch);
+    let first_full = hp.is_swa.iter().position(|&s| !s);
+    if let Some(why) =
+        crate::required_tensors::missing_first_full_rope_freqs(file, first_full, lines)
+    {
+        return Err(LoadError::UnsupportedFeature(hp.arch.clone(), why));
+    }
+    if file.find_tensor("rope_freqs.weight").is_some() {
+        let f = load_f32_vec(file, "rope_freqs.weight")?;
+        // `load_arch_tensors` creates it `{n_embd_head/2}` on the full
+        // layers; ggml reads its first `n_rot/2` bands.
+        if hp.is_swa.iter().any(|&s| !s) && f.len() != hp.head_dim_full / 2 {
+            return Err(LoadError::UnsupportedFeature(
+                hp.arch.clone(),
+                format!(
+                    "rope_freqs.weight has {} entries, llama.cpp requires head_dim_full/2 = {}",
+                    f.len(),
+                    hp.head_dim_full / 2
+                ),
+            ));
+        }
+        Ok(Some(f))
+    } else {
+        Ok(None)
     }
 }
 
@@ -378,34 +425,7 @@ pub fn load_gemma4_engine(file: &impl TensorSource) -> Result<Gemma4Engine, Load
     } else {
         (None, None, None)
     };
-    // `gemma4.cpp:73,101-104` and `gemma4-assistant.cpp:45,67-69`
-    // create it with flag `0` on the first full-attention layer, so a
-    // file with one and no `rope_freqs.weight` is refused (#729).
-    let lines = rope_freqs_lines(&hp.arch);
-    let first_full = hp.is_swa.iter().position(|&s| !s);
-    if let Some(why) =
-        crate::required_tensors::missing_first_full_rope_freqs(file, first_full, lines)
-    {
-        return Err(LoadError::UnsupportedFeature(hp.arch.clone(), why));
-    }
-    let rope_freqs = if file.find_tensor("rope_freqs.weight").is_some() {
-        let f = load_f32_vec(file, "rope_freqs.weight")?;
-        // `load_arch_tensors` creates it `{n_embd_head/2}` on the full
-        // layers; ggml reads its first `n_rot/2` bands.
-        if hp.is_swa.iter().any(|&s| !s) && f.len() != hp.head_dim_full / 2 {
-            return Err(LoadError::UnsupportedFeature(
-                hp.arch.clone(),
-                format!(
-                    "rope_freqs.weight has {} entries, llama.cpp requires head_dim_full/2 = {}",
-                    f.len(),
-                    hp.head_dim_full / 2
-                ),
-            ));
-        }
-        Some(f)
-    } else {
-        None
-    };
+    let rope_freqs = load_rope_freqs(file, &hp)?;
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
         layers.push(load_layer(file, &hp, il)?);

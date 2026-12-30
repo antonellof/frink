@@ -2,6 +2,7 @@
 // `crates/frink-models/tests/mtp_graphs.rs` holds frink to.
 //
 //   mtp_ref <model.gguf> <n_max> <rounds> <tok0> <tok1> ...
+//   MTP_ASSISTANT=<draft.gguf> mtp_ref <target.gguf> <n_max> <rounds> ...
 //
 // The loop is `common_speculative_impl_draft_mtp` with one head, written
 // out against the public API so every step frink mirrors is visible here:
@@ -13,6 +14,11 @@
 //      own likeliest token beside its own row, `n_max` times (`draft()`);
 //   4. the drafted cells leave the head's KV, the target decodes
 //      `[anchor, drafts...]`, and step 2 runs over the committed prefix.
+//
+// With MTP_ASSISTANT the head is a file of its own that reads the target's
+// KV and has none (`gemma4-assistant`, `is_mem_shared`): steps 2 and 4 of
+// the head fall away, and every drafted token is decoded at the anchor's
+// position. `gemma4_assistant_graphs.rs` replays those.
 //
 // Round r commits the first `r % (n_max + 1)` drafts whatever the target
 // thinks of them: random weights agree on nothing, and every length has to
@@ -32,9 +38,10 @@
 #include <cstring>
 #include <vector>
 
-static llama_context * make_ctx(llama_model * model, llama_context_type type) {
+static llama_context * make_ctx(llama_model * model, llama_context_type type, llama_context * other) {
     llama_context_params cp = llama_context_default_params();
     cp.ctx_type = type;
+    cp.ctx_other = other;
     cp.n_ctx = 128;
     cp.n_batch = 128;
     cp.n_ubatch = 128;
@@ -85,8 +92,12 @@ int main(int argc, char ** argv) {
     mp.load_mtp = true;
     llama_model * model = llama_model_load_from_file(argv[1], mp);
     if (!model) return 1;
-    llama_context * ctx_t = make_ctx(model, LLAMA_CONTEXT_TYPE_DEFAULT);
-    llama_context * ctx_d = make_ctx(model, LLAMA_CONTEXT_TYPE_MTP);
+    const char * assistant = getenv("MTP_ASSISTANT");
+    const bool shared = assistant != nullptr;
+    llama_model * head = shared ? llama_model_load_from_file(assistant, mp) : model;
+    if (!head) return 1;
+    llama_context * ctx_t = make_ctx(model, LLAMA_CONTEXT_TYPE_DEFAULT, nullptr);
+    llama_context * ctx_d = make_ctx(head, LLAMA_CONTEXT_TYPE_MTP, shared ? ctx_t : nullptr);
     if (!ctx_t || !ctx_d) return 1;
     llama_set_embeddings_nextn(ctx_t, true, false);
     llama_set_embeddings_nextn(ctx_d, true, true);
@@ -111,6 +122,7 @@ int main(int argc, char ** argv) {
     const std::vector<float> zeros(n_embd, 0.0f);
     // The head over the committed tokens from `from` on.
     auto follow = [&](size_t from) {
+        if (shared) return;
         llama_memory_seq_rm(llama_get_memory(ctx_d), 0, (llama_pos) from, -1);
         llama_batch_ext_clear(bd);
         for (size_t i = from; i < committed.size(); ++i) {
@@ -131,7 +143,7 @@ int main(int argc, char ** argv) {
         llama_token token = anchor;
         for (int i = 0; i < n_max; ++i) {
             llama_batch_ext_clear(bd);
-            add(bd, token, (llama_pos) pos0 + i, h.data(), n_embd);
+            add(bd, token, (llama_pos) (shared ? pos0 : pos0 + i), h.data(), n_embd);
             decode(ctx_d, bd, "draft");
             const float * logits = llama_get_logits_ith(ctx_d, 0);
             token = argmax(logits, n_vocab);
@@ -157,6 +169,7 @@ int main(int argc, char ** argv) {
     llama_batch_ext_free(bd);
     llama_free(ctx_d);
     llama_free(ctx_t);
+    if (shared) llama_model_free(head);
     llama_model_free(model);
     llama_backend_free();
     return 0;
