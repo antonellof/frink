@@ -66,8 +66,8 @@ pub struct ModelEntry {
     /// count of every tensor in the header.
     pub param_count: Option<u64>,
     pub state: ModelState,
-    /// Why the last load attempt failed. `null` unless `state` is
-    /// [`ModelState::Error`].
+    /// Why the last load attempt failed, or which files are missing.
+    /// `null` unless `state` is [`ModelState::Error`].
     pub error: Option<String>,
     /// Bytes actually resident for this model. `null` for anything not
     /// loaded, and `null` for a loaded model whose footprint the server
@@ -78,6 +78,9 @@ pub struct ModelEntry {
     /// Where it was downloaded from. `null` for a file that lies in the
     /// model directory by itself, which says nothing of its origin.
     pub source: Option<HubSource>,
+    /// A split model some of whose files are not there: its `state` is
+    /// [`ModelState::Error`], and it can be deleted and not loaded.
+    pub incomplete: bool,
 }
 
 /// A model on the Hub: its repo, and the path there of its file or of its
@@ -483,6 +486,7 @@ mod tests {
             error: None,
             resident_bytes: None,
             source: None,
+            incomplete: false,
         };
         let json: serde_json::Value = serde_json::to_value(&entry).unwrap();
         for key in [

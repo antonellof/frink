@@ -150,3 +150,36 @@ fn only_the_model_directorys_own_files_can_go() {
         assert!(why.contains("by hand"), "{why}");
     }
 }
+
+/// A download stopped half way: one file, and pieces of the others. It is
+/// listed with the reason, not loaded, and deleted with its pieces.
+#[tokio::test]
+async fn an_incomplete_split_model_is_refused_a_load_and_leaves_nothing_behind() {
+    let dir = TempDir::new("del-incomplete");
+    let first = dir.0.join("big-00001-of-00003.gguf");
+    let mut bytes = model(&first);
+    for no in 2..=3 {
+        let piece = dir.0.join(format!("big-{no:05}-of-00003.gguf.part"));
+        std::fs::write(piece, b"half").unwrap();
+        bytes += 4;
+    }
+    let other = dir.0.join("big-00002-of-00004.gguf.part");
+    std::fs::write(&other, b"another model's").unwrap();
+
+    let state = server(&dir, None);
+    let entry = discover(std::slice::from_ref(&dir.0)).remove(0);
+    let refusal = super::super::incomplete_refusal(&entry).unwrap();
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+
+    let (status, body) = ask(&state, &entry.id, &first).await;
+    assert_eq!(
+        (status, &body["freed_bytes"]),
+        (200, &bytes.into()),
+        "{body}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(left, [other]);
+}
