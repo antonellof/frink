@@ -58,7 +58,7 @@ using namespace metal;
 // ..+4`), and every token of the batch stepped in order inside the
 // kernel:
 //
-//   S[j] *= exp(g_t)
+//   S[j] *= exp(g_t)      (`g` a head's, or one a column of `S`)
 //   d     = beta_t (v_t[j] - S[j] . k_t)
 //   S[j] += d k_t
 //   out_t[j] = (S[j] . q_t) / sqrt(S)
@@ -95,7 +95,8 @@ kernel void gdn_seq_rows(
     // span: total rows, the floats between consecutive rows of q, k and
     // v (0: each packed at its own width; a batch of `[q | k | v]` rows
     // passes its convolution width and binds the three at their
-    // offsets), unused, unused.
+    // offsets), whether `g` is `[rows][n_v][S]` rather than
+    // `[rows][n_v]`, unused.
     const uint n_k = dims.x;
     const uint n_v = dims.y;
     const uint S   = dims.z;
@@ -115,6 +116,7 @@ kernel void gdn_seq_rows(
     const uint val_row = n_v * S;
     const uint qk_stride = (span.y == 0u) ? key_row : span.y;
     const uint v_stride = (span.y == 0u) ? val_row : span.y;
+    const bool per_channel = span.z != 0u;
     const float scale = 1.0f / sqrt(float(S));
 
     device float4* row = (device float4*)(state + (size_t)h * S * S + (size_t)j * S);
@@ -126,9 +128,10 @@ kernel void gdn_seq_rows(
     device const float* qp = q + kh * S;
     device const float* vp = v + h * S + j;
     device float* op = out + h * S + j;
+    device const float* gp = per_channel ? g + h * S : g + h;
 
     for (uint t = 0; t < rows; ++t) {
-        const float decay = exp(g[t * n_v + h]);
+        const float decay = per_channel ? 0.0f : exp(gp[0]);
         const float b = beta[t * n_v + h];
         float4 kt[NV];
         float4 qt[NV];
@@ -136,7 +139,7 @@ kernel void gdn_seq_rows(
         for (short e = 0; e < NV; ++e) {
             kt[e] = ((device const float4*)kp)[e * LPR + c];
             qt[e] = ((device const float4*)qp)[e * LPR + c];
-            ls[e] *= decay;
+            ls[e] *= per_channel ? exp(((device const float4*)gp)[e * LPR + c]) : float4(decay);
             sk4 += ls[e] * kt[e];
         }
         float sk = (sk4.x + sk4.y) + (sk4.z + sk4.w);
@@ -160,6 +163,7 @@ kernel void gdn_seq_rows(
         qp += qk_stride;
         vp += v_stride;
         op += val_row;
+        gp += per_channel ? val_row : n_v;
     }
     for (short e = 0; e < NV; ++e) {
         row[e * LPR + c] = ls[e];
@@ -183,11 +187,23 @@ GDN_SEQ_ROWS(8, 4)
 /// float offset into it, and the floats between consecutive rows, `0`
 /// for each packed at its own width (`n_k_heads * head_dim` for Q and
 /// K, `n_v_heads * head_dim` for V).
+/// `decay` says what `g` holds beside them.
 pub struct ChunkInputs<'a> {
     pub q: (&'a ProtocolObject<dyn MTLBuffer>, usize),
     pub k: (&'a ProtocolObject<dyn MTLBuffer>, usize),
     pub v: (&'a ProtocolObject<dyn MTLBuffer>, usize),
     pub row_stride: usize,
+    pub decay: Decay,
+}
+
+/// What the log decay `g` is one value of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decay {
+    /// A value head: `[rows][n_v_heads]`.
+    PerHead,
+    /// A key channel of a value head, a column of its state:
+    /// `[rows][n_v_heads][head_dim]`.
+    PerChannel,
 }
 
 /// Every chunk of `rows` tokens through the delta rule, encoded into
@@ -253,7 +269,12 @@ pub fn encode_delta_chunk(
             },
         ];
         encoder.setBytes_length_atIndex(NonNull::new(dims.as_mut_ptr() as *mut _).unwrap(), 16, 7);
-        let mut span: [u32; 4] = [rows as u32, inputs.row_stride as u32, 0, 0];
+        let mut span: [u32; 4] = [
+            rows as u32,
+            inputs.row_stride as u32,
+            u32::from(inputs.decay == Decay::PerChannel),
+            0,
+        ];
         encoder.setBytes_length_atIndex(NonNull::new(span.as_mut_ptr() as *mut _).unwrap(), 16, 8);
     }
     crate::dispatch::dispatch_counted(
@@ -361,6 +382,7 @@ pub unsafe fn launch_delta_chunk(
             k: (&k_buf, 0),
             v: (&v_buf, 0),
             row_stride: 0,
+            decay: Decay::PerHead,
         },
         &g_buf,
         &beta_buf,

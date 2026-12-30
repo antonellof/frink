@@ -177,7 +177,7 @@ fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
     });
     if few {
         MatPath::FewRow { rt }
-    } else if rows >= GEMM_ROWS_MIN && cols >= 32 {
+    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && cols.is_multiple_of(32) {
         MatPath::Gemm
     } else {
         MatPath::PerRow
@@ -211,6 +211,14 @@ pub(crate) fn id_path(cols: usize, op: IdOp) -> IdPath {
     } else {
         IdPath::PerSlot
     }
+}
+
+/// Whether `rows` activation rows over each matrix of a plane of `kind`,
+/// `cols` wide, are the GEMM's, for a product that runs through the routed
+/// kernels because its matrices lie in one plane. Those have no few-row
+/// form: what the GEMM does not take goes slot by slot, in f32 too.
+pub(crate) fn plane_takes_gemm(kind: &str, cols: usize, rows: usize) -> bool {
+    path_for(kind, cols, rows, true) == MatPath::Gemm
 }
 
 /// The kernel a batch of `rows` takes through `l`, whose weights are

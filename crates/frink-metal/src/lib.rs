@@ -23,6 +23,10 @@ pub mod gpu;
 #[cfg(feature = "metal")]
 pub mod hadamard;
 
+/// The blocks of positions a sparse attention keeps, scored and chosen.
+#[cfg(feature = "metal")]
+mod block_index;
+
 /// Copies between host slices and buffers, and what binding an argument
 /// may assume.
 #[cfg(feature = "metal")]
@@ -251,6 +255,12 @@ pub mod inkling;
 /// wait a batch (#1086).
 #[cfg(feature = "metal")]
 pub mod qwen4exp;
+
+/// GLM-5.3-Flash whole on the device: the residual streams, the delta
+/// attention and the latent attention over chosen blocks in one command
+/// buffer and one wait a batch (#1100).
+#[cfg(feature = "metal")]
+pub mod glm5_next;
 
 #[cfg(feature = "metal")]
 #[doc(hidden)]

@@ -23,8 +23,10 @@
 #![cfg(feature = "metal")]
 
 mod common;
-use common::engine_golden::{greedy, long_prompt, read_golden, worst_rows, STEPS};
-use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
+use common::engine_golden::{
+    cut, forced, greedy, long_prompt, median_row, read_golden, worst_rows, STEPS,
+};
+use common::{argmax, pin_backend, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Engine, Qwen4expEngine};
@@ -60,42 +62,6 @@ fn load(name: &str) -> Qwen4expEngine {
     assert_eq!(engine.device_refusal(), None, "{name}");
     assert!(engine.new_state().on_device(), "{name}");
     engine
-}
-
-/// `prompt` in batches of at most `rows`.
-fn cut(prompt: &[usize], rows: usize) -> Vec<usize> {
-    prompt.chunks(rows).map(<[usize]>::len).collect()
-}
-
-/// The rows of `tokens` fed after `prompt`, whichever ones the engine
-/// would have chosen.
-fn forced(
-    engine: &Qwen4expEngine,
-    state: &mut <Qwen4expEngine as Engine>::State,
-    prompt: &[usize],
-    batches: &[usize],
-    tokens: &[usize],
-) -> Vec<Vec<f32>> {
-    let (mut at, mut last) = (0, Vec::new());
-    for &b in batches {
-        last = engine.prefill(&prompt[at..at + b], at, state);
-        at += b;
-    }
-    let mut rows = vec![last];
-    for (i, &t) in tokens[..tokens.len() - 1].iter().enumerate() {
-        rows.push(engine.forward_token(t, prompt.len() + i, state));
-    }
-    rows
-}
-
-/// The median over the steps of each row's distance. The largest is one
-/// step where a rounding chose another block.
-fn median_row(got: &[Vec<f32>], want: &[Vec<f32>], what: &str) -> f32 {
-    let mut each: Vec<f32> = got.iter().zip(want).map(|(a, b)| worst_vs(a, b)).collect();
-    each.sort_by(f32::total_cmp);
-    let (median, worst) = (each[each.len() / 2], each[each.len() - 1]);
-    eprintln!("{what}: |delta logit| median {median:e}, worst {worst:e}");
-    median
 }
 
 /// llama.cpp's tokens and, within `tol`, its logits.
