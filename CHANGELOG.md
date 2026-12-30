@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-30
+
 ### Added
 
 - Images for Qwen4 with its mmproj (`--mmproj`, `--image`, and the server's
