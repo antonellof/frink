@@ -168,6 +168,9 @@ string. A string the pin does not name is refused as unknown.
 `fish_s2_spkenc`, `sensenova_u1`, `cohere2v`,
 `muse-spark-audio`, `chatterbox`, `chatterbox_spkenc`, `inkling2v`.
 
+`dots3note_v` and `dots3note_a` are the images and audio of dots3-note, whose
+text model runs (#1152, [`mla-dsa.md`](mla-dsa.md)).
+
 Within a `qwen2vl_merger` file, what upstream's Qwen2-VL graph never
 reads, or reads for a variant not built, is refused by name rather
 than ignored: `clip.vision.n_wa_pattern` above 0 (upstream's input

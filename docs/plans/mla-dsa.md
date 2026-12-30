@@ -128,6 +128,15 @@ prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
 
+**Where dots3-note's 3.6e-4 comes from**: the f16 rows, and it is one step of the
+32. Against libllama's Metal, over prompts of 30, 60, 120, 230 and 460 tokens,
+the worst step is 6.7e-5, 1.1e-3, 1.7e-5, 3.6e-4 and 2.9e-4 off and the median
+one 2e-6 to 3e-5, with the same tokens. How the prompt is cut (1, 2, 4, 5, 7 or 8)
+changes nothing, on either side. libllama's CPU parts from its own Metal by
+1.1e-3 and 3.6e-4 at the same steps of the 60 and the 230 token prompts, and with
+f32 rows and no flash attention by at most 1.5e-5 at any of the five. A tolerance of 1e-3
+would therefore not hold at every length.
+
 **Ties.** `glm_dsa_tiny` keeps 64 positions, and 3 of its 974 choices from 230
 tokens tie at a score of exactly 0 on the cut. There libllama's CPU, its Metal
 and frink each keep others
@@ -146,6 +155,14 @@ and frink each keep others
 - dots3-note with YaRN; without a key of its window layers or `exp_probs_b`; with
   a layer that has both a window and an indexer, or neither; or with a
   `rope.dimension_count_swa` or `attention.key_length_swa` other than its
-  tensors'. Its images and audio (`dots3note_v`, `dots3note_a`).
+  tensors'.
+- Images and audio on dots3-note, which are a gap: see below.
 - On the command line and the server: `--lora`, drafts, `--mmproj`, a `q8_0`
   cache or K and V of two types, and RoPE overrides. One request at a time.
+
+**Gap: images and audio on dots3-note.** llama.cpp runs both at the pin and
+frink neither (#1152). Images (`dots3note_v`) go through `dots_ocr`'s graph, with
+routed feed-forwards in some of its blocks (`tools/mtmd/models/dotsocr.cpp`,
+`build_moe_ffn` in `mtmd-graph.cpp`); frink has no `dots_ocr` either. Audio
+(`dots3note_a`) has a graph and a preprocessor of its own
+(`tools/mtmd/models/dots3note.cpp`, `mtmd-audio.cpp`).
