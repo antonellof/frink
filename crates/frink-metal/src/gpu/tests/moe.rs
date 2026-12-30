@@ -510,7 +510,7 @@ fn gpu_map0_tiles_match_the_host_twin() {
     encode_moe_mm_id_map0(
         &encoder,
         device,
-        &ids_buf,
+        IdsBinding::whole(&ids_buf),
         &tpe_buf,
         &hids_buf,
         n_experts as u32,

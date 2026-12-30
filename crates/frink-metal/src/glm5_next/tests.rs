@@ -477,8 +477,10 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
                 enc,
                 dev,
                 &l,
-                &i,
-                &w,
+                crate::gpu::Routes {
+                    ids: crate::moe_ids::IdsBinding::whole(&i),
+                    weights: At::of(&w),
+                },
                 n,
                 k,
                 tokens,

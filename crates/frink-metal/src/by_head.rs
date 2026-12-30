@@ -98,7 +98,7 @@ pub(crate) fn encode_by_head(
     let slots = IdSlots {
         n_tokens: n,
         top_k: w.heads,
-        ids: s.ids,
+        ids: crate::moe_ids::IdsBinding::whole(s.ids),
         tiles: s.tiles,
         lists: s.lists,
     };

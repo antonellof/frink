@@ -108,6 +108,7 @@ mod readers;
 pub use readers::{expert_readers_from_env, DEFAULT_EXPERT_READERS, MAX_EXPERT_READERS};
 use readers::{PendingRead, Priority, ReadPool};
 mod prefetch;
+mod run_ahead;
 use prefetch::InFlight;
 pub use prefetch::{gate_ahead_from_env, Prefetch};
 mod range_file;
@@ -798,3 +799,6 @@ mod async_tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod run_ahead_tests;

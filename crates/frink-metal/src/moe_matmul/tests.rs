@@ -123,7 +123,7 @@ fn run(l: &Layer, plane: Plane, path: IdPath, x: &[f32], ids: &[i32], top_k: usi
     let slots = IdSlots {
         n_tokens,
         top_k,
-        ids: &ids_buf,
+        ids: IdsBinding::whole(&ids_buf),
         tiles: &tiles,
         lists: &lists,
     };

@@ -121,13 +121,17 @@ impl PrefillMoeMetal<'_> {
     /// `true` when every piece this layer needs has a Metal kernel and
     /// the shapes are inside the routing kernels' limits.
     pub fn is_supported(&self) -> bool {
+        // One map0 thread a plane entry, in one threadgroup
+        // (llama.cpp asserts the same: `ne02 <= max threads`). For
+        // a slab plane that is the slot count, so a slab of more
+        // than 1024 slots keeps the stack off.
+        self.packed.n_experts <= 1024 && self.is_supported_listed()
+    }
+
+    /// [`Self::is_supported`] where the host writes the GEMMs' lists.
+    pub(crate) fn is_supported_listed(&self) -> bool {
         self.top_k > 0
             && moe_mm_id_map0_fn(self.top_k).is_some()
-            // One map0 thread a plane entry, in one threadgroup
-            // (llama.cpp asserts the same: `ne02 <= max threads`). For
-            // a slab plane that is the slot count, so a slab of more
-            // than 1024 slots keeps the stack off.
-            && self.packed.n_experts <= 1024
             && self.router_w.len() == self.n_router_experts() * self.packed.hidden_rows
             && moe_packed_mul_mv_id_supported(
                 self.packed.gate_kind,
@@ -157,8 +161,7 @@ impl PrefillMoeMetal<'_> {
                 // gpt-oss's expert biases are indexed by the ids the
                 // kernels see, which here are slots, not experts.
                 Some(map) => {
-                    self.oai.is_none()
-                        && map.iter().all(|&s| (s as usize) < self.packed.n_experts)
+                    self.oai.is_none() && map.iter().all(|&s| (s as usize) < self.packed.n_experts)
                 }
             }
     }
@@ -412,7 +415,7 @@ pub(crate) fn encode_moe_down_id(
 
 /// Prefill map0 on the host: each plane entry's slots, in order (llama
 /// `kernel_mul_mm_id_map0`).
-pub(super) fn moe_mm_id_map0(
+pub(crate) fn moe_mm_id_map0(
     ids: &[i32],
     n_tokens: usize,
     top_k: usize,
@@ -429,7 +432,7 @@ pub(super) fn moe_mm_id_map0(
 
 /// Writes [`moe_mm_id_map0`]'s lists as the GEMM reads them: the tile
 /// descriptors, and `n_tokens` slots an expert.
-pub(super) fn write_mm_id_map0(
+pub(crate) fn write_mm_id_map0(
     tpe: &ProtocolObject<dyn MTLBuffer>,
     lists: &ProtocolObject<dyn MTLBuffer>,
     per_expert: &[Vec<i32>],
@@ -459,26 +462,28 @@ pub(super) fn write_mm_id_map0(
     }
 }
 
-/// Reused MoE prefill scratch (avoids alloc+wait tax every layer).
+/// Reused MoE prefill scratch (avoids alloc+wait tax every layer). A clone
+/// is the same buffers.
+#[derive(Clone)]
 pub(crate) struct MoePrefillScratch {
     n_slots: usize,
     ffn: usize,
     hidden: usize,
     n_tokens: usize,
     n_experts: usize,
-    pub(super) act: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) act: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) gate: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) up: Retained<ProtocolObject<dyn MTLBuffer>>,
-    pub(super) expert_out: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) expert_out: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) out: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU map0: the `mul_mm_id` tile descriptors ([`mm_id_tiles`]).
-    pub(super) mm_id_tpe: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) mm_id_tpe: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU map0: slot ids `[n_experts, n_tokens]`.
-    pub(super) mm_id_ids: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) mm_id_ids: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// f16 activations for `mul_mm_id_f16` (size ≥ `n_slots * ffn`).
     pub(super) half_in: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU router: logits `[n_tokens, n_experts]`.
-    pub(super) router_logits: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) router_logits: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU routing: expert ids `[n_tokens, top_k]`.
     pub(super) route_ids: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// GPU routing: combine weights `[n_tokens, top_k]`.
