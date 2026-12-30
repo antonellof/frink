@@ -265,6 +265,13 @@ pub mod glm5_next;
 #[cfg(feature = "metal")]
 #[doc(hidden)]
 pub use gpu::f32_tiles::tiles_as_f32;
+/// For tests that hold a GEMM's rounding to libllama's: whether this
+/// process multiplies on the GPU's tensor units, whose rounding is another.
+#[cfg(feature = "metal")]
+#[doc(hidden)]
+pub fn gemm_on_tensor_units() -> bool {
+    tensor_mm::has_tensor()
+}
 
 /// Argument binding for the model runs' own kernels.
 #[cfg(feature = "metal")]

@@ -91,6 +91,22 @@ The last column is the same run with that rounding alone taken out
 (`frink_metal::tiles_as_f32`, for tests): the narrow batches' distance, so
 nothing else about a wide batch differs.
 
+The table is the M5's tensor units. On its simdgroup arm, which older chips
+run (`FRINK_METAL_TENSOR=0`, `GGML_METAL_TENSOR_DISABLE`), both round
+otherwise. Median, worst, others:
+
+| Fixture | libllama Metal | frink Metal |
+|---|---|---|
+| `glm5_next_long` | 0.045, 4.2, 1 | 0.045, 4.2, 1 |
+| `glm5_next_open_long` | 0.029, 6.7, 2 | 0.028, 6.7, 2 |
+| `glm5_next_dense_long` | 0.012, 1.0, 0 | 0.020, 1.0, 1 |
+| `glm5_next_long_cut` | 0.036, 4.2, 1 | 0.037, 4.2, 1 |
+
+The one choice libllama keeps and frink does not is a tie. At position 240 of
+the dense fixture, layer 5 keeps block 6 over block 40 by 0.060 on libllama's
+CPU, by 0.0021 on its Metal (0.0007 with its flash attention), and loses it by
+0.0021 here. With f32 tiles frink keeps it by 0.066.
+
 ## How it is held
 
 - `tests/glm5_next_graphs.rs`: libllama's first token and 32-step greedy
@@ -108,7 +124,7 @@ nothing else about a wide batch differs.
   tokens and logits for every layout from 6 tokens and from 230 in batches of 1,
   7 and 8, and its own Metal build's for the Q8_0 file; one batch of 230 no
   further from the goldens than twice that build's median, with no more other
-  choices; two sequences fed in turns, one dropped half way, stores that grow,
+  choices but that tie; two sequences fed in turns, one dropped half way, stores that grow,
   a failed batch that ends its own sequence alone, one submission a batch, and
   the refusals.
 - `tests/glm5_next_metal_f32_tiles.rs`, in the same job: one batch of 230, and

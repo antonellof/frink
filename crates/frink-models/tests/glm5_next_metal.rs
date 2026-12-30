@@ -89,24 +89,48 @@ fn every_layout_is_llama_cpps_on_metal() {
 
 /// The half-staged GEMM, and its block choices for 230 tokens at once,
 /// feeding the golden's tokens. Beside each golden is what libllama's own
-/// Metal build at the pin does with the same tokens and an f16 cache: the
-/// median over the steps of its distance, and how many of its greedy
+/// Metal build at the pin does with the same tokens and an f16 cache, on
+/// the M5's tensor units and without them (`GGML_METAL_TENSOR_DISABLE`):
+/// the median over the steps of its distance, and how many of its greedy
 /// choices are others.
+///
+/// One choice more is known, and is a tie: without the tensor units, the
+/// dense fixture's position 240 scores blocks 6 and 40 0.060 apart on
+/// libllama's CPU, 0.0021 on its Metal (0.0007 with its flash attention)
+/// and -0.0021 here, and the last kept block is the other one.
 #[test]
 #[ignore = "needs Metal"]
 fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
     let _alone = alone();
-    for (name, golden, batches, (median, others)) in [
-        ("glm5_next", "glm5_next_long", &[230][..], (0.045, 1)),
-        ("glm5_next_open", "glm5_next_open_long", &[230], (0.030, 0)),
+    let arm = usize::from(!frink_metal::gemm_on_tensor_units());
+    for (name, golden, batches, theirs) in [
+        (
+            "glm5_next",
+            "glm5_next_long",
+            &[230][..],
+            [(0.045, 1), (0.045, 1)],
+        ),
+        (
+            "glm5_next_open",
+            "glm5_next_open_long",
+            &[230],
+            [(0.030, 0), (0.029, 2)],
+        ),
         (
             "glm5_next_dense",
             "glm5_next_dense_long",
             &[230],
-            (0.050, 1),
+            [(0.050, 1), (0.012, 0)],
         ),
-        ("glm5_next", "glm5_next_long_cut", &[227, 3], (0.040, 1)),
+        (
+            "glm5_next",
+            "glm5_next_long_cut",
+            &[227, 3],
+            [(0.040, 1), (0.036, 1)],
+        ),
     ] {
+        let (median, others) = theirs[arm];
+        let ties = usize::from(arm == 1 && golden == "glm5_next_dense_long");
         let engine = load(name);
         let g = read_golden(golden);
         let mut state = engine.new_state();
@@ -115,7 +139,10 @@ fn one_wide_batch_is_as_close_as_llama_cpps_own_metal() {
         assert!(got < 2.0 * median, "{golden}: {got:e}");
         let other = rows.iter().zip(&g.tokens).filter(|(r, &t)| argmax(r) != t);
         let other = other.count();
-        assert!(other <= others, "{golden}: {other} other greedy choices");
+        assert!(
+            other <= others + ties,
+            "{golden}: {other} other greedy choices"
+        );
     }
 }
 
