@@ -371,7 +371,7 @@ fn a_greedy_decode_is_llama_cpps() {
 /// whose tiled kernel takes the 230 tokens and whose other one the rest.
 /// The tolerance is a few latents rounded to the other half: libllama parts
 /// from itself by 1.2e-4 when only the prompt's cut changes, frink from it
-/// by 1.8e-4 on an M5, and an F32 cache by 6.7e-3.
+/// by 1.2e-4 on an M5, and an F32 cache by 6.7e-3.
 #[test]
 fn the_default_cache_is_llama_cpps() {
     const F16_TOL: f32 = 5e-4;
