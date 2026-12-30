@@ -6,7 +6,7 @@
 //! read once per process (`streaming_int_dot.rs`).
 
 mod common;
-use common::{graph_fixture_path, worst_vs, GELU_STEP_TOL};
+use common::{graph_fixture_path, pin_backend, worst_vs, Backend, GELU_STEP_TOL};
 use frink_models::EmbeddingModel;
 
 const LONG: &str = "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m";
@@ -184,6 +184,8 @@ const MOE_GOLDEN: [f32; 64] = [
 /// answer is 1e-2 or more away.
 #[test]
 fn quantized_encoders_match_llama_cpp() {
+    // A Metal build would send the products to the GPU.
+    pin_backend(Backend::Cpu);
     std::env::set_var("FRINK_CPU_INT_DOT", "1");
     assert!(
         frink_core::weight_matrix::cpu_int_dot_enabled(),

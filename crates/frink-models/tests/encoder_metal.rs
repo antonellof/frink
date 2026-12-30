@@ -15,7 +15,7 @@ const TEXT: &str = "ab c d ab  e";
 /// Over 64 tokens: ggml's CPU attention, which runs here, is tiled from there.
 const LONG: &str = "q a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m a b c ab  i k s k m";
 
-const MODERN: [f32; 64] = [
+const MODERN_GOLDEN: [f32; 64] = [
     -0.03112121,
     -0.17977026,
     0.14955112,
@@ -82,7 +82,7 @@ const MODERN: [f32; 64] = [
     0.51346815,
 ];
 
-const MODERN_LONG: [f32; 64] = [
+const MODERN_LONG_GOLDEN: [f32; 64] = [
     0.31905562,
     0.6408389,
     -0.08943546,
@@ -149,7 +149,7 @@ const MODERN_LONG: [f32; 64] = [
     0.5134355,
 ];
 
-const MOE: [f32; 64] = [
+const MOE_GOLDEN: [f32; 64] = [
     -1.7335911,
     0.18470052,
     -0.56714535,
@@ -216,7 +216,7 @@ const MOE: [f32; 64] = [
     -0.5236821,
 ];
 
-const MOE_LONG: [f32; 64] = [
+const MOE_LONG_GOLDEN: [f32; 64] = [
     -1.3400048,
     0.6200384,
     -0.8578228,
@@ -288,10 +288,10 @@ const MOE_LONG: [f32; 64] = [
 fn the_encoders_on_metal_are_llama_cpps_metal() {
     pin_backend(Backend::Metal);
     for (name, text, golden) in [
-        ("modern_bert_q8", TEXT, &MODERN),
-        ("modern_bert_q8", LONG, &MODERN_LONG),
-        ("nomic_bert_moe_q8", TEXT, &MOE),
-        ("nomic_bert_moe_q8", LONG, &MOE_LONG),
+        ("modern_bert_q8", TEXT, &MODERN_GOLDEN),
+        ("modern_bert_q8", LONG, &MODERN_LONG_GOLDEN),
+        ("nomic_bert_moe_q8", TEXT, &MOE_GOLDEN),
+        ("nomic_bert_moe_q8", LONG, &MOE_LONG_GOLDEN),
     ] {
         let model = EmbeddingModel::from_gguf_path(graph_fixture_path(name)).unwrap();
         let before = frink_metal::metal_encode_stats().dispatches;
