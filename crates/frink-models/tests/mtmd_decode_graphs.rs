@@ -239,7 +239,7 @@ fn check_run(
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 47] = [
+const GOLDENS: [GoldenRow; 49] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -307,6 +307,18 @@ const GOLDENS: [GoldenRow; 47] = [
         "qwen3vl_mmproj",
         "qwen3vl_sections",
         &["large", "large"],
+    ),
+    (
+        "qwen3vlmoe_large",
+        "qwen3vl_mmproj",
+        "qwen3vlmoe_text",
+        &["large"],
+    ),
+    (
+        "qwen3vlmoe_three_b5",
+        "qwen3vl_mmproj",
+        "qwen3vlmoe_sections",
+        THREE,
     ),
     ("gemma3_small", "gemma3_mmproj", "gemma3_text", &["small"]),
     ("gemma3_tall", "gemma3_mmproj", "gemma3_text", &["tall"]),
@@ -599,6 +611,21 @@ fn two_adjacent_images_of_one_size_are_two_images() {
     check_named("qwen3vl_same_adjacent");
 }
 
+/// The routed Qwen3-VL text tower behind the same projector: the image's
+/// rows pick their experts as tokens do, and the deepstack adds follow
+/// the routed sum.
+#[test]
+fn qwen3vlmoe_decodes_through_an_image_with_deepstack() {
+    check_named("qwen3vlmoe_large");
+}
+
+/// Three images, a band on the fourth position stream, and batches of
+/// five.
+#[test]
+fn qwen3vlmoe_decodes_through_three_images_in_batches_of_five() {
+    check_named("qwen3vlmoe_three_b5");
+}
+
 /// Gemma 3 (docs/plans/multimodal.md, step 7): the image's 16 rows at
 /// text positions 3 to 18, one per row (`MTMD_POS_TYPE_NORMAL`, the
 /// `gemma3` tower's NEOX rope), unscaled, decoded with causal attention
@@ -813,6 +840,7 @@ fn the_image_positions_are_not_interchangeable() {
     for (name, mmproj, text) in [
         ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text"),
         ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text"),
+        ("qwen3vlmoe_large", "qwen3vl_mmproj", "qwen3vlmoe_text"),
     ] {
         let g = golden(name);
         for edit in [Edit::SwapXy, Edit::FlatPositions] {

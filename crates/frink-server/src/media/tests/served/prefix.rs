@@ -102,8 +102,8 @@ pub(super) async fn fresh(case: Case, parts: &[Part], later: &[(&str, &str)]) ->
     ask(&app(case).0, parts, later).await
 }
 
-pub(super) const EVERY: [Case; 9] = [
-    ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV,
+pub(super) const EVERY: [Case; 10] = [
+    ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV, QWEN3VLMOE,
 ];
 
 async fn follow_ups() {

@@ -10,8 +10,8 @@
 //! (`conversion/glm.py:26-27`), and `llama_model_rope_type` then answers
 //! `LLAMA_ROPE_TYPE_MROPE` for the two GLM graphs instead of their text
 //! layout (`llama-model.cpp:4084-4087` at `752103e9`). `qwen2vl` answers
-//! MROPE and `qwen3vl`, `qwen35` and `qwen35moe` IMROPE whatever the
-//! file says (`:4070-4082`), and read the sections REQUIRED.
+//! MROPE and `qwen3vl`, `qwen3vlmoe`, `qwen35` and `qwen35moe` IMROPE
+//! whatever the file says (`:4070-4082`), and read the sections REQUIRED.
 //!
 //! # What a text position rotates
 //!
@@ -210,6 +210,13 @@ pub const MROPE_READERS: &[MropeReader] = &[
         sections: SectionsRead::Required,
         embedding_rows: EmbeddingRowsRule::Deepstack,
         lines: "src/models/qwen3vl.cpp:5,107,112; llama-model.cpp:4073-4082",
+    },
+    MropeReader {
+        arch: "qwen3vlmoe",
+        on_text: MropeOnText::Neox(MultiRope::Imrope),
+        sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Deepstack,
+        lines: "src/models/qwen3vlmoe.cpp:5,107,112; llama-model.cpp:3651-3659",
     },
 ];
 
@@ -721,7 +728,7 @@ mod tests {
     }
 
     /// The embedding-row rule rides the reader's row: a Qwen-VL text
-    /// tower decodes rows, `qwen3vl`'s as wide as its deepstack, Qwen4 does
+    /// tower decodes rows, Qwen3-VL's as wide as its deepstack, Qwen4 does
     /// with no deepstack, and every other reader refuses them.
     #[test]
     fn only_the_qwen_vl_towers_and_qwen4_take_embedding_rows() {
@@ -747,12 +754,14 @@ mod tests {
                 })
             );
         }
-        assert_eq!(
-            rows("qwen3vl"),
-            Some(EmbeddingRows {
-                n_deepstack_layers: 2
-            })
-        );
+        for arch in ["qwen3vl", "qwen3vlmoe"] {
+            assert_eq!(
+                rows(arch),
+                Some(EmbeddingRows {
+                    n_deepstack_layers: 2
+                })
+            );
+        }
         assert_eq!(rows("qwen35"), None);
         assert_eq!(rows("glm4moe"), None);
     }

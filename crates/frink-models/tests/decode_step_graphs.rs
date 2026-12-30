@@ -186,6 +186,10 @@ const GOLDENS: &[(&str, f32)] = &[
     // the fourth stream and with band 4 there (`crate::models::qwen3vl`).
     ("qwen3vl_text", GRAPH_TOL),
     ("qwen3vl_sections", GRAPH_TOL),
+    // The same with routed experts for the FFN
+    // (`crate::models::qwen3vlmoe`).
+    ("qwen3vlmoe_text", GRAPH_TOL),
+    ("qwen3vlmoe_sections", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode
