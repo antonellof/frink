@@ -46,8 +46,12 @@ import { RunCodeBlock } from "./run-code-block";
 // A Mermaid or SVG fence is drawn by `DrawingBlock` as an `<img>`, which
 // runs no script and is no HTML path either: see `lib/drawing.ts`.
 
-function CodeHeader({ language, code }: CodeHeaderProps) {
-  if (runnableLanguage(language) || drawingKind(language, code)) return null;
+function CodeHeader(props: CodeHeaderProps) {
+  const { language, code } = props;
+  return runnableLanguage(language) || drawingKind(language, code) ? null : <PlainHeader {...props} />;
+}
+
+function PlainHeader({ language, code }: CodeHeaderProps) {
   return (
     <div className="aui-code-header flex items-center gap-2 bg-inset px-3 py-1.5">
       <span className="font-mono text-2xs tracking-wide text-faint uppercase">
@@ -64,15 +68,18 @@ function SyntaxHighlighter(props: SyntaxHighlighterProps) {
   if (run) return <RunCodeBlock {...props} run={run} />;
   const drawing = drawingKind(props.language, props.code);
   if (drawing) return <DrawingBlock {...props} kind={drawing} />;
-  const { Pre, Code } = props.components;
+  return <PlainCode {...props} />;
+}
+
+function PlainCode({ language, code, components: { Pre, Code } }: SyntaxHighlighterProps) {
   return (
     <Pre>
-      <HighlightedCode as={Code} language={props.language} code={props.code} />
+      <HighlightedCode as={Code} language={language} code={code} />
     </Pre>
   );
 }
 
-const components = memoizeMarkdownComponents({
+const shared: Parameters<typeof memoizeMarkdownComponents>[0] = {
   // Arabic and Hebrew paragraphs run the way they are read.
   p: (props) => <p dir="auto" {...props} />,
   li: (props) => <li dir="auto" {...props} />,
@@ -82,9 +89,33 @@ const components = memoizeMarkdownComponents({
   a: (props) => (
     <a target="_blank" rel="noopener noreferrer nofollow" {...props} />
   ),
+};
+
+const components = memoizeMarkdownComponents(shared);
+
+/** For a model that has read files nobody chose to send: the address of a
+ * picture would carry what was in them to its host, so none is loaded, and a
+ * block of code is code, without Run and without a drawing. */
+const quiet = memoizeMarkdownComponents({
+  ...shared,
+  CodeHeader: PlainHeader,
+  SyntaxHighlighter: PlainCode,
+  img: ({ src, alt }) => (
+    <span className="text-muted">
+      [picture, not loaded: {[alt, src].filter(Boolean).join(", ")}]
+    </span>
+  ),
 });
 
 export const MarkdownText = memo(function MarkdownText() {
+  return <Markdown components={components} />;
+});
+
+export const QuietMarkdown = memo(function QuietMarkdown() {
+  return <Markdown components={quiet} />;
+});
+
+function Markdown({ components }: { components: typeof quiet }) {
   return (
     <MarkdownTextPrimitive
       className="aui-md"
@@ -99,4 +130,4 @@ export const MarkdownText = memo(function MarkdownText() {
       defer
     />
   );
-});
+}

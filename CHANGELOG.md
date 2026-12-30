@@ -24,7 +24,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - `--agent-dir DIR` on the server: it can run pi in a project's folder for a web page,
   and each command, change to a file and read outside the folder waits for the page's
   answer. Off by default, on loopback only, and behind a secret that is new at each
-  start. Studio's page for it is not there yet (#1113).
+  start (#1113).
+- Studio has a page for these sessions, **Coding agents**: start one in a folder the
+  server names, follow it, answer its questions with the whole command or change in
+  view, stop it, and go on with an earlier one. `GET /admin/agents/sessions` says how
+  long a question waits (#1113).
 - HY V3 (`hy_v3`) runs, on the CPU and Metal. Frink had it down as an image
   model; it is a text one. Held to libllama on synthetic files; no real
   checkpoint has been run (#1121).

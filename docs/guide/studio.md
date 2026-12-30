@@ -133,6 +133,34 @@ stopped when you download it again; to give up on it, delete what ends in `.part
 server's folder. The search goes from your browser to
 Hugging Face, which sees the words and nothing of your chats.
 
+## Coding agents
+
+Studio can be the window for a coding agent that works in a project's folder on this
+computer, with the model that is loaded. It is off until you start the server with that
+folder:
+
+```bash
+frink serve -m model.gguf --agent-dir ~/code/my-project
+```
+
+The server prints a link in its terminal. Open it: it leads to **Coding agents** and
+carries a secret, so give it to nobody. It is new at each start of the server, and a tab
+that was opened without it says so.
+
+Choose the agent and the folder, and write what it should do. You then see what it says,
+the tools it uses with their output, and each change to a file as a comparison of the
+lines. It reads files in the folder by itself. For everything else a card asks you first
+and shows all of the command, the path or the change. Read it to the end: a command you
+allow runs as you, without a sandbox. There is no "always". Without an answer it is no,
+after 10 minutes, or 30 seconds after you leave the page; the card counts the time.
+
+**Stop** ends the turn. A second press, or one between turns, ends the agent's program.
+A message starts it again in the same conversation, also after the server was restarted.
+Sessions stay in the list until you delete them, which takes a second press.
+
+[Agent sessions](../reference/agent-sessions.md) says what this protects from and what it
+does not.
+
 ## Activity and Connect
 
 Activity lists the requests this server has answered, from any client. Connect has

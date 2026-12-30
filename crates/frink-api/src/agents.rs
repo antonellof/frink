@@ -19,6 +19,10 @@ pub struct AgentSessionsView {
     pub agents: Vec<AgentView>,
     /// Newest first.
     pub sessions: Vec<AgentSession>,
+    /// A question without an answer is answered no after so long.
+    pub answer_within_ms: u64,
+    /// The same, while no page follows its session.
+    pub page_within_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

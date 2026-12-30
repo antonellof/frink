@@ -1,8 +1,8 @@
 # Agent sessions
 
 The server can run a coding agent in a project's folder and pass its questions to a web
-page. This is what a page of Frink Studio will use; the page itself is not there yet, and
-the first agent is pi. To use an agent in a terminal, see [frink start](start.md).
+page, which is **Coding agents** in [Frink Studio](../guide/studio.md#coding-agents). The
+first agent is pi. To use an agent in a terminal, see [frink start](start.md).
 
 It is off unless you name the folders:
 
@@ -64,9 +64,9 @@ a link that leaves it. There is no "always".
 - The question shows all of what will run. A character that is not drawn, a control character
   and a mark that moves the text around it stand as their number: `⟦U+202E⟧`. In commands
   and paths, letters of right-to-left scripts do too, since they change the order in which
-  the rest is drawn. In the text of a file they are left as they are, so a line that mixes
-  directions may look as if it were in another order. Letters that look like others are not
-  marked.
+  the rest is drawn. In the text of a file they are left as they are; Studio draws them
+  from left to right, in the order in which they are stored. Letters that look like others
+  are not marked.
 - An edit replaces the text that the question shows. If the file does not hold exactly that
   text, the edit is refused without a question and the agent is told to read the file again.
   For a file outside the folder this is checked after your answer.
@@ -75,6 +75,28 @@ a link that leaves it. There is no "always".
 - The answer is no after 10 minutes, after 30 seconds without a page on the session, when
   you stop the turn, and when the agent or the server ends. The history says which.
 - A question that is too long to be shown whole is answered no.
+
+## What the page does
+
+- It takes the secret out of the address as soon as it runs, and keeps it for that tab
+  (`sessionStorage`) until the tab is closed or the server refuses it. It sends it to an
+  address on this machine only. The browser's own list of visited pages may still have the
+  link; the secret in it is worth nothing after the server's next start.
+- It keeps nothing else of a session. What you see comes from the server each time.
+- A question is shown as plain text, each character in its own place, spaces included. The
+  part that does not fit scrolls, and the card says so while there is more below. Lines of
+  a file that do not change, and those past the first 400, are counted and one press away.
+- What the page does not understand of a question is shown as the server sent it. If there
+  is no text to show, there is no yes.
+- **No** has the keyboard, unless you are writing. A press counts only once the buttons
+  have stood still for half a second, so that a card which comes up or moves does not take
+  a click meant for something else.
+- What the agent says is drawn as in a chat, but no picture is loaded, since its address
+  could carry what the agent has read, and code has no Run button. What a tool prints is
+  plain text.
+- A tab out of sight goes on following an agent at work, one tab for each session. Leaving
+  the page, closing the tab or going to another part of Studio does not stop the agent: its
+  questions are then answered no after 30 seconds.
 
 ## What this does not protect from
 
@@ -145,7 +167,7 @@ Only pi 1.10.0 is accepted, the version this was tried with. Another one is refu
 
 | Route | What it does |
 |---|---|
-| `GET /admin/agents/sessions` | The named folders, the agents, and the sessions, newest first |
+| `GET /admin/agents/sessions` | The named folders, the agents, the sessions, newest first, and how long a question waits: `answer_within_ms`, and `page_within_ms` without a page |
 | `POST /admin/agents/sessions` `{"agent":"pi","folder":"/…","text":"…"}` | Starts a session with a first message |
 | `GET /admin/agents/sessions/{session_id}/events` | Its history, then what is added, as server-sent events. `?after=N` or `Last-Event-ID` continues after event N |
 | `POST /admin/agents/sessions/{session_id}/message` `{"text":"…"}` | The next message. It starts the program again if it has ended, in the same conversation |

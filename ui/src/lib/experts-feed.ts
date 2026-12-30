@@ -1,11 +1,11 @@
 // One open view of the experts: the stream, what it said so far, and who
 // has to hear of it. It exists only while something is on the screen.
 import { ApiError, openStream, routes } from "./api.ts";
+import { readEvents, type Open } from "./event-line.ts";
 import {
   apply,
   begin,
   ENDED,
-  eventReader,
   refusal,
   startAnswer,
   type Activity,
@@ -15,9 +15,6 @@ import {
 const RETRY_MS = 3000;
 /** While the server is away or holds no model. Asking wakes no model. */
 const AWAY_MS = 10_000;
-/** The server says something every 15 s. A proxy can keep a line open whose
- * other end is gone, so a longer silence is a lost connection. */
-const SILENCE_MS = 40_000;
 /** By then it should have spoken: no time to wait when an answer begins. */
 const OVERDUE_MS = 17_000;
 /** Words change at most this often: nobody reads ten a second. */
@@ -35,8 +32,6 @@ export type FeedState = {
   at: number;
 };
 
-type Open = (path: string, signal: AbortSignal) => Promise<ReadableStream<Uint8Array>>;
-
 export class ExpertsFeed {
   private state: FeedState = { activity: null, note: null, version: 0, at: 0 };
   private words = new Set<() => void>();
@@ -44,7 +39,6 @@ export class ExpertsFeed {
   private wordsTimer: ReturnType<typeof setTimeout> | undefined;
   private rateTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  private silence: ReturnType<typeof setTimeout> | undefined;
   private heardAt = 0;
   private connection: AbortController | null = null;
   private readonly open: Open;
@@ -80,7 +74,6 @@ export class ExpertsFeed {
     this.connection?.abort();
     this.connection = null;
     clearTimeout(this.retry);
-    clearTimeout(this.silence);
     clearTimeout(this.wordsTimer);
     clearTimeout(this.rateTimer);
     this.wordsTimer = undefined;
@@ -127,33 +120,21 @@ export class ExpertsFeed {
     }
   }
 
-  private heard() {
-    this.heardAt = Date.now();
-    clearTimeout(this.silence);
-    this.silence = setTimeout(() => {
-      this.disconnect();
-      this.say(LOST);
-      this.connect();
-    }, SILENCE_MS);
-  }
-
   private async follow(connection: AbortController) {
     let wait = RETRY_MS;
     try {
-      const body = await this.open(`${routes.adminExperts}?stream=true`, connection.signal);
-      const reader = body.getReader();
-      const decoder = new TextDecoder();
-      const read = eventReader((event) => {
-        if (!connection.signal.aborted) this.take(event);
-      });
-      for (;;) {
-        this.heard();
-        const { value, done } = await reader.read();
-        if (done || connection.signal.aborted) break;
-        read(decoder.decode(value, { stream: true }));
-      }
+      const how = await readEvents<ExpertsEvent>(
+        this.open,
+        `${routes.adminExperts}?stream=true`,
+        connection.signal,
+        (event) => {
+          if (!connection.signal.aborted) this.take(event);
+        },
+        () => (this.heardAt = Date.now()),
+      );
       if (connection.signal.aborted) return;
       this.say(LOST);
+      if (how === "silent") wait = 0;
     } catch (cause) {
       if (connection.signal.aborted) return;
       const refused = cause instanceof ApiError && cause.status !== 0;
@@ -163,8 +144,8 @@ export class ExpertsFeed {
       else if (refused && cause.status !== 429) return;
     }
     this.connection = null;
-    clearTimeout(this.silence);
-    this.again(wait);
+    if (wait) this.again(wait);
+    else this.connect();
   }
 
   private again(wait: number) {

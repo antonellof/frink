@@ -219,6 +219,8 @@ impl AgentSessions {
                 })
                 .collect(),
             sessions,
+            answer_within_ms: self.bounds.answer_within.as_millis() as u64,
+            page_within_ms: self.bounds.page_within.as_millis() as u64,
         }
     }
 

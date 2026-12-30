@@ -255,6 +255,18 @@
 }
 
 @layer components {
+  /* Text that is shown to be judged: each character in its own place and in
+   * the order it is stored, spaces included. On the element that holds the
+   * text itself, since a block does not inherit it. */
+  .exact {
+    direction: ltr;
+    unicode-bidi: bidi-override;
+    font-variant-ligatures: none;
+    white-space: break-spaces;
+    word-break: break-all;
+    @apply font-mono;
+  }
+
   /* Prose for rendered model output. Scoped to `.aui-md` so it can never
    * leak into the chrome around it. */
   .aui-md {
