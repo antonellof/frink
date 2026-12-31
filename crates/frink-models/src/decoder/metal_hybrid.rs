@@ -179,14 +179,29 @@ impl Decoder {
         })
     }
 
-    /// Q's multiplier for a launch whose attention always applies
-    /// `1/sqrt(head_dim)`: a model with another scale has it folded into
-    /// Q after RoPE. The host kernels take the scale itself
-    /// ([`Decoder::attn_score`]).
-    pub(super) fn metal_q_scale(&self) -> Option<f32> {
-        self.config
-            .attention_scale
-            .map(|s| s * (self.config.head_dim as f32).sqrt())
+    /// The score operands of a launch that makes Q on the device: the
+    /// kernel puts the graph's scale where the graph has it, as
+    /// [`Decoder::attn_score`] and `apply_attention_scale` do on the host.
+    pub(super) fn metal_score(&self) -> frink_metal::attn::Score {
+        use frink_metal::attn::Score;
+        let softcap = self.config.attn_logit_softcap;
+        let score = match (self.config.scales_query, self.config.attention_scale) {
+            (true, scale) => Score::on_query(scale, softcap),
+            (false, Some(kq_scale)) => Score::scaled(kq_scale, softcap),
+            (false, None) => Score::per_head_width(softcap),
+        };
+        score.with_flash(self.config.attn_graph(1) == frink_core::attention::AttnGraph::Flash)
+    }
+
+    /// [`Self::metal_score`] of a launch that takes the host's Q, which
+    /// `apply_attention_scale` has scaled where the graph does.
+    pub(super) fn metal_score_of(
+        &self,
+        score: frink_core::attention::Score,
+        head_dim: usize,
+    ) -> frink_metal::attn::Score {
+        frink_metal::attn::Score::scaled(score.kq_scale(head_dim), score.softcap)
+            .with_flash(self.config.attn_graph(1) == frink_core::attention::AttnGraph::Flash)
     }
 
     /// `Some(())` when the layer's Mamba-2 block is one the stack runs:
@@ -423,7 +438,6 @@ impl Decoder {
                         super::fused_view::FusedAttnCaps::METAL_HYBRID_STACK,
                     )?),
                     rope: self.metal_layer_rope(l),
-                    q_scale: self.metal_q_scale(),
                     window: self.config.layer_spec(l).sliding_window,
                 })
             };

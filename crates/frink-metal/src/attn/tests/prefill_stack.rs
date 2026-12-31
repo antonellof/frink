@@ -153,7 +153,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         RopePositions::Run(0),
         eps,
         false,
-        None,
+        None::<f32>.into(),
         None,
     )
     .expect("prefill stack");
@@ -173,7 +173,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
             RopePositions::Run(0),
             eps,
             false,
-            None,
+            None::<f32>.into(),
         )
         .expect("prefill layer");
     }
@@ -198,7 +198,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         RopePositions::Run(0),
         eps,
         false,
-        None,
+        None::<f32>.into(),
         None,
     )
     .expect("prefill stack, one set");
@@ -279,7 +279,7 @@ fn a_prefill_stack_leaves_a_layer_with_no_rope_unrotated() {
             RopePositions::Run(0),
             eps,
             false,
-            None,
+            None::<f32>.into(),
             None,
         )
         .expect("prefill stack")

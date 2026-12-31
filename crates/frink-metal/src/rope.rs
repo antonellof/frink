@@ -193,8 +193,10 @@ kernel void rope_pairs(
     // `[t, h, w, e]`, and band `i` turns by the one `band_stream[i]`
     // names (ggml `rope_multi`'s sector rule, `ggml_mrope_cache_init`).
     const uint pos = use_streams != 0u ? streams[t][band_stream[i]] : base_pos + t;
-    float freq = 1.0f / pow(theta, (2.0f * float(i)) / float(rot));
-    float angle = float(pos) * freq;
+    // ggml-metal's order (`kernel_rope_norm`): its last bits are the
+    // angle's, and `1 / pow(theta, x)` has others.
+    const float inv_ndims = -1.0f / float(rot);
+    float angle = float(pos) * pow(theta, inv_ndims * float(2u * i));
     if (use_freq_factors != 0u) {
         angle /= freq_factors[i];
     }

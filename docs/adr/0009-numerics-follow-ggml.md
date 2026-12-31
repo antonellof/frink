@@ -261,8 +261,23 @@ frink uses.
   last bits. A q8_0 K quantizes the Q it meets, with an f16 scale per
   block, so there the order changes the values: on `gemma_kv_q8_tiny`
   (96-wide heads) the 32-step decode read WRONG (KL 4.1e-2) and is now
-  libllama's to the bit. The Metal and CUDA attention kernels still apply
+  libllama's to the bit. The CUDA attention kernels still apply
   `1/sqrt(head_dim)` themselves and get any other scale through Q.
+- On Metal the query is rounded where ggml-metal rounds it (#1157,
+  `frink_metal::attn::Score`). Its flash attention copies Q to `half`
+  whatever the cache's type but f32, and scales the score after the dot; a
+  scale the graph puts on Q itself comes before the rounding. ggml's CPU
+  reads Q in f32, so Q is rounded only for the head widths ggml-metal has a
+  kernel for: any other, an attention with a bias, and a graph without flash
+  attention keep f32. The lightning indexer's query is rounded in the same
+  way for keys 128 wide, the one width ggml-metal's kernel takes
+  (`frink_metal::block_index`). The angle of RoPE is `pos * pow(theta, -2i / n_dims)`,
+  in ggml-metal's order. On `deepseek4_tiny` flash attention moves libllama's
+  own Metal by up to 1.6, and Frink is within 8.0e-3 of the result. On four
+  real files (Llama 3.2 1B, MiniCPM5 1B, LFM2.5 1.2B, Gemma 4 E2B; 8 prompts
+  each, tensor units on and off) the distance from libllama's Metal is what it
+  was, 3.6e-3 to 8.2e-3 a logit on average: what is left there has another
+  cause, not looked for yet.
 - A GELU, plain or gated, is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
   the input rounded to f16 and looked up in a table of the tanh form, 0 at
   or below -10 and the input itself at or above 10. Every decoder with a

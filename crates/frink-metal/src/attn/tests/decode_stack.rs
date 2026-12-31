@@ -128,7 +128,6 @@ fn dense_layer_metal<'a>(
             o: f32_matvec(&w.o, hidden, n_q),
             extras: AttnExtras::default(),
             rope,
-            q_scale: None,
             window: None,
         }),
         ffn: Some(DenseFfnMetal {

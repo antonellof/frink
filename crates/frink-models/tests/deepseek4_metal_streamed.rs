@@ -11,8 +11,9 @@
 
 mod common;
 
+use common::deepseek4::metal_tol;
 use common::deepseek4::{greedy, read_golden, worst_rows, STEPS};
-use common::engine_golden::{aperiodic_prompt, cut};
+use common::engine_golden::{aperiodic_prompt, cut, forced};
 use common::{argmax, pin_backend, Backend};
 use frink_core::kv_store::KvDtype;
 use frink_metal::metal_waits_on_this_thread;
@@ -62,12 +63,13 @@ fn every_budget_is_llama_cpps_on_metal() {
         for slots in [EXPERTS, EXPERTS / 2, EXPERTS / 4, 1] {
             let engine = streamed(name, slots);
             for (kind, rows) in [("", 6), ("_aperiodic", 7), ("_aperiodic", 1), ("_long", 3)] {
-                let g = read_golden(&format!("{name}_metal{kind}"));
+                let golden = format!("{name}_metal{kind}");
+                let g = read_golden(&golden);
                 let got = greedy(&engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
                 let worst = worst_rows(&got, &g.logits);
                 eprintln!("{name}{kind} by {rows}, {slots} slots: {worst:e}");
                 assert_eq!(tokens(&got), g.tokens, "{name}{kind} {slots}");
-                assert!(worst < 1e-2, "{name}{kind} {slots}: {worst:e}");
+                assert!(worst < metal_tol(&golden), "{golden} {slots}: {worst:e}");
             }
             eprintln!("{name}, {slots} slots: {:?}", engine.device_counts());
         }
@@ -187,7 +189,8 @@ fn every_choice_is_counted_once() {
     let g = read_golden("deepseek4_q8_metal_aperiodic");
     let totals = |engine: &Deepseek4Engine| -> Vec<Vec<u64>> {
         let batches = [100, 3, 1, 7, 119];
-        greedy(engine, &g.prompt, &batches, STEPS);
+        let mut state = engine.new_state();
+        forced(engine, &mut state, &g.prompt, &batches, &g.tokens);
         let layers = engine.weights.layers.iter();
         layers
             .map(|l| l.moe.routed.activation_counts.totals())
@@ -199,6 +202,9 @@ fn every_choice_is_counted_once() {
         let k = load("deepseek4_q8", None).hp.n_expert_used as u64;
         assert_eq!(l.iter().sum::<u64>(), fed * k);
     }
+    // The golden's tokens, not each engine's own: the CPU's products of the
+    // missing experts round otherwise, and that alone can move a block past
+    // another in the indexer's choice and the text with it.
     for slots in [EXPERTS, EXPERTS / 2, 1] {
         assert_eq!(totals(&streamed("deepseek4_q8", slots)), want, "{slots}");
     }

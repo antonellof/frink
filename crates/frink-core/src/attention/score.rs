@@ -42,7 +42,7 @@ impl Score {
         self.scale.unwrap_or_else(|| per_width(head_dim))
     }
 
-    /// Q for a device kernel that has no scale operand and always
+    /// Q for a device kernel that has no scale operand (CUDA's) and always
     /// multiplies by `1/sqrt(head_dim)`: any other scale is folded into
     /// Q, which the host kernels never need.
     pub fn q_for_fixed_scale(self, q: &[f32], head_dim: usize) -> Cow<'_, [f32]> {

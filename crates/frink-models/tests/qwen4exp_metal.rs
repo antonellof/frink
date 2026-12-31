@@ -73,7 +73,12 @@ fn every_layout_is_llama_cpps_on_metal() {
         let engine = load(name);
         check(&engine, name, &[6], 2e-2);
         for rows in [1, 7, 8] {
-            check(&engine, &format!("{name}_long"), &cut(&long, rows), 2e-2);
+            check(
+                &engine,
+                &format!("{name}_metal_long"),
+                &cut(&long, rows),
+                2e-2,
+            );
         }
     }
     check(&load("qwen4exp_mtp"), "qwen4exp", &[6], 2e-2);

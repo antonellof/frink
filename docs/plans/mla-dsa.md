@@ -147,6 +147,11 @@ prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
 
+libllama's attention for these Metal goldens ran on its CPU
+(`GGML_SCHED_DEBUG=2`: `FLASH_ATTN` on `CPU`), because ggml-metal has no kernel
+for the fixtures' head widths. Its CPU reads the query in f32, and so does
+Frink's kernel at such a width; at one ggml-metal has, both round it to half.
+
 **Where dots3-note's 3.6e-4 comes from**: the f16 rows, and it is one step of the
 32. Against libllama's Metal, over prompts of 30, 60, 120, 230 and 460 tokens,
 the worst step is 6.7e-5, 1.1e-3, 1.7e-5, 3.6e-4 and 2.9e-4 off and the median
@@ -171,21 +176,28 @@ changed here. The rest appears in layer 0's attention, which is the GPU's here a
 CPU's in libllama; it was not traced to one operation. The 1.2e-4 between libllama's
 two builds has no attention on two devices in it and is no measure for this.
 
-**Known gap: at the widths real files have, frink's Metal attention follows ggml's CPU
-and not ggml-metal.** ggml-metal's flash attention rounds the query to half
-(`FA_TYPES`), and frink's Metal kernel keeps it in f32. Measured on 12 files made for it
-(rows of 96 with values of 64, keys of 128, every position kept, 230 tokens and 32
-steps, all of it on the GPU in both engines):
+**Known gap: at the widths real files have, frink's Metal is not shown to choose the
+positions ggml-metal does** (#1164). The attention's and the indexer's query are rounded
+to half as ggml-metal's are (#1157). Measured on 28 files made for it (rows of 96 with
+values of 64, index keys of 128, 4 positions kept, 230 tokens and 32 steps, all of it on
+the GPU in both engines), counting a file when some step is more than 1e-2 off:
 
-| Pair | Worst logit |
+| Pair | Files |
 |---|---|
-| libllama's Metal and its CPU | other tokens on 5 files, 4.9e-2 to 2.0e-1 on 7 |
-| frink's Metal and libllama's CPU | 2.4e-3 to 1.7e-2 on 9 files, 4.2e-2 to 4.0e-1 on 3 |
-| frink's Metal and libllama's Metal | 4.7e-2 to 2.4 |
-| the same with frink's query rounded to half | 7.2e-3 to 2.0e-2 on 9 files, 1.0e-1 to 2.2e-1 on 3 |
+| libllama's Metal in ones and in sevens | 6 of 28 |
+| libllama's Metal in twenties and in sevens | 28 of 28 |
+| frink's Metal and libllama's, both in sevens, before the indexer rounded its query | 21 of 28 |
+| the same now | 16 of 28 |
 
-With four positions kept, libllama's Metal chose other tokens than its CPU on 30 of 40
-such files. The files are not checked in.
+So one choice changes much in these files, and they cannot say how far frink is off.
+One deviation is known: frink folds YaRN into divisors of the angle, where ggml-metal
+mixes the two angles on the GPU. That puts the turned index query 1.4e-4 off instead of
+1.7e-5; with ggml-metal's form 15 of 28 files miss, so it is not most of it. How the
+index keys are rotated makes no difference at 8 heads; above 16 ggml-metal would take
+its GEMM, which rounds to half, and frink does not.
+
+With every position kept, 10 of 12 files are within 3.5e-2 and 2 choose another expert on
+a margin of 4.9e-3 and 1.9e-3 (1.1e-1, 2.2e-1). The files are not checked in.
 
 The GPU's tensor units, which an M5 has and CI's Mac has not, make no
 difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit

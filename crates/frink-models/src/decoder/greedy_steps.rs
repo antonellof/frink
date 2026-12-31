@@ -259,7 +259,7 @@ impl Decoder {
                 rope_layout: self.metal_rope(),
                 rms_eps: self.config.rms_norm_eps,
                 gelu_ffn,
-                attn_softcap: self.config.attn_logit_softcap,
+                score: self.metal_score(),
             };
             // SAFETY: every weight borrowed here is this decoder's, which
             // the caller keeps, as it does the rest.

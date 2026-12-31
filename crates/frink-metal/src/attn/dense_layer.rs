@@ -154,7 +154,7 @@ pub fn launch_decode_dense_layer(
         head_dim as u32,
         new_seq,
         0,
-        extras.attn_logit_softcap,
+        extras.score,
         None,
     )?;
     encode_matvec(&encoder, device, o_launch, &o_w, &attn_buf, &o_buf)?;

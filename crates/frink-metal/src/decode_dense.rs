@@ -46,7 +46,8 @@ pub struct AttnExtras<'a> {
     /// no weight at all (`ggml_rms_norm` on `Vcur`); its caller passes
     /// ones, which is the same arithmetic.
     pub v_norm: Option<&'a Arc<[f32]>>,
-    pub attn_logit_softcap: Option<f32>,
+    /// The scale, softcap and rounding of the scores.
+    pub score: crate::attn::Score,
     /// gpt-oss's attention sinks, one logit per Q head: a key with no
     /// value in every head's softmax. Read inside the attention kernels
     /// (`crate::attn::AttnMask`), so it encodes nothing here.
@@ -278,11 +279,6 @@ pub struct AttnMixer<'a> {
     /// `None` = this layer does not rotate at all (llama.cpp's
     /// per-layer `use_rope`, `frink_models::rope_layers`).
     pub rope: Option<LayerRope<'a>>,
-    /// Q's multiplier after RoPE, `attention.scale * sqrt(head_dim)`, so
-    /// the kernels' `1/sqrt(head_dim)` comes to the checkpoint's
-    /// `kq_scale` (`granite-hybrid.cpp:223-224`). The host
-    /// kernels take the scale instead (`Decoder::attn_score`).
-    pub q_scale: Option<f32>,
     /// Sliding-window size for this layer (`None` = full causal).
     pub window: Option<usize>,
 }
@@ -815,13 +811,6 @@ pub fn launch_decode_dense_stack(
                     mrs.end_op(qk, qk);
                 }
 
-                if let Some(s) = attn.q_scale {
-                    spans.span(&cmd_buf, &mut encoder, "q_scale")?;
-                    mrs.begin_op(&encoder, &[q_buf], &[q_buf]);
-                    encode_scale(&encoder, device, q_buf, s, attn.q.rows as u32)?;
-                    mrs.end_op(&[q_buf], &[q_buf]);
-                }
-
                 if own_kv.is_some() {
                     let token_elems = (n_kv_heads * head_dim) as u32;
                     let offset = (row * n_kv_heads * head_dim) as u32;
@@ -865,7 +854,7 @@ pub fn launch_decode_dense_stack(
                     head_dim as u32,
                     new_seq,
                     kv_start,
-                    attn.extras.attn_logit_softcap,
+                    attn.extras.score,
                     tail.sinks(),
                 )?;
 
@@ -1225,7 +1214,7 @@ mod tests {
         let none = AttnExtras {
             q_bias: Some(&w),
             q_norm: Some(&w),
-            attn_logit_softcap: Some(30.0),
+            score: Some(30.0).into(),
             ..AttnExtras::default()
         };
         assert!(
@@ -1273,7 +1262,7 @@ mod tests {
             q_norm,
             k_norm,
             v_norm,
-            attn_logit_softcap,
+            score,
             sinks,
             o_bias,
         } = &base;
@@ -1284,7 +1273,7 @@ mod tests {
         assert!(q_norm.is_none());
         assert!(k_norm.is_none());
         assert!(v_norm.is_none());
-        assert!(attn_logit_softcap.is_none());
+        assert_eq!(*score, Default::default());
         assert!(
             !base.encodes_anything(),
             "an empty epilogue encodes nothing, so it must not take a barrier"
@@ -1326,7 +1315,7 @@ mod tests {
         // never encoded by `encode_attn_extras`.
         for e in [
             AttnExtras {
-                attn_logit_softcap: Some(30.0),
+                score: Some(30.0).into(),
                 ..AttnExtras::default()
             },
             AttnExtras {
@@ -1345,7 +1334,7 @@ mod tests {
             );
             assert_eq!(
                 e.stack_only(),
-                e.attn_logit_softcap.is_none(),
+                e.score == Default::default(),
                 "sinks and wo's bias are the stacks' alone"
             );
         }
