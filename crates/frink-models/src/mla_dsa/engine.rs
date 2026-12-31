@@ -1,5 +1,6 @@
-//! The engine of a model that is latent attention with an indexer and
-//! nothing else unusual: pre-norm residual blocks, dense feed-forwards
+//! The engine of a model that is latent attention, with an indexer or
+//! without, and on some layers delta attention instead: pre-norm residual
+//! blocks, dense feed-forwards
 //! first and routed ones after. An architecture's own file reads its header
 //! into a [`Header`]; [`load`] and everything after are shared.
 
@@ -14,11 +15,13 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::ShardedGguf;
 use frink_moe::GluAct;
 
-use super::attn::{Batch, Choice, LatentAttn, LayerCache, Reads};
+use super::attn::{Batch, Choice, LayerCache, Reads};
 use super::load::{load_attn, AttnDims, IndexDims};
 use super::looped::{visit, Began, LoopRange, Looped, Visit};
+use super::mixer::{DeltaLayers, Held, Mixer};
 use crate::act_layers::{clamp_form, SwigluClamps};
 use crate::decoder::{MoeWeights, StepFailed};
+use crate::delta_attn::Kda;
 use crate::engine::{Engine, ExpertMap, Placement};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::LoadError;
@@ -51,9 +54,12 @@ pub struct Header {
     pub trunk: TrunkLayers,
     /// Layer by layer.
     pub attn: Vec<AttnDims>,
-    pub index: IndexDims,
+    /// `None` where no layer has an indexer.
+    pub index: Option<IndexDims>,
     /// Whether a layer has an indexer of its own, layer by layer.
     pub own_indexer: Vec<bool>,
+    /// `None` where every layer is latent attention.
+    pub delta: Option<DeltaLayers>,
     /// `leading_dense_block_count`.
     pub n_dense: usize,
     /// The dense layers' width.
@@ -71,7 +77,7 @@ pub struct Header {
 /// One layer's tensors.
 pub struct MlaDsaLayer {
     pub attn_norm: Arc<[f32]>,
-    pub attn: LatentAttn,
+    pub mixer: Mixer,
     pub ffn_norm: Arc<[f32]>,
     pub ffn: Ffn,
 }
@@ -127,7 +133,7 @@ pub struct MlaDsaEngine {
 pub struct MlaDsaState {
     n_past: usize,
     /// A layer each, then one for each second pass.
-    layers: Vec<LayerCache>,
+    layers: Vec<Held>,
     #[cfg(feature = "metal")]
     device: Option<frink_metal::mla_dsa::MlaDsaDevice>,
     /// Set by the batch the device did not finish, and by a device with no
@@ -202,7 +208,7 @@ impl MlaDsaEngine {
         let mut matrices = vec![(&w.tok_embd, "token_embd"), (&w.output, "output")];
         matrices.extend(w.looped.iter().flat_map(Looped::matrices));
         for l in &w.layers {
-            matrices.extend(l.attn.matrices());
+            matrices.extend(l.mixer.matrices());
             matrices.extend(l.ffn.matrices());
         }
         for (m, role) in matrices {
@@ -264,7 +270,7 @@ impl MlaDsaEngine {
 /// The batch on the host.
 struct Host<'a> {
     engine: &'a MlaDsaEngine,
-    layers: &'a mut [LayerCache],
+    layers: &'a mut [Held],
     tokens: &'a [usize],
     start: usize,
     /// `[n][n_embd]`: the residual.
@@ -304,25 +310,33 @@ impl BatchExec for Host<'_> {
         }
         let layer = &engine.weights.layers[il];
         let x = self.normed(&layer.attn_norm);
+        let slot = again.map_or(il, |i| weights.layers.len() + i);
+        let (before, here) = self.layers.split_at_mut(slot);
+        let (attn, cache) = match (&layer.mixer, &mut here[0]) {
+            (Mixer::Latent(attn), Held::Rows(cache)) => (attn, cache),
+            (Mixer::Delta(kda), Held::State(state)) => {
+                let out = kda.forward(state, &x, n);
+                return self.add(&out);
+            }
+            _ => unreachable!("a layer with another kind's history"),
+        };
         let batch = Batch {
             x: &x,
             n,
             start: self.start,
             graph: engine.attn_graph(n),
         };
-        let slot = again.map_or(il, |i| weights.layers.len() + i);
-        let (before, here) = self.layers.split_at_mut(slot);
         let (reads, kept) = match (again, &weights.looped) {
             (Some(i), Some(looped)) => {
-                let (first, window) = (&before[il], looped.range.window);
+                let (first, window) = (before[il].rows(), looped.range.window);
                 (Reads::Again { first, window }, &mut self.first_kept[i])
             }
-            _ => match layer.attn.shape.rows_from {
-                Some(from) => (Reads::Of(&before[from]), &mut self.kept),
+            _ => match attn.shape.rows_from {
+                Some(from) => (Reads::Of(before[from].rows()), &mut self.kept),
                 None => (Reads::Own, &mut self.kept),
             },
         };
-        let out = layer.attn.forward(&mut here[0], reads, kept, batch);
+        let out = attn.forward(cache, reads, kept, batch);
         let looped = weights.looped.as_ref();
         if looped.is_some_and(|l| again.is_none() && l.range.layers.contains(&il)) {
             self.first_kept.push(self.kept.clone());
@@ -374,8 +388,10 @@ impl Engine for MlaDsaEngine {
         };
         if !state.on_device() {
             let (w, dtype) = (&self.weights, self.kv_dtype);
-            let first = w.layers.iter().map(|l| l.attn.new_cache(dtype));
-            let again = w.second_pass().map(|_| LayerCache::rows_only(dtype));
+            let first = w.layers.iter().map(|l| l.mixer.new_history(dtype));
+            let again = w
+                .second_pass()
+                .map(|_| Held::Rows(LayerCache::rows_only(dtype)));
             state.layers = first.chain(again).collect();
         }
         state
@@ -398,7 +414,7 @@ impl Engine for MlaDsaEngine {
         self.weights
             .layers
             .iter()
-            .flat_map(|l| l.attn.matrices())
+            .flat_map(|l| l.mixer.matrices())
             .map(|(m, _)| m.rows() * m.cols())
             .max()
     }
@@ -441,12 +457,23 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
         let r = Reader::block(file, il);
-        // An indexer rotates where its layer does.
-        let turns = header.attn[il].shape.rope.is_some();
-        let index = header.own_indexer[il].then(|| IndexDims {
-            rope: header.index.rope.clone().filter(|_| turns),
-            ..header.index.clone()
-        });
+        let attn = &header.attn[il];
+        let mixer = match header.delta.as_ref().filter(|delta| delta.at[il]) {
+            Some(DeltaLayers { hp, a_dims, .. }) => {
+                let kda = Kda::load(&r, (d, attn.shape.n_head), a_dims, *hp)?;
+                Mixer::Delta(Box::new(kda))
+            }
+            None => {
+                // An indexer rotates where its layer does.
+                let turns = attn.shape.rope.is_some();
+                let index = header.index.as_ref().filter(|_| header.own_indexer[il]);
+                let index = index.map(|index| IndexDims {
+                    rope: index.rope.clone().filter(|_| turns),
+                    ..index.clone()
+                });
+                Mixer::Latent(Box::new(load_attn(file, il, attn, index.as_ref())?))
+            }
+        };
         let ffn = if il < header.n_dense {
             load_dense(&r, d, header.n_ff, GluAct::Swiglu)?
         } else {
@@ -464,7 +491,7 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         };
         layers.push(MlaDsaLayer {
             attn_norm: r.vec("attn_norm", &[d])?.into(),
-            attn: load_attn(file, il, &header.attn[il], index.as_ref())?,
+            mixer,
             ffn_norm: r.vec("ffn_norm", &[d])?.into(),
             ffn,
         });

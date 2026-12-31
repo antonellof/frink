@@ -6,11 +6,12 @@
 //! latent is V. A query head is taken into the latent's space by
 //! `attn_k_b`, attends there over the positions the layer's indexer keeps,
 //! and what it reads is taken back out by `attn_v_b`. A layer without an
-//! indexer reads what the last one with one kept.
+//! indexer reads what the last one with one kept, and every position where
+//! there is none before it.
 //!
 //! [`attn`] is the attention, [`index`] the indexer and [`load`] their
-//! tensors; [`engine`] is the model that is nothing else unusual, [`header`]
-//! its keys and [`SERVED`] the architectures on it. What differs is in
+//! tensors; [`engine`] is the model that is this and, on the hybrids, delta
+//! attention ([`mixer`]), [`header`] its keys and [`SERVED`] the architectures on it. What differs is in
 //! their shapes: whether anything is rotated and how, whether a key stands
 //! for a position or for a pooled block, and whether the index keys are
 //! cached under a Hadamard rotation.
@@ -24,6 +25,7 @@ pub mod load;
 pub mod looped;
 #[cfg(feature = "metal")]
 pub(crate) mod metal;
+pub mod mixer;
 
 use std::sync::Arc;
 
@@ -44,7 +46,7 @@ pub struct Served {
 
 /// Every architecture on [`engine`]. What selects one, names it and lists
 /// it reads this.
-pub const SERVED: [Served; 5] = [
+pub const SERVED: [Served; 6] = [
     Served {
         family: &crate::models::glm_dsa::GLM_DSA,
         load: crate::models::glm_dsa::load_glm_dsa_engine,
@@ -64,6 +66,10 @@ pub const SERVED: [Served; 5] = [
     Served {
         family: &crate::models::glm_loop::GLM_LOOP,
         load: crate::models::glm_loop::load_glm_loop_engine,
+    },
+    Served {
+        family: &crate::models::kimi_linear::KIMI_LINEAR,
+        load: crate::models::kimi_linear::load_kimi_linear_engine,
     },
 ];
 

@@ -7,6 +7,7 @@ use frink_moe::GatingFunction;
 use super::attn::LatentShape;
 use super::engine::{Header, MlaDsaHparams};
 use super::load::{AttnDims, IndexDims};
+use super::mixer::DeltaLayers;
 use super::{HeadRope, Pairing};
 use crate::layer_shapes::{read_u64_per_layer, read_u64_trunk_layers};
 use crate::loader::required::{check_shape, refuse, req_f32, req_u64};
@@ -30,12 +31,20 @@ pub struct Family {
     /// `hparams.f_norm_eps`, of the indexer's LayerNorms. `None` where
     /// `attention.layer_norm_epsilon` says it, and has to.
     pub k_norm_eps: Option<f32>,
+    /// Whether any layer has an indexer, whose keys are then required.
+    pub indexed: bool,
+    /// Whether the last channels of a head and of a row are rotated. Where
+    /// not, they meet as they are.
+    pub rotates: bool,
     /// Whether the queries are made of a latent (`attn_q_a`).
     pub query_latent: bool,
     /// Whether `rope_freqs` has a learned divisor for each rotated pair.
     pub learned_freqs: bool,
     /// How YaRN's keys are read, or why a file with them is refused.
     pub yarn: Result<YarnLogMul, &'static str>,
+    /// Whether the graph normalises the experts' weights whatever
+    /// `expert_weights_norm` says.
+    pub weights_normed: bool,
     /// Whether `expert_gating_func` may be left out, for a sigmoid.
     pub gating_optional: bool,
     /// Whether a router may have no `exp_probs_b`.
@@ -57,6 +66,7 @@ pub struct Trunk {
 pub struct Layers {
     pub attn: Vec<AttnDims>,
     pub own_indexer: Vec<bool>,
+    pub delta: Option<DeltaLayers>,
 }
 
 impl Layers {
@@ -72,6 +82,7 @@ impl Layers {
         Ok(Self {
             attn: vec![trunk.attn.clone(); trunk.n_layer],
             own_indexer,
+            delta: None,
         })
     }
 }
@@ -216,10 +227,35 @@ impl Family {
             .or_else(|| file.metadata_u64(&self.key("attention.key_length")))
             .unwrap_or((n_embd / n_head) as u64) as usize;
         self.check_head("attention.key_length_mla", k_head, n_rot)?;
-        if n_rot == 0 || !n_rot.is_multiple_of(2) {
+        if n_rot == 0 || (self.rotates && !n_rot.is_multiple_of(2)) {
             return Err(self.no(format!(
                 "`rope.dimension_count` = {n_rot}: a rotation turns pairs of channels"
             )));
+        }
+        let q_lora = || self.count(file, "attention.q_lora_rank");
+        let dims = |yarn: Option<&PeScaling>, rope: Option<HeadRope>| -> Result<_, LoadError> {
+            Ok(AttnDims {
+                n_embd,
+                q_lora: self.query_latent.then(q_lora).transpose()?,
+                kv_lora: self.count(file, "attention.kv_lora_rank")?,
+                k_head,
+                v_head,
+                normed_and_gated: false,
+                ssmax: false,
+                shape: LatentShape {
+                    n_head,
+                    kq_scale: kq_scale(yarn, k_head),
+                    rms_eps,
+                    unturned: if rope.is_some() { 0 } else { n_rot },
+                    rope,
+                    window: None,
+                    blank: 0,
+                    rows_from: None,
+                },
+            })
+        };
+        if !self.rotates {
+            return dims(None, None);
         }
         let theta = file
             .metadata_f32(&self.key("rope.freq_base"))
@@ -234,25 +270,39 @@ impl Family {
             true => Some(self.with_learned_freqs(file, n_rot, k_head, yarn)?),
             false => yarn,
         };
-        let q_lora = || self.count(file, "attention.q_lora_rank");
-        Ok(AttnDims {
-            n_embd,
-            q_lora: self.query_latent.then(q_lora).transpose()?,
-            kv_lora: self.count(file, "attention.kv_lora_rank")?,
-            k_head,
-            v_head,
-            normed_and_gated: false,
-            ssmax: false,
-            shape: LatentShape {
-                n_head,
-                kq_scale: kq_scale(yarn.as_ref(), k_head),
-                rms_eps,
-                rope: Some(HeadRope::new(n_rot, theta, Pairing::Norm, yarn)),
-                window: None,
-                blank: 0,
-                rows_from: None,
+        let rope = HeadRope::new(n_rot, theta, Pairing::Norm, yarn.clone());
+        dims(yarn.as_ref(), Some(rope))
+    }
+
+    /// `attention.indexer.*`, on layers whose heads turn by `rope`.
+    fn index(
+        &self,
+        file: &impl TensorSource,
+        rope: Option<&HeadRope>,
+    ) -> Result<IndexDims, LoadError> {
+        let index = IndexDims {
+            heads: self.count(file, "attention.indexer.head_count")?,
+            head_dim: self.count(file, "attention.indexer.key_length")?,
+            kept: self.count(file, "attention.indexer.top_k")?,
+            k_norm_eps: match self.k_norm_eps {
+                Some(eps) => eps,
+                None => req_f32(file, &self.key("attention.layer_norm_epsilon"))?,
             },
-        })
+            rope: rope.map(|r| r.paired(self.index_pairs)),
+            rotated: true,
+            block: None,
+        };
+        if let Some(rope) = rope.filter(|r| r.n_rot > index.head_dim) {
+            return Err(self.no(format!(
+                "the rope width ({}) exceeds `attention.indexer.key_length` ({}); llama.cpp \
+                 asserts n_rot <= the indexer head ({})",
+                rope.n_rot, index.head_dim, self.source
+            )));
+        }
+        match index.unrotatable() {
+            Some(why) => Err(self.no(why)),
+            None => Ok(index),
+        }
     }
 
     /// `load_arch_hparams` after the common loader's reads of the keys
@@ -287,10 +337,11 @@ impl Family {
         let routing = Routing {
             n_expert_used: experts.uniform_used(arch)? as usize,
             gating: self.gating(file)?,
-            weight_norm: file
-                .metadata_bool(&key("expert_weights_norm"))
-                .unwrap_or(false)
-                .into(),
+            weight_norm: (self.weights_normed
+                || file
+                    .metadata_bool(&key("expert_weights_norm"))
+                    .unwrap_or(false))
+            .into(),
             // 0 and 1 both leave the weights as they are.
             scale: file
                 .metadata_f32(&key("expert_weights_scale"))
@@ -302,30 +353,15 @@ impl Family {
         };
         let heads = self.heads(file, &trunk)?;
         let attn = self.attention(file, n_embd, heads[0], rms_eps)?;
-        let rope = attn.shape.rope.as_ref();
-        let index = IndexDims {
-            heads: self.count(file, "attention.indexer.head_count")?,
-            head_dim: self.count(file, "attention.indexer.key_length")?,
-            kept: self.count(file, "attention.indexer.top_k")?,
-            k_norm_eps: match self.k_norm_eps {
-                Some(eps) => eps,
-                None => req_f32(file, &key("attention.layer_norm_epsilon"))?,
-            },
-            rope: rope.map(|r| r.paired(self.index_pairs)),
-            rotated: true,
-            block: None,
+        let index = match self.indexed {
+            true => Some(self.index(file, attn.shape.rope.as_ref())?),
+            false => None,
         };
-        if let Some(rope) = rope.filter(|r| r.n_rot > index.head_dim) {
-            return Err(self.no(format!(
-                "the rope width ({}) exceeds `attention.indexer.key_length` ({}); llama.cpp \
-                 asserts n_rot <= the indexer head ({})",
-                rope.n_rot, index.head_dim, self.source
-            )));
-        }
-        if let Some(why) = index.unrotatable() {
-            return Err(self.no(why));
-        }
-        let Layers { attn, own_indexer } = layers(&Trunk {
+        let Layers {
+            attn,
+            own_indexer,
+            delta,
+        } = layers(&Trunk {
             n_layer,
             n_ctx_train,
             heads,
@@ -346,6 +382,7 @@ impl Family {
                 logit_cap: None,
             },
             own_indexer,
+            delta,
             trunk,
             attn,
             index,

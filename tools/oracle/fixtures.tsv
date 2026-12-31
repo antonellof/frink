@@ -256,6 +256,10 @@ deepseek4_mtp_tiny                       match                        make_deeps
 deepseek4_mxfp4_tiny                     match                        make_deepseek4_fixture.py OUT --mxfp4
 deepseek4_q8_tiny                        match                        make_deepseek4_fixture.py OUT --q8
 deepseek4_tiny                           match                        make_deepseek4_fixture.py OUT
+kimi_linear_dense_tiny                   match                        make_kimi_linear_fixture.py OUT --dense
+kimi_linear_open_tiny                    match                        make_kimi_linear_fixture.py OUT --open
+kimi_linear_q8_tiny                      match                        make_kimi_linear_fixture.py OUT --q8
+kimi_linear_tiny                         match                        make_kimi_linear_fixture.py OUT
 minicpm3_kvheads_tiny                    both-fail                    make_minicpm3_fixture.py OUT --kv-heads  # refusal evidence: minicpm3.cpp:42 builds K and V for every head; libllama aborts on the two-head cache
 minicpm3_noqnorm_tiny                    both-fail                    make_minicpm3_fixture.py OUT --no-q-norm  # refusal evidence: minicpm3.cpp:35 creates attn_q_a_norm.weight REQUIRED
 minicpm3_noqrank_tiny                    both-fail                    make_minicpm3_fixture.py OUT --no-q-rank  # refusal evidence: minicpm3.cpp:5 reads attention.q_lora_rank REQUIRED

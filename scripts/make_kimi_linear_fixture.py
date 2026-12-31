@@ -73,7 +73,8 @@ def main(out_path: str, flags: set) -> None:
     k_head = k_nope + N_ROT
     n_layer = len(latent)
     n_dense = n_layer if dense else 0 if free else 1
-    rng = np.random.default_rng(0x4B4C)
+    # Another seed for the open one, which this one lets repeat a token.
+    rng = np.random.default_rng(0x4B4D if free else 0x4B4C)
 
     def rnd(*shape: int, s: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * s).astype(np.float32)

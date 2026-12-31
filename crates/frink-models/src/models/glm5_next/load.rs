@@ -333,6 +333,7 @@ fn load_latent(
             rope: None,
             window: None,
             blank: 0,
+            unturned: 0,
             rows_from: None,
         },
     };
