@@ -121,8 +121,8 @@ resident, and a run with it set says so.
 - `tests/glm_loop_graphs.rs`: the same of `glm_loop_tiny`, six layers of which the third
   and fourth run twice under a window of 5, and of a file with a tied head and no
   `exp_probs_b`; and each part of the loop taken out, which moves the answer by 6
-  logits or more. Its Metal run has no golden yet: it waits for
-  [#1157](https://github.com/antonellof/frink/issues/1157), which may move it.
+  logits or more. On Metal `tests/mla_dsa_metal.rs` holds it, with the attention and
+  the indexer on the GPU in libllama too.
 - `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`,
   `models/mistral_large4.rs`, `models/glm_loop.rs`: the headers' refusals.
 - `tests/device_flags.rs` of the CLI: the cache types, the offload and the two
