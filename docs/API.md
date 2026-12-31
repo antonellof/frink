@@ -155,7 +155,7 @@ llama.cpp, `<|end|>` is not in it for gpt-oss and Solar Open, where it
 also closes the thought, nor `</s>` for Gemma 4, PLaMo and Beam, where it
 is an ordinary token. Both decode paths use the same set. A Kimi K3 checkpoint keeps its vocabulary in
 `tokenizer_config.json`, so its set comes from the special-token names
-and `[EOT]` ends a turn there too.
+and the `eos_token_id` of `config.json`, which ends a turn.
 
 BOS follows [CLI.md](CLI.md#who-adds-bos): the template owns it when it
 prints one, the loader otherwise, never twice.

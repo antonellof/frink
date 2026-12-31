@@ -76,6 +76,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
+  `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
+  `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
+- The server refuses a Hugging Face directory it cannot read by the name of its
+  architecture, as the command line does. It handed every such directory to the Kimi K3
+  loader, whose error was about a missing Kimi file (#1159).
 - A question's card on Studio's Coding agents page keeps its buttons in reach in a low
   window. Yes locks again when folded lines are opened or the width changes, until the
   new end has been in view (#1145).

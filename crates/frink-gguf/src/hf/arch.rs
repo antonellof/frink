@@ -159,17 +159,11 @@ pub(crate) const ARCHS: &[HfArch] = &[
 ];
 
 /// `architectures[0]`, which the converter picks its model class by.
-fn hf_architecture(config: &Config) -> Option<&str> {
+pub(crate) fn hf_architecture(config: &Config) -> Option<&str> {
     match config.get("architectures") {
         Some(Value::Array(a)) => a.first().and_then(Value::as_str),
         _ => None,
     }
-}
-
-/// The row `config.json` names, if any.
-pub(crate) fn named_row(config: &Config) -> Option<&'static HfArch> {
-    let hf = hf_architecture(config)?;
-    ARCHS.iter().find(|a| a.hf == hf)
 }
 
 pub(crate) fn resolve(config: &Config, dir: &Path) -> Result<&'static HfArch, HfError> {
@@ -178,7 +172,7 @@ pub(crate) fn resolve(config: &Config, dir: &Path) -> Result<&'static HfArch, Hf
         key: "architectures".into(),
         why: "the converter picks its model class from architectures[0]",
     })?;
-    let arch = named_row(config).ok_or_else(|| {
+    let arch = ARCHS.iter().find(|a| a.hf == hf).ok_or_else(|| {
         let known: Vec<&str> = ARCHS.iter().map(|a| a.hf).collect();
         HfError::Unsupported(format!(
             "architecture '{hf}' is not one this reader converts yet (it converts {}); \

@@ -1152,12 +1152,13 @@ fn main() -> anyhow::Result<()> {
             } else {
                 std::collections::HashMap::new()
             };
-            let eos_id = special_tokens.get("[EOS]").copied();
+            let stops = frink_models::kimi_tokenizer::stop_tokens(dir, &special_tokens)?;
             let tokenizer =
                 frink_models::kimi_tokenizer::KimiTokenizer::new(ranks, special_tokens)?;
             println!(
-                "Loaded real tokenizer: {} base tokens, eos_id={eos_id:?}",
-                tokenizer.vocab_size()
+                "Loaded real tokenizer: {} base tokens, stops at {:?}",
+                tokenizer.vocab_size(),
+                stops.sorted_ids()
             );
 
             let frink_models::config::AttentionKind::KimiHybrid(hybrid) = &model_cfg.attention
@@ -1198,7 +1199,7 @@ fn main() -> anyhow::Result<()> {
                 &prompt,
                 max_new_tokens,
                 &sampling,
-                eos_id,
+                &stops,
                 seed,
             );
             println!("Generated {} tokens.", ids.len());

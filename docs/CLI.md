@@ -52,7 +52,7 @@ flag of its tool.
 |---|---|---|---|
 | cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
 | server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-md`, and on a dedicated engine other than Qwen4; serves the model the server started with; one that `/admin/models/load` swaps in has the projector named in that request. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
-| cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
+| cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by its architecture's name (but the server loads a `KimiK3ForConditionalGeneration` one with `run-kimi`'s loader) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `rocm`, `vulkan`; llama.cpp takes a device list (`CUDA0,ROCm0,Vulkan1`) | frink places a model on one backend. `rocm` runs on `ROCm0`, the first device `HIP_VISIBLE_DEVICES` leaves visible, as llama.cpp's HIP build does; an RDNA2-4 or CDNA2-4 device is served and any other `gfx` is refused by name. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
 | cli, server | `-ngl` | `0`, `auto`, `all`, or a count at or above the layer count. A PARTIAL count is refused | frink has no partial layer placement. Use `-ngl 0` for CPU or `-ngl all` for the whole model |
@@ -652,7 +652,9 @@ the warm-up pass, as llama.cpp's is.
 - `run-kimi` samples with `--temperature` (default `0.0`, greedy),
   `--top-p` (default `1.0`), `--top-k` (default `0`, off),
   `--repetition-penalty` (default `1.0`, off; looks back 64 tokens) and
-  `--seed` (default `0`); `--max-new-tokens` defaults to 64.
+  `--seed` (default `0`); `--max-new-tokens` defaults to 64. It stops
+  at the end tokens `tokenizer_config.json` names and at `config.json`'s
+  `eos_token_id`.
 - `run-real PATH --fixture dense|moe --token N --pos N` prints one
   decode step's logits for the synthetic test fixtures.
 
