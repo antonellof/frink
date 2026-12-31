@@ -30,11 +30,21 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   SiTU activations, and the MXFP4 and BF16 its converter writes. Held to libllama on
   synthetic files; no real checkpoint has been run. A Hugging Face directory still goes
   to `frink run-kimi`'s older loader (#1159).
+- Kimi K3.1 (`kimi-k31`) runs from a GGUF, on the CPU and whole on Metal: Kimi K3 with an
+  indexer on its latent attention. Held to libllama on synthetic files; no real checkpoint
+  has been run (#1159).
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
 
 ### Changed
 
+- Studio's search is a window over the page (⌘K, or Search in the sidebar). It finds chats
+  by name and by their messages, the server's models, settings and pages, and works from
+  the keyboard. It replaces the box in the sidebar.
+- Studio asks in a window before it deletes: a chat, several or all, a message with what
+  follows it, a model's file, an agent session, a tool server. These took a second press
+  on the same button. Resetting all settings and leaving a changed edit ask too, which they
+  did not.
 - **Metal attention is on by default wherever Metal is.** `FRINK_METAL_ATTN` unset used to
   mean off, and `run`, the server, `bench` and `verify` each turned it on. What did not,
   `frink parity`, `frink perplexity` and a program that uses the library, now attends on the

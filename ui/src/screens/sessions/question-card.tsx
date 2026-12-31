@@ -103,7 +103,7 @@ function useSettledPresses(row: RefObject<HTMLElement | null>) {
  * that is being written, and not out of a window over the page. */
 function mayTakeFocus(): boolean {
   const at = document.activeElement;
-  if (at?.closest("[role=dialog]")) return false;
+  if (at?.closest("[role=dialog], [role=alertdialog]")) return false;
   if (at instanceof HTMLTextAreaElement || at instanceof HTMLInputElement) return !at.value;
   return true;
 }

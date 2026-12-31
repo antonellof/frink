@@ -2,7 +2,7 @@
 // give the memory back.
 
 import { useState, useSyncExternalStore } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Boxes, Eye, EyeOff, Info, Loader2, MessagesSquare, Search, Star } from "lucide-react";
 import { ModelDetails } from "@/components/model-details";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,10 @@ export function LibraryView({ library, onExplore }: { library: Library; onExplor
   const { inventory, host, speeds } = library;
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<LibrarySort>("name");
-  const [detailsId, setDetailsId] = useState<string | null>(null);
+  // In the address, so that the search can lead to one.
+  const [params, setParams] = useSearchParams();
+  const detailsId = params.get("model");
+  const setDetailsId = (id: string | null) => setParams(id ? { model: id } : {}, { replace: true });
   const kept = useSyncExternalStore(onMarksChange, marks);
 
   if (!inventory)

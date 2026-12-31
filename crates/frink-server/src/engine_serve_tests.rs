@@ -281,6 +281,7 @@ async fn a_gguf_of_latent_attention_is_served_with_the_engines_own_tokens() {
         ("glm_loop", "GLM-5.4"),
         ("kimi_linear", "Kimi Linear"),
         ("kimi_k3", "Kimi K3"),
+        ("kimi_k31", "Kimi K3.1"),
     ] {
         serves_latent_attention(name, family).await;
     }

@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { ThemeSelect } from "@/components/theme-controls";
+import { Confirm } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/feedback";
 import { Input, Textarea } from "@/components/ui/field";
@@ -33,6 +34,15 @@ import { TITLE_PROMPT } from "@/lib/chat-title";
 import { SUMMARY_REQUEST } from "@/lib/compact";
 import { customFields, DEFAULT_PREFS, onPrefsChange, prefs, RANGES, setPrefs, type Prefs } from "@/lib/prefs";
 import { SAMPLERS, serverSamplers, type Extra, type Sampler } from "@/lib/samplers";
+import {
+  matchesSetting,
+  samplerFact,
+  SETTING_SECTIONS,
+  settingFact,
+  wordsOf,
+  type SectionId,
+  type SettingFact,
+} from "@/lib/setting-facts";
 import { settingsFor } from "@/lib/sampling-wire";
 import { readSettingsFile, settingsFile } from "@/lib/settings-file";
 import { DOCS_URL } from "@/lib/screens";
@@ -41,21 +51,14 @@ import { DEFAULT_SAMPLING, type Sampling } from "@/screens/chat/runtime";
 import { useServingModel } from "@/screens/chat/serving";
 import { onSamplingChange, sampling as storedSampling, setSampling as storeSampling } from "@/screens/chat/settings";
 
-const SECTIONS = [
-  { id: "general", title: "General", icon: SlidersVertical },
-  { id: "display", title: "Display", icon: Monitor },
-  { id: "sampling", title: "Sampling & Penalties", icon: Funnel },
-  { id: "files", title: "Import/Export", icon: Database },
-  { id: "developer", title: "Developer", icon: CodeXml },
-] as const;
+const ICONS = { general: SlidersVertical, display: Monitor, sampling: Funnel, files: Database, developer: CodeXml };
+const SECTIONS = (Object.keys(SETTING_SECTIONS) as SectionId[]).map((id) => ({
+  id,
+  title: SETTING_SECTIONS[id],
+  icon: ICONS[id],
+}));
 
-type SectionId = (typeof SECTIONS)[number]["id"];
-
-type Row = {
-  id: string;
-  section: SectionId;
-  label: string;
-  hint: string;
+type Row = SettingFact & {
   /** Said instead of the hint, where the value is one to think about. */
   warning?: string;
   /** Beside its label, as a tick is; the others are under theirs. */
@@ -120,7 +123,8 @@ const Changed = ({ what }: { what: string }) => (
   </span>
 );
 
-function RowView({ row }: { row: Row }) {
+function RowView({ row, asked }: { row: Row; asked: boolean }) {
+  const lit = asked && "rounded-sm outline-1 outline-offset-8 outline-line-strong";
   const revert = row.revert ? (
     <Button
       variant="ghost"
@@ -144,7 +148,7 @@ function RowView({ row }: { row: Row }) {
   );
   if (row.inline)
     return (
-      <div className="flex items-start gap-2.5">
+      <div className={cn("flex items-start gap-2.5", lit)}>
         {row.control}
         <div className="min-w-0 space-y-0.5">
           {label}
@@ -154,7 +158,7 @@ function RowView({ row }: { row: Row }) {
       </div>
     );
   return (
-    <div className="space-y-2">
+    <div className={cn("space-y-2", lit)}>
       <div className="flex items-center">
         {label}
         {revert}
@@ -178,6 +182,7 @@ const TAB =
 
 export function SettingsWindow({
   section,
+  target,
   onSection,
   onClose,
   loadedModel,
@@ -185,6 +190,8 @@ export function SettingsWindow({
 }: {
   /** The part that is open; `null` while the window is closed. */
   section: string | null;
+  /** The setting that was asked for. */
+  target?: string;
   onSection: (id: string) => void;
   onClose: () => void;
   loadedModel: string | null;
@@ -211,6 +218,7 @@ export function SettingsWindow({
           </div>
           <SettingsBody
             section={SECTIONS.find(({ id }) => id === section)?.id ?? "general"}
+            target={target}
             onSection={onSection}
             loadedModel={loadedModel}
             onShortcuts={onShortcuts}
@@ -223,11 +231,13 @@ export function SettingsWindow({
 
 function SettingsBody({
   section: current,
+  target,
   onSection,
   loadedModel,
   onShortcuts,
 }: {
   section: SectionId;
+  target?: string;
   onSection: (id: SectionId) => void;
   loadedModel: string | null;
   onShortcuts: () => void;
@@ -240,7 +250,15 @@ function SettingsBody({
   const [server, setServer] = useState<Extra>({});
   const [query, setQuery] = useState("");
   const [said, setSaid] = useState<{ text: string; bad: boolean } | null>(null);
+  const [resetting, setResetting] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const control = target && document.getElementById(target);
+    if (!control) return;
+    control.scrollIntoView({ block: "center" });
+    control.focus({ preventScroll: true });
+  }, [target]);
 
   useEffect(() => {
     getJson<unknown>(routes.props).then(
@@ -253,14 +271,8 @@ function SettingsBody({
 
   const toggle = (
     key: "sendOnEnter" | "followAnswer" | "showStats" | "sendThoughts" | "pdfAsImages" | "modelTitles" | "autoCompact" | "makerIcons",
-    section: Row["section"],
-    label: string,
-    hint: string,
   ): Row => ({
-    id: key,
-    section,
-    label,
-    hint,
+    ...settingFact(key),
     inline: true,
     control: <Tick id={key} on={chosen[key]} onChange={(on) => setPrefs({ [key]: on })} />,
     revert:
@@ -271,16 +283,10 @@ function SettingsBody({
 
   const text = (
     key: "customJson" | "toolsJson" | "customCss" | "titlePrompt" | "summaryPrompt",
-    section: Row["section"],
-    label: string,
-    hint: string,
     placeholder: string,
     error: string | null = null,
   ): Row => ({
-    id: key,
-    section,
-    label,
-    hint,
+    ...settingFact(key),
     control: (
       <>
         <Textarea
@@ -305,17 +311,11 @@ function SettingsBody({
 
   const amount = (
     key: keyof typeof RANGES,
-    section: Row["section"],
-    label: string,
-    hint: string,
     step: number,
   ): Row => {
     const reset = () => setPrefs({ [key]: DEFAULT_PREFS[key] });
     return {
-      id: key,
-      section,
-      label,
-      hint,
+      ...settingFact(key),
       control: (
         <NumberBox
           id={key}
@@ -332,16 +332,10 @@ function SettingsBody({
 
   const number = (
     key: "temperature" | "topP" | "topK" | "minP" | "maxTokens" | "reasoningBudget",
-    section: Row["section"],
-    label: string,
-    hint: string,
     range: { min: number; max?: number; step: number; placeholder?: string },
     warning?: string,
   ): Row => ({
-    id: key,
-    section,
-    label,
-    hint,
+    ...settingFact(key),
     warning,
     control: (
       <NumberBox
@@ -357,13 +351,11 @@ function SettingsBody({
         : () => setSampling({ [key]: DEFAULT_SAMPLING[key] }),
   });
 
-  const sampler = ({ key, what, min, max, step }: Sampler): Row => {
+  const sampler = (own: Sampler): Row => {
+    const { key, min, max, step } = own;
     const { [key]: value, ...others } = sampling.extra;
     return {
-      id: key,
-      section: "sampling",
-      label: key,
-      hint: what,
+      ...samplerFact(own),
       control: (
         <NumberBox
           id={key}
@@ -381,17 +373,11 @@ function SettingsBody({
 
   const rows: Row[] = [
     {
-      id: "theme",
-      section: "general",
-      label: "Theme",
-      hint: "System follows what your computer is set to.",
+      ...settingFact("theme"),
       control: <ThemeSelect id="theme" />,
     },
     {
-      id: "system",
-      section: "general",
-      label: "System prompt",
-      hint: "The first message of every request. It stays when the model changes.",
+      ...settingFact("system"),
       control: (
         <Textarea
           id="system"
@@ -403,31 +389,28 @@ function SettingsBody({
       ),
       revert: sampling.system ? () => setSampling({ system: "" }) : undefined,
     },
-    toggle("sendOnEnter", "general", "Enter sends", "Off, Enter starts a new line and Ctrl or ⌘ with Enter sends."),
-    toggle("followAnswer", "display", "Scroll with the answer", "Off, your question stays at the top and the answer grows under it."),
-    toggle("modelTitles", "general", "Titles written by the model", "One more short request after the first answer. Off, a chat is named by its first line."),
-    text("titlePrompt", "general", "What asks for a title", "{{USER}} and {{ASSISTANT}} stand for the first question and its answer. Empty, Studio's own words are used.", TITLE_PROMPT),
-    toggle("autoCompact", "general", "Summarise a full chat", "When an answer leaves the context four fifths full, the older messages are summarised before you go on."),
-    text("summaryPrompt", "general", "What asks for a summary", "Sent after the messages to summarise. Empty, Studio's own words are used.", SUMMARY_REQUEST),
-    amount("pasteAsFileChars", "general", "Add a long paste as a file", "Past this many characters. 0 always pastes the text.", 500),
-    toggle("showStats", "display", "Timings under an answer", "The server's own numbers: tokens, time to the first one, speed."),
-    toggle("makerIcons", "display", "Icons of model makers", "Hugging Face serves them, and is told which makers' models you have, not which models. Off, a model has its first letters."),
-    text("customCss", "display", "Your own CSS", "Added to this page, in this browser.", ".aui-md { font-size: 17px; }"),
-    number("maxTokens", "general", "max_tokens", "The longest answer, its thinking included. Empty, the context is the limit.", { min: 1, step: 1, placeholder: "no cap" }),
-    number("reasoningBudget", "general", "reasoning_budget_tokens", "Thinking allowed before the answer has to begin. 0 skips it.", { min: 0, step: 1, placeholder: "unrestricted" }),
-    toggle("pdfAsImages", "general", "PDF pages as images", "For models that read images: tables and drawings are seen, and each page fills more of the context. A scanned PDF is always sent this way."),
-    amount("pdfDpi", "general", "Sharpness of PDF pages", "Pixels to the inch, 72 to 216, when pages go as images. More shows small print, and makes the saved chat larger: it holds 8 MB in all.", 12),
-    toggle("sendThoughts", "general", "Send earlier thoughts back", "The model then sees how it reached its answers, and the context fills faster."),
-    number("temperature", "sampling", "temperature", "Higher is more varied. 0 always takes the likeliest token.", { min: 0, max: 2, step: 0.05 }, hotWarning(sampling)),
-    number("topK", "sampling", "top_k", "Keeps the k likeliest tokens. 0 keeps all.", { min: 0, step: 1 }),
-    number("topP", "sampling", "top_p", "Keeps the likeliest tokens that add up to this.", { min: 0, max: 1, step: 0.05 }),
-    number("minP", "sampling", "min_p", "Drops tokens less likely than this share of the best one.", { min: 0, max: 1, step: 0.01 }),
+    toggle("sendOnEnter"),
+    toggle("followAnswer"),
+    toggle("modelTitles"),
+    text("titlePrompt", TITLE_PROMPT),
+    toggle("autoCompact"),
+    text("summaryPrompt", SUMMARY_REQUEST),
+    amount("pasteAsFileChars", 500),
+    toggle("showStats"),
+    toggle("makerIcons"),
+    text("customCss", ".aui-md { font-size: 17px; }"),
+    number("maxTokens", { min: 1, step: 1, placeholder: "no cap" }),
+    number("reasoningBudget", { min: 0, step: 1, placeholder: "unrestricted" }),
+    toggle("pdfAsImages"),
+    amount("pdfDpi", 12),
+    toggle("sendThoughts"),
+    number("temperature", { min: 0, max: 2, step: 0.05 }, hotWarning(sampling)),
+    number("topK", { min: 0, step: 1 }),
+    number("topP", { min: 0, max: 1, step: 0.05 }),
+    number("minP", { min: 0, max: 1, step: 0.01 }),
     ...SAMPLERS.map(sampler),
     {
-      id: "samplers",
-      section: "sampling",
-      label: "samplers",
-      hint: "The order they run in, separated by semicolons. One left out does not run.",
+      ...settingFact("samplers"),
       control: (
         <Input
           id="samplers"
@@ -441,28 +424,19 @@ function SettingsBody({
     },
     text(
       "customJson",
-      "developer",
-      "Custom fields",
-      "A JSON object added to every request, over the settings above. The server ignores a field it does not know.",
       '{"seed": 1}',
       customFields(chosen.customJson).error,
     ),
-    amount("mcpSeconds", "developer", "Time limit of a tool server", "Seconds that one call may take. 0 waits as long as it takes.", 10),
+    amount("mcpSeconds", 10),
     text(
       "toolsJson",
-      "developer",
-      "Your own tools",
-      "A JSON list of tools, each with a name, a description and parameters. Turn them on in the chat's Tools menu. When the model calls one, you type its result.",
       '[{"name": "find_order", "description": "Looks up an order", "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}]',
       parseToolsJson(chosen.toolsJson, BUILT_IN.map((t) => t.name)).error,
     ),
   ];
 
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = rows.filter((row) => {
-    const about = `${SECTIONS.find(({ id }) => id === row.section)?.title} ${row.label} ${row.hint} ${row.id}`.toLowerCase();
-    return words.every((word) => about.includes(word));
-  });
+  const words = wordsOf(query);
+  const shown = rows.filter((row) => matchesSetting(row, words));
 
   const read = async (file: File) => {
     try {
@@ -482,7 +456,7 @@ function SettingsBody({
     }
   };
 
-  const list = (own: Row[]) => own.map((row) => <RowView key={row.id} row={row} />);
+  const list = (own: Row[]) => own.map((row) => <RowView key={row.id} row={row} asked={row.id === target} />);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -562,14 +536,24 @@ function SettingsBody({
               <FileAction title="Reset settings" about="Everything here goes back to its default.">
                 <Button
                   disabled={!rows.some((row) => row.revert)}
-                  onClick={() => {
-                    setPrefs(DEFAULT_PREFS);
-                    setSampling({ ...DEFAULT_SAMPLING, model: sampling.model });
-                  }}
+                  onClick={() => setResetting(true)}
                 >
                   <RotateCcw />
                   Reset all
                 </Button>
+                <Confirm
+                  open={resetting}
+                  title="Reset all settings?"
+                  action="Reset all"
+                  onConfirm={() => {
+                    setPrefs(DEFAULT_PREFS);
+                    setSampling({ ...DEFAULT_SAMPLING, model: sampling.model });
+                  }}
+                  onClose={() => setResetting(false)}
+                >
+                  Your system prompt, CSS, tools and request fields go too. This cannot be undone. Export, above, keeps
+                  a copy.
+                </Confirm>
               </FileAction>
               <p className="text-xs text-muted">
                 Chats are exported and imported from the menu beside Recent conversations.

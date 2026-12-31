@@ -262,6 +262,9 @@ kimi_k3_open_tiny                        match                        make_kimi_
 kimi_k3_tiny                             match                        make_kimi_k3_fixture.py OUT
 kimi_linear_bf16_tiny                    match                        make_kimi_linear_fixture.py OUT --bf16
 kimi_linear_mxfp4_tiny                   match                        make_kimi_linear_fixture.py OUT --mxfp4
+kimi_k31_mxfp4_tiny                      match                        make_kimi_k3_fixture.py OUT --k31-mxfp4
+kimi_k31_shared_tiny                     match                        make_kimi_k3_fixture.py OUT --k31-shared
+kimi_k31_tiny                            match                        make_kimi_k3_fixture.py OUT --k31
 kimi_linear_dense_tiny                   match                        make_kimi_linear_fixture.py OUT --dense
 kimi_linear_open_tiny                    match                        make_kimi_linear_fixture.py OUT --open
 kimi_linear_q8_tiny                      match                        make_kimi_linear_fixture.py OUT --q8

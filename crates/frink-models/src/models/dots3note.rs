@@ -15,7 +15,7 @@ use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 use crate::loader::required::{req_f32, req_u64};
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, Layers, Trunk};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk};
 use crate::mla_dsa::load::GateWidth;
 use crate::mla_dsa::{HeadRope, Pairing};
 use crate::swa_layers::get_arr_layer_flags;
@@ -27,9 +27,11 @@ pub const DOTS3NOTE: Family = Family {
     arch: DOTS3NOTE_ARCH,
     name: "dots3-note",
     source: "dots3note.cpp",
-    index_pairs: Pairing::Neox,
-    k_norm_eps: Some(1e-6),
-    indexed: true,
+    index: Some(IndexKind {
+        pairs: Pairing::Neox,
+        eps: KeyEps::Fixed(1e-6),
+        hadamard: true,
+    }),
     rotates: true,
     weights_normed: false,
     query_latent: true,

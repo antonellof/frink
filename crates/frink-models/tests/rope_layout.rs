@@ -237,8 +237,7 @@ const LLAMA_NO_ROPE: &[&str] = &[
     "kimi-linear",
     // Added 2026-10-28 (`604cc430`); on its own engine since 2026-12-30.
     "glm5-next",
-    // Added 2026-12-02 (`ee467158`): `dedicated` refusals, and
-    // `kokoro` deferred.
+    // Added 2026-12-02 (`ee467158`): `dedicated`, and `kokoro` deferred.
     "inkling2",
     "inkling2_loop",
     "kimi-k31",

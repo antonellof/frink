@@ -1,8 +1,8 @@
 import { useContext, useState } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { GitFork, Loader2, Trash2 } from "lucide-react";
+import { Confirm } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import { TurnContext, type TurnActions } from "@/screens/chat/turn-context";
 
 /** What the server does with a saved message: forks the chat there, or
@@ -13,8 +13,7 @@ export function TurnButtons({ canFork = false }: { canFork?: boolean }) {
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const [busy, setBusy] = useState<keyof TurnActions | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Deleting cannot be undone, so it takes a second press.
-  const [sure, setSure] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   if (!actions) return null;
 
   const run = (action: keyof TurnActions) => {
@@ -22,10 +21,7 @@ export function TurnButtons({ canFork = false }: { canFork?: boolean }) {
     setError(null);
     actions[action](id)
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => {
-        setBusy(null);
-        setSure(false);
-      });
+      .finally(() => setBusy(null));
   };
 
   return (
@@ -44,17 +40,22 @@ export function TurnButtons({ canFork = false }: { canFork?: boolean }) {
       ) : null}
       <Button
         variant="ghost"
-        size={sure ? "sm" : "iconSm"}
-        aria-label={sure ? undefined : "Delete message"}
+        size="iconSm"
+        aria-label="Delete message"
         title="Delete this message and everything after it"
-        className={cn(sure && "text-err")}
         disabled={!!busy || isRunning}
-        onBlur={() => setSure(false)}
-        onClick={() => (sure ? run("remove") : setSure(true))}
+        onClick={() => setDeleting(true)}
       >
-        <Trash2 />
-        {sure ? "Delete from here on?" : null}
+        {busy === "remove" ? <Loader2 className="animate-spin" /> : <Trash2 />}
       </Button>
+      <Confirm
+        open={deleting}
+        title="Delete from here on?"
+        onConfirm={() => run("remove")}
+        onClose={() => setDeleting(false)}
+      >
+        This message and everything after it are deleted from the chat. This cannot be undone.
+      </Confirm>
       {error ? (
         <span role="alert" className="text-xs text-err">
           {error}
