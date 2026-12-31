@@ -31,6 +31,14 @@ struct Case {
     /// multiplies in the GEMM upstream; nomic 1.1e-3 and 5.2e-4). From
     /// libllama split like that, frink's T5 is 4e-8.
     ///
+    /// To measure the split again: `tools/oracle/host_ops.patch` on a copy of
+    /// the pin's sources makes ggml-metal refuse the ops in `HOST_OPS`, so
+    /// that ggml's CPU runs them. Here `DYN` (a product of two computed
+    /// tensors, the attention's own), `GELU`, `RELU`, `NORM`, `RMS_NORM`,
+    /// `SOFT_MAX`, `ADD` and `MUL`, and flash attention, as frink runs it, by
+    /// `LLAMA_LOGITS_FLASH_ATTN=1` for all but T5. The patch has the command.
+    /// That these run on the host in frink is #1188.
+    ///
     /// The same products in f32 on the host are past every limit: 1.1e-3 to
     /// 3.3e-3.
     tols: [f32; 2],
