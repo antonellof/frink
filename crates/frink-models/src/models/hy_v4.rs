@@ -207,8 +207,12 @@ mod tests {
                 "n_rot < the indexer head",
             ),
             ("attention.indexer.head_count", None, ""),
-            (TYPES, None, "layer 0"),
-            (TYPES, types([false, true, true, false, false]), "layer 0"),
+            (TYPES, None, "no earlier one"),
+            (
+                TYPES,
+                types([false, true, true, false, false]),
+                "no earlier one",
+            ),
             (
                 TYPES,
                 types([true, false, false, false, false]),
