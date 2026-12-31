@@ -4,8 +4,8 @@ Tracked in [#1152](https://github.com/antonellof/frink/issues/1152) and, for Kim
 models, [#1159](https://github.com/antonellof/frink/issues/1159). Read
 against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
-`src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp` and
-`llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp`,
+`src/models/kimi-k31.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
@@ -21,6 +21,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | GLM-5.4 (`glm-loop`) | GLM-5.2 with a range of layers that runs twice ([below](#layers-that-run-twice); `looped.rs`, `models/glm_loop.rs`) | CPU and Metal |
 | Kimi Linear (`kimi-linear`) | no indexer and no rotation; queries made without a latent of their own; delta attention on most layers ([below](#kimi-linear); `mixer.rs`, `models/kimi_linear.rs`) | CPU and Metal |
 | Kimi K3 (`kimi-k3`) | Kimi Linear with attention over the residual, experts in a latent, SiTU, a sigmoid a channel on the attention's answer ([below](#kimi-k3); `residual.rs`, `models/kimi_k3.rs`) | CPU and Metal |
+| Kimi K3.1 (`kimi-k31`) | Kimi K3 with an indexer whose keys and queries nothing rotates ([below](#kimi-k31); `models/kimi_k31.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -104,6 +105,28 @@ ggml-metal uses half too, unless the graph asks for another precision. On
 tokens than libllama with them off; with them on, on both sides, the tokens are the same
 and the worst logit is 1.0e-1 off, where libllama's own last bits move it by up to 2.7e-1.
 The F32 file agrees either way. Batches of up to 8 tokens take no GEMM.
+
+## Kimi K3.1
+
+Kimi K3 with an indexer on its latent attention; the other layers are as they were.
+
+- The index queries are made of the query latent, so a file whose latent layers have
+  none is refused. Neither they nor the index keys are rotated, by a rope or by the
+  Walsh-Hadamard matrix, and `attention.indexer.key_length` may be any width.
+- The epsilon of the index key's LayerNorm is `attention.layer_norm_epsilon`, 1e-5
+  without the key.
+- `attention.indexer.types` says which layers have an indexer, all of them without the
+  key. What it says of a delta layer is not read. A latent layer without one reads what
+  the latent layer before it kept, across the delta layers between them. The converter
+  writes an indexer for every latent layer.
+
+A Hugging Face directory of Kimi K3.1 is refused by name.
+
+**Test files.** Nothing gives a position to a first layer that is latent attention, so
+its index gives a token the same key wherever it stands, and equal tokens tie on the
+cut. The checked-in files begin with a delta layer, as Kimi's own do, and have twelve
+index heads in pairs of opposite weights, so no choice ties at a score of 0
+([ties](#on-metal)).
 
 ## Layers that run twice
 
@@ -249,6 +272,12 @@ resident, and a run with it set says so.
 | `kimi_k3`, 230 tokens in one batch | f16, no flash attention | | 4.7e-2 with tensor units, 5.5e-2 without |
 | `kimi_k3_flat`, 230 tokens in one batch | f16, no flash attention | | 2.1e-2 with tensor units, 2.1e-2 without |
 | `kimi_k3_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 6.0e-3 |
+| `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 6.3e-5, 6.7e-5 | |
+| `kimi_k31_shared`, 6 and 230 tokens | f32, no flash attention | 7.6e-5, 1.3e-4 | |
+| `kimi_k31`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.9e-3, 1.8e-3 | 1.1e-3, 1.5e-3 |
+| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 6.2e-3, 5.4e-3 | 2.2e-3, 4.2e-3 |
+| `kimi_k31_shared`, 20 tokens in one batch | f16, no flash attention | | 6.8e-2 with tensor units, 4.5e-2 without |
+| `kimi_k31_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 2.0e-3 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU. These goldens are without flash attention
@@ -318,6 +347,14 @@ tokens tie at a score of exactly 0 on the cut. There libllama's CPU, its Metal
 and frink each keep others
 ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), so the long decode is held on
 `glm_dsa_topk_tiny`, which has no such tie.
+
+**A choice and a wide batch.** A batch of more than 8 rows rounds to half, which may
+change a kept position and then the tokens. On `kimi_k31_shared_tiny` libllama answered
+48 of 500 prompts of 20 tokens alike on both kinds of GPU and row by row, up to 1.2e-1
+apart on the one that is checked in.
+
+**Scores.** ggml-metal has no `ggml_lightning_indexer`. In the Metal goldens libllama
+scored the positions on its CPU; frink scores them on the GPU.
 
 ## What refuses
 

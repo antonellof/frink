@@ -241,10 +241,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "kimi-k31",
-        "Kimi-K3 (refused above) with a gated DSA on its full-attention layers \
-         (src/models/kimi-k31.cpp:7-13,563-605): KDA recurrent layers, cross-layer residual \
-         attention, `situ`, a sigmoid MLA output gate and a latent MoE, plus a lightning \
-         indexer top-k",
+        "runs on frink_models::mla_dsa (Kimi K3 with an indexer on its latent attention), not \
+         on the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "mistral-large4",

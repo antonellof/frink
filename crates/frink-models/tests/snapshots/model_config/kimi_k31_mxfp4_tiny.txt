@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/kimi_k31_mxfp4_tiny.gguf
+config: REFUSED: architecture 'kimi-k31' cannot use the generic Decoder: runs on frink_models::mla_dsa (Kimi K3 with an indexer on its latent attention), not on the generic GQA Decoder

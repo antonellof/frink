@@ -49,6 +49,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   SiTU activations, and the MXFP4 and BF16 its converter writes. Held to libllama on
   synthetic files; no real checkpoint has been run. A Hugging Face directory still goes
   to `frink run-kimi`'s older loader (#1159).
+- Kimi K3.1 (`kimi-k31`) runs from a GGUF, on the CPU and whole on Metal: Kimi K3 with an
+  indexer on its latent attention. Held to libllama on synthetic files; no real checkpoint
+  has been run (#1159).
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers

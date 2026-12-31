@@ -17,7 +17,6 @@ use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, Layers, Trunk};
 use crate::mla_dsa::hybrid;
-use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
 pub const KIMI_LINEAR_ARCH: &str = "kimi-linear";
@@ -26,9 +25,7 @@ pub const KIMI_LINEAR: Family = Family {
     arch: KIMI_LINEAR_ARCH,
     name: "Kimi Linear",
     source: "kimi-linear.cpp",
-    index_pairs: Pairing::Norm,
-    k_norm_eps: None,
-    indexed: false,
+    index: None,
     rotates: false,
     query_latent: false,
     learned_freqs: false,

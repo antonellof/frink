@@ -16,6 +16,26 @@ use crate::mla_yarn::{kq_scale, resolve_mla_yarn, PeScaling, YarnLogMul};
 use crate::models::deepseek4::moe::Routing;
 use crate::mtp_blocks::{trunk_layers, TrunkLayers};
 
+/// Where `hparams.f_norm_eps` comes from, of the indexer's LayerNorms.
+#[derive(Debug, Clone, Copy)]
+pub enum KeyEps {
+    /// The graph's own number.
+    Fixed(f32),
+    /// `attention.layer_norm_epsilon`, required where there is no default.
+    Read { default: Option<f32> },
+}
+
+/// How an architecture's indexers differ from another's.
+#[derive(Debug, Clone, Copy)]
+pub struct IndexKind {
+    /// How an indexer head pairs the channels it rotates
+    /// (`get_rope_params_indexer`). An attention head turns neighbours.
+    pub pairs: Pairing,
+    pub eps: KeyEps,
+    /// Whether keys are cached under a Hadamard rotation (`lid_k_hdmd`).
+    pub hadamard: bool,
+}
+
 /// What an architecture's header says that another's does not.
 #[derive(Debug, Clone, Copy)]
 pub struct Family {
@@ -25,14 +45,9 @@ pub struct Family {
     pub name: &'static str,
     /// The file in llama.cpp's `src/models`.
     pub source: &'static str,
-    /// How an indexer head pairs the channels it rotates
-    /// (`get_rope_params_indexer`). An attention head turns neighbours.
-    pub index_pairs: Pairing,
-    /// `hparams.f_norm_eps`, of the indexer's LayerNorms. `None` where
-    /// `attention.layer_norm_epsilon` says it, and has to.
-    pub k_norm_eps: Option<f32>,
-    /// Whether any layer has an indexer, whose keys are then required.
-    pub indexed: bool,
+    /// Its indexers, whose keys are then required. `None` where no layer
+    /// has one.
+    pub index: Option<IndexKind>,
     /// Whether the last channels of a head and of a row are rotated. Where
     /// not, they meet as they are.
     pub rotates: bool,
@@ -276,21 +291,24 @@ impl Family {
     }
 
     /// `attention.indexer.*`, on layers whose heads turn by `rope`.
-    fn index(
+    fn index_dims(
         &self,
         file: &impl TensorSource,
+        kind: IndexKind,
         rope: Option<&HeadRope>,
     ) -> Result<IndexDims, LoadError> {
+        let eps = self.key("attention.layer_norm_epsilon");
         let index = IndexDims {
             heads: self.count(file, "attention.indexer.head_count")?,
             head_dim: self.count(file, "attention.indexer.key_length")?,
             kept: self.count(file, "attention.indexer.top_k")?,
-            k_norm_eps: match self.k_norm_eps {
-                Some(eps) => eps,
-                None => req_f32(file, &self.key("attention.layer_norm_epsilon"))?,
+            k_norm_eps: match kind.eps {
+                KeyEps::Fixed(eps) => eps,
+                KeyEps::Read { default: None } => req_f32(file, &eps)?,
+                KeyEps::Read { default: Some(d) } => file.metadata_f32(&eps).unwrap_or(d),
             },
-            rope: rope.map(|r| r.paired(self.index_pairs)),
-            rotated: true,
+            rope: rope.map(|r| r.paired(kind.pairs)),
+            rotated: kind.hadamard,
             block: None,
         };
         if let Some(rope) = rope.filter(|r| r.n_rot > index.head_dim) {
@@ -354,9 +372,9 @@ impl Family {
         };
         let heads = self.heads(file, &trunk)?;
         let attn = self.attention(file, n_embd, heads[0], rms_eps)?;
-        let index = match self.indexed {
-            true => Some(self.index(file, attn.shape.rope.as_ref())?),
-            false => None,
+        let index = match self.index {
+            Some(kind) => Some(self.index_dims(file, kind, attn.shape.rope.as_ref())?),
+            None => None,
         };
         let Layers {
             attn,

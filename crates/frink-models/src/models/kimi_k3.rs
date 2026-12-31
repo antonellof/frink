@@ -22,7 +22,6 @@ use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, Layers, Trunk};
 use crate::mla_dsa::hybrid;
 use crate::mla_dsa::load::GateWidth;
-use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
 pub const KIMI_K3_ARCH: &str = "kimi-k3";
@@ -31,9 +30,7 @@ pub const KIMI_K3: Family = Family {
     arch: KIMI_K3_ARCH,
     name: "Kimi K3",
     source: "kimi-k3.cpp",
-    index_pairs: Pairing::Norm,
-    k_norm_eps: None,
-    indexed: false,
+    index: None,
     rotates: false,
     // Where a layer has the tensors.
     query_latent: false,
@@ -44,8 +41,12 @@ pub const KIMI_K3: Family = Family {
     bias_optional: false,
 };
 
-fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> {
-    let f = KIMI_K3;
+/// The layers of Kimi K3, and of Kimi K3.1 as `f`.
+pub(super) fn layers(
+    f: Family,
+    file: &impl TensorSource,
+    trunk: &Trunk,
+) -> Result<Layers, LoadError> {
     let others = [hybrid::JOINT_QKV, hybrid::JOINT_KV_B];
     hybrid::refuse_tensors(&f, file, trunk.n_layer, &others)?;
     // `kda_gate_lower_bound > -INFINITY` (`:390`).
@@ -69,8 +70,16 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
 
 /// `load_arch_hparams` (`:15-57`).
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
-    let f = KIMI_K3;
-    let mut header = f.read(file, |trunk| layers(file, trunk))?;
+    read_with(KIMI_K3, file, |trunk| layers(KIMI_K3, file, trunk))
+}
+
+/// The keys `f` has like Kimi K3, over its own `layers`.
+pub(super) fn read_with(
+    f: Family,
+    file: &impl TensorSource,
+    layers: impl FnOnce(&Trunk) -> Result<Layers, LoadError>,
+) -> Result<Header, LoadError> {
+    let mut header = f.read(file, layers)?;
     let beta = req_f32(file, &f.key("activation.situ_beta"))?;
     let linear_beta = req_f32(file, &f.key("activation.situ_linear_beta"))?;
     if beta == 0.0 || !beta.is_finite() || !linear_beta.is_finite() {

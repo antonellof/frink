@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate the tiny synthetic Kimi K3 GGUFs used by frink's `kimi-k3`
-coverage (`crates/frink-models/tests/kimi_k3_graphs.rs`, `kimi_k3_metal.rs`,
-and the oracle's `frink parity` rows).
+"""Generate the tiny synthetic Kimi K3 and K3.1 GGUFs used by frink's
+`kimi-k3` and `kimi-k31` coverage (`crates/frink-models/tests/kimi_k3_*.rs`,
+`kimi_k31_*.rs`, and the oracle's `frink parity` rows).
 
 The keys and the tensors are those `conversion/kimi_k3.py` writes at the pin,
 read back by `src/models/kimi-k3.cpp`. Each form the graph can take is made
@@ -33,11 +33,28 @@ a state at every layer and routes by a softmax whose weights are not normed.
 `--mxfp4` has the types the converter writes of the published checkpoint:
 experts in MXFP4 and the other matrices in BF16.
 
+`--k31` is the first file as Kimi K3.1 (`conversion/kimi_k3.py`'s
+`KimiK31Model`, `src/models/kimi-k31.cpp`): each latent layer has an indexer
+that keeps 3 positions. Its heads are 48 wide, which only an index without
+the rotation of the other graphs can have, and its keys are so small that
+their LayerNorm's epsilon weighs. Half of the heads weigh with the other
+sign of the other half: a token all of whose heads weigh against scores 0 at
+best, for several positions at once, and which of them are kept is then up to
+the sort. `--k31-mxfp4` is that in the converter's types.
+
+`--k31-shared` has a latent layer more, which reads what the one before it
+kept, with a delta layer between them. The first layer is no latent one: its
+index would give a token the same key wherever it stands, and which of two
+equal ones is kept is up to the sort again. The epsilon is not in the file, and
+`attention.indexer.types` says true of the delta layers too, which have no
+indexer whatever it says.
+
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_kimi_k3_fixture.py OUT.gguf [--open | --flat | --mxfp4]
+        python3 scripts/make_kimi_k3_fixture.py OUT.gguf \\
+        [--open | --flat | --mxfp4 | --k31 | --k31-mxfp4 | --k31-shared]
 """
 
 import sys
@@ -48,7 +65,6 @@ import gguf
 
 from make_deepseek4_fixture import BF16, MXFP4, mxfp4_blocks
 
-ARCH = "kimi-k3"
 N_HEAD = 4
 D_CONV = 4
 KDA_DIM = 32
@@ -65,19 +81,26 @@ N_FF = 64
 N_EMBD = 32
 N_VOCAB = 48
 CTX = 1024
+INDEX_HEADS = 12
+INDEX_DIM = 48
+INDEX_KEPT = 3
 # The converter leaves these F32 beside every vector.
 EXACT = ("ffn_gate_inp", "conv1d", "norm")
 
 
 def main(out_path: str, flags: set) -> None:
-    mxfp4 = "--mxfp4" in flags
+    k31 = any(f.startswith("--k31") for f in flags)
+    mxfp4 = any(f.endswith("mxfp4") for f in flags)
+    shared_index = "--k31-shared" in flags
     free = "--open" in flags
     flat = "--flat" in flags
     # 0 linear, 1 latent.
-    latent = [1, 0, 1, 1, 0] if free else [0, 0, 1, 0, 1]
+    latent = [1, 0, 1, 1, 0] if free else [0, 1, 0, 1, 1] if shared_index else [0, 0, 1, 0, 1]
     block = 1 if free else 0 if flat else 2
     # An MXFP4 block is 32 wide.
     n_routed = 32 if flat or mxfp4 else 16
+    # Which layers an index of their own would be on.
+    indexed = [True, True, True, False, True] if shared_index else [bool(kind) for kind in latent]
     k_head = K_NOPE + N_ROT
     n_layer = len(latent)
     n_dense = 0 if free else 1
@@ -85,13 +108,16 @@ def main(out_path: str, flags: set) -> None:
     # move by up to 0.3 with this one.
     rng = np.random.default_rng(0x4B36 if free else 0x4B33)
 
-    def rnd(*shape: int, s: float = 0.25) -> np.ndarray:
+    # Of the indexers alone: the rest of `--k31` is the first file's.
+    index_rng = np.random.default_rng(0x4B41)
+
+    def rnd(*shape: int, s: float = 0.25, rng: np.random.Generator = rng) -> np.ndarray:
         return (rng.standard_normal(shape) * s).astype(np.float32)
 
     def near_one(*shape: int) -> np.ndarray:
         return (1.0 + rnd(*shape, s=0.3)).astype(np.float32)
 
-    w = gguf.GGUFWriter(out_path, ARCH)
+    w = gguf.GGUFWriter(out_path, "kimi-k31" if k31 else "kimi-k3")
 
     def put(name: str, arr: np.ndarray) -> None:
         if mxfp4 and arr.ndim > 1 and not any(k in name for k in EXACT):
@@ -105,7 +131,7 @@ def main(out_path: str, flags: set) -> None:
         else:
             w.add_tensor(name, rnd(*shape, s=0.4))
 
-    w.add_name("frink-kimi-k3-fixture")
+    w.add_name("frink-kimi-k31-fixture" if k31 else "frink-kimi-k3-fixture")
     w.add_vocab_size(N_VOCAB)
     w.add_block_count(n_layer)
     w.add_context_length(CTX)
@@ -139,6 +165,13 @@ def main(out_path: str, flags: set) -> None:
     w.add_activation_situ_beta(1.5)
     w.add_activation_situ_linear_beta(0.0 if free else 2.0)
     w.add_attn_res_block_size(block)
+    if k31:
+        w.add_indexer_head_count(INDEX_HEADS)
+        w.add_indexer_key_length(INDEX_DIM)
+        w.add_indexer_top_k(INDEX_KEPT)
+        w.add_indexer_types(indexed)
+        if not shared_index:
+            w.add_layer_norm_eps(1e-3)
     w.add_file_type(gguf.LlamaFileType.MOSTLY_MXFP4_MOE if mxfp4 else gguf.LlamaFileType.ALL_F32)
 
     w.add_tokenizer_model("llama")
@@ -180,6 +213,15 @@ def main(out_path: str, flags: set) -> None:
             put(p + "attn_k_b.weight", rnd(N_HEAD, KV_LORA, K_NOPE, s=0.3))
             put(p + "attn_v_b.weight", rnd(N_HEAD, V_HEAD, KV_LORA, s=0.3))
             put(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * V_HEAD))
+            if k31 and indexed[i]:
+                key = 5e-4 if shared_index else 5e-3
+                own = {"rng": index_rng}
+                put(p + "indexer.attn_q_b.weight", rnd(INDEX_HEADS * INDEX_DIM, Q_LORA, s=0.5, **own))
+                put(p + "indexer.attn_k.weight", rnd(INDEX_DIM, N_EMBD, s=key, **own))
+                put(p + "indexer.k_norm.weight", 1.0 + rnd(INDEX_DIM, s=0.3, **own))
+                put(p + "indexer.k_norm.bias", rnd(INDEX_DIM, s=0.5, **own))
+                half = rnd(INDEX_HEADS // 2, N_EMBD, s=0.5, **own)
+                put(p + "indexer.proj.weight", np.concatenate([half, np.float32(-0.7) * half]))
         else:
             d_inner = N_HEAD * KDA_DIM
             for t in "qkv":
@@ -223,6 +265,7 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     flags = {a for a in args if a.startswith("--")}
     paths = [a for a in args if not a.startswith("--")]
-    if len(paths) != 1 or flags - {"--open", "--flat", "--mxfp4"} or len(flags) > 1:
+    known = {"--open", "--flat", "--mxfp4", "--k31", "--k31-mxfp4", "--k31-shared"}
+    if len(paths) != 1 or flags - known or len(flags) > 1:
         sys.exit(__doc__)
     main(paths[0], flags)

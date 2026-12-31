@@ -21,7 +21,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 use crate::layer_shapes::read_u64_per_layer;
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, Layers, Trunk};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk};
 use crate::mla_dsa::Pairing;
 use crate::mla_yarn::YarnLogMul;
 
@@ -32,9 +32,11 @@ pub const MISTRAL_LARGE4: Family = Family {
     arch: MISTRAL_LARGE4_ARCH,
     name: "Mistral Large 4",
     source: "mistral-large4.cpp",
-    index_pairs: Pairing::Norm,
-    k_norm_eps: None,
-    indexed: true,
+    index: Some(IndexKind {
+        pairs: Pairing::Norm,
+        eps: KeyEps::Read { default: None },
+        hadamard: true,
+    }),
     rotates: true,
     weights_normed: false,
     query_latent: false,
