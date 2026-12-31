@@ -1093,7 +1093,8 @@ a bfloat activation for `bf16`. Here:
   text model's) on the file's blocks, resident as they are. The
   activation is half, NOT quantized to Q8_0: ggml-metal never
   quantizes it, so its answer is not the CPU's.
-- **F16** stays half on the device (`f16_mul_mm_sg_f16`, a new
+- **F16** stays half on the device (`f16_mul_mm_sg_f16`, and `f16_mul_mm_sg`
+  over f32 activations on tensor units, a new
   `F16Dequant`), half the bytes of step 6b's widened copy and the same
   bits (the tile rounded the f32 back to the same half).
 - **BF16** (`bf16_mul_mm_sg`, `BF16Dequant`): both sides on bfloat
