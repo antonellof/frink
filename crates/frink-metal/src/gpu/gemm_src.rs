@@ -166,10 +166,12 @@ struct Q4KDequant {
 struct F32Dequant {
     static constexpr constant short NL = 2;
     static constexpr constant short BLOCK_BYTES = 128;
+    static inline float at(device const uchar* xb, short k) {
+        return ((device const float*)(xb))[k];
+    }
     static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
-        device const float* p = (device const float*)(xb) + 16 * il;
         for (short i = 0; i < 16; ++i) {
-            reg[i / 4][i % 4] = p[i];
+            reg[i / 4][i % 4] = at(xb, 16 * il + i);
         }
     }
 };
@@ -179,10 +181,12 @@ struct F32Dequant {
 struct F16Dequant {
     static constexpr constant short NL = 2;
     static constexpr constant short BLOCK_BYTES = 64;
+    static inline float at(device const uchar* xb, short k) {
+        return float(((device const half*)(xb))[k]);
+    }
     static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
-        device const half* p = (device const half*)(xb) + 16 * il;
         for (short i = 0; i < 16; ++i) {
-            reg[i / 4][i % 4] = float(p[i]);
+            reg[i / 4][i % 4] = at(xb, 16 * il + i);
         }
     }
 };
@@ -192,13 +196,52 @@ struct F16Dequant {
 struct BF16Dequant {
     static constexpr constant short NL = 2;
     static constexpr constant short BLOCK_BYTES = 64;
+    static inline float at(device const uchar* xb, short k) {
+        return as_type<float>(uint(((device const ushort*)(xb))[k]) << 16);
+    }
     static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
-        device const ushort* p = (device const ushort*)(xb) + 16 * il;
         for (short i = 0; i < 16; ++i) {
-            reg[i / 4][i % 4] = as_type<float>(uint(p[i]) << 16);
+            reg[i / 4][i % 4] = at(xb, 16 * il + i);
         }
     }
 };
+
+// The end of a row that is not a whole number of K steps, which only a
+// plain type can have (a quantized row is whole blocks): ggml-metal's
+// `FC_mul_mm_bc_inp` arm. Both operands are read a value at a time, since
+// such rows start on no wider boundary, and past the row the tile holds
+// zeros. `left` counts the row's values from the K step on.
+template<typename DQ>
+struct RowEnd {
+    static inline bool ragged(uint) { return false; }
+    static inline void get(device const uchar* xb, short il, int, thread float4x4& reg) {
+        DQ::get(xb, il, reg);
+    }
+};
+#define FRINK_PLAIN_ROW_END(DQ)                                              \
+template<>                                                                  \
+struct RowEnd<DQ> {                                                         \
+    static inline bool ragged(uint n_cols) { return n_cols % 32u != 0u; }   \
+    static inline void get(                                                 \
+        device const uchar* xb, short il, int left, thread float4x4& reg    \
+    ) {                                                                     \
+        for (short i = 0; i < 16; ++i) {                                    \
+            const short k = 16 * il + i;                                    \
+            reg[i / 4][i % 4] = k < left ? DQ::at(xb, k) : 0.0f;            \
+        }                                                                   \
+    }                                                                       \
+};
+FRINK_PLAIN_ROW_END(F32Dequant)
+FRINK_PLAIN_ROW_END(F16Dequant)
+FRINK_PLAIN_ROW_END(BF16Dequant)
+
+// The eight activations at `y`, `left` of them and what follows in the row.
+template<typename S, typename T1>
+static inline void row_end_b(threadgroup S* out, device const T1* y, int left) {
+    for (short i = 0; i < 8; ++i) {
+        out[i] = i < left ? S(y[i]) : S(0);
+    }
+}
 
 // llama `dequantize_q8_0`. GGUF layout: half d, then 32 int8 quants.
 // 32-element block, so NL = 2: `il` selects the low or high 16.

@@ -42,7 +42,7 @@ impl PrefillRouted<'_> {
         let width = self.moe.packed.hidden_rows;
         self.moe.oai.is_none()
             && self.moe.is_supported()
-            && self.moe.router_cols == hidden
+            && self.moe.router.cols() == hidden
             && match &self.latent {
                 None => width == hidden,
                 Some(l) => l.fits(hidden, width),
@@ -81,7 +81,7 @@ pub(super) fn encode(
         }
     };
     let bound = crate::gpu::moe_packed_resident(device, &r.moe.packed)?;
-    let router_w = crate::gpu::resident_f32_matrix(device, r.moe.router_w)?;
+    let router_w = crate::gpu::resident_weight_buffer(device, r.moe.router.weights)?;
     // Opens its own spans, one per part (`moe_router`, ...); the run's
     // encoder is serial, so the hazard tracker only adds barriers it
     // would not need.

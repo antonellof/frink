@@ -91,7 +91,12 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
 ///
 /// A GPU without bfloat multiplies BF16 matrices in f32 here, at 33 rows as at
 /// 8 ([`bf16_matrices_in_f32_are_llama_cpps_own_metal`]), so it has that
-/// golden, and with BF16 experts its limit. MXFP4 ones are on half tiles.
+/// golden, taken in eights. The router in it is therefore the f32 product, and
+/// at 33 rows it is on half tiles (#1177). With BF16 experts the limit is the
+/// sum of two parts: 4.8e-3, which that router moves ggml's own arithmetic by,
+/// and the 4.6e-3 of the eights. The first is from a libllama patched to send
+/// BF16 through the f32 matvec (`tools/oracle/bf16_by_row.patch`), 33 rows in
+/// one batch beside this golden. MXFP4 experts are on half tiles.
 /// libllama computes BF16 matrices on its CPU there, over activations rounded
 /// to bf16 (ADR 0009).
 #[test]
@@ -106,7 +111,7 @@ fn bfloat_tiles_are_llama_cpps_own_metal() {
         (true, false) => "wide_simd",
     };
     // Both are measured before either is judged.
-    let far = [("bf16", 4.6e-3), ("mxfp4", 7.2e-2)].map(|(kind, in_f32)| {
+    let far = [("bf16", 4.8e-3 + 4.6e-3), ("mxfp4", 7.2e-2)].map(|(kind, in_f32)| {
         let name = format!("kimi_linear_{kind}");
         let (same, worst) = measure(&load(&name), &format!("{name}_metal_{batch}"), 33);
         let tol = match batch {

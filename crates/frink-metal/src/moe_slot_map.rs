@@ -212,7 +212,7 @@ mod tests {
     fn prefill_ffn(moe: &crate::gpu::PrefillMoeMetal<'_>, x: &[f32], n_tokens: usize) -> Vec<f32> {
         use crate::gpu::{
             compute_encoder_concurrent, encode_moe_prefill_ffn, moe_packed_resident,
-            resident_f32_matrix,
+            resident_weight_buffer,
         };
         let shared = shared_metal().expect("metal");
         let device = &shared.device;
@@ -221,7 +221,7 @@ mod tests {
         let xh_buf = crate::elem::tests::alloc(device, n_tokens * hidden).unwrap();
         let out_buf = crate::elem::tests::alloc(device, n_tokens * hidden).unwrap();
         let bound = moe_packed_resident(device, &moe.packed).unwrap();
-        let router = resident_f32_matrix(device, moe.router_w).unwrap();
+        let router = resident_weight_buffer(device, moe.router.weights).unwrap();
         let cmd = shared.queue.commandBuffer().unwrap();
         let mut enc = compute_encoder_concurrent(&cmd).unwrap();
         encode_moe_prefill_ffn(
@@ -317,8 +317,8 @@ mod tests {
         let (still, moved) = (RoutedLog::new(), RoutedLog::new());
         let want = prefill_ffn(
             &crate::gpu::PrefillMoeMetal {
-                router_w: &router_w,
-                router_cols: hidden,
+                router: crate::gpu::f32_mul_mm_sg_launch(&router_w, n_experts, hidden, false)
+                    .unwrap(),
                 top_k,
                 renormalize: false,
                 gate: Default::default(),
@@ -351,8 +351,8 @@ mod tests {
         };
         let got = prefill_ffn(
             &crate::gpu::PrefillMoeMetal {
-                router_w: &router_w,
-                router_cols: hidden,
+                router: crate::gpu::f32_mul_mm_sg_launch(&router_w, n_experts, hidden, false)
+                    .unwrap(),
                 top_k,
                 renormalize: false,
                 gate: Default::default(),

@@ -82,7 +82,9 @@ impl Decoder {
         {
             return None;
         }
-        let router = layer.moe.router.f32_rows()?;
+        // Only a router whose rows are f32: no file with another was checked.
+        layer.moe.router.f32_rows()?;
+        let router = crate::metal_launch::gemm(&layer.moe.router)?;
         let (packed, experts_at) = match (&layer.moe.experts, slab) {
             (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, ExpertsAt::Index),
             (ExpertBacking::Stored { .. }, Some(slab)) => {
@@ -97,9 +99,11 @@ impl Decoder {
         if self.gpt_oss.is_some() && oai.is_none() {
             return None;
         }
+        if router.cols() != packed.hidden_rows {
+            return None;
+        }
         let moe = frink_metal::gpu::PrefillMoeMetal {
-            router_w: &router.data,
-            router_cols: packed.hidden_rows,
+            router,
             top_k: config.moe.n_experts_active,
             renormalize: config.moe.norm_topk_prob,
             gate: Default::default(),

@@ -151,7 +151,7 @@ fn resident_prefill_dense_layer(
         },
         PrefillFfnMetal::Moe(moe) => PrefillFfnResident::Moe {
             packed: crate::gpu::moe_packed_resident(device, &moe.packed)?,
-            router_w: crate::gpu::resident_f32_matrix(device, moe.router_w)?,
+            router_w: crate::gpu::resident_weight_buffer(device, moe.router.weights)?,
             oai: moe
                 .oai
                 .as_ref()

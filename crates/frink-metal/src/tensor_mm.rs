@@ -203,6 +203,7 @@ static inline void mul_mm_tensor_impl(
     constexpr int NUM_THREADS = 128;
 
     const int K = int(n_cols);
+    const bool ragged = RowEnd<DQ>::ragged(n_cols);
     const int M = int(n_rows);
     const int N = int(batch);
     const int ra = int(tgpig.y) * NRA;
@@ -229,9 +230,14 @@ static inline void mul_mm_tensor_impl(
             threadgroup S* out = sa + row * NK + k_base;
             if (ra + row < M && k_pos < K) {
                 float4x4 t;
-                DQ::get(src0 + (size_t)row_bytes * (ra + row)
-                            + (size_t)(k_pos / (16 * NL)) * DQ::BLOCK_BYTES,
-                        short((k_pos / 16) % NL), t);
+                device const uchar* block = src0 + (size_t)row_bytes * (ra + row)
+                    + (size_t)(k_pos / (16 * NL)) * DQ::BLOCK_BYTES;
+                const short il = short((k_pos / 16) % NL);
+                if (ragged) {
+                    RowEnd<DQ>::get(block, il, K - loop_k, t);
+                } else {
+                    DQ::get(block, il, t);
+                }
 #pragma clang loop unroll(full)
                 for (short i = 0; i < 16; i++) {
                     out[i] = (k_pos + i < K) ? S(t[i / 4][i % 4]) : S(0);
@@ -350,9 +356,15 @@ static inline void mul_mm_id_impl(
 
     const bool has_hi = nr1 > NR1H;
 
+    const bool ragged = RowEnd<DQ>::ragged(n_cols);
     for (uint loop_k = 0; loop_k < n_cols; loop_k += NK) {
+        const int left = int(n_cols - loop_k);
         float4x4 temp_a;
-        DQ::get(x, il, temp_a);
+        if (ragged) {
+            RowEnd<DQ>::get(x, il, left, temp_a);
+        } else {
+            DQ::get(x, il, temp_a);
+        }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -369,8 +381,12 @@ static inline void mul_mm_id_impl(
             const short sx = short(tiitg) % NL1;
             const short sy = (short(tiitg) / NL1) / 8;
             const short ly = (short(tiitg) / NL1) % 8;
-            *(threadgroup matrix<S, 2, 4>*)(sb + NK * (8 * sy + ly) + 8 * sx) =
-                matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+            if (ragged) {
+                row_end_b(sb + NK * (8 * sy + ly) + 8 * sx, y, left - iy);
+            } else {
+                *(threadgroup matrix<S, 2, 4>*)(sb + NK * (8 * sy + ly) + 8 * sx) =
+                    matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+            }
         }
 
         il = (il + 2 < NL) ? il + 2 : il % 2;

@@ -73,9 +73,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - On Metal a batch of 4 tokens or more over BF16 matrices, and one of 32 or more over
   BF16, MXFP4 or NVFP4 experts, multiplies on bfloat tiles as ggml-metal does (#1160).
   Frink used half ones. On two small Kimi Linear files its logits are up to 3.2e-2 from
-  llama.cpp's Metal; the same kernels on half tiles give up to 0.29. Kimi K3 in MXFP4
-  is closer without tensor units but does not match yet (#1177). BF16 experts of the
+  llama.cpp's Metal; the same kernels on half tiles give up to 0.29. BF16 experts of the
   models that run whole on Metal now run there too.
+- **The logits of mixture-of-experts models on Metal change for prompts of more than 8
+  tokens, and an answer's tokens may change with them.** The router is multiplied as
+  ggml-metal does it: on half tiles in such a batch, on bfloat ones where it is BF16.
+  Frink kept it in f32, so two experts close to level could fall the other way than in
+  llama.cpp. Layers whose experts the host chooses are as they were. F32 and BF16
+  matrices whose width is over 32 and not a multiple of it now take the same kernel as
+  the others; they went row by row. On a small Kimi K3 file in MXFP4 the worst KL of 32
+  steps after a batch of 12 tokens goes from 3.4e-3 to 2.0e-5 on three prompts of four;
+  the fourth is a near tie in llama.cpp itself (#1177).
 - Images through a BF16 projector on Metal use bfloat tiles too, and on chips with tensor
   units a patch embedding's F32 kernel is rounded as llama.cpp's is (#1160). On a small
   Qwen2-VL projector the worst value was 0.17 from llama.cpp's Metal on such a chip, now
