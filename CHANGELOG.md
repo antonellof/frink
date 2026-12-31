@@ -36,6 +36,23 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
 
+### Changed
+
+- **Metal attention is on by default wherever Metal is.** `FRINK_METAL_ATTN` unset used to
+  mean off, and `run`, the server, `bench` and `verify` each turned it on. What did not,
+  `frink parity`, `frink perplexity` and a program that uses the library, now attends on the
+  GPU too, as `run -ngl 99` does. The KV cache is then on the device: a program that drives
+  the decoder itself rolls back with `Decoder::truncate_kv` and copies a sequence with
+  `Decoder::fork_kv` (`KvCache::truncate` and a clone refuse, below), and layers with a
+  sliding window keep every row (`FRINK_KV_WINDOW` is off). `FRINK_METAL_ATTN=0` turns it
+  off as before (#1163).
+- `KvCache`'s fields `k` and `v` are no longer public: with the rows on the device they held
+  zeros and nothing said so. `k_rows` and `v_rows` read them and refuse then; `types`,
+  `rotations`, `stored_elems` and `capacity_elems` answer the rest (#1163).
+- `frink parity` on Metal says where its attention was computed. Its verdicts were in part
+  about the CPU's attention: all of Gemma 4, and the decode steps of layers with a sliding
+  window (#1163).
+
 ### Removed
 
 - `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
@@ -43,6 +60,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- A program that drives `Decoder` itself with Metal attention could get a wrong answer with
+  no error: from `KvCache::truncate` or a cloned cache after a prefill, and from a batch
+  after decode steps (a second turn). The batch now goes on from the device's rows, and
+  `Decoder::truncate_kv` cuts among decode steps too. `KvCache::truncate`, a clone's next
+  forward, and `k_rows` / `v_rows` panic with the call to use instead when a row is only on
+  the device. No answer of `frink run` or the server was affected (#1163).
+- The server's MTP drafting (`--spec-type draft-mtp`) on Metal drafted as if the prompt
+  were zeros: every answer's drafter, or in a batch each one after a request's first, was
+  a copy whose rows had stayed on the device. The answers were right, since the model
+  checks each drafted token, but the drafts were not the head's. 0.94.0 and 0.95.0 do
+  this. `HeadDrafter` and `TappedDrafter` have `fork` in place of `Clone` (#1172).
 - A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
   `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
   `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).

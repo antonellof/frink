@@ -117,7 +117,7 @@ impl Decoder {
     }
 
     /// Shortens the attention mirrors to the host caches' rows, as
-    /// `rewind_device_kv` shortens the plain arena. A mirror longer than
+    /// `cut_with_device` shortens the plain arena. A mirror longer than
     /// its host cache would be rebuilt whole on the next token anyway
     /// (its length disagrees); this keeps the rows a rollback did not
     /// touch.
@@ -129,7 +129,7 @@ impl Decoder {
         if let Some(state) = guard.as_mut() {
             for (mkv, &l) in state.kvs.iter_mut().zip(&state.kv_layers) {
                 if let Some(cache) = kv_caches.get(l) {
-                    // ROWS, as `rewind_device_kv`.
+                    // ROWS, as `cut_with_device`.
                     mkv.seq_len = mkv.seq_len.min(cache.rows());
                     mkv.host_rows_real = mkv.host_rows_real.min(mkv.seq_len);
                 }
@@ -406,7 +406,7 @@ impl Decoder {
             }
             if let LayerKind::Conv(i) = *kind {
                 let history = cache
-                    .k
+                    .k_rows()
                     .as_f32()
                     .expect(super::recurrent_block::SHORT_CONV_HISTORY_IS_F32);
                 let rows = cache.rows();

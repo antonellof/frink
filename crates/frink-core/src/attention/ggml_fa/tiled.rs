@@ -368,6 +368,7 @@ pub fn attend_cells(
         }
         tiles.push(tile);
     }
+    crate::attention::note_host();
     let (scale, _) = super::kq_scale(1.0 / (hd as f32).sqrt(), None);
     let mut out = vec![0f32; q.len()];
     crate::par::chunks_mut(&mut out, hd, 1, |h, out| {
@@ -408,6 +409,7 @@ pub(crate) fn tiled(
     let q_stride = n_heads * hd;
     let (kv_stride, v_stride) = (n_kv_heads * hd, n_kv_heads * v_width);
     assert_eq!(q.len(), n_q * q_stride);
+    crate::attention::note_host();
     let kv_len = visible_rows.kv_len(n_q);
     assert!(k_cache.len() >= kv_len * kv_stride);
     assert!(v_cache.len() >= kv_len * v_stride);

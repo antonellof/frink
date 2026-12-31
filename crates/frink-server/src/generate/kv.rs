@@ -363,7 +363,7 @@ impl Kv {
     pub(super) fn truncate_to(&mut self, decoder: &Decoder, pos: usize) -> bool {
         match self {
             Kv::Contiguous(caches) => {
-                if !caches.iter().all(|c| c.can_truncate_to(pos)) {
+                if !caches.iter().all(|c| c.can_truncate_with_device(pos)) {
                     return false;
                 }
                 decoder.truncate_kv(caches, pos);

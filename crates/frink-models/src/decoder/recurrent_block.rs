@@ -199,7 +199,7 @@ fn contiguous_step(cache: &mut KvCache, bx: &[f32], l_cache: usize, n_embd: usiz
         .push(bx, &[])
         .expect("unbounded/planned KvCache growth is infallible");
     let rows = cache.rows();
-    let history = cache.k.as_f32().expect(SHORT_CONV_HISTORY_IS_F32);
+    let history = cache.k_rows().as_f32().expect(SHORT_CONV_HISTORY_IS_F32);
     window_from_history(l_cache, n_embd, rows, |i| {
         &history[i * n_embd..(i + 1) * n_embd]
     })

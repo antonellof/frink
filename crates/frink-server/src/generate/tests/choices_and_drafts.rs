@@ -272,6 +272,8 @@ fn choice_zero_is_the_answer_n_equals_one_would_have_given() {
 
 #[test]
 fn the_server_speculates_and_reports_it() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = small_decoder();
     let params = greedy_params(24);
 
@@ -403,6 +405,8 @@ fn step_batch_matches_stepping_one_token_at_a_time() {
 /// the same text.
 #[test]
 fn a_draft_model_changes_the_forward_count_and_not_the_answer() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = small_decoder();
     let draft = crate::server_draft::ServerDraft::from(crate::server_draft::ModelDraft {
         kind: crate::server_draft::DraftKind::Model(frink_models::DraftWeights::new(

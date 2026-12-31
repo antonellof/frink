@@ -23,7 +23,7 @@
 //! the mapping onto the launch's types.
 
 use frink_core::cache::KvCache;
-use frink_core::kv_store::KvBuf;
+use frink_core::kv_store::KvRows;
 use frink_cuda::prefill::{
     device_routing_enabled, launch_stack, resident_decode_enabled, AttnExtrasCuda, CudaKvMirror,
     DeviceGating, DeviceRouting, ExpertBiasCuda, ExpertProjCuda, ExpertSource, GluCuda,
@@ -44,8 +44,8 @@ struct CacheRows<'a> {
     n_kv_heads: usize,
     head_dim: usize,
     v_head_dim: usize,
-    k: &'a KvBuf,
-    v: &'a KvBuf,
+    k: KvRows<'a>,
+    v: KvRows<'a>,
 }
 
 impl Decoder {
@@ -130,21 +130,15 @@ impl Decoder {
         for (li, cache) in kv_caches.iter_mut().enumerate().skip(l) {
             let layer = self.layer_for(li);
             let (positions, rows) = (cache.positions(), cache.rows());
-            let KvCache {
-                n_kv_heads,
-                head_dim,
-                v_head_dim,
-                k,
-                v,
-                cuda_attn,
-                ..
-            } = cache;
+            let (n_kv_heads, head_dim) = (cache.n_kv_heads, cache.head_dim);
+            let v_head_dim = cache.v_head_dim;
+            let (k, v, cuda_attn) = cache.rows_and_cuda_mirror();
             let view = CacheRows {
                 positions,
                 rows,
-                n_kv_heads: *n_kv_heads,
-                head_dim: *head_dim,
-                v_head_dim: *v_head_dim,
+                n_kv_heads,
+                head_dim,
+                v_head_dim,
                 k,
                 v,
             };

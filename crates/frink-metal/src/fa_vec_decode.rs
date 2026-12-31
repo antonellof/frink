@@ -605,6 +605,7 @@ pub(crate) fn encode_gqa_fa_vec(
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
     bias: Option<FaRelBias<'_>>,
 ) -> Result<(), MetalError> {
+    crate::dispatch::note_attention();
     // Only the wide kernel (head widths 128, 256, 512) reads a bias.
     if bias.is_some() && !matches!(head_dim, 128 | 256 | 512) {
         return Err(MetalError::CommandFailed);
