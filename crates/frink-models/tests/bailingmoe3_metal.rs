@@ -11,7 +11,8 @@
 //! GEMM, which rounds both operands to half, on tensor units otherwise than
 //! without them, so a prompt in one batch has a golden of each. The first
 //! file's is chosen (ADR 0009): of 200 tried, libllama answers 127 alike on
-//! both kinds of GPU and row by row.
+//! both kinds of GPU and row by row. `bailingmoe3_metal_f32_tiles.rs` holds
+//! the wide batch to the narrow ones' bound.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]

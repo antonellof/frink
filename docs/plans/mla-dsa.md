@@ -307,6 +307,8 @@ resident, and a run with it set says so.
 | `bailingmoe3_open`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.2e-3, 6.8e-4 | 2.8e-4, 8.6e-3 |
 | `bailingmoe3`, 20 tokens in one batch | f16, no flash attention | | 1.6e-2 with tensor units, 1.4e-2 without |
 | `bailingmoe3_open`, 230 tokens in one batch | f16, no flash attention | | 4.8e-2 with tensor units, 5.0e-2 without |
+| `bailingmoe3` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, no flash attention | | 5.1e-3, 8.4e-3 |
+| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, no flash attention | | 7.2e-3 |
 | `bailingmoe3_q8`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 4.6e-3 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
