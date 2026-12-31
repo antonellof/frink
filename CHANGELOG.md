@@ -35,8 +35,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   than llama.cpp's Metal. Quantized matrices ran on the GPU already. With Metal on, a
   BF16 matrix no longer has its activations rounded to bf16 in short batches, which only
   ggml's CPU does. Runs without Metal are unchanged.
+- MiniMax-Text-01 (`minimax-01`) gives llama.cpp's tokens on Metal (#1184). Its lightning
+  layers multiplied a prompt one token at a time, in f32, where ggml-metal multiplies the
+  batch on half tiles: a silent wrong answer on small files. The products inside the
+  attention follow the same rule, which the real model's 128 wide heads reach at 17
+  tokens. The CPU multiplies the batch too, with the answers it had. No real checkpoint
+  has been run.
 - `frink parity` names the assert or the load error of a reference that fails, where it
   printed the last line of a backtrace (#1181).
+- `frink parity` says which side answered NaN or infinity, and at which position, where it
+  panicked. For Nemochonk and DeepSeek-V4.1, which have no Metal path, it no longer says
+  that Frink ran on Metal (#1184).
 
 ## [0.96.0] - 2026-12-31
 

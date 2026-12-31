@@ -150,6 +150,14 @@ minimax_01_graphs.rs:MINIMAX_01_GOLDEN logits $F/minimax_01_tiny.gguf @GRAPH
 minimax_01_graphs.rs:MINIMAX_01_FUSED_QKV_GOLDEN logits $F/minimax_01_fused_qkv_tiny.gguf @GRAPH
 minimax_01_graphs.rs:MINIMAX_01_OUTPUT_GOLDEN logits $F/minimax_01_output_tiny.gguf @GRAPH
 minimax_01_graphs.rs:MINIMAX_01_UNIT_SCALE_GOLDEN logits $F/minimax_01_unit_scale_tiny.gguf @GRAPH
+fixtures/decode_steps/minimax_01_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_01_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/minimax_01_metal_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_01_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/minimax_01_fused_qkv_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_01_fused_qkv_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/minimax_01_fused_qkv_metal_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_01_fused_qkv_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/minimax_01_wide_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/minimax_01_wide_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/minimax_01_wide_metal_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/minimax_01_wide_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/minimax_01_wide_metal_by_20.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=20,20 REF_N_CTX=128 $F/minimax_01_wide_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/minimax_01_wide_metal_by_20_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=20,20 REF_N_CTX=128 $F/minimax_01_wide_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
 minimax_m2_graphs.rs:MINIMAX_M2_GOLDEN logits $F/minimax_m2_tiny.gguf @GRAPH
 moe_routing_bias.rs:GOLDEN_LOGITS logits $F/dots1_tiny.gguf @GRAPH
 muse_glimmer_graphs.rs:MUSE_GOLDEN logits $F/muse_glimmer_tiny.gguf @GRAPH

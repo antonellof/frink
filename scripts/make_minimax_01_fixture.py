@@ -46,11 +46,15 @@ Variants:
                      the layer input is discarded whatever the multiplier
                      is -- the file that tells the seam apart from
                      `scale_or_none`
+  * `--wide`         MiniMax-Text-01's own 128 wide heads (two of them, over
+                     three layers). From 32 wide on ggml-metal takes the
+                     GEMM for the products inside the attention, which
+                     rounds both operands to half
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_minimax_01_fixture.py OUT.gguf [--array] \\
-            [--fused-qkv] [--output] [--unit-scale]
+            [--fused-qkv] [--output] [--unit-scale] [--wide]
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 The golden logits that go with them are produced by llama.cpp itself
@@ -76,16 +80,15 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 RESIDUAL_SCALE = 0.35
 
+SEED = 0x0101
+
 N_LAYER = 4
 FULL_ATTENTION_INTERVAL = 2
-RECURRENT = [(i + 1) % FULL_ATTENTION_INTERVAL != 0 for i in range(N_LAYER)]
 
 # MoE on every layer (`minimax-01.cpp:58-62`).
 N_EXPERT = 4
 N_EXPERT_USED = 2
 N_FF_EXP = 16
-
-WIDTH = N_HEAD * HEAD_DIM
 
 
 def main(
@@ -94,32 +97,39 @@ def main(
     fused_qkv: bool,
     separate_output: bool,
     unit_scale: bool,
+    wide: bool,
+    seed: int,
 ) -> None:
-    rng = np.random.default_rng(0x0101)
+    n_layer, n_head, n_kv, head_dim, rope_dim, ctx = (
+        (3, 2, 1, 128, 64, 128) if wide else (N_LAYER, N_HEAD, N_KV, HEAD_DIM, ROPE_DIM, CTX)
+    )
+    width = n_head * head_dim
+    recurrent = [(i + 1) % FULL_ATTENTION_INTERVAL != 0 for i in range(n_layer)]
+    rng = np.random.default_rng(seed)
 
     def rnd(*shape: int) -> np.ndarray:
         return (rng.standard_normal(shape) * 0.25).astype(np.float32)
 
     w = gguf.GGUFWriter(out_path, ARCH)
     w.add_name(f"frink-{ARCH}-fixture")
-    w.add_block_count(N_LAYER)
-    w.add_context_length(CTX)
+    w.add_block_count(n_layer)
+    w.add_context_length(ctx)
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF_EXP)
     w.add_expert_count(N_EXPERT)
     w.add_expert_used_count(N_EXPERT_USED)
     w.add_expert_feed_forward_length(N_FF_EXP)
-    w.add_head_count(N_HEAD)
-    w.add_head_count_kv(N_KV)
-    w.add_key_length(HEAD_DIM)
-    w.add_value_length(HEAD_DIM)
+    w.add_head_count(n_head)
+    w.add_head_count_kv(n_kv)
+    w.add_key_length(head_dim)
+    w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(RMS_EPS)
     # minimax-01.cpp:6, REQUIRED and with no default.
     w.add_residual_scale(1.0 if unit_scale else RESIDUAL_SCALE)
     w.add_rope_freq_base(ROPE_BASE)
-    w.add_rope_dimension_count(ROPE_DIM)
+    w.add_rope_dimension_count(rope_dim)
     if as_array:
-        w.add_array(f"{ARCH}.attention.recurrent_layers", RECURRENT)
+        w.add_array(f"{ARCH}.attention.recurrent_layers", recurrent)
     else:
         w.add_full_attention_interval(FULL_ATTENTION_INTERVAL)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
@@ -138,25 +148,25 @@ def main(
 
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
 
-    for il in range(N_LAYER):
+    for il in range(n_layer):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-        if RECURRENT[il]:
+        if recurrent[il]:
             # minimax-01.cpp:48-50.
-            w.add_tensor(p + "attn_norm_2.weight", (1.0 + rnd(WIDTH)).astype(np.float32))
-            w.add_tensor(p + "attn_qkv.weight", rnd(3 * WIDTH, N_EMBD) * 2.0)
-            w.add_tensor(p + "attn_gate.weight", rnd(WIDTH, N_EMBD) * 2.0)
+            w.add_tensor(p + "attn_norm_2.weight", (1.0 + rnd(width)).astype(np.float32))
+            w.add_tensor(p + "attn_qkv.weight", rnd(3 * width, N_EMBD) * 2.0)
+            w.add_tensor(p + "attn_gate.weight", rnd(width, N_EMBD) * 2.0)
         elif fused_qkv:
             w.add_tensor(
                 p + "attn_qkv.weight",
-                rnd(WIDTH + 2 * N_KV * HEAD_DIM, N_EMBD) * 2.0,
+                rnd(width + 2 * n_kv * head_dim, N_EMBD) * 2.0,
             )
         else:
-            w.add_tensor(p + "attn_q.weight", rnd(WIDTH, N_EMBD) * 2.0)
-            w.add_tensor(p + "attn_k.weight", rnd(N_KV * HEAD_DIM, N_EMBD) * 2.0)
-            w.add_tensor(p + "attn_v.weight", rnd(N_KV * HEAD_DIM, N_EMBD))
+            w.add_tensor(p + "attn_q.weight", rnd(width, N_EMBD) * 2.0)
+            w.add_tensor(p + "attn_k.weight", rnd(n_kv * head_dim, N_EMBD) * 2.0)
+            w.add_tensor(p + "attn_v.weight", rnd(n_kv * head_dim, N_EMBD))
         # minimax-01.cpp:53: the SAME tensor on both kinds of layer.
-        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, WIDTH))
+        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, width))
 
         w.add_tensor(p + "ffn_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
         w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD) * 4.0)
@@ -174,7 +184,7 @@ def main(
     w.close()
     print(
         f"wrote {out_path} ({ARCH}, array={as_array}, fused_qkv={fused_qkv}, "
-        f"output={separate_output}, unit_scale={unit_scale})"
+        f"output={separate_output}, unit_scale={unit_scale}, wide={wide})"
     )
 
 
@@ -186,4 +196,6 @@ if __name__ == "__main__":
         "--fused-qkv" in sys.argv[1:],
         "--output" in sys.argv[1:],
         "--unit-scale" in sys.argv[1:],
+        "--wide" in sys.argv[1:],
+        SEED,
     )
