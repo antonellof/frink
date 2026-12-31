@@ -353,6 +353,11 @@ change a kept position and then the tokens. On `kimi_k31_shared_tiny` libllama a
 48 of 500 prompts of 20 tokens alike on both kinds of GPU and row by row, up to 1.2e-1
 apart on the one that is checked in.
 
+A prompt that repeats itself does the same without any rounding to half: on the 100
+tokens of `tools/oracle/parity.py`, which repeat after 45, last-bit changes of
+that file's weights gave libllama other answers for 3 of 12 files over an f16 cache. The
+file is held on a prompt without repeats.
+
 **Scores.** ggml-metal has no `ggml_lightning_indexer`. In the Metal goldens libllama
 scored the positions on its CPU; frink scores them on the GPU.
 
