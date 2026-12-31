@@ -7,7 +7,7 @@
 //! A batch that can meet a few-row kernel or a matvec stays f32, which
 //! is what both read, and so does one a GEMM with bfloat tiles reads. On a
 //! GPU with tensor units every batch does: the GEMM there reads the
-//! activations in place, unrounded ([`crate::few_row::stages_half`]).
+//! activations in place and cuts them itself ([`crate::few_row::stages_half`]).
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -35,7 +35,13 @@ impl ActElem {
     /// that reads it has a half-activation entry
     /// ([`crate::gpu::mul_mm_sg_f16_fn`]).
     pub(crate) fn of_batch(rows: usize, twins: bool) -> Self {
-        if twins && crate::few_row::stages_half(rows) {
+        Self::of_gemm(twins && crate::few_row::stages_half(rows))
+    }
+
+    /// What a product that is the GEMM at any batch reads: half where the
+    /// GEMM rounds to it anyway and has an entry for it (`twin`).
+    pub(crate) fn of_gemm(twin: bool) -> Self {
+        if twin && crate::few_row::gemm_rounds_activations() {
             Self::Half
         } else {
             Self::F32

@@ -34,6 +34,7 @@ pub(crate) fn mul_mm_sg_aligned_fn(fn_name: &str) -> Option<&'static str> {
         "q4_0_mul_mm_sg_f16" => "q4_0_mul_mm_sg_f16_a",
         "f32_mul_mm_sg" => "f32_mul_mm_sg_a",
         "f32_mul_mm_sg_f16" => "f32_mul_mm_sg_f16_a",
+        "f16_mul_mm_sg" => "f16_mul_mm_sg_a",
         "f16_mul_mm_sg_f16" => "f16_mul_mm_sg_f16_a",
         "bf16_mul_mm_sg" => "bf16_mul_mm_sg_a",
         "f32_bf16_mul_mm_sg" => "f32_bf16_mul_mm_sg_a",
@@ -69,8 +70,6 @@ pub(crate) fn mul_mm_sg_f16_fn(fn_name: &str) -> Option<&'static str> {
         "q2_k_mul_mm_sg" => "q2_k_mul_mm_sg_f16",
         "q3_k_mul_mm_sg" => "q3_k_mul_mm_sg_f16",
         "f32_mul_mm_sg" => "f32_mul_mm_sg_f16",
-        // A half-activation entry only, for the vision GEMM
-        // (`crate::vision`): no f32-activation sibling is compiled.
         "f16_mul_mm_sg" => "f16_mul_mm_sg_f16",
         "ptq1_0_mul_mm_sg" => "ptq1_0_mul_mm_sg_f16",
         _ => return crate::gen_kinds::f16_fn(fn_name),

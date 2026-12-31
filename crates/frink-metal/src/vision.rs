@@ -8,7 +8,7 @@
 //!
 //! | op | kernel |
 //! |---|---|
-//! | a weight times a batch | `*_mul_mm_sg_f16` (`kernel_mul_mm`'s staging: both sides rounded to half, f32 accumulation): `f32_`, `f16_` (the half rows resident as the file holds them), `q8_0_`, `q4_1_` and `bf16_`, any width ([`VisionSession::matmul`]) |
+//! | a weight times a batch | `*_mul_mm_sg_f16` (`kernel_mul_mm`'s staging: both sides rounded to half, f32 accumulation; on tensor units `*_mul_mm_sg`, the activations in f32): `f32_`, `f16_` (the half rows resident as the file holds them), `q8_0_`, `q4_1_` and `bf16_`, any width ([`VisionSession::matmul`]) |
 //! | a bias, a residual | `vec_add_f32` |
 //! | RMS norm | `rms_norm_f32` |
 //! | SwiGLU | `silu_mul_f32` |
@@ -32,6 +32,7 @@
 //! times a zero adds nothing, so the product is the one an unpadded
 //! kernel would give.
 
+use crate::act_plane::ActElem;
 use crate::attn::{alloc_f32_buffer, encode_gqa_prefill, upload_f32, AttnMask, PrefillAttnKernel};
 use crate::dispatch::{dispatch_counted, wait_counted};
 use crate::elem::{encode_f32_to_f16, encode_vec_add, encode_vec_add_rows};
@@ -504,8 +505,8 @@ impl VisionSession {
     /// `w x` for `n` rows of `x` (each `cols` wide): `n` rows of `rows`,
     /// then `bias` added to each. ggml-metal's `kernel_mul_mm` staging
     /// for every weight type: both sides rounded to the tile's type, half
-    /// but for BF16, and f32 accumulation. On tensor units `x` is read in
-    /// f32 ([`crate::few_row::gemm_rounds_activations`]).
+    /// but for BF16, and f32 accumulation. On tensor units `x` is handed over
+    /// in f32 ([`crate::few_row::gemm_rounds_activations`]).
     ///
     /// - F32: `kernel_mul_mm_f32_f32`. F16: `kernel_mul_mm_f16_f32`, the
     ///   half rows resident as the file holds them.
@@ -573,8 +574,8 @@ impl VisionSession {
                 K_BLOCK * elem,
             ),
         };
-        let half = !bf16 && crate::few_row::gemm_rounds_activations();
-        let x_rows = self.gemm_rows(x, n, cols, padded, half)?;
+        let act = ActElem::of_gemm(!bf16);
+        let x_rows = self.gemm_rows(x, n, cols, padded, act)?;
         let launch = MulMmSgLaunch {
             weights: w.bytes(),
             rows,
@@ -585,10 +586,9 @@ impl VisionSession {
             scale: None,
         };
         let (enc, device) = self.encoder()?;
-        let encode = if half {
-            encode_mul_mm_sg_f16
-        } else {
-            encode_gemm_tiles
+        let encode = match act {
+            ActElem::Half => encode_mul_mm_sg_f16,
+            ActElem::F32 => encode_gemm_tiles,
         };
         encode(&enc, &device, &launch, &resident, &x_rows, &out.buf, n)?;
         if let Some(b) = bias {
@@ -598,28 +598,27 @@ impl VisionSession {
         Ok(out)
     }
 
-    /// `x`'s `n` rows of `cols` as rows of `padded`, the tail zero, in half
-    /// or in f32.
+    /// `x`'s `n` rows of `cols` as rows of `padded`, the tail zero, as
+    /// `act`.
     fn gemm_rows(
         &mut self,
         x: &VisionBuf,
         n: usize,
         cols: usize,
         padded: usize,
-        half: bool,
+        act: ActElem,
     ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
         let out = self
             .device()
             .newBufferWithLength_options(
-                n * padded * if half { 2 } else { 4 },
+                act.bytes(n * padded),
                 MTLResourceOptions::StorageModeShared,
             )
             .ok_or(MetalError::BufferAllocFailed)?;
         let (enc, device) = self.encoder()?;
-        let kernel = if half {
-            "vision_rows_to_f16"
-        } else {
-            "vision_rows_to_f32"
+        let kernel = match act {
+            ActElem::Half => "vision_rows_to_f16",
+            ActElem::F32 => "vision_rows_to_f32",
         };
         let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, kernel)?;
         enc.setComputePipelineState(&pipe.0);

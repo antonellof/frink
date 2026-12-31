@@ -1023,7 +1023,8 @@ the device arithmetic's rounding, measured:
   the host turns it red.
 - `frink-metal`'s `vision::tests` hold each op to a scalar twin in f64
   (`#[ignore]`, in CI's `frink-metal --ignored` run): the GEMM at K of
-  108, 588, 128 and 32 against the half-staged sum (2e-3; F16 weights
+  108, 588, 128 and 32 against ggml-metal's sum, the activations rounded to
+  half, or cut to 11 bits on tensor units (2e-3; F16 weights
   give the F32 weights' bits), LayerNorm at widths 32 to 4304 on rows
   with a mean of 40 (1e-4), GELU and quick GELU (2e-6), the vision
   M-RoPE at head widths 16, 72 and 80 (1e-4) and the ranged attention
@@ -1176,7 +1177,7 @@ caught.
     tile in f64 (2e-3), and the refusal of a BF16 matrix where the device
     has no bfloat. Sabotaged: the
     BF16 activation unrounded (0.11), the Q8_0 activation bf16-rounded
-    (0.11), the refusal removed. `a_product_of_any_width_is_the_half_staged_sum`
+    (0.11), the refusal removed. `a_product_of_any_width_is_ggml_metals_sum`
     now holds the half-resident F16 path to the F32 one bit for bit; a
     misread F16 row turns it red.
 

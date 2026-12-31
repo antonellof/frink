@@ -199,7 +199,9 @@ impl MetalGraph {
             // The exact-tile (`bc_out=false`) siblings: compiled here too,
             // so a prefill whose rows/batch happen to tile exactly does not
             // pay a pipeline build inside its first command buffer.
-            let twin = crate::gpu::mul_mm_sg_f16_fn(launch.fn_name);
+            // The half twin only where a batch is ever staged as half.
+            let twin = crate::gpu::mul_mm_sg_f16_fn(launch.fn_name)
+                .filter(|_| crate::few_row::gemm_rounds_activations());
             for base in [Some(launch.fn_name), twin].into_iter().flatten() {
                 warm_mul_mm_sg_pipeline(device, base)?;
                 mark(base);

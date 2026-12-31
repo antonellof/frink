@@ -525,6 +525,7 @@ MUL_MM_SG_F16_ENTRY(q5_0_mul_mm_sg_f16, Q5_0Dequant)
 MUL_MM_SG_F16_ENTRY(iq4_xs_mul_mm_sg_f16, IQ4XSDequant)
 MUL_MM_SG_ENTRY(f32_mul_mm_sg, F32Dequant)
 MUL_MM_SG_F16_ENTRY(f32_mul_mm_sg_f16, F32Dequant)
+MUL_MM_SG_ENTRY(f16_mul_mm_sg, F16Dequant)
 MUL_MM_SG_F16_ENTRY(f16_mul_mm_sg_f16, F16Dequant)
 MUL_MM_SG_ENTRY(bf16_mul_mm_sg, BF16Dequant, FRINK_BFLOAT)
 // @FRINK_GET_ROWS@

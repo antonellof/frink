@@ -90,7 +90,7 @@ fn a_plane_too_small_for_its_format_is_refused() {
 /// A product over the plane has the bits of the plain launch's over the same
 /// f32 rows, which is ggml-metal's kernel for the shape
 /// ([`crate::few_row::mat_path`]): staging changes where a value is rounded,
-/// never whether.
+/// never how.
 ///
 /// Sabotage: leave the tensor units out of `gemm_rounds_activations`; red
 /// from 17 rows where there are some.
