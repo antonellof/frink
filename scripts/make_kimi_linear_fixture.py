@@ -33,6 +33,8 @@ has no weights scale.
 `--bf16` stores every matrix as BF16, `--mxfp4` the experts as MXFP4 and the
 rest as BF16. Their experts are 64 by 64: ggml-metal multiplies narrower ones a
 token at a time, and never in the GEMM whose tiles are bfloat for these types.
+A token takes all four of them: bf16 keeps eight bits, and with a choice to make
+libllama's own answers part.
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
@@ -127,7 +129,7 @@ def main(out_path: str, flags: set) -> None:
     w.add_expert_gating_func(kinds.SOFTMAX if free else kinds.SIGMOID)
     if not dense:
         w.add_expert_count(N_EXPERT)
-        w.add_expert_used_count(N_EXPERT_USED)
+        w.add_expert_used_count(N_EXPERT if bf16 else N_EXPERT_USED)
     if not free:
         w.add_expert_weights_scale(2.446)
     types = gguf.LlamaFileType
