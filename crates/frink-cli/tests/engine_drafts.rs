@@ -48,7 +48,7 @@ const NGRAM: [&str; 6] = [
 /// Each of `drafts`, and whether some of its drafts must be right. The
 /// n-grams of a random model's answer are rarely.
 fn assert_drafted_is_plain(model: &str, drafts: &[(&[&str], bool)]) {
-    let prompts = ["hi", "a b c", "hello there", "zz zz zz", "one"];
+    let prompts = ["hi", "a b c", "hello there", "zz zz zz", "one", "b"];
     let plain = prompts.map(|prompt| run(model, &[], prompt).0.expect("runs"));
     for &(draft, some_right) in drafts {
         let (mut kept, mut drafted) = (0, 0);

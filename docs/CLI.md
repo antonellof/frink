@@ -88,7 +88,7 @@ flag of its tool.
 | server | `--dynatemp-range` | A positive range needs a positive `--temp`, or it is refused at startup | Unset, frink-server's default temperature is 0, where frink decodes greedily and llama.cpp would sample |
 | server | `--dry-base` | Below 1 is refused at startup; llama.cpp keeps 1.75 and says nothing | A flag that silently does not take is not honoured |
 | server | `-s` | A value below `-1` or above `4294967295` is refused at startup, where llama.cpp wraps it into 32 bits. A seed reproduces frink's own draws: the generator is not llama.cpp's | A wrapped seed is a seed nobody typed |
-| server | `--ignore-eos` | Applied to a model with no EOS token too, banning the end-of-generation tokens it has; llama-server drops the flag there with a warning | A flag given is a flag honoured |
+| cli, server | `--ignore-eos` | Applied to a model with no EOS token too, banning the end-of-generation tokens it has; llama.cpp drops the flag there with a warning | A flag given is a flag honoured |
 | cli, server | `--grammar` | `--grammar`, `--grammar-file`, `-j` and `-jf` are mutually exclusive: two of them refuse, where llama.cpp keeps the last | One constraint, stated once |
 | server | `--metrics` | Accepted and changes nothing: `/metrics` is always served | No switch to turn the endpoint off |
 | server | `--cors-origins` | Exact origins only. llama.cpp's default `*` and its special value `localhost` are refused | No wildcard; without the flag CORS is off |
@@ -525,7 +525,22 @@ fill-in-the-middle separators, less the two texts llama.cpp takes out
 ([API.md](API.md#where-a-completion-stops)), not
 `tokenizer.ggml.eos_token_id` alone (a Llama-3 checkpoint's is
 `<|end_of_text|>` while its turns end with `<|eot_id|>`).
-`--ignore-eos` disables all of it. `frink-server` uses the same set.
+`--ignore-eos` bans the whole set, so the next best token is taken in its
+place, and is refused beside a grammar or a JSON schema, as in llama.cpp.
+`frink-server` uses the same set.
+
+### T5
+
+An encoder-decoder file (`t5`) runs on `frink -m`. The prompt goes to the
+encoder, so it does not take room from the answer: that ends where the
+decoder has filled `-c`. The prompt has to be shorter than `-c` too, and
+goes through in one pass. llama-completion needs `-ub` raised for one of
+more than 512 tokens; frink does not. A prompt with no tokens is an error.
+
+`frink parity` compares such a file. `bench`, `batched-bench`, `verify`,
+`layer-divergence`, `perplexity`, `imatrix`, `quant-sensitivity`, a drafter
+(`-md`, `--mtp`, `--spec-type`), `--lora`, `--mmproj`, the server and the
+`frink-inference` crate refuse it by name.
 
 ### Image input
 
