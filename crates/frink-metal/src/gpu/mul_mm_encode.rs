@@ -35,7 +35,8 @@ pub(crate) fn mul_mm_sg_aligned_fn(fn_name: &str) -> Option<&'static str> {
         "f32_mul_mm_sg" => "f32_mul_mm_sg_a",
         "f32_mul_mm_sg_f16" => "f32_mul_mm_sg_f16_a",
         "f16_mul_mm_sg_f16" => "f16_mul_mm_sg_f16_a",
-        "bf16_mul_mm_sg_f16" => "bf16_mul_mm_sg_f16_a",
+        "bf16_mul_mm_sg" => "bf16_mul_mm_sg_a",
+        "f32_bf16_mul_mm_sg" => "f32_bf16_mul_mm_sg_a",
         "q5_0_mul_mm_sg_f16" => "q5_0_mul_mm_sg_f16_a",
         "iq4_xs_mul_mm_sg_f16" => "iq4_xs_mul_mm_sg_f16_a",
         "q2_k_mul_mm_sg" => "q2_k_mul_mm_sg_a",
@@ -52,7 +53,8 @@ pub(crate) fn mul_mm_sg_aligned_fn(fn_name: &str) -> Option<&'static str> {
 
 /// The half-activation sibling of a `*_mul_mm_sg` entry point
 /// (`MUL_MM_SG_F16_ENTRY`). One table for the fused prefill encode and
-/// its pipeline warm-up, which each kept a copy.
+/// its pipeline warm-up, which each kept a copy. `None` for BF16, whose
+/// tiles are bfloat: half activations would lose what they keep.
 pub(crate) fn mul_mm_sg_f16_fn(fn_name: &str) -> Option<&'static str> {
     Some(match fn_name {
         "q4_k_mul_mm_sg" => "q4_k_mul_mm_sg_f16",
@@ -67,10 +69,9 @@ pub(crate) fn mul_mm_sg_f16_fn(fn_name: &str) -> Option<&'static str> {
         "q2_k_mul_mm_sg" => "q2_k_mul_mm_sg_f16",
         "q3_k_mul_mm_sg" => "q3_k_mul_mm_sg_f16",
         "f32_mul_mm_sg" => "f32_mul_mm_sg_f16",
-        // Half-activation entries only, for the vision GEMM
+        // A half-activation entry only, for the vision GEMM
         // (`crate::vision`): no f32-activation sibling is compiled.
         "f16_mul_mm_sg" => "f16_mul_mm_sg_f16",
-        "bf16_mul_mm_sg" => "bf16_mul_mm_sg_f16",
         "ptq1_0_mul_mm_sg" => "ptq1_0_mul_mm_sg_f16",
         _ => return crate::gen_kinds::f16_fn(fn_name),
     })

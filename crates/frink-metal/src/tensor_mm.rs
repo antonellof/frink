@@ -84,13 +84,42 @@ pub(crate) fn compile_options(src: &str) -> Option<Retained<MTLCompileOptions>> 
 }
 
 /// The prefix spliced at the top of the GEMM translation unit: the
-/// define and the tensor headers when [`has_tensor`], nothing otherwise.
+/// define and the tensor headers when [`has_tensor`], and the element
+/// type of the tiles ggml-metal stages as bfloat.
 pub(crate) fn gemm_prelude() -> String {
-    if has_tensor() {
+    let tensor = if has_tensor() {
         format!("{TENSOR_DEFINE}{HEADERS}")
     } else {
         String::new()
+    };
+    tensor + bfloat_define(has_bfloat())
+}
+
+/// `FRINK_BFLOAT`: `bfloat` where ggml-metal defines
+/// `GGML_METAL_HAS_BF16`, `half` as there otherwise.
+fn bfloat_define(has: bool) -> &'static str {
+    match has {
+        true => "#define FRINK_BFLOAT bfloat\n",
+        false => "#define FRINK_BFLOAT half\n",
     }
+}
+
+/// Whether this process's GPU has bfloat tiles: ggml-metal's `has_bfloat`,
+/// and a compiler at Metal 3.1, the first with the type.
+pub(crate) fn has_bfloat() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        MTLCreateSystemDefaultDevice().is_some_and(|d| {
+            let family =
+                d.supportsFamily(MTLGPUFamily::Metal3) || d.supportsFamily(MTLGPUFamily::Apple6);
+            family
+                && d.newLibraryWithSource_options_error(
+                    &NSString::from_str("#if __METAL_VERSION__ < 310\n#error no bfloat\n#endif\n"),
+                    None,
+                )
+                .is_ok()
+        })
+    })
 }
 
 pub(crate) const HEADERS: &str = "#include <metal_tensor>\n\
@@ -135,15 +164,15 @@ kernel void frink_tensor_probe(
 "#;
 
 /// The tensor GEMM body, spliced into the GEMM translation unit in
-/// place of the simdgroup `mul_mm_sg_impl` / `_f16` when the define is
-/// set. `T1` is the activation type (`float`, or `half` for the `_f16`
-/// entries). `DQ::get(block, il, reg)` yields 16 consecutive weights,
+/// place of the simdgroup `mul_mm_sg_impl` when the define is set. `S`
+/// and `T1` are as there: the tile's type and the activations'. B is read
+/// in place, as ggml-metal reads it, so only A is held as `S`. `DQ::get(block, il, reg)` yields 16 consecutive weights,
 /// sub-block `il` of a `DQ::NL * 16`-value block, as in the simdgroup
 /// arm. Layout as there: A is `[n_rows, K]` blocks of `row_bytes`, B is
 /// `[batch, K]`, C is `[batch, n_rows]`.
 pub(crate) const TENSOR_IMPL_MSL: &str = r#"
 #ifdef FRINK_METAL_HAS_TENSOR
-template<typename DQ, typename T1>
+template<typename DQ, typename S, typename T1>
 static inline void mul_mm_tensor_impl(
     device const uchar* src0,
     device const T1* src1,
@@ -169,7 +198,7 @@ static inline void mul_mm_tensor_impl(
     const int ra = int(tgpig.y) * NRA;
     const int rb = int(tgpig.x) * NRB;
 
-    threadgroup half* sa = (threadgroup half*)shmem;
+    threadgroup S* sa = (threadgroup S*)shmem;
     device T1* ptrB = (device T1*)src1;
 
     mpp::tensor_ops::matmul2d<
@@ -187,7 +216,7 @@ static inline void mul_mm_tensor_impl(
             const int row = work / (NK / 16);
             const short k_base = short(work % (NK / 16)) * 16;
             const int k_pos = loop_k + k_base;
-            threadgroup half* out = sa + row * NK + k_base;
+            threadgroup S* out = sa + row * NK + k_base;
             if (ra + row < M && k_pos < K) {
                 float4x4 t;
                 DQ::get(src0 + (size_t)row_bytes * (ra + row)
@@ -195,12 +224,12 @@ static inline void mul_mm_tensor_impl(
                         short((k_pos / 16) % NL), t);
 #pragma clang loop unroll(full)
                 for (short i = 0; i < 16; i++) {
-                    out[i] = (k_pos + i < K) ? half(t[i / 4][i % 4]) : half(0);
+                    out[i] = (k_pos + i < K) ? S(t[i / 4][i % 4]) : S(0);
                 }
             } else {
 #pragma clang loop unroll(full)
                 for (short i = 0; i < 16; i++) {
-                    out[i] = half(0);
+                    out[i] = S(0);
                 }
             }
         }
@@ -224,31 +253,14 @@ static inline void mul_mm_tensor_impl(
     cT.store(tD);
 }
 
-template<typename DQ, bool BC_OUT>
+template<bool BC_OUT, typename DQ, typename S = half, typename T1>
 static inline void mul_mm_sg_impl(
-    device const uchar* src0, device const float* src1, device float* dst,
+    device const uchar* src0, device const T1* src1, device float* dst,
     uint n_rows, uint n_cols, uint batch, uint row_bytes,
     threadgroup char* shmem, uint3 tgpig, ushort tiitg, ushort sgitg
 ) {
-    mul_mm_tensor_impl<DQ, float>(src0, src1, dst, n_rows, n_cols, batch,
-                                  row_bytes, shmem, tgpig, tiitg);
-}
-
-template<typename DQ, bool BC_OUT>
-static inline void mul_mm_sg_impl_f16(
-    device const uchar* src0, device const half* src1, device float* dst,
-    uint n_rows, uint n_cols, uint batch, uint row_bytes,
-    threadgroup char* shmem, uint3 tgpig, ushort tiitg, ushort sgitg
-) {
-    mul_mm_tensor_impl<DQ, half>(src0, src1, dst, n_rows, n_cols, batch,
-                                 row_bytes, shmem, tgpig, tiitg);
-}
-// Eight activations as half, from either activation type.
-static inline half2x4 mm_load_b8(device const float* y) {
-    return half2x4(*(device const float2x4*)y);
-}
-static inline half2x4 mm_load_b8(device const half* y) {
-    return *(device const half2x4*)y;
+    mul_mm_tensor_impl<DQ, S>(src0, src1, dst, n_rows, n_cols, batch,
+                              row_bytes, shmem, tgpig, tiitg);
 }
 
 // llama `kernel_mul_mm_id`, tensor arm: the simdgroup tile (64 rows x 32
@@ -257,8 +269,8 @@ static inline half2x4 mm_load_b8(device const half* y) {
 // upper one skipped when the expert did not fill it. The result goes
 // through the same `[token][row]` f32 staging the simdgroup arm uses,
 // then is scattered by `ids`.
-template<typename DQ, typename T1>
-static inline void mul_mm_id_tensor_impl(
+template<typename DQ, typename S = half, typename T1>
+static inline void mul_mm_id_impl(
     device const uchar* src0,
     device const T1* src1,
     device float* dst,
@@ -277,8 +289,8 @@ static inline void mul_mm_id_tensor_impl(
     ushort tiisg,
     ushort sgitg
 ) {
-    threadgroup half* sa = (threadgroup half*)(shmem);
-    threadgroup half* sb = (threadgroup half*)(shmem + 4096);
+    threadgroup S* sa = (threadgroup S*)(shmem);
+    threadgroup S* sb = (threadgroup S*)(shmem + 4096);
     threadgroup float* sc = (threadgroup float*)(shmem);
 
     constexpr short NR0 = 64;
@@ -314,9 +326,9 @@ static inline void mul_mm_id_tensor_impl(
     const short iy = 8 * (short(tiitg) % NL1);
     device const T1* y = src1 + (size_t)src1_row * n_cols + iy;
 
-    auto tA  = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(sa, dextents<int32_t, 2>(NK, NR0));
-    auto tB0 = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(sb, dextents<int32_t, 2>(NK, NR1H));
-    auto tB1 = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(sb + NR1H * NK, dextents<int32_t, 2>(NK, NR1H));
+    auto tA  = tensor<threadgroup S, dextents<int32_t, 2>, tensor_inline>(sa, dextents<int32_t, 2>(NK, NR0));
+    auto tB0 = tensor<threadgroup S, dextents<int32_t, 2>, tensor_inline>(sb, dextents<int32_t, 2>(NK, NR1H));
+    auto tB1 = tensor<threadgroup S, dextents<int32_t, 2>, tensor_inline>(sb + NR1H * NK, dextents<int32_t, 2>(NK, NR1H));
 
     mpp::tensor_ops::matmul2d<
         mpp::tensor_ops::matmul2d_descriptor(NR1H, NR0, NK, false, true, false,
@@ -340,14 +352,15 @@ static inline void mul_mm_id_tensor_impl(
             const short sy = (short(tiitg) / NL0) / 8;
             const short lx = i % 8;
             const short ly = (short(tiitg) / NL0) % 8;
-            *(sa + NK * (8 * sy + ly) + 8 * sx + lx) = half(temp_a[i / 4][i % 4]);
+            *(sa + NK * (8 * sy + ly) + 8 * sx + lx) = S(temp_a[i / 4][i % 4]);
         }
 
         {
             const short sx = short(tiitg) % NL1;
             const short sy = (short(tiitg) / NL1) / 8;
             const short ly = (short(tiitg) / NL1) % 8;
-            *(threadgroup half2x4*)(sb + NK * (8 * sy + ly) + 8 * sx) = mm_load_b8(y);
+            *(threadgroup matrix<S, 2, 4>*)(sb + NK * (8 * sy + ly) + 8 * sx) =
+                matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
         }
 
         il = (il + 2 < NL) ? il + 2 : il % 2;
@@ -391,24 +404,6 @@ static inline void mul_mm_id_tensor_impl(
             D[i] = C[i];
         }
     }
-}
-
-#define FRINK_MM_ID_ARGS src0, src1, dst, ids, tpe, expert_stride, n_rows, n_cols, top_k, \
-    ids_stride, row_bytes, src1_per_slot, shmem, tgpig, tiitg, tiisg, sgitg
-#define FRINK_MM_ID_PARAMS(T1) device const uchar* src0, device const T1* src1, \
-    device float* dst, device const int* ids, device const uint* tpe, uint expert_stride, \
-    uint n_rows, uint n_cols, uint top_k, uint ids_stride, uint row_bytes, \
-    uint src1_per_slot, threadgroup char* shmem, uint3 tgpig, ushort tiitg, \
-    ushort tiisg, ushort sgitg
-
-template<typename DQ>
-static inline void mul_mm_id_impl(FRINK_MM_ID_PARAMS(float)) {
-    mul_mm_id_tensor_impl<DQ, float>(FRINK_MM_ID_ARGS);
-}
-
-template<typename DQ>
-static inline void mul_mm_id_impl_f16(FRINK_MM_ID_PARAMS(half)) {
-    mul_mm_id_tensor_impl<DQ, half>(FRINK_MM_ID_ARGS);
 }
 #endif
 "#;

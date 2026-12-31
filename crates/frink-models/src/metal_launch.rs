@@ -90,7 +90,12 @@ pub(crate) fn gemm(m: &WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'
     match base.f32_rows() {
         Some(t) => Some(frink_metal::gpu::MulMmSgLaunch {
             scale,
-            ..frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, t.shape[0], t.shape[1])?
+            ..frink_metal::gpu::f32_mul_mm_sg_launch(
+                &t.data,
+                t.shape[0],
+                t.shape[1],
+                matches!(base, WeightMatrix::Bf16(_)),
+            )?
         }),
         None => m.mul_mm_sg_launch(),
     }

@@ -240,8 +240,11 @@ pub(crate) fn encode_routed_products(
     pass.span("moe_gate_up")?;
     let enc = &**pass.encoder;
     let mrs = &mut *pass.mrs;
+    // Staged as half only for kernels whose tile is half.
+    let half =
+        |kinds: &[&str]| !f32_tiles::on() && kinds.iter().all(|k| mul_mm_id_f16_meta(k).is_some());
     let (x, feed) = match paths.gate_up {
-        IdPath::Gemm if f32_tiles::on() => (x_f32, Feed::GemmF32(x_f32)),
+        IdPath::Gemm if !half(&[packed.gate_kind, packed.up_kind]) => (x_f32, Feed::GemmF32(x_f32)),
         IdPath::Gemm => {
             mrs.begin_op(enc, &[x_f32], &[x_half]);
             let n = (n_tokens * hidden) as u32;
@@ -263,7 +266,7 @@ pub(crate) fn encode_routed_products(
     // staging convert folded in, and f32 for the matvec.
     // gpt-oss's clamped form takes the expert biases with it.
     let (act, down_feed) = match paths.down {
-        IdPath::Gemm if f32_tiles::on() => (f32_slots, Feed::GemmF32(f32_slots)),
+        IdPath::Gemm if !half(&[packed.down_kind]) => (f32_slots, Feed::GemmF32(f32_slots)),
         IdPath::Gemm => (half_slots, Feed::GemmHalf(half_slots)),
         IdPath::PerSlot => (f32_slots, Feed::PerSlot(f32_slots)),
     };

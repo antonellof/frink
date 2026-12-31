@@ -159,19 +159,16 @@ fn q4_1(w: &[f32]) -> Vec<u8> {
     out
 }
 
-/// A BF16, Q8_0 or Q4_1 weight in the half-staged GEMM, at whole and ragged
+/// A BF16, Q8_0 or Q4_1 weight in the GEMM, at whole and ragged
 /// widths, against ggml-metal's tile in f64:
 ///
 /// - Q8_0 (`kernel_mul_mm_q8_0_f32`): each weight `half(q * d)`, the
 ///   activation half, NOT quantized to Q8_0 as the CPU's is;
 /// - Q4_1 (`kernel_mul_mm_q4_1_f32`): the same with `half(q * d + m)`;
 /// - BF16 (`kernel_mul_mm_bf16_f32`, bfloat tiles): the weight's bf16
-///   and the activation rounded to bf16 (to nearest even), here staged
-///   through half, which holds both exactly.
+///   and the activation as `read_by_bfloat_gemm` says.
 ///
-/// An activation left at f32 (rounded to half only) misses the BF16
-/// reference by a few hundredths at these widths; a weight past half's
-/// range is refused, not staged as infinity.
+/// A BF16 weight past half's range multiplies like any other.
 #[test]
 #[ignore = "needs a real Metal GPU"]
 fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
@@ -179,7 +176,6 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         return;
     };
     let bf16 = |v: f32| f32::from_bits(v.to_bits() & 0xffff_0000);
-    let bf16_rne = |v: f32| half::bf16::from_f32(v).to_f32();
     for (rows, cols, n) in [(70usize, 128usize, 37usize), (64, 588, 33), (24, 96, 1)] {
         let w = values(rows * cols, rows as u32 + 3, 0.8);
         let x = values(n * cols, cols as u32 + 5, 6.0);
@@ -200,7 +196,9 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         let got = s
             .matmul(VisionWeight::Bf16(&wb), rows, cols, None, &xb, n)
             .unwrap();
-        let want = reference(&|i| f64::from(wb[i]), &|v| f64::from(bf16_rne(v)));
+        let want = reference(&|i| f64::from(wb[i]), &|v| {
+            f64::from(crate::few_row::tests::read_by_bfloat_gemm(&[v])[0])
+        });
         let d = max_diff(&s.read(&got).unwrap(), &want);
         assert!(d <= 2e-3, "BF16 {rows}x{cols} by {n}: max diff {d}");
 
@@ -226,11 +224,12 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
     }
 
     let mut big = values(32 * 32, 1, 0.8);
-    big[5] = 70000.0;
+    big[5] = 70144.0;
     let xb = s.upload(&values(32, 2, 1.0)).unwrap();
-    assert!(s
+    let y = s
         .matmul(VisionWeight::Bf16(&big), 32, 32, None, &xb, 1)
-        .is_err());
+        .unwrap();
+    assert!(s.read(&y).unwrap().iter().all(|v| v.is_finite()));
 }
 
 /// `ggml_norm` then `build_norm`'s weight and bias, with and without

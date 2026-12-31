@@ -5,7 +5,8 @@
 //! only it serves is staged as `half` by the step that makes it (llama's
 //! `kernel_mul_mm_*_f16`) and converted once instead of once a matmul.
 //! A batch that can meet a few-row kernel or a matvec stays f32, which
-//! is what both read. [`crate::few_row::stages_half`] is the line.
+//! is what both read ([`crate::few_row::stages_half`] is the line), and
+//! so does one a GEMM with bfloat tiles reads.
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -23,23 +24,31 @@ type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 pub(crate) struct ActPlane<'a> {
     pub(crate) buf: &'a Buf,
     rows: usize,
+    half: bool,
 }
 
 impl<'a> ActPlane<'a> {
     /// `buf` must hold [`Self::halves`] halves for the widest step.
-    pub(crate) fn new(buf: &'a Buf, rows: usize) -> Self {
-        Self { buf, rows }
+    /// `twins` is whether every GEMM that reads the plane has a
+    /// half-activation entry ([`crate::gpu::mul_mm_sg_f16_fn`]).
+    pub(crate) fn new(buf: &'a Buf, rows: usize, twins: bool) -> Self {
+        let half = twins && crate::few_row::stages_half(rows);
+        Self { buf, rows, half }
     }
 
     /// The capacity in halves a plane of up to `rows` rows of `width`
-    /// needs: a shorter batch staged as f32 may reuse the same buffer.
-    pub(crate) fn halves(rows: usize, width: usize) -> usize {
+    /// needs: a shorter batch staged as f32 may reuse the same buffer, and
+    /// without `twins` every batch is f32.
+    pub(crate) fn halves(rows: usize, width: usize, twins: bool) -> usize {
+        if !twins {
+            return 2 * rows * width;
+        }
         let halves = rows.max(2 * rows.min(crate::few_row::ROWS_MAX)) * width;
         crate::gpu::f32_tiles::smem(halves)
     }
 
     pub(crate) fn is_half(&self) -> bool {
-        crate::few_row::stages_half(self.rows)
+        self.half
     }
 
     /// `self = rms_norm(x)`, per row.

@@ -59,7 +59,9 @@ pub fn takes_batch(rows: usize) -> bool {
 }
 
 /// Whether a batch of `rows` can be staged as `half`: only where every
-/// matmul over it is the GEMM, which rounds it to `half` in any case.
+/// matmul over it is the GEMM, whose half tile rounds it in any case. A
+/// GEMM with bfloat tiles has no entry for one
+/// ([`crate::act_plane::ActPlane::new`]).
 pub(crate) fn stages_half(rows: usize) -> bool {
     rows > ROWS_MAX && !crate::gpu::f32_tiles::on()
 }
@@ -71,7 +73,7 @@ pub enum MatPath {
     PerRow,
     /// The few-row kernel over `rt` tiles of eight rows.
     FewRow { rt: usize },
-    /// The half-staged GEMM.
+    /// The GEMM, over tiles of the kind's own type.
     Gemm,
 }
 
@@ -106,8 +108,9 @@ const fn kind(gemm: &'static str, name: &'static str, dequant: &'static str) -> 
 
 /// The kinds written out by hand in `crate::gpu`; the generated ones
 /// come from [`crate::gen_kinds::KINDS`].
-const KINDS: [Kind; 13] = [
+const KINDS: [Kind; 14] = [
     kind("f32_mul_mm_sg", "F32", "F32Dequant"),
+    kind("f32_bf16_mul_mm_sg", "BF16", "F32Dequant"),
     kind("q4_0_mul_mm_sg", "Q4_0", "Q4_0Dequant"),
     kind("q5_0_mul_mm_sg", "Q5_0", "Q5_0Dequant"),
     kind("q8_0_mul_mm_sg", "Q8_0", "Q8_0Dequant"),
@@ -140,6 +143,7 @@ fn rows_min(name: &str) -> Option<usize> {
         "TQ1_0" | "PTQ1_0" => None,
         "F32" => Some(6),
         "TQ2_0" => Some(5),
+        "BF16" => Some(4),
         "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => Some(3),
         "Q4_0" | "Q4_1" | "Q8_0" | "Q5_K" | "Q6_K" | "Q3_K" | "IQ2_XXS" | "IQ2_XS" | "IQ2_S"
         | "IQ3_XXS" | "IQ3_S" | "IQ1_S" | "IQ1_M" | "IQ4_XS" | "Q1_0" => Some(2),
@@ -199,7 +203,7 @@ pub struct IdOp {
 pub(crate) enum IdPath {
     /// The decode matvec once a slot, in f32 (`mul_mv_id`).
     PerSlot,
-    /// The half-staged GEMM over each expert's slots (`mul_mm_id`).
+    /// The GEMM over each expert's slots (`mul_mm_id`).
     Gemm,
 }
 

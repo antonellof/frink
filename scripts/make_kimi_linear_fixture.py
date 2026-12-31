@@ -30,11 +30,16 @@ has no weights scale.
 
 `--q8` stores the projections and experts as Q8_0.
 
+`--bf16` stores every matrix as BF16, `--mxfp4` the experts as MXFP4 and the
+rest as BF16. Their experts are 64 by 64: ggml-metal multiplies narrower ones a
+token at a time, and never in the GEMM whose tiles are bfloat for these types.
+
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_kimi_linear_fixture.py OUT.gguf [--open | --dense | --q8]
+        python3 scripts/make_kimi_linear_fixture.py \\
+        OUT.gguf [--open | --dense | --q8 | --bf16 | --mxfp4]
 """
 
 import sys
@@ -42,6 +47,8 @@ import sys
 import numpy as np
 
 import gguf
+
+from make_deepseek4_fixture import BF16, MXFP4, mxfp4_blocks
 
 ARCH = "kimi-linear"
 Q8 = gguf.GGMLQuantizationType.Q8_0
@@ -65,11 +72,15 @@ def main(out_path: str, flags: set) -> None:
     q8 = "--q8" in flags
     free = "--open" in flags
     dense = "--dense" in flags
+    mxfp4 = "--mxfp4" in flags
+    bf16 = mxfp4 or "--bf16" in flags
+    kind = Q8 if q8 else BF16 if bf16 else None
     # 0 linear, 1 latent.
     latent = [1, 0, 1, 1] if free else [0, 0, 1, 0, 1]
-    n_embd = 64 if q8 else 32
-    k_nope = 32 if q8 else 16
-    v_head = 32 if q8 else 12
+    n_embd = 64 if kind else 32
+    n_ff_exp = 64 if bf16 else N_FF_EXP
+    k_nope = 32 if kind else 16
+    v_head = 32 if kind else 12
     k_head = k_nope + N_ROT
     n_layer = len(latent)
     n_dense = n_layer if dense else 0 if free else 1
@@ -86,8 +97,10 @@ def main(out_path: str, flags: set) -> None:
 
     def put(name: str, arr: np.ndarray) -> None:
         exact = any(k in name for k in EXACT)
-        if q8 and arr.ndim > 1 and arr.shape[-1] % 32 == 0 and not exact:
-            w.add_tensor(name, gguf.quants.quantize(arr, Q8), raw_dtype=Q8)
+        if mxfp4 and "_exps" in name:
+            w.add_tensor(name, mxfp4_blocks(rng, *arr.shape), raw_dtype=MXFP4)
+        elif kind and arr.ndim > 1 and arr.shape[-1] % 32 == 0 and not exact:
+            w.add_tensor(name, gguf.quants.quantize(arr, kind), raw_dtype=kind)
         else:
             w.add_tensor(name, arr)
 
@@ -107,7 +120,7 @@ def main(out_path: str, flags: set) -> None:
     w.add_key_length(KV_LORA + N_ROT)
     w.add_key_length_mla(k_head)
     w.add_value_length_mla(v_head)
-    w.add_expert_feed_forward_length(N_FF_EXP)
+    w.add_expert_feed_forward_length(n_ff_exp)
     w.add_expert_shared_count(N_SHARED)
     w.add_leading_dense_block_count(n_dense)
     kinds = gguf.ExpertGatingFuncType
@@ -117,7 +130,9 @@ def main(out_path: str, flags: set) -> None:
         w.add_expert_used_count(N_EXPERT_USED)
     if not free:
         w.add_expert_weights_scale(2.446)
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    types = gguf.LlamaFileType
+    ftype = types.MOSTLY_MXFP4_MOE if mxfp4 else types.MOSTLY_BF16 if bf16 else types.ALL_F32
+    w.add_file_type(types.MOSTLY_Q8_0 if q8 else ftype)
 
     w.add_tokenizer_model("llama")
     w.add_token_list(["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)])
@@ -167,12 +182,12 @@ def main(out_path: str, flags: set) -> None:
             put(p + "ffn_down.weight", rnd(n_embd, N_FF, s=0.3))
             put(p + "ffn_up.weight", rnd(N_FF, n_embd, s=0.4))
             continue
-        shared = N_SHARED * N_FF_EXP
+        shared = N_SHARED * n_ff_exp
         put(p + "ffn_gate_inp.weight", rnd(N_EXPERT, n_embd, s=0.5))
         put(p + "exp_probs_b.bias", rnd(N_EXPERT, s=0.2))
-        put(p + "ffn_gate_exps.weight", rnd(N_EXPERT, N_FF_EXP, n_embd, s=0.4))
-        put(p + "ffn_down_exps.weight", rnd(N_EXPERT, n_embd, N_FF_EXP, s=0.4))
-        put(p + "ffn_up_exps.weight", rnd(N_EXPERT, N_FF_EXP, n_embd, s=0.4))
+        put(p + "ffn_gate_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd, s=0.4))
+        put(p + "ffn_down_exps.weight", rnd(N_EXPERT, n_embd, n_ff_exp, s=0.4))
+        put(p + "ffn_up_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd, s=0.4))
         put(p + "ffn_gate_shexp.weight", rnd(shared, n_embd, s=0.4))
         put(p + "ffn_down_shexp.weight", rnd(n_embd, shared, s=0.3))
         put(p + "ffn_up_shexp.weight", rnd(shared, n_embd, s=0.4))
@@ -187,6 +202,6 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     flags = {a for a in args if a.startswith("--")}
     paths = [a for a in args if not a.startswith("--")]
-    if len(paths) != 1 or flags - {"--open", "--dense", "--q8"} or len(flags) > 1:
+    if len(paths) != 1 or flags - {"--open", "--dense", "--q8", "--bf16", "--mxfp4"} or len(flags) > 1:
         sys.exit(__doc__)
     main(paths[0], flags)

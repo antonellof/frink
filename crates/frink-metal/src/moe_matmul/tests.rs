@@ -2,7 +2,7 @@
 //! a kind's id kernels against the exact product (`--ignored`).
 
 use super::*;
-use crate::few_row::tests::{activations, blocks, errors, geometry, ALL};
+use crate::few_row::tests::{activations, bf16, blocks, errors, geometry, ALL};
 use crate::gpu::{mm_id_tiles, moe_packed_mul_mv_id_supported, moe_packed_resident, shared_metal};
 use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
@@ -37,10 +37,11 @@ fn the_routed_rule_is_ggmls_at_every_edge() {
 fn every_kind_has_the_kernels_on_both_sides_of_the_rule() {
     for (name, _) in kinds() {
         assert!(moe_packed_mul_mv_id_supported(name, name, name), "{name}");
-        for meta in [mul_mm_id_meta(name), mul_mm_id_f16_meta(name)] {
-            let (_, bytes, elems) = meta.unwrap_or_else(|| panic!("{name}: no mul_mm_id"));
-            assert_eq!((bytes, elems), (geometry(name).1, geometry(name).2));
-        }
+        let (_, bytes, elems) = mul_mm_id_meta(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!((bytes, elems), (geometry(name).1, geometry(name).2));
+        // Half activations only where ggml-metal's tile is half.
+        let bfloat = ["BF16", "MXFP4", "NVFP4"].contains(&name);
+        assert_eq!(mul_mm_id_f16_meta(name).is_none(), bfloat, "{name}");
     }
 }
 
@@ -269,5 +270,46 @@ fn every_slot_is_multiplied_by_its_experts_scale() {
             }
         }
         keep.push(layer);
+    }
+}
+
+/// `kernel_mul_mm_id_mxfp4_f32`, `_nvfp4_f32` and `_bf16_f32`, and their tensor forms,
+/// stage both sides as bfloat where the device has it (`mul_mm.metal`,
+/// `mul_mm_tensor.metal`): the answer is the f32 sum over operands rounded
+/// to bf16, whose products are exact. Half tiles are 1e-3 from it.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
+    let (n_experts, rows, cols, top_k, n_tokens) = (5, 70, 256, 2, 45);
+    for (name, dequant) in kinds().filter(|(name, _)| mul_mm_id_f16_meta(name).is_none()) {
+        let (_, _, be) = geometry(name);
+        let layer = Layer {
+            weights: blocks(name, 77, n_experts * rows * cols / be),
+            name,
+            n_experts,
+            rows,
+            cols,
+            scales: None,
+        };
+        let w = bf16(&dequant(&layer.weights).unwrap());
+        let ids: Vec<i32> = (0..n_tokens * top_k)
+            .map(|s| ((s / top_k + 3 * (s % top_k)) % n_experts) as i32)
+            .collect();
+        for plane in [Plane::Gate, Plane::Down] {
+            let per_slot = plane == Plane::Down;
+            let n_x = if per_slot { ids.len() } else { n_tokens };
+            let x = activations(78, n_x * cols);
+            let got = run(&layer, plane, IdPath::Gemm, &x, &ids, top_k);
+            let x = bf16(&x);
+            let mut worst = 0f64;
+            for (s, got) in got.chunks_exact(rows).enumerate() {
+                let e = ids[s] as usize * rows * cols;
+                let r = if per_slot { s } else { s / top_k };
+                let (w, x) = (&w[e..e + rows * cols], &x[r * cols..(r + 1) * cols]);
+                worst = worst.max(errors(got, w, x, cols).0);
+            }
+            println!("{name} {plane:?}: worst {worst:.3e}");
+            assert!(worst < 1e-6, "{name} {plane:?}: {worst:.3e}");
+        }
     }
 }

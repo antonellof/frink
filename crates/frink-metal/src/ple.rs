@@ -21,8 +21,8 @@
 use crate::act_plane::ActPlane;
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{
-    encode_matvec, ensure_pipeline, f32_mul_mm_sg_launch, resident_f32_shared,
-    resident_weight_buffer, MatvecLaunch, MetalError, MulMmSgLaunch,
+    encode_matvec, ensure_pipeline, resident_f32_shared, resident_weight_buffer, MatvecLaunch,
+    MetalError, MulMmSgLaunch,
 };
 use crate::mem_ranges::MemRanges;
 use objc2::rc::Retained;
@@ -31,32 +31,6 @@ use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLResourceOpt
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::Mutex;
-
-/// A weight the PREFILL stack multiplies a whole batch by: a quantized
-/// GEMM (`mul_mm_sg`) or plain f32 rows, which go through the same GEMM
-/// with llama's `kernel_mul_mm_f32_f32` dequantizer
-/// ([`crate::gpu::f32_mul_mm_sg_launch`]). Either reads a half
-/// activation. Gemma-4 E2B ships its per-layer gate and projection as
-/// F32 and `per_layer_model_proj` as BF16 (which the loader widens to
-/// f32), so the f32 arm is the common one there.
-#[derive(Clone, Copy)]
-pub enum PrefillMatMetal<'a> {
-    Quant(MulMmSgLaunch<'a>),
-    F32 {
-        weights: &'a [f32],
-        rows: usize,
-        cols: usize,
-    },
-}
-
-impl PrefillMatMetal<'_> {
-    pub fn rows(&self) -> usize {
-        match self {
-            Self::Quant(l) => l.rows,
-            Self::F32 { rows, .. } => *rows,
-        }
-    }
-}
 
 /// The once-per-token prologue: `n_layer` inputs of `n_embd` each.
 ///
@@ -76,6 +50,7 @@ impl PrefillMatMetal<'_> {
 /// The two scales are passed rather than recomputed here so that the
 /// host body and this one take them from the same expression.
 pub struct PleInputMetal<'a, L> {
+    /// BF16 in Gemma-4 E2B, whose per-layer gate and projection are F32.
     pub model_proj: L,
     pub proj_norm_w: &'a Arc<[f32]>,
     pub tok_rows: &'a [f32],
@@ -385,38 +360,24 @@ fn encode_prefill_mat(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     mrs: &mut MemRanges,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    m: &PrefillMatMetal<'_>,
+    l: &MulMmSgLaunch<'_>,
     x: &ProtocolObject<dyn MTLBuffer>,
-    half: &ProtocolObject<dyn MTLBuffer>,
+    plane: ActPlane<'_>,
     out: &ProtocolObject<dyn MTLBuffer>,
-    cols: usize,
-    batch: usize,
 ) -> Result<(), MetalError> {
-    let l = match *m {
-        PrefillMatMetal::Quant(l) => l,
-        PrefillMatMetal::F32 {
-            weights,
-            rows,
-            cols: w_cols,
-        } => {
-            assert_eq!(w_cols, cols);
-            f32_mul_mm_sg_launch(weights, rows, w_cols).ok_or(MetalError::CommandFailed)?
-        }
-    };
-    let plane = ActPlane::new(half, batch);
-    let src = if std::ptr::eq(x, half) {
+    let src = if std::ptr::eq(x, plane.buf) {
         x
     } else {
-        plane.stage(enc, mrs, device, x, cols)?
+        plane.stage(enc, mrs, device, x, l.cols())?
     };
     let w = resident_weight_buffer(device, l.weights)?;
     mrs.begin_op(enc, &[src], &[out]);
-    plane.matmul(enc, device, &l, &w, src, out)?;
+    plane.matmul(enc, device, l, &w, src, out)?;
     mrs.end_op(&[src], &[out]);
     Ok(())
 }
 
-impl PleInputMetal<'_, PrefillMatMetal<'_>> {
+impl PleInputMetal<'_, MulMmSgLaunch<'_>> {
     /// Prefill prologue: `h` holds `batch` scaled embeddings.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_prefill(
@@ -426,22 +387,11 @@ impl PleInputMetal<'_, PrefillMatMetal<'_>> {
         device: &Retained<ProtocolObject<dyn MTLDevice>>,
         scratch: &PleScratch,
         h: &ProtocolObject<dyn MTLBuffer>,
-        half: &ProtocolObject<dyn MTLBuffer>,
-        hidden_dim: usize,
+        act: ActPlane<'_>,
         batch: usize,
         rms_eps: f32,
     ) -> Result<(), MetalError> {
-        encode_prefill_mat(
-            enc,
-            mrs,
-            device,
-            &self.model_proj,
-            h,
-            half,
-            &scratch.plane,
-            hidden_dim,
-            batch,
-        )?;
+        encode_prefill_mat(enc, mrs, device, &self.model_proj, h, act, &scratch.plane)?;
         self.encode_finish(enc, mrs, device, scratch, batch, rms_eps)
     }
 }
@@ -456,8 +406,8 @@ pub(crate) struct GateScratch<'a> {
     pub(crate) act: &'a ProtocolObject<dyn MTLBuffer>,
     /// `>= batch * hidden` f32.
     pub(crate) out: &'a ProtocolObject<dyn MTLBuffer>,
-    /// [`ActPlane::halves`] for `max(hidden, n_embd)`; prefill only.
-    pub(crate) half: Option<&'a ProtocolObject<dyn MTLBuffer>>,
+    /// Room for `max(hidden, n_embd)` a row; prefill only.
+    pub(crate) half: Option<ActPlane<'a>>,
 }
 
 impl<L> PerLayerGateMetal<'_, L> {
@@ -537,7 +487,7 @@ impl PerLayerGateMetal<'_, MatvecLaunch<'_>> {
     }
 }
 
-impl PerLayerGateMetal<'_, PrefillMatMetal<'_>> {
+impl PerLayerGateMetal<'_, MulMmSgLaunch<'_>> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_prefill(
         &self,
@@ -551,18 +501,16 @@ impl PerLayerGateMetal<'_, PrefillMatMetal<'_>> {
         batch: usize,
         rms_eps: f32,
     ) -> Result<(), MetalError> {
-        let n = self.gate.rows();
-        assert_eq!(self.proj.rows(), hidden_dim);
+        let n = self.gate.rows;
+        assert_eq!(self.proj.rows, hidden_dim);
         assert!(self.slot < ple_layers);
         let half = s
             .half
             .expect("the prefill epilogue stages through the half plane");
         let plane = ple.plane.as_ref();
-        encode_prefill_mat(
-            enc, mrs, device, &self.gate, s.h, half, s.gate, hidden_dim, batch,
-        )?;
+        encode_prefill_mat(enc, mrs, device, &self.gate, s.h, half, s.gate)?;
         // The gated product feeds `proj`, in the width it reads.
-        let act = half;
+        let act = half.buf;
         mrs.begin_op(enc, &[s.gate, plane], &[act]);
         encode_gelu_mul_rows(
             enc,
@@ -570,14 +518,14 @@ impl PerLayerGateMetal<'_, PrefillMatMetal<'_>> {
             s.gate,
             plane,
             act,
-            ActPlane::new(half, batch).is_half(),
+            half.is_half(),
             n as u32,
             batch as u32,
             (ple_layers * n) as u32,
             (self.slot * n) as u32,
         )?;
         mrs.end_op(&[s.gate, plane], &[act]);
-        encode_prefill_mat(enc, mrs, device, &self.proj, act, half, s.out, n, batch)?;
+        encode_prefill_mat(enc, mrs, device, &self.proj, act, half, s.out)?;
         self.encode_tail(enc, mrs, device, s, hidden_dim, batch, rms_eps)
     }
 }

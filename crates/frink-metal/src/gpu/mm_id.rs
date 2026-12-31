@@ -6,6 +6,8 @@ use super::*;
 pub fn mul_mm_id_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
     match kind {
         "F32" => Some(("f32_mul_mm_id", 128, 32)),
+        // Widened to f32 at load.
+        "BF16" => Some(("f32_bf16_mul_mm_id", 128, 32)),
         "Q4_K" => Some(("q4_k_mul_mm_id", 144, 256)),
         "Q8_0" => Some(("q8_0_mul_mm_id", 34, 32)),
         "Q4_0" => Some(("q4_0_mul_mm_id", 18, 32)),
@@ -21,9 +23,12 @@ pub fn mul_mm_id_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
     }
 }
 
+/// [`mul_mm_id_meta`]'s entry over half activations, or `None` for a kind
+/// whose tiles are bfloat (BF16, MXFP4, NVFP4): half activations would
+/// lose what that tile keeps.
 pub fn mul_mm_id_f16_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
-    mul_mm_id_meta(kind).map(|(base, bb, be)| {
-        (
+    mul_mm_id_meta(kind).and_then(|(base, bb, be)| {
+        Some((
             match base {
                 "f32_mul_mm_id" => "f32_mul_mm_id_f16",
                 "q4_k_mul_mm_id" => "q4_k_mul_mm_id_f16",
@@ -33,15 +38,14 @@ pub fn mul_mm_id_f16_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
                 "q2_k_mul_mm_id" => "q2_k_mul_mm_id_f16",
                 "q3_k_mul_mm_id" => "q3_k_mul_mm_id_f16",
                 "iq4_nl_mul_mm_id" => "iq4_nl_mul_mm_id_f16",
-                "mxfp4_mul_mm_id" => "mxfp4_mul_mm_id_f16",
                 "q5_k_mul_mm_id" => "q5_k_mul_mm_id_f16",
                 "q6_k_mul_mm_id" => "q6_k_mul_mm_id_f16",
                 "iq4_xs_mul_mm_id" => "iq4_xs_mul_mm_id_f16",
-                _ => crate::gen_kinds::f16_fn(base).unwrap_or(base),
+                _ => return crate::gen_kinds::f16_fn(base).map(|f| (f, bb, be)),
             },
             bb,
             be,
-        )
+        ))
     })
 }
 

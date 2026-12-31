@@ -82,9 +82,10 @@ pub(crate) fn matvec_dequant(name: &str, b: &[u8]) -> Option<Vec<f32>> {
     }
 }
 
-/// Every kind with a GEMM, and F32.
-pub(crate) const ALL: [(&str, Dequant); 27] = [
+/// Every kind with a GEMM, F32, and BF16 as the loader widens it.
+pub(crate) const ALL: [(&str, Dequant); 28] = [
     ("F32", f32_rows),
+    ("BF16", f32_rows),
     ("Q4_0", frink_quant::dequant_q4_0),
     ("Q4_1", q4_1_half_quotient),
     ("Q5_0", frink_quant::dequant_q5_0),
@@ -113,19 +114,20 @@ pub(crate) const ALL: [(&str, Dequant); 27] = [
     ("NVFP4", frink_quant::nvfp4::dequant_nvfp4),
 ];
 
-/// [`ALL`] is every kind with a matvec, so a new kind meets the rule and
+/// [`ALL`] is every kind with a matvec and BF16, whose matvec is F32's, so a new kind meets the rule and
 /// the kernels below.
 #[test]
 fn every_matvec_kind_is_listed() {
     for kind in crate::gpu::MATVEC_KINDS {
         assert!(ALL.iter().any(|(n, _)| n == kind), "{kind}");
     }
-    assert_eq!(ALL.len(), crate::gpu::MATVEC_KINDS.len());
+    assert_eq!(ALL.len(), crate::gpu::MATVEC_KINDS.len() + 1);
 }
 
 pub(crate) fn geometry(name: &str) -> (&'static str, usize, usize) {
     match name {
         "F32" => ("f32_mul_mm_sg", 128, 32),
+        "BF16" => ("f32_bf16_mul_mm_sg", 128, 32),
         _ => mul_mm_sg_meta(name).expect("a GEMM row"),
     }
 }
@@ -153,7 +155,7 @@ pub(crate) fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
         "Q3_K" => &[108],
         "Q6_K" => &[208],
         "PTQ1_0" => &[26],
-        "F32" | "MXFP4" => &[],
+        "F32" | "BF16" | "MXFP4" => &[],
         other => panic!("{other}"),
     };
     for (b, block) in w.chunks_exact_mut(bb).enumerate() {
@@ -167,10 +169,11 @@ pub(crate) fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
         }
         match name {
             "MXFP4" => block[0] = 118 + (b % 6) as u8,
-            "F32" => {
+            "F32" | "BF16" => {
+                let kept = if name == "BF16" { !0xffff } else { !0 };
                 for v in block.as_chunks_mut::<4>().0 {
                     let x = f32::from(i16::from_le_bytes([v[0], v[1]])) / 65536.0;
-                    *v = x.to_le_bytes();
+                    *v = f32::from_bits(x.to_bits() & kept).to_le_bytes();
                 }
             }
             _ => {}
@@ -247,6 +250,7 @@ fn the_rule_is_ggmls_at_both_edges_for_every_kind() {
     for (name, _) in ALL {
         let min = match name {
             "F32" => 6,
+            "BF16" => 4,
             "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => 3,
             "TQ2_0" => 5,
             "TQ1_0" | "PTQ1_0" => usize::MAX,
@@ -391,6 +395,62 @@ fn every_kind_matches_the_exact_product_at_2_to_17_rows() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// `GGML_FP32_TO_BF16`, read back: to nearest, ties to even.
+pub(crate) fn bf16(v: &[f32]) -> Vec<f32> {
+    v.iter()
+        .map(|x| half::bf16::from_f32(*x).to_f32())
+        .collect()
+}
+
+/// The activations as `kernel_mul_mm_bf16_f32` multiplies them: rounded to
+/// bf16 in the tile, or, with tensor units, read in place by `matmul2d`,
+/// whose relaxed precision (ggml-metal asks for it) cuts an f32 to eleven
+/// significant bits. That was measured on an M5 Max: against the cut values
+/// the product is within 8e-8, against the f32 ones 7e-5.
+pub(crate) fn read_by_bfloat_gemm(x: &[f32]) -> Vec<f32> {
+    match crate::tensor_mm::has_tensor() {
+        true => x
+            .iter()
+            .map(|v| f32::from_bits(v.to_bits() & !0x1fff))
+            .collect(),
+        false => bf16(x),
+    }
+}
+
+/// `kernel_mul_mm_bf16_f32`'s tiles are bfloat and an F32 weight's are
+/// half, so a BF16 weight is held exactly.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn a_bf16_matrix_is_staged_as_bfloat() {
+    let (n_rows, cols) = (77, 768);
+    // Below half's normals, which keep fewer bits than bf16 does.
+    let w: Vec<f32> = (f32_rows(&blocks("BF16", 5, n_rows * cols / 32)).unwrap())
+        .iter()
+        .map(|v| v / 262_144.0)
+        .collect();
+    let weights = crate::host_copy::bytes_of(&w);
+    for rows in [17, 64, 130] {
+        let x = activations(rows as u32, rows * cols);
+        let read = read_by_bfloat_gemm(&x);
+        let off = |name| {
+            let (fn_name, block_bytes, block_elems) = geometry(name);
+            let l = MulMmSgLaunch {
+                weights,
+                rows: n_rows,
+                row_bytes: cols * 4,
+                fn_name,
+                block_bytes,
+                block_elems,
+                scale: None,
+            };
+            errors(&run(&l, &x, rows, MatPath::Gemm).unwrap(), &w, &read, cols).0
+        };
+        let (now, half) = (off("BF16"), off("F32"));
+        println!("{rows} rows: bfloat {now:.3e}, half {half:.3e}");
+        assert!(now < 1e-6 && half > 1e-3, "{rows}: {now:.3e} {half:.3e}");
+    }
 }
 
 /// The tilings the shape above does not reach: 1, 2 and 4 weight tiles

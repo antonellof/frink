@@ -33,7 +33,7 @@ pub struct PrefillDenseLayerMetal<'a> {
     pub window: Option<usize>,
     /// Gemma-4's per-layer embedding gate; see
     /// [`DenseLayerMetal::per_layer`].
-    pub per_layer: Option<PerLayerGateMetal<'a, PrefillMatMetal<'a>>>,
+    pub per_layer: Option<PerLayerGateMetal<'a, MulMmSgLaunch<'a>>>,
     /// Gemma-4's `layer_output_scale`.
     pub out_scale: Option<f32>,
 }
@@ -195,6 +195,7 @@ fn encode_prefill_dense_layer(
     layer: &PrefillDenseLayerMetal<'_>,
     resident: &PrefillDenseLayerResident,
     scratch: &PrefillScratch,
+    act: ActPlane<'_>,
     lanes: &[AttnLane<'_>],
     n_heads: usize,
     batch: usize,
@@ -206,7 +207,7 @@ fn encode_prefill_dense_layer(
     gelu_ffn: bool,
     score: Score,
     ple: Option<(
-        &PleInputMetal<'_, PrefillMatMetal<'_>>,
+        &PleInputMetal<'_, MulMmSgLaunch<'_>>,
         &crate::ple::PleScratch,
     )>,
 ) -> Result<(), MetalError> {
@@ -226,7 +227,6 @@ fn encode_prefill_dense_layer(
     let up_buf = &*scratch.up;
     let down_buf = &*scratch.down;
     let half_act = &*scratch.half_act;
-    let act = ActPlane::new(half_act, batch);
 
     // attn_norm: h → the activation plane, as half where only the GEMM
     // reads it.
@@ -525,7 +525,7 @@ fn encode_prefill_dense_layer(
                 gate: gate_buf,
                 act: up_buf,
                 out: down_buf,
-                half: Some(half_act),
+                half: Some(act),
             },
             hidden_dim,
             batch,
@@ -587,7 +587,7 @@ pub(super) struct StackRun<'a> {
     pub(super) rms_eps: f32,
     pub(super) gelu_ffn: bool,
     pub(super) score: Score,
-    pub(super) ple: Option<&'a PleInputMetal<'a, PrefillMatMetal<'a>>>,
+    pub(super) ple: Option<&'a PleInputMetal<'a, MulMmSgLaunch<'a>>>,
 }
 
 impl StackRun<'_> {
@@ -621,7 +621,8 @@ impl StackRun<'_> {
             "a KV slot no layer of this stack writes"
         );
         if let Some(p) = ple {
-            p.check(batch, p.model_proj.rows());
+            assert_eq!(p.model_proj.cols(), hidden_dim);
+            p.check(batch, p.model_proj.rows);
         }
         for layer in layers.iter() {
             let kv = &kvs[layer.kv.slot()];
@@ -657,7 +658,7 @@ impl StackRun<'_> {
             .map(|l| {
                 l.ffn
                     .ffn_rows()
-                    .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows()))
+                    .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows))
             })
             .max()
             .unwrap();
@@ -671,7 +672,26 @@ impl StackRun<'_> {
                 .max()
                 .unwrap_or(1),
             max_gate,
+            twins: self.twins(),
         })
+    }
+
+    /// Whether every GEMM the run's activation plane feeds reads half.
+    fn twins(&self) -> bool {
+        let one = |l: &MulMmSgLaunch<'_>| crate::gpu::mul_mm_sg_f16_fn(l.fn_name).is_some();
+        self.ple.is_none_or(|p| one(&p.model_proj))
+            && self.layers.iter().all(|l| {
+                one(&l.q)
+                    && one(&l.o)
+                    && l.kv.own().is_none_or(|(k, v)| one(k) && one(v))
+                    && (l.ffn.dense()).is_none_or(|(g, u, d)| one(g) && one(u) && one(d))
+                    && (l.per_layer.as_ref()).is_none_or(|p| one(&p.gate) && one(&p.proj))
+            })
+    }
+
+    /// The activation plane every step of the run stages into.
+    pub(super) fn act_plane<'s>(&self, scratch: &'s PrefillScratch) -> ActPlane<'s> {
+        ActPlane::new(&scratch.half_act, self.batch, self.twins())
     }
 
     /// `positions` on the device, and the pipelines of the run's shape.
@@ -772,6 +792,7 @@ impl StackRun<'_> {
                 layer,
                 &resident,
                 scratch,
+                self.act_plane(scratch),
                 &attn_lanes,
                 self.n_heads,
                 self.batch,
@@ -814,7 +835,7 @@ pub fn launch_prefill_dense_stack(
     rms_eps: f32,
     gelu_ffn: bool,
     score: Score,
-    ple: Option<&PleInputMetal<'_, PrefillMatMetal<'_>>>,
+    ple: Option<&PleInputMetal<'_, MulMmSgLaunch<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
     let run = StackRun {
         layers,
@@ -874,8 +895,7 @@ pub fn launch_prefill_dense_stack(
             device,
             sc,
             &scratch.h,
-            &scratch.half_act,
-            hidden_dim,
+            run.act_plane(scratch),
             batch,
             rms_eps,
         )?;
