@@ -167,15 +167,27 @@ pub(super) fn run(
     steps: usize,
     quant: &DominantQuant,
 ) -> anyhow::Result<Verdict> {
+    let name = |dumper: &Path| format!("llama.cpp ({})", dumper.display());
     let mut references = vec![reference_rows(&dumpers[0], model, prompt, steps, 0)?];
+    let mut names = vec![name(&dumpers[0])];
     for (i, dumper) in dumpers.iter().enumerate().skip(1) {
         match reference_rows(dumper, model, prompt, steps, i) {
-            Ok(rows) => references.push(rows),
+            Ok(rows) => {
+                references.push(rows);
+                names.push(name(dumper));
+            }
             Err(e) => eprintln!(
                 "parity: reference [{i}] {} produced no decode ({e:#}); the decode's WRONG \
                  line will be measured without it",
                 dumper.display()
             ),
+        }
+    }
+    // Before frink runs: an answer without an argmax gives it no tokens.
+    let place = |i: usize| format!("decode step {i}, position {}", prompt.len() - 1 + i);
+    for (name, rows) in names.iter().zip(&references) {
+        for (i, row) in rows.iter().enumerate() {
+            super::nan::refuse(name, row, &place(i))?;
         }
     }
     let reference = &references[0];
@@ -193,6 +205,9 @@ pub(super) fn run(
             frink.len(),
             frink[0].len()
         );
+    }
+    for (i, row) in frink.iter().enumerate() {
+        super::nan::refuse("frink", row, &place(i))?;
     }
     let judged = judge_steps(&references, &frink, quant);
     let worst = judged

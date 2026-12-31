@@ -7,6 +7,7 @@
 use anyhow::Context;
 use frink_core::attention::FlashAttn;
 use frink_core::cache::KvCache;
+use frink_core::kernel_registry::Backend;
 use frink_gguf::ShardedGguf;
 use frink_models::config::ModelConfig;
 use frink_models::decoder::Decoder;
@@ -279,6 +280,27 @@ pub fn attention_line(path: &Path) -> anyhow::Result<&'static str> {
     let types = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
         .map_err(anyhow::Error::msg)?;
     Ok(Attention::of_run(arch, types).line())
+}
+
+/// Where this file's engine multiplies.
+pub fn backend_of(path: &Path) -> anyhow::Result<Backend> {
+    let file = ShardedGguf::open(path)?;
+    let arch = file
+        .metadata_str("general.architecture")
+        .unwrap_or_default();
+    Ok(backend_for(
+        arch,
+        frink_core::weight_matrix::active_backend(),
+    ))
+}
+
+/// The host for an engine that has no device path, whatever is `active`.
+fn backend_for(arch: &str, active: Backend) -> Backend {
+    if frink_models::is_host_only_arch(arch) {
+        Backend::Cpu
+    } else {
+        active
+    }
 }
 
 /// ONE engine dispatch for prefill and decode. Row 0 is the last
@@ -607,9 +629,17 @@ fn stretch_prompt(
 
 #[cfg(test)]
 mod tests {
-    use super::{llama_n_ctx, stretch_prompt, top2, Attention};
+    use super::{backend_for, llama_n_ctx, stretch_prompt, top2, Attention, Backend};
     use frink_core::attention::FlashAttn;
     use frink_core::kv_store::{KvDtype, KvTypes};
+
+    #[test]
+    fn an_engine_without_a_device_path_ran_on_the_cpu() {
+        for arch in ["nemochonk", "deepseek41"] {
+            assert_eq!(backend_for(arch, Backend::Metal), Backend::Cpu, "{arch}");
+        }
+        assert_eq!(backend_for("deepseek4", Backend::Metal), Backend::Metal);
+    }
 
     /// Which graph each side runs, and that the line says so whenever
     /// the two differ.

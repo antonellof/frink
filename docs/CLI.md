@@ -870,6 +870,12 @@ and says where frink's attention was computed, as the kernels noted it:
 a model with layers the Metal stacks refuse. There is one line for the
 prompt and one for the decode half. `FRINK_METAL_ATTN=0` gives the
 unfused path ([`CONFIG.md`](CONFIG.md)).
+For an engine without a Metal path, which `run -ngl 99` refuses, the
+backend it names is the CPU.
+
+An answer with a NaN or an infinity has no distribution. `parity` then
+stops with an error that names the side, the position and the first such
+token, instead of a verdict.
 
 On `qwen35_q8_tiny` (#714) the two llama.cpp backends are KL 7.2e-2
 apart on the oracle's 6-token prompt, and frink's Metal path is

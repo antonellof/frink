@@ -61,7 +61,7 @@ pub(super) fn total_variation(p: &[f64], q: &[f64]) -> (f64, f64) {
 /// two engines' orderings look different.
 pub(super) fn order_desc(p: &[f64]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..p.len()).collect();
-    idx.sort_by(|&a, &b| p[b].partial_cmp(&p[a]).unwrap().then(a.cmp(&b)));
+    idx.sort_by(|&a, &b| p[b].total_cmp(&p[a]).then(a.cmp(&b)));
     idx
 }
 
