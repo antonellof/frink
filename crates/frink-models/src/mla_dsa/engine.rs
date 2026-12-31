@@ -300,7 +300,7 @@ impl BatchExec for Host<'_> {
             il, again, begins, ..
         } = weights.visit(step);
         if let (Some(pass), Some(looped)) = (begins, &weights.looped) {
-            self.began = Some(Began::new(&looped.gates[pass], &self.rows));
+            self.began = Some(Began::new(looped, pass, &self.rows));
         }
         let layer = &engine.weights.layers[il];
         let x = self.normed(&layer.attn_norm);

@@ -8,6 +8,7 @@
 //! says that reads what it began with, a number a token.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
@@ -37,6 +38,8 @@ pub struct Looped {
     pub range: LoopRange,
     /// `loop_gate_0` and `loop_gate_1`, a pass each.
     pub gates: [LoopGate; 2],
+    /// `[n_embd]` ones: the gates' norm has no weight.
+    pub(super) ones: Arc<[f32]>,
 }
 
 /// One step of the walk.
@@ -76,11 +79,10 @@ pub const GATE_EPS: f32 = f32::EPSILON;
 
 impl LoopGate {
     /// Of every row of `x`.
-    fn open(&self, x: &[f32]) -> Vec<f32> {
-        let d = self.w.cols();
-        let ones = vec![1.0; d];
+    fn open(&self, ones: &[f32], x: &[f32]) -> Vec<f32> {
+        let d = ones.len();
         let rows = x.chunks_exact(d);
-        let normed: Vec<f32> = rows.flat_map(|r| rms_norm(r, &ones, GATE_EPS)).collect();
+        let normed: Vec<f32> = rows.flat_map(|r| rms_norm(r, ones, GATE_EPS)).collect();
         let raw = mul_mat(&self.w, &normed, x.len() / d);
         raw.into_iter().map(|g| sigmoid(g + self.bias)).collect()
     }
@@ -98,6 +100,7 @@ impl Looped {
         Ok(Self {
             range,
             gates: [gate(0)?, gate(1)?],
+            ones: vec![1.0; n_embd].into(),
         })
     }
 
@@ -113,10 +116,10 @@ pub struct Began {
 }
 
 impl Began {
-    pub fn new(gate: &LoopGate, rows: &[f32]) -> Self {
+    pub fn new(looped: &Looped, pass: usize, rows: &[f32]) -> Self {
         Self {
             rows: rows.to_vec(),
-            open: gate.open(rows),
+            open: looped.gates[pass].open(&looped.ones, rows),
         }
     }
 

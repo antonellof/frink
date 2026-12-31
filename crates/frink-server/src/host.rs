@@ -77,6 +77,7 @@ mod tests {
             "gemma4",
             "deepseek2",
             "glm-dsa",
+            "glm-loop",
             "deepseek32",
             "dots3note",
             "mistral-large4",

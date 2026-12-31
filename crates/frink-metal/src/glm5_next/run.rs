@@ -19,7 +19,7 @@ use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
 use crate::gdn_head::{encode_conv_silu_strided, encode_l2_norm_heads_rows, ConvRows};
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, raise, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError, MulMmSgLaunch};
-use crate::latent_attn::LatentPass;
+use crate::latent_attn::{LatentPass, LayerRun};
 use crate::scratch_pool::Scratch;
 use crate::streams::{
     encode_reduce, encode_site_read, encode_site_write, StreamBufs, MIX, STREAMS,
@@ -109,7 +109,8 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             own.write(i, data).ok_or(MetalError::CommandFailed)?;
         }
         let batch = (n, dev.n_past);
-        let latents = LatentPass::begin(&device, model.latent_layers(), batch, model.rms_eps)?;
+        let layers = model.latent_layers();
+        let latents = LatentPass::begin(&device, layers, batch, model.rms_eps, 0..0)?;
         let cmd = shared
             .queue
             .commandBuffer()
@@ -195,8 +196,13 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
                 }
                 (MixerMetal::Latent(a), LayerDevice::Latent(store)) => {
                     let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
+                    let once = LayerRun {
+                        own: store,
+                        source: store,
+                        twice: None,
+                    };
                     run.latents
-                        .encode(&mut run.enc, &run.device, a, [store, store], x, out)?;
+                        .encode(&mut run.enc, &run.device, a, once, x, out)?;
                 }
                 _ => return Err(MetalError::Unsupported("a state made for another model")),
             }

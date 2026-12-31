@@ -621,6 +621,7 @@ mod tests {
             ),
             ("deepseek2", f32s, true, Attention::Own, FlashAttn::Auto),
             ("glm-dsa", f32s, true, Attention::MulMat, FlashAttn::Off),
+            ("glm-loop", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek32", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("dots3note", f32s, true, Attention::MulMat, FlashAttn::Off),
             (
