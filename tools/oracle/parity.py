@@ -69,8 +69,12 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
 # Nor `kimi_k31_mxfp4_tiny`: libllama's CPU rounds activations for MXFP4, and
 # last-bit changes of the F32 weights give it other answers to this prompt for
 # 11 of 12 files over an f16 cache and 6 of 12 over an f32 one. Of 80 other
-# prompts of 100 the steadiest moves by a KL of 3.2e-3. Frink agrees on ARM and
-# is 3.2e-3 away on x86. `kimi_k31_int_dot.rs` holds the file.
+# prompts of 100 the steadiest moves by a KL of 3.2e-3. Frink is equal on ARM
+# and 3.2e-3 away on x86 (#901). `kimi_k31_int_dot.rs` holds the file.
+#
+# If a row of `kimi_k3_mxfp4_tiny` turns red here, suspect the prompt first: the
+# same changes give libllama other answers to it for 9 of 12 files, over either
+# cache. It is in the list because Frink matches it on ARM and x86.
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
 # What a run sets on both sides: FRINK_CTK is K's type and FRINK_CTV V's,
 # and frink and the dumper read both. LLAMA_LOGITS_FLASH_ATTN=0 is -fa off.
