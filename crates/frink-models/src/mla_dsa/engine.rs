@@ -46,7 +46,8 @@ pub struct MlaDsaHparams {
 pub struct Header {
     pub hp: MlaDsaHparams,
     pub trunk: TrunkLayers,
-    pub attn: AttnDims,
+    /// Layer by layer.
+    pub attn: Vec<AttnDims>,
     pub index: IndexDims,
     /// Whether a layer has an indexer of its own, layer by layer.
     pub own_indexer: Vec<bool>,
@@ -58,6 +59,8 @@ pub struct Header {
     pub n_ff_exp: Vec<u64>,
     pub n_expert_shared: usize,
     pub routing: Routing,
+    /// Whether a router may have no `exp_probs_b`.
+    pub bias_optional: bool,
 }
 
 /// One layer's tensors.
@@ -383,7 +386,7 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
                 n_expert: hp.n_expert,
                 n_ff_exp: header.n_ff_exp[il] as usize,
                 n_expert_shared: header.n_expert_shared,
-                bias_optional: true,
+                bias_optional: header.bias_optional,
             };
             let routing = header.routing;
             let scored = Selection::Scored;
@@ -392,7 +395,7 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         };
         layers.push(MlaDsaLayer {
             attn_norm: r.vec("attn_norm", &[d])?.into(),
-            attn: load_attn(file, il, &header.attn, index)?,
+            attn: load_attn(file, il, &header.attn[il], index)?,
             ffn_norm: r.vec("ffn_norm", &[d])?.into(),
             ffn,
         });

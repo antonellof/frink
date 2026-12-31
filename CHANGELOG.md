@@ -19,6 +19,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
+  images and audio, which llama.cpp runs, are still refused. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1152).
+
 ## [0.94.0] - 2026-12-31
 
 ### Added

@@ -14,7 +14,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::Family;
+use crate::mla_dsa::header::{Family, Layers};
 use crate::mla_dsa::Pairing;
 use crate::mla_yarn::YarnLogMul;
 
@@ -31,10 +31,13 @@ pub const DEEPSEEK32: Family = Family {
         deepseek2_mscale_rule: false,
     }),
     gating_optional: false,
+    bias_optional: true,
 };
 
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
-    DEEPSEEK32.read(file, |trunk| Ok(vec![true; trunk.n_layer]))
+    DEEPSEEK32.read(file, |trunk| {
+        Layers::alike(DEEPSEEK32, trunk, vec![true; trunk.n_layer])
+    })
 }
 
 /// Reads a `deepseek32` file into its engine.
@@ -62,7 +65,7 @@ mod tests {
         let h = read(&[]).expect("a converter-written file loads");
         assert_eq!(h.own_indexer, vec![true; h.hp.n_layer]);
         assert_eq!(h.index.k_norm_eps, 1e-6);
-        let (attn, index) = (h.attn.shape.rope.unwrap(), h.index.rope.unwrap());
+        let (attn, index) = (h.attn[0].shape.rope.clone().unwrap(), h.index.rope.unwrap());
         assert_eq!(
             (attn.pairs(), index.pairs()),
             (Pairing::Norm, Pairing::Neox)
@@ -73,8 +76,8 @@ mod tests {
         let yarn = attn.scaling.expect("the file scales");
         let org = (1.0 + 0.1 * ln) / (1.0 + 0.08 * ln);
         assert!((yarn.pe_magnitude - org).abs() < 1e-6, "{yarn:?}");
-        let want = (org * (1.0 + 0.08 * ln)).powi(2) / (h.attn.k_head as f32).sqrt();
-        assert!((h.attn.shape.kq_scale - want).abs() < 1e-6);
+        let want = (org * (1.0 + 0.08 * ln)).powi(2) / (h.attn[0].k_head as f32).sqrt();
+        assert!((h.attn[0].shape.kq_scale - want).abs() < 1e-6);
     }
 
     #[test]

@@ -210,10 +210,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "dots3note",
-        "a DSA indexer in front of an absorbed MLA (src/models/dots3note.cpp:2-3 \
-         includes llama-kv-cache-dsa.h; its own header says it is deepseek32.cpp's \
-         indexer with step35.cpp's head-wise output gate). frink's lives in \
-         `mla_dsa`, which has no window, gate or key norm",
+        "runs on frink_models::mla_dsa (latent attention with an indexer), not on \
+         the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "hy_v4",

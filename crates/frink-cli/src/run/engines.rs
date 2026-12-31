@@ -360,7 +360,7 @@ pub(super) fn run_gemma4_infer(
     run_engine(args, path, file, "Gemma4", load, speculate)
 }
 
-/// GLM-5.2 and DeepSeek-V3.2 (`frink_models::mla_dsa::SERVED`), on the host,
+/// The architectures of `frink_models::mla_dsa::SERVED`, on the host,
 /// whole on Metal, or on the host with its matrix products on a device.
 pub(super) fn run_mla_dsa_infer(
     args: InferArgs,

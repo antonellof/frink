@@ -346,11 +346,13 @@ fn load_latent(
         kv_lora,
         k_head: k_head_dim,
         v_head: v_head_dim,
+        normed_and_gated: false,
         shape: LatentShape {
             n_head: hp.n_head,
             kq_scale: 1.0 / (k_head_dim as f32).sqrt(),
             rms_eps: hp.rms_eps,
             rope: None,
+            window: None,
         },
     };
     let index = IndexDims {
