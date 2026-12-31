@@ -6,7 +6,7 @@
 //! reciprocal, a sum carried in double), the arithmetic is ggml's.
 
 use frink_core::attention::AttnGraph;
-use frink_core::matmul::{rms_norm, rms_scale, softcap_inplace};
+use frink_core::matmul::{rms_norm, rms_scale, situ_and_mul, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_core::{ggml_bf16, ggml_f32};
 
@@ -175,24 +175,6 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// The `situ` gated activation (`llama-graph.cpp:2683-2697`):
-/// `beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)`, each scale a
-/// multiply by the reciprocal as `ggml_scale` applies it.
-pub(crate) fn situ(gate: &[f32], up: &[f32], beta: f32, lb: f32) -> Vec<f32> {
-    gate.iter()
-        .zip(up)
-        .map(|(&g, &u)| {
-            let act = ((g * (1.0 / beta)).tanh() * beta) * sigmoid(g);
-            let up = if lb > 0.0 {
-                (u * (1.0 / lb)).tanh() * lb
-            } else {
-                u
-            };
-            act * up
-        })
-        .collect()
-}
-
 /// The routed experts (`:415-428`, `build_moe_ffn`): sigmoid gating,
 /// top-k on the gate plus `exp_probs_b`, weights normalised with an eps
 /// of `1e-20` (`:57`) and scaled, experts summed in selection order.
@@ -229,7 +211,7 @@ fn moe(
     let mut out: Option<Vec<f32>> = None;
     for (&e, &w) in order.iter().zip(&weights) {
         let gu = f32_mul_mat(&layer.gate_up[e], x, 1);
-        let act = situ(&gu[..n_ff], &gu[n_ff..], hp.situ_beta, hp.situ_linear_beta);
+        let act = situ_and_mul(&gu[..n_ff], &gu[n_ff..], hp.situ_beta, hp.situ_linear_beta);
         let dn = f32_mul_mat(&layer.down[e], &act, 1);
         let y: Vec<f32> = dn.iter().map(|v| v * w).collect();
         match out.as_mut() {
@@ -559,7 +541,7 @@ mod tests {
     /// `situ` is not SiLU: at a large gate it saturates at `beta`.
     #[test]
     fn situ_saturates_at_beta() {
-        let y = situ(&[1000.0], &[1.0], 4.0, 25.0);
+        let y = situ_and_mul(&[1000.0], &[1.0], 4.0, 25.0);
         let want = 4.0 * (25.0 * (1.0f32 / 25.0).tanh());
         assert!((y[0] - want).abs() < 1e-4, "{} vs {want}", y[0]);
     }

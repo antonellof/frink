@@ -2,7 +2,7 @@
 //! What one of them reads another way is in its [`Family`].
 
 use frink_gguf::{GgufValue, TensorSource};
-use frink_moe::GatingFunction;
+use frink_moe::{GatingFunction, GluAct};
 
 use super::attn::LatentShape;
 use super::engine::{Header, MlaDsaHparams};
@@ -244,7 +244,8 @@ impl Family {
                 kv_lora: self.count(file, "attention.kv_lora_rank")?,
                 k_head,
                 v_head,
-                normed_and_gated: false,
+                tail_normed: false,
+                gate: None,
                 ssmax: false,
                 shape: LatentShape {
                     n_head,
@@ -395,6 +396,9 @@ impl Family {
             n_ff_exp,
             n_expert_shared,
             routing,
+            act: GluAct::Swiglu,
+            expert_latent: None,
+            residual_block: None,
             bias_optional: self.bias_optional,
             looped: None,
         })

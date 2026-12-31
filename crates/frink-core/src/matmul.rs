@@ -314,24 +314,25 @@ pub fn reglu(gate: &[f32], up: &[f32]) -> Vec<f32> {
     })
 }
 
-/// Kimi K3's `situ` activation (`hidden_act: "situ"` in its real
-/// `config.json`, registered as `ACT2FN["situ"] -> SituAndMul` in
-/// `modeling_kimi_linear.py`): `beta*tanh(gate/beta)*sigmoid(gate) *
-/// linear_beta*tanh(up/linear_beta)`. Not SiLU/SwiGLU -- a real,
-/// non-obvious fact confirmed by reading Kimi K3's actual reference
-/// source and config (`activation_situ_beta`=4.0,
-/// `activation_situ_linear_beta`=25.0) rather than assuming the more
-/// common SwiGLU convention every other model in this codebase uses.
-pub fn situ_and_mul(gate: &[f32], up: &[f32], beta: f32, linear_beta: f32) -> Vec<f32> {
+/// The `situ` gated activation of Inkling 2 and Kimi K3
+/// (`llama-graph.cpp:2803-2817`): `beta*tanh(gate/beta)*sigmoid(gate) *
+/// lb*tanh(up/lb)`, each scale a multiply by the reciprocal as `ggml_scale`
+/// applies it. An `lb` of 0 or less leaves `up` as it is.
+pub fn situ(gate: f32, up: f32, beta: f32, lb: f32) -> f32 {
+    let act = ((gate * (1.0 / beta)).tanh() * beta) * (1.0 / (1.0 + (-gate).exp()));
+    let up = if lb > 0.0 {
+        (up * (1.0 / lb)).tanh() * lb
+    } else {
+        up
+    };
+    act * up
+}
+
+/// [`situ`] of two rows.
+pub fn situ_and_mul(gate: &[f32], up: &[f32], beta: f32, lb: f32) -> Vec<f32> {
     assert_eq!(gate.len(), up.len());
-    gate.iter()
-        .zip(up.iter())
-        .map(|(g, u)| {
-            let situ_a = beta * (g / beta).tanh() * (1.0 / (1.0 + (-g).exp()));
-            let up_t = linear_beta * (u / linear_beta).tanh();
-            situ_a * up_t
-        })
-        .collect()
+    let pairs = gate.iter().zip(up);
+    pairs.map(|(&g, &u)| situ(g, u, beta, lb)).collect()
 }
 
 #[cfg(test)]

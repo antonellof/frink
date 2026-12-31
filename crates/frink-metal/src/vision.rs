@@ -34,7 +34,8 @@
 
 use crate::attn::{alloc_f32_buffer, encode_gqa_prefill, upload_f32, AttnMask, PrefillAttnKernel};
 use crate::dispatch::{dispatch_counted, wait_counted};
-use crate::elem::{encode_f32_to_f16, encode_silu_mul, encode_vec_add, encode_vec_add_rows};
+use crate::elem::{encode_f32_to_f16, encode_vec_add, encode_vec_add_rows};
+use crate::glu::encode_silu_mul;
 use crate::gpu::{
     encode_mul_mm_sg_f16, ensure_pipeline, resident_packed_weight_buffer, resident_weight_buffer,
     shared_metal, MetalError, MulMmSgLaunch, SharedMetal,

@@ -11,6 +11,7 @@ use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
+use crate::glu::GluMetal;
 use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, MIX, STREAMS};
 
 fn sigmoid(x: f32) -> f32 {
@@ -314,7 +315,17 @@ fn a_clamped_swiglu_clamps_before_the_silu() {
         let (g, u) = (buf(dev, &gate), buf(dev, &up));
         let (full, half) = (buf(dev, &[9.0; 200]), buf(dev, &[9.0; 200]));
         for (out, as_half) in [(&full, false), (&half, true)] {
-            crate::elem::encode_swiglu(enc, dev, &g, &u, out, 200, Some(limit), as_half).unwrap();
+            crate::glu::encode_glu_act(
+                enc,
+                dev,
+                &g,
+                &u,
+                out,
+                200,
+                GluMetal::Clamped(limit),
+                as_half,
+            )
+            .unwrap();
         }
         got = vec![full, half];
     });

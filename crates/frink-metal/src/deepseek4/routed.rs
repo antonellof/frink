@@ -324,7 +324,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             tokens: n,
             experts: moe.n_router_experts(),
         };
-        let rows = launch_routed_rows(x, slots, packed, moe.clamp, op)?;
+        let rows = launch_routed_rows(x, slots, packed, moe.act, op)?;
         self.counts.submitted += 1;
         self.counts.waits += 1;
         Ok(rows)

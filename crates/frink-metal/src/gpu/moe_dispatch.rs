@@ -93,13 +93,16 @@ pub enum ScoreFunc {
 /// the host-routed `launch_moe_prefill_q4_0` path uses.
 pub struct PrefillMoeMetal<'a> {
     pub router_w: &'a [f32],
+    /// The width of the rows the router reads. The experts read
+    /// `packed.hidden_rows`, which is another in a latent of their own
+    /// (`crate::gdn_prefill::ExpertLatent`).
+    pub router_cols: usize,
     pub top_k: usize,
     /// `norm_topk_prob`: renormalize the selected probabilities.
     pub renormalize: bool,
     pub gate: RouteGate<'a>,
-    /// The limit of the experts' SwiGLU, bounded in front of the SiLU
-    /// (`ggml_swiglu_clamp`). `None` is the plain one.
-    pub clamp: Option<f32>,
+    /// The experts' activation.
+    pub act: crate::glu::GluMetal,
     pub packed: MoePackedQ4<'a>,
     /// gpt-oss's router bias, expert biases and clamped SwiGLU; `None`
     /// is the plain SwiGLU MoE.
@@ -148,7 +151,7 @@ impl PrefillMoeMetal<'_> {
         (listed || self.packed.n_experts <= 1024)
             && self.top_k > 0
             && moe_mm_id_map0_fn(self.top_k).is_some()
-            && self.router_w.len() == self.n_router_experts() * self.packed.hidden_rows
+            && self.router_w.len() == self.n_router_experts() * self.router_cols
             && moe_packed_mul_mv_id_supported(
                 self.packed.gate_kind,
                 self.packed.up_kind,
@@ -171,7 +174,7 @@ impl PrefillMoeMetal<'_> {
                         && selection_bias.is_none_or(|b| b.len() == self.n_router_experts())
                 }
             }
-            && (self.clamp.is_none() || self.oai.is_none())
+            && (self.act == crate::glu::GluMetal::Swiglu || self.oai.is_none())
             && match self.experts_at {
                 ExpertsAt::Index => true,
                 ExpertsAt::Held { .. } => self.oai.is_none(),

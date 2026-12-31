@@ -224,7 +224,7 @@ pub(crate) fn encode_routed(
         k,
         1,
     )?;
-    crate::elem::encode_silu_mul(
+    crate::glu::encode_silu_mul(
         encoder,
         device,
         sc.buf(slot::GATE),

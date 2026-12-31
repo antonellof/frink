@@ -676,10 +676,11 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         let mut chosen = Vec::new();
         let moe = PrefillMoeMetal {
             router_w: &router_w,
+            router_cols: hidden,
             top_k,
             renormalize: false,
             gate: Default::default(),
-            clamp: None,
+            act: crate::glu::GluMetal::Swiglu,
             packed,
             oai: None,
             experts_at: ExpertsAt::Index,
@@ -759,6 +760,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             &bound,
             &router,
             None,
+            &x_buf,
             &x_buf,
             &xh_buf,
             &out_buf,

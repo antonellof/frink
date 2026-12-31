@@ -155,7 +155,7 @@ llama.cpp, `<|end|>` is not in it for gpt-oss and Solar Open, where it
 also closes the thought, nor `</s>` for Gemma 4, PLaMo and Beam, where it
 is an ordinary token. Both decode paths use the same set. A Kimi K3 checkpoint keeps its vocabulary in
 `tokenizer_config.json`, so its set comes from the special-token names
-and `[EOT]` ends a turn there too.
+and the `eos_token_id` of `config.json`, which ends a turn.
 
 BOS follows [CLI.md](CLI.md#who-adds-bos): the template owns it when it
 prints one, the loader otherwise, never twice.
@@ -688,7 +688,7 @@ changed.
 - `partial` is set once some choices went uncounted. The paths that route a
   whole batch on the device report their choices only while a stream is open:
   Metal prompt processing, batches of requests on Metal, greedy steps chosen
-  on the device, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note and Mistral Large 4 on Metal, and the Inkling 2, Kimi
+  on the device, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), DeepSeek-V3.2, dots3-note and Mistral Large 4 on Metal, and the Inkling 2, Kimi
   and DeepSeek-V2 family engines everywhere. K2-Horizon's value experts,
   a second router, are not reported at all. What CUDA, ROCm and Vulkan report was not checked.
 - A stream is not a request to the server's statistics, and does not keep a

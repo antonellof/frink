@@ -203,6 +203,7 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
         rms_eps,
         // Whatever the header's norms use (`:832`).
         l2_eps: 1e-6,
+        full_gate: false,
     };
     if kda.d_conv < 2 {
         return Err(no(
@@ -324,7 +325,8 @@ fn load_latent(
         kv_lora,
         k_head: k_head_dim,
         v_head: v_head_dim,
-        normed_and_gated: false,
+        tail_normed: false,
+        gate: None,
         ssmax: false,
         shape: LatentShape {
             n_head: hp.n_head,
@@ -365,6 +367,7 @@ fn load_ffn(
         n_ff_exp: header.n_ff_exp[il] as usize,
         n_expert_shared: header.n_expert_shared,
         bias_optional: false,
+        latent: None,
     };
     let moe = load_moe(
         r,
@@ -372,7 +375,7 @@ fn load_ffn(
         &shape,
         Selection::Scored,
         header.routing,
-        &header.clamps,
+        (header.clamps.routed(il), header.clamps.dense(il)),
         routed,
     )?;
     Ok(Ffn::Routed(Box::new(moe)))

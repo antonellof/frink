@@ -19,7 +19,7 @@ use super::attn::{Batch, Choice, LayerCache, Reads};
 use super::load::{load_attn, AttnDims, IndexDims};
 use super::looped::{visit, Began, LoopRange, Looped, Visit};
 use super::mixer::{DeltaLayers, Held, Mixer};
-use crate::act_layers::{clamp_form, SwigluClamps};
+use super::residual::{mix, Residual};
 use crate::decoder::{MoeWeights, StepFailed};
 use crate::delta_attn::Kda;
 use crate::engine::{Engine, ExpertMap, Placement};
@@ -68,6 +68,12 @@ pub struct Header {
     pub n_ff_exp: Vec<u64>,
     pub n_expert_shared: usize,
     pub routing: Routing,
+    /// Of every feed-forward.
+    pub act: GluAct,
+    /// The routed experts' own width, where they have one.
+    pub expert_latent: Option<usize>,
+    /// `attn_res.block_size`, where the residual is attended over.
+    pub residual_block: Option<usize>,
     /// Whether a router may have no `exp_probs_b`.
     pub bias_optional: bool,
     /// The layers that run twice, where some do.
@@ -88,6 +94,7 @@ pub struct MlaDsaWeights {
     pub output_norm: Arc<[f32]>,
     pub output: WeightMatrix,
     pub looped: Option<Looped>,
+    pub residual: Option<Residual>,
 }
 
 impl MlaDsaWeights {
@@ -258,6 +265,7 @@ impl MlaDsaEngine {
             tokens,
             start: start_pos,
             rows,
+            stored: Vec::new(),
             kept: Choice::default(),
             first_kept: Vec::new(),
             began: None,
@@ -275,6 +283,8 @@ struct Host<'a> {
     start: usize,
     /// `[n][n_embd]`: the residual.
     rows: Vec<f32>,
+    /// The residual's earlier states, where it is attended over.
+    stored: Vec<Vec<f32>>,
     /// What the last layer with an indexer kept, a list a token.
     kept: Choice,
     /// What each layer that runs twice read the first time.
@@ -285,10 +295,15 @@ struct Host<'a> {
 }
 
 impl Host<'_> {
-    fn normed(&self, norm: &[f32]) -> Vec<f32> {
-        let rows = self.rows.chunks_exact(norm.len());
-        rows.flat_map(|r| rms_norm(r, norm, self.engine.hp.rms_eps))
-            .collect()
+    /// What a block reads of the tokens from `from` on, whose rows of the
+    /// residual these are: them, or the mix that `score` makes of the
+    /// states.
+    fn read(&self, from: usize, score: Option<&Arc<[f32]>>, norm: &[f32]) -> Vec<f32> {
+        let (rows, eps) = (&self.rows[from * norm.len()..], self.engine.hp.rms_eps);
+        let mixed = score.filter(|_| !self.stored.is_empty());
+        let mixed = mixed.map(|score| mix(&self.stored, rows, score, eps));
+        let rows = mixed.as_deref().unwrap_or(rows).chunks_exact(norm.len());
+        rows.flat_map(|r| rms_norm(r, norm, eps)).collect()
     }
 
     fn add(&mut self, out: &[f32]) {
@@ -309,7 +324,12 @@ impl BatchExec for Host<'_> {
             self.began = Some(Began::new(looped, pass, &self.rows));
         }
         let layer = &engine.weights.layers[il];
-        let x = self.normed(&layer.attn_norm);
+        let residual = weights.residual.as_ref();
+        let x = self.read(0, residual.map(|r| &r.scores[il][0]), &layer.attn_norm);
+        if residual.is_some_and(|r| r.stores(il)) {
+            let fresh = vec![0.0; self.rows.len()];
+            self.stored.push(std::mem::replace(&mut self.rows, fresh));
+        }
         let slot = again.map_or(il, |i| weights.layers.len() + i);
         let (before, here) = self.layers.split_at_mut(slot);
         let (attn, cache) = match (&layer.mixer, &mut here[0]) {
@@ -346,8 +366,9 @@ impl BatchExec for Host<'_> {
 
     fn ffn(&mut self, step: usize) {
         let Visit { il, ends, .. } = self.engine.weights.visit(step);
-        let layer = &self.engine.weights.layers[il];
-        let x = self.normed(&layer.ffn_norm);
+        let weights = &self.engine.weights;
+        let (layer, residual) = (&weights.layers[il], weights.residual.as_ref());
+        let x = self.read(0, residual.map(|r| &r.scores[il][1]), &layer.ffn_norm);
         self.add(&layer.ffn.forward(self.tokens, &x));
         if let Some(began) = ends.and_then(|_| self.began.take()) {
             began.end(&mut self.rows);
@@ -359,8 +380,9 @@ impl BatchExec for Host<'_> {
             return Vec::new();
         }
         let (hp, w) = (&self.engine.hp, &self.engine.weights);
-        let last = &self.rows[self.rows.len() - hp.n_embd..];
-        let mut logits = mul_mat(&w.output, &rms_norm(last, &w.output_norm, hp.rms_eps), 1);
+        let score = w.residual.as_ref().map(|r| &r.output);
+        let last = self.read(self.tokens.len() - 1, score, &w.output_norm);
+        let mut logits = mul_mat(&w.output, &last, 1);
         if let Some(cap) = hp.logit_cap {
             softcap_inplace(&mut logits, cap);
         }
@@ -450,9 +472,6 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
     let hp = &header.hp;
     note_mtp_blocks_skipped(file, &header.trunk);
     let d = hp.n_embd;
-    // No key of these files bounds an activation.
-    let none = vec![0.0; header.trunk.block_count];
-    let clamps = SwigluClamps::new(none.clone(), none, clamp_form(hp.arch));
     let mut routed = RoutedExperts::new(None);
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
@@ -475,7 +494,7 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
             }
         };
         let ffn = if il < header.n_dense {
-            load_dense(&r, d, header.n_ff, GluAct::Swiglu)?
+            load_dense(&r, d, header.n_ff, header.act)?
         } else {
             let shape = MoeShape {
                 n_embd: d,
@@ -483,10 +502,11 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
                 n_ff_exp: header.n_ff_exp[il] as usize,
                 n_expert_shared: header.n_expert_shared,
                 bias_optional: header.bias_optional,
+                latent: header.expert_latent.map(|width| (width, hp.rms_eps)),
             };
-            let routing = header.routing;
+            let (routing, acts) = (header.routing, (header.act, header.act));
             let scored = Selection::Scored;
-            let moe = load_moe(&r, il, &shape, scored, routing, &clamps, &mut routed)?;
+            let moe = load_moe(&r, il, &shape, scored, routing, acts, &mut routed)?;
             Ffn::Routed(Box::new(moe))
         };
         layers.push(MlaDsaLayer {
@@ -508,6 +528,10 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         looped: match header.looped.clone() {
             None => None,
             Some(range) => Some(Looped::load(file, range, d)?),
+        },
+        residual: match header.residual_block {
+            None => None,
+            Some(block) => Some(Residual::load(file, block, hp.n_layer, d)?),
         },
     };
     crate::loader::assert_every_tensor_consumed(file)?;

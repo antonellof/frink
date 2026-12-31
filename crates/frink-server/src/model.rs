@@ -20,18 +20,17 @@
 //! (`gpt2` -> `GgufBpeTokenizer`, `llama` -> `GgufSpmTokenizer`, `t5` ->
 //! `GgufUnigramTokenizer`); or a Kimi K3 checkpoint **directory** (real
 //! `model.safetensors.index.json` + shards, `tiktoken.model`, optional
-//! `tokenizer_config.json`) through `kimi_loader::load_kimi_checkpoint`
+//! `config.json` and `tokenizer_config.json`) through `kimi_loader::load_kimi_checkpoint`
 //! and `KimiTokenizer`, wrapped in the generic `frink_models::Engine`/
 //! `TextTokenizer` traits (see `engine` module) so `frink-server` can
 //! serve either through the same `/v1/chat/completions` endpoint (see
 //! `LoadedModel`/`crate::Model` in `main.rs`). A GGUF checkpoint is a
 //! single file; a Kimi K3 checkpoint is always a directory (its shards,
-//! index, and tokenizer files can't be one file) -- `FRINK_MODEL_PATH`
-//! pointing at a directory vs. a file is what selects between them,
-//! with one exception: a Hugging Face directory whose `config.json`
-//! names an architecture `frink-gguf` converts (`frink_gguf::hf`) is
-//! read as the GGUF the pinned converter would write, and served like
-//! one.
+//! index, and tokenizer files can't be one file), whose `config.json`
+//! names `KimiK3ForConditionalGeneration`. Any other Hugging Face
+//! directory is read as the GGUF the pinned converter would write
+//! (`frink_gguf::hf`) and served like one, or refused by the name of
+//! its architecture.
 //!
 //! If `FRINK_MODEL_PATH` is unset, falls back to the previous
 //! synthetic-weight demo behavior (small random weights for one of the
@@ -771,12 +770,10 @@ pub(crate) fn load_kimi_checkpoint_with_config(
         None => std::collections::HashMap::new(),
     };
     // Kimi K3's vocabulary is `tokenizer_config.json`, not GGUF
-    // metadata, so the EOG set is derived from the special-token names:
-    // `[EOT]` ends a turn there and `[EOS]` ends the sequence, and
-    // stopping only on the latter runs the model past its own turn.
-    let stop_tokens = StopTokens::from_special_tokens(
-        special_tokens.iter().map(|(name, id)| (name.as_str(), *id)),
-    );
+    // metadata, so the EOG set is derived from the special-token names
+    // and from `config.json`: stopping only on `[EOS]`, which ends the
+    // sequence, runs the model past its own turn.
+    let stop_tokens = frink_models::kimi_tokenizer::stop_tokens(dir_path, &special_tokens)?;
     let tokenizer =
         frink_models::kimi_tokenizer::KimiTokenizer::new(ranks, special_tokens.clone())?;
     tracing::info!(
@@ -852,26 +849,62 @@ fn build_synthetic_decoder(preset: &str) -> anyhow::Result<Decoder> {
     Ok(Decoder::new_random_small(cfg, 2, 256))
 }
 
+/// `config.json`'s `architectures[0]` of the one directory with a loader
+/// of its own.
+const KIMI_K3_HF: &str = "KimiK3ForConditionalGeneration";
+
 /// Loads one checkpoint by path, with no reference to the environment.
 ///
 /// Split out of [`load`] for `/admin/models/load`: the admin surface
 /// has already resolved an id to a path it discovered itself, so
 /// re-reading `FRINK_MODEL_PATH` there would load the *startup* model
-/// no matter which one the user picked. A directory is a Kimi K3
-/// checkpoint and a file is a GGUF, exactly as at startup -- see the
-/// module docs.
+/// no matter which one the user picked. What a directory is follows
+/// from its `config.json`, exactly as at startup -- see the module docs.
 ///
 /// Blocking and CPU-bound (it mmaps, and for a Kimi checkpoint touches
 /// every expert range). Callers on the Tokio runtime must put it on
 /// `spawn_blocking`.
 pub(crate) fn load_from_path(path: &str) -> anyhow::Result<Checkpoint> {
     let path = frink_models::hf_pull::resolve_model_path(path)?;
-    // A Hugging Face directory of an architecture frink-gguf converts
-    // reads as a GGUF; any other directory is a Kimi K3 checkpoint.
-    if Path::new(&path).is_dir() && !frink_gguf::is_convertible_hf_dir(Path::new(&path)) {
+    // Kimi K3 has a loader of its own. Any other directory reads as a
+    // GGUF, or is refused there by its architecture's name.
+    let arch = frink_gguf::hf_dir_architecture(Path::new(&path));
+    if arch.as_deref() == Some(KIMI_K3_HF) {
         crate::lora::refuse_env_for_engine("Kimi")?;
         load_real_kimi_checkpoint(&path).map(|k| Checkpoint::flags_only(LoadedModel::Kimi(k)))
     } else {
         load_gguf_file(&path)
+    }
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    /// A directory goes where its `config.json` says, and one no loader
+    /// takes is refused by the architecture it names.
+    #[test]
+    fn a_directory_is_routed_by_the_architecture_it_names() {
+        let dir = std::env::temp_dir().join(format!("frink_routed_dir_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |config: Option<&str>| {
+            let path = dir.join("config.json");
+            let _ = std::fs::remove_file(&path);
+            if let Some(arch) = config {
+                std::fs::write(&path, format!(r#"{{"architectures": ["{arch}"]}}"#)).unwrap();
+            }
+            match load_from_path(dir.to_str().unwrap()) {
+                Ok(_) => panic!("{config:?} loaded"),
+                Err(e) => format!("{e:#}"),
+            }
+        };
+        let other = load(Some("Gemma3ForCausalLM"));
+        assert!(other.contains("Gemma3ForCausalLM"), "{other}");
+        let none = load(None);
+        assert!(none.contains("config.json"), "{none}");
+        // Its own loader opens the index first, and there is none here.
+        let k3 = load(Some(KIMI_K3_HF));
+        assert!(!k3.contains(KIMI_K3_HF) && !k3.contains("convert"), "{k3}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -15,7 +15,7 @@ use frink_moe::{
 
 use super::graph::mul_mat;
 use crate::decoder::MoeWeights;
-use crate::routed_batch;
+use crate::routed_batch::{self, Latent};
 
 /// Who picks a token's experts.
 pub enum Selection {
@@ -46,6 +46,9 @@ pub struct Moe {
     pub routing: Routing,
     pub expert_act: GluAct,
     pub shared_act: GluAct,
+    /// Where the routed experts have a width of their own. The router and the
+    /// shared expert read the model's.
+    pub latent: Option<Latent>,
 }
 
 /// A layer's feed-forward, where a file's first layers route nothing.
@@ -106,7 +109,11 @@ impl Moe {
             out = glu(shared, self.shared_act, x, n);
         }
         // `ggml_add(moe_out, ffn_shexp)`.
-        let sum = routed_batch::run(&self.routed, self.expert_act, &routes, x, d);
+        let (routed, act) = (&self.routed, self.expert_act);
+        let sum = match &self.latent {
+            None => routed_batch::run(routed, act, &routes, x, d),
+            Some(latent) => latent.run(routed, act, &routes, x),
+        };
         out.iter_mut().zip(&sum).for_each(|(o, s)| *o += s);
         out
     }
@@ -147,10 +154,13 @@ impl Ffn {
                 (&w.down, "ffn_down"),
             ]
         });
-        router
-            .map(|r| (r, "ffn_gate_inp"))
-            .into_iter()
-            .chain(glus)
-            .collect()
+        let latent = match self {
+            Ffn::Dense(..) => None,
+            Ffn::Routed(m) => m.latent.as_ref(),
+        };
+        let mut all: Vec<_> = router.map(|r| (r, "ffn_gate_inp")).into_iter().collect();
+        all.extend(latent.iter().flat_map(|l| l.matrices()));
+        all.extend(glus);
+        all
     }
 }

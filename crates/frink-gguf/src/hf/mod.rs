@@ -90,12 +90,12 @@ pub enum HfError {
     Unsupported(String),
 }
 
-/// Whether `dir` names an architecture this reader converts in its
-/// `config.json`. Not a promise that it loads (it may still be refused
-/// by name); it is for a caller that routes a directory to one of
-/// several loaders, as the server does with the Kimi K3 engine.
-pub fn is_convertible_hf_dir(dir: &Path) -> bool {
-    config::Config::read(dir).is_ok_and(|c| arch::named_row(&c).is_some())
+/// `architectures[0]` of `dir`'s `config.json`, which the converter picks
+/// its model class by. For a caller that has a loader of its own for one,
+/// as the server has for Kimi K3.
+pub fn hf_dir_architecture(dir: &Path) -> Option<String> {
+    let config = config::Config::read(dir).ok()?;
+    arch::hf_architecture(&config).map(str::to_string)
 }
 
 /// Reads `dir` as the GGUF the pinned converter would write from it.

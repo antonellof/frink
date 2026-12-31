@@ -28,6 +28,7 @@ use crate::models::deepseek41::{self, EngramHeader};
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
 use crate::norm::NormOp;
 use crate::rope_overrides::RopeOverrides;
+use crate::routed_batch::Latent;
 use crate::routing_counts::RoutingCounts;
 
 /// `LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS`.
@@ -559,6 +560,9 @@ pub(crate) struct MoeShape {
     pub n_expert_shared: usize,
     /// Whether a file may leave `exp_probs_b` out.
     pub bias_optional: bool,
+    /// The routed experts' own width, `ffn_routed_down` and `_up` beside
+    /// them, and the epsilon of their sum's norm, where the file has one.
+    pub latent: Option<(usize, f32)>,
 }
 
 /// The dense layer's gated linear unit, `n_ff` wide.
@@ -576,6 +580,19 @@ pub(crate) fn load_dense(
     Ok(Ffn::Dense(Box::new(w), act))
 }
 
+fn load_latent(
+    r: &Reader<'_>,
+    d: usize,
+    (width, rms_eps): (usize, f32),
+) -> Result<Latent, LoadError> {
+    let norm = || Ok::<_, LoadError>((r.vec("ffn_routed_norm", &[width])?.into(), rms_eps));
+    Ok(Latent {
+        down: r.mat("ffn_routed_down", &[d, width])?,
+        norm: r.has("ffn_routed_norm").then(norm).transpose()?,
+        up: r.mat("ffn_routed_up", &[width, d])?,
+    })
+}
+
 /// `selection` with [`Selection::Scored`] also reads `exp_probs_b`.
 pub(crate) fn load_moe(
     r: &Reader<'_>,
@@ -583,14 +600,15 @@ pub(crate) fn load_moe(
     shape: &MoeShape,
     selection: Selection,
     routing: Routing,
-    clamps: &SwigluClamps,
+    (expert_act, shared_act): (GluAct, GluAct),
     routed: &mut RoutedExperts,
 ) -> Result<Moe, LoadError> {
     let (d, ff, ne) = (shape.n_embd, shape.n_ff_exp, shape.n_expert);
+    let width = shape.latent.map_or(d, |(width, _)| width);
     let exps = ["gate", "up", "down"].map(|s| format!("blk.{il}.ffn_{s}_exps.weight"));
-    check_shape(r.file, &exps[0], &[d, ff, ne])?;
-    check_shape(r.file, &exps[1], &[d, ff, ne])?;
-    check_shape(r.file, &exps[2], &[ff, d, ne])?;
+    check_shape(r.file, &exps[0], &[width, ff, ne])?;
+    check_shape(r.file, &exps[1], &[width, ff, ne])?;
+    check_shape(r.file, &exps[2], &[ff, width, ne])?;
     let experts: ExpertBacking =
         routed.load_layer(r.file, il, [&exps[0], &exps[1], &exps[2]], ne)?;
     let exp_probs_bias = match selection {
@@ -636,8 +654,9 @@ pub(crate) fn load_moe(
         },
         selection,
         routing,
-        expert_act: clamps.routed(il),
-        shared_act: clamps.dense(il),
+        expert_act,
+        shared_act,
+        latent: shape.latent.map(|of| load_latent(r, d, of)).transpose()?,
     })
 }
 
@@ -672,6 +691,7 @@ pub fn load_deepseek4_engine(
         n_ff_exp: hp.n_ff_exp,
         n_expert_shared: hp.n_expert_shared,
         bias_optional: false,
+        latent: None,
     };
     let routing = Routing {
         n_expert_used: hp.n_expert_used,
@@ -687,13 +707,14 @@ pub fn load_deepseek4_engine(
         } else {
             Selection::Scored
         };
+        let acts = (clamps.routed(il), clamps.dense(il));
         layers.push(Deepseek4Layer {
             hc_attn: r.hc_site("attn", d)?,
             attn_norm: r.vec("attn_norm", &[d])?.into(),
             attn: load_attention(&r, &hp, il)?,
             hc_ffn: r.hc_site("ffn", d)?,
             ffn_norm: r.vec("ffn_norm", &[d])?.into(),
-            moe: load_moe(&r, il, &shape, selection, routing, &clamps, &mut routed)?,
+            moe: load_moe(&r, il, &shape, selection, routing, acts, &mut routed)?,
         });
     }
     let mut moes: Vec<Option<&mut MoeWeights>> =

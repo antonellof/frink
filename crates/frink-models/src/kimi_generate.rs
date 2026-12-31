@@ -15,12 +15,12 @@ use crate::kimi_decoder::{
 use crate::kimi_tokenizer::KimiTokenizer;
 use crate::penalty_window::PenaltyWindow;
 use crate::sampling::{Sampler, SamplingParams};
-use crate::tokenizer::SpecialTokens;
+use crate::tokenizer::{SpecialTokens, StopTokens};
 
 /// Encodes `prompt`, runs it through the decoder to prime `KimiDecodeState`,
 /// then samples up to `max_new_tokens` further tokens (greedy if
 /// `sampling.temperature <= 0.0`, matching `Sampler::sample`'s
-/// convention), stopping early if `eos_id` is produced. Returns the
+/// convention), stopping early at one of `stops`. Returns the
 /// newly generated text (not including the prompt) and the raw
 /// generated token ids, since a caller may want both (e.g. to report
 /// `finish_reason`/token counts the way `frink-server` does for its
@@ -35,7 +35,7 @@ pub fn kimi_generate(
     prompt: &str,
     max_new_tokens: usize,
     sampling: &SamplingParams,
-    eos_id: Option<u32>,
+    stops: &StopTokens,
     seed: u64,
 ) -> (String, Vec<u32>) {
     frink_core::par::on_workers(move || {
@@ -48,7 +48,7 @@ pub fn kimi_generate(
             prompt,
             max_new_tokens,
             sampling,
-            eos_id,
+            stops,
             seed,
         )
     })
@@ -78,7 +78,7 @@ fn generate_on_workers(
     prompt: &str,
     max_new_tokens: usize,
     sampling: &SamplingParams,
-    eos_id: Option<u32>,
+    stops: &StopTokens,
     seed: u64,
 ) -> (String, Vec<u32>) {
     // `AsText`: the prompt is user text, and `tokenization_kimi.py`
@@ -106,7 +106,7 @@ fn generate_on_workers(
             sampling,
             PenaltyWindow::new(&prompt_history, &generated_history),
         ) as u32;
-        if Some(next) == eos_id {
+        if stops.contains(next as usize) {
             break;
         }
         generated_ids.push(next);
@@ -281,7 +281,7 @@ mod tests {
             "hi",
             5,
             &SamplingParams::default(),
-            None,
+            &StopTokens::from_special_tokens([]),
             42,
         );
 
@@ -339,7 +339,7 @@ mod tests {
                 "hi",
                 5,
                 &SamplingParams::default(),
-                None,
+                &StopTokens::from_special_tokens([]),
                 42,
             );
         });
@@ -353,7 +353,7 @@ mod tests {
                 "hi",
                 5,
                 &SamplingParams::default(),
-                None,
+                &StopTokens::from_special_tokens([]),
                 42,
             );
         });
@@ -481,12 +481,12 @@ mod tests {
             "a",
             10,
             &SamplingParams::default(),
-            Some(WINNER_ID),
+            &StopTokens::from_special_tokens([]).with_id(Some(WINNER_ID as usize)),
             1,
         );
         assert!(
             ids.is_empty(),
-            "eos_id={WINNER_ID} must be hit on the very first sampled token (its logit deterministically wins), got {ids:?}"
+            "the stop {WINNER_ID} must be hit on the very first sampled token (its logit deterministically wins), got {ids:?}"
         );
     }
 }
