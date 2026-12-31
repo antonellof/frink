@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/glm_loop_tiny.gguf
+config: REFUSED: architecture 'glm-loop' cannot use the generic Decoder: runs on frink_models::mla_dsa (latent attention with an indexer), not on the generic GQA Decoder

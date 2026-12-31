@@ -139,7 +139,7 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 | Models | Why |
 |---|---|
-| GLM-5.2, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
+| GLM-5.2, GLM-5.4, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
 | Kimi K3, Kimi K3.1 | Not finished |
 | MiniMax M3 | Need parts Frink does not have yet |
 | Gemma 3n, RWKV | The same |

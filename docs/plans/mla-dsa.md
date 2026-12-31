@@ -1,13 +1,13 @@
 # Latent attention with an indexer (`mla_dsa`)
 
 Tracked in [#1152](https://github.com/antonellof/frink/issues/1152). Read
-against `src/models/glm-dsa.cpp`, `src/models/deepseek32.cpp`,
+against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
 `src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
-highest. `frink_models::mla_dsa` has it once. Five models use it:
+highest. `frink_models::mla_dsa` has it once. Six models use it:
 
 | Model | What is its own | State |
 |---|---|---|
@@ -16,10 +16,10 @@ highest. `frink_models::mla_dsa` has it once. Five models use it:
 | DeepSeek-V3.2 (`deepseek32`) | an indexer on every layer, whose heads rotate split halves where the attention's rotate neighbours; an epsilon of 1e-6 in the index key's LayerNorm; YaRN on both rotations and, squared, on the scores (`models/deepseek32.rs`) | CPU and Metal |
 | dots3-note (`dots3note`, text) | layers that read a sliding window beside layers with an indexer, each kind with heads, widths and a rope base of its own; a norm of a row's rotated channels before the rotation; a sigmoid a head on its answer (`models/dots3note.rs`) | CPU and Metal |
 | Mistral Large 4 (`mistral-large4`) | queries made without a latent of their own; a gain a head on them, and on the indexer's, that grows with the logarithm of the position; a norm of the indexer's input; layers that rotate nothing; layers that read an earlier layer's rows; learned divisors of the rotation, times YaRN's; a cap on the logits (`models/mistral_large4.rs`) | CPU and Metal |
+| GLM-5.4 (`glm-loop`) | GLM-5.2 with a range of layers that runs twice ([below](#layers-that-run-twice); `looped.rs`, `models/glm_loop.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
-`glm-loop` is the same attention with more parameters, and is refused by name
-until it is added. llama.cpp also runs a DSpark draft for Mistral Large 4; frink
+llama.cpp also runs a DSpark draft for Mistral Large 4; frink
 refuses a draft for these models.
 
 **No real checkpoint has been run**, and no speed measured.
@@ -48,6 +48,24 @@ drops those the window has left: the same answer for more memory. `q8_0` and K a
 the row's widths are whole blocks of 32, which real widths are (512 and 512 +
 64), and refuses two types. frink has no `q8_0` store for these rows. This was
 read, not run.
+
+## Layers that run twice
+
+GLM-5.4 runs the layers from `loop.start` to `loop.end` twice in a row, with the same
+weights (`glm-dsa.cpp:351-625`).
+
+- The first pass is an ordinary one.
+- On the second, a layer stores rows of its own. A token reads them through a window of
+  `attention.sliding_window` positions, together with the first pass' rows at the
+  positions that layer read the first time, under one softmax. No indexer runs again, so
+  a layer after the range that has none reads what the range's last indexer chose.
+- Each pass has a gate, one number a token: the sigmoid of `loop_gate_0` or `_1` on the
+  RMS-normed row the pass began with. The pass ends at what it began with plus that part of
+  the change it made.
+
+The cache has one more set of rows for each layer of the range, without index keys. On
+Metal the second attention is the kernel DeepSeek-V4 has for a second bank of rows, and
+each layer of the range keeps its choice in a buffer of its own until the second pass.
 
 ## On Metal
 
@@ -99,12 +117,18 @@ resident, and a run with it set says so.
   layers mix rotation, choice and rows of their own, and of a file without the
   optional keys; and each thing of its own taken out, which moves the answer by
   2.8 logits or more under a cap of 1.5.
+- `tests/glm_loop_graphs.rs`: the same of `glm_loop_tiny`, six layers of which the third
+  and fourth run twice under a window of 5, and of a file with a tied head and no
+  `exp_probs_b`; and each part of the loop taken out, which moves the answer by 6
+  logits or more. On Metal `tests/mla_dsa_metal.rs` holds it, with the attention and
+  the indexer on the GPU in libllama too.
 - `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`,
-  `models/mistral_large4.rs`: the headers' refusals.
+  `models/mistral_large4.rs`, `models/glm_loop.rs`: the headers' refusals.
 - `tests/device_flags.rs` of the CLI: the cache types, the offload and the two
   notes.
 - `frink parity` on every fixture, and on `glm_dsa_topk_tiny`,
-  `deepseek32_tiny`, `dots3note_tiny` and `mistral_large4_tiny` at 100 tokens.
+  `deepseek32_tiny`, `dots3note_tiny`, `mistral_large4_tiny` and `glm_loop_tiny` at 100
+  tokens.
 
 **How close it is**, as the worst distance of a logit on an M5 Max:
 
@@ -141,13 +165,20 @@ resident, and a run with it set says so.
 | 60 tokens, 32 steps | f32, no flash attention | 2.4e-5 | |
 | 60 tokens, 32 steps | f16, flash attention | no golden | 2.4e-3 |
 
+| Golden (`glm_loop`) | Cache | CPU | Metal |
+|---|---|---|---|
+| 6 tokens, 32 steps | f32, no flash attention | 7.0e-6 | |
+| 230 tokens, 32 steps | f32, no flash attention | 6.2e-6 | |
+| 6 tokens, 32 steps | f16, flash attention | 2.7e-5 | 3.4e-4 |
+| 230 tokens, 32 steps | f16, flash attention | 2.7e-4 | 6.2e-4 |
+
 The Metal column is against libllama's Metal build, the CPU column against its CPU.
 **In that Metal build the attention and the indexer of these files ran on the CPU**,
-all but `mistral_large4_wide_tiny`'s
+all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
 (`GGML_SCHED_DEBUG=2` shows it): ggml-metal has flash attention for rows of 32, 40,
 48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
 narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
-GPU attention to ggml's CPU attention, and only the wide file's covers ggml-metal's. In
+GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
@@ -212,6 +243,11 @@ and frink each keep others
 - YaRN on GLM-5.2, which llama.cpp runs and no golden holds here yet. On
   DeepSeek-V3.2, YaRN without its original context, or with an extrapolation
   factor of 0.
+- GLM-5.4 where llama.cpp calls the loop invalid (`glm-dsa.cpp:79-82`): a count
+  other than 2, a range that is empty or has no layer after it, a window outside
+  1 to the context length, more than 512 layers with those that run twice counted
+  twice, an MTP block; without one of the loop's keys or `indexer.types`; and with a
+  dense layer in the range, whose second pass would need a router.
 - DeepSeek-V3.2 and dots3-note without `expert_gating_func`, which their graphs
   require.
 - dots3-note with YaRN; without a key of its window layers or `exp_probs_b`; with

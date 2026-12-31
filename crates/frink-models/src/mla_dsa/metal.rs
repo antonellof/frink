@@ -21,13 +21,16 @@ use frink_metal::latent_attn::{
     GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, MetalYarn, PoolMetal, QueryLatentMetal,
     RowMakerMetal, TurnMetal,
 };
-use frink_metal::mla_dsa::{LayerMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun};
+use frink_metal::mla_dsa::{
+    LayerMetal, LoopGateMetal, LoopMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun,
+};
 use frink_metal::routed_log::RoutedLog;
 
 use super::attn::LatentAttn;
-use super::engine::MlaDsaEngine;
+use super::engine::{MlaDsaEngine, MlaDsaWeights};
 use super::gain::{log_position, HeadGain};
 use super::index::Indexer;
+use super::looped::{Looped, Visit, GATE_EPS};
 use super::HeadRope;
 use crate::config::RopeLayout;
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
@@ -177,6 +180,21 @@ pub(crate) fn latent<'a>(
     })
 }
 
+fn looped(l: &Looped) -> Result<LoopMetal<'_>, Refused> {
+    let gate = |i: usize| {
+        let g = &l.gates[i];
+        let w = launch(&g.w, "loop_gate has no Metal kernel")?;
+        Ok::<_, Refused>(LoopGateMetal { w, bias: g.bias })
+    };
+    Ok(LoopMetal {
+        layers: l.range.layers.clone(),
+        window: l.range.window,
+        gates: [gate(0)?, gate(1)?],
+        ones: &l.ones,
+        eps: GATE_EPS,
+    })
+}
+
 /// What the run reads beside the engine's own tensors, a layer each: the
 /// packed heads, and a routed layer's experts.
 pub(super) struct DevicePlan(Vec<(LatentPlan, Option<RoutedPlan>)>);
@@ -225,6 +243,7 @@ impl MlaDsaEngine {
             output_norm: &w.output_norm,
             output: gemm(&w.output).ok_or("output's weights have no Metal kernel")?,
             logit_cap: self.hp.logit_cap,
+            looped: w.looped.as_ref().map(looped).transpose()?,
         })
     }
 
@@ -277,7 +296,9 @@ pub(super) fn forward(
     let model = engine.describe(engine.plan()?, Some(&chosen))?;
     let run = MlaDsaRun::begin(device, &model, rows, want_logits);
     let run = run.map_err(|e| e.to_string())?;
-    let logits = walk(engine.hp.n_layer, run).map_err(|e| e.to_string())?;
+    let weights = &engine.weights;
+    let on_device = OnDevice { weights, run };
+    let logits = walk(weights.steps(), on_device).map_err(|e| e.to_string())?;
     for (il, experts) in chosen.read() {
         if let Some(m) = engine.weights.layers[il].ffn.routed() {
             m.activation_counts.observe(experts);
@@ -286,19 +307,35 @@ pub(super) fn forward(
     Ok(logits)
 }
 
-impl BatchExec for MlaDsaRun<'_, '_> {
+/// The batch on the device.
+struct OnDevice<'e, 'd, 'a> {
+    weights: &'e MlaDsaWeights,
+    run: MlaDsaRun<'d, 'a>,
+}
+
+impl BatchExec for OnDevice<'_, '_, '_> {
     type Out = Result<Vec<f32>, MetalError>;
 
-    fn mixer(&mut self, il: usize) {
-        MlaDsaRun::mixer(self, il);
+    fn mixer(&mut self, step: usize) {
+        let Visit {
+            il, again, begins, ..
+        } = self.weights.visit(step);
+        if let Some(pass) = begins {
+            self.run.begin_pass(pass);
+        }
+        self.run.mixer(il, again);
     }
 
-    fn ffn(&mut self, il: usize) {
-        MlaDsaRun::ffn(self, il);
+    fn ffn(&mut self, step: usize) {
+        let Visit { il, ends, .. } = self.weights.visit(step);
+        self.run.ffn(il);
+        if let Some(pass) = ends {
+            self.run.end_pass(pass);
+        }
     }
 
     fn finish(self) -> Self::Out {
-        MlaDsaRun::finish(self)
+        self.run.finish()
     }
 }
 

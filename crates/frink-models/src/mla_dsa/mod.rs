@@ -21,6 +21,7 @@ pub mod gain;
 pub mod header;
 pub mod index;
 pub mod load;
+pub mod looped;
 #[cfg(feature = "metal")]
 pub(crate) mod metal;
 
@@ -43,7 +44,7 @@ pub struct Served {
 
 /// Every architecture on [`engine`]. What selects one, names it and lists
 /// it reads this.
-pub const SERVED: [Served; 4] = [
+pub const SERVED: [Served; 5] = [
     Served {
         family: &crate::models::glm_dsa::GLM_DSA,
         load: crate::models::glm_dsa::load_glm_dsa_engine,
@@ -59,6 +60,10 @@ pub const SERVED: [Served; 4] = [
     Served {
         family: &crate::models::mistral_large4::MISTRAL_LARGE4,
         load: crate::models::mistral_large4::load_mistral_large4_engine,
+    },
+    Served {
+        family: &crate::models::glm_loop::GLM_LOOP,
+        load: crate::models::glm_loop::load_glm_loop_engine,
     },
 ];
 

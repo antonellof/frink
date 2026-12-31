@@ -14,8 +14,9 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::ShardedGguf;
 use frink_moe::GluAct;
 
-use super::attn::{Batch, LatentAttn, LayerCache};
+use super::attn::{Batch, Choice, LatentAttn, LayerCache, Reads};
 use super::load::{load_attn, AttnDims, IndexDims};
+use super::looped::{visit, Began, LoopRange, Looped, Visit};
 use crate::act_layers::{clamp_form, SwigluClamps};
 use crate::decoder::{MoeWeights, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
@@ -63,6 +64,8 @@ pub struct Header {
     pub routing: Routing,
     /// Whether a router may have no `exp_probs_b`.
     pub bias_optional: bool,
+    /// The layers that run twice, where some do.
+    pub looped: Option<LoopRange>,
 }
 
 /// One layer's tensors.
@@ -78,6 +81,26 @@ pub struct MlaDsaWeights {
     pub layers: Vec<MlaDsaLayer>,
     pub output_norm: Arc<[f32]>,
     pub output: WeightMatrix,
+    pub looped: Option<Looped>,
+}
+
+impl MlaDsaWeights {
+    pub(super) fn visit(&self, step: usize) -> Visit {
+        visit(self.looped.as_ref().map(|l| &l.range), step)
+    }
+
+    /// The layers of the second pass.
+    pub(super) fn second_pass(&self) -> std::ops::Range<usize> {
+        self.looped
+            .as_ref()
+            .map_or(0..0, |l| l.range.layers.clone())
+    }
+
+    /// The steps of the walk: the layers, those that run twice counted
+    /// twice.
+    pub(super) fn steps(&self) -> usize {
+        self.layers.len() + self.second_pass().len()
+    }
 }
 
 /// See the module docs.
@@ -103,6 +126,7 @@ pub struct MlaDsaEngine {
 /// `layers` is empty.
 pub struct MlaDsaState {
     n_past: usize,
+    /// A layer each, then one for each second pass.
     layers: Vec<LayerCache>,
     #[cfg(feature = "metal")]
     device: Option<frink_metal::mla_dsa::MlaDsaDevice>,
@@ -176,6 +200,7 @@ impl MlaDsaEngine {
         }
         let w = &self.weights;
         let mut matrices = vec![(&w.tok_embd, "token_embd"), (&w.output, "output")];
+        matrices.extend(w.looped.iter().flat_map(Looped::matrices));
         for l in &w.layers {
             matrices.extend(l.attn.matrices());
             matrices.extend(l.ffn.matrices());
@@ -227,10 +252,12 @@ impl MlaDsaEngine {
             tokens,
             start: start_pos,
             rows,
-            kept: Vec::new(),
+            kept: Choice::default(),
+            first_kept: Vec::new(),
+            began: None,
             want_logits,
         };
-        walk(hp.n_layer, host)
+        walk(self.weights.steps(), host)
     }
 }
 
@@ -243,7 +270,11 @@ struct Host<'a> {
     /// `[n][n_embd]`: the residual.
     rows: Vec<f32>,
     /// What the last layer with an indexer kept, a list a token.
-    kept: Vec<Vec<usize>>,
+    kept: Choice,
+    /// What each layer that runs twice read the first time.
+    first_kept: Vec<Choice>,
+    /// The pass in progress.
+    began: Option<Began>,
     want_logits: bool,
 }
 
@@ -262,8 +293,15 @@ impl Host<'_> {
 impl BatchExec for Host<'_> {
     type Out = Vec<f32>;
 
-    fn mixer(&mut self, il: usize) {
+    fn mixer(&mut self, step: usize) {
         let (engine, n) = (self.engine, self.tokens.len());
+        let weights = &engine.weights;
+        let Visit {
+            il, again, begins, ..
+        } = weights.visit(step);
+        if let (Some(pass), Some(looped)) = (begins, &weights.looped) {
+            self.began = Some(Began::new(looped, pass, &self.rows));
+        }
         let layer = &engine.weights.layers[il];
         let x = self.normed(&layer.attn_norm);
         let batch = Batch {
@@ -272,18 +310,34 @@ impl BatchExec for Host<'_> {
             start: self.start,
             graph: engine.attn_graph(n),
         };
-        let (before, here) = self.layers.split_at_mut(il);
-        let source = layer.attn.shape.rows_from.map(|from| &before[from]);
-        let out = layer
-            .attn
-            .forward(&mut here[0], source, &mut self.kept, batch);
+        let slot = again.map_or(il, |i| weights.layers.len() + i);
+        let (before, here) = self.layers.split_at_mut(slot);
+        let (reads, kept) = match (again, &weights.looped) {
+            (Some(i), Some(looped)) => {
+                let (first, window) = (&before[il], looped.range.window);
+                (Reads::Again { first, window }, &mut self.first_kept[i])
+            }
+            _ => match layer.attn.shape.rows_from {
+                Some(from) => (Reads::Of(&before[from]), &mut self.kept),
+                None => (Reads::Own, &mut self.kept),
+            },
+        };
+        let out = layer.attn.forward(&mut here[0], reads, kept, batch);
+        let looped = weights.looped.as_ref();
+        if looped.is_some_and(|l| again.is_none() && l.range.layers.contains(&il)) {
+            self.first_kept.push(self.kept.clone());
+        }
         self.add(&out);
     }
 
-    fn ffn(&mut self, il: usize) {
+    fn ffn(&mut self, step: usize) {
+        let Visit { il, ends, .. } = self.engine.weights.visit(step);
         let layer = &self.engine.weights.layers[il];
         let x = self.normed(&layer.ffn_norm);
         self.add(&layer.ffn.forward(self.tokens, &x));
+        if let Some(began) = ends.and_then(|_| self.began.take()) {
+            began.end(&mut self.rows);
+        }
     }
 
     fn finish(self) -> Vec<f32> {
@@ -319,8 +373,10 @@ impl Engine for MlaDsaEngine {
             failed,
         };
         if !state.on_device() {
-            let layers = self.weights.layers.iter();
-            state.layers = layers.map(|l| l.attn.new_cache(self.kv_dtype)).collect();
+            let (w, dtype) = (&self.weights, self.kv_dtype);
+            let first = w.layers.iter().map(|l| l.attn.new_cache(dtype));
+            let again = w.second_pass().map(|_| LayerCache::rows_only(dtype));
+            state.layers = first.chain(again).collect();
         }
         state
     }
@@ -422,6 +478,10 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         layers,
         output_norm: top.vec("output_norm", &[d])?.into(),
         output: load_output_head(file, hp.arch, output_head(hp.arch))?,
+        looped: match header.looped.clone() {
+            None => None,
+            Some(range) => Some(Looped::load(file, range, d)?),
+        },
     };
     crate::loader::assert_every_tensor_consumed(file)?;
     let engine = MlaDsaEngine {

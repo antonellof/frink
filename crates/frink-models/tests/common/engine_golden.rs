@@ -78,9 +78,41 @@ pub fn read_golden(name: &str) -> Golden {
     g
 }
 
-/// The prompt in the given batches, then `steps - 1` tokens one by one,
-/// each the argmax of the row before.
+/// [`greedy_of`] where the engine's type says enough of what ran.
 pub fn greedy<E: Engine>(
+    engine: &E,
+    prompt: &[usize],
+    batches: &[usize],
+    steps: usize,
+) -> Vec<Vec<f32>> {
+    greedy_of(std::any::type_name::<E>(), engine, prompt, batches, steps)
+}
+
+/// `row`, or a panic that says where a decode went wrong: a batch that
+/// failed gives an empty row and keeps its reason in the state, and the
+/// argmax of that row, or of a NaN, would name neither.
+fn sound<E: Engine>(
+    row: Vec<f32>,
+    engine: &E,
+    state: &E::State,
+    what: &str,
+    step: usize,
+) -> Vec<f32> {
+    if let Some(why) = engine.failure(state) {
+        panic!("{what}: the batch of step {step} failed: {why}");
+    }
+    assert!(!row.is_empty(), "{what}: no logits at step {step}");
+    if let Some(i) = row.iter().position(|x| x.is_nan()) {
+        panic!("{what}: logit {i} of step {step} is NaN");
+    }
+    row
+}
+
+/// The prompt in the given batches, then `steps - 1` tokens one by one,
+/// each the argmax of the row before. The prompt is step 0, and `what`
+/// names the model.
+pub fn greedy_of<E: Engine>(
+    what: &str,
     engine: &E,
     prompt: &[usize],
     batches: &[usize],
@@ -98,11 +130,13 @@ pub fn greedy<E: Engine>(
         logits = engine.prefill(&prompt[at..at + b], at, &mut state);
         at += b;
     }
+    let logits = sound(logits, engine, &state, what, 0);
     assert_eq!(at, prompt.len(), "the batches cover the prompt");
     let mut out = vec![logits];
     while out.len() < steps {
         let next = argmax(&out[out.len() - 1]);
-        out.push(engine.forward_token(next, prompt.len() + out.len() - 1, &mut state));
+        let row = engine.forward_token(next, prompt.len() + out.len() - 1, &mut state);
+        out.push(sound(row, engine, &state, what, out.len()));
     }
     out
 }
@@ -162,7 +196,7 @@ pub fn assert_engine_matches_golden<E: Engine>(
 ) {
     let golden = read_golden(name);
     assert_eq!(golden.prompt, prompt, "{name}: prompt");
-    let rows = greedy(engine, prompt, batches, STEPS);
+    let rows = greedy_of(name, engine, prompt, batches, STEPS);
     let worst = worst_rows(&rows, &golden.logits);
     eprintln!("{name}: worst |delta logit| over {STEPS} steps {worst:e}");
     assert!(worst < tolerance(tol), "{name}: {worst:e} against libllama");

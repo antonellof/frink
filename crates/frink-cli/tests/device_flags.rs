@@ -147,6 +147,7 @@ fn an_offload_of_indexed_latent_attention_is_done_or_explained() {
         "deepseek32_tiny",
         "dots3note_tiny",
         "mistral_large4_tiny",
+        "glm_loop_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }

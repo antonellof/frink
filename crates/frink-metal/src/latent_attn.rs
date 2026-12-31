@@ -20,12 +20,17 @@
 //! reads the row as both. What it answers for the rotated channels is
 //! dropped.
 
+mod store;
+
+use std::ops::Range;
 use std::sync::Arc;
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
-use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, PrefillAttnKernel, RowsAt, Score};
+use crate::attn::{
+    encode_gqa_prefill, AttnMask, KeptBlocks, MoreRows, PrefillAttnKernel, RowsAt, Score,
+};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
@@ -40,12 +45,15 @@ use crate::head_gate::encode_head_gate;
 use crate::index_rotation::encode_index_rotation;
 use crate::rope::{encode_rope_batch, MetalRope};
 use crate::rope_positions::EncodedPositions;
-use crate::row_store::{store_rows, RowStore};
+use crate::row_store::store_rows;
 use crate::scratch_pool::Scratch;
+
+use store::IndexStore;
 
 pub use crate::by_head::HeadsMetal;
 pub use crate::head_gain::GainMetal;
 pub use crate::rope::{MetalRopeLayout, MetalYarn};
+pub(crate) use store::LatentStore;
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
 
@@ -202,6 +210,14 @@ impl LatentMetal<'_> {
         self.latent + self.n_rot()
     }
 
+    /// Whether this layer may stand in a model with layers that run twice:
+    /// the second pass reads rows of the layer's own, chosen one by one.
+    pub(crate) fn fits_a_loop(&self) -> bool {
+        self.rows.is_some()
+            && self.window.is_none()
+            && self.indexer.as_ref().is_none_or(|ix| ix.pool.is_none())
+    }
+
     fn fits(&self, d: usize) -> bool {
         let (nh, latent) = (self.n_head, self.latent);
         let q_lora = self.q_a.as_ref().map_or(d, |q| q.norm.len());
@@ -282,79 +298,31 @@ impl HeadCounts {
     }
 }
 
-/// Positions a sequence's stores hold before they first grow.
-const FIRST_CAPACITY: usize = 256;
-
-/// The pool gates of an indexer over blocks, and each finished block's key.
-struct PoolStore {
-    gates: RowStore,
-    pooled: RowStore,
-    block: usize,
+/// Which run of a layer that runs twice, `place` its place among them.
+#[derive(Clone, Copy)]
+pub(crate) enum Twice {
+    First { place: usize },
+    Again { place: usize, window: usize },
 }
 
-/// An indexer's history: each position's normed key.
-struct IndexStore {
-    keys: RowStore,
-    pool: Option<PoolStore>,
+/// What one run of a layer is over.
+#[derive(Clone, Copy)]
+pub(crate) struct LayerRun<'s> {
+    /// Takes the batch's rows.
+    pub own: &'s LatentStore,
+    /// The store of the layer that `rows_from` names, on a second run that
+    /// of the first, and otherwise `own`.
+    pub source: &'s LatentStore,
+    /// `None` for a layer that runs once.
+    pub twice: Option<Twice>,
 }
 
-/// One layer's history on the device.
-pub(crate) struct LatentStore {
-    /// On a layer with rows of its own.
-    rows: Option<RowStore>,
-    index: Option<IndexStore>,
-}
+/// What an indexer chose, and the slot it is in.
+type Chosen = (Blocks, usize);
 
-impl LatentStore {
-    pub(crate) fn new(device: &Dev, a: &LatentMetal<'_>) -> Result<Self, MetalError> {
-        let half = |width, rows| RowStore::half(device, width, rows);
-        let index = a.indexer.as_ref().map(|ix| {
-            let b = ix.blocks();
-            let pool = ix.pool.as_ref().map(|_| {
-                Ok(PoolStore {
-                    gates: half(b.dim, FIRST_CAPACITY)?,
-                    pooled: half(b.dim, FIRST_CAPACITY.div_ceil(b.block))?,
-                    block: b.block,
-                })
-            });
-            Ok(IndexStore {
-                keys: half(b.dim, FIRST_CAPACITY)?,
-                pool: pool.transpose()?,
-            })
-        });
-        Ok(Self {
-            rows: match a.rows {
-                None => None,
-                Some(_) => Some(half(a.row(), FIRST_CAPACITY)?),
-            },
-            index: index.transpose()?,
-        })
-    }
-
-    /// Room for `total` positions, `held` of them there.
-    pub(crate) fn reserve(
-        &mut self,
-        device: &Dev,
-        total: usize,
-        held: usize,
-    ) -> Result<(), MetalError> {
-        if let Some(rows) = &mut self.rows {
-            rows.reserve(device, total, held)?;
-        }
-        let Some(ix) = &mut self.index else {
-            return Ok(());
-        };
-        ix.keys.reserve(device, total, held)?;
-        let Some(p) = &mut ix.pool else {
-            return Ok(());
-        };
-        p.gates.reserve(device, total, held)?;
-        p.pooled
-            .reserve(device, total.div_ceil(p.block), held / p.block)
-    }
-}
-
-/// The scratch of a batch.
+/// The scratch of a batch. After it comes a slot for each layer that runs
+/// twice, for what its own indexer chose: the second run reads it when
+/// later layers have chosen anew.
 mod slot {
     /// Before a norm: the query latent, or a position's row.
     pub const LOW: usize = 0;
@@ -412,29 +380,37 @@ pub(crate) struct LatentPass {
     start: usize,
     rms_eps: f32,
     heads: HeadCounts,
-    /// What the last layer with an indexer chose in `slot::KEPT`, `None`
-    /// while its tokens read every position.
-    chosen: Option<Blocks>,
+    /// What the last layer with an indexer chose, `None` while its tokens
+    /// read every position.
+    chosen: Option<Chosen>,
+    /// What each layer that runs twice read the first time.
+    first: Vec<Option<Chosen>>,
 }
 
 impl LatentPass {
-    /// For `layers`, which have passed [`check`]. Before the command buffer
-    /// is committed: it writes to buffers.
+    /// For `layers`, which have passed [`check`], those of `twice` running
+    /// twice. Before the command buffer is committed: it writes to buffers.
     pub(crate) fn begin<'m, 'a: 'm>(
         device: &Dev,
         layers: impl Iterator<Item = &'m LatentMetal<'a>>,
         (n, start): (usize, usize),
         rms_eps: f32,
+        twice: Range<usize>,
     ) -> Result<Self, MetalError> {
-        let (mut lens, mut heads) = ([1; slot::COUNT], HeadCounts::default());
+        let mut lens = vec![1; slot::COUNT + twice.len()];
+        let mut heads = HeadCounts::default();
         let mut log_position = None;
-        for a in layers {
+        for (il, a) in layers.enumerate() {
             let index_gain = a.indexer.as_ref().and_then(|ix| ix.gain);
             log_position = log_position.or(a.gain.or(index_gain).map(|g| g.log_position));
             let at = heads.add(a.n_head).ok_or(MetalError::Unsupported(
                 "layers that did not pass the check",
             ))?;
-            raise_lens(&mut lens, a, slot::HEADS[at], n, start);
+            let kept = match twice.contains(&il) {
+                true => slot::COUNT + il - twice.start,
+                false => slot::KEPT,
+            };
+            raise_lens(&mut lens, a, (slot::HEADS[at], kept), n, start);
         }
         if log_position.is_some() {
             raise(&mut lens, slot::LOG_POS, n);
@@ -446,6 +422,7 @@ impl LatentPass {
             rms_eps,
             heads,
             chosen: None,
+            first: vec![None; twice.len()],
         };
         for (at, &heads) in heads.0.iter().enumerate().filter(|(_, &h)| h > 0) {
             pass.head_slots(at).write(n, heads);
@@ -635,15 +612,15 @@ impl LatentPass {
         Ok(ROW)
     }
 
-    /// One layer: `x`, `[n][n_embd]`, through `a` into `out`, its rows
-    /// added to `store`. `source` is the store of the layer that
-    /// `a.rows_from` names, or `store` itself.
+    /// One run of a layer: `x`, `[n][n_embd]`, through `a` into `out`. A
+    /// second one reads, under one softmax, its own rows through a window
+    /// and those of the first by what the first chose.
     pub(crate) fn encode(
         &mut self,
         enc: &mut Enc,
         dev: &Dev,
         a: &LatentMetal<'_>,
-        [store, source]: [&LatentStore; 2],
+        run: LayerRun<'_>,
         x: &Buffer,
         out: &Buffer,
     ) -> Result<(), MetalError> {
@@ -663,23 +640,32 @@ impl LatentPass {
             self.gain(enc, dev, gain, q, a.row())?;
         }
         if let Some(make) = &a.rows {
-            let Some(held) = &store.rows else {
+            let Some(held) = &run.own.rows else {
                 return Err(other);
             };
             let rows = self.rows(enc, dev, a, make, x)?;
             let encoder = enc.span("mla_store")?;
             store_rows(encoder, dev, self.buf(rows), held, self.start, n)?;
         }
-        let Some(held) = &source.rows else {
+        // `own` has rows only where the layer makes some: one that reads an
+        // earlier layer's has none.
+        let Some(source) = &run.source.rows else {
             return Err(other);
         };
-        if let Some(ix) = &a.indexer {
-            let Some(keys) = &store.index else {
+        let again = matches!(run.twice, Some(Twice::Again { .. }));
+        if let Some(ix) = a.indexer.as_ref().filter(|_| !again) {
+            let Some(keys) = &run.own.index else {
                 return Err(other);
             };
-            self.chosen = self
-                .index(enc, dev, ix, keys, x, has_latent)?
-                .then(|| ix.blocks());
+            let to = match run.twice {
+                Some(Twice::First { place }) => slot::COUNT + place,
+                _ => slot::KEPT,
+            };
+            let chose = self.index(enc, dev, ix, (keys, to), x, has_latent)?;
+            self.chosen = chose.then(|| (ix.blocks(), to));
+        }
+        if let Some(Twice::First { place }) = run.twice {
+            self.first[place] = self.chosen;
         }
 
         let (w, latent) = (a.row(), a.latent);
@@ -688,17 +674,38 @@ impl LatentPass {
         // row's width.
         let kq_scale = a.score_gain / (a.k_head_dim as f32).sqrt();
         let score = Score::scaled(kq_scale, None).with_values(latent as u32);
-        let mask = AttnMask {
-            window: a.window.map_or(0, |w| w as u32),
-            blocks: self
-                .chosen
-                .filter(|_| a.window.is_none())
-                .map(|b| KeptBlocks {
-                    ids: self.buf(slot::KEPT),
-                    kept: b.kept as u32,
-                    block: b.block as u32,
-                }),
-            ..AttnMask::default()
+        let (held, mask) = match run.twice {
+            Some(Twice::Again { place, window }) => {
+                let Some(own) = &run.own.rows else {
+                    return Err(other);
+                };
+                let kept = self.first[place].map(|(b, at)| (self.buf(at), b.kept as u32));
+                let more = MoreRows {
+                    rows: &source.buf,
+                    kept,
+                    ratio: 1,
+                    start: self.start as u32,
+                };
+                let mask = AttnMask {
+                    window: window as u32,
+                    more: Some(more),
+                    ..AttnMask::default()
+                };
+                (own, mask)
+            }
+            _ => {
+                let chosen = self.chosen.filter(|_| a.window.is_none());
+                let mask = AttnMask {
+                    window: a.window.map_or(0, |w| w as u32),
+                    blocks: chosen.map(|(b, at)| KeptBlocks {
+                        ids: self.buf(at),
+                        kept: b.kept as u32,
+                        block: b.block as u32,
+                    }),
+                    ..AttnMask::default()
+                };
+                (source, mask)
+            }
         };
         encode_gqa_prefill(
             encoder,
@@ -760,13 +767,13 @@ impl LatentPass {
 
     /// Stores the tokens' keys, and with a pool their gates and the keys of
     /// the blocks they finish. `true` when a token has more finished keys
-    /// than it keeps, and `KEPT` then holds its choice.
+    /// than it keeps, and slot `to` then holds its choice.
     fn index(
         &self,
         enc: &mut Enc,
         dev: &Dev,
         ix: &IndexerMetal<'_>,
-        store: &IndexStore,
+        (store, to): (&IndexStore, usize),
         x: &Buffer,
         has_latent: bool,
     ) -> Result<bool, MetalError> {
@@ -800,7 +807,7 @@ impl LatentPass {
                 if finished > had {
                     let ape = resident_f32_shared(dev, p.ape)?;
                     let from = [&*store.keys.buf, &*held.gates.buf, &*ape.buffer].map(At::of);
-                    let (to, new) = (buf(slot::POOLED), finished - had);
+                    let (pooled, new) = (buf(slot::POOLED), finished - had);
                     let pool = Pool {
                         first: had,
                         blocks: new,
@@ -810,8 +817,8 @@ impl LatentPass {
                         base: 0,
                         half: true,
                     };
-                    encode_pool(encoder, dev, from, At::of(to), pool)?;
-                    store_rows(encoder, dev, to, &held.pooled, had, new)?;
+                    encode_pool(encoder, dev, from, At::of(pooled), pool)?;
+                    store_rows(encoder, dev, pooled, &held.pooled, had, new)?;
                 }
                 &held.pooled
             }
@@ -852,7 +859,7 @@ impl LatentPass {
             At::of(query),
             At::of(&scored.buf),
             At::of(buf(slot::SCORES)),
-            At::of(buf(slot::KEPT)),
+            At::of(buf(to)),
             score_stride(finished),
             n,
             start,
@@ -863,11 +870,12 @@ impl LatentPass {
     }
 }
 
-/// Raises the scratch to what `a` takes for `n` tokens after `start`.
+/// Raises the scratch to what `a` takes for `n` tokens after `start`, its
+/// indexer's choice in slot `kept`.
 fn raise_lens(
-    lens: &mut [usize; slot::COUNT],
+    lens: &mut [usize],
     a: &LatentMetal<'_>,
-    [ids, tiles, lists]: [usize; 3],
+    ([ids, tiles, lists], kept): ([usize; 3], usize),
     n: usize,
     start: usize,
 ) {
@@ -918,6 +926,6 @@ fn raise_lens(
         }
         raise(lens, slot::WEIGHTS, n * b.heads);
         raise(lens, slot::SCORES, n * score_stride(finished));
-        raise(lens, slot::KEPT, n * b.kept);
+        raise(lens, kept, n * b.kept);
     }
 }

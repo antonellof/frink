@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use frink_core::attention::{
-    causal_latent_attention, causal_latent_attention_tiled, AttnGraph, LatentRows, Score,
+    causal_latent_attention, causal_latent_attention_tiled, takes_tiled, AttnGraph, LatentRows,
+    Score,
 };
 use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::matmul::rms_norm;
@@ -79,11 +80,48 @@ pub struct LatentAttn {
     pub indexer: Option<Indexer>,
 }
 
+/// The positions each token of a batch reads, shared by the layers that
+/// read alike.
+pub type Choice = Arc<Vec<Vec<usize>>>;
+
+/// Whose rows a layer reads.
+pub enum Reads<'a> {
+    /// Those it stores.
+    Own,
+    /// Those of the layer that `shape.rows_from` names.
+    Of(&'a LayerCache),
+    /// On a layer's second pass, under one softmax: what it stored on its
+    /// `first`, as chosen then, and the last `window` it stores now. A
+    /// position in both counts twice, with a row of each.
+    Again {
+        first: &'a LayerCache,
+        window: usize,
+    },
+}
+
 /// One layer's rows and index keys.
 pub struct LayerCache {
     latent: KvBuf,
     /// On a layer with an indexer.
     index: Option<IndexKeys>,
+}
+
+impl LayerCache {
+    /// Of a layer that chooses nothing.
+    pub fn rows_only(dtype: KvDtype) -> Self {
+        Self {
+            latent: KvBuf::new(dtype),
+            index: None,
+        }
+    }
+}
+
+/// The last `window` positions up to each of the `n` from `start` on.
+fn in_window(window: usize, start: usize, n: usize) -> Vec<Vec<usize>> {
+    let tokens = start..start + n;
+    tokens
+        .map(|p| ((p + 1).saturating_sub(window)..=p).collect())
+        .collect()
 }
 
 /// The tokens at `start..start + n`, `x` their normed inputs.
@@ -164,6 +202,71 @@ fn attend(
         .collect()
 }
 
+/// ggml's `n_kv` is a multiple of it (`llama_kv_cache::get_n_kv`).
+const CELLS: usize = 256;
+
+/// [`attend`] over two stores at once: the rows of the `first` that a token
+/// keeps, then those of the `second`.
+///
+/// ggml joins the caches, each as long as its `n_kv`, and masks (`:541-552`).
+/// Its one-query flash kernel passes over a masked row, so there the rows
+/// read are all that is put side by side. The others sum in tiles and lanes
+/// that a row's place decides, and get the join, without the blocks of the
+/// second store that no token of the batch reads.
+fn attend_both(
+    q: &[f32],
+    [first, second]: [(&KvBuf, &[Vec<usize>]); 2],
+    of: LatentRows,
+    score: Score,
+    start: usize,
+    graph: AttnGraph,
+) -> Vec<f32> {
+    let (n, w) = (first.1.len(), of.width);
+    let heads = q.len() / n;
+    let tokens = || q.chunks_exact(heads).zip(first.1.iter().zip(second.1));
+    let tiled = graph == AttnGraph::Flash && takes_tiled(n, of.value);
+    if graph == AttnGraph::Flash && !tiled {
+        let one = |(q, (kept, near)): (&[f32], (&Vec<usize>, &Vec<usize>))| {
+            let mut rows = KvBuf::with_capacity(first.0.dtype(), (kept.len() + near.len()) * w);
+            for (store, kept) in [(first.0, kept), (second.0, near)] {
+                for &p in kept {
+                    rows.extend_from_rows(store.view().slice(p * w..(p + 1) * w));
+                }
+            }
+            let mask = vec![0.0; kept.len() + near.len()];
+            causal_latent_attention(q, rows.view(), of, score, &mask, graph)
+        };
+        return tokens().flat_map(one).collect();
+    }
+    let total = start + n;
+    let split = total.next_multiple_of(CELLS);
+    let near_from = second.1[0][0] / CELLS * CELLS;
+    let n_kv = split + (total - near_from).next_multiple_of(CELLS);
+    let mut rows = KvBuf::with_capacity(first.0.dtype(), n_kv * w);
+    rows.extend_from_rows(first.0.view().slice(0..total * w));
+    rows.extend_zeros((split - total) * w);
+    rows.extend_from_rows(second.0.view().slice(near_from * w..total * w));
+    rows.extend_zeros(n_kv * w - rows.len());
+    let cells = |kept: &[usize], near: &[usize]| {
+        let near = near.iter().map(|p| split + p - near_from);
+        kept.iter().copied().chain(near).collect::<Vec<_>>()
+    };
+    if tiled {
+        let mut held = vec![false; n * n_kv];
+        for (row, (_, (kept, near))) in held.chunks_exact_mut(n_kv).zip(tokens()) {
+            cells(kept, near).iter().for_each(|&c| row[c] = true);
+        }
+        let latents = || rows.view().to_f32_cow_read_as(KvDtype::F16).into_owned();
+        let out = causal_latent_attention_tiled(q, latents, of, heads / w, start, score, || held);
+        return out.expect("a batch the tiled kernel takes");
+    }
+    let one = |(q, (kept, near)): (&[f32], (&Vec<usize>, &Vec<usize>))| {
+        let mask = mask(&cells(kept, near), n_kv);
+        causal_latent_attention(q, rows.view(), of, score, &mask, graph)
+    };
+    tokens().flat_map(one).collect()
+}
+
 impl LatentAttn {
     pub fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
         let mut m = vec![(&self.q, "attn_q"), (&self.wo, "attn_output")];
@@ -237,13 +340,13 @@ impl LatentAttn {
 
     /// `kept` holds the positions each token of the batch reads: written
     /// here by a layer with an indexer, read by one without, and left alone
-    /// by one with a window. `source` is the cache of the layer that
-    /// `shape.rows_from` names.
+    /// by one with a window. On a second pass it holds what the first read,
+    /// and no indexer runs.
     pub fn forward(
         &self,
         cache: &mut LayerCache,
-        source: Option<&LayerCache>,
-        kept: &mut Vec<Vec<usize>>,
+        reads: Reads<'_>,
+        kept: &mut Choice,
         Batch { x, n, start, graph }: Batch<'_>,
     ) -> Vec<f32> {
         let LatentShape {
@@ -260,8 +363,9 @@ impl LatentAttn {
             rows.flat_map(|r| rms_norm(r, &q.norm, rms_eps)).collect()
         });
         let qr = latent.as_deref().unwrap_or(x);
+        // A second pass has no keys.
         if let (Some(ix), Some(keys)) = (&self.indexer, &mut cache.index) {
-            *kept = ix.select(keys, x, qr, n, start);
+            *kept = Arc::new(ix.select(keys, x, qr, n, start));
         }
         let q = self.queries(qr, n, start);
         let of = self.row();
@@ -282,8 +386,6 @@ impl LatentAttn {
             }
             cache.latent.extend_from_f32(&made);
         }
-        let latent = &source.unwrap_or(cache).latent;
-
         // The two parts of a rotated head are joined token by token, so the
         // plain graph's product meets the tokens of a head apart.
         let read_with = match rope {
@@ -291,14 +393,22 @@ impl LatentAttn {
             _ => graph,
         };
         let score = Score::scaled(kq_scale, None);
-        let in_window = window.map(|w| {
-            let tokens = start..start + n;
-            tokens
-                .map(|p| ((p + 1).saturating_sub(w)..=p).collect())
-                .collect::<Vec<_>>()
-        });
-        let kept = in_window.as_ref().unwrap_or(kept);
-        let out = attend(&q, latent, of, score, kept, start, read_with);
+        let out = match reads {
+            Reads::Again { first, window } => {
+                let near = in_window(window, start, n);
+                let stores = [(&first.latent, &***kept), (&cache.latent, &*near)];
+                attend_both(&q, stores, of, score, start, read_with)
+            }
+            Reads::Own | Reads::Of(_) => {
+                let source = match reads {
+                    Reads::Of(source) => source,
+                    _ => cache,
+                };
+                let near = window.map(|w| in_window(w, start, n));
+                let kept = near.as_ref().unwrap_or(kept);
+                attend(&q, &source.latent, of, score, kept, start, read_with)
+            }
+        };
         // Flash attention leaves the heads of a token together, the plain
         // graph the tokens of a head.
         let packed = graph != AttnGraph::Flash;

@@ -12,14 +12,17 @@
 //! The host dequantizes the tokens' embedding rows, uploaded before the
 //! command buffer is committed. Nothing else crosses but the logits.
 
+mod looped;
 mod run;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use crate::latent_attn::{LatentMetal, LatentStore};
 
+pub use looped::{LoopGateMetal, LoopMetal};
 pub use run::MlaDsaRun;
 
 pub struct LayerMetal<'a> {
@@ -38,11 +41,18 @@ pub struct MlaDsaMetal<'a> {
     pub output: MulMmSgLaunch<'a>,
     /// `final_logit_softcapping`.
     pub logit_cap: Option<f32>,
+    /// The layers that run twice, where some do.
+    pub looped: Option<LoopMetal<'a>>,
 }
 
 impl MlaDsaMetal<'_> {
     fn latent_layers(&self) -> impl Iterator<Item = &LatentMetal<'_>> {
         self.layers.iter().map(|l| &l.attn)
+    }
+
+    /// The layers of the second pass.
+    fn second_pass(&self) -> Range<usize> {
+        self.looped.as_ref().map_or(0..0, |l| l.layers.clone())
     }
 
     /// Whether every width agrees with every other and with what the
@@ -60,6 +70,11 @@ impl MlaDsaMetal<'_> {
             ok(normed, "a layer's norms")?;
             ok(l.ffn.fits(d), "the feed-forward's shape")?;
         }
+        if let Some(l) = &self.looped {
+            let range = !l.layers.is_empty() && l.layers.end <= self.layers.len();
+            let rows = self.latent_layers().all(LatentMetal::fits_a_loop);
+            ok(range && rows && l.fits(d), "the layers that run twice")?;
+        }
         ok(
             self.output_norm.len() == d && cols_of(&self.output) == d,
             "the output's widths",
@@ -70,6 +85,7 @@ impl MlaDsaMetal<'_> {
 /// One sequence's state on the device.
 pub struct MlaDsaDevice {
     n_past: usize,
+    /// A layer each, then one for each second pass.
     layers: Vec<LatentStore>,
 }
 
@@ -85,7 +101,9 @@ impl MlaDsaDevice {
     /// [`MlaDsaMetal::check`].
     pub fn new(model: &MlaDsaMetal<'_>) -> Result<Self, MetalError> {
         let device = &shared_metal()?.device;
-        let layers = model.latent_layers().map(|a| LatentStore::new(device, a));
+        let first = model.latent_layers().map(|a| LatentStore::new(device, a));
+        let again = model.layers[model.second_pass()].iter();
+        let layers = first.chain(again.map(|l| LatentStore::rows_only(device, &l.attn)));
         Ok(Self {
             n_past: 0,
             layers: layers.collect::<Result<_, _>>()?,

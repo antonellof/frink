@@ -44,8 +44,9 @@ pub fn causal_latent_attention(
 
 /// [`causal_latent_attention`] for a batch as wide as ggml's tiled kernel
 /// takes, `None` for a narrower one or a V it does not. `latents` are the
-/// f16 store widened, `held[b * (start + n) + r]` whether token `b` of the
-/// `n` from position `start` on reads row `r`.
+/// f16 store widened. `held` is a mask row for each of the `n` tokens from
+/// position `start` on: a cell a position up to the last of them, or where
+/// more rows follow those, a cell a row.
 pub fn causal_latent_attention_tiled(
     q: &[f32],
     latents: impl FnOnce() -> Vec<f32>,
@@ -60,9 +61,12 @@ pub fn causal_latent_attention_tiled(
         return None;
     }
     let (latents, held) = (latents(), held());
-    let visible = Visible::Chosen {
-        kv_prefix: start,
-        held: &held,
+    let visible = match held.len() / n {
+        n_kv if n_kv == start + n => Visible::Chosen {
+            kv_prefix: start,
+            held: &held,
+        },
+        n_kv => Visible::Cells { n_kv, held: &held },
     };
     let v = (of.value, of.width);
     Some(tiled(

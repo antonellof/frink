@@ -1,11 +1,11 @@
-//! GLM-5.2, DeepSeek-V3.2, dots3-note and Mistral Large 4 whole on Metal
+//! GLM-5.2, GLM-5.4, DeepSeek-V3.2, dots3-note and Mistral Large 4 whole on Metal
 //! (`frink_metal::mla_dsa`), held to libllama's own Metal build at the pin over
 //! the same files: `-ngl 99`, its f16 cache and flash attention
 //! (`fixtures/decode_steps/*_metal*.txt`, `tools/oracle/goldens.tsv`).
 //! There the attention and the indexer ran on the CPU: ggml-metal has no
 //! kernel for rows and keys as narrow as these files'. Frink's run on the
 //! GPU, so this holds them to ggml's CPU ones (`docs/plans/mla-dsa.md`).
-//! In `mistral_large4_wide` alone they ran on the GPU in libllama too.
+//! In `mistral_large4_wide` and `glm_loop` they ran on the GPU in libllama too.
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
 //! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,
@@ -19,7 +19,7 @@
 mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
-use common::engine_golden::{cut, greedy, read_golden, worst_rows, STEPS};
+use common::engine_golden::{cut, greedy, greedy_of, read_golden, worst_rows, STEPS};
 use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::attention::FlashAttn;
 use frink_core::kv_store::KvDtype;
@@ -41,7 +41,7 @@ fn load(name: &str) -> MlaDsaEngine {
 /// llama.cpp's tokens and, within `tol`, its logits.
 fn check(engine: &MlaDsaEngine, golden: &str, batches: &[usize], tol: f32) {
     let g = read_golden(golden);
-    let rows = greedy(engine, &g.prompt, batches, STEPS);
+    let rows = greedy_of(golden, engine, &g.prompt, batches, STEPS);
     let worst = worst_rows(&rows, &g.logits);
     let what = format!("{golden} in {} batches from {}", batches.len(), batches[0]);
     eprintln!("{what}: worst |delta logit| {worst:e}");
@@ -51,6 +51,17 @@ fn check(engine: &MlaDsaEngine, golden: &str, batches: &[usize], tol: f32) {
 }
 
 const TOL: f32 = 1e-3;
+
+/// [`TOL`], but no closer than twice what one last bit of the weights moves
+/// libllama's own answer (`tools/oracle/prompt_margin.py`): 3.4e-3 on this
+/// golden. Frink is 6.2e-4 from it on an M5 Max and 3.4e-3 on GitHub's
+/// virtual M1.
+fn tol_of(golden: &str) -> f32 {
+    match golden {
+        "glm_loop_metal_long" => 6.8e-3,
+        _ => TOL,
+    }
+}
 
 #[test]
 #[ignore = "needs Metal"]
@@ -62,6 +73,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         "deepseek32_plain",
         "dots3note",
         "mistral_large4",
+        "glm_loop",
     ] {
         let engine = load(name);
         assert_eq!(engine.device_refusal(), None);
@@ -70,7 +82,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         let golden = format!("{name}_metal_long");
         let long = read_golden(&golden).prompt;
         for rows in [1, 7, 8] {
-            check(&engine, &golden, &cut(&long, rows), TOL);
+            check(&engine, &golden, &cut(&long, rows), tol_of(&golden));
         }
     }
 }

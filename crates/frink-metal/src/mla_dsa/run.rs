@@ -13,13 +13,14 @@ use objc2_metal::{
     MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
 };
 
+use super::looped::{self, encode_loop_gate};
 use super::{MlaDsaDevice, MlaDsaMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
 use crate::elem::{encode_softcap, encode_vec_add};
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
-use crate::latent_attn::LatentPass;
+use crate::latent_attn::{LatentPass, LayerRun, Twice};
 use crate::scratch_pool::Scratch;
 
 /// One batch in flight. See the module docs.
@@ -33,6 +34,8 @@ pub struct MlaDsaRun<'d, 'a> {
     sc: Scratch,
     /// The logits.
     out: Scratch,
+    /// A pass over the layers that run twice, by `looped::slot`.
+    pass: Option<Scratch>,
     n: usize,
     latents: LatentPass,
     want_logits: bool,
@@ -50,7 +53,10 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     ) -> Result<Self, MetalError> {
         let d = model.n_embd;
         let n = rows.len() / d;
-        if n == 0 || rows.len() != n * d || dev.layers.len() != model.layers.len() {
+        if n == 0
+            || rows.len() != n * d
+            || dev.layers.len() != model.layers.len() + model.second_pass().len()
+        {
             return Err(MetalError::Unsupported("a batch of another shape"));
         }
         dev.reserve(n)?;
@@ -65,8 +71,11 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let sc = take(&lens)?;
         let out = take(&[if want_logits { model.output.rows } else { 1 }])?;
         sc.write(slot::H, rows).ok_or(MetalError::CommandFailed)?;
-        let batch = (n, dev.n_past);
-        let latents = LatentPass::begin(&device, model.latent_layers(), batch, model.rms_eps)?;
+        let pass = model.looped.as_ref().map(|_| take(&[n, n * d]));
+        let pass = pass.transpose()?;
+        let (batch, twice) = ((n, dev.n_past), model.second_pass());
+        let layers = model.latent_layers();
+        let latents = LatentPass::begin(&device, layers, batch, model.rms_eps, twice)?;
         let cmd = shared
             .queue
             .commandBuffer()
@@ -75,7 +84,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             encoder: cmd
                 .computeCommandEncoder()
                 .ok_or(MetalError::CommandFailed)?,
-            spans: crate::kernel_timing::SpanClock::begin(&device, 48 * (model.layers.len() + 1)),
+            spans: crate::kernel_timing::SpanClock::begin(&device, 48 * (dev.layers.len() + 1)),
             cmd,
             residual_scale: None,
         };
@@ -87,6 +96,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             ended: false,
             sc,
             out,
+            pass,
             n,
             latents,
             want_logits,
@@ -104,6 +114,15 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     /// `rows` rows of the residual from row `first` on, normed by `gamma`
     /// into `slot::XN`.
     fn norm(&mut self, gamma: &Arc<[f32]>, first: usize, rows: usize) -> Result<(), MetalError> {
+        self.norm_by((gamma, self.model.rms_eps), first, rows)
+    }
+
+    fn norm_by(
+        &mut self,
+        (gamma, eps): (&Arc<[f32]>, f32),
+        first: usize,
+        rows: usize,
+    ) -> Result<(), MetalError> {
         let weight = resident_f32_shared(&self.device, gamma)?;
         let d = self.model.n_embd;
         let encoder = self.enc.span("mla_norm")?;
@@ -120,7 +139,6 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             }
         };
         let (d, rows) = (d as u32, rows as u32);
-        let eps = self.model.rms_eps;
         let dev = &self.device;
         crate::norm::encode_rms_norm_batch(encoder, dev, from, &weight.buffer, xn, d, rows, eps)
     }
@@ -133,16 +151,73 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         encode_vec_add(encoder, &self.device, h, out, elems)
     }
 
-    /// Layer `il`'s attention.
-    pub fn mixer(&mut self, il: usize) {
+    /// The start of pass `i` over the layers that run twice: its gate, and
+    /// what it begins with.
+    pub fn begin_pass(&mut self, i: usize) {
+        self.guarded(|run| {
+            let (model, n, d) = (run.model, run.n, run.model.n_embd);
+            let Some(l) = &model.looped else {
+                return Ok(());
+            };
+            run.norm_by((l.ones, l.eps), 0, n)?;
+            let Some(pass) = &run.pass else {
+                return Ok(());
+            };
+            let encoder = run.enc.span("mla_loop_begin")?;
+            let (xn, gate) = (run.sc.buf(slot::XN), pass.buf(looped::slot::GATE));
+            encode_gemm(encoder, &run.device, &l.gates[i].w, xn, gate, n)?;
+            let from = (At::of(run.sc.buf(slot::H)), d);
+            let to = (At::of(pass.buf(looped::slot::BEGAN)), d);
+            encode_copy_cols(encoder, &run.device, from, to, d, n)
+        });
+    }
+
+    /// The end of pass `i`.
+    pub fn end_pass(&mut self, i: usize) {
+        self.guarded(|run| {
+            let (Some(l), Some(pass)) = (&run.model.looped, &run.pass) else {
+                return Ok(());
+            };
+            let bufs = [
+                run.sc.buf(slot::H),
+                pass.buf(looped::slot::BEGAN),
+                pass.buf(looped::slot::GATE),
+            ];
+            let shape = (run.n, run.model.n_embd);
+            let encoder = run.enc.span("mla_loop_end")?;
+            encode_loop_gate(
+                encoder,
+                &run.device,
+                bufs.map(At::of),
+                l.gates[i].bias,
+                shape,
+            )
+        });
+    }
+
+    /// Layer `il`'s attention, `again` its place among the layers that run
+    /// twice when this is its second.
+    pub fn mixer(&mut self, il: usize, again: Option<usize>) {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
             run.norm(layer.attn_norm, 0, run.n)?;
+            let (range, count) = (run.model.second_pass(), run.model.layers.len());
+            let window = run.model.looped.as_ref().map_or(0, |l| l.window);
             let from = layer.attn.rows_from.unwrap_or(il);
-            let stores = [il, from].map(|il| &run.dev.layers[il]);
+            let own = again.map_or(il, |place| count + place);
+            let runs = LayerRun {
+                own: &run.dev.layers[own],
+                source: &run.dev.layers[from],
+                twice: match again {
+                    Some(place) => Some(Twice::Again { place, window }),
+                    None => range.contains(&il).then(|| Twice::First {
+                        place: il - range.start,
+                    }),
+                },
+            };
             let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
             let (enc, dev) = (&mut run.enc, &run.device);
-            run.latents.encode(enc, dev, &layer.attn, stores, x, out)?;
+            run.latents.encode(enc, dev, &layer.attn, runs, x, out)?;
             run.add()
         });
     }

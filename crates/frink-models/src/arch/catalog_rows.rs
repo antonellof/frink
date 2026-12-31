@@ -138,9 +138,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "glm-loop",
-        "GLM-5.4: `glm-dsa` running a range of its layers twice (src/models/glm-dsa.cpp:75-90, \
-         351-460), the second visit with its own cache, a sliding window over the first \
-         visit's indexer choice and a learned gate at each end of the loop",
+        "runs on frink_models::mla_dsa (latent attention with an indexer), not on the generic GQA \
+         Decoder",
     ),
     ArchProfile::dedicated(
         "quark",

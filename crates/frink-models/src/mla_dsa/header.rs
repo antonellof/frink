@@ -359,6 +359,7 @@ impl Family {
             n_expert_shared,
             routing,
             bias_optional: self.bias_optional,
+            looped: None,
         })
     }
 }

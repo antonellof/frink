@@ -278,6 +278,7 @@ async fn a_gguf_of_indexed_latent_attention_is_served_with_the_engines_own_token
         ("deepseek32", "DeepSeek-V3.2"),
         ("dots3note", "dots3-note"),
         ("mistral_large4", "Mistral Large 4"),
+        ("glm_loop", "GLM-5.4"),
     ] {
         serves_indexed_latent_attention(name, family).await;
     }
