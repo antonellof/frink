@@ -21,6 +21,10 @@ use crate::tensor::Tensor;
 mod batch_out;
 pub mod gpu_backend;
 mod host_pin;
+#[cfg(feature = "metal")]
+mod plain_metal;
+#[cfg(test)]
+mod plain_tests;
 pub use host_pin::{host_backend_pinned, pin_host_backend, HostScope};
 #[cfg(test)]
 mod bf16_tests;
@@ -1617,6 +1621,11 @@ impl WeightMatrix {
                 if let Some(out) = self.apply_gpu(x) {
                     return out;
                 }
+                // One row is an f32 product in ggml-metal, of a BF16
+                // matrix too (`plain_metal`).
+                if matches!(self, WeightMatrix::Bf16(_)) {
+                    return self.apply_cpu_f32(x);
+                }
             }
         }
         // The third backend's gate. Without it the Vulkan seam was
@@ -2082,6 +2091,8 @@ impl WeightMatrix {
             WeightMatrix::Scaled { base, scale } => {
                 scaled::scale_owned(base.apply_cpu_f32(x), *scale)
             }
+            // Only ggml's CPU rounds a BF16 matrix's activation.
+            WeightMatrix::Bf16(t) => Self::product_by_cell(t, x, 1, crate::ggml_f32::vec_dot),
             // These round nothing.
             _ => self.apply_cpu(x),
         }
@@ -2640,10 +2651,16 @@ impl WeightMatrix {
                 }
                 return out;
             } else if metal_dense_enabled() {
+                // A routed product follows `mul_mat_id`'s rule instead,
+                // and its plain experts were answered before this.
+                if !routed {
+                    if let Some(out) = self.plain_metal_batch(x_batch, batch_size) {
+                        return out;
+                    }
+                }
                 // Metal is on but this matrix has no Metal kernel at
                 // all, so the whole GEMM runs on the CPU. For a
-                // quantized weight that is the IQ4_XS shape exactly; for
-                // an F32 one it is the documented host GEMM.
+                // quantized weight that is the IQ4_XS shape exactly.
                 let look = crate::kernel_registry::Lookup::new(
                     crate::kernel_registry::Backend::Metal,
                     crate::kernel_registry::op::GEMM_PREFILL,
@@ -4198,8 +4215,8 @@ impl WeightMatrix {
         // over the batch, so it has one for exactly its matvec kinds.
         // `GEMM_FALLBACK` is what each of those decompositions is
         // actually called.
-        let (matvec, gemm, gemm_fallback) = {
-            let mut found = (false, false, "");
+        let (matvec, gemm, gemm_fallback, plain_gemm_cols) = {
+            let mut found = (false, false, "", None);
             macro_rules! caps_of {
                 ($b:ty) => {
                     if backend == <$b as BackendCaps>::ID {
@@ -4207,6 +4224,7 @@ impl WeightMatrix {
                             kind.is_some_and(|k| <$b as BackendCaps>::matvec_kernel(k).is_some()),
                             kind.is_some_and(<$b as BackendCaps>::gemm_supported),
                             <$b as BackendCaps>::GEMM_FALLBACK,
+                            <$b as BackendCaps>::PLAIN_GEMM_MIN_COLS,
                         );
                     }
                 };
@@ -4244,7 +4262,10 @@ impl WeightMatrix {
                     // here that a new variant would fall through.
                     (false, true, _) => Outcome::slow_path(gemm_fallback),
                     (false, false, Some(_)) => Outcome::slow_path(host_fallback::BATCH),
-                    (false, false, None) => Outcome::by_design(host_fallback::F32_GEMM),
+                    (false, false, None) => match plain_gemm_cols {
+                        Some(min) if self.f32_rows().is_some() && cols >= min => Outcome::Hit,
+                        _ => Outcome::by_design(host_fallback::F32_GEMM),
+                    },
                 },
             );
         }
