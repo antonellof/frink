@@ -23,16 +23,26 @@ fn f32_on_host(t: &Tensor, x: &[f32], batch: usize) -> Vec<f32> {
     crate::matmul::matmul_f32(&xt, t).data
 }
 
+/// A BF16 product as ggml's CPU computes it, every activation rounded
+/// to bf16.
+fn bf16_on_ggmls_cpu(t: &Tensor, x: &[f32], batch: usize) -> Vec<f32> {
+    let sgemm = crate::ggml_bf16::takes_sgemm(t.rows(), batch);
+    WeightMatrix::bf16_product(t, x, batch, sgemm)
+}
+
 /// A host pin holds a plain matrix on the host at a batch the GEMM would
-/// take, bit for bit, and keeps ggml's CPU rounding of a BF16 one.
+/// take, bit for bit, and a BF16 one keeps the rounding of ggml's CPU.
 #[test]
 fn a_host_scope_keeps_a_plain_batch_on_the_host() {
     let _host = HostScope::new();
-    let (t, x) = matrix_and_batch(32, 12);
-    let want = f32_on_host(&t, &x, 12);
-    assert_eq!(WeightMatrix::F32(t.clone()).apply_batch(&x, 12), want);
-    let bf16 = WeightMatrix::Bf16(t).apply_batch(&x, 12);
-    assert_ne!(bf16, want, "ggml's CPU rounds a BF16 matrix's activations");
+    for batch in [1, 2, 12] {
+        let (t, x) = matrix_and_batch(32, batch);
+        let want = f32_on_host(&t, &x, batch);
+        let rounded = bf16_on_ggmls_cpu(&t, &x, batch);
+        assert_ne!(rounded, want, "the rounding moves nothing here");
+        assert_eq!(WeightMatrix::F32(t.clone()).apply_batch(&x, batch), want);
+        assert_eq!(WeightMatrix::Bf16(t).apply_batch(&x, batch), rounded);
+    }
 }
 
 #[cfg(feature = "metal")]
@@ -96,6 +106,21 @@ mod on_metal {
         let want = f32_on_host(&t, &x, 1);
         let one = WeightMatrix::Bf16(t).apply(&x);
         assert!(worst(&one, &want) < 1e-5, "one row of a BF16 matrix");
+    }
+
+    /// One BF16 matrix on both devices: with Metal on nothing rounds its
+    /// activations in a short batch, and on the host ggml's CPU does.
+    #[test]
+    #[ignore = "needs Metal"]
+    fn a_bf16_batch_rounds_its_activations_on_the_host_alone() {
+        assert!(metal_dense_enabled());
+        for batch in [1, 2, 8] {
+            let (t, x) = matrix_and_batch(32, batch);
+            let m = WeightMatrix::Bf16(t.clone());
+            assert_eq!(m.apply_batch(&x, batch), f32_on_host(&t, &x, batch));
+            let _host = HostScope::new();
+            assert_eq!(m.apply_batch(&x, batch), bf16_on_ggmls_cpu(&t, &x, batch));
+        }
     }
 
     /// An expert's tokens follow `mul_mat_id`'s rule, which this product
