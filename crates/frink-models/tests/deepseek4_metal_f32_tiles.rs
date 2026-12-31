@@ -20,12 +20,13 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
     pin_backend(Backend::Metal);
     std::env::set_var("FRINK_CPU_INT_DOT", "0");
     frink_metal::tiles_as_f32();
-    for (name, golden, tol) in [
-        ("deepseek4", "deepseek4_metal_long", 1e-2),
-        ("deepseek4", "deepseek4_metal_aperiodic", 1e-2),
-        ("deepseek4_q8", "deepseek4_q8_metal_long", 1e-2),
-        ("deepseek4_q8", "deepseek4_q8_metal_aperiodic", 1e-2),
-        ("deepseek4_mxfp4", "deepseek4_mxfp4_metal_long", 1e-2),
+    for (name, golden) in [
+        ("deepseek4", "deepseek4_metal_long"),
+        ("deepseek4", "deepseek4_metal_aperiodic"),
+        ("deepseek4_q8", "deepseek4_q8_metal_long"),
+        ("deepseek4_q8", "deepseek4_q8_metal_aperiodic"),
+        ("deepseek4_mxfp4", "deepseek4_mxfp4_metal_long"),
+        ("deepseek4_mxfp4", "deepseek4_mxfp4_metal_aperiodic"),
     ] {
         let mut engine = common::deepseek4::load(name, None);
         engine.kv_dtype = KvDtype::F16;
@@ -38,6 +39,7 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
             eprintln!("{golden} in {batches:?}: worst |delta logit| {worst:e}");
             let tokens: Vec<usize> = rows.iter().map(|r| argmax(r)).collect();
             assert_eq!(tokens, g.tokens, "{golden} in {batches:?}");
+            let tol = common::deepseek4::metal_tol(golden);
             assert!(worst < tol, "{golden} in {batches:?}: {worst:e}");
         }
     }
@@ -48,11 +50,6 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
 /// them. The worst is 4.5e-3; libllama's own Metal, in ones against sevens,
 /// is up to 5.2e-3 from itself on the same prompts. With half tiles the
 /// median alone is 1.8e-2 to 2.6e-2.
-///
-/// The MXFP4 file's `aperiodic` golden is not held above: in one batch of
-/// 230 Frink keeps another block there (6.0e-2). That is a tie as far as can
-/// be told without a libllama that has f32 tiles: over 72 prompts of 230 the
-/// wide batch parts from sevens on 13, libllama's ones from its sevens on 14.
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_the_narrow_one_on_every_prompt() {

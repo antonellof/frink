@@ -209,13 +209,17 @@ const CAUSAL_LONG_GOLDEN: [f32; 32] = [
     0.38734183,
 ];
 
+/// On the CPU, whose goldens these are: unpinned, a Metal build ran part of
+/// each text on the GPU, and GitHub's was 4.4e-5 off (#1161).
 fn load(name: &str) -> EmbeddingModel {
+    common::pin_backend(common::Backend::Cpu);
     EmbeddingModel::from_gguf_path(graph_fixture_path(name))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn assert_matches(name: &str, text: &str, golden: &[f32]) {
     let ours = load(name).embed(text, false).expect("embeds");
+    assert_eq!(ours.len(), golden.len(), "{name}");
     let worst = worst_vs(&ours, golden);
     println!(
         "{name}, {} letters: max |delta| {worst:.3e}",

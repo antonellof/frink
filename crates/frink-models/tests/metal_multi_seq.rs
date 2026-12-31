@@ -28,6 +28,19 @@ use stored_q8_0::stored_as_q8_0;
 /// Both sides run on the device, so this is its launches' own spread: one
 /// row against a few, at every KV type.
 const TOL: f32 = 5e-3;
+/// [`TOL`] over a q4_0 store, where a last bit can move a stored value a
+/// whole step. On 60 copies of `llama_longrope_no_orig` with every f32
+/// weight a last bit up or down, that puts the two decodes 6.9e-3 apart, as
+/// the fixture itself is on GitHub's virtual M1. Twice that; f16 and q8_0
+/// stores do not jump.
+const Q4_0_TOL: f32 = 1.4e-2;
+
+fn tol() -> f32 {
+    match std::env::var("FRINK_CTK").as_deref() {
+        Ok("q4_0") => Q4_0_TOL,
+        _ => TOL,
+    }
+}
 /// Against one prefill of the whole sequence, whose matrix products are
 /// other kernels.
 const PREFILL_TOL: f32 = 2e-2;
@@ -109,7 +122,12 @@ fn batch_matches_alone(name: &str, d: &Decoder, steps: usize) -> bool {
         for (s, row) in rows.iter().enumerate() {
             let pos = prompt + s;
             let alone = d.forward_token(all[pos], pos, &mut caches);
-            assert_close(&format!("{name}: sequence {i}, step {s}"), row, &alone, TOL);
+            assert_close(
+                &format!("{name}: sequence {i}, step {s}"),
+                row,
+                &alone,
+                tol(),
+            );
         }
     }
     true
