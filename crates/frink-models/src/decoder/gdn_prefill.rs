@@ -820,6 +820,7 @@ mod tests {
                     layout: MetalRopeLayout::Neox,
                     rot_dim: Some(rot),
                     attn_factor: 1.0,
+                    yarn: None,
                 },
                 layer_rope: Some(LayerRope {
                     theta,
@@ -935,6 +936,7 @@ mod tests {
                 layout: MetalRopeLayout::Neox,
                 rot_dim: Some(rot),
                 attn_factor: 1.0,
+                yarn: None,
             },
             layer_rope: Some(LayerRope {
                 theta,

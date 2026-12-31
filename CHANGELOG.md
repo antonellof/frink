@@ -43,6 +43,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   another block on 4 of 24 prompts, and the logits were 5.9e-2 to 1.6 from llama.cpp's.
   It changes DeepSeek V3.2 and V4, dots3-note, GLM-5.2, GLM-5.3-Flash, Mistral Large 4
   and Qwen4-Exp on Metal, for files with such keys.
+- GLM-5.2, DeepSeek V3.2, dots3-note and Mistral Large 4 on Metal rotate the index queries
+  and keys by the matrix product llama.cpp uses there, whose rounding above 16 index heads
+  chose other positions, and mix YaRN into the angle as ggml-metal does (#1164). On 29
+  small files at real widths, 13 were more than 1e-2 from llama.cpp's Metal, and 6 are now.
 
 ## [0.94.0] - 2026-12-31
 

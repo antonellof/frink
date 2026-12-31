@@ -115,6 +115,7 @@ impl Qwen4expEngine {
                     layout: MetalRopeLayout::Neox,
                     rot_dim: Some(hp.rope.n_rot),
                     attn_factor: 1.0,
+                    yarn: None,
                 },
                 layer_rope: Some(LayerRope {
                     theta: hp.rope.theta,

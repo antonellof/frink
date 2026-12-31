@@ -5,6 +5,7 @@
 //! There the attention and the indexer ran on the CPU: ggml-metal has no
 //! kernel for rows and keys as narrow as these files'. Frink's run on the
 //! GPU, so this holds them to ggml's CPU ones (`docs/plans/mla-dsa.md`).
+//! In `mistral_large4_wide` alone they ran on the GPU in libllama too.
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
 //! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,
@@ -71,6 +72,25 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         for rows in [1, 7, 8] {
             check(&engine, &golden, &cut(&long, rows), TOL);
         }
+    }
+}
+
+/// Attention and indexer on the GPU in both engines. The index queries are
+/// rotated by ggml-metal's GEMM, whose rounding decides here: by a butterfly
+/// the logits are 2.8 off (#1164).
+#[test]
+#[ignore = "needs Metal"]
+fn wide_heads_are_ggml_metals() {
+    // Measured at 2.1e-3 in sevens; libllama's own ones and sevens are
+    // 2.4e-3 apart.
+    const WIDE_TOL: f32 = 5e-3;
+    let _alone = alone();
+    let engine = load("mistral_large4_wide");
+    assert_eq!(engine.device_refusal(), None);
+    let golden = "mistral_large4_wide_metal_long";
+    let long = read_golden(golden).prompt;
+    for rows in [1, 7, 8] {
+        check(&engine, golden, &cut(&long, rows), WIDE_TOL);
     }
 }
 

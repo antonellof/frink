@@ -385,6 +385,27 @@ fn encode_per_row(
     Ok(())
 }
 
+/// Encodes `rows` rows that ggml-metal multiplies `group` at a time: a
+/// product over a third dimension takes its kernel by the rows of one
+/// slice (`ne11`), not of all.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_in_groups(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    l: &MulMmSgLaunch<'_>,
+    w: &ResidentWeightBuffer,
+    x: &ProtocolObject<dyn MTLBuffer>,
+    out: &ProtocolObject<dyn MTLBuffer>,
+    rows: usize,
+    group: usize,
+) -> Result<(), MetalError> {
+    match mat_path(l, w.weight_offset, group) {
+        MatPath::Gemm => crate::gpu::encode_gemm_tiles(enc, device, l, w, x, out, rows),
+        MatPath::FewRow { rt } => encode_few_row(enc, device, l, w, x, out, rows, rt),
+        MatPath::PerRow => encode_per_row(enc, device, l, w, x, out, rows),
+    }
+}
+
 /// Encodes the batch through the kernel [`mat_path`] names, or answers
 /// `false` for the GEMM, which the caller encodes.
 #[allow(clippy::too_many_arguments)]

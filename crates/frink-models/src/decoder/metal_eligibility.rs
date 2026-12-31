@@ -625,6 +625,8 @@ impl Decoder {
                 .rope_dim
                 .filter(|rot| *rot < self.config.head_dim),
             attn_factor: self.config.rope_attn_factor,
+            // The config holds YaRN as divisors (#1164).
+            yarn: None,
         }
     }
 

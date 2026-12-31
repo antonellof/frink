@@ -428,10 +428,6 @@ pub(super) fn gqa_prefill_fa_vec_supported(head_dim: u32) -> bool {
     matches!(head_dim, 64 | 96 | 128 | 256 | 512)
 }
 
-/// llama `kernel_flash_attn_ext` dispatch: QN=8, C=64, NSG=4 (128 threads/TG).
-///
-/// `head_dim` must be 64, 128 or 256 — the three widths the MMA kernel is
-/// instantiated at.
 /// Binds a kernel's `ScoreArgs` at index 9.
 ///
 /// # Safety
@@ -452,6 +448,10 @@ pub(crate) unsafe fn bind_score(
     }
 }
 
+/// llama `kernel_flash_attn_ext` dispatch: QN=8, C=64, NSG=4 (128 threads/TG).
+///
+/// `head_dim` must be 64, 128 or 256 — the three widths the MMA kernel is
+/// instantiated at.
 #[allow(clippy::too_many_arguments)]
 fn encode_gqa_prefill_fa_ext(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
