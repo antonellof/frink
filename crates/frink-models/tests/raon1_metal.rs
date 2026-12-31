@@ -59,11 +59,12 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     }
 }
 
-/// Q8_0 projections and experts; libllama's own move is 3.3e-2 (12 seeds).
+/// Q8_0 projections and experts; libllama's own move is 6.1e-3 (64 seeds),
+/// and twice that is the limit.
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
-    check(&load("raon1_q8"), "raon1_q8_metal", 6, 3e-2);
+    check(&load("raon1_q8"), "raon1_q8_metal", 6, 1.2e-2);
 }
 
 /// Here libllama's own answers are up to 6.4e-2 apart on the first file and

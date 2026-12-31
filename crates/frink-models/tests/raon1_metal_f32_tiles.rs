@@ -41,9 +41,10 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
 
 /// 48 tokens in one batch against the same in sevens, for 40 prompts: the
 /// farthest of them and the middle one. On these prompts in sevens libllama
-/// itself moves by up to 9.6e-3, 1.2e-2 and 1.5e-2, and in the middle by
-/// 9.9e-4, 3.2e-3 and 3.3e-3, when the last bit of every F32 weight does (6
-/// seeds).
+/// itself moves by up to 9.6e-3 and 1.2e-2, and in the middle by 9.9e-4 and
+/// 3.2e-3, when the last bit of every F32 weight does (6 seeds). The Q8_0 file
+/// has 3.6e-3 in the middle and at most 2.0e-2 for 62 of 64 seeds; the other
+/// two move a prompt by 3.5e-1, which the limit does not follow.
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
