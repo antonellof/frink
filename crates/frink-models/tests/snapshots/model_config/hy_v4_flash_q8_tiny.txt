@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/hy_v4_flash_q8_tiny.gguf
+config: REFUSED: architecture 'hy_v4_flash' cannot use the generic Decoder: runs on frink_models::mla_dsa (Hy4 with layers that read a window beside layers with an indexer over blocks), not on the generic GQA Decoder. Missing: the Engram n-gram memory some files carry (src/models/hy-v4-flash.cpp:348-391,508-563)
