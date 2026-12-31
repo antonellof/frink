@@ -377,7 +377,7 @@ queries and keys to half. For another width libllama scores the positions on its
 Kimi K3.1's files have keys of 128, so that its Metal goldens are scored on the GPU.
 `block_score` (`frink_metal::block_index`) rounds the queries at that width too, for every
 graph that scores with `ggml_lightning_indexer`: with f32 queries `kimi_k31` was 5.6e-1
-off on the 230 tokens, over other kept positions, and is 3.3e-3 off with them rounded.
+off on 230 tokens, over other kept positions, and 3.3e-3 with them rounded.
 
 ## What refuses
 
