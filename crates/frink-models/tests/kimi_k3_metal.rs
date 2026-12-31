@@ -93,10 +93,33 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
 #[ignore = "needs Metal"]
 fn a_quantized_prompt_in_one_batch_has_llama_cpps_own_tokens() {
     let golden = match frink_metal::gemm_on_tensor_units() {
+        // No bfloat, no GEMM of a BF16 matrix: 12 rows are the f32 of 8.
+        _ if !frink_metal::has_bfloat() => {
+            return check(
+                &load("kimi_k3_mxfp4"),
+                "kimi_k3_mxfp4_metal_eights",
+                12,
+                9.3e-2,
+            );
+        }
         true => "kimi_k3_mxfp4_metal_wide",
         false => "kimi_k3_mxfp4_metal_wide_simd",
     };
     check(&load("kimi_k3_mxfp4"), golden, 12, f32::INFINITY);
+}
+
+/// The same prompt eight rows at a time, where ggml-metal multiplies in f32 on
+/// every GPU: the logits are held too. The last bit of every f32 weight moves
+/// libllama's Metal by 4.7e-2 here (12 seeds), and twice that is the limit.
+#[test]
+#[ignore = "needs Metal"]
+fn a_quantized_prompt_in_eights_is_llama_cpps_own_metal() {
+    check(
+        &load("kimi_k3_mxfp4"),
+        "kimi_k3_mxfp4_metal_eights",
+        8,
+        9.3e-2,
+    );
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

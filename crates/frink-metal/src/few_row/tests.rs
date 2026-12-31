@@ -4,6 +4,7 @@
 use super::*;
 use crate::gpu::{mul_mm_sg_meta, resident_weight_buffer, shared_metal};
 use crate::k_quant_check::pseudo_bytes;
+use crate::tensor_mm::has_bfloat;
 use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
 pub(crate) type Dequant = fn(&[u8]) -> Result<Vec<f32>, frink_quant::QuantError>;
@@ -262,7 +263,8 @@ fn the_rule_is_ggmls_at_both_edges_for_every_kind() {
             let want = match rows {
                 r if r >= min && r <= 8 => MatPath::FewRow { rt: 1 },
                 r if r >= min && r <= 16 => MatPath::FewRow { rt: 2 },
-                r if r > 8 => MatPath::Gemm,
+                // ggml-metal has no BF16 GEMM on a GPU without bfloat.
+                r if r > 8 && (name != "BF16" || has_bfloat()) => MatPath::Gemm,
                 _ => MatPath::PerRow,
             };
             assert_eq!(path_for(name, 512, rows, true), want, "{name} at {rows}");
@@ -292,7 +294,9 @@ fn a_shape_the_few_row_kernels_cannot_walk_falls_through() {
 fn a_half_batch_only_ever_meets_the_gemm() {
     for rows in 1..=64 {
         let only_gemm = [32, 64, 96, 512].iter().all(|&cols| {
+            // A BF16 batch is never staged half (`mul_mm_sg_f16_name`).
             ALL.iter()
+                .filter(|(name, _)| *name != "BF16")
                 .all(|(name, _)| path_for(name, cols, rows, true) == MatPath::Gemm)
         });
         if stages_half(rows) {
@@ -420,7 +424,8 @@ pub(crate) fn read_by_bfloat_gemm(x: &[f32]) -> Vec<f32> {
 }
 
 /// `kernel_mul_mm_bf16_f32`'s tiles are bfloat and an F32 weight's are
-/// half, so a BF16 weight is held exactly.
+/// half, so a BF16 weight is held exactly. Without bfloat the rule sends it to
+/// the f32 matvec, which holds both sides exactly.
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
 fn a_bf16_matrix_is_staged_as_bfloat() {
@@ -433,8 +438,12 @@ fn a_bf16_matrix_is_staged_as_bfloat() {
     let weights = crate::host_copy::bytes_of(&w);
     for rows in [17, 64, 130] {
         let x = activations(rows as u32, rows * cols);
-        let read = read_by_bfloat_gemm(&x);
-        let off = |name| {
+        let (path, read) = match has_bfloat() {
+            true => (MatPath::Gemm, read_by_bfloat_gemm(&x)),
+            false => (MatPath::PerRow, x.clone()),
+        };
+        assert_eq!(path_for("BF16", cols, rows, true), path);
+        let off = |name, path| {
             let (fn_name, block_bytes, block_elems) = geometry(name);
             let l = MulMmSgLaunch {
                 weights,
@@ -445,10 +454,10 @@ fn a_bf16_matrix_is_staged_as_bfloat() {
                 block_elems,
                 scale: None,
             };
-            errors(&run(&l, &x, rows, MatPath::Gemm).unwrap(), &w, &read, cols).0
+            errors(&run(&l, &x, rows, path).unwrap(), &w, &read, cols).0
         };
-        let (now, half) = (off("BF16"), off("F32"));
-        println!("{rows} rows: bfloat {now:.3e}, half {half:.3e}");
+        let (now, half) = (off("BF16", path), off("F32", MatPath::Gemm));
+        println!("{rows} rows: {path:?} {now:.3e}, half {half:.3e}");
         assert!(now < 1e-6 && half > 1e-3, "{rows}: {now:.3e} {half:.3e}");
     }
 }

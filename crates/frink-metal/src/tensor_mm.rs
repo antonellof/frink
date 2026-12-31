@@ -106,9 +106,19 @@ fn bfloat_define(has: bool) -> &'static str {
 
 /// Whether this process's GPU has bfloat tiles: ggml-metal's `has_bfloat`,
 /// and a compiler at Metal 3.1, the first with the type.
-pub(crate) fn has_bfloat() -> bool {
+/// `FRINK_METAL_BF16=0` turns it off (ggml's `GGML_METAL_BF16_DISABLE`).
+///
+/// Without it ggml-metal takes no op with a BF16 operand
+/// (`ggml_metal_device_supports_op`) and libllama's CPU computes it. Here a
+/// BF16 matrix then takes the f32 kernels ([`crate::few_row`]) and a BF16
+/// vision tower the CPU: no BF16 weight meets a half tile. MXFP4 and NVFP4
+/// experts do, as ggml-metal's.
+pub fn has_bfloat() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
     *HAS.get_or_init(|| {
+        if std::env::var("FRINK_METAL_BF16").as_deref() == Ok("0") {
+            return false;
+        }
         MTLCreateSystemDefaultDevice().is_some_and(|d| {
             let family =
                 d.supportsFamily(MTLGPUFamily::Metal3) || d.supportsFamily(MTLGPUFamily::Apple6);
@@ -430,5 +440,28 @@ mod tests {
             );
             assert_eq!(super::mm_tile(), (super::NRB, super::NRA));
         }
+    }
+
+    /// ggml-metal's `has_bfloat`, off by the environment only. Written past
+    /// the test harness's capture, so CI's log says which GPU judged the rest.
+    #[test]
+    #[ignore = "needs Metal"]
+    fn bfloat_is_on_where_ggml_metal_has_it() {
+        use objc2_metal::MTLGPUFamily as F;
+        use std::io::Write;
+        let Some(d) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let has =
+            [F::Metal3, F::Metal4, F::Apple5, F::Apple6, F::Apple7].map(|f| d.supportsFamily(f));
+        let _ = writeln!(
+            std::io::stderr(),
+            "GPU {}: [Metal3, Metal4, Apple5, Apple6, Apple7] {has:?}, bfloat {}, tensor units {}",
+            d.name(),
+            super::has_bfloat(),
+            super::has_tensor(),
+        );
+        let off = std::env::var("FRINK_METAL_BF16").as_deref() == Ok("0");
+        assert_eq!(super::has_bfloat(), (has[0] || has[3]) && !off);
     }
 }

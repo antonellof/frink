@@ -4,6 +4,7 @@
 use super::*;
 use crate::few_row::tests::{activations, bf16, blocks, errors, geometry, ALL};
 use crate::gpu::{mm_id_tiles, moe_packed_mul_mv_id_supported, moe_packed_resident, shared_metal};
+use crate::tensor_mm::has_bfloat;
 use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
 /// Every kind an expert plane is packed in with id kernels.
@@ -27,8 +28,14 @@ fn the_routed_rule_is_ggmls_at_every_edge() {
         (4096, op(1, 8), IdPath::PerSlot),
         (4096, op(512, 64), IdPath::Gemm),
     ] {
-        assert_eq!(id_path(cols, o), want, "{cols} columns, {o:?}");
+        assert_eq!(id_path("MXFP4", cols, o), want, "{cols} columns, {o:?}");
     }
+    // ggml-metal takes no BF16 operand on a GPU without bfloat.
+    let bf16 = match has_bfloat() {
+        true => IdPath::Gemm,
+        false => IdPath::PerSlot,
+    };
+    assert_eq!(id_path("BF16", 64, op(32, 8)), bf16);
 }
 
 /// Whichever kernel the rule names, a kind that has one has the other:
@@ -206,7 +213,7 @@ fn every_kind_matches_the_exact_product_on_both_sides_of_the_rule() {
                         }
                         (worst, (e2 / ids.len() as f64).sqrt())
                     };
-                    let path = id_path(cols, op);
+                    let path = id_path(name, cols, op);
                     seen[usize::from(path == IdPath::Gemm)] += 1;
                     let (worst, now) = error(path);
                     let (_, was) = error(IdPath::Gemm);
@@ -277,9 +284,12 @@ fn every_slot_is_multiplied_by_its_experts_scale() {
 /// stage both sides as bfloat where the device has it (`mul_mm.metal`,
 /// `mul_mm_tensor.metal`): the answer is the f32 sum over operands rounded
 /// to bf16, whose products are exact. Half tiles are 1e-3 from it.
+///
+/// Where it has none, MXFP4 and NVFP4 experts are on half tiles there too, and
+/// BF16 ones not on Metal: here they go slot by slot, in f32.
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
-fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
+fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_ggml_metals() {
     let (n_experts, rows, cols, top_k, n_tokens) = (5, 70, 256, 2, 45);
     // Every kind is measured before any is judged.
     let mut far = Vec::new();
@@ -293,7 +303,22 @@ fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
             cols,
             scales: None,
         };
-        let w = bf16(&dequant(&layer.weights).unwrap());
+        // What each side holds of a value: weights, then activations.
+        let half = |v: &[f32]| -> Vec<f32> {
+            v.iter().map(|v| half::f16::from_f32(*v).to_f32()).collect()
+        };
+        let (path, w_held, x_held): (_, &dyn Fn(&[f32]) -> Vec<f32>, &dyn Fn(&[f32]) -> Vec<f32>) =
+            match (has_bfloat(), name) {
+                (true, _) => (IdPath::Gemm, &bf16, &bf16),
+                (false, "BF16") => (IdPath::PerSlot, &<[f32]>::to_vec, &<[f32]>::to_vec),
+                (false, _) => (IdPath::Gemm, &half, &half),
+            };
+        let op = IdOp {
+            tokens: n_tokens,
+            experts: n_experts,
+        };
+        assert_eq!(id_path(name, cols, op), path, "{name}");
+        let w = w_held(&dequant(&layer.weights).unwrap());
         let ids: Vec<i32> = (0..n_tokens * top_k)
             .map(|s| ((s / top_k + 3 * (s % top_k)) % n_experts) as i32)
             .collect();
@@ -301,8 +326,8 @@ fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
             let per_slot = plane == Plane::Down;
             let n_x = if per_slot { ids.len() } else { n_tokens };
             let x = activations(78, n_x * cols);
-            let got = run(&layer, plane, IdPath::Gemm, &x, &ids, top_k);
-            let x = bf16(&x);
+            let got = run(&layer, plane, path, &x, &ids, top_k);
+            let x = x_held(&x);
             let mut worst = 0f64;
             for (s, got) in got.chunks_exact(rows).enumerate() {
                 let e = ids[s] as usize * rows * cols;
@@ -310,7 +335,7 @@ fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
                 let (w, x) = (&w[e..e + rows * cols], &x[r * cols..(r + 1) * cols]);
                 worst = worst.max(errors(got, w, x, cols).0);
             }
-            println!("{name} {plane:?}: worst {worst:.3e}");
+            println!("{name} {plane:?} {path:?}: worst {worst:.3e}");
             far.push((name, plane, worst));
         }
     }

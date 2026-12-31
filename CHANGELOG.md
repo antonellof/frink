@@ -76,7 +76,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Images through a BF16 projector on Metal use bfloat tiles too, and on chips with tensor
   units a patch embedding's F32 kernel is rounded as llama.cpp's is (#1160). On a small
   Qwen2-VL projector the worst value was 0.17 from llama.cpp's Metal on such a chip, now
-  2.4e-2. A BF16 weight past 65504 is refused only on a GPU without bfloat.
+  2.4e-2.
+- On a Mac GPU without bfloat, where ggml-metal takes no BF16 weights, BF16 matrices and
+  experts multiply in f32 on Metal, and a projector with BF16 weights is encoded on the
+  CPU, with a line that says so (#1160). `FRINK_METAL_BF16=0` treats any GPU that way.
 - A program that drives `Decoder` itself with Metal attention could get a wrong answer with
   no error: from `KvCache::truncate` or a cloned cache after a prefill, and from a batch
   after decode steps (a second turn). The batch now goes on from the device's rows, and

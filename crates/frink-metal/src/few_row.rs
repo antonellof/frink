@@ -168,6 +168,11 @@ fn k_step(b: Body) -> usize {
     }
 }
 
+/// Whether this GPU has the tile ggml-metal multiplies `name` on.
+fn has_tile(name: &str) -> bool {
+    name != "BF16" || crate::tensor_mm::has_bfloat()
+}
+
 /// The kernel `rows` activation rows over `cols`-wide weights of the kind
 /// named `name` take. `aligned` is whether the weights start on an even
 /// byte.
@@ -181,7 +186,7 @@ fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
     });
     if few {
         MatPath::FewRow { rt }
-    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && cols.is_multiple_of(32) {
+    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && cols.is_multiple_of(32) && has_tile(name) {
         MatPath::Gemm
     } else {
         MatPath::PerRow
@@ -207,10 +212,10 @@ pub(crate) enum IdPath {
     Gemm,
 }
 
-/// `ggml_metal_op_mul_mat_id_use_mm` for weight rows `cols` wide. There
-/// is no few-row kernel for a routed matmul.
-pub(crate) fn id_path(cols: usize, op: IdOp) -> IdPath {
-    if cols >= 64 && op.experts <= 1024 && op.tokens >= 32 {
+/// `ggml_metal_op_mul_mat_id_use_mm` for weight rows `cols` wide of the kind
+/// named `name`. There is no few-row kernel for a routed matmul.
+pub(crate) fn id_path(name: &str, cols: usize, op: IdOp) -> IdPath {
+    if cols >= 64 && op.experts <= 1024 && op.tokens >= 32 && has_tile(name) {
         IdPath::Gemm
     } else {
         IdPath::PerSlot

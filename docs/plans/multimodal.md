@@ -1098,9 +1098,10 @@ a bfloat activation for `bf16`. Here:
 - **BF16** (`bf16_mul_mm_sg`, `BF16Dequant`): both sides on bfloat
   tiles, over f32 activations, as ggml-metal's (#1160). On tensor units
   the activation is read in place, as there, which cuts it to 11
-  significant bits and not to bf16's 8. On a device without bfloat the
-  tile is half, and a weight past half's largest finite value (65504) is
-  refused before upload.
+  significant bits and not to bf16's 8. ggml-metal takes no BF16
+  operand on a device without bfloat, so a tower with a BF16 tensor is
+  encoded on the CPU there (`VisionTower::place`), and `frink run` and the
+  server say so.
 - **A patch embedding's F32 kernel**: `ggml_conv_2d` multiplies with the
   patches as `src0` and the kernel as `src1`, the operands the other way
   round from here. Half tiles do not tell. A tensor unit rounds `src0`
@@ -1172,7 +1173,7 @@ caught.
     test below); GELU without its cubic term misses (0.16).
   - `frink-metal`'s `a_bf16_or_q8_0_product_is_ggml_metals_tile`: both
     GEMMs at K of 128, 588 (BF16, ragged) and 96 against ggml-metal's
-    tile in f64 (2e-3), and the BF16 refusal past 65504 where the device
+    tile in f64 (2e-3), and the refusal of a BF16 matrix where the device
     has no bfloat. Sabotaged: the
     BF16 activation unrounded (0.11), the Q8_0 activation bf16-rounded
     (0.11), the refusal removed. `a_product_of_any_width_is_the_half_staged_sum`

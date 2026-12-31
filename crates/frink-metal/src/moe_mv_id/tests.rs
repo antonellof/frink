@@ -321,12 +321,14 @@ fn id_kernels_match_the_cpu_moe_ffn() {
                 tokens: n_tokens,
                 experts: n_experts,
             };
-            let gemm = crate::few_row::id_path(hidden, op) == crate::few_row::IdPath::Gemm;
+            let gemm = crate::few_row::id_path(name, hidden, op) == crate::few_row::IdPath::Gemm;
             assert_eq!(gemm, path == "mul_mm_id", "{name} at {n_tokens} tokens");
             let x: Vec<f32> = (0..n_tokens * hidden)
                 .map(|i| ((i as f32) * 0.037).sin() * 0.5)
                 .collect();
-            let bf16 = gemm && crate::gpu::mul_mm_id_f16_meta(name).is_none();
+            let bf16 = gemm
+                && crate::gpu::mul_mm_id_f16_meta(name).is_none()
+                && crate::tensor_mm::has_bfloat();
             let want = pack.reference(name, &x, &ids, &route, top_k, bf16);
             let got = launch_moe_prefill_q4_0(&x, n_tokens, &packed, &ids, &route, top_k, op)
                 .unwrap_or_else(|e| panic!("{name} {path}: {e:?}"));

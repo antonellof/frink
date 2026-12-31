@@ -168,7 +168,8 @@ fn q4_1(w: &[f32]) -> Vec<u8> {
 /// - BF16 (`kernel_mul_mm_bf16_f32`, bfloat tiles): the weight's bf16
 ///   and the activation as `read_by_bfloat_gemm` says.
 ///
-/// A BF16 weight past half's range multiplies like any other.
+/// A BF16 weight past half's range multiplies like any other. On a GPU without
+/// bfloat a BF16 matrix is refused, whatever it holds.
 #[test]
 #[ignore = "needs a real Metal GPU"]
 fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
@@ -193,14 +194,17 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         };
 
         let wb: Vec<f32> = w.iter().map(|v| bf16(*v)).collect();
-        let got = s
-            .matmul(VisionWeight::Bf16(&wb), rows, cols, None, &xb, n)
-            .unwrap();
-        let want = reference(&|i| f64::from(wb[i]), &|v| {
-            f64::from(crate::few_row::tests::read_by_bfloat_gemm(&[v])[0])
-        });
-        let d = max_diff(&s.read(&got).unwrap(), &want);
-        assert!(d <= 2e-3, "BF16 {rows}x{cols} by {n}: max diff {d}");
+        let got = s.matmul(VisionWeight::Bf16(&wb), rows, cols, None, &xb, n);
+        if crate::tensor_mm::has_bfloat() {
+            let want = reference(&|i| f64::from(wb[i]), &|v| {
+                f64::from(crate::few_row::tests::read_by_bfloat_gemm(&[v])[0])
+            });
+            let d = max_diff(&s.read(&got.unwrap()).unwrap(), &want);
+            assert!(d <= 2e-3, "BF16 {rows}x{cols} by {n}: max diff {d}");
+        } else {
+            let why = got.err().expect("no BF16 tile").to_string();
+            assert!(why.contains("without bfloat"), "{why}");
+        }
 
         if cols.is_multiple_of(32) {
             let q = frink_quant::quantize_q8_0(&w);
@@ -223,6 +227,9 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         }
     }
 
+    if !crate::tensor_mm::has_bfloat() {
+        return;
+    }
     let mut big = values(32 * 32, 1, 0.8);
     big[5] = 70144.0;
     let xb = s.upload(&values(32, 2, 1.0)).unwrap();

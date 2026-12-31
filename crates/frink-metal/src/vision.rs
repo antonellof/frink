@@ -276,10 +276,6 @@ pub enum VisionWeight<'a> {
     Q4_1(&'a [u8]),
 }
 
-/// The largest finite half: on a device without bfloat a BF16 weight past
-/// it would stage as an infinity in the GEMM's tile.
-const HALF_MAX: f32 = 65504.0;
-
 impl VisionWeight<'_> {
     /// Values, not bytes.
     fn len(&self) -> usize {
@@ -316,9 +312,8 @@ impl VisionWeight<'_> {
     }
 
     /// Rows of `cols` as the GEMM reads them, rows of `padded` with a
-    /// zero tail: f32, half, or bf16 bits. Where the tile is half, a BF16
-    /// weight past its largest finite value is refused.
-    fn packed(&self, cols: usize, padded: usize) -> Result<Vec<u8>, MetalError> {
+    /// zero tail: f32, half, or bf16 bits.
+    fn packed(&self, cols: usize, padded: usize) -> Vec<u8> {
         let rows = self.len() / cols;
         let row = |r: usize| r * cols..(r + 1) * cols;
         let mut out = Vec::with_capacity(rows * padded * self.gemm().1);
@@ -346,21 +341,14 @@ impl VisionWeight<'_> {
                     pad(&mut out, 2);
                 }
                 Self::Bf16(w) => {
-                    let half_tile = !crate::tensor_mm::has_bfloat();
-                    for v in &w[row(r)] {
-                        if half_tile && v.abs() > HALF_MAX {
-                            return Err(MetalError::Unsupported(
-                                "a BF16 weight past half's range on a device without bfloat",
-                            ));
-                        }
-                        out.extend(((v.to_bits() >> 16) as u16).to_le_bytes());
-                    }
+                    let bits = |v: &f32| ((v.to_bits() >> 16) as u16).to_le_bytes();
+                    out.extend(w[row(r)].iter().flat_map(bits));
                     pad(&mut out, 2);
                 }
                 Self::Q8_0(_) | Self::Q4_1(_) => unreachable!("a quantized row is whole blocks"),
             }
         }
-        Ok(out)
+        out
     }
 }
 
@@ -525,6 +513,7 @@ impl VisionSession {
     ///   is on the CPU: ggml-metal's GEMM never does. Q4_1 likewise
     ///   (`kernel_mul_mm_q4_1_f32`), each weight `half(q * d + m)`.
     /// - BF16: `kernel_mul_mm_bf16_f32` stages both sides as bfloat.
+    ///   Refused on a GPU without bfloat, where ggml-metal has no such kernel.
     pub fn matmul(
         &mut self,
         w: VisionWeight<'_>,
@@ -542,6 +531,12 @@ impl VisionSession {
         );
         if let Some(b) = bias {
             assert_eq!(b.len(), rows, "vision matmul: bias width");
+        }
+        let bf16 = matches!(w, VisionWeight::Bf16(_));
+        if bf16 && !crate::tensor_mm::has_bfloat() {
+            return Err(MetalError::Unsupported(
+                "a BF16 vision matrix on a GPU without bfloat",
+            ));
         }
         let out = self.alloc(n * rows)?;
         if n == 0 || rows == 0 {
@@ -572,12 +567,11 @@ impl VisionSession {
                 K_BLOCK * elem,
             ),
             _ => (
-                resident_packed_weight_buffer(&device, w.bytes(), || w.packed(cols, padded))?,
+                resident_packed_weight_buffer(&device, w.bytes(), || Ok(w.packed(cols, padded)))?,
                 padded * elem,
                 K_BLOCK * elem,
             ),
         };
-        let bf16 = matches!(w, VisionWeight::Bf16(_));
         let x_rows = self.gemm_rows(x, n, cols, padded, !bf16)?;
         let launch = MulMmSgLaunch {
             weights: w.bytes(),
