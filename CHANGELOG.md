@@ -41,6 +41,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   attention follow the same rule, which the real model's 128 wide heads reach at 17
   tokens. The CPU multiplies the batch too, with the answers it had. No real checkpoint
   has been run.
+- On a Mac whose CPU has no i8mm (an M1), with Metal on, a short batch of an F32, F16 or
+  BF16 matrix multiplied on the host gives each token the answer it has alone, as
+  ggml-metal's kernels do (#1184). From 4 tokens on it was summed in another order, that
+  of ggml's CPU. Only the last bits move, in every architecture with such matrices.
 - `frink parity` names the assert or the load error of a reference that fails, where it
   printed the last line of a backtrace (#1181).
 - `frink parity` says which side answered NaN or infinity, and at which position, where it

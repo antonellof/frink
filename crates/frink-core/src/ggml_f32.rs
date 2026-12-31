@@ -519,7 +519,17 @@ fn fits_sgemm(m: usize, n: usize, k: usize) -> bool {
 /// F32 product with: [`sgemm_dot`] where [`takes_sgemm`], else
 /// [`vec_dot`].
 pub fn mul_mat_dot(m: usize, n: usize, k: usize) -> fn(&[f32], &[f32]) -> f32 {
-    if takes_sgemm(m, n, k) {
+    mul_mat_dot_on(has_sgemm(), m, n, k)
+}
+
+/// [`mul_mat_dot`] on a host whose build has an F32 `tinyBLAS`, or not.
+pub(crate) fn mul_mat_dot_on(
+    sgemm: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+) -> fn(&[f32], &[f32]) -> f32 {
+    if sgemm && fits_sgemm(m, n, k) {
         sgemm_dot
     } else {
         vec_dot

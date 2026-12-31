@@ -20,14 +20,15 @@ pub struct Product<'a> {
 }
 
 impl Product<'_> {
-    /// In f32 on the host.
+    /// In f32 on the host, as ggml-metal's f32 kernels multiply: only a
+    /// chunk that needs its GEMM ([`rounds`]) has such products at all.
     pub fn exact(&self) -> Vec<f32> {
         let (matrix, input) = (self.rows * self.cols, self.batch * self.cols);
         (0..self.slices)
             .flat_map(|s| {
                 let w = self.w[s * matrix..(s + 1) * matrix].to_vec();
                 let x = self.x[s * input..(s + 1) * input].to_vec();
-                crate::matmul::matmul_f32(
+                crate::matmul::matmul_f32_for_metal(
                     &Tensor::new(x, vec![self.batch, self.cols]),
                     &Tensor::new(w, vec![self.rows, self.cols]),
                 )
