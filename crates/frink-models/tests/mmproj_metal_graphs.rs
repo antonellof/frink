@@ -465,6 +465,8 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         return;
     };
     let mut spread = Vec::new();
+    // Every tower is measured before any is judged.
+    let mut bad = Vec::new();
     for (name, mmproj, image, golden) in goldens() {
         let tower = VisionTower::open(fixture(mmproj)).unwrap();
         let (device, why) = tower.place(EncoderDevice::Metal);
@@ -499,18 +501,15 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
             worst(&cpu, golden) <= cpu_tol,
             "{name}: the CPU encoder left libmtmd"
         );
-        assert!(
-            vs_golden <= max_tol,
-            "{name}: max |metal - libmtmd| {vs_golden:e} over {max_tol:e}"
-        );
-        assert!(
-            vs_cpu <= max_tol,
-            "{name}: max |metal - cpu| {vs_cpu:e} over {max_tol:e}"
-        );
-        assert!(
-            mean <= mean_tol,
-            "{name}: mean |metal - libmtmd| {mean:e} over {mean_tol:e}"
-        );
+        for (what, d, tol) in [
+            ("max |metal - libmtmd|", vs_golden, max_tol),
+            ("max |metal - cpu|", vs_cpu, max_tol),
+            ("mean |metal - libmtmd|", mean, mean_tol),
+        ] {
+            if d > tol {
+                bad.push(format!("{name}: {what} {d:e} over {tol:e}"));
+            }
+        }
         spread.push(vs_golden);
     }
     spread.sort_by(f32::total_cmp);
@@ -520,6 +519,7 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         spread[spread.len() / 2],
         spread.len()
     );
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// A BF16 tower against libmtmd's own Metal, a golden for each kind of GPU:
