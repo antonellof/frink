@@ -184,12 +184,13 @@ fn rel_err(want: &[f32], got: &[f32]) -> f32 {
     (num / den).sqrt()
 }
 
-/// The device answers from f16 KV and f32 activations where the host
-/// quantizes activations to Q8 for its dot products: agreement is
-/// close, not bitwise. The prefill past the window is the furthest off:
-/// 1.8e-2 on an M5 without tensor units, 2.0e-2 on GitHub's virtual M1, and
-/// the limit is twice that. A wrong slot, scale or width moves logits by
-/// tens of percent on this fixture.
+/// Both sides keep f32 activations here (a unit test runs with
+/// `FRINK_CPU_INT_DOT` off), and the device rounds its GEMM's operands to
+/// half: agreement is close, not bitwise. The prefill past the window is
+/// the furthest off: 1.8e-2 on an M5 without tensor units, 2.0e-2 on
+/// GitHub's virtual M1, and the limit is twice that. Over 12 seeds of this
+/// fixture the M5's worst is 2.8e-2. A wrong slot, scale or width moves
+/// logits by tens of percent.
 const TOL: f32 = 4e-2;
 
 fn assert_close(what: &str, want: &[f32], got: &[f32]) {
