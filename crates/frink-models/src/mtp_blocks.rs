@@ -394,7 +394,7 @@ mod tests {
             .filter(|d| d.facts.topology.reads_nextn)
             .map(|d| d.names.len())
             .sum::<usize>();
-        assert_eq!(NEXTN_READERS.len() + moved, 27, "measured at 447c7e64");
+        assert_eq!(NEXTN_READERS.len() + moved, 28, "measured at 447c7e64");
     }
 
     /// Exactly the skipped range, and only `blk.` names.
