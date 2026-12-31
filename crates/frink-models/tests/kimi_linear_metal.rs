@@ -75,6 +75,27 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
     check(&load("kimi_linear"), golden, 20, 5e-2);
 }
 
+/// Every matrix BF16, and the experts MXFP4 beside BF16: ggml-metal's tiles
+/// are bfloat for a BF16 matrix and for experts of both types (#1160). At 33
+/// tokens over 64 columns the experts take the GEMM too.
+///
+/// bf16 keeps eight bits of an activation and tensor units read eleven, so
+/// libllama's two answers part, by 0.31 and 0.20, with no choice in any layer:
+/// a token takes every expert. Each has its golden. The last bit of every f32
+/// weight moves either by up to 3.6e-2 (12 seeds), and twice that is the limit.
+#[test]
+#[ignore = "needs Metal"]
+fn bfloat_tiles_are_llama_cpps_own_metal() {
+    let simd = match frink_metal::gemm_on_tensor_units() {
+        true => "",
+        false => "_simd",
+    };
+    for kind in ["bf16", "mxfp4"] {
+        let name = format!("kimi_linear_{kind}");
+        check(&load(&name), &format!("{name}_metal_wide{simd}"), 33, 7.2e-2);
+    }
+}
+
 /// One command buffer and one wait a batch, a prompt past one ubatch being
 /// two, the states of both kinds of layer going from one to the next.
 #[test]

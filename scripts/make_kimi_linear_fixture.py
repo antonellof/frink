@@ -98,7 +98,9 @@ def main(out_path: str, flags: set) -> None:
     w = gguf.GGUFWriter(out_path, ARCH)
 
     def put(name: str, arr: np.ndarray) -> None:
-        exact = any(k in name for k in EXACT)
+        # The converter keeps the router in F32 whatever the file's type is; the
+        # Q8_0 form does not.
+        exact = any(k in name for k in EXACT) or bf16 and "ffn_gate_inp" in name
         if mxfp4 and "_exps" in name:
             w.add_tensor(name, mxfp4_blocks(rng, *arr.shape), raw_dtype=MXFP4)
         elif kind and arr.ndim > 1 and arr.shape[-1] % 32 == 0 and not exact:
