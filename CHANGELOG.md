@@ -19,6 +19,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
+  residual streams. Held to libllama on synthetic files; no real checkpoint has been run.
+  Drafting with the MTP block of its own file is not there yet (#1159).
+
 ## [0.96.0] - 2026-12-31
 
 ### Added
@@ -41,9 +47,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Raon-1 mini (`raon1`) runs, on the CPU and whole on Metal: Kimi K3's layers over several
   residual streams. Held to libllama on synthetic files; no real checkpoint has been run
   (#1159).
-- Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
-  residual streams. Held to libllama on synthetic files; no real checkpoint has been run.
-  Drafting with the MTP block of its own file is not there yet (#1159).
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
 
