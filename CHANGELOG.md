@@ -25,6 +25,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   on most layers and latent attention on the others. Held to libllama on synthetic
   files, all of whose layers ran on the GPU in libllama's Metal build; no real
   checkpoint has been run (#1159).
+
+### Removed
+
+- `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
+  no command or route used. Breaking for code that imported it (#1159).
+
+## [0.95.0] - 2026-12-31
+
+### Added
+
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
   run twice. Held to libllama on synthetic files; no real checkpoint has been run
   (#1152).
@@ -36,11 +46,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
-
-### Removed
-
-- `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
-  no command or route used. Breaking for code that imported it (#1159).
 
 ### Fixed
 
