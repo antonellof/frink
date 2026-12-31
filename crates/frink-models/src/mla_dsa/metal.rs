@@ -11,6 +11,8 @@
 //! cannot be encoded or that the GPU fails ends its sequence with that
 //! error ([`crate::Engine::failure`]) rather than continue somewhere else.
 
+use std::sync::Arc;
+
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
@@ -27,14 +29,17 @@ use crate::config::RopeLayout;
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
 use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
+use crate::mla_yarn::PeScaling;
 use crate::models::deepseek4::graph::{walk, BatchExec};
 use crate::models::deepseek4::metal::{heads, routed};
 use crate::models::deepseek4::moe::Ffn;
 
-/// `attn_k_b` and `attn_v_b`, their heads side by side.
+/// `attn_k_b` and `attn_v_b`, their heads side by side, and YaRN's divisors,
+/// which both rotations of a layer share.
 pub(crate) struct LatentPlan {
     k_b: HeadPlane,
     v_b: HeadPlane,
+    factors: Option<Arc<[f32]>>,
 }
 
 impl LatentPlan {
@@ -44,12 +49,20 @@ impl LatentPlan {
         Ok(Self {
             k_b: pack(&a.k_b)?,
             v_b: pack(&a.v_b)?,
+            factors: scaling(a).map(|s| s.freq_factors.as_slice().into()),
         })
     }
 }
 
-fn turn(rope: &HeadRope) -> TurnMetal {
+fn scaling(a: &LatentAttn) -> Option<&PeScaling> {
+    a.shape.rope.as_ref()?.scaling.as_deref()
+}
+
+/// `factors` are the plan's, made of the layer's own rotation.
+fn turn<'a>(rope: &HeadRope, factors: Option<&'a Arc<[f32]>>) -> TurnMetal<'a> {
+    let magnitude = rope.scaling.as_ref().map(|s| s.pe_magnitude);
     TurnMetal {
+        scaling: factors.zip(magnitude),
         n_rot: rope.n_rot,
         freq_base: rope.cfg.theta,
         layout: match rope.cfg.layout {
@@ -59,7 +72,10 @@ fn turn(rope: &HeadRope) -> TurnMetal {
     }
 }
 
-fn indexer(ix: &Indexer) -> Result<IndexerMetal<'_>, Refused> {
+fn indexer<'a>(
+    ix: &'a Indexer,
+    factors: Option<&'a Arc<[f32]>>,
+) -> Result<IndexerMetal<'a>, Refused> {
     let m = |m| launch(m, "the indexer's weights have no Metal kernel");
     let pool = match &ix.pool {
         None => None,
@@ -78,7 +94,7 @@ fn indexer(ix: &Indexer) -> Result<IndexerMetal<'_>, Refused> {
         k_norm_bias: &ix.k_norm_bias,
         k_norm_eps: ix.k_norm_eps,
         proj: m(&ix.proj)?,
-        turn: ix.rope.as_ref().map(turn),
+        turn: ix.rope.as_ref().map(|r| turn(r, factors)),
         rotated: ix.rotation.is_some(),
         pool,
     })
@@ -91,9 +107,12 @@ pub(crate) fn latent<'a>(
 ) -> Result<LatentMetal<'a>, Refused> {
     let m = |m| launch(m, "the latent attention's weights have no Metal kernel");
     let n_head = a.shape.n_head;
+    let k_head_dim = a.q_b.rows() / n_head;
+    let factors = plan.factors.as_ref();
     Ok(LatentMetal {
         n_head,
-        k_head_dim: a.q_b.rows() / n_head,
+        k_head_dim,
+        score_gain: scaling(a).map_or(1.0, |s| s.kq_scale * (k_head_dim as f32).sqrt()),
         q_a: m(&a.q_a)?,
         q_a_norm: &a.q_a_norm,
         q_b: m(&a.q_b)?,
@@ -102,8 +121,12 @@ pub(crate) fn latent<'a>(
         k_b: heads(&plan.k_b, n_head),
         v_b: heads(&plan.v_b, n_head),
         wo: m(&a.wo)?,
-        turn: a.shape.rope.as_ref().map(turn),
-        indexer: a.indexer.as_ref().map(indexer).transpose()?,
+        turn: a.shape.rope.as_ref().map(|r| turn(r, factors)),
+        indexer: a
+            .indexer
+            .as_ref()
+            .map(|ix| indexer(ix, factors))
+            .transpose()?,
     })
 }
 

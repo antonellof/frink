@@ -49,10 +49,19 @@ type Buffer = ProtocolObject<dyn MTLBuffer>;
 /// A rotation of `n_rot` of a head's channels: the last ones of an
 /// attention head, the first ones of an indexer head.
 #[derive(Clone, Copy, Debug)]
-pub struct TurnMetal {
+pub struct TurnMetal<'a> {
     pub n_rot: usize,
     pub freq_base: f32,
     pub layout: MetalRopeLayout,
+    /// YaRN's divisors, one a pair, and what the turned channels are
+    /// multiplied by.
+    pub scaling: Option<(&'a Arc<[f32]>, f32)>,
+}
+
+impl TurnMetal<'_> {
+    fn fits(&self) -> bool {
+        self.scaling.is_none_or(|(f, _)| f.len() == self.n_rot / 2)
+    }
 }
 
 /// Keys that stand for blocks of positions (`indexer_compressor_*`).
@@ -77,7 +86,7 @@ pub struct IndexerMetal<'a> {
     pub k_norm_bias: &'a Arc<[f32]>,
     pub k_norm_eps: f32,
     pub proj: MulMmSgLaunch<'a>,
-    pub turn: Option<TurnMetal>,
+    pub turn: Option<TurnMetal<'a>>,
     /// Whether the keys are stored under the Walsh-Hadamard rotation, and
     /// the queries brought under it.
     pub rotated: bool,
@@ -114,7 +123,7 @@ impl IndexerMetal<'_> {
             && of(&self.proj, b.heads)
             && of(&self.k, b.dim)
             && self.k_norm_bias.len() == b.dim
-            && self.turn.is_none_or(|t| t.n_rot <= b.dim)
+            && self.turn.is_none_or(|t| t.n_rot <= b.dim && t.fits())
             && self.fold().is_none_or(|p| p.check(b.dim).is_ok())
             && self
                 .pool
@@ -129,6 +138,8 @@ pub struct LatentMetal<'a> {
     pub n_head: usize,
     /// `attention.key_length_mla`, whose root the scores are divided by.
     pub k_head_dim: usize,
+    /// What the scores are multiplied by besides: YaRN's magnitude squared.
+    pub score_gain: f32,
     pub q_a: MulMmSgLaunch<'a>,
     pub q_a_norm: &'a Arc<[f32]>,
     pub q_b: MulMmSgLaunch<'a>,
@@ -138,7 +149,7 @@ pub struct LatentMetal<'a> {
     pub v_b: HeadsMetal<'a>,
     pub wo: MulMmSgLaunch<'a>,
     /// `None` rotates nothing, and the row is the latent alone.
-    pub turn: Option<TurnMetal>,
+    pub turn: Option<TurnMetal<'a>>,
     /// `None` reads what the last layer with one kept.
     pub indexer: Option<IndexerMetal<'a>>,
 }
@@ -169,6 +180,7 @@ impl LatentMetal<'_> {
             && self.kv_a.rows == self.row()
             && cols_of(&self.kv_a) == d
             && self.n_rot() < self.k_head_dim
+            && self.turn.is_none_or(|t| t.fits())
             && self.k_b.fits(nh, latent, self.k_head_dim - self.n_rot())
             && self.v_b.fits(nh, self.v_b.rows, latent)
             && self.wo.rows == d
@@ -402,14 +414,17 @@ impl LatentPass {
         &self,
         enc: &mut Enc,
         dev: &Dev,
-        t: TurnMetal,
+        t: TurnMetal<'_>,
         x: usize,
         (each, dim, from): (usize, usize, usize),
     ) -> Result<(), MetalError> {
         let kernel = MetalRope {
+            layout: t.layout,
             rot_dim: Some(t.n_rot),
-            ..MetalRope::new(t.layout)
+            attn_factor: t.scaling.map_or(1.0, |(_, magnitude)| magnitude),
         };
+        let factors = t.scaling.map(|(f, _)| resident_f32_shared(dev, f));
+        let factors = factors.transpose()?;
         encode_rope_batch(
             enc.span("mla_rope")?,
             dev,
@@ -420,7 +435,7 @@ impl LatentPass {
             t.freq_base,
             EncodedPositions::Run(self.start as u32),
             self.n as u32,
-            None,
+            factors.as_ref().map(|f| &*f.buffer),
         )
     }
 
@@ -520,7 +535,7 @@ impl LatentPass {
         store_rows(encoder, dev, self.buf(rows), &store.rows, self.start, n)?;
         // The kernel divides by the root of a row's width, the graph by
         // that of `key_length_mla`.
-        let scale = (w as f32 / a.k_head_dim as f32).sqrt();
+        let scale = (w as f32 / a.k_head_dim as f32).sqrt() * a.score_gain;
         let elems = (n * a.n_head * w) as u32;
         crate::elem::encode_scale(encoder, dev, self.buf(q), scale, elems)?;
         let mask = AttnMask {

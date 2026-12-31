@@ -24,7 +24,7 @@ const INDEXER_TENSORS: [&str; 7] = [
 ];
 
 /// The widths a header gives a layer's attention.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct AttnDims {
     pub n_embd: usize,
     pub q_lora: usize,
@@ -39,7 +39,7 @@ pub struct AttnDims {
 }
 
 /// What a header says of an indexer.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct IndexDims {
     pub heads: usize,
     pub head_dim: usize,
@@ -83,10 +83,10 @@ pub fn load_attn(
         kv_lora,
         k_head,
         v_head,
-        shape,
+        ref shape,
     } = *dims;
     let nh = shape.n_head;
-    let n_rot = shape.rope.map_or(0, |r| r.n_rot);
+    let n_rot = shape.rope.as_ref().map_or(0, |r| r.n_rot);
     let by_head = |name: &str, dims: [usize; 3]| {
         let name = format!("blk.{il}.{name}.weight");
         check_shape(file, &name, &dims)?;
@@ -101,7 +101,7 @@ pub fn load_attn(
         }
     }
     Ok(LatentAttn {
-        shape,
+        shape: shape.clone(),
         q_a: r.mat("attn_q_a", &[d, q_lora])?,
         q_a_norm: r.vec("attn_q_a_norm", &[q_lora])?.into(),
         q_b: r.mat("attn_q_b", &[q_lora, nh * k_head])?,
@@ -132,7 +132,7 @@ fn load_indexer(r: &Reader<'_>, of: &AttnDims, ix: &IndexDims) -> Result<Indexer
         k_norm_bias: r.named("indexer.k_norm.bias", &[dim])?.into(),
         k_norm_eps: ix.k_norm_eps,
         proj: r.mat("indexer.proj", &[d, ix.heads])?,
-        rope: ix.rope,
+        rope: ix.rope.clone(),
         rotation: ix.rotated.then(|| hadamard(dim)),
         pool: ix.block.map(pool).transpose()?,
     })

@@ -27,6 +27,7 @@ pub mod command_r;
 pub mod dbrx;
 pub mod deci;
 pub mod deepseek;
+pub mod deepseek32;
 pub mod deepseek4;
 pub mod deepseek41;
 pub mod domynedge;

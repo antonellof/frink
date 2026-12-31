@@ -332,14 +332,16 @@ pub(super) fn run_gemma4_infer(
     run_engine(args, path, file, "Gemma4", load, speculate)
 }
 
-/// GLM-5.2 (`glm-dsa`) via [`frink_models::MlaDsaEngine`], on the host,
+/// GLM-5.2 and DeepSeek-V3.2 (`frink_models::mla_dsa::SERVED`), on the host,
 /// whole on Metal, or on the host with its matrix products on a device.
 pub(super) fn run_mla_dsa_infer(
     args: InferArgs,
     path: &Path,
     file: &ShardedGguf,
 ) -> anyhow::Result<()> {
-    run_token_engine(args, path, file, "GLM-5.2", |path, args| {
+    let arch = file.metadata_str("general.architecture");
+    let name = frink_models::mla_dsa::family_name(arch.unwrap_or_default());
+    run_token_engine(args, path, file, name, |path, args| {
         let served = load_mla_dsa_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::MlaDsa(engine) = served else {
             anyhow::bail!("expected ServedEngine::MlaDsa");

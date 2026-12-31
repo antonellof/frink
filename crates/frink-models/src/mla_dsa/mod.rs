@@ -9,32 +9,94 @@
 //! indexer reads what the last one with one kept.
 //!
 //! [`attn`] is the attention, [`index`] the indexer and [`load`] their
-//! tensors; [`engine`] is the model that is nothing else unusual. What
-//! differs is in their shapes: whether anything is rotated and how, whether a key stands
+//! tensors; [`engine`] is the model that is nothing else unusual, [`header`]
+//! its keys and [`SERVED`] the architectures on it. What differs is in
+//! their shapes: whether anything is rotated and how, whether a key stands
 //! for a position or for a pooled block, and whether the index keys are
 //! cached under a Hadamard rotation.
 
 pub mod attn;
 pub mod engine;
+pub mod header;
 pub mod index;
 pub mod load;
 #[cfg(feature = "metal")]
 pub(crate) mod metal;
 
+use std::sync::Arc;
+
+use frink_gguf::ShardedGguf;
+
 use crate::config::MlaRopeConfig;
+use crate::loader::LoadError;
 use crate::mla::rotate_pe;
+use crate::mla_yarn::PeScaling;
+
+pub use crate::config::RopeLayout as Pairing;
+
+/// An architecture on [`engine`].
+pub struct Served {
+    pub family: &'static header::Family,
+    pub load: fn(&ShardedGguf) -> Result<engine::MlaDsaEngine, LoadError>,
+}
+
+/// Every architecture on [`engine`]. What selects one, names it and lists
+/// it reads this.
+pub const SERVED: [Served; 2] = [
+    Served {
+        family: &crate::models::glm_dsa::GLM_DSA,
+        load: crate::models::glm_dsa::load_glm_dsa_engine,
+    },
+    Served {
+        family: &crate::models::deepseek32::DEEPSEEK32,
+        load: crate::models::deepseek32::load_deepseek32_engine,
+    },
+];
+
+/// The row of `arch`.
+pub fn served(arch: &str) -> Option<&'static Served> {
+    const ROWS: &[Served] = &SERVED;
+    ROWS.iter().find(|s| s.family.arch == arch)
+}
+
+/// The family of a file of `arch`, for a person.
+pub fn family_name(arch: &str) -> &'static str {
+    served(arch).map_or("latent attention", |s| s.family.name)
+}
 
 /// A rotation of `n_rot` of a head's channels: the last ones of an
 /// attention head, the first ones of an indexer head.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct HeadRope {
     pub n_rot: usize,
     pub cfg: MlaRopeConfig,
+    /// YaRN's divisors, a pair each, and what the turned channels are
+    /// multiplied by.
+    pub scaling: Option<Arc<PeScaling>>,
 }
 
 impl HeadRope {
+    pub fn new(n_rot: usize, theta: f32, layout: Pairing, scaling: Option<PeScaling>) -> Self {
+        Self {
+            n_rot,
+            cfg: MlaRopeConfig { theta, layout },
+            scaling: scaling.map(Arc::new),
+        }
+    }
+
+    /// The same rotation over channels paired another way.
+    pub fn paired(&self, layout: Pairing) -> Self {
+        let mut to = self.clone();
+        to.cfg.layout = layout;
+        to
+    }
+
+    pub fn pairs(&self) -> Pairing {
+        self.cfg.layout
+    }
+
     fn turn(&self, channels: &mut [f32], pos: usize) {
         debug_assert_eq!(channels.len(), self.n_rot);
-        rotate_pe(channels, pos, &self.cfg, None);
+        rotate_pe(channels, pos, &self.cfg, self.scaling.as_deref());
     }
 }

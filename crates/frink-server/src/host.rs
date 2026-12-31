@@ -15,9 +15,9 @@ fn architectures() -> Vec<String> {
         .copied()
         .chain(mla)
         .chain(frink_models::INKLING2_ARCHES.iter().copied())
+        .chain(frink_models::mla_dsa::SERVED.iter().map(|s| s.family.arch))
         .chain([
             "gemma4",
-            frink_models::GLM_DSA_ARCH,
             frink_models::DEEPSEEK4_ARCH,
             frink_models::DEEPSEEK41_ARCH,
             frink_models::NEMOCHONK_ARCH,
@@ -77,6 +77,7 @@ mod tests {
             "gemma4",
             "deepseek2",
             "glm-dsa",
+            "deepseek32",
             "inkling2",
             "deepseek4",
             "deepseek41",

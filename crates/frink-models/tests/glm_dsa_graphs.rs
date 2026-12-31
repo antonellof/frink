@@ -26,7 +26,7 @@
 //! `fixtures/decode_steps/glm_dsa*.txt` are 32 greedy steps of the same
 //! program; the `_f16` ones have the pin's defaults, F16 K/V and flash
 //! attention, which are frink's too. `tools/oracle/goldens.tsv` holds the
-//! commands, and Metal is `glm_dsa_metal.rs`.
+//! commands, and Metal is `mla_dsa_metal.rs`.
 //!
 //! The indexer scores are `sum_h relu(q_h . k) * w_h`, so a key every
 //! head scores below zero scores exactly 0, and two such keys tie.
@@ -273,7 +273,7 @@ fn load(name: &str) -> Result<MlaDsaEngine, LoadError> {
     // host arithmetic, and `assert_close` pinning after the decode was
     // too late to keep a `--features metal` build off the GPU (#762).
     common::backend();
-    let mut engine = common::glm_dsa::load(name)?;
+    let mut engine = common::mla_dsa::load(name)?;
     engine.kv_dtype = KvDtype::F32;
     engine.flash_attn = FlashAttn::Off;
     Ok(engine)
@@ -376,7 +376,7 @@ fn a_greedy_decode_is_llama_cpps() {
 fn the_default_cache_is_llama_cpps() {
     const F16_TOL: f32 = 5e-4;
     common::backend();
-    let topk = common::glm_dsa::load(TOPK).expect("loads");
+    let topk = common::mla_dsa::load(TOPK).expect("loads");
     assert_engine_matches_golden(&topk, "glm_dsa_topk_f16", &GRAPH_PROMPT, &[6], F16_TOL);
     let long = aperiodic_prompt();
     assert_engine_matches_golden(&topk, "glm_dsa_topk_f16_long", &long, &[230], F16_TOL);

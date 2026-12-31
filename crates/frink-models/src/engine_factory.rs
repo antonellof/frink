@@ -17,7 +17,6 @@ use crate::models::deepseek4::{
     is_deepseek4_arch, Deepseek4Engine, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
 };
 use crate::models::glm5_next::{Glm5NextEngine, GLM5_NEXT_ARCH};
-use crate::models::glm_dsa::GLM_DSA_ARCH;
 use crate::models::inkling2::Inkling2Engine;
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
@@ -273,7 +272,7 @@ fn mla_kv_pair_refusal(ctk: &str, ctv: &str) -> Option<String> {
 /// (`tests/glm4moe_graphs.rs`, `tests/glm4_graphs.rs`); both used to be
 /// sent to this loader for MLA keys their graphs never read.
 fn is_mla_dsa_arch(arch: &str) -> bool {
-    arch == GLM_DSA_ARCH
+    crate::mla_dsa::served(arch).is_some()
 }
 
 fn is_inkling2_arch(arch: &str) -> bool {
@@ -303,17 +302,18 @@ fn is_gemma4_arch(arch: &str) -> bool {
     crate::gemma4_engine::GEMMA4_ARCHES.contains(&arch)
 }
 
-/// Open a GGUF of latent attention with an indexer (`glm-dsa`) and build
+/// Open a GGUF of latent attention with an indexer
+/// ([`crate::mla_dsa::SERVED`]) and build
 /// [`ServedEngine::MlaDsa`]. Its experts are resident.
 pub fn load_mla_dsa_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
     let file = frink_gguf::ShardedGguf::open(path)?;
     let arch = file
         .metadata_str("general.architecture")
         .unwrap_or("unknown");
-    let mut engine = match arch {
-        GLM_DSA_ARCH => crate::models::glm_dsa::load_glm_dsa_engine(&file)?,
-        _ => return Err(LoadError::UnsupportedArchitecture(arch.to_string())),
+    let Some(row) = crate::mla_dsa::served(arch) else {
+        return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     };
+    let mut engine = (row.load)(&file)?;
     engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
         .and_then(|types| crate::engine_kv_dtype(engine.hp.name, types))
         .map_err(|e| LoadError::UnsupportedFeature(arch.to_string(), e))?;

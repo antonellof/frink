@@ -266,19 +266,27 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
     .await;
 }
 
-/// A `glm-dsa` GGUF is served with its engine's own tokens, and a batch
-/// that fails ends its own request.
+/// A `glm-dsa` or `deepseek32` GGUF is served with its engine's own
+/// tokens, and a batch that fails ends its own request.
 ///
 /// Sabotage: drop the `SelectedEngineKind::MlaDsa` branch in
 /// `model::load_gguf_file`.
 #[tokio::test]
-async fn a_glm_dsa_gguf_is_served_with_the_engines_own_tokens() {
+async fn a_gguf_of_indexed_latent_attention_is_served_with_the_engines_own_tokens() {
+    for (name, family) in [("glm_dsa_topk", "GLM-5.2"), ("deepseek32", "DeepSeek-V3.2")] {
+        serves_indexed_latent_attention(name, family).await;
+    }
+}
+
+async fn serves_indexed_latent_attention(name: &str, family: &str) {
     const N: usize = 6;
-    let name = "glm_dsa_topk";
     let load = |path: &str, file: &_, _| model::load_mla_dsa_checkpoint(path, file);
     let path = fixture(name);
     let loaded = model::load_gguf_file(&path).expect("the server loads the file");
-    assert!(matches!(loaded.model, model::LoadedModel::MlaDsa(_)));
+    assert_eq!(
+        crate::activate::dedicated_engine_name(&loaded.model),
+        Some(family)
+    );
     let file = frink_gguf::ShardedGguf::open(&path).unwrap();
     let loaded = load(&path, &file, None).expect("the fixture loads");
     let want: Vec<usize> = engine_greedy(&loaded, "hi", N)
@@ -293,6 +301,8 @@ async fn a_glm_dsa_gguf_is_served_with_the_engines_own_tokens() {
     let app = test_app_with_state(Arc::new(state));
     let ask = serde_json::json!({
         "model": model_name, "prompt": "hi", "max_tokens": N, "temperature": 0.0,
+        // One of the tokens is `<unk>`, which is hidden by default.
+        "skip_special_tokens": false,
     });
     let (status, body) = post_json_uri(&app, "/v1/completions", ask).await;
     assert_eq!(status, StatusCode::OK, "{body}");

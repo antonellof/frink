@@ -82,7 +82,7 @@ comparison against real `libllama`, or a fixture. The list is derived
 from the `crate::models` definitions that state that evidence. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
-Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, the MLA rows and the encoders run on engines of their own and are
+Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, DeepSeek-V3.2, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
@@ -91,6 +91,7 @@ counted separately. `frink archs` is the authoritative list.
 |---|---|
 | MiniMax-M3 | Needs MiniMax Sparse Attention |
 | Kimi K3 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
+| DeepSeek-V3.2 (`deepseek32`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (685B). The engine is GLM-5.2's, with YaRN and an indexer on every layer. It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the indexer's top-k. The MTP block is skipped. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | GLM-5.2 (`glm-dsa`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (744B). Its attention is shared with GLM-5.3-Flash ([`plans/mla-dsa.md`](plans/mla-dsa.md)). It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the indexer's top-k. The cache is f16 or f32; `q8_0`, which llama.cpp takes, is refused. A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4` | Each needs an attention or residual layout this engine does not have, and is refused by name |
 | `phi4` | Unaudited; see below |

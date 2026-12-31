@@ -1,6 +1,6 @@
-//! GLM-5.2 whole on Metal (`frink_metal::mla_dsa`), held to libllama's own
-//! Metal build at the pin over the same file: `-ngl 99`, its f16 cache and
-//! flash attention (`fixtures/decode_steps/glm_dsa_topk_metal*.txt`,
+//! GLM-5.2 and DeepSeek-V3.2 whole on Metal (`frink_metal::mla_dsa`), held
+//! to libllama's own Metal build at the pin over the same files: `-ngl 99`,
+//! its f16 cache and flash attention (`fixtures/decode_steps/*_metal*.txt`,
 //! `tools/oracle/goldens.tsv`).
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
@@ -31,7 +31,7 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
 
 fn load(name: &str) -> MlaDsaEngine {
     pin_backend(Backend::Metal);
-    common::glm_dsa::load(name).expect("loads")
+    common::mla_dsa::load(name).expect("loads")
 }
 
 /// llama.cpp's tokens and, within `tol`, its logits.
@@ -52,14 +52,16 @@ const TOL: f32 = 1e-3;
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
     let _alone = alone();
-    let engine = load("glm_dsa_topk");
-    assert_eq!(engine.device_refusal(), None);
-    assert!(engine.new_state().on_device());
-    check(&engine, "glm_dsa_topk_metal", &[6], TOL);
-    let long = read_golden("glm_dsa_topk_metal_long").prompt;
-    for rows in [1, 7, 8] {
-        let batches = cut(&long, rows);
-        check(&engine, "glm_dsa_topk_metal_long", &batches, TOL);
+    for name in ["glm_dsa_topk", "deepseek32", "deepseek32_plain"] {
+        let engine = load(name);
+        assert_eq!(engine.device_refusal(), None);
+        assert!(engine.new_state().on_device());
+        check(&engine, &format!("{name}_metal"), &[6], TOL);
+        let golden = format!("{name}_metal_long");
+        let long = read_golden(&golden).prompt;
+        for rows in [1, 7, 8] {
+            check(&engine, &golden, &cut(&long, rows), TOL);
+        }
     }
 }
 
