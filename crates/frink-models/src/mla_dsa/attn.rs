@@ -88,6 +88,8 @@ pub struct LatentAttn {
     /// `attn_gate`: a sigmoid of the layer's input on what the heads answer,
     /// one a head or one a channel.
     pub gate: Option<WeightMatrix>,
+    /// `attn_sinks`: for each head the score of a row whose value is 0.
+    pub sinks: Option<Arc<[f32]>>,
     /// `None` reads what the last layer with one kept, or all there is.
     pub indexer: Option<Indexer>,
 }
@@ -176,7 +178,7 @@ fn attend(
     q: &[f32],
     latent: &KvBuf,
     of: LatentRows,
-    score: Score,
+    (score, sinks): (Score, Option<&[f32]>),
     kept: &[Vec<usize>],
     start: usize,
     graph: AttnGraph,
@@ -197,7 +199,8 @@ fn attend(
             held
         };
         let n_head = heads / of.width;
-        let tiled = causal_latent_attention_tiled(q, latents, of, n_head, start, score, held);
+        let tiled =
+            causal_latent_attention_tiled(q, latents, of, n_head, start, score, sinks, held);
         if let Some(out) = tiled {
             return out;
         }
@@ -205,7 +208,7 @@ fn attend(
     let one = |(i, (q, kept)): (usize, (&[f32], &Vec<usize>))| {
         let seen = start + i + 1;
         let rows = latent.view().slice(0..seen * of.width);
-        causal_latent_attention(q, rows, of, score, &mask(kept, seen), graph)
+        causal_latent_attention(q, rows, of, score, &mask(kept, seen), sinks, graph)
     };
     q.chunks_exact(heads)
         .zip(kept)
@@ -229,7 +232,7 @@ fn attend_both(
     q: &[f32],
     [first, second]: [(&KvBuf, &[Vec<usize>]); 2],
     of: LatentRows,
-    score: Score,
+    (score, sinks): (Score, Option<&[f32]>),
     start: usize,
     graph: AttnGraph,
 ) -> Vec<f32> {
@@ -246,7 +249,7 @@ fn attend_both(
                 }
             }
             let mask = vec![0.0; kept.len() + near.len()];
-            causal_latent_attention(q, rows.view(), of, score, &mask, graph)
+            causal_latent_attention(q, rows.view(), of, score, &mask, sinks, graph)
         };
         return tokens().flat_map(one).collect();
     }
@@ -269,12 +272,13 @@ fn attend_both(
             cells(kept, near).iter().for_each(|&c| row[c] = true);
         }
         let latents = || rows.view().to_f32_cow_read_as(KvDtype::F16).into_owned();
-        let out = causal_latent_attention_tiled(q, latents, of, heads / w, start, score, || held);
+        let (n_head, held) = (heads / w, || held);
+        let out = causal_latent_attention_tiled(q, latents, of, n_head, start, score, sinks, held);
         return out.expect("a batch the tiled kernel takes");
     }
     let one = |(q, (kept, near)): (&[f32], (&Vec<usize>, &Vec<usize>))| {
         let mask = mask(&cells(kept, near), n_kv);
-        causal_latent_attention(q, rows.view(), of, score, &mask, graph)
+        causal_latent_attention(q, rows.view(), of, score, &mask, sinks, graph)
     };
     tokens().flat_map(one).collect()
 }
@@ -410,7 +414,7 @@ impl LatentAttn {
             0 if blank == 0 => graph.with_packed_q(),
             _ => graph,
         };
-        let score = Score::scaled(kq_scale, None);
+        let score = (Score::scaled(kq_scale, None), self.sinks.as_deref());
         let out = match reads {
             Reads::Again { first, window } => {
                 let near = in_window(window, start, n);
@@ -454,8 +458,11 @@ mod tests {
         let (heads, start) = (2, 20);
         let wave =
             |n: usize, f: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * f).sin()).collect() };
-        let score = Score::scaled(0.3, None);
-        for (width, value) in [(16, 16), (20, 16)] {
+        // One sink above every score of its head, one below.
+        let sinks = [9.0, -2.0];
+        let cases = [(16, 16, None), (20, 16, None), (20, 16, Some(&sinks[..]))];
+        for (width, value, sinks) in cases {
+            let score = (Score::scaled(0.3, None), sinks);
             let of = LatentRows { width, value };
             for n in [63, 64] {
                 let latent = KvBuf::from_f32(KvDtype::F16, &wave((start + n) * width, 0.71));

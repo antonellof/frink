@@ -13,7 +13,7 @@ use frink_moe::GatingFunction;
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk, Turned};
 use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
@@ -25,8 +25,10 @@ pub const GLM_DSA: Family = Family {
     source: "glm-dsa.cpp",
     index: Some(IndexKind {
         pairs: Pairing::Norm,
+        turned: Turned::First,
         eps: KeyEps::Fixed(0.0),
         hadamard: true,
+        optional: false,
     }),
     rotates: true,
     weights_normed: false,

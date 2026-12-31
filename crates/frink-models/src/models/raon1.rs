@@ -24,7 +24,7 @@ use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, Layers, Trunk};
 use crate::mla_dsa::hybrid;
 use crate::mla_dsa::load::GateWidth;
-use crate::mla_dsa::streams::{ChartDims, StreamDims};
+use crate::mla_dsa::streams::{GateDims, StreamDims};
 
 /// The architecture this file reads.
 pub const RAON1_ARCH: &str = "raon1";
@@ -127,7 +127,7 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
             linear_beta: positive(file, "activation.situ_linear_beta")?,
         }; 2],
     );
-    header.streams = Some(StreamDims::Chart(ChartDims {
+    header.streams = Some(StreamDims::Chart(GateDims {
         count: one_of(file, "hyper_connection.count", &[2, 3, 4, 5, 6, 7, 8])?,
         eps: positive(file, "hyper_connection.epsilon")?,
         magnitude: positive(file, "hyper_connection.magnitude")?,
@@ -181,7 +181,7 @@ mod tests {
             linear_beta: 0.75,
         };
         assert_eq!(h.acts, [[situ; 2]; 5]);
-        let chart = ChartDims {
+        let chart = GateDims {
             count: 4,
             eps: 0.05,
             magnitude: 1.5,

@@ -14,7 +14,7 @@ use crate::models::deepseek4::load::Reader;
 
 /// The tensors of an indexer, by the names a layer without one may carry
 /// them under too.
-const INDEXER_TENSORS: [&str; 7] = [
+pub(crate) const INDEXER_TENSORS: [&str; 7] = [
     "indexer.k_norm.weight",
     "indexer.k_norm.bias",
     "indexer.proj.weight",
@@ -53,6 +53,8 @@ pub struct AttnDims {
     /// Whether there is an `attn_ssmax`, and on a layer with an indexer an
     /// `indexer.ssmax` and an `indexer.q_norm`.
     pub ssmax: bool,
+    /// Whether there are `attn_sinks`.
+    pub sinks: bool,
     pub shape: LatentShape,
 }
 
@@ -65,6 +67,8 @@ pub struct IndexDims {
     pub kept: usize,
     pub k_norm_eps: f32,
     pub rope: Option<HeadRope>,
+    /// The first channel that `rope` turns.
+    pub rope_from: usize,
     /// Whether keys are cached under a Hadamard rotation (`lid_k_hdmd`).
     pub rotated: bool,
     /// The positions a key stands for, where it is pooled.
@@ -104,6 +108,7 @@ pub fn load_attn(
         tail_normed,
         gate,
         ssmax,
+        sinks,
         ref shape,
     } = *dims;
     let nh = shape.n_head;
@@ -154,6 +159,10 @@ pub fn load_attn(
             Some(GateWidth::Head) => Some(r.mat("attn_gate", &[d, nh])?),
             Some(GateWidth::Channel) => Some(r.mat("attn_gate", &[d, nh * v_head])?),
         },
+        sinks: sinks
+            .then(|| r.vec("attn_sinks", &[nh]))
+            .transpose()?
+            .map(Into::into),
         indexer: index.map(|ix| load_indexer(&r, dims, ix)).transpose()?,
     })
 }
@@ -197,6 +206,7 @@ fn load_indexer(r: &Reader<'_>, of: &AttnDims, ix: &IndexDims) -> Result<Indexer
         k_norm_eps: ix.k_norm_eps,
         proj: r.mat("indexer.proj", &[d, ix.heads])?,
         rope: ix.rope.clone(),
+        rope_from: ix.rope_from,
         rotation: ix.rotated.then(|| hadamard(dim)),
         pool: ix.block.map(pool).transpose()?,
     })

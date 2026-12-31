@@ -87,6 +87,7 @@ pub fn causal_gqa_attention_prefill_tiled(
         Visible::Causal { kv_prefix, window },
         score,
         alibi,
+        None,
     )
 }
 
@@ -117,6 +118,7 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
         Visible::Chosen { kv_prefix, held },
         score,
         None,
+        None,
     )
 }
 
@@ -146,6 +148,7 @@ pub fn non_causal_gqa_attention_tiled(
         n_q,
         Visible::All { n_kv },
         score,
+        None,
         None,
     )
 }
@@ -388,7 +391,8 @@ pub fn attend_cells(
 
 /// The tiled kernel over the rows [`Visible`] names. One body for the
 /// causal decoder prefill and the bidirectional vision encoder. V is the
-/// first `vd` of each `v_width` floats of `v_cache`.
+/// first `vd` of each `v_width` floats of `v_cache`. `sinks` is one a query
+/// head.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tiled(
     q: &[f32],
@@ -402,6 +406,7 @@ pub(crate) fn tiled(
     visible_rows: Visible<'_>,
     score: Score,
     alibi: Option<&[f32]>,
+    sinks: Option<&[f32]>,
 ) -> Vec<f32> {
     const TQ: usize = super::GGML_FA_TILE_Q;
     const TK: usize = GGML_FA_TILE_KV;
@@ -415,6 +420,9 @@ pub(crate) fn tiled(
     assert!(v_cache.len() >= kv_len * v_stride);
     if let Some(slopes) = alibi {
         assert_eq!(slopes.len(), n_heads, "ALiBi slopes are per query head");
+    }
+    if let Some(sinks) = sinks {
+        assert_eq!(sinks.len(), n_heads, "attention sinks are per query head");
     }
     let group = (n_heads / n_kv_heads.max(1)).max(1);
     let (scale, softcap) = super::kq_scale(score.kq_scale(hd), score.softcap);
@@ -478,7 +486,7 @@ pub(crate) fn tiled(
                 }
             }
             for (state, out) in state.iter().zip(vkq.chunks_mut(vd)) {
-                state.finish(None, out);
+                state.finish(sinks.map(|s| s[h]), out);
             }
             let _ = parts[task].set(vkq);
         },

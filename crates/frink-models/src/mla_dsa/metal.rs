@@ -22,8 +22,9 @@ use frink_metal::latent_attn::{
     RowMakerMetal, TurnMetal,
 };
 use frink_metal::mla_dsa::{
-    ChartMetal, FfnMetal, LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice,
-    MlaDsaMetal, MlaDsaRun, ResidualMetal, SinkhornMetal, Sites, StreamSite, StreamsMetal,
+    ApartMetal, ChartMetal, FfnMetal, LayerMetal, LoopGateMetal, LoopMetal, MixerMetal,
+    MlaDsaDevice, MlaDsaMetal, MlaDsaRun, ResidualMetal, SinkhornMetal, Sites, StreamSite,
+    StreamsMetal,
 };
 use frink_metal::routed_log::RoutedLog;
 
@@ -130,6 +131,7 @@ fn indexer<'a>(
         k_norm_eps: ix.k_norm_eps,
         proj: m(&ix.proj)?,
         turn: ix.rope.as_ref().map(|r| turn(r, factors)),
+        turn_from: ix.rope_from,
         rotated: ix.rotation.is_some(),
         pool,
     })
@@ -177,6 +179,7 @@ pub(crate) fn latent<'a>(
         turn: a.shape.rope.as_ref().map(|r| turn(r, factors)),
         unturned: a.shape.unturned,
         gate: a.gate.as_ref().map(m).transpose()?,
+        sinks: a.sinks.as_ref(),
         window: a.shape.window,
         indexer: a
             .indexer
@@ -209,15 +212,24 @@ fn residual(r: &Residual) -> ResidualMetal<'_> {
     }
 }
 
-/// The sites of either kind of streams, `parts` its `fn`, base and scales.
+/// `fn`, base and scales of one place where streams are read.
+fn site<'a, const SCALES: usize>(
+    fun: &'a WeightMatrix,
+    base: &'a Arc<[f32]>,
+    scale: [f32; SCALES],
+) -> Result<StreamSite<'a, SCALES>, Refused> {
+    let fun = launch(fun, "a hyper-connection's weights have no Metal kernel")?;
+    Ok(StreamSite { fun, base, scale })
+}
+
+/// The sites of any kind of streams, `parts` its `fn`, base and scales.
 fn sites<S, const SCALES: usize>(
     of: &[[S; 2]],
     parts: impl Fn(&S) -> (&WeightMatrix, &Arc<[f32]>, [f32; SCALES]),
 ) -> Result<Sites<'_, SCALES>, Refused> {
-    let site = |s| -> Result<StreamSite<'_, SCALES>, Refused> {
+    let site = |s| {
         let (fun, base, scale) = parts(s);
-        let fun = launch(fun, "a hyper-connection's weights have no Metal kernel")?;
-        Ok(StreamSite { fun, base, scale })
+        site(fun, base, scale)
     };
     let layers = of.iter().map(|[attn, ffn]| Ok([site(attn)?, site(ffn)?]));
     layers.collect()
@@ -232,6 +244,15 @@ fn streams<'a>(s: &'a Streams, ones: &'a Arc<[f32]>) -> Result<StreamsMetal<'a>,
             magnitude: c.dims.magnitude,
             sites: sites(&c.sites, |s| (&s.fun, &s.base, s.scale))?,
             helmert: &c.helmert,
+        }),
+        Streams::Apart(a) => StreamsMetal::Apart(ApartMetal {
+            count: a.dims.count,
+            eps: a.dims.eps,
+            magnitude: a.dims.magnitude,
+            rms_eps: a.rms_eps,
+            sites: sites(&a.sites, |s| (&s.fun, &s.base, s.scale))?,
+            head: site(&a.head.fun, &a.head.base, [a.head.scale])?,
+            ones,
         }),
         Streams::Sinkhorn(k) => StreamsMetal::Sinkhorn(SinkhornMetal {
             iters: k.params.sinkhorn_iters,

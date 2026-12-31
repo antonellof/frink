@@ -60,7 +60,8 @@ pub static K_QUANT_MUL_MM_SG_KERNEL_SRC: std::sync::LazyLock<&'static str> =
                 crate::tensor_mm::TENSOR_IMPL_MSL,
                 1,
             );
-        let body = f32_tiles::bodies(body).replacen(
+        let by_head = crate::by_head::gemm_entries(&body);
+        let body = f32_tiles::bodies(body + &by_head).replacen(
             "// @FRINK_GET_ROWS@",
             &crate::embd::get_rows_msl(),
             1,

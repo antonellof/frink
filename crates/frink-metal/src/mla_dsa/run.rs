@@ -162,7 +162,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                     streams.encode_read(encoder, dev, (il, at), sc, out, (rows, d))?;
                 }
                 Place::Output => {
-                    streams.encode_end(encoder, dev, sc, first, At::of(out), d)?;
+                    streams.encode_end(encoder, dev, sc, first, out, d)?;
                 }
             }
             return self.norm_from(slot::OUT, gamma, rows);
