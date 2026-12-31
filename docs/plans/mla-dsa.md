@@ -117,10 +117,10 @@ resident, and a run with it set says so.
 
 | Golden (`deepseek32`) | Cache | CPU | Metal |
 |---|---|---|---|
-| 6 tokens, 32 steps | f32, no flash attention | 8.9e-6 | |
-| 230 tokens, 32 steps | f32, no flash attention | 4.3e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 2.9e-6 | 4.1e-6 |
-| 230 tokens, 32 steps | f16, flash attention | 6.8e-5 | 3.4e-5 |
+| 6 tokens, 32 steps | f32, no flash attention | 5.8e-6 | |
+| 230 tokens, 32 steps | f32, no flash attention | 6.3e-6 | |
+| 6 tokens, 32 steps | f16, flash attention | 6.3e-6 | 4.1e-6 |
+| 230 tokens, 32 steps | f16, flash attention | 5.7e-5 | 3.4e-5 |
 
 | Golden (`dots3note`) | Cache | CPU | Metal |
 |---|---|---|---|
