@@ -27,7 +27,9 @@ pub const DOTS3NOTE: Family = Family {
     name: "dots3-note",
     source: "dots3note.cpp",
     index_pairs: Pairing::Neox,
-    k_norm_eps: 1e-6,
+    k_norm_eps: Some(1e-6),
+    query_latent: true,
+    learned_freqs: false,
     yarn: Err(
         "dots3note.cpp:248 leaves YaRN's magnitude out of the attention's scale, and its \
          converter writes no scaling, so there is no run to hold it to",

@@ -135,14 +135,19 @@ fn an_offload_of_deepseek4_is_done_or_refused() {
     an_offload_is_done_or_refused("deepseek4_tiny");
 }
 
-/// GLM-5.2, DeepSeek-V3.2 and dots3-note run whole on Metal, or on the host with its matrix products on
-/// the device, and the run says which when it is not the first. A cache it
+/// The models of `frink_models::mla_dsa` run whole on Metal, or on the host
+/// with their matrix products on the device, and the run says which when it is not the first. A cache it
 /// does not have is refused, and a setting it does not read is named.
 ///
 /// Sabotage: drop the notes from `run_mla_dsa_infer`, or `engine_kv_dtype`.
 #[test]
 fn an_offload_of_indexed_latent_attention_is_done_or_explained() {
-    for fixture in ["glm_dsa_topk_tiny", "deepseek32_tiny", "dots3note_tiny"] {
+    for fixture in [
+        "glm_dsa_topk_tiny",
+        "deepseek32_tiny",
+        "dots3note_tiny",
+        "mistral_large4_tiny",
+    ] {
         an_offload_is_done_or_explained(fixture);
     }
 }

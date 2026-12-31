@@ -17,12 +17,16 @@ use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
 use frink_metal::gpu::MetalError;
-use frink_metal::latent_attn::{IndexerMetal, LatentMetal, MetalRopeLayout, PoolMetal, TurnMetal};
+use frink_metal::latent_attn::{
+    GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, PoolMetal, QueryLatentMetal,
+    RowMakerMetal, TurnMetal,
+};
 use frink_metal::mla_dsa::{LayerMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun};
 use frink_metal::routed_log::RoutedLog;
 
 use super::attn::LatentAttn;
 use super::engine::MlaDsaEngine;
+use super::gain::{log_position, HeadGain};
 use super::index::Indexer;
 use super::HeadRope;
 use crate::config::RopeLayout;
@@ -72,6 +76,14 @@ fn turn<'a>(rope: &HeadRope, factors: Option<&'a Arc<[f32]>>) -> TurnMetal<'a> {
     }
 }
 
+fn gain(g: &HeadGain) -> GainMetal<'_> {
+    GainMetal {
+        s: &g.s,
+        b: &g.b,
+        log_position,
+    }
+}
+
 fn indexer<'a>(
     ix: &'a Indexer,
     factors: Option<&'a Arc<[f32]>>,
@@ -89,6 +101,8 @@ fn indexer<'a>(
         kept: ix.kept,
         heads: ix.heads,
         q_b: m(&ix.q_b)?,
+        q_norm: ix.q_norm.as_ref().map(|(w, b)| (w, b)),
+        gain: ix.gain.as_ref().map(gain),
         k: m(&ix.k)?,
         k_norm: &ix.k_norm,
         k_norm_bias: &ix.k_norm_bias,
@@ -107,22 +121,39 @@ pub(crate) fn latent<'a>(
 ) -> Result<LatentMetal<'a>, Refused> {
     let m = |m| launch(m, "the latent attention's weights have no Metal kernel");
     let n_head = a.shape.n_head;
-    let k_head_dim = a.q_b.rows() / n_head;
+    let k_head_dim = a.q.rows() / n_head;
+    let plain = crate::mla_yarn::kq_scale(None, k_head_dim);
     let factors = plan.factors.as_ref();
     Ok(LatentMetal {
         n_head,
         k_head_dim,
-        score_gain: scaling(a).map_or(1.0, |s| s.kq_scale * (k_head_dim as f32).sqrt()),
-        q_a: m(&a.q_a)?,
-        q_a_norm: &a.q_a_norm,
-        q_b: m(&a.q_b)?,
-        kv_a: m(&a.kv_a)?,
-        kv_a_norm: &a.kv_a_norm,
+        score_gain: match a.shape.kq_scale {
+            scale if scale == plain => 1.0,
+            scale => scale * (k_head_dim as f32).sqrt(),
+        },
+        q_a: match &a.q_a {
+            None => None,
+            Some(q) => Some(QueryLatentMetal {
+                a: m(&q.a)?,
+                norm: &q.norm,
+            }),
+        },
+        q: m(&a.q)?,
+        gain: a.gain.as_ref().map(gain),
+        latent: a.row().value,
+        rows: match &a.rows {
+            None => None,
+            Some(r) => Some(RowMakerMetal {
+                kv_a: m(&r.kv_a)?,
+                kv_a_norm: &r.kv_a_norm,
+                rope_norm: r.rope_norm.as_ref(),
+            }),
+        },
+        rows_from: a.shape.rows_from,
         k_b: heads(&plan.k_b, n_head),
         v_b: heads(&plan.v_b, n_head),
         wo: m(&a.wo)?,
         turn: a.shape.rope.as_ref().map(|r| turn(r, factors)),
-        rope_norm: a.rope_norm.as_ref(),
         gate: a.gate.as_ref().map(m).transpose()?,
         window: a.shape.window,
         indexer: a
@@ -180,6 +211,7 @@ impl MlaDsaEngine {
             layers: layers.collect::<Result<_, Refused>>()?,
             output_norm: &w.output_norm,
             output: gemm(&w.output).ok_or("output's weights have no Metal kernel")?,
+            logit_cap: self.hp.logit_cap,
         })
     }
 
@@ -254,5 +286,32 @@ impl BatchExec for MlaDsaRun<'_, '_> {
 
     fn finish(self) -> Self::Out {
         MlaDsaRun::finish(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine_factory::ServedEngine;
+
+    /// A softmax routes on the device; experts chosen by group do not, and
+    /// the refusal says so.
+    #[test]
+    fn a_softmax_is_the_devices_and_groups_are_not() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+        let path = format!("{dir}glm_dsa_softmax_tiny.gguf");
+        let served = crate::load_mla_dsa_engine_from_path(path.as_ref());
+        let ServedEngine::MlaDsa(mut engine) = served.expect("loads") else {
+            panic!("another engine");
+        };
+        engine.kv_dtype = KvDtype::F16;
+        assert_eq!(engine.device_refusal(), None);
+        let last = engine.weights.layers.last_mut().expect("layers");
+        let Ffn::Routed(moe) = &mut last.ffn else {
+            panic!("the last layer is not routed");
+        };
+        moe.routing.groups = (2, 1);
+        engine.device_plan = Default::default();
+        assert_eq!(engine.device_refusal(), Some("experts chosen by group"));
     }
 }

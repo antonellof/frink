@@ -16,7 +16,7 @@ use objc2_metal::{
 use super::{MlaDsaDevice, MlaDsaMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
-use crate::elem::encode_vec_add;
+use crate::elem::{encode_softcap, encode_vec_add};
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::LatentPass;
@@ -138,10 +138,11 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
             run.norm(layer.attn_norm, 0, run.n)?;
-            let store = &run.dev.layers[il];
+            let from = layer.attn.rows_from.unwrap_or(il);
+            let stores = [il, from].map(|il| &run.dev.layers[il]);
             let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
             let (enc, dev) = (&mut run.enc, &run.device);
-            run.latents.encode(enc, dev, &layer.attn, store, x, out)?;
+            run.latents.encode(enc, dev, &layer.attn, stores, x, out)?;
             run.add()
         });
     }
@@ -167,7 +168,9 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         self.norm(self.model.output_norm, self.n - 1, 1)?;
         let encoder = self.enc.span("mla_output")?;
         let (x, logits) = (self.sc.buf(slot::XN), self.out.buf(0));
-        encode_gemm(encoder, &self.device, &self.model.output, x, logits, 1)
+        encode_gemm(encoder, &self.device, &self.model.output, x, logits, 1)?;
+        let (vocab, cap) = (self.model.output.rows as u32, self.model.logit_cap);
+        encode_softcap(encoder, &self.device, logits, vocab, cap.unwrap_or(0.0))
     }
 
     /// Commits the batch and waits for it, once. The last token's logits,

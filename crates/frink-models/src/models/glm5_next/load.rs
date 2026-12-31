@@ -342,17 +342,20 @@ fn load_latent(
     } = hp.mla;
     let dims = AttnDims {
         n_embd: hp.n_embd,
-        q_lora,
+        q_lora: Some(q_lora),
         kv_lora,
         k_head: k_head_dim,
         v_head: v_head_dim,
         normed_and_gated: false,
+        ssmax: false,
         shape: LatentShape {
             n_head: hp.n_head,
             kq_scale: 1.0 / (k_head_dim as f32).sqrt(),
             rms_eps: hp.rms_eps,
             rope: None,
             window: None,
+            blank: 0,
+            rows_from: None,
         },
     };
     let index = IndexDims {

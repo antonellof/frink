@@ -21,6 +21,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1152).
+- A router that is a softmax now runs on Metal in the models that run whole there
+  (GLM-5.2's family, GLM-5.3-Flash, DeepSeek-V4), which refused it or ran it on the
+  CPU (#1152).
 - dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
@@ -36,8 +41,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - The lightning indexer on Metal rounds its query to half where the index keys are 128
   wide, as ggml-metal's does (#1157). On a small DeepSeek-V4 file with such keys it kept
   another block on 4 of 24 prompts, and the logits were 5.9e-2 to 1.6 from llama.cpp's.
-  It changes DeepSeek V3.2 and V4, dots3-note, GLM-5.2, GLM-5.3-Flash and Qwen4-Exp on
-  Metal, for files with such keys.
+  It changes DeepSeek V3.2 and V4, dots3-note, GLM-5.2, GLM-5.3-Flash, Mistral Large 4
+  and Qwen4-Exp on Metal, for files with such keys.
 
 ## [0.94.0] - 2026-12-31
 
