@@ -58,7 +58,7 @@ pub struct GreedyLayers<'a> {
     pub rope_layout: MetalRope,
     pub rms_eps: f32,
     pub gelu_ffn: bool,
-    pub attn_softcap: Option<f32>,
+    pub score: Score,
 }
 
 /// What a step chose.
@@ -170,7 +170,7 @@ pub unsafe fn launch_greedy_step(
         rope_layout: run.rope_layout,
         rms_eps: run.rms_eps,
         gelu_ffn: run.gelu_ffn,
-        attn_softcap: run.attn_softcap,
+        score: run.score,
         ple: None,
     };
     let positions = RopePositions::Rows(positions);

@@ -7,7 +7,8 @@
 //! The packed planes need a quantized bank, so the fixture is the Q8_0
 //! one, and the golden is libllama's own Metal build at the pin, `-ngl 99`:
 //! the CPU's Q8_0 product rounds the activations to Q8_0 and Metal's does
-//! not. `tests/decode_step_graphs.rs` runs the F32 file on Metal.
+//! not. Its attention ran on libllama's CPU, since ggml-metal has no kernel
+//! for heads this narrow. `tests/decode_step_graphs.rs` runs the F32 file on Metal.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]

@@ -374,7 +374,7 @@ pub fn launch_decode_attn_block(
         head_dim as u32,
         new_seq,
         0,
-        extras.attn_logit_softcap,
+        extras.score,
         None,
     )?;
 

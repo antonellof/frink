@@ -1,7 +1,8 @@
 //! GLM-5.2 and DeepSeek-V3.2 whole on Metal (`frink_metal::mla_dsa`), held
 //! to libllama's own Metal build at the pin over the same files: `-ngl 99`,
 //! its f16 cache and flash attention (`fixtures/decode_steps/*_metal*.txt`,
-//! `tools/oracle/goldens.tsv`).
+//! `tools/oracle/goldens.tsv`). Its attention ran on libllama's CPU: ggml-metal
+//! has no kernel for these head widths.
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
 //! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,

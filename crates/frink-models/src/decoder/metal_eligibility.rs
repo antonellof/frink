@@ -534,7 +534,7 @@ impl Decoder {
             q_norm,
             k_norm,
             v_norm: None,
-            attn_logit_softcap: self.config.attn_logit_softcap,
+            score: self.metal_score(),
             sinks,
             o_bias,
         }
@@ -860,8 +860,7 @@ mod tests {
             residual_form: _,
             logit_multiplier: _,
             attention_scale: _,
-            // Where the scale is applied moves last bits only; the launches
-            // apply `1/sqrt(head_dim)` to the score whichever it is.
+            // Handed to the launches (`metal_score`).
             scales_query: _,
             clamp_kqv: _,
             attn_temperature: _,

@@ -35,7 +35,7 @@ const LAYOUTS: [&str; 3] = ["deepseek4", "deepseek4_q8", "deepseek4_mxfp4"];
 
 /// libllama's medians for [`a_wide_batch_costs_what_it_costs_llama_cpp`],
 /// by [`LAYOUTS`]: on the tensor units and without them.
-const WIDE_MEDIANS: [[f32; 2]; 3] = [[0.0345, 0.0255], [0.0305, 0.0247], [0.0264, 0.0211]];
+const WIDE_MEDIANS: [[f32; 2]; 3] = [[0.0287, 0.0248], [0.0256, 0.0190], [0.0194, 0.0190]];
 
 fn load_with(name: &str, expert_cache_bytes: Option<u64>) -> Deepseek4Engine {
     pin_backend(Backend::Metal);
@@ -69,38 +69,32 @@ fn check(engine: &Deepseek4Engine, golden: &str, batches: &[usize], tol: f32) {
 /// A short prompt, and one past the indexer's budget and the first block of
 /// 128, in batches that end inside a block, on its edge and after every
 /// token.
-///
-/// The f32 file has two answers to `long`, which repeats after 45 tokens:
-/// libllama's CPU, with an f16 cache too, is 9.3e-3 from its Metal. Cut in
-/// ones and threes this is 2.8e-3 from the first, in sevens and eights
-/// 1.9e-3 from the second.
 #[test]
 #[ignore = "needs Metal"]
 fn every_layout_is_llama_cpps_on_metal() {
     let _alone = alone();
     for name in LAYOUTS {
         let engine = load(name);
-        let golden = format!("{name}_metal");
-        check(&engine, &golden, &[6], 1e-2);
+        check(&engine, &format!("{name}_metal"), &[6], 1e-2);
         for (prompt, kind) in [(long_prompt(), "long"), (aperiodic_prompt(), "aperiodic")] {
             for rows in [1, 3, 7, 8] {
                 let batches = cut(&prompt, rows);
-                check(&engine, &format!("{golden}_{kind}"), &batches, 1e-2);
+                check(&engine, &format!("{name}_metal_{kind}"), &batches, 1e-2);
             }
         }
     }
 }
 
 /// The f32 file's goldens from the CPU and its f32 cache, which CI's oracle
-/// regenerates. An f16 cache alone moves libllama's own CPU answer to these
-/// two prompts by up to 2.0e-2.
+/// regenerates. An f16 cache alone moves libllama's own CPU answer by up to
+/// 2.0e-2. Only the short prompt: to `long` libllama's CPU and its Metal,
+/// whose attention rounds the query to half, are 1.6 apart.
 #[test]
 #[ignore = "needs Metal"]
 fn f32_is_the_cpus_within_the_f16_cache() {
     let _alone = alone();
     let engine = load("deepseek4");
     check(&engine, "deepseek4", &[6], 3e-2);
-    check(&engine, "deepseek4_long", &cut(&long_prompt(), 7), 3e-2);
     check(&load("deepseek4_mtp"), "deepseek4", &[6], 3e-2);
 }
 
@@ -146,7 +140,10 @@ fn a_wide_batch_costs_what_it_costs_llama_cpp() {
 fn sequences_do_not_meet() {
     let _alone = alone();
     let engine = load("deepseek4");
-    let (short, long) = (read_golden("deepseek4"), read_golden("deepseek4_long"));
+    let (short, long) = (
+        read_golden("deepseek4"),
+        read_golden("deepseek4_metal_long"),
+    );
     let (mut a, mut b) = (engine.new_state(), engine.new_state());
     let mut rows = [Vec::new(), Vec::new()];
     rows[0].push(engine.prefill(&short.prompt, 0, &mut a));

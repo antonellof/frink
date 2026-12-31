@@ -116,6 +116,11 @@ prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
 
+libllama's attention for these Metal goldens ran on its CPU
+(`GGML_SCHED_DEBUG=2`: `FLASH_ATTN` on `CPU`), because ggml-metal has no kernel
+for the fixtures' head widths. Its CPU reads the query in f32, and so does
+Frink's kernel at such a width; at one ggml-metal has, both round it to half.
+
 The GPU's tensor units, which an M5 has and CI's Mac has not, make no
 difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit
 for digit, since a batch of up to 8 rows takes no GEMM.

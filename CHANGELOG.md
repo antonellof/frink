@@ -19,6 +19,15 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- Attention on Metal rounds the query to half where ggml-metal does, before the score's
+  scale and after a scale the graph puts on the query, and computes RoPE's angle in
+  ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
+  f32, as ggml's CPU does. The kernels used to read it in f32 always, which on small
+  DeepSeek-V4 files gave logits up to 1.6 from llama.cpp's on Metal. On four real files
+  the distance from llama.cpp's Metal is what it was.
+
 ## [0.94.0] - 2026-12-31
 
 ### Added

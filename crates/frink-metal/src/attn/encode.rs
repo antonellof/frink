@@ -1,5 +1,6 @@
 //! Choosing and encoding an attention kernel.
 
+use super::score::ScoreArgs;
 use super::*;
 
 /// Bind an attention kernel's sink inputs: the per-head logits at
@@ -139,7 +140,7 @@ pub(crate) fn encode_gqa_with_kv(
     head_dim: u32,
     seq_len: u32,
     kv_start: u32,
-    softcap: Option<f32>,
+    score: Score,
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
     if kv.dtype.needs_f16_scratch() {
@@ -177,7 +178,7 @@ pub(crate) fn encode_gqa_with_kv(
         mrs.begin_op(encoder, &[q, sk, sv], &[out]);
         let res = encode_gqa(
             encoder, device, q, &scratch.k, &scratch.v, out, n_heads, n_kv_heads, head_dim,
-            seq_len, kv_start, softcap, sinks,
+            seq_len, kv_start, score, sinks,
         );
         mrs.end_op(&[q, sk, sv], &[out]);
         res
@@ -186,7 +187,7 @@ pub(crate) fn encode_gqa_with_kv(
         mrs.begin_op(encoder, &[q, kk, vv], &[out]);
         let res = encode_gqa(
             encoder, device, q, &kv.k, &kv.v, out, n_heads, n_kv_heads, head_dim, seq_len,
-            kv_start, softcap, sinks,
+            kv_start, score, sinks,
         );
         mrs.end_op(&[q, kk, vv], &[out]);
         res
@@ -295,7 +296,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
-    attn_softcap: Option<f32>,
+    score: Score,
     mask: AttnMask<'_>,
 ) -> Result<(), MetalError> {
     // Both hold an entry per query of the whole batch.
@@ -314,7 +315,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
             head_dim,
             lane.rows as u32,
             lane.kv.seq_len as u32,
-            attn_softcap,
+            score,
             mask,
             PrefillAttnKernel::Auto,
             dequantized,
@@ -431,6 +432,26 @@ pub(super) fn gqa_prefill_fa_vec_supported(head_dim: u32) -> bool {
 ///
 /// `head_dim` must be 64, 128 or 256 — the three widths the MMA kernel is
 /// instantiated at.
+/// Binds a kernel's `ScoreArgs` at index 9.
+///
+/// # Safety
+///
+/// The pipeline set on `encoder` takes `ScoreArgs` at index 9.
+pub(crate) unsafe fn bind_score(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    score: &ScoreArgs,
+) {
+    let mut args = *score;
+    // SAFETY: Metal copies the bytes of this local before the call returns.
+    unsafe {
+        encoder.setBytes_length_atIndex(
+            NonNull::from(&mut args).cast(),
+            std::mem::size_of::<ScoreArgs>(),
+            9,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_gqa_prefill_fa_ext(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -444,7 +465,7 @@ fn encode_gqa_prefill_fa_ext(
     head_dim: u32,
     n_q: u32,
     kv_prefix_len: u32,
-    softcap: f32,
+    score: ScoreArgs,
     mask: AttnMask<'_>,
 ) -> Result<(), MetalError> {
     const QN: u32 = 8;
@@ -500,8 +521,7 @@ fn encode_gqa_prefill_fa_ext(
             4,
             8,
         );
-        let mut sc = softcap;
-        encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
+        bind_score(encoder, &score);
         mask.bind(encoder, q.buf);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
@@ -574,7 +594,7 @@ fn encode_gqa_prefill_fa_vec(
     head_dim: u32,
     n_q: u32,
     kv_prefix_len: u32,
-    softcap: f32,
+    score: ScoreArgs,
     mask: AttnMask<'_>,
     kernel: PrefillAttnKernel,
     kv_dequantized: bool,
@@ -596,7 +616,7 @@ fn encode_gqa_prefill_fa_vec(
             head_dim,
             n_q,
             kv_prefix_len,
-            softcap,
+            score,
             mask,
         );
     }
@@ -616,7 +636,7 @@ fn encode_gqa_prefill_fa_vec(
             head_dim,
             n_q,
             kv_prefix_len,
-            softcap,
+            score,
             mask,
         );
     }
@@ -673,8 +693,7 @@ fn encode_gqa_prefill_fa_vec(
             4,
             8,
         );
-        let mut sc = softcap;
-        encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
+        bind_score(encoder, &score);
         mask.bind(encoder, q.buf);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
@@ -710,21 +729,10 @@ pub(crate) fn encode_gqa_for_bench(
     head_dim: u32,
     seq_len: u32,
     kv_start: u32,
-    attn_softcap: Option<f32>,
+    score: Score,
 ) -> Result<(), MetalError> {
     encode_gqa(
-        encoder,
-        device,
-        q,
-        k,
-        v,
-        out,
-        n_heads,
-        n_kv_heads,
-        head_dim,
-        seq_len,
-        kv_start,
-        attn_softcap,
+        encoder, device, q, k, v, out, n_heads, n_kv_heads, head_dim, seq_len, kv_start, score,
         None,
     )
 }
@@ -742,16 +750,16 @@ pub(super) fn encode_gqa(
     head_dim: u32,
     seq_len: u32,
     kv_start: u32,
-    attn_softcap: Option<f32>,
+    score: Score,
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
-    let softcap = attn_softcap.filter(|&c| c > 0.0).unwrap_or(0.0);
+    let score = score.args(head_dim);
     // FA-vec supports SWA (`kv_start`) and softcap; use it whenever
     // head_dim has a specialized kernel.
     if metal_fa_vec_enabled() && gqa_fa_vec_supported(head_dim) {
         return encode_gqa_fa_vec(
-            encoder, device, q, k, v, out, n_heads, n_kv_heads, head_dim, seq_len, kv_start,
-            softcap, sinks, None,
+            encoder, device, q, k, v, out, n_heads, n_kv_heads, head_dim, seq_len, kv_start, score,
+            sinks, None,
         );
     }
     if head_dim > 256 {
@@ -783,8 +791,7 @@ pub(super) fn encode_gqa(
         encoder.setBytes_length_atIndex(NonNull::new(&mut sl as *mut u32 as *mut _).unwrap(), 4, 7);
         let mut ks = kv_start;
         encoder.setBytes_length_atIndex(NonNull::new(&mut ks as *mut u32 as *mut _).unwrap(), 4, 8);
-        let mut sc = softcap;
-        encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
+        bind_score(encoder, &score);
         bind_sinks(encoder, sinks, q, 10, 11);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
@@ -817,13 +824,13 @@ pub(crate) fn encode_gqa_prefill<'a>(
     head_dim: u32,
     n_q: u32,
     kv_prefix_len: u32,
-    attn_softcap: Option<f32>,
+    score: Score,
     mask: AttnMask<'_>,
     kernel: PrefillAttnKernel,
     kv_dequantized: bool,
 ) -> Result<(), MetalError> {
     let (q, out) = (q.into(), out.into());
-    let softcap = attn_softcap.filter(|&c| c > 0.0).unwrap_or(0.0);
+    let score = score.args(head_dim);
     // Only `gqa_prefill` reads per-query keys (`AttnMask::visible`,
     // `AttnMask::blocks`, `AttnMask::more`): any other kernel would attend causally and
     // answer fluently wrong.
@@ -850,7 +857,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
             head_dim,
             n_q,
             kv_prefix_len,
-            softcap,
+            score,
             mask,
         );
     }
@@ -870,7 +877,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
             head_dim,
             n_q,
             kv_prefix_len,
-            softcap,
+            score,
             mask,
             kernel,
             kv_dequantized,
@@ -906,8 +913,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
             4,
             8,
         );
-        let mut sc = softcap;
-        encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
+        bind_score(encoder, &score);
         mask.bind(encoder, q.buf);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }

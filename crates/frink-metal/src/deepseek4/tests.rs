@@ -186,7 +186,21 @@ fn attention_reads_a_window_and_blocks_of_a_second_store() {
             let (n, held) = (n as u32, (start - first) as u32);
             let auto = PrefillAttnKernel::Auto;
             encode_gqa_prefill(
-                enc, dev, &qb, &rb, &rb, &out, nh, 1, d, n, held, None, mask, auto, false,
+                enc,
+                dev,
+                &qb,
+                &rb,
+                &rb,
+                &out,
+                nh,
+                1,
+                d,
+                n,
+                held,
+                None::<f32>.into(),
+                mask,
+                auto,
+                false,
             )
             .unwrap();
             got = vec![out];

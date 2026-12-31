@@ -170,7 +170,7 @@ pub fn launch_moe_decode_pre(
             head_dim as u32,
             new_seq,
             0,
-            extras.attn_logit_softcap,
+            extras.score,
             None,
         )?;
         encode_matvec(&encoder, device, o_launch, &o_w, &scratch.attn, &scratch.o)?;

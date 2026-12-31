@@ -25,7 +25,7 @@ use std::sync::Arc;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
-use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, PrefillAttnKernel, RowsAt};
+use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, PrefillAttnKernel, RowsAt, Score};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
@@ -533,11 +533,10 @@ impl LatentPass {
         let (w, latent) = (a.row(), a.latent());
         let encoder = enc.span("mla_attend")?;
         store_rows(encoder, dev, self.buf(rows), &store.rows, self.start, n)?;
-        // The kernel divides by the root of a row's width, the graph by
-        // that of `key_length_mla`.
-        let scale = (w as f32 / a.k_head_dim as f32).sqrt() * a.score_gain;
-        let elems = (n * a.n_head * w) as u32;
-        crate::elem::encode_scale(encoder, dev, self.buf(q), scale, elems)?;
+        // The graph divides by the root of `key_length_mla`, not of a
+        // row's width.
+        let kq_scale = a.score_gain / (a.k_head_dim as f32).sqrt();
+        let score = Score::scaled(kq_scale, None).with_values(latent as u32);
         let mask = AttnMask {
             blocks: self.chosen.map(|b| KeptBlocks {
                 ids: self.buf(slot::KEPT),
@@ -558,7 +557,7 @@ impl LatentPass {
             w as u32,
             n as u32,
             self.start as u32,
-            None,
+            score,
             mask,
             PrefillAttnKernel::Auto,
             false,
