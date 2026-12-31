@@ -151,7 +151,7 @@ fn one_model_serves_several_threads() {
 fn what_cannot_run_is_refused_in_a_sentence() {
     let missing = Model::load("/no/such/model.gguf").err().unwrap();
     assert!(!missing.to_string().is_empty());
-    for (file, arch) in [("nomic_bert_tiny", "nomic-bert"), ("t5_tiny", "'t5'")] {
+    for (file, arch) in [("nomic_bert_tiny", "nomic-bert"), ("t5_tiny", "\"t5\"")] {
         let other = FIXTURE.replace("llama_q4k_tiny", file);
         let refused = Model::load(other).err().unwrap().to_string();
         assert!(refused.contains(arch), "{refused}");
