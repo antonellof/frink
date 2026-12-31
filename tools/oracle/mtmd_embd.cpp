@@ -20,7 +20,11 @@
 // llama-server builds by default: flash attention AUTO, which the
 // warmup resolves to ENABLED on the CPU backend (K and V cast to f16
 // inside the attention, `build_attn`). Four threads; no op this graph
-// runs on the CPU splits a reduction by thread.
+// runs on the CPU splits a reduction by thread. `MTMD_EMBD_GPU=1` puts
+// the encoder on the GPU instead, for the `metal` goldens of a libmtmd
+// built with Metal; `GGML_SCHED_DEBUG=2` then prints where each op ran.
+// `MTMD_EMBD_FLASH=1` asks for flash attention outright: AUTO turns it off
+// for a head width ggml-metal has no kernel for, as a small fixture's is.
 //
 // The image is a binary PPM (P6, maxval 255, `ppm.h`) so this needs no
 // decoder: decoding PNG/JPEG is step 5 of the plan.
@@ -92,8 +96,10 @@ int main(int argc, char ** argv) {
         std::fprintf(stderr, "usage: %s <mmproj.gguf> <text.gguf> <image.ppm>\n", argv[0]);
         return 2;
     }
-    llama_log_set(quiet, nullptr);
-    mtmd_log_set(quiet, nullptr);
+    if (!std::getenv("GGML_SCHED_DEBUG")) {
+        llama_log_set(quiet, nullptr);
+        mtmd_log_set(quiet, nullptr);
+    }
     llama_backend_init();
 
     llama_model_params mp = llama_model_default_params();
@@ -106,8 +112,11 @@ int main(int argc, char ** argv) {
     }
 
     mtmd_context_params cp = mtmd_context_params_default();
-    cp.use_gpu = false;
+    cp.use_gpu = std::getenv("MTMD_EMBD_GPU") != nullptr;
     cp.print_timings = false;
+    if (std::getenv("MTMD_EMBD_FLASH")) {
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    }
     tensor_tap want;
     want.name = std::getenv("MTMD_EMBD_TENSOR");
     if (want.name) {

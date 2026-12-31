@@ -281,6 +281,8 @@ fn every_slot_is_multiplied_by_its_experts_scale() {
 #[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
 fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
     let (n_experts, rows, cols, top_k, n_tokens) = (5, 70, 256, 2, 45);
+    // Every kind is measured before any is judged.
+    let mut far = Vec::new();
     for (name, dequant) in kinds().filter(|(name, _)| mul_mm_id_f16_meta(name).is_none()) {
         let (_, _, be) = geometry(name);
         let layer = Layer {
@@ -309,7 +311,8 @@ fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_bfloat() {
                 worst = worst.max(errors(got, w, x, cols).0);
             }
             println!("{name} {plane:?}: worst {worst:.3e}");
-            assert!(worst < 1e-6, "{name} {plane:?}: {worst:.3e}");
+            far.push((name, plane, worst));
         }
     }
+    assert!(far.len() == 6 && far.iter().all(|f| f.2 < 1e-6), "{far:?}");
 }

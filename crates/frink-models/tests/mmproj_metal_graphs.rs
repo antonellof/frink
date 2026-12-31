@@ -65,34 +65,16 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// dropping LayerNorm's bias each move the max past 5. The bounds sit
 /// between: 1.4 times the worst max, and the mean ([`METAL_MEAN_TOL`])
 /// 1.6 times the worst mean, under every sabotage's.
+///
+/// That was without the patch kernel's cut on tensor units (#1160). With it
+/// `qwen25vl_wide` is the worst there, at 0.104: farther from libmtmd's CPU
+/// and nearer its Metal (0.13 before, 0.06 after), which is itself 0.13 from
+/// that CPU. Without tensor units the table holds.
 const METAL_TOL: f32 = 0.12;
 
 /// The mean |Metal - libmtmd| over an image's values: rounding noise
 /// averages down, a changed op shifts every value. See [`METAL_TOL`].
 const METAL_MEAN_TOL: f32 = 0.015;
-
-/// [`METAL_TOL`] for a BF16 tower, wider because the tower is: ggml
-/// rounds every activation to bf16 before a BF16 product (on the CPU's
-/// `vec_dot_type` and in ggml-metal's bfloat tile alike), so where
-/// upstream rounding moves a value across a bf16 rounding boundary the
-/// product moves by a whole bf16 step, 2^-8 relative, eight times
-/// half's. Measured on the CPU encoder alone, the same 5e-4 relative
-/// nudge to every pixel moves the F32 tower's embeddings by mean
-/// 5.3e-3 (small) and 6.7e-3 (large), what Metal's rounding moves them
-/// by, and the BF16 tower's by 1.9e-2 and 2.2e-2 (max 7.7e-2, 0.14).
-/// Metal against libmtmd, same host as [`METAL_TOL`]:
-///
-/// | golden | max | mean |
-/// |---|---|---|
-/// | qwen2vl_bf16_small | 6.15e-2 | 1.48e-2 |
-/// | qwen2vl_bf16_large | 1.03e-1 | 2.16e-2 |
-///
-/// The bounds are 1.5 times the worst of those; an activation left at
-/// f32 for the bfloat tile misses them (see `docs/plans/multimodal.md`).
-const METAL_BF16_TOL: f32 = 0.16;
-
-/// [`METAL_MEAN_TOL`] for a BF16 tower; see [`METAL_BF16_TOL`].
-const METAL_BF16_MEAN_TOL: f32 = 0.033;
 
 fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
     assert_eq!(got.len(), want.len(), "row count");
@@ -473,7 +455,8 @@ fn metal() -> Option<MetalOps> {
 
 /// Every golden through the Metal encoder: within [`METAL_TOL`] of
 /// libmtmd, and of the CPU encoder, which is itself within [`TOL`] of
-/// libmtmd (bit for bit on Apple silicon).
+/// libmtmd (bit for bit on Apple silicon). A BF16 tower has goldens of
+/// its own ([`a_bf16_tower_on_metal_is_libmtmds_own_metal`]).
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn every_golden_on_metal_is_libmtmds_within_rounding() {
@@ -482,11 +465,10 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
     };
     let mut spread = Vec::new();
     for (name, mmproj, image, golden) in goldens() {
-        let (max_tol, mean_tol) = if mmproj.contains("bf16") {
-            (METAL_BF16_TOL, METAL_BF16_MEAN_TOL)
-        } else {
-            (METAL_TOL, METAL_MEAN_TOL)
-        };
+        if mmproj.contains("bf16") {
+            continue;
+        }
+        let (max_tol, mean_tol) = (METAL_TOL, METAL_MEAN_TOL);
         let cpu_tol = if mmproj.contains("q4_1") {
             QUANTIZED_TOL
         } else {
@@ -524,6 +506,53 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         spread[spread.len() / 2],
         spread.len()
     );
+}
+
+/// A BF16 tower against libmtmd's own Metal, a golden for each kind of GPU.
+/// bf16 keeps eight bits of an activation and tensor units read eleven, so
+/// libmtmd's Metal is up to 0.24 from its CPU, and its two kinds of GPU are
+/// up to 0.21 apart. The CPU encoder keeps the CPU's golden
+/// (`mmproj_qwen2vl_graphs.rs`).
+///
+/// The goldens are taken with flash attention on, the form real towers get
+/// and Frink runs. ggml-metal has no kernel for this fixture's head width, so
+/// libmtmd ran those two ops of the encode on its CPU, and all others on Metal.
+///
+/// The limits are libmtmd's: the last bit of every f32 weight moves its answer
+/// by up to 1.36e-2 on tensor units and 5.33e-2 without them
+/// (`tools/oracle/image_margin.py`, 12 seeds, both images), and a limit is
+/// twice that. Half tiles go past it without tensor units (0.147). With them
+/// they change nothing here, since a BF16 weight is exact in half and the
+/// activation is read in place; `a_bf16_matrix_is_staged_as_bfloat` in
+/// `frink-metal` is what sees them there.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_bf16_tower_on_metal_is_libmtmds_own_metal() {
+    let Some(mut ops) = metal() else {
+        return;
+    };
+    let (simd, tol) = match frink_metal::gemm_on_tensor_units() {
+        true => ("", 2.7e-2),
+        false => ("_simd", 1.06e-1),
+    };
+    // Both are measured before either is judged.
+    let far = ["small", "large"].map(|image| {
+        let golden = fixture(&format!("mtmd_metal/qwen2vl_bf16_{image}{simd}.txt"));
+        let golden: Vec<f32> = std::fs::read_to_string(golden)
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        let got = encode(
+            &mut ops,
+            "qwen2vl_mmproj_bf16_tiny.gguf",
+            &format!("{image}.ppm"),
+        );
+        let (max, mean) = (worst(&got, &golden), mean_abs(&got, &golden));
+        eprintln!("bf16 {image}{simd}: |metal - libmtmd's metal| max {max:.3e} mean {mean:.3e}");
+        max
+    });
+    assert!(far.iter().all(|d| *d <= tol), "{far:?} over {tol:e}");
 }
 
 /// The Q8_0 tower on Metal is ggml-metal's: `kernel_mul_mm_q8_0_f32`

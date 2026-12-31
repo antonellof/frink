@@ -30,16 +30,21 @@ fn load(name: &str) -> MlaDsaEngine {
     engine
 }
 
-/// llama.cpp's tokens and, within `tol`, its logits.
-fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
+/// Whether the tokens are llama.cpp's, and the worst distance of a logit.
+fn measure(engine: &MlaDsaEngine, golden: &str, rows: usize) -> (bool, f32) {
     let g = read_golden(golden);
     let got = greedy_of(golden, engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
     let worst = worst_rows(&got, &g.logits);
-    let what = format!("{golden} by {rows}");
-    eprintln!("{what}: worst |delta logit| {worst:e}");
     let tokens: Vec<usize> = got.iter().map(|r| argmax(r)).collect();
-    assert_eq!(tokens, g.tokens, "{what}: worst {worst:e}");
-    assert!(worst < tol, "{what}: {worst:e}");
+    let same = tokens == g.tokens;
+    eprintln!("{golden} by {rows}: worst |delta logit| {worst:e}, same tokens: {same}");
+    (same, worst)
+}
+
+/// llama.cpp's tokens and, within `tol`, its logits.
+fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
+    let (same, worst) = measure(engine, golden, rows);
+    assert!(same && worst < tol, "{golden} by {rows}: {same} {worst:e}");
 }
 
 /// libllama's Metal moves by up to 1.7e-3 on the first file and 1.6e-2 on
@@ -90,10 +95,12 @@ fn bfloat_tiles_are_llama_cpps_own_metal() {
         true => "",
         false => "_simd",
     };
-    for kind in ["bf16", "mxfp4"] {
+    // Both are measured before either is judged.
+    let far = ["bf16", "mxfp4"].map(|kind| {
         let name = format!("kimi_linear_{kind}");
-        check(&load(&name), &format!("{name}_metal_wide{simd}"), 33, 7.2e-2);
-    }
+        measure(&load(&name), &format!("{name}_metal_wide{simd}"), 33)
+    });
+    assert!(far.iter().all(|(same, d)| *same && *d < 7.2e-2), "{far:?}");
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

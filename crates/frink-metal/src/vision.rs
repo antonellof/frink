@@ -260,6 +260,11 @@ impl VisionBuf {
 #[derive(Clone, Copy)]
 pub enum VisionWeight<'a> {
     F32(&'a [f32]),
+    /// A patch embedding's F32 kernel. `ggml_conv_2d` multiplies with the
+    /// patches as `src0` and the kernel as `src1`, which a tensor unit reads
+    /// in place as f32 and cuts to 11 significant bits; elsewhere both sides
+    /// are rounded to half and the order does not show.
+    PatchKernel(&'a [f32]),
     F16(&'a [f16]),
     /// BF16, each value held as the f32 it widens to (its low sixteen
     /// bits zero), as `frink_models::mmproj` keeps it for the CPU.
@@ -278,7 +283,7 @@ impl VisionWeight<'_> {
     /// Values, not bytes.
     fn len(&self) -> usize {
         match self {
-            Self::F32(w) | Self::Bf16(w) => w.len(),
+            Self::F32(w) | Self::PatchKernel(w) | Self::Bf16(w) => w.len(),
             Self::F16(w) => w.len(),
             Self::Q8_0(b) => b.len() / frink_quant::Q8_0_BLOCK_BYTES * K_BLOCK,
             Self::Q4_1(b) => b.len() / frink_quant::Q4_1_BLOCK_BYTES * K_BLOCK,
@@ -291,7 +296,7 @@ impl VisionWeight<'_> {
             // SAFETY: an initialised `[f32]` or `[f16]` is
             // `size_of_val` initialised bytes, and `u8` has no alignment
             // requirement; the view borrows the slice.
-            Self::F32(w) | Self::Bf16(w) => crate::host_copy::bytes_of(w),
+            Self::F32(w) | Self::PatchKernel(w) | Self::Bf16(w) => crate::host_copy::bytes_of(w),
             Self::F16(w) => crate::host_copy::bytes_of(w),
             Self::Q8_0(b) | Self::Q4_1(b) => b,
         }
@@ -301,7 +306,7 @@ impl VisionWeight<'_> {
     /// Q8_0 or Q4_1 row is never packed: it is whole 32-value blocks).
     fn gemm(&self) -> (&'static str, usize) {
         match self {
-            Self::F32(_) => ("f32_mul_mm_sg", 4),
+            Self::F32(_) | Self::PatchKernel(_) => ("f32_mul_mm_sg", 4),
             Self::F16(_) => ("f16_mul_mm_sg", 2),
             Self::Bf16(_) => ("bf16_mul_mm_sg", 2),
             Self::Q8_0(_) => ("q8_0_mul_mm_sg", 0),
@@ -323,6 +328,16 @@ impl VisionWeight<'_> {
             match self {
                 Self::F32(w) => {
                     out.extend(w[row(r)].iter().flat_map(|v| v.to_le_bytes()));
+                    pad(&mut out, 4);
+                }
+                Self::PatchKernel(w) => {
+                    let keep = if crate::tensor_mm::has_tensor() {
+                        !0x1fff
+                    } else {
+                        !0
+                    };
+                    let cut = |v: &f32| (v.to_bits() & keep).to_le_bytes();
+                    out.extend(w[row(r)].iter().flat_map(cut));
                     pad(&mut out, 4);
                 }
                 Self::F16(w) => {

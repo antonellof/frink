@@ -26,6 +26,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   files, all of whose layers ran on the GPU in libllama's Metal build; no real
   checkpoint has been run (#1159).
 
+### Fixed
+
+- On Metal a batch of 4 tokens or more over BF16 matrices, and one of 32 or more over
+  BF16, MXFP4 or NVFP4 experts, multiplies on bfloat tiles as ggml-metal does (#1160).
+  Frink used half ones. On two small Kimi Linear files its logits are up to 3.2e-2 from
+  llama.cpp's Metal; the same kernels on half tiles give up to 0.29. BF16 experts of the
+  models that run whole on Metal now run there too.
+- Images through a BF16 projector on Metal use bfloat tiles too, and on chips with tensor
+  units a patch embedding's F32 kernel is rounded as llama.cpp's is (#1160). On a small
+  Qwen2-VL projector the worst value was 0.16 from llama.cpp's Metal on such a chip, now
+  1.3e-2. A BF16 weight past 65504 is refused only on a GPU without bfloat.
+
 ### Removed
 
 - `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that

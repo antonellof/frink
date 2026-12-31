@@ -232,6 +232,47 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
     assert!(s.read(&y).unwrap().iter().all(|v| v.is_finite()));
 }
 
+/// `ggml_conv_2d`'s product with the kernel as `src1`: cut to 11 bits on a
+/// tensor unit, rounded to half elsewhere, against patches in half. The
+/// widths are padded (588) and whole (96).
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_patch_kernel_is_ggmls_second_operand() {
+    let Some(mut s) = session() else { return };
+    let cut = |v: f32| f64::from(f32::from_bits(v.to_bits() & !0x1fff));
+    for cols in [588usize, 96] {
+        let (rows, n) = (70, 45);
+        let w = values(rows * cols, 5, 1.0);
+        let x: Vec<f32> = values(n * cols, 6, 2.0)
+            .iter()
+            .map(|v| f16::from_f32(*v).to_f32())
+            .collect();
+        let xb = s.upload(&x).unwrap();
+        let out = s
+            .matmul(VisionWeight::PatchKernel(&w), rows, cols, None, &xb, n)
+            .unwrap();
+        let got = s.read(&out).unwrap();
+        let sum = |stage: &dyn Fn(f32) -> f64| -> Vec<f64> {
+            let dot = |t: usize, r: usize| {
+                let (w, x) = (&w[r * cols..][..cols], &x[t * cols..][..cols]);
+                w.iter()
+                    .zip(x)
+                    .map(|(w, x)| stage(*w) * f64::from(*x))
+                    .sum()
+            };
+            (0..n * rows).map(|i| dot(i / rows, i % rows)).collect()
+        };
+        let (cut, half) = (max_diff(&got, &sum(&cut)), max_diff(&got, &sum(&half)));
+        eprintln!("{cols}: {cut:.2e} from the cut kernel, {half:.2e} from the rounded one");
+        let (near, far) = if crate::tensor_mm::has_tensor() {
+            (cut, half)
+        } else {
+            (half, cut)
+        };
+        assert!(near < 1e-4 && far > 10.0 * near, "{cols}: {near:e} {far:e}");
+    }
+}
+
 /// `ggml_norm` then `build_norm`'s weight and bias, with and without
 /// each: the mean is taken out before the variance (a one-pass
 /// `E[x^2] - E[x]^2` loses digits on rows with a large mean, which this
