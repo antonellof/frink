@@ -552,3 +552,19 @@ fixtures/images/wuffs/small.png.ppm rgb $F/images/small.png
 fixtures/images/wuffs/tall.png.ppm rgb $F/images/tall.png
 fixtures/images/wuffs/strip.png.ppm rgb $F/images/strip.png
 fixtures/images/wuffs/wide.png.ppm rgb $F/images/wide.png
+fixtures/decode_steps/t5.txt decode REF_DECODE_STEPS=32 $F/t5_tiny.gguf @GRAPH
+fixtures/decode_steps/t5_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/t5_tiny.gguf @LONG
+fixtures/decode_steps/t5_gated.txt decode REF_DECODE_STEPS=32 $F/t5_gated_tiny.gguf @GRAPH
+fixtures/decode_steps/t5_gated_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/t5_gated_tiny.gguf @LONG
+fixtures/decode_steps/t5_q8.txt decode REF_DECODE_STEPS=32 $F/t5_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/t5_q8_metal.txt metal REF_NGL=99 REF_DECODE_STEPS=32 $F/t5_q8_tiny.gguf @GRAPH
+t5_graphs.rs:MEAN_GOLDEN embed $F/t5encoder_mean_tiny.gguf "ab c d ab  e"
+t5_graphs.rs:LONG_GOLDEN embed $F/t5encoder_mean_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m"
+t5_graphs.rs:BOTH_WAYS_MEAN_GOLDEN embed $F/t5encoder_both_ways_tiny.gguf "ab c d ab  e"
+t5_graphs.rs:BOTH_WAYS_LONG_GOLDEN embed $F/t5encoder_both_ways_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m"
+t5_graphs.rs:CLS_GOLDEN embed $F/t5encoder_cls_tiny.gguf "ab c d ab  e"
+t5_graphs.rs:LAST_GOLDEN embed $F/t5encoder_last_tiny.gguf "ab c d ab  e"
+t5_graphs.rs:GATED_GOLDEN embed $F/t5encoder_gated_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m"
+t5_int_dot.rs:ENCODER_GOLDEN embed $F/t5encoder_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m"
+t5_metal.rs:ENCODER_GOLDEN metal LLAMA_LOGITS_NGL=99 --embed $F/t5encoder_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m"
+t5_metal.rs:ENCODER_SIMD_GOLDEN metal GGML_METAL_TENSOR_DISABLE=1 LLAMA_LOGITS_NGL=99 --embed $F/t5encoder_q8_tiny.gguf "q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m q a b c ab  i k s k m a b c ab  i k s k m"

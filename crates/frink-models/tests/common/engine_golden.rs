@@ -87,6 +87,12 @@ pub fn greedy<E: Engine>(
     steps: usize,
 ) -> Vec<Vec<f32>> {
     let mut state = engine.new_state();
+    // An encoder-decoder's prompt goes to its encoder, whole.
+    let start = engine.encode_prompt(prompt, &mut state).expect("encodes");
+    let (prompt, batches) = match &start {
+        Some(start) => (std::slice::from_ref(start), &[1][..]),
+        None => (prompt, batches),
+    };
     let (mut at, mut logits) = (0, Vec::new());
     for &b in batches {
         logits = engine.prefill(&prompt[at..at + b], at, &mut state);

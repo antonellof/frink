@@ -307,6 +307,7 @@ fn forced_logits(
                 | SelectedEngineKind::Nemochonk
                 | SelectedEngineKind::Qwen4exp
                 | SelectedEngineKind::Glm5Next
+                | SelectedEngineKind::EncoderDecoder
                 | SelectedEngineKind::MlaDsa
                 | SelectedEngineKind::Mla)
         );
@@ -331,7 +332,7 @@ fn forced_logits(
             .and_then(|types| frink_models::engine_kv_dtype("Gemma-4", types))
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     // Inkling 2 on its own engine, token by token, on the host store the
     // dumper keeps (like for like, as for Gemma-4 above).
@@ -343,7 +344,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     // DeepSeek-V4 and V4.1 likewise, their experts streamed when the variable the
     // run command reads says so.
@@ -359,7 +360,7 @@ fn forced_logits(
             .and_then(|types| frink_models::engine_kv_dtype("DeepSeek-V4", types))
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     // And Mistral 5.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Nemochonk)) {
@@ -371,7 +372,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     // And Qwen4.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
@@ -383,7 +384,21 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
+    }
+    // And T5, whose encoder takes the prompt.
+    if matches!(
+        select_engine_kind(arch),
+        Ok(SelectedEngineKind::EncoderDecoder)
+    ) {
+        let served =
+            frink_models::load_t5_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::T5(engine) = served else {
+            anyhow::bail!("expected T5Engine for a t5 checkpoint");
+        };
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return engine_rows(&engine, prompt, forced);
     }
     // And GLM-5.3-Flash.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Glm5Next)) {
@@ -395,7 +410,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     // The MLA engine (`frink_models::mla_arch`) has one body,
     // token by token, so its prefill is a decode loop; the distribution
@@ -408,7 +423,7 @@ fn forced_logits(
             anyhow::bail!("expected MlaEngine for an MLA checkpoint");
         };
         engine.apply_runtime_context(runtime_ctx);
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     // GLM-5.2 and DeepSeek-V3.2.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::MlaDsa)) {
@@ -418,7 +433,7 @@ fn forced_logits(
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
-        return Ok(engine_rows(&engine, prompt, forced)?);
+        return engine_rows(&engine, prompt, forced);
     }
     let mut config =
         ModelConfig::from_gguf_with_rope(file, &rope).context("reading model config")?;
@@ -449,9 +464,11 @@ fn engine_rows<E: Engine + ?Sized>(
     engine: &E,
     prompt: &[usize],
     forced: &[usize],
-) -> Result<Vec<Vec<f32>>, StepFailed> {
+) -> anyhow::Result<Vec<Vec<f32>>> {
     let mut state = engine.new_state();
     let mut rows = Vec::with_capacity(forced.len() + 1);
+    let decoder_start = engine.encode_prompt(prompt, &mut state)?;
+    let prompt = decoder_start.as_ref().map_or(prompt, std::slice::from_ref);
     rows.push(engine.try_prefill(prompt, 0, &mut state)?);
     for (pos, &tok) in (prompt.len()..).zip(forced) {
         rows.push(engine.try_forward_token(tok, pos, &mut state)?);

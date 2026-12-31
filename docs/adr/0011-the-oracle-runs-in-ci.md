@@ -28,7 +28,12 @@ changed under us.
 - A golden answered by libllama's Metal build is the same cache, for a
   file whose CPU answer is another one. No CI host has that build, so
   its row in `tools/oracle/goldens.tsv` keeps the invocation and CI
-  does not regenerate it.
+  does not regenerate it. An M5's tensor units and an older GPU round a
+  GEMM differently, and CI's Mac is an older one, so check a Metal golden
+  with both settings before a push: as it is, and with
+  `FRINK_METAL_TENSOR=0` against a libllama run with
+  `GGML_METAL_TENSOR_DISABLE=1`. Where the two answers part, record both
+  (`encoder_metal.rs`).
 
 ## Consequences
 

@@ -3,6 +3,7 @@
 //! one place every generation path builds it.
 
 use super::*;
+use frink_models::text_specials::TextSpecials;
 
 pub(super) fn apply_escapes(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -78,6 +79,13 @@ pub(super) fn prompt_tokens(
         return Ok((chunks.text_tokens.clone(), Some(chunks)));
     }
     let mut tokens = tokenizer.encode(prompt, SpecialTokens::Parse);
+    let arch = file.metadata_str("general.architecture").unwrap_or("");
+    if matches!(
+        select_engine_kind(arch),
+        Ok(SelectedEngineKind::EncoderDecoder)
+    ) {
+        return Ok((TextSpecials::encoder_prompt(file, &tokens), None));
+    }
     // Match llama.cpp vocab add_bos (qwen2/BPE default false). Blindly
     // prepending bos_token_id poisons Qwen2-MoE (`<|endoftext|>`).
     frink_models::tokenizer::prepend_bos(
