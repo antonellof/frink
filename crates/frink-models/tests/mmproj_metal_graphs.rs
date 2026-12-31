@@ -16,7 +16,7 @@ mod common;
 use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, QUANTIZED_TOL, TOL};
 use frink_models::mmproj::backend::{Host, Tap, VisionOps};
 use frink_models::mmproj::config::VisionTower;
-use frink_models::mmproj::decode::TileMarkers;
+use frink_models::mmproj::decode::{EncoderDevice, TileMarkers};
 use frink_models::mmproj::metal::MetalOps;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
@@ -65,34 +65,16 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// dropping LayerNorm's bias each move the max past 5. The bounds sit
 /// between: 1.4 times the worst max, and the mean ([`METAL_MEAN_TOL`])
 /// 1.6 times the worst mean, under every sabotage's.
+///
+/// That was without the patch kernel's cut on tensor units (#1160). With it
+/// `qwen25vl_wide` is the worst there, at 0.104: farther from libmtmd's CPU
+/// and nearer its Metal (0.13 before, 0.06 after), which is itself 0.13 from
+/// that CPU (#1178). Without tensor units the table holds.
 const METAL_TOL: f32 = 0.12;
 
 /// The mean |Metal - libmtmd| over an image's values: rounding noise
 /// averages down, a changed op shifts every value. See [`METAL_TOL`].
 const METAL_MEAN_TOL: f32 = 0.015;
-
-/// [`METAL_TOL`] for a BF16 tower, wider because the tower is: ggml
-/// rounds every activation to bf16 before a BF16 product (on the CPU's
-/// `vec_dot_type` and in ggml-metal's bfloat tile alike), so where
-/// upstream rounding moves a value across a bf16 rounding boundary the
-/// product moves by a whole bf16 step, 2^-8 relative, eight times
-/// half's. Measured on the CPU encoder alone, the same 5e-4 relative
-/// nudge to every pixel moves the F32 tower's embeddings by mean
-/// 5.3e-3 (small) and 6.7e-3 (large), what Metal's rounding moves them
-/// by, and the BF16 tower's by 1.9e-2 and 2.2e-2 (max 7.7e-2, 0.14).
-/// Metal against libmtmd, same host as [`METAL_TOL`]:
-///
-/// | golden | max | mean |
-/// |---|---|---|
-/// | qwen2vl_bf16_small | 6.15e-2 | 1.48e-2 |
-/// | qwen2vl_bf16_large | 1.03e-1 | 2.16e-2 |
-///
-/// The bounds are 1.5 times the worst of those; an activation left at
-/// f32 for the bfloat tile misses them (see `docs/plans/multimodal.md`).
-const METAL_BF16_TOL: f32 = 0.16;
-
-/// [`METAL_MEAN_TOL`] for a BF16 tower; see [`METAL_BF16_TOL`].
-const METAL_BF16_MEAN_TOL: f32 = 0.033;
 
 fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
     assert_eq!(got.len(), want.len(), "row count");
@@ -473,7 +455,9 @@ fn metal() -> Option<MetalOps> {
 
 /// Every golden through the Metal encoder: within [`METAL_TOL`] of
 /// libmtmd, and of the CPU encoder, which is itself within [`TOL`] of
-/// libmtmd (bit for bit on Apple silicon).
+/// libmtmd (bit for bit on Apple silicon). A BF16 tower has goldens of
+/// its own ([`a_bf16_tower_on_metal_is_libmtmds_own_metal`]). A tower with a
+/// BF16 tensor is the CPU encoder's on a GPU without bfloat, and held as that.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn every_golden_on_metal_is_libmtmds_within_rounding() {
@@ -482,18 +466,30 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
     };
     let mut spread = Vec::new();
     for (name, mmproj, image, golden) in goldens() {
-        let (max_tol, mean_tol) = if mmproj.contains("bf16") {
-            (METAL_BF16_TOL, METAL_BF16_MEAN_TOL)
-        } else {
-            (METAL_TOL, METAL_MEAN_TOL)
-        };
+        let tower = VisionTower::open(fixture(mmproj)).unwrap();
+        let (device, why) = tower.place(EncoderDevice::Metal);
+        assert_eq!(device == EncoderDevice::Cpu, why.is_some(), "{name}");
+        if device == EncoderDevice::Metal && mmproj.contains("bf16") {
+            continue;
+        }
+        let (max_tol, mean_tol) = (METAL_TOL, METAL_MEAN_TOL);
         let cpu_tol = if mmproj.contains("q4_1") {
             QUANTIZED_TOL
         } else {
             TOL
         };
-        let gpu = encode(&mut ops, mmproj, image);
         let cpu = encode(&mut Host, mmproj, image);
+        if device == EncoderDevice::Cpu {
+            assert!(!frink_metal::has_bfloat() && tower.hparams().bf16, "{name}");
+            let rows = tower.encode_image_on(&read_ppm(image), EncoderDevice::Metal);
+            let rows = in_prompt_order(&tower, rows.unwrap().into_vec());
+            let got: Vec<f32> = rows.into_iter().flat_map(|r| r.data).collect();
+            let off = worst(&got, golden);
+            eprintln!("{name}: on the CPU, {why:?}: max {off:.3e}");
+            assert!(got == cpu && off <= cpu_tol, "{name}: {off:e}");
+            continue;
+        }
+        let gpu = encode(&mut ops, mmproj, image);
         let (vs_golden, vs_cpu) = (worst(&gpu, golden), worst(&gpu, &cpu));
         let mean = mean_abs(&gpu, golden);
         eprintln!(
@@ -524,6 +520,60 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         spread[spread.len() / 2],
         spread.len()
     );
+}
+
+/// A BF16 tower against libmtmd's own Metal, a golden for each kind of GPU:
+/// bf16 keeps eight bits of an activation and tensor units read eleven. The
+/// CPU encoder keeps libmtmd's CPU goldens (`mmproj_qwen2vl_graphs.rs`).
+///
+/// The fixture's one head is 64 wide, a width ggml-metal has a flash
+/// attention kernel for, so libmtmd ran every op on Metal.
+///
+/// Each limit is twice what the last bit of every f32 weight moves libmtmd's
+/// answer for that image by (`tools/oracle/image_margin.py`, 12 seeds).
+///
+/// ggml-metal takes no BF16 operand on a GPU without bfloat. There the tower
+/// says so and is the CPU encoder's, which the test above holds to libmtmd's
+/// CPU goldens; the ops refuse it.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_bf16_tower_on_metal_is_libmtmds_own_metal() {
+    let Some(mut ops) = metal() else {
+        return;
+    };
+    if !frink_metal::has_bfloat() {
+        let tower = VisionTower::open(fixture("qwen2vl_mmproj_bf16_tiny.gguf")).unwrap();
+        let (device, why) = tower.place(EncoderDevice::Metal);
+        assert_eq!(device, EncoderDevice::Cpu);
+        assert!(why.is_some_and(|why| why.contains("no bfloat")), "{why:?}");
+        let img = &parts(tower.hparams(), "small.ppm")[0];
+        let refused = tower.encode_with(&mut ops, img, &mut Tap::none());
+        let why = refused.expect_err("no BF16 tile").to_string();
+        assert!(why.contains("without bfloat"), "{why}");
+        return;
+    }
+    let cases = match frink_metal::gemm_on_tensor_units() {
+        true => [("small", "", 1.07e-2), ("large", "", 3.63e-2)],
+        false => [("small", "_simd", 5.08e-2), ("large", "_simd", 6.29e-2)],
+    };
+    // Both are measured before either is judged.
+    let far = cases.map(|(image, simd, spread)| {
+        let golden = fixture(&format!("mtmd_metal/qwen2vl_bf16_head64_{image}{simd}.txt"));
+        let golden: Vec<f32> = std::fs::read_to_string(golden)
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        let got = encode(
+            &mut ops,
+            "qwen2vl_mmproj_bf16_head64_tiny.gguf",
+            &format!("{image}.ppm"),
+        );
+        let (max, mean) = (worst(&got, &golden), mean_abs(&got, &golden));
+        eprintln!("bf16 {image}{simd}: |metal - libmtmd's metal| max {max:.3e} mean {mean:.3e}");
+        (image, max, 2.0 * spread)
+    });
+    assert!(far.iter().all(|(_, d, tol)| d <= tol), "{far:?}");
 }
 
 /// The Q8_0 tower on Metal is ggml-metal's: `kernel_mul_mm_q8_0_f32`
@@ -581,7 +631,6 @@ fn a_q8_0_tower_on_metal_is_its_dequantized_f32_tower() {
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn encoding_on_metal_runs_the_metal_encoder() {
-    use frink_models::mmproj::decode::EncoderDevice;
     let Some(mut ops) = metal() else {
         return;
     };
@@ -595,6 +644,12 @@ fn encoding_on_metal_runs_the_metal_encoder() {
                 .collect()
         };
         let (gpu, cpu) = (on(EncoderDevice::Metal), on(EncoderDevice::Cpu));
+        // On a GPU without bfloat a BF16 tensor puts the tower on the CPU.
+        if tower.place(EncoderDevice::Metal).0 == EncoderDevice::Cpu {
+            assert!(!frink_metal::has_bfloat() && tower.hparams().bf16, "{name}");
+            assert_eq!(gpu, cpu, "{name}");
+            continue;
+        }
         assert_eq!(
             gpu,
             encode(&mut ops, mmproj, image),

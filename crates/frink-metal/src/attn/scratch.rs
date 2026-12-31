@@ -195,17 +195,13 @@ impl MetalGraph {
             launches.extend([gate, up, down]);
         }
         for launch in launches {
-            warm_mul_mm_sg_pipeline(device, launch.fn_name)?;
-            mark(launch.fn_name);
-            let Some(f16_static) = crate::gpu::mul_mm_sg_f16_fn(launch.fn_name) else {
-                continue;
-            };
-            warm_mul_mm_sg_pipeline(device, f16_static)?;
-            mark(f16_static);
             // The exact-tile (`bc_out=false`) siblings: compiled here too,
             // so a prefill whose rows/batch happen to tile exactly does not
             // pay a pipeline build inside its first command buffer.
-            for base in [launch.fn_name, f16_static] {
+            let twin = crate::gpu::mul_mm_sg_f16_fn(launch.fn_name);
+            for base in [Some(launch.fn_name), twin].into_iter().flatten() {
+                warm_mul_mm_sg_pipeline(device, base)?;
+                mark(base);
                 if let Some(a) = crate::gpu::mul_mm_sg_aligned_fn(base) {
                     warm_mul_mm_sg_pipeline(device, a)?;
                     mark(a);
@@ -287,6 +283,8 @@ pub(super) struct PrefillScratchCaps {
     pub(super) max_q: usize,
     pub(super) max_kv: usize,
     pub(super) max_gate: usize,
+    /// `ActPlane::new`'s.
+    pub(super) twins: bool,
 }
 
 /// The decode scratch, if no one else is using it right now.
@@ -360,7 +358,7 @@ pub(crate) fn borrow_decode_scratch(
 /// Halves the activation plane between two matmuls needs.
 fn half_act_halves(caps: &PrefillScratchCaps) -> usize {
     let width = caps.hidden.max(caps.max_q).max(caps.max_gate);
-    ActPlane::halves(caps.batch, width)
+    ActPlane::halves(caps.batch, width, caps.twins)
 }
 
 impl PrefillScratch {

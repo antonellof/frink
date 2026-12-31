@@ -37,8 +37,8 @@ use crate::dispatch::{dispatch_counted, wait_counted};
 use crate::elem::{encode_f32_to_f16, encode_vec_add, encode_vec_add_rows};
 use crate::glu::encode_silu_mul;
 use crate::gpu::{
-    encode_mul_mm_sg_f16, ensure_pipeline, resident_packed_weight_buffer, resident_weight_buffer,
-    shared_metal, MetalError, MulMmSgLaunch, SharedMetal,
+    encode_gemm_tiles, encode_mul_mm_sg_f16, ensure_pipeline, resident_packed_weight_buffer,
+    resident_weight_buffer, shared_metal, MetalError, MulMmSgLaunch, SharedMetal,
 };
 use crate::moe_slot_map::upload_u32;
 use crate::norm::encode_rms_norm_batch;
@@ -188,31 +188,28 @@ kernel void vision_mul_rows_f32(
     }
 }
 
-// Rows of `cols` as half rows of `padded`, the tail zero: a GEMM's
-// half activations (`kernel_mul_mm`'s tile rounds them to half anyway).
-// With `bf16`, each value is first rounded to bf16 as
-// `GGML_FP32_TO_BF16` rounds it (to nearest even), the activation
-// `kernel_mul_mm_bf16_f32`'s bfloat tile holds.
-kernel void vision_rows_to_f16(
+// Rows of `cols` as rows of `padded`, the tail zero: a GEMM's
+// activations, as half where its tile rounds them to half anyway and as
+// f32 for a bfloat tile.
+template<typename T>
+kernel void vision_rows(
     device const float* src [[buffer(0)]],
-    device half* dst [[buffer(1)]],
+    device T* dst [[buffer(1)]],
     constant uint& cols [[buffer(2)]],
     constant uint& padded [[buffer(3)]],
     constant uint& rows [[buffer(4)]],
-    constant uint& bf16 [[buffer(5)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     const uint c = gid.x;
     const uint r = gid.y;
     if (c < padded && r < rows) {
-        float v = c < cols ? src[(size_t)r * cols + c] : 0.0f;
-        if (bf16 != 0u) {
-            const uint u = as_type<uint>(v);
-            v = as_type<float>((u + 0x7fffu + ((u >> 16) & 1u)) & 0xffff0000u);
-        }
-        dst[(size_t)r * padded + c] = half(v);
+        dst[(size_t)r * padded + c] = T(c < cols ? src[(size_t)r * cols + c] : 0.0f);
     }
 }
+template [[host_name("vision_rows_to_f16")]] kernel void vision_rows<half>(
+    device const float*, device half*, constant uint&, constant uint&, constant uint&, uint2);
+template [[host_name("vision_rows_to_f32")]] kernel void vision_rows<float>(
+    device const float*, device float*, constant uint&, constant uint&, constant uint&, uint2);
 "#;
 
 /// `build_norm` with `LLM_NORM`: `rows` rows of `width`, each less its mean
@@ -264,6 +261,11 @@ impl VisionBuf {
 #[derive(Clone, Copy)]
 pub enum VisionWeight<'a> {
     F32(&'a [f32]),
+    /// A patch embedding's F32 kernel. `ggml_conv_2d` multiplies with the
+    /// patches as `src0` and the kernel as `src1`, which a tensor unit reads
+    /// in place as f32 and cuts to 11 significant bits; elsewhere both sides
+    /// are rounded to half and the order does not show.
+    PatchKernel(&'a [f32]),
     F16(&'a [f16]),
     /// BF16, each value held as the f32 it widens to (its low sixteen
     /// bits zero), as `frink_models::mmproj` keeps it for the CPU.
@@ -274,15 +276,11 @@ pub enum VisionWeight<'a> {
     Q4_1(&'a [u8]),
 }
 
-/// The largest finite half: a BF16 weight past it would stage as an
-/// infinity in the GEMM's half tile.
-const HALF_MAX: f32 = 65504.0;
-
 impl VisionWeight<'_> {
     /// Values, not bytes.
     fn len(&self) -> usize {
         match self {
-            Self::F32(w) | Self::Bf16(w) => w.len(),
+            Self::F32(w) | Self::PatchKernel(w) | Self::Bf16(w) => w.len(),
             Self::F16(w) => w.len(),
             Self::Q8_0(b) => b.len() / frink_quant::Q8_0_BLOCK_BYTES * K_BLOCK,
             Self::Q4_1(b) => b.len() / frink_quant::Q4_1_BLOCK_BYTES * K_BLOCK,
@@ -295,7 +293,7 @@ impl VisionWeight<'_> {
             // SAFETY: an initialised `[f32]` or `[f16]` is
             // `size_of_val` initialised bytes, and `u8` has no alignment
             // requirement; the view borrows the slice.
-            Self::F32(w) | Self::Bf16(w) => crate::host_copy::bytes_of(w),
+            Self::F32(w) | Self::PatchKernel(w) | Self::Bf16(w) => crate::host_copy::bytes_of(w),
             Self::F16(w) => crate::host_copy::bytes_of(w),
             Self::Q8_0(b) | Self::Q4_1(b) => b,
         }
@@ -305,7 +303,7 @@ impl VisionWeight<'_> {
     /// Q8_0 or Q4_1 row is never packed: it is whole 32-value blocks).
     fn gemm(&self) -> (&'static str, usize) {
         match self {
-            Self::F32(_) => ("f32_mul_mm_sg", 4),
+            Self::F32(_) | Self::PatchKernel(_) => ("f32_mul_mm_sg", 4),
             Self::F16(_) => ("f16_mul_mm_sg", 2),
             Self::Bf16(_) => ("bf16_mul_mm_sg", 2),
             Self::Q8_0(_) => ("q8_0_mul_mm_sg", 0),
@@ -314,9 +312,8 @@ impl VisionWeight<'_> {
     }
 
     /// Rows of `cols` as the GEMM reads them, rows of `padded` with a
-    /// zero tail: f32, half, or bf16 bits. A BF16 weight past half's
-    /// largest finite value is refused rather than staged as infinity.
-    fn packed(&self, cols: usize, padded: usize) -> Result<Vec<u8>, MetalError> {
+    /// zero tail: f32, half, or bf16 bits.
+    fn packed(&self, cols: usize, padded: usize) -> Vec<u8> {
         let rows = self.len() / cols;
         let row = |r: usize| r * cols..(r + 1) * cols;
         let mut out = Vec::with_capacity(rows * padded * self.gemm().1);
@@ -329,25 +326,29 @@ impl VisionWeight<'_> {
                     out.extend(w[row(r)].iter().flat_map(|v| v.to_le_bytes()));
                     pad(&mut out, 4);
                 }
+                Self::PatchKernel(w) => {
+                    let keep = if crate::tensor_mm::has_tensor() {
+                        !0x1fff
+                    } else {
+                        !0
+                    };
+                    let cut = |v: &f32| (v.to_bits() & keep).to_le_bytes();
+                    out.extend(w[row(r)].iter().flat_map(cut));
+                    pad(&mut out, 4);
+                }
                 Self::F16(w) => {
                     out.extend(w[row(r)].iter().flat_map(|v| v.to_le_bytes()));
                     pad(&mut out, 2);
                 }
                 Self::Bf16(w) => {
-                    for v in &w[row(r)] {
-                        if v.abs() > HALF_MAX {
-                            return Err(MetalError::Unsupported(
-                                "a BF16 weight past half's range (the vision GEMM stages half)",
-                            ));
-                        }
-                        out.extend(((v.to_bits() >> 16) as u16).to_le_bytes());
-                    }
+                    let bits = |v: &f32| ((v.to_bits() >> 16) as u16).to_le_bytes();
+                    out.extend(w[row(r)].iter().flat_map(bits));
                     pad(&mut out, 2);
                 }
                 Self::Q8_0(_) | Self::Q4_1(_) => unreachable!("a quantized row is whole blocks"),
             }
         }
-        Ok(out)
+        out
     }
 }
 
@@ -502,8 +503,8 @@ impl VisionSession {
 
     /// `w x` for `n` rows of `x` (each `cols` wide): `n` rows of `rows`,
     /// then `bias` added to each. ggml-metal's `kernel_mul_mm` staging
-    /// for every weight type: the weight dequantized to half in the
-    /// tile, `x` rounded to half, f32 accumulation.
+    /// for every weight type: both sides rounded to the tile's type, half
+    /// but for BF16, and f32 accumulation.
     ///
     /// - F32: `kernel_mul_mm_f32_f32`. F16: `kernel_mul_mm_f16_f32`, the
     ///   half rows resident as the file holds them.
@@ -512,14 +513,7 @@ impl VisionSession {
     ///   is on the CPU: ggml-metal's GEMM never does. Q4_1 likewise
     ///   (`kernel_mul_mm_q4_1_f32`), each weight `half(q * d + m)`.
     /// - BF16: `kernel_mul_mm_bf16_f32` stages both sides as bfloat.
-    ///   Here `x` is rounded to bf16 first and then to half, and the
-    ///   weight's bf16 to half, both exact inside half's normal range,
-    ///   so the tile holds the values ggml-metal's bfloat tile holds and
-    ///   each product (8 by 8 significant bits) is exact in f32 either
-    ///   way; only the f32 sum's order is the kernel's. A weight past
-    ///   half's range is refused; an activation past it would stage as
-    ///   infinity, the ceiling the other types' half tile has in
-    ///   ggml-metal too.
+    ///   Refused on a GPU without bfloat, where ggml-metal has no such kernel.
     pub fn matmul(
         &mut self,
         w: VisionWeight<'_>,
@@ -537,6 +531,12 @@ impl VisionSession {
         );
         if let Some(b) = bias {
             assert_eq!(b.len(), rows, "vision matmul: bias width");
+        }
+        let bf16 = matches!(w, VisionWeight::Bf16(_));
+        if bf16 && !crate::tensor_mm::has_bfloat() {
+            return Err(MetalError::Unsupported(
+                "a BF16 vision matrix on a GPU without bfloat",
+            ));
         }
         let out = self.alloc(n * rows)?;
         if n == 0 || rows == 0 {
@@ -567,13 +567,12 @@ impl VisionSession {
                 K_BLOCK * elem,
             ),
             _ => (
-                resident_packed_weight_buffer(&device, w.bytes(), || w.packed(cols, padded))?,
+                resident_packed_weight_buffer(&device, w.bytes(), || Ok(w.packed(cols, padded)))?,
                 padded * elem,
                 K_BLOCK * elem,
             ),
         };
-        let bf16 = matches!(w, VisionWeight::Bf16(_));
-        let x_h = self.rows_to_f16(x, n, cols, padded, bf16)?;
+        let x_rows = self.gemm_rows(x, n, cols, padded, !bf16)?;
         let launch = MulMmSgLaunch {
             weights: w.bytes(),
             rows,
@@ -584,7 +583,12 @@ impl VisionSession {
             scale: None,
         };
         let (enc, device) = self.encoder()?;
-        encode_mul_mm_sg_f16(&enc, &device, &launch, &resident, &x_h, &out.buf, n)?;
+        let encode = if bf16 {
+            encode_gemm_tiles
+        } else {
+            encode_mul_mm_sg_f16
+        };
+        encode(&enc, &device, &launch, &resident, &x_rows, &out.buf, n)?;
         if let Some(b) = bias {
             let b_buf = upload_f32(&device, b)?;
             encode_vec_add_rows(&enc, &device, &out.buf, &b_buf, rows as u32, n as u32)?;
@@ -592,35 +596,37 @@ impl VisionSession {
         Ok(out)
     }
 
-    /// `x`'s `n` rows of `cols` as half rows of `padded`, the tail zero;
-    /// with `bf16`, each value rounded to bf16 (`GGML_FP32_TO_BF16`'s
-    /// round to nearest even) before half.
-    fn rows_to_f16(
+    /// `x`'s `n` rows of `cols` as rows of `padded`, the tail zero, in half
+    /// or in f32.
+    fn gemm_rows(
         &mut self,
         x: &VisionBuf,
         n: usize,
         cols: usize,
         padded: usize,
-        bf16: bool,
+        half: bool,
     ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
         let out = self
             .device()
-            .newBufferWithLength_options(n * padded * 2, MTLResourceOptions::StorageModeShared)
+            .newBufferWithLength_options(
+                n * padded * if half { 2 } else { 4 },
+                MTLResourceOptions::StorageModeShared,
+            )
             .ok_or(MetalError::BufferAllocFailed)?;
         let (enc, device) = self.encoder()?;
-        let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, "vision_rows_to_f16")?;
+        let kernel = if half {
+            "vision_rows_to_f16"
+        } else {
+            "vision_rows_to_f32"
+        };
+        let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, kernel)?;
         enc.setComputePipelineState(&pipe.0);
         // SAFETY: the buffers outlive the command buffer (it retains
         // them), and `setBytes` copies each local before returning.
         unsafe {
             enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
             enc.setBuffer_offset_atIndex(Some(&out), 0, 1);
-            for (idx, mut v) in [
-                (2usize, cols as u32),
-                (3, padded as u32),
-                (4, n as u32),
-                (5, u32::from(bf16)),
-            ] {
+            for (idx, mut v) in [(2usize, cols as u32), (3, padded as u32), (4, n as u32)] {
                 enc.setBytes_length_atIndex(
                     NonNull::new(&mut v as *mut u32 as *mut _).unwrap(),
                     4,

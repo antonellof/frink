@@ -7,7 +7,7 @@
 //! class token joins and leaves, and the answer.
 //!
 //! The arithmetic is ggml-metal's, not ggml CPU's: the GEMM stages both
-//! sides as half (`kernel_mul_mm`), GELU is the tanh form in f32 rather
+//! sides as half, or as bfloat for BF16 (`kernel_mul_mm`), GELU is the tanh form in f32 rather
 //! than the CPU's f16 table, and the norms and softmax sum in the
 //! kernels' order. The CPU encoder is held to libmtmd bit for bit; this
 //! one is held to it within the rounding those choices make
@@ -117,8 +117,11 @@ impl VisionOps for MetalOps {
         let x = self.s.upload(&ordered).map_err(device)?;
         let e = first.rows();
         let conv = |s: &mut VisionSession, m: &Matrix| {
-            s.matmul(weight_rows(m, 0, e), e, k, None, &x, n)
-                .map_err(device)
+            let w = match m {
+                Matrix::F32 { data, .. } => VisionWeight::PatchKernel(data),
+                _ => weight_rows(m, 0, e),
+            };
+            s.matmul(w, e, k, None, &x, n).map_err(device)
         };
         let sum = conv(&mut self.s, first)?;
         for m in &kernels[1..] {

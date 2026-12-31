@@ -260,6 +260,8 @@ kimi_k3_flat_tiny                        match                        make_kimi_
 kimi_k3_mxfp4_tiny                       match                        make_kimi_k3_fixture.py OUT --mxfp4
 kimi_k3_open_tiny                        match                        make_kimi_k3_fixture.py OUT --open
 kimi_k3_tiny                             match                        make_kimi_k3_fixture.py OUT
+kimi_linear_bf16_tiny                    match                        make_kimi_linear_fixture.py OUT --bf16
+kimi_linear_mxfp4_tiny                   match                        make_kimi_linear_fixture.py OUT --mxfp4
 kimi_k31_mxfp4_tiny                      match                        make_kimi_k3_fixture.py OUT --k31-mxfp4
 kimi_k31_shared_tiny                     match                        make_kimi_k3_fixture.py OUT --k31-shared
 kimi_k31_tiny                            match                        make_kimi_k3_fixture.py OUT --k31
@@ -473,6 +475,7 @@ plm_decoy_output_tiny                    both-fail                    make_plm_f
 plm_tiny                                 match                        make_plm_fixture.py OUT
 qwen25o_mmproj_refused_tiny              both-fail                    make_qwen2vl_mmproj_fixture.py OUT --projector qwen2.5o  # an mmproj, not a text model (libllama cannot load `clip`); frink's refusal of the projector is tests/mmproj_qwen2vl_graphs.rs
 qwen25vl_mmproj_tiny                     both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen25vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+qwen2vl_mmproj_bf16_head64_tiny          both-fail                    make_qwen2vl_mmproj_fixture.py OUT --bf16 --head64  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_bf16_tiny                 both-fail                    make_qwen2vl_mmproj_fixture.py OUT --bf16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_f16_tiny                  both-fail                    make_qwen2vl_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_q8_0_tiny                 both-fail                    make_qwen2vl_mmproj_fixture.py OUT --q8_0  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

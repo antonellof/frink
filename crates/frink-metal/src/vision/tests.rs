@@ -159,19 +159,17 @@ fn q4_1(w: &[f32]) -> Vec<u8> {
     out
 }
 
-/// A BF16, Q8_0 or Q4_1 weight in the half-staged GEMM, at whole and ragged
+/// A BF16, Q8_0 or Q4_1 weight in the GEMM, at whole and ragged
 /// widths, against ggml-metal's tile in f64:
 ///
 /// - Q8_0 (`kernel_mul_mm_q8_0_f32`): each weight `half(q * d)`, the
 ///   activation half, NOT quantized to Q8_0 as the CPU's is;
 /// - Q4_1 (`kernel_mul_mm_q4_1_f32`): the same with `half(q * d + m)`;
 /// - BF16 (`kernel_mul_mm_bf16_f32`, bfloat tiles): the weight's bf16
-///   and the activation rounded to bf16 (to nearest even), here staged
-///   through half, which holds both exactly.
+///   and the activation as `read_by_bfloat_gemm` says.
 ///
-/// An activation left at f32 (rounded to half only) misses the BF16
-/// reference by a few hundredths at these widths; a weight past half's
-/// range is refused, not staged as infinity.
+/// A BF16 weight past half's range multiplies like any other. On a GPU without
+/// bfloat a BF16 matrix is refused, whatever it holds.
 #[test]
 #[ignore = "needs a real Metal GPU"]
 fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
@@ -179,7 +177,6 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         return;
     };
     let bf16 = |v: f32| f32::from_bits(v.to_bits() & 0xffff_0000);
-    let bf16_rne = |v: f32| half::bf16::from_f32(v).to_f32();
     for (rows, cols, n) in [(70usize, 128usize, 37usize), (64, 588, 33), (24, 96, 1)] {
         let w = values(rows * cols, rows as u32 + 3, 0.8);
         let x = values(n * cols, cols as u32 + 5, 6.0);
@@ -197,12 +194,17 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         };
 
         let wb: Vec<f32> = w.iter().map(|v| bf16(*v)).collect();
-        let got = s
-            .matmul(VisionWeight::Bf16(&wb), rows, cols, None, &xb, n)
-            .unwrap();
-        let want = reference(&|i| f64::from(wb[i]), &|v| f64::from(bf16_rne(v)));
-        let d = max_diff(&s.read(&got).unwrap(), &want);
-        assert!(d <= 2e-3, "BF16 {rows}x{cols} by {n}: max diff {d}");
+        let got = s.matmul(VisionWeight::Bf16(&wb), rows, cols, None, &xb, n);
+        if crate::tensor_mm::has_bfloat() {
+            let want = reference(&|i| f64::from(wb[i]), &|v| {
+                f64::from(crate::few_row::tests::read_by_bfloat_gemm(&[v])[0])
+            });
+            let d = max_diff(&s.read(&got.unwrap()).unwrap(), &want);
+            assert!(d <= 2e-3, "BF16 {rows}x{cols} by {n}: max diff {d}");
+        } else {
+            let why = got.err().expect("no BF16 tile").to_string();
+            assert!(why.contains("without bfloat"), "{why}");
+        }
 
         if cols.is_multiple_of(32) {
             let q = frink_quant::quantize_q8_0(&w);
@@ -225,12 +227,57 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         }
     }
 
+    if !crate::tensor_mm::has_bfloat() {
+        return;
+    }
     let mut big = values(32 * 32, 1, 0.8);
-    big[5] = 70000.0;
+    big[5] = 70144.0;
     let xb = s.upload(&values(32, 2, 1.0)).unwrap();
-    assert!(s
+    let y = s
         .matmul(VisionWeight::Bf16(&big), 32, 32, None, &xb, 1)
-        .is_err());
+        .unwrap();
+    assert!(s.read(&y).unwrap().iter().all(|v| v.is_finite()));
+}
+
+/// `ggml_conv_2d`'s product with the kernel as `src1`: cut to 11 bits on a
+/// tensor unit, rounded to half elsewhere, against patches in half. The
+/// widths are padded (588) and whole (96).
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_patch_kernel_is_ggmls_second_operand() {
+    let Some(mut s) = session() else { return };
+    let cut = |v: f32| f64::from(f32::from_bits(v.to_bits() & !0x1fff));
+    for cols in [588usize, 96] {
+        let (rows, n) = (70, 45);
+        let w = values(rows * cols, 5, 1.0);
+        let x: Vec<f32> = values(n * cols, 6, 2.0)
+            .iter()
+            .map(|v| f16::from_f32(*v).to_f32())
+            .collect();
+        let xb = s.upload(&x).unwrap();
+        let out = s
+            .matmul(VisionWeight::PatchKernel(&w), rows, cols, None, &xb, n)
+            .unwrap();
+        let got = s.read(&out).unwrap();
+        let sum = |stage: &dyn Fn(f32) -> f64| -> Vec<f64> {
+            let dot = |t: usize, r: usize| {
+                let (w, x) = (&w[r * cols..][..cols], &x[t * cols..][..cols]);
+                w.iter()
+                    .zip(x)
+                    .map(|(w, x)| stage(*w) * f64::from(*x))
+                    .sum()
+            };
+            (0..n * rows).map(|i| dot(i / rows, i % rows)).collect()
+        };
+        let (cut, half) = (max_diff(&got, &sum(&cut)), max_diff(&got, &sum(&half)));
+        eprintln!("{cols}: {cut:.2e} from the cut kernel, {half:.2e} from the rounded one");
+        let (near, far) = if crate::tensor_mm::has_tensor() {
+            (cut, half)
+        } else {
+            (half, cut)
+        };
+        assert!(near < 1e-4 && far > 10.0 * near, "{cols}: {near:e} {far:e}");
+    }
 }
 
 /// `ggml_norm` then `build_norm`'s weight and bias, with and without

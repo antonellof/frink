@@ -125,10 +125,12 @@ pub(crate) fn install(
     let model_path = std::env::var("FRINK_MODEL_PATH").ok();
     let tower = check(loaded, model_path.as_deref(), &path, conflicts)?;
     let model_path = canonical(Path::new(&model_path.unwrap_or_default()));
+    let (encoder, why) = tower.place(encoder_device());
     tracing::info!(
-        "multimodal projector {path}: image input for {}, encoder on {}",
+        "multimodal projector {path}: image input for {}, encoder on {}{}",
         model_path.display(),
-        encoder_device().as_str()
+        encoder.as_str(),
+        why.map_or(String::new(), |why| format!(": {why}"))
     );
     PROJECTOR
         .set(Projector {

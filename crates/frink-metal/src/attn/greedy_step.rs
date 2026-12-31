@@ -252,7 +252,7 @@ pub unsafe fn launch_greedy_step(
         })?;
 
         // The head's product takes the kernel the host's launch of it does.
-        let act = ActPlane::new(&stack.half_act, batch);
+        let act = run.act_plane(stack);
         spans.span(&cmd_buf, &mut encoder, "final_norm")?;
         let norm_w = resident_f32_shared(device, head.norm_w)?;
         mrs.begin_op(&encoder, &[&stack.h], &[act.buf]);

@@ -29,8 +29,7 @@ use frink_core::matmul::{rms_norm, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::attn::{
     AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers,
-    PerLayerGateMetal, PleInputMetal, PrefillDenseLayerMetal, PrefillFfnMetal, PrefillMatMetal,
-    Score, TokenMixer,
+    PerLayerGateMetal, PleInputMetal, PrefillDenseLayerMetal, PrefillFfnMetal, Score, TokenMixer,
 };
 use frink_metal::rope::{LayerRope, MetalRope, MetalRopeLayout};
 
@@ -70,23 +69,10 @@ struct DeviceKv {
 /// A batched launch for `m`: the quantized GEMM, or f32 rows (which
 /// the GEMM takes 32 columns at a time; a wider row that is not a
 /// multiple of that stays on the host).
-fn prefill_mat(m: &WeightMatrix) -> Option<PrefillMatMetal<'_>> {
-    match m {
-        WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => {
-            let (rows, cols) = (t.shape[0], t.shape[1]);
-            // The per-row kernel a wider one takes reads no half rows.
-            if cols > 32 && !cols.is_multiple_of(32) {
-                return None;
-            }
-            frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, rows, cols)?;
-            Some(PrefillMatMetal::F32 {
-                weights: &t.data,
-                rows,
-                cols,
-            })
-        }
-        _ => m.mul_mm_sg_launch().map(PrefillMatMetal::Quant),
-    }
+fn prefill_mat(m: &WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'_>> {
+    // The per-row kernel a wider one takes reads no half rows.
+    let on_host = m.f32_rows().is_some() && m.cols() > 32 && !m.cols().is_multiple_of(32);
+    (!on_host).then(|| crate::metal_launch::gemm(m))?
 }
 
 impl Gemma4Engine {

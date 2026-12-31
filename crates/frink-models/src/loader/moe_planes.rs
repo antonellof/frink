@@ -146,24 +146,30 @@ fn expert_scales(experts: &[ExpertWeights]) -> Option<[Option<Vec<f32>>; 3]> {
     (fits || scales.iter().all(Option::is_none)).then_some(scales)
 }
 
-/// F32 matrices of one shape, or BF16 ones as they are held, copied side by
-/// side: their bytes, the rows of
-/// one, and the bytes from one to the next.
+/// Plain-float matrices of one shape and one type copied side by side:
+/// their bytes in f32, the rows of one, the bytes from one to the next, and
+/// the kind the id kernels know them by.
 #[cfg(feature = "metal")]
 fn f32_plane<'a>(
     experts: impl Iterator<Item = &'a WeightMatrix>,
-) -> Option<(WeightBytes, usize, usize)> {
-    let (mut bytes, mut shape, mut n) = (Vec::new(), None, 0);
+) -> Option<(WeightBytes, usize, usize, &'static str)> {
+    let (mut bytes, mut one, mut n) = (Vec::new(), None, 0);
     for m in experts {
-        let t = m.scale_parts().0.f32_rows()?;
-        if *shape.get_or_insert((t.shape[0], t.shape[1])) != (t.shape[0], t.shape[1]) {
+        let (t, kind) = match m.scale_parts().0 {
+            WeightMatrix::F32(t) => (t, "F32"),
+            WeightMatrix::Bf16(t) => (t, "BF16"),
+            _ => return None,
+        };
+        let this = (t.shape[0], t.shape[1], kind);
+        if *one.get_or_insert(this) != this {
             return None;
         }
         bytes.extend(t.data.iter().flat_map(|v| v.to_le_bytes()));
         n += 1;
     }
     let stride = bytes.len() / n.max(1);
-    Some((WeightBytes::Owned(bytes), shape?.0, stride))
+    let (rows, _, kind) = one?;
+    Some((WeightBytes::Owned(bytes), rows, stride, kind))
 }
 
 /// One matrix a head of one tensor, as [`pack_experts`] takes a layer's
@@ -186,8 +192,8 @@ pub(crate) fn pack_heads(heads: &[WeightMatrix]) -> Option<HeadPlane> {
     let (bytes, rows, kind) = match contiguous_plane(heads.iter().map(|h| h.scale_parts().0)) {
         Some(p) => (p.bytes, p.rows, metal_packed_kind(p.kind)?),
         None => {
-            let (bytes, rows, _) = f32_plane(heads.iter())?;
-            (bytes, rows, "F32")
+            let (bytes, rows, _, kind) = f32_plane(heads.iter())?;
+            (bytes, rows, kind)
         }
     };
     Some(HeadPlane {
@@ -200,16 +206,16 @@ pub(crate) fn pack_heads(heads: &[WeightMatrix]) -> Option<HeadPlane> {
 
 /// The planes a dedicated engine's Metal run indexes: the file's own when
 /// it maps them ([`try_build_moe_packed_q4_planes`]), and for a file kept
-/// in f32, whose tensors are loaded one by one, a copy of them side by
+/// in f32 or BF16, whose tensors are loaded one by one, a copy of them side by
 /// side.
 #[cfg(feature = "metal")]
 pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Planes> {
     if let Some(mapped) = try_build_moe_packed_q4_planes(experts) {
         return Some(mapped);
     }
-    let (gate, ffn, gate_stride) = f32_plane(experts.iter().map(|e| &e.gate))?;
-    let (up, up_rows, up_stride) = f32_plane(experts.iter().map(|e| &e.up))?;
-    let (down, hidden, down_stride) = f32_plane(experts.iter().map(|e| &e.down))?;
+    let (gate, ffn, gate_stride, gate_kind) = f32_plane(experts.iter().map(|e| &e.gate))?;
+    let (up, up_rows, up_stride, up_kind) = f32_plane(experts.iter().map(|e| &e.up))?;
+    let (down, hidden, down_stride, down_kind) = f32_plane(experts.iter().map(|e| &e.down))?;
     let scales = expert_scales(experts)?;
     (up_rows == ffn).then(|| {
         MoePackedQ4Planes::new(
@@ -222,9 +228,9 @@ pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Plane
             experts.len(),
             ffn,
             hidden,
-            "F32",
-            "F32",
-            "F32",
+            gate_kind,
+            up_kind,
+            down_kind,
         )
         .with_scales(scales)
     })
