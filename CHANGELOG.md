@@ -60,7 +60,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - On Metal a batch of 4 tokens or more over BF16 matrices, and one of 32 or more over
   BF16, MXFP4 or NVFP4 experts, multiplies on bfloat tiles as ggml-metal does (#1160).
   Frink used half ones. On two small Kimi Linear files its logits are up to 3.2e-2 from
-  llama.cpp's Metal; the same kernels on half tiles give up to 0.29. BF16 experts of the
+  llama.cpp's Metal; the same kernels on half tiles give up to 0.29. Kimi K3 in MXFP4
+  is closer without tensor units but does not match yet (#1177). BF16 experts of the
   models that run whole on Metal now run there too.
 - Images through a BF16 projector on Metal use bfloat tiles too, and on chips with tensor
   units a patch embedding's F32 kernel is rounded as llama.cpp's is (#1160). On a small

@@ -109,7 +109,8 @@ farther from libllama's than its own last bits move them. The tokens agree.
 | with them | 6.4e-5 to 4.6e-4 | 6.1e-5 to 4.5e-4 |
 
 On the fourth prompt, where some tokens differed before, the worst logit is 1.7 off without tensor units and 8.8e-2 with them,
-where libllama's last bits move it by 1.6e-2. Why is not known. 230 tokens in one batch
+where libllama's last bits move it by 1.6e-2. Why is not known
+([#1177](https://github.com/antonellof/frink/issues/1177)). 230 tokens in one batch
 without tensor units gave other tokens before #1160; now the first token matches and the
 worst of 8 steps is 8.8e-3 in KL, but in 19 of 24 trials the last bit of the weights alone
 changes libllama's own answer to that prompt.

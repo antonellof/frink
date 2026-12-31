@@ -88,7 +88,7 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
 /// golden. Only the tokens are held. The logits are NOT within what libllama's
 /// last bits move them by on this prompt, 1.6e-2 (12 seeds): the worst is
 /// 8.8e-2 off on tensor units, and without them 1.7 at one step of 32. Why is
-/// open. On half tiles the tokens differ too, without tensor units.
+/// open (#1177). On half tiles the tokens differ too, without tensor units.
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_prompt_in_one_batch_has_llama_cpps_own_tokens() {

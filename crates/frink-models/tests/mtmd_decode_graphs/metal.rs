@@ -12,8 +12,8 @@ use super::*;
 /// GEMM staging both operands as `half` (`decode_step_graphs`'s
 /// `METAL_DECODE_TOL` says where that rounding comes from), on top of
 /// the mmproj's own spread ([`TOL`]). Measured on the M5 Max
-/// (2026-12-19): worst 4.2e-3 over the eight goldens and 32 steps
-/// (`qwen25vl_wide`), p50 1.9e-3, every token libmtmd's. Twice
+/// (2026-12-31): worst 5.3e-3 over every golden and 32 steps
+/// (`qwen25vl_wide`), p50 1.0e-3, every token libmtmd's. Twice
 /// [`TOL`]: the position sabotages below miss by more than twice it.
 const METAL_TOL: f32 = 2.0 * TOL;
 
@@ -24,7 +24,9 @@ const METAL_TOL: f32 = 2.0 * TOL;
 /// the M5 Max (2026-12-19): worst 2.02e-2 over the eight goldens and
 /// 32 steps (`qwen3vl_large`), p50 1.50e-2, max KL 2.8e-5, every
 /// token libmtmd's. 1.5 times the worst; the position sabotages
-/// below miss by 4.1e-2 and more.
+/// below miss by 4.1e-2 and more. Over every golden on 2026-12-31:
+/// worst 2.8e-2 with tensor units (`qwen3vl_small`), 2.3e-2 without
+/// (`qwen2vl_two`).
 const METAL_ENCODER_TOL: f32 = 0.03;
 
 /// The two ways a Metal build serves an image, each with its bound:

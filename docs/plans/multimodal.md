@@ -1035,7 +1035,12 @@ the device arithmetic's rounding, measured:
   `metal_decodes_through_an_image_as_libmtmd_does` now runs every golden
   twice, the encoder on the host (6a's bound, `METAL_TOL` 1e-2: worst
   4.2e-3) and on Metal (`METAL_ENCODER_TOL` 3e-2: worst 2.02e-2, p50
-  1.50e-2, max KL 2.8e-5), every token libmtmd's both times;
+  1.50e-2, max KL 2.8e-5), every token libmtmd's both times. Since #1160,
+  over every golden: 5.3e-3 with the encoder on the host, and on Metal
+  2.8e-2 with tensor units and 2.3e-2 without. #1160 also gave
+  `qwen25vl_wide` another prompt: the old one's top two logits were 0.004
+  apart at step 27, and libmtmd with its encoder on Metal left its CPU's
+  tokens at step 22 with tensor units and at step 27 without;
   `metal_image_positions_are_not_interchangeable` misses by 0.041 to
   1.09 with either encoder. The rope sabotage above turns the Metal
   encoder run red at the first step (1.75).
@@ -1242,9 +1247,10 @@ regenerates byte for byte), as are `tall.png` and `grid.png`, its and
 with their Wuffs goldens. `tall` is the only image taller than wide:
 with every other image `nx` is `max(nx, ny)`, so a decode advancing by
 `nx` would pass. It opens `qwen2vl_two` and `qwen3vl_three`, so their
-next image starts `ny = 8` past it. Each multi-image prompt was chosen
+next image starts `ny = 8` past it. Each prompt is chosen
 so that no step's top two logits in the oracle's answer are within
-0.03 of each other: the Metal encoder's rounding moves the logits by up
+0.03 of each other (`no_step_of_a_golden_is_a_near_tie`, which names five
+older single-image prompts that are, #1178): the Metal encoder's rounding moves the logits by up
 to that much, and a near tie would flip a token there (the first
 three-image prompt tried had a gap of 1e-4 at step 9).
 

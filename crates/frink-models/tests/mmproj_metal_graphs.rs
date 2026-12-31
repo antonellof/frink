@@ -69,7 +69,7 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// That was without the patch kernel's cut on tensor units (#1160). With it
 /// `qwen25vl_wide` is the worst there, at 0.104: farther from libmtmd's CPU
 /// and nearer its Metal (0.13 before, 0.06 after), which is itself 0.13 from
-/// that CPU. Without tensor units the table holds.
+/// that CPU (#1178). Without tensor units the table holds.
 const METAL_TOL: f32 = 0.12;
 
 /// The mean |Metal - libmtmd| over an image's values: rounding noise
