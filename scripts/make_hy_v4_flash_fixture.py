@@ -7,8 +7,8 @@ The keys and the tensors are those `conversion/hy_v4_flash.py` writes at the
 pin, read back by `src/models/hy-v4-flash.cpp`. Each form the graph can take
 is made visible, so a wrong form moves the logits:
 
-  * layers 0 and 2 of 5 read a window of 7 positions, with 6 heads and a
-    rotation of another base; the others have 4 heads and an indexer each;
+  * layer 0 of 3 reads a window of 7 positions, with 6 heads and a rotation
+    of another base; the others have 4 heads and an indexer each;
   * the indexer keeps 3 blocks of 3 positions, a token's own among them,
     which no token scores; a block's key is a sum of its members' values
     under a gate, normed, its last 32 channels of 128 rotated at the block's
@@ -21,7 +21,8 @@ is made visible, so a wrong form moves the logits:
 
 `--plain` has blocks of 4 of which 2 are kept, a window of 5, experts as wide
 as the model behind a softmax router without `exp_probs_b` whose weights are
-normalised, no clamp, no dense layer and five streams.
+normalised, no clamp, no dense layer and five streams. Its layer with a window
+is between the two with an indexer, and routed.
 
 `--vl` is the first file as the converter writes it from a checkpoint with
 images: the same trunk, the sections of its rotation and an MTP block. Two
@@ -29,7 +30,8 @@ bands turn by the fourth position, which the graph makes the first
 (`hy_v4_flash_pos`) where the other graphs leave a 0.
 
 `--q8` stores as Q8_0 what the converter does: the streams' matrices, the
-router, the indexer's `proj`, the places' bias and every vector stay F32.
+router, the indexer's `proj`, the places' bias and every vector stay F32. It
+has two layers, one of each kind, which hold every kind of matrix once.
 
 A row is 96 wide with a latent of 64, which ggml-metal has kernels for.
 
@@ -64,14 +66,17 @@ CTX = 1024
 # F32 beside every vector.
 EXACT = ("exp_probs_b", "norm", "hc_", "sinks", "ffn_gate_inp", "indexer.proj", "_ape")
 # Chosen by libllama alone (ADR 0009, "One golden for every host"): the first from 0x5700 on
-# whose file it answers alike when the last bit of every F32 weight moves, over 64 copies.
-SEEDS = {"": 0x5700, "--plain": 0x5700, "--q8": 0x5700}
+# (`--plain`) and from 0x5800 on (the others) whose file it answers alike when the last bit of
+# every F32 weight moves, over 64 copies. The others had five layers at first and no seed of 235
+# and of 167 passed: libllama's own f16 noise grows with the depth, each indexer adds cuts that
+# may be near ties, and each Q8_0 product adds activations that may round the other way.
+SEEDS = {"": 0x5800, "--plain": 0x5700, "--q8": 0x5800}
 SEEDS["--vl"] = SEEDS[""]
 
 
 def main(out_path: str, flag: str) -> None:
     q8, plain, vl = (flag == f for f in ("--q8", "--plain", "--vl"))
-    slides = [0, 1, 0] if plain else [1, 0, 1, 0, 0]
+    slides = [0, 1, 0] if plain else [1, 0] if q8 else [1, 0, 0]
     trunk = len(slides)
     # The MTP block is a layer without a window.
     slides = slides + [0] * vl
@@ -130,7 +135,7 @@ def main(out_path: str, flag: str) -> None:
         gguf.ExpertGatingFuncType.SOFTMAX if plain else gguf.ExpertGatingFuncType.SIGMOID)
     if not plain:
         w.add_expert_latent_length(latent)
-        w.add_swiglu_clamp_exp([0.3, 0.3, 0.0, 0.5, 0.2] + [0.3] * vl)
+        w.add_swiglu_clamp_exp([0.3, 0.5, 0.0][:trunk] + [0.3] * vl)
     w.add_rope_dimension_count(N_ROT)
     if vl:
         w.add_rope_dimension_sections([4, 6, 6, 0])
