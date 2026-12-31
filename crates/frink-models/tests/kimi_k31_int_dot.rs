@@ -22,6 +22,6 @@ fn a_quantized_decode_is_llama_cpps() {
     let mut engine = common::mla_dsa::load("kimi_k31_mxfp4").expect("loads");
     engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
     engine.flash_attn = frink_core::attention::FlashAttn::Off;
-    let prompt = [34, 42, 4, 28, 12, 7];
+    let prompt = [44, 38, 14, 37, 16, 16];
     assert_engine_matches_golden(&engine, "kimi_k31_mxfp4", &prompt, &[6], 2e-4);
 }

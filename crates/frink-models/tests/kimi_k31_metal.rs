@@ -1,7 +1,7 @@
 //! Kimi K3.1 whole on Metal (`frink_metal::mla_dsa`), held to libllama's
 //! own Metal build at the pin over the same files: `-ngl 99` with its f16
 //! cache (`fixtures/decode_steps/kimi_k31*_metal*.txt`,
-//! `tools/oracle/goldens.tsv`). The rest of a layer ran on the GPU there too.
+//! `tools/oracle/goldens.tsv`). Every layer ran on the GPU there.
 //!
 //! Those runs are without flash attention, whose kernels round the queries
 //! to half in ggml-metal and not here (#1157), as `kimi_linear_metal.rs`
@@ -11,11 +11,12 @@
 //! GEMM, which rounds both operands to half, on tensor units otherwise than
 //! without them, so the prompt in one batch has a golden of each. That
 //! prompt is chosen (ADR 0009): with an index a rounding may change which
-//! positions are kept, and of 500 tried libllama answers 48 alike on both
+//! positions are kept, and of 500 tried libllama answers 36 alike on both
 //! kinds of GPU and row by row.
 //!
-//! ggml-metal has no `ggml_lightning_indexer`, so libllama scored the
-//! positions on its CPU, over keys and queries its GPU made.
+//! libllama scored the positions on the GPU too (`GGML_SCHED_DEBUG=2`), for
+//! which the index keys are 128 wide: `kernel_lightning_indexer` takes no
+//! other width, and rounds queries and keys to half.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
@@ -47,29 +48,29 @@ fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
-/// libllama's Metal moves by up to 6.9e-3 on the first file and 9.8e-3 on
+/// libllama's Metal moves by up to 5.4e-3 on the first file and 1.8e-2 on
 /// the second when the last bit of every weight does (8 seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    for name in ["kimi_k31", "kimi_k31_shared"] {
+    for (name, tol) in [("kimi_k31", 1e-2), ("kimi_k31_shared", 2e-2)] {
         let engine = load(name);
-        check(&engine, &format!("{name}_metal"), 6, 1e-2);
+        check(&engine, &format!("{name}_metal"), 6, tol);
         for rows in [1, 7, 8] {
-            check(&engine, &format!("{name}_metal_long"), rows, 1e-2);
+            check(&engine, &format!("{name}_metal_long"), rows, tol);
         }
     }
 }
 
-/// The converter's types, MXFP4 and BF16; libllama's own move is 2.4e-3
+/// The converter's types, MXFP4 and BF16; libllama's own move is 2.3e-2
 /// (16 seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
-    check(&load("kimi_k31_mxfp4"), "kimi_k31_mxfp4_metal", 6, 5e-3);
+    check(&load("kimi_k31_mxfp4"), "kimi_k31_mxfp4_metal", 6, 3e-2);
 }
 
-/// Here libllama's answers on the two kinds of GPU are up to 1.2e-1 apart.
+/// Here libllama's answers on the two kinds of GPU are up to 1.4e-1 apart.
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
@@ -78,7 +79,7 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
         false => "metal_wide_simd",
     };
     let golden = format!("kimi_k31_shared_{kind}");
-    check(&load("kimi_k31_shared"), &golden, 20, 1.2e-1);
+    check(&load("kimi_k31_shared"), &golden, 20, 1.5e-1);
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

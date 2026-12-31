@@ -6,7 +6,7 @@
 //!
 //! | fixture | what it isolates |
 //! |---|---|
-//! | `kimi_k31` | an index of its own on each latent layer, that keeps 3 positions, unrotated and 48 wide, the epsilon of its keys' norm from the file |
+//! | `kimi_k31` | an index of its own on each latent layer, that keeps 3 positions, unrotated and 128 wide, the epsilon of its keys' norm from the file |
 //! | `kimi_k31_shared` | a latent layer that reads what the one before it kept, with a delta layer between them; the default epsilon |
 //!
 //! `fixtures/decode_steps/kimi_k31*.txt` are 32 greedy steps of libllama:
@@ -26,7 +26,7 @@ use frink_models::mla_dsa::index::Indexer;
 use frink_models::MlaDsaEngine;
 
 /// The files, and how far an answer over F32 K/V may be. libllama's own
-/// move by up to 7.0e-4 and 3.9e-4 when the last bit of every weight does
+/// move by up to 6.0e-4 and 8.5e-4 when the last bit of every weight does
 /// (16 seeds, both prompts).
 const FILES: [(&str, f32); 2] = [("kimi_k31", 1e-3), ("kimi_k31_shared", 1e-3)];
 
@@ -51,16 +51,17 @@ fn a_greedy_decode_is_llama_cpps() {
 }
 
 /// As a run without a flag on both sides. There the last bits move libllama
-/// by up to 6.0e-3 on the first file and 1.5e-2 on the second.
+/// by up to 7.6e-3 on the first file, and on the second by 1.4e-2 on the
+/// short prompt and 6.9e-2 on the long one.
 #[test]
 fn the_default_cache_is_llama_cpps() {
     common::backend();
-    for (name, tol) in [("kimi_k31", 1e-2), ("kimi_k31_shared", 2e-2)] {
+    for (name, tol, far) in [("kimi_k31", 1e-2, 1e-2), ("kimi_k31_shared", 2e-2, 1e-1)] {
         let engine = common::mla_dsa::load(name).expect("loads");
         let golden = format!("{name}_f16");
         assert_engine_matches_golden(&engine, &golden, &GRAPH_PROMPT, &[6], tol);
         let (golden, long) = (format!("{name}_f16_long"), aperiodic_prompt());
-        assert_engine_matches_golden(&engine, &golden, &long, &[230], tol);
+        assert_engine_matches_golden(&engine, &golden, &long, &[230], far);
     }
 }
 

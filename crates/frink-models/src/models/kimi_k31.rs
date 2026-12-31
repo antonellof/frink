@@ -95,7 +95,7 @@ mod tests {
         let h = read(&[]).expect("a converter-written file loads");
         assert_eq!(h.own_indexer, [false, false, true, false, true]);
         let index = h.index.expect("an index");
-        assert_eq!((index.heads, index.head_dim, index.kept), (12, 48, 3));
+        assert_eq!((index.heads, index.head_dim, index.kept), (12, 128, 3));
         assert_eq!(index.k_norm_eps, 1e-3);
         assert!(index.rope.is_none() && !index.rotated);
         assert_eq!((h.expert_latent, h.residual_block), (Some(16), Some(2)));

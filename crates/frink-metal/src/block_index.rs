@@ -19,7 +19,8 @@ using namespace metal;
 
 // Each token's score of each block finished at or before it: the sum over
 // the heads of `max(q . k, 0)` times the head's weight, one for all of them
-// or one a token and head. `x` counts blocks, `y` tokens.
+// or one a token and head. `x` counts blocks, `y` tokens. `rounded` takes
+// the query as half, which a key is already.
 kernel void block_score(
     device const float* q [[buffer(0)]],
     device const half* keys [[buffer(1)]],
@@ -32,6 +33,7 @@ kernel void block_score(
     constant uint& block [[buffer(8)]],
     constant float& weight [[buffer(9)]],
     constant uint& weighted [[buffer(10)]],
+    constant uint& rounded [[buffer(11)]],
     uint2 at [[thread_position_in_grid]]
 ) {
     if (at.x >= (start + at.y + 1u) / block) return;
@@ -41,7 +43,7 @@ kernel void block_score(
         device const float* qh = q + ((size_t)at.y * heads + h) * dim;
         float dot = 0.0f;
         for (uint i = 0u; i < dim; ++i) {
-            dot += qh[i] * float(k[i]);
+            dot += (rounded != 0u ? float(half(qh[i])) : qh[i]) * float(k[i]);
         }
         sum += max(dot, 0.0f) * (weighted != 0u ? weights[(size_t)at.y * heads + h] : weight);
     }
@@ -166,11 +168,18 @@ pub(crate) struct Blocks {
     pub dim: usize,
 }
 
+/// The one width of key `kernel_lightning_indexer` takes
+/// (`OP_LIGHTNING_INDEXER_DK`, `ggml-metal-impl.h`). For another libllama
+/// scores on its CPU, which rounds no query.
+const LIGHTNING_INDEXER_DIM: usize = 128;
+
 /// What a head's match with a block's key counts for in its score.
 #[derive(Clone, Copy)]
 pub(crate) enum HeadWeights<'a> {
+    /// Qwen4's, whose graph scores with a product of its own.
     One(f32),
-    /// `[n][heads]`, of either sign.
+    /// `[n][heads]`, of either sign: `ggml_lightning_indexer`'s, which
+    /// rounds the queries to half at [`LIGHTNING_INDEXER_DIM`].
     PerToken(At<'a>),
 }
 
@@ -233,6 +242,9 @@ pub(crate) fn encode_select_weighted(
             u(ix.block),
             f(one),
             u(usize::from(per_token.is_some())),
+            u(usize::from(
+                per_token.is_some() && ix.dim == LIGHTNING_INDEXER_DIM,
+            )),
         ],
     );
     dispatch_counted(enc, size(finished.div_ceil(64), n), size(64, 1));
@@ -258,4 +270,46 @@ pub(crate) fn encode_take(
     bind(enc, &[from, to], &[u(n)]);
     elementwise(enc, n);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bind::testing::{buf, read, run};
+
+    /// `1 + 2^-12` is 1 in half. ggml-metal's indexer rounds the queries so
+    /// at the one width it takes; no other score does.
+    #[test]
+    #[ignore = "needs Metal"]
+    fn a_query_is_rounded_to_half_only_where_ggml_metal_scores() {
+        let x = 1.0 + 1.0 / 4096.0;
+        for (dim, per_token, each) in [(128, true, 1.0), (128, false, x), (64, true, x)] {
+            let ix = Blocks {
+                block: 1,
+                kept: 1,
+                heads: 1,
+                dim,
+            };
+            let mut got = Vec::new();
+            run(|enc, dev| {
+                let ones = vec![half::f16::ONE; 2 * dim];
+                let keys = crate::attn::upload_f16(dev, &ones).unwrap();
+                let (q, one) = (buf(dev, &vec![x; dim]), buf(dev, &[1.0]));
+                let (scores, ids) = (buf(dev, &[0.0; 2]), buf(dev, &[0.0]));
+                let [q, k, s, i] = [&q, &keys, &scores, &ids].map(|b| At::of(b));
+                let w = match per_token {
+                    true => HeadWeights::PerToken(At::of(&one)),
+                    false => HeadWeights::One(1.0),
+                };
+                encode_select_weighted(enc, dev, q, k, s, i, 2, 1, 1, ix, w).unwrap();
+                got = vec![scores];
+            });
+            let want = vec![dim as f32 * each; 2];
+            assert_eq!(
+                read(&got[0], 2),
+                want,
+                "{dim} wide, a weight a token: {per_token}"
+            );
+        }
+    }
 }

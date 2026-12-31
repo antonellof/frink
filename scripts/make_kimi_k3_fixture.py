@@ -35,9 +35,9 @@ experts in MXFP4 and the other matrices in BF16.
 
 `--k31` is the first file as Kimi K3.1 (`conversion/kimi_k3.py`'s
 `KimiK31Model`, `src/models/kimi-k31.cpp`): each latent layer has an indexer
-that keeps 3 positions. Its heads are 48 wide, which only an index without
-the rotation of the other graphs can have, and its keys are so small that
-their LayerNorm's epsilon weighs. Half of the heads weigh with the other
+that keeps 3 positions. Its heads are 128 wide, the one width ggml-metal's
+indexer takes (`ggml-metal-device.m`, `OP_LIGHTNING_INDEXER_DK`), and its keys
+are so small that their LayerNorm's epsilon weighs. Half of the heads weigh with the other
 sign of the other half: a token all of whose heads weigh against scores 0 at
 best, for several positions at once, and which of them are kept is then up to
 the sort. `--k31-mxfp4` is that in the converter's types.
@@ -82,7 +82,7 @@ N_EMBD = 32
 N_VOCAB = 48
 CTX = 1024
 INDEX_HEADS = 12
-INDEX_DIM = 48
+INDEX_DIM = 128
 INDEX_KEPT = 3
 # The converter leaves these F32 beside every vector.
 EXACT = ("ffn_gate_inp", "conv1d", "norm")

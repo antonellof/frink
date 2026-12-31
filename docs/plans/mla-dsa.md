@@ -272,12 +272,12 @@ resident, and a run with it set says so.
 | `kimi_k3`, 230 tokens in one batch | f16, no flash attention | | 4.7e-2 with tensor units, 5.5e-2 without |
 | `kimi_k3_flat`, 230 tokens in one batch | f16, no flash attention | | 2.1e-2 with tensor units, 2.1e-2 without |
 | `kimi_k3_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 6.0e-3 |
-| `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 6.3e-5, 6.7e-5 | |
-| `kimi_k31_shared`, 6 and 230 tokens | f32, no flash attention | 7.6e-5, 1.3e-4 | |
-| `kimi_k31`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.9e-3, 1.8e-3 | 1.1e-3, 1.5e-3 |
-| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 6.2e-3, 5.4e-3 | 2.2e-3, 4.2e-3 |
-| `kimi_k31_shared`, 20 tokens in one batch | f16, no flash attention | | 6.8e-2 with tensor units, 4.5e-2 without |
-| `kimi_k31_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 2.0e-3 |
+| `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 7.7e-5, 7.2e-5 | |
+| `kimi_k31_shared`, 6 and 230 tokens | f32, no flash attention | 1.3e-4, 2.9e-4 | |
+| `kimi_k31`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 2.8e-3, 1.2e-3 | 2.1e-3, 3.3e-3 |
+| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.0e-3, 2.2e-3 | 1.1e-2, 4.7e-3 |
+| `kimi_k31_shared`, 20 tokens in one batch | f16, no flash attention | | 5.5e-2 with tensor units, 7.3e-2 without |
+| `kimi_k31_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 1.9e-2 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU. These goldens are without flash attention
@@ -350,7 +350,7 @@ and frink each keep others
 
 **A choice and a wide batch.** A batch of more than 8 rows rounds to half, which may
 change a kept position and then the tokens. On `kimi_k31_shared_tiny` libllama answered
-48 of 500 prompts of 20 tokens alike on both kinds of GPU and row by row, up to 1.2e-1
+36 of 500 prompts of 20 tokens alike on both kinds of GPU and row by row, up to 1.4e-1
 apart on the one that is checked in.
 
 A prompt that repeats itself does the same without any rounding to half: on the 100
@@ -358,8 +358,13 @@ tokens of `tools/oracle/parity.py`, which repeat after 45, last-bit changes of
 that file's weights gave libllama other answers for 3 of 12 files over an f16 cache. The
 file is held on a prompt without repeats.
 
-**Scores.** ggml-metal has no `ggml_lightning_indexer`. In the Metal goldens libllama
-scored the positions on its CPU; frink scores them on the GPU.
+**Scores.** ggml-metal's `kernel_lightning_indexer` takes index keys 128 wide and no
+others (`ggml-metal-device.m`, `OP_LIGHTNING_INDEXER_DK`), with an f16 mask, and rounds
+queries and keys to half. For another width libllama scores the positions on its CPU.
+Kimi K3.1's files have keys of 128, so that its Metal goldens are scored on the GPU.
+`block_score` (`frink_metal::block_index`) rounds the queries at that width too, for every
+graph that scores with `ggml_lightning_indexer`: with f32 queries `kimi_k31` was 5.6e-1
+off on the 230 tokens, over other kept positions, and is 3.3e-3 off with them rounded.
 
 ## What refuses
 

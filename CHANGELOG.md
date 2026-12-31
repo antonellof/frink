@@ -86,6 +86,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- Metal scores a lightning indexer's keys of 128 with the queries rounded to half, as
+  ggml-metal does. DeepSeek-V4, GLM-5.3-Flash and the latent attention engine could keep
+  other positions than llama.cpp's Metal there (#1159).
 - A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
   `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
   `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
