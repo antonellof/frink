@@ -835,6 +835,13 @@ static int cmd_embed(const char * model_path, const char * text) {
 
     struct llama_context_params cparams = llama_context_default_params();
     cparams.embeddings = true;
+    // LLAMA_LOGITS_FLASH_ATTN=1 asks for flash attention where AUTO turns it
+    // off, as it does at a head width ggml-metal has no kernel for: the op
+    // then runs on the CPU (tools/oracle/host_ops.patch).
+    const char * fa = getenv("LLAMA_LOGITS_FLASH_ATTN");
+    if (fa && strcmp(fa, "1") == 0) {
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    }
     // A non-causal model cannot be split across micro-batches: every
     // token attends to every other one, so n_ubatch must cover the whole
     // sequence. Same reason the logits mode decodes in one call.

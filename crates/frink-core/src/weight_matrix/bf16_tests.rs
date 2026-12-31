@@ -60,6 +60,7 @@ fn a_bf16_matvec_rounds_the_activation_and_dots_as_ggml() {
 /// otherwise), and a batch of one is the matvec.
 #[test]
 fn a_bf16_batch_takes_the_kernel_the_shape_selects() {
+    let _host = super::HostScope::new();
     for batch in [1, 2, 5] {
         let (w, x) = weights_and_batch(3, batch);
         let m = bf16(&w);

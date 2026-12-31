@@ -14,11 +14,11 @@
 //! - **A projection after the last norm** (`:40-41`, `:228`) to
 //!   `embedding_length_out`, the width of the answer, before the pooling.
 //!
-//! On Metal the products of quantized matrices run on the device and the
+//! On Metal the products of the weight matrices run on the device and the
 //! attention on the host.
 //!
 //! Evidence: `tests/gemma_embedding2_graphs.rs` against libllama's vectors,
-//! and `tests/gemma_embedding2_metal.rs`.
+//! `tests/gemma_embedding2_metal.rs` and `tests/encoder_plain_metal.rs`.
 
 use frink_core::attention::FlashAttn;
 use frink_core::cache::KvCache;

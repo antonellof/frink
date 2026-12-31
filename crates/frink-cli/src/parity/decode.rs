@@ -126,10 +126,7 @@ fn reference_rows(
     if !out.status.success() {
         anyhow::bail!(
             "reference decode failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .last()
-                .unwrap_or("(no stderr)")
+            super::failure::reason(&out.stderr)
         );
     }
     let bytes = std::fs::read(&out_path)

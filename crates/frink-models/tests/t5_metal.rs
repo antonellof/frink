@@ -1,7 +1,7 @@
 //! `t5` and `t5encoder` on Metal against libllama's own Metal build at the
 //! pin, `-ngl 99`: the matrix products go to the device one at a time, and
 //! the attentions, the norms and the activations between them stay on the
-//! CPU. Only a quantized matrix is sent, so the fixtures are the Q8_0 ones,
+//! CPU. The Q8_0 files are here (an F32 one is in `encoder_plain_metal.rs`),
 //! and libllama's CPU answers those otherwise, since it rounds the
 //! activations to Q8_0 too.
 //!
