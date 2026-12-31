@@ -7,7 +7,7 @@
 //! ([`crate::models::deepseek4::hc`], [`crate::models::deepseek4::moe`]):
 //!
 //! - Kimi's delta attention, a gated delta net whose decay is one a head
-//!   AND key channel ([`kda`]);
+//!   AND key channel ([`crate::delta_attn`]);
 //! - multi-head latent attention without a rotation, over the positions
 //!   an indexer keeps: the best blocks of `attention.indexer.kpool`
 //!   positions, and the unfinished one ([`crate::mla_dsa`]). A layer
@@ -20,7 +20,6 @@
 //! Plan, evidence and what is refused: `docs/plans/glm5-next.md`.
 
 mod graph;
-mod kda;
 mod load;
 #[cfg(feature = "metal")]
 mod metal;
@@ -37,6 +36,7 @@ use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::{ExpertBacking, MoeWeights, StepFailed};
+use crate::delta_attn::{Kda, KdaHparams};
 use crate::engine::{Engine, ExpertMap, Placement};
 use crate::mla_dsa::attn::{LatentAttn, LayerCache};
 use crate::models::deepseek4::graph::N_UBATCH;
@@ -68,17 +68,6 @@ pub struct Glm5NextHparams {
     pub n_expert_used: usize,
     /// One entry per trunk layer.
     pub layers: Vec<LayerKind>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct KdaHparams {
-    /// `ssm.conv_kernel`.
-    pub d_conv: usize,
-    /// `kda.head_dim`: a head's key and value width.
-    pub head_dim: usize,
-    /// `kda.gate_lower_bound`: the log decay is this times a sigmoid
-    /// rather than a softplus.
-    pub gate_lower_bound: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +103,7 @@ pub enum LayerKind {
 
 /// A layer's token mixer.
 pub enum Mixer {
-    Linear(Box<kda::Kda>),
+    Linear(Box<Kda>),
     Latent(Box<LatentAttn>),
 }
 

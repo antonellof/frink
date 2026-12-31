@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use super::kernels;
 use super::HeadsMetal;
 use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
@@ -121,100 +120,6 @@ fn streams_are_reduced_mixed_and_averaged() {
     close(&read(&got[0], n * d), &reduced, 2e-6, "reduced");
     close(&read(&got[1], n * d), &mean, 2e-6, "mean");
     close(&read(&got[2], x.len()), &written, 2e-6, "written");
-}
-
-/// Bounded, and free with a gate past the softplus's linear end.
-#[test]
-#[ignore = "needs Metal"]
-fn a_channels_log_decay_is_bounded_or_free() {
-    let (n, heads, dim) = (3, 4, 8);
-    let width = heads * dim;
-    let mut g = noise(n * width, 6, 5.0);
-    g[3] = 60.0;
-    let (bias, a) = (noise(width, 7, 1.0), noise(heads, 8, 2.0));
-    for bound in [Some(-3.0f32), None] {
-        let want: Vec<f32> = g
-            .iter()
-            .enumerate()
-            .map(|(i, g)| {
-                let (v, a) = (g + bias[i % width], a[i % width / dim]);
-                match bound {
-                    Some(b) => sigmoid(-(v * a)) * b,
-                    None if v > 20.0 => v * a,
-                    None => (1.0 + v.exp()).ln() * a,
-                }
-            })
-            .collect();
-        let mut got = Vec::new();
-        run(|enc, dev| {
-            let (gb, b, ab) = (buf(dev, &g), buf(dev, &bias), buf(dev, &a));
-            let (ga, b, ab) = (At::of(&gb), At::of(&b), At::of(&ab));
-            kernels::encode_decay(enc, dev, ga, b, ab, n, (heads, dim), bound).unwrap();
-            got = vec![gb];
-        });
-        close(&read(&got[0], want.len()), &want, 2e-6, "log decay");
-    }
-}
-
-/// `gdn_chunk`'s recurrence with a decay a key channel, for a row of one
-/// lane, of several and of several vectors, from a state that is not zero.
-#[test]
-#[ignore = "needs Metal"]
-fn the_delta_rule_forgets_channel_by_channel() {
-    use crate::gdn::{DeltaShape, HeadMapKind};
-    use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
-    let (n, heads) = (6, 3);
-    for dim in [4usize, 32, 64] {
-        let width = heads * dim;
-        let small = 1.0 / (dim as f32).sqrt();
-        let [q, k, v] = [9, 10, 11].map(|s| noise(n * width, s, small));
-        let decay: Vec<f32> = noise(n * width, 12, 1.0).iter().map(|d| d - 1.0).collect();
-        let beta: Vec<f32> = noise(n * heads, 13, 2.0).into_iter().map(sigmoid).collect();
-        let start = noise(heads * dim * dim, 14, 1.0);
-        let mut state = start.clone();
-        let mut want = vec![0f32; n * width];
-        for t in 0..n {
-            for h in 0..heads {
-                let at = t * width + h * dim;
-                for j in 0..dim {
-                    let row = &mut state[(h * dim + j) * dim..][..dim];
-                    for (s, g) in row.iter_mut().zip(&decay[at..]) {
-                        *s *= g.exp();
-                    }
-                    let dot = |row: &[f32], x: &[f32]| -> f32 {
-                        row.iter().zip(x).map(|(a, b)| a * b).sum()
-                    };
-                    let d = beta[t * heads + h] * (v[at + j] - dot(row, &k[at..]));
-                    for (s, k) in row.iter_mut().zip(&k[at..]) {
-                        *s += d * k;
-                    }
-                    want[at + j] = dot(row, &q[at..]) * small;
-                }
-            }
-        }
-        let mut got = Vec::new();
-        run(|enc, dev| {
-            let [q, k, v, g, b, s] = [&q, &k, &v, &decay, &beta, &start].map(|x| buf(dev, x));
-            let out = buf(dev, &vec![9.0; n * width]);
-            let shape = DeltaShape {
-                n_k_heads: heads,
-                n_v_heads: heads,
-                head_dim: dim,
-                map: HeadMapKind::Tiled,
-            };
-            let inputs = ChunkInputs {
-                q: (&q, 0),
-                k: (&k, 0),
-                v: (&v, 0),
-                row_stride: 0,
-                decay: Decay::PerChannel,
-            };
-            encode_delta_chunk(enc, dev, shape, n, &s, inputs, &g, &b, &out).unwrap();
-            got = vec![out, s];
-        });
-        close(&read(&got[0], want.len()), &want, 5e-6, "read");
-        close(&read(&got[1], state.len()), &state, 5e-6, "state");
-    }
 }
 
 /// Each block from the second on is pooled over its own members, channel

@@ -11,22 +11,16 @@ use objc2_metal::{
     MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
 };
 
-use super::kernels;
-use super::{Buf, Glm5NextDevice, Glm5NextMetal, KdaMetal, LayerDevice, MixerMetal, SiteMetal};
+use super::{Glm5NextDevice, Glm5NextMetal, LayerDevice, MixerMetal, SiteMetal};
 use crate::bind::At;
-use crate::gdn::GateAct;
-use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
-use crate::gdn_head::{encode_conv_silu_strided, encode_l2_norm_heads_rows, ConvRows};
-use crate::gdn_prefill::{encode_ffn_block, encode_gemm, raise, slot, stream_lens, Enc};
-use crate::gpu::{resident_f32_shared, shared_metal, MetalError, MulMmSgLaunch};
+use crate::delta_attn::KdaPass;
+use crate::gdn_prefill::{encode_ffn_block, encode_gemm, slot, stream_lens, Enc};
+use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::{LatentPass, LayerRun};
 use crate::scratch_pool::Scratch;
 use crate::streams::{
     encode_reduce, encode_site_read, encode_site_write, StreamBufs, MIX, STREAMS,
 };
-
-/// `build_gdn_l2_norm`'s epsilon (`glm5-next.cpp:832`).
-const L2_EPS: f32 = 1e-6;
 
 /// The run's own scratch, beside the feed-forward's (`gdn_prefill::slot`).
 mod own {
@@ -40,22 +34,8 @@ mod own {
     pub const REDUCED: usize = 4;
     /// Four quarters: the gates of the output's mean.
     pub const QUARTERS: usize = 5;
-    /// Between the two factors of a low-rank product.
-    pub const LOW: usize = 6;
-    /// The delta attention: a projection, Q, K and V out of their
-    /// convolutions, the log decay, `beta`, the output gate, and the
-    /// output before and after it.
-    pub const PROJ: usize = 7;
-    pub const Q: usize = 8;
-    pub const K: usize = 9;
-    pub const V: usize = 10;
-    pub const DECAY: usize = 11;
-    pub const BETA: usize = 12;
-    pub const OUT_GATE: usize = 13;
-    pub const O: usize = 14;
-    pub const Y: usize = 15;
-    pub const LOGITS: usize = 16;
-    pub const COUNT: usize = 17;
+    pub const LOGITS: usize = 6;
+    pub const COUNT: usize = 7;
 }
 
 /// One batch in flight. See the module docs.
@@ -69,6 +49,7 @@ pub struct Glm5NextRun<'d, 'a> {
     sc: Scratch,
     own: Scratch,
     n: usize,
+    deltas: KdaPass,
     latents: LatentPass,
     want_logits: bool,
     err: Option<MetalError>,
@@ -109,6 +90,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             own.write(i, data).ok_or(MetalError::CommandFailed)?;
         }
         let batch = (n, dev.n_past);
+        let deltas = KdaPass::begin(&device, model.linear_layers(), n)?;
         let layers = model.latent_layers();
         let latents = LatentPass::begin(&device, layers, batch, model.rms_eps, 0..0)?;
         let cmd = shared
@@ -132,6 +114,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             sc,
             own,
             n,
+            deltas,
             latents,
             want_logits,
             err: None,
@@ -188,11 +171,11 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
             run.read(&layer.hc_attn)?;
-            // The stores' buffers, held apart from `run`.
             match (&layer.mixer, &run.dev.layers[il]) {
-                (MixerMetal::Linear(k), LayerDevice::Linear { ssm, conv }) => {
-                    let (ssm, conv) = (ssm.clone(), conv.clone());
-                    run.delta(k, &ssm, &conv)?;
+                (MixerMetal::Linear(k), LayerDevice::Linear(store)) => {
+                    let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
+                    let (enc, dev) = (&mut run.enc, &run.device);
+                    run.deltas.encode(enc, dev, k, store, x, out)?;
                 }
                 (MixerMetal::Latent(a), LayerDevice::Latent(store)) => {
                     let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
@@ -224,94 +207,6 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             }
             run.write()
         });
-    }
-
-    /// The layer's input through `m` into `own` slot `out`.
-    fn project(&mut self, m: &MulMmSgLaunch<'_>, out: usize) -> Result<(), MetalError> {
-        let encoder = self.enc.span("g5n_project")?;
-        let x = self.sc.buf(slot::XN);
-        encode_gemm(encoder, &self.device, m, x, self.own.buf(out), self.n)
-    }
-
-    /// `b · (a · x)` into `own` slot `out`.
-    fn low_rank(&mut self, [a, b]: &[MulMmSgLaunch<'_>; 2], out: usize) -> Result<(), MetalError> {
-        self.project(a, own::LOW)?;
-        let (low, out) = (self.own.buf(own::LOW), self.own.buf(out));
-        encode_gemm(&self.enc.encoder, &self.device, b, low, out, self.n)
-    }
-
-    /// `build_kda_layer`.
-    fn delta(&mut self, k: &KdaMetal<'_>, ssm: &Buf, conv: &[Buf; 3]) -> Result<(), MetalError> {
-        let (n, heads, dim) = (self.n, k.n_head, k.head_dim);
-        self.low_rank(&k.decay, own::DECAY)?;
-        self.project(&k.beta, own::BETA)?;
-        self.low_rank(&k.gate, own::OUT_GATE)?;
-        for (i, out) in [own::Q, own::K, own::V].into_iter().enumerate() {
-            self.project(&k.qkv[i], own::PROJ)?;
-            let taps = resident_f32_shared(&self.device, k.taps[i])?;
-            let encoder = self.enc.span("g5n_kda_conv")?;
-            let rows = ConvRows {
-                width: k.d_inner(),
-                d_conv: k.d_conv,
-                dilation: 1,
-                state: &conv[i],
-                taps: &taps.buffer,
-                bias: None,
-                x: (self.own.buf(own::PROJ), 0),
-                x_stride: k.d_inner(),
-                out: self.own.buf(out),
-                rows: n,
-            };
-            encode_conv_silu_strided(encoder, &self.device, rows)?;
-        }
-        let (bias, a) = (
-            resident_f32_shared(&self.device, k.decay_bias)?,
-            resident_f32_shared(&self.device, k.a)?,
-        );
-        let norm = resident_f32_shared(&self.device, k.norm)?;
-        let encoder = self.enc.span("g5n_kda")?;
-        let (dev, buf) = (&self.device, |i: usize| self.own.buf(i));
-        for x in [own::Q, own::K] {
-            let width = k.d_inner();
-            encode_l2_norm_heads_rows(encoder, dev, buf(x), 0, dim, heads, n, width, L2_EPS)?;
-        }
-        let (g, bias, a) = (
-            At::of(buf(own::DECAY)),
-            At::of(&bias.buffer),
-            At::of(&a.buffer),
-        );
-        kernels::encode_decay(encoder, dev, g, bias, a, n, (heads, dim), k.lower_bound)?;
-        kernels::encode_sigmoid(encoder, dev, At::of(buf(own::BETA)), n * heads)?;
-        encode_delta_chunk(
-            encoder,
-            dev,
-            k.shape(),
-            n,
-            ssm,
-            ChunkInputs {
-                q: (buf(own::Q), 0),
-                k: (buf(own::K), 0),
-                v: (buf(own::V), 0),
-                row_stride: 0,
-                decay: Decay::PerChannel,
-            },
-            buf(own::DECAY),
-            buf(own::BETA),
-            buf(own::O),
-        )?;
-        crate::gdn::encode_gated_norm(
-            encoder,
-            dev,
-            n * heads,
-            dim,
-            self.model.rms_eps,
-            GateAct::Sigmoid,
-            buf(own::O),
-            buf(own::OUT_GATE),
-            &norm.buffer,
-            buf(own::Y),
-        )?;
-        encode_gemm(encoder, dev, &k.wo, buf(own::Y), self.sc.buf(slot::OUT), n)
     }
 
     /// The mean of the last token's streams, normed, through `output`.
@@ -394,16 +289,6 @@ fn scratch_lens(
     own[own::QUARTERS] = STREAMS;
     for l in &model.layers {
         l.ffn.raise_lens(&mut lens, n);
-        let mut rows = |slots: &[usize], width: usize| {
-            slots.iter().for_each(|&s| raise(&mut own, s, n * width));
-        };
-        if let MixerMetal::Linear(k) = &l.mixer {
-            rows(&[own::LOW], k.decay[0].rows.max(k.gate[0].rows));
-            rows(&[own::BETA], k.n_head);
-            rows(&[own::PROJ, own::Q, own::K, own::V], k.d_inner());
-            let rest = [own::DECAY, own::OUT_GATE, own::O, own::Y];
-            rows(&rest, k.d_inner());
-        }
     }
     (lens, own)
 }

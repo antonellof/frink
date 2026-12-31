@@ -1399,9 +1399,7 @@ mod tests {
     /// Not a correctness test: a one-off inspection tool for dumping
     /// every real tensor name/shape/dtype from a real downloaded GGUF
     /// shard, gated behind an env var so it never runs in CI (needs a
-    /// real multi-GB file on disk). Used to verify
-    /// `kimi_gguf_loader`'s tensor-name assumptions against a real
-    /// downloaded `unsloth/Kimi-K3-GGUF` payload shard.
+    /// real multi-GB file on disk).
     #[test]
     #[ignore = "prints real tensor names from a real GGUF file at FRINK_TEST_INSPECT_PATH; not a correctness assertion"]
     fn dump_real_gguf_tensor_table() {

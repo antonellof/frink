@@ -3,17 +3,17 @@
 //! and the forms this engine does not have, each by name.
 
 use frink_core::kv_store::KvDtype;
-use frink_core::weight_matrix::{HostScope, WeightMatrix};
+use frink_core::weight_matrix::HostScope;
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 use frink_moe::GatingFunction;
 
-use super::kda::Kda;
 use super::{
-    Glm5NextEngine, Glm5NextHparams, Glm5NextLayer, Glm5NextWeights, IndexHparams, KdaHparams,
-    LayerKind, Mixer, MlaHparams, GLM5_NEXT_ARCH,
+    Glm5NextEngine, Glm5NextHparams, Glm5NextLayer, Glm5NextWeights, IndexHparams, LayerKind,
+    Mixer, MlaHparams, GLM5_NEXT_ARCH,
 };
 use crate::act_layers::{clamp_form, read_f32_per_layer, SwigluClamps};
 use crate::decoder::MoeWeights;
+use crate::delta_attn::{Kda, KdaHparams};
 use crate::layer_shapes::read_u64_per_layer;
 use crate::loader::required::{opt_integers, refuse, req_f32, req_u64};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
@@ -200,6 +200,9 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
         gate_lower_bound: file
             .metadata_f32(&key("kda.gate_lower_bound"))
             .filter(|&b| b > f32::NEG_INFINITY),
+        rms_eps,
+        // Whatever the header's norms use (`:832`).
+        l2_eps: 1e-6,
     };
     if kda.d_conv < 2 {
         return Err(no(
@@ -294,38 +297,13 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
 
 fn load_kda(r: &Reader<'_>, hp: &Glm5NextHparams) -> Result<Kda, LoadError> {
     let (d, nh) = (hp.n_embd, hp.n_head);
-    let (hd, d_conv) = (hp.kda.head_dim, hp.kda.d_conv);
-    let d_inner = nh * hd;
     if r.has("attn_qkv") {
         return Err(no(
             "a linear layer stores `attn_qkv` in one tensor; only separate `attn_q`, `attn_k` \
              and `attn_v` are served (and all glm5-next.cpp:795 reads)",
         ));
     }
-    let taps = |of: &str| r.f32s(&format!("ssm_conv1d_{of}"), &[d_conv, 1, d_inner]);
-    let two = |name: &str| -> Result<[WeightMatrix; 2], LoadError> {
-        Ok([
-            r.mat(&format!("{name}_a"), &[d, hd])?,
-            r.mat(&format!("{name}_b"), &[hd, d_inner])?,
-        ])
-    };
-    Ok(Kda {
-        dims: Kda::dims(nh, hp.kda),
-        d_conv,
-        qkv: [
-            r.mat("attn_q", &[d, d_inner])?,
-            r.mat("attn_k", &[d, d_inner])?,
-            r.mat("attn_v", &[d, d_inner])?,
-        ],
-        taps: [taps("q")?, taps("k")?, taps("v")?].concat(),
-        decay: two("ssm_f")?,
-        decay_bias: r.named("ssm_dt.bias", &[d_inner])?.into(),
-        a: r.named("ssm_a", &[nh])?.into(),
-        beta: r.mat("ssm_beta", &[d, nh])?,
-        gate: two("ssm_g")?,
-        norm: r.vec("ssm_norm", &[hd])?.into(),
-        wo: r.mat("attn_output", &[d_inner, d])?,
-    })
+    Kda::load(r, (d, nh), &[nh], hp.kda)
 }
 
 fn load_latent(
