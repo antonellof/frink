@@ -18,7 +18,7 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
 use frink_metal::gpu::MetalError;
 use frink_metal::latent_attn::{
-    GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, PoolMetal, QueryLatentMetal,
+    GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, MetalYarn, PoolMetal, QueryLatentMetal,
     RowMakerMetal, TurnMetal,
 };
 use frink_metal::mla_dsa::{
@@ -41,7 +41,7 @@ use crate::models::deepseek4::graph::{walk, BatchExec};
 use crate::models::deepseek4::metal::{heads, routed};
 use crate::models::deepseek4::moe::Ffn;
 
-/// `attn_k_b` and `attn_v_b`, their heads side by side, and YaRN's divisors,
+/// `attn_k_b` and `attn_v_b`, their heads side by side, and the divisors of its angles,
 /// which both rotations of a layer share.
 pub(crate) struct LatentPlan {
     k_b: HeadPlane,
@@ -56,7 +56,10 @@ impl LatentPlan {
         Ok(Self {
             k_b: pack(&a.k_b)?,
             v_b: pack(&a.v_b)?,
-            factors: scaling(a).map(|s| s.freq_factors.as_slice().into()),
+            factors: scaling(a).map(|s| match &s.mixed {
+                Some(m) => m.divisors.as_slice().into(),
+                None => s.freq_factors.as_slice().into(),
+            }),
         })
     }
 }
@@ -70,6 +73,16 @@ fn turn<'a>(rope: &HeadRope, factors: Option<&'a Arc<[f32]>>) -> TurnMetal<'a> {
     let magnitude = rope.scaling.as_ref().map(|s| s.pe_magnitude);
     TurnMetal {
         scaling: factors.zip(magnitude),
+        yarn: rope
+            .scaling
+            .as_ref()
+            .and_then(|s| s.mixed.as_ref())
+            .map(|m| MetalYarn {
+                freq_scale: m.mix.freq_scale,
+                ext_factor: m.mix.ext_factor,
+                low: m.mix.low,
+                high: m.mix.high,
+            }),
         n_rot: rope.n_rot,
         freq_base: rope.cfg.theta,
         layout: match rope.cfg.layout {

@@ -28,7 +28,9 @@ use std::sync::Arc;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
-use crate::attn::{encode_gqa_prefill, AttnMask, KeptBlocks, MoreRows, PrefillAttnKernel, RowsAt};
+use crate::attn::{
+    encode_gqa_prefill, AttnMask, KeptBlocks, MoreRows, PrefillAttnKernel, RowsAt, Score,
+};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
@@ -38,9 +40,9 @@ use crate::gdn_prefill::{cols_of, encode_gemm, raise, Enc};
 use crate::gpu::{
     mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, MetalError, MulMmSgLaunch,
 };
-use crate::hadamard::FoldPlan;
 use crate::head_gain::encode_head_gain;
 use crate::head_gate::encode_head_gate;
+use crate::index_rotation::encode_index_rotation;
 use crate::rope::{encode_rope_batch, MetalRope};
 use crate::rope_positions::EncodedPositions;
 use crate::row_store::store_rows;
@@ -50,7 +52,7 @@ use store::IndexStore;
 
 pub use crate::by_head::HeadsMetal;
 pub use crate::head_gain::GainMetal;
-pub use crate::rope::MetalRopeLayout;
+pub use crate::rope::{MetalRopeLayout, MetalYarn};
 pub(crate) use store::LatentStore;
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
@@ -62,9 +64,11 @@ pub struct TurnMetal<'a> {
     pub n_rot: usize,
     pub freq_base: f32,
     pub layout: MetalRopeLayout,
-    /// YaRN's divisors, one a pair, and what the turned channels are
+    /// Divisors of the angles, one a pair, and what the turned channels are
     /// multiplied by.
     pub scaling: Option<(&'a Arc<[f32]>, f32)>,
+    /// YaRN, which the divisors do not hold.
+    pub yarn: Option<MetalYarn>,
 }
 
 impl TurnMetal<'_> {
@@ -121,20 +125,13 @@ impl IndexerMetal<'_> {
         }
     }
 
-    fn fold(&self) -> Option<FoldPlan<'static>> {
-        self.rotated.then(|| FoldPlan {
-            block: self.k_norm.len(),
-            signs: None,
-            perm: None,
-        })
-    }
-
     fn fits(&self, d: usize, q_lora: usize) -> bool {
         let b = self.blocks();
         let of = |m: &MulMmSgLaunch<'_>, rows: usize| m.rows == rows && cols_of(m) == d;
         b.block > 0
             && b.kept > 0
             && b.dim > 0
+            && (!self.rotated || b.dim.is_power_of_two())
             && self.q_b.rows == b.heads * b.dim
             && cols_of(&self.q_b) == if self.q_norm.is_some() { d } else { q_lora }
             && self
@@ -145,7 +142,6 @@ impl IndexerMetal<'_> {
             && of(&self.k, b.dim)
             && self.k_norm_bias.len() == b.dim
             && self.turn.is_none_or(|t| t.n_rot <= b.dim && t.fits())
-            && self.fold().is_none_or(|p| p.check(b.dim).is_ok())
             && self
                 .pool
                 .as_ref()
@@ -372,7 +368,9 @@ mod slot {
     /// of each token's position plus one.
     pub const INDEX_IN: usize = 29;
     pub const LOG_POS: usize = 30;
-    pub const COUNT: usize = 31;
+    /// A key or the queries under the indexer's rotation.
+    pub const ROTATED: usize = 31;
+    pub const COUNT: usize = 32;
 }
 
 /// The latent layers of one batch: `n` tokens after `start`.
@@ -500,6 +498,7 @@ impl LatentPass {
             layout: t.layout,
             rot_dim: Some(t.n_rot),
             attn_factor: t.scaling.map_or(1.0, |(_, magnitude)| magnitude),
+            yarn: t.yarn,
         };
         let factors = t.scaling.map(|(f, _)| resident_f32_shared(dev, f));
         let factors = factors.transpose()?;
@@ -671,11 +670,10 @@ impl LatentPass {
 
         let (w, latent) = (a.row(), a.latent);
         let encoder = enc.span("mla_attend")?;
-        // The kernel divides by the root of a row's width, the graph by
-        // that of `key_length_mla`.
-        let scale = (w as f32 / a.k_head_dim as f32).sqrt() * a.score_gain;
-        let elems = (n * a.n_head * w) as u32;
-        crate::elem::encode_scale(encoder, dev, self.buf(q), scale, elems)?;
+        // The graph divides by the root of `key_length_mla`, not of a
+        // row's width.
+        let kq_scale = a.score_gain / (a.k_head_dim as f32).sqrt();
+        let score = Score::scaled(kq_scale, None).with_values(latent as u32);
         let (held, mask) = match run.twice {
             Some(Twice::Again { place, window }) => {
                 let Some(own) = &run.own.rows else {
@@ -721,7 +719,7 @@ impl LatentPass {
             w as u32,
             n as u32,
             self.start as u32,
-            None,
+            score,
             mask,
             PrefillAttnKernel::Auto,
             false,
@@ -745,7 +743,8 @@ impl LatentPass {
         encode_gemm(enc.span("mla_project")?, dev, &a.wo, v, out, n)
     }
 
-    /// `each` indexer heads a token in slot `x`, as the scores read them.
+    /// `each` indexer heads a token in slot `x`, turned and rotated as the
+    /// scores read them, and the slot they are then in.
     fn as_scored(
         &self,
         enc: &mut Enc,
@@ -753,17 +752,17 @@ impl LatentPass {
         ix: &IndexerMetal<'_>,
         x: usize,
         each: usize,
-    ) -> Result<(), MetalError> {
+    ) -> Result<usize, MetalError> {
         let dim = ix.k_norm.len();
         if let Some(t) = ix.turn {
             self.turn(enc, dev, t, x, (each, dim, 0))?;
         }
-        let Some(plan) = ix.fold() else {
-            return Ok(());
-        };
-        let encoder = enc.span("mla_index_rotate")?;
-        let rows = self.n * each;
-        crate::hadamard::encode_fold_rows(encoder, dev, self.buf(x), dim, rows, &plan, None)
+        if !ix.rotated {
+            return Ok(x);
+        }
+        let bufs = [self.buf(x), self.buf(slot::ROTATED)];
+        encode_index_rotation(enc.span("mla_index_rotate")?, dev, bufs, dim, each, self.n)?;
+        Ok(slot::ROTATED)
     }
 
     /// Stores the tokens' keys, and with a pool their gates and the keys of
@@ -795,9 +794,9 @@ impl LatentPass {
             n,
             ix.k_norm_eps,
         )?;
-        self.as_scored(enc, dev, ix, slot::KEY, 1)?;
+        let key = buf(self.as_scored(enc, dev, ix, slot::KEY, 1)?);
         let encoder = enc.span("mla_index_keys")?;
-        store_rows(encoder, dev, buf(slot::KEY), &store.keys, start, n)?;
+        store_rows(encoder, dev, key, &store.keys, start, n)?;
         let (had, finished) = (start / b.block, (start + n) / b.block);
         let scored = match (&ix.pool, &store.pool) {
             (None, None) => &store.keys,
@@ -849,7 +848,7 @@ impl LatentPass {
         if let Some(gain) = ix.gain {
             self.gain(enc, dev, gain, slot::QUERY, b.dim)?;
         }
-        self.as_scored(enc, dev, ix, slot::QUERY, b.heads)?;
+        let query = buf(self.as_scored(enc, dev, ix, slot::QUERY, b.heads)?);
         let encoder = enc.span("mla_index")?;
         encode_gemm(encoder, dev, &ix.proj, x, weights, n)?;
         let scale = 1.0 / ((b.heads * b.dim) as f32).sqrt();
@@ -912,6 +911,10 @@ fn raise_lens(
     let finished = (start + n) / b.block;
     raise(lens, slot::RAW_KEY, n * b.dim);
     raise(lens, slot::KEY, n * b.dim);
+    if ix.rotated {
+        let rows = if finished > b.kept { b.heads } else { 1 };
+        raise(lens, slot::ROTATED, n * rows * b.dim);
+    }
     if ix.pool.is_some() {
         raise(lens, slot::POOL_GATE, n * b.dim);
         raise(lens, slot::POOLED, n.div_ceil(b.block) * b.dim);

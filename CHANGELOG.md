@@ -22,8 +22,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 ### Added
 
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
-  run twice. Held to libllama on synthetic files, on the CPU only so far; no real
-  checkpoint has been run (#1152).
+  run twice. Held to libllama on synthetic files; no real checkpoint has been run
+  (#1152).
 - Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
 - A router that is a softmax now runs on Metal in the models that run whole there
@@ -32,6 +32,24 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
+
+### Fixed
+
+- Attention on Metal rounds the query to half where ggml-metal does, before the score's
+  scale and after a scale the graph puts on the query, and computes RoPE's angle in
+  ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
+  f32, as ggml's CPU does. The kernels used to read it in f32 always, which on small
+  DeepSeek-V4 files gave logits up to 1.6 from llama.cpp's on Metal. On four real files
+  the distance from llama.cpp's Metal is what it was.
+- The lightning indexer on Metal rounds its query to half where the index keys are 128
+  wide, as ggml-metal's does (#1157). On a small DeepSeek-V4 file with such keys it kept
+  another block on 4 of 24 prompts, and the logits were 5.9e-2 to 1.6 from llama.cpp's.
+  It changes DeepSeek V3.2 and V4, dots3-note, GLM-5.2, GLM-5.3-Flash, Mistral Large 4
+  and Qwen4-Exp on Metal, for files with such keys.
+- GLM-5.2, DeepSeek V3.2, dots3-note and Mistral Large 4 on Metal rotate the index queries
+  and keys by the matrix product llama.cpp uses there, whose rounding above 16 index heads
+  chose other positions, and mix YaRN into the angle as ggml-metal does (#1164). On 29
+  small files at real widths, 13 were more than 1e-2 from llama.cpp's Metal, and 6 are now.
 
 ## [0.94.0] - 2026-12-31
 

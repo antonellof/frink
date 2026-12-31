@@ -266,6 +266,7 @@ mistral_large4_plain_tiny                match                        make_mistr
 mistral_large4_tiny                      match                        make_mistral_large4_fixture.py OUT
 glm_loop_tied_tiny                       match                        make_glm_loop_fixture.py OUT --tied
 glm_loop_tiny                            match                        make_glm_loop_fixture.py OUT
+mistral_large4_wide_tiny                 match                        make_mistral_large4_fixture.py OUT --wide
 modern_bert_cls_tiny                     refused                      make_modern_bert_fixture.py OUT --cls
 modern_bert_granite_tiny                 refused                      make_modern_bert_fixture.py OUT --granite
 modern_bert_last_tiny                    refused                      make_modern_bert_fixture.py OUT --last

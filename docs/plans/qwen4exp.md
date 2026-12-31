@@ -193,8 +193,8 @@ EAGLE-3 drafts, a head of another family or width, and a file without the block.
   its key; unit tests of each part beside its code.
 - `tests/qwen4exp_metal.rs`, in CI's Metal job: on the device, libllama's
   greedy tokens and logits within 0.02 for the three F32 layouts and the MTP
-  file, from 6 tokens and from 230 in batches of 1, 7 and 8, and libllama's
-  Metal tokens and logits as closely for the Q8_0 file; one batch of 230, and
+  file from 6 tokens, and libllama's Metal tokens and logits as closely for the
+  same layouts from 230, in batches of 1, 7 and 8, and for the Q8_0 file; one batch of 230, and
   227 then 3, with the kernels as they ship on two layouts, by the median step
   and at most two other greedy choices; one wait a batch; what is refused, by
   name.

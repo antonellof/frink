@@ -105,6 +105,7 @@ fn the_trailing_channels_turn_and_turn_back() {
                 layout: MetalRopeLayout::Norm,
                 rot_dim: Some(n_rot),
                 attn_factor: 1.0,
+                yarn: None,
             };
             let at = RowsAt::after_f32(b, dim - n_rot);
             let (from, by) = (EncodedPositions::Run(start as u32), buf(dev, by));
@@ -186,7 +187,21 @@ fn attention_reads_a_window_and_blocks_of_a_second_store() {
             let (n, held) = (n as u32, (start - first) as u32);
             let auto = PrefillAttnKernel::Auto;
             encode_gqa_prefill(
-                enc, dev, &qb, &rb, &rb, &out, nh, 1, d, n, held, None, mask, auto, false,
+                enc,
+                dev,
+                &qb,
+                &rb,
+                &rb,
+                &out,
+                nh,
+                1,
+                d,
+                n,
+                held,
+                None::<f32>.into(),
+                mask,
+                auto,
+                false,
             )
             .unwrap();
             got = vec![out];

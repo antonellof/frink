@@ -82,15 +82,26 @@ The raw rows and the compressors' unfinished blocks are windows that slide, so
 only the finished blocks grow with the context. The host dequantizes the
 embedding rows and looks up the hash-routed layers' experts.
 
-**Held to** libllama's own Metal build at the pin (`-ngl 99`, f16 cache), F32,
+**Held to** libllama's own Metal build at the pin (`-ngl 99`, f16 cache, flash attention), F32,
 Q8_0 and MXFP4: 6 tokens, and 230 in batches of 1, 3, 7 and 8, then 32 greedy
-steps. The tokens are the same and no logit is further than 9.0e-3. That
-largest is one prompt of the F32 file, which has two answers in libllama too:
-its CPU with an f16 cache is 9.3e-3 from its Metal, and the cuts in ones and
-threes land 2.8e-3 from the CPU's, those in sevens and eights 1.9e-3 from
-Metal's. Every other case is within 4.9e-3. Against the CPU's f32-cache
-goldens the F32 file is within 2.0e-2, which is what the f16 cache alone costs
-libllama's CPU.
+steps. The tokens are the same and no logit is further than 8.0e-3. Against the
+CPU's f32-cache golden the F32 file is within 1.7e-2 from 6 tokens; the f16
+cache alone costs libllama's CPU up to 2.0e-2. The long prompt is held to Metal
+only: there libllama's CPU and its Metal, whose flash attention rounds the
+query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart.
+
+**Near ties.** The indexer keeps 3 blocks, and rounding alone can move one past
+another. Of 72 prompts of 230 tokens on the three files, libllama's Metal in
+ones and in sevens differs by more than 1e-2 at some step on 14, and Frink and
+libllama, both in sevens, on 8, of which 6 are among the 14. So the MXFP4
+file's `aperiodic` golden has a prompt that libllama answers one way however it
+is cut (`tools/oracle/goldens.tsv` has the rule). A miss where libllama agrees
+with itself is worth a look before it is called a tie: 4 more on the MXFP4 file
+were the indexer's query, which ggml-metal rounds to half where the index keys
+are 128 wide, as that file's are, and Frink did not. A streamed run whose missing
+experts the CPU multiplies can part from the resident one in the same way
+(#1162: scores of 18.2547 and 18.2530), so the test that counts choices feeds
+both the same tokens.
 
 **A batch over 8 rows** takes ggml-metal's GEMM, which rounds both operands to
 half, and in these small models a rounding can move a block or an expert past
@@ -99,12 +110,13 @@ prompts of 48 tokens the median distance from the same prompt in sevens is:
 
 | Fixture | libllama Metal, tensor units | without them | frink Metal |
 |---|---|---|---|
-| F32 | 0.035 | 0.026 | 0.026 |
-| Q8_0 | 0.031 | 0.025 | 0.019 |
-| MXFP4 | 0.026 | 0.021 | 0.021 |
+| F32 | 0.029 | 0.025 | 0.026 |
+| Q8_0 | 0.026 | 0.019 | 0.019 |
+| MXFP4 | 0.019 | 0.019 | 0.018 |
 
 With f32 tiles in place of the half ones, one batch of 230 is as close as the
-narrow ones (4.2e-3).
+narrow ones (8.0e-3), and on each of the 40 prompts a batch of 48 is within
+4.5e-3 of the same in sevens.
 
 A dumper built before `REF_NGL` and `REF_KV_F16` were added ignores both, and
 one linked to a CPU build runs `REF_NGL=99` on the CPU without a word. A
@@ -161,7 +173,7 @@ slab holds: up to 2e-4 on the fixtures. An exact tie could fall differently.
 
 **Held to** (`tests/deepseek4_metal_streamed.rs`, in CI's Metal job) libllama's
 Metal goldens on the Q8_0 and MXFP4 files with 24, 12, 6 and 1 of 24 slots: the
-same tokens over 32 greedy steps, no logit further than 5.1e-3. Wide batches
+same tokens over 32 greedy steps, no logit further than 8.4e-3. Wide batches
 equal the resident run to the bit. A read that fails ends its own request with
 the expert's name. Sequences that share 2 slots answer as each does alone. F32
 experts are not a kind the store takes.

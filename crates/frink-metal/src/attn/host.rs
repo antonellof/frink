@@ -29,7 +29,7 @@ pub fn launch_gqa_decode_host_ex(
     head_dim: usize,
     seq_len: usize,
     kv_start: usize,
-    attn_softcap: Option<f32>,
+    score: impl Into<Score>,
 ) -> Result<Vec<f32>, MetalError> {
     launch_gqa_decode_host_sinks(
         q,
@@ -40,7 +40,7 @@ pub fn launch_gqa_decode_host_ex(
         head_dim,
         seq_len,
         kv_start,
-        attn_softcap,
+        score.into(),
         None,
     )
 }
@@ -56,7 +56,7 @@ pub fn launch_gqa_decode_host_sinks(
     head_dim: usize,
     seq_len: usize,
     kv_start: usize,
-    attn_softcap: Option<f32>,
+    score: impl Into<Score>,
     sinks: Option<&[f32]>,
 ) -> Result<Vec<f32>, MetalError> {
     assert_eq!(q.len(), n_heads * head_dim);
@@ -96,7 +96,7 @@ pub fn launch_gqa_decode_host_sinks(
         head_dim as u32,
         seq_len as u32,
         kv_start as u32,
-        attn_softcap,
+        score.into(),
         sinks_buf.as_deref(),
     )?;
     encoder.endEncoding();
@@ -172,7 +172,7 @@ pub(crate) fn launch_gqa_decode_host_biased(
         head_dim as u32,
         seq_len as u32,
         kv_start as u32,
-        0.0,
+        Score::default().args(head_dim as u32),
         sinks_buf.as_deref(),
         Some(crate::fa_vec_decode::FaRelBias {
             table: &bias_buf,
@@ -218,7 +218,7 @@ pub fn launch_prefill_attn_block(
     // stack-wide divisor set at four call sites; see `LayerRope`.
     rope: LayerRope<'_>,
     positions: RopePositions<'_>,
-    attn_softcap: Option<f32>,
+    score: impl Into<Score>,
     // Sliding window (`None` = full causal); see
     // [`PrefillDenseLayerMetal::window`].
     window: Option<usize>,
@@ -312,7 +312,7 @@ pub fn launch_prefill_attn_block(
         n_heads as u32,
         n_kv_heads as u32,
         head_dim as u32,
-        attn_softcap,
+        score.into(),
         AttnMask {
             sinks: None,
             window: window_u32(window),
@@ -378,7 +378,7 @@ pub fn launch_gqa_prefill_host_ex(
     head_dim: usize,
     n_q: usize,
     kv_prefix_len: usize,
-    attn_softcap: Option<f32>,
+    score: impl Into<Score>,
     window: Option<usize>,
 ) -> Result<Vec<f32>, MetalError> {
     launch_gqa_prefill_host_kernel(
@@ -390,7 +390,7 @@ pub fn launch_gqa_prefill_host_ex(
         head_dim,
         n_q,
         kv_prefix_len,
-        attn_softcap,
+        score.into(),
         window,
         PrefillAttnKernel::Auto,
     )
@@ -414,7 +414,7 @@ pub fn launch_gqa_prefill_host_kernel(
     head_dim: usize,
     n_q: usize,
     kv_prefix_len: usize,
-    attn_softcap: Option<f32>,
+    score: impl Into<Score>,
     window: Option<usize>,
     kernel: PrefillAttnKernel,
 ) -> Result<Vec<f32>, MetalError> {
@@ -427,7 +427,7 @@ pub fn launch_gqa_prefill_host_kernel(
         head_dim,
         n_q,
         kv_prefix_len,
-        attn_softcap,
+        score.into(),
         kernel,
         None,
         window,
@@ -446,7 +446,7 @@ pub fn launch_gqa_prefill_host_masked(
     head_dim: usize,
     n_q: usize,
     kv_prefix_len: usize,
-    attn_softcap: Option<f32>,
+    score: impl Into<Score>,
     kernel: PrefillAttnKernel,
     sinks: Option<&[f32]>,
     window: Option<usize>,
@@ -498,7 +498,7 @@ pub fn launch_gqa_prefill_host_masked(
         head_dim as u32,
         n_q as u32,
         kv_prefix_len as u32,
-        attn_softcap,
+        score.into(),
         mask,
         kernel,
         false,
