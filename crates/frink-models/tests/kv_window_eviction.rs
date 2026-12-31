@@ -24,6 +24,8 @@
 //! gemma-2-2b's real Q4_K_M tensors, narrowing the window for the same
 //! reason and skipping when the checkpoint is absent.
 
+mod common;
+
 use frink_core::cache::KvCache;
 use frink_models::config::{test_dense_fixture, ModelConfig};
 use frink_models::decoder::{Decoder, KvWindowPolicy};
@@ -37,6 +39,7 @@ const WINDOW: usize = 6;
 const SWA_PERIOD: usize = 3;
 
 fn alternating_swa_config() -> ModelConfig {
+    common::pin_backend(common::Backend::Cpu);
     let mut cfg = test_dense_fixture();
     cfg.n_layers = N_LAYERS;
     cfg.n_kv_heads = 2;

@@ -118,6 +118,7 @@ fn argmax(logits: &[f32]) -> usize {
 /// Greedy continuation: prefill through `forward_batch`, then
 /// `forward_token` per step, exactly the shape decode has.
 fn greedy_tokens(path: &Path, raw_prompt: bool) -> Vec<usize> {
+    common::pin_backend(common::Backend::Cpu);
     let file = ShardedGguf::open(path).expect("open GGUF");
     let config = ModelConfig::from_gguf(&file).expect("model config");
     let decoder = Decoder::from_gguf(path, config.clone()).expect("load decoder");

@@ -11,6 +11,7 @@
 
 mod common;
 
+use common::deepseek4::metal_tol;
 use common::deepseek4::{greedy, read_golden, worst_rows, STEPS};
 use common::engine_golden::{aperiodic_prompt, cut, forced};
 use common::{argmax, pin_backend, Backend};
@@ -62,12 +63,13 @@ fn every_budget_is_llama_cpps_on_metal() {
         for slots in [EXPERTS, EXPERTS / 2, EXPERTS / 4, 1] {
             let engine = streamed(name, slots);
             for (kind, rows) in [("", 6), ("_aperiodic", 7), ("_aperiodic", 1), ("_long", 3)] {
-                let g = read_golden(&format!("{name}_metal{kind}"));
+                let golden = format!("{name}_metal{kind}");
+                let g = read_golden(&golden);
                 let got = greedy(&engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
                 let worst = worst_rows(&got, &g.logits);
                 eprintln!("{name}{kind} by {rows}, {slots} slots: {worst:e}");
                 assert_eq!(tokens(&got), g.tokens, "{name}{kind} {slots}");
-                assert!(worst < 1e-2, "{name}{kind} {slots}: {worst:e}");
+                assert!(worst < metal_tol(&golden), "{golden} {slots}: {worst:e}");
             }
             eprintln!("{name}, {slots} slots: {:?}", engine.device_counts());
         }
