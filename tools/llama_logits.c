@@ -857,8 +857,10 @@ static int cmd_embed(const char * model_path, const char * text) {
             rc = 1;
         } else {
             // The answer's width, which a projection after the last norm
-            // makes another than the model's.
-            const int32_t n_embd = llama_model_n_embd_out(model);
+            // makes another than the model's, and a rank head another yet.
+            const int32_t n_embd = pooling == LLAMA_POOLING_TYPE_RANK
+                ? (int32_t) llama_model_n_cls_out(model)
+                : llama_model_n_embd_out(model);
             fprintf(stderr, "pooling_type %d, n_tokens %d, ids:", (int) pooling, (int) n_tokens);
             for (int32_t i = 0; i < n_tokens; i++) {
                 fprintf(stderr, " %d", (int) toks[i]);

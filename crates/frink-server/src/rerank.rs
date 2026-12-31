@@ -18,7 +18,7 @@
 //!
 //! # What the checkpoint has to be
 //!
-//! A `bert` GGUF carrying `cls` / `cls.output` (see
+//! An encoder GGUF (`bert`, `modern-bert`) carrying `cls` / `cls.output` (see
 //! [`frink_models::load_rank_head`]), reached the same two ways an
 //! embedding model is: as `FRINK_MODEL_PATH`, or as the
 //! `FRINK_EMBEDDING_MODEL_PATH` side-car. Such a checkpoint declares
@@ -208,7 +208,7 @@ fn no_rank_head(name: &str, arch: &str) -> ApiError {
 fn not_a_reranker(model: &str) -> ApiError {
     unsupported_feature(&format!(
         "the loaded model '{model}' is not a reranker. {} needs a cross-encoder checkpoint \
-         carrying a classification head (a `bert` GGUF with `cls` / `cls.output` tensors), \
+         carrying a classification head (an encoder GGUF with `cls` / `cls.output` tensors), \
          loaded as FRINK_MODEL_PATH or beside this one as FRINK_EMBEDDING_MODEL_PATH. A \
          generative model cannot answer this route, and the cosine of its embeddings is \
          not a substitute for a rerank score",

@@ -412,7 +412,9 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::deferred(
         "modern-bert",
         DeferredEncoderEmbedding,
-        "encoder/embedding; deferred",
+        // `crate::models::modern_bert`.
+        "encoder; no output head, so never a decoder -- served by \
+             frink_models::EmbeddingModel on /v1/embeddings and /v1/rerank",
     ),
     // Served since 2026-09-19 on the SAME encoder as `bert`:
     // its two deltas from that graph are NEOX RoPE on Q/K
@@ -431,7 +433,9 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::deferred(
         "nomic-bert-moe",
         DeferredEncoderEmbedding,
-        "encoder/embedding; deferred",
+        // `crate::models::nomic_bert_moe`.
+        "encoder; no output head, so never a decoder -- served by \
+             frink_models::EmbeddingModel on /v1/embeddings",
     ),
     ArchProfile::deferred(
         "neo-bert",

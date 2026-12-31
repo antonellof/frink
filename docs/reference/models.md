@@ -124,13 +124,14 @@ These need their projector file and a CPU or Metal build. See
 | Models | Architecture |
 |---|---|
 | BERT, BGE, MiniLM and their rerankers | `bert` |
-| Nomic Embed | `nomic-bert` |
+| Nomic Embed, version 2 MoE too | `nomic-bert`, `nomic-bert-moe` |
+| ModernBERT, mmBERT, Granite Embedding 311m | `modern-bert` |
 | Jina Embeddings 2 and 3 | `jina-bert-v2`, `jina-bert-v3` |
 | NeoBERT, EuroBERT | `neo-bert`, `eurobert` |
 | llama-embed-nemotron | `llama-embed` |
 | EmbeddingGemma, EmbeddingGemma 2 | `gemma-embedding`, `gemma-embedding2` |
 
-The BERT family needs a WordPiece tokenizer. Others stop with an error.
+The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 ## Not supported
 

@@ -185,6 +185,7 @@ pub mod tensor_role;
 #[cfg(test)]
 pub(crate) mod test_source;
 pub mod text_loop;
+pub mod text_specials;
 pub mod tokenizer;
 pub mod unread_tensors;
 pub mod utf8_stream;

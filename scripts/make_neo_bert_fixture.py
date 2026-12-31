@@ -28,7 +28,9 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \
-        python3 scripts/make_nomic_bert_fixture.py OUT.gguf
+        python3 scripts/make_neo_bert_fixture.py OUT.gguf [--q8]
+
+`--q8` stores the matrices as Q8_0, with a wider FFN (Q8_0 rows are of 32).
 
 The golden values that go with it come from llama.cpp itself
 (`tools/llama_logits.c --embed`), not from this script.
@@ -53,7 +55,8 @@ ROPE_BASE = 1000.0
 N_LAYER = 3
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, q8: bool) -> None:
+    n_ff = 64 if q8 else N_FF
     rng = np.random.default_rng(0x7E01C)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -64,7 +67,7 @@ def main(out_path: str) -> None:
     w.add_block_count(N_LAYER)
     w.add_context_length(CTX)
     w.add_embedding_length(N_EMBD)
-    w.add_feed_forward_length(N_FF)
+    w.add_feed_forward_length(n_ff)
     w.add_head_count(N_HEAD)
     w.add_head_count_kv(N_HEAD)
     w.add_layer_norm_rms_eps(LAYER_NORM_EPS)
@@ -73,7 +76,7 @@ def main(out_path: str) -> None:
     w.add_token_type_count(2)
     w.add_pooling_type(gguf.PoolingType.MEAN)
     w.add_causal_attention(False)
-    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
 
     # A WordPiece vocabulary, as every BERT-family export carries.
     # Real words, because the parity harness feeds TEXT: a WordPiece
@@ -101,17 +104,24 @@ def main(out_path: str) -> None:
     w.add_add_bos_token(True)
     w.add_add_eos_token(True)
 
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
+    def matrix(name: str, data: np.ndarray) -> None:
+        if q8:
+            kind = gguf.GGMLQuantizationType.Q8_0
+            w.add_tensor(name, gguf.quants.quantize(data, kind), raw_dtype=kind)
+        else:
+            w.add_tensor(name, data)
+
+    matrix("token_embd.weight", rnd(N_VOCAB, N_EMBD))
     w.add_tensor("enc.output_norm.weight", rnd(N_EMBD) + 1.0)
 
     for il in range(N_LAYER):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", rnd(N_EMBD) + 1.0)
         w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD) + 1.0)
-        w.add_tensor(p + "attn_qkv.weight", rnd(3 * N_HEAD * HEAD_DIM, N_EMBD))
-        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * HEAD_DIM))
-        w.add_tensor(p + "ffn_up.weight", rnd(2 * N_FF, N_EMBD))
-        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
+        matrix(p + "attn_qkv.weight", rnd(3 * N_HEAD * HEAD_DIM, N_EMBD))
+        matrix(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * HEAD_DIM))
+        matrix(p + "ffn_up.weight", rnd(2 * n_ff, N_EMBD))
+        matrix(p + "ffn_down.weight", rnd(N_EMBD, n_ff))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -121,4 +131,7 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "nomic-bert-fixture.gguf")
+    main(
+        sys.argv[1] if len(sys.argv) > 1 else "neo-bert-fixture.gguf",
+        "--q8" in sys.argv[2:],
+    )
