@@ -21,6 +21,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1152).
+- A router that is a softmax now runs on Metal in the models that run whole there
+  (GLM-5.2's family, GLM-5.3-Flash, DeepSeek-V4), which refused it or ran it on the
+  CPU (#1152).
 - dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).

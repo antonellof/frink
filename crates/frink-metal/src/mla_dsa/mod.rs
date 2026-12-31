@@ -36,6 +36,8 @@ pub struct MlaDsaMetal<'a> {
     pub layers: Vec<LayerMetal<'a>>,
     pub output_norm: &'a Arc<[f32]>,
     pub output: MulMmSgLaunch<'a>,
+    /// `final_logit_softcapping`.
+    pub logit_cap: Option<f32>,
 }
 
 impl MlaDsaMetal<'_> {

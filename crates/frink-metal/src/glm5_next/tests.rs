@@ -434,8 +434,9 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
     // Past the softplus's linear end, and where `1 + e^x` is 1.
     (logits[3 * n], logits[3 * n + 1]) = (30.0, -30.0);
     let bias: Arc<[f32]> = noise(n, 26, 1.5).iter().map(|b| b - 1.5).collect();
-    use crate::gpu::ScoreFunc::{self, Sigmoid, SqrtSoftplus};
-    let score = |f: ScoreFunc, x: f32| match f {
+    use crate::gpu::ScoreFunc::{self, Sigmoid, Softmax, SqrtSoftplus};
+    let score = |f: ScoreFunc, x: f32, row: &[f32]| match f {
+        Softmax => 1.0 / row.iter().map(|&l| (l - x).exp()).sum::<f32>(),
         Sigmoid => sigmoid(x),
         SqrtSoftplus if x > 20.0 => x.sqrt(),
         SqrtSoftplus => x.exp().ln_1p().sqrt(),
@@ -447,13 +448,16 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
         (Sigmoid, Some(&bias), floor, 2.5f32, None),
         (Sigmoid, None, floor, 1.0, None),
         (Sigmoid, Some(&bias), None, 1.0, None),
+        (Softmax, Some(&bias), floor, 2.5, None),
+        (Softmax, None, None, 1.0, None),
+        (Softmax, None, floor, 1.5, Some(&named)),
         (SqrtSoftplus, Some(&bias), floor, 1.5, None),
         (SqrtSoftplus, None, floor, 1.5, Some(&named)),
         (SqrtSoftplus, None, None, 1.0, Some(&named)),
     ] {
         let (mut ids, mut weights) = (Vec::new(), Vec::new());
         for (t, row) in logits.chunks_exact(n).enumerate() {
-            let p: Vec<f32> = row.iter().map(|&l| score(func, l)).collect();
+            let p: Vec<f32> = row.iter().map(|&l| score(func, l, row)).collect();
             let rank = |e: usize| p[e] + bias.map_or(0.0, |b| b[e]);
             let mut order: Vec<usize> = (0..n).collect();
             order.sort_by(|&a, &b| rank(b).total_cmp(&rank(a)).then(a.cmp(&b)));

@@ -79,6 +79,7 @@ mod tests {
             "glm-dsa",
             "deepseek32",
             "dots3note",
+            "mistral-large4",
             "inkling2",
             "deepseek4",
             "deepseek41",

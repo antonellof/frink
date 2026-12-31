@@ -87,6 +87,9 @@ pub enum YarnLogMul {
     /// itself; `mistral4` reads the key through the same loader but
     /// is not `LLM_ARCH_DEEPSEEK2`).
     Read { deepseek2_mscale_rule: bool },
+    /// Read as it is written, and YaRN's magnitude stays out of the softmax
+    /// scale (`mistral-large4.cpp:51,223-224`).
+    Unscaled,
 }
 
 /// `llama-context.cpp:195-197`, in `f32` as it is there.
@@ -208,6 +211,9 @@ pub fn resolve_mla_yarn(
             .metadata_f32(&key("rope.scaling.yarn_log_multiplier"))
             .map(|v| v / 0.1)
             .unwrap_or(0.0),
+        YarnLogMul::Unscaled => file
+            .metadata_f32(&key("rope.scaling.yarn_log_multiplier"))
+            .unwrap_or(0.0),
     };
     // Step 2: `cparams.yarn_attn_factor`, before the cancel.
     let rope_attn_factor = file
@@ -231,7 +237,10 @@ pub fn resolve_mla_yarn(
     let attn_factor = pre_cancel * cancel * rope_attn_factor;
     let attn_factor_org = attn_factor * (1.0 + 0.1 * (1.0 / (1.0 / f)).ln());
     let mscale = attn_factor_org * (1.0 + 0.1 * l * (1.0 / (1.0 / f)).ln());
-    let kq_scale = 1.0 * mscale * mscale / (qk_head_dim as f32).sqrt();
+    let kq_scale = match log_mul {
+        YarnLogMul::Unscaled => kq_scale(None, qk_head_dim),
+        _ => 1.0 * mscale * mscale / (qk_head_dim as f32).sqrt(),
+    };
     Ok(Some(PeScaling {
         freq_factors: yarn_freq_factors(scaling, qk_rope_head_dim, rope_theta),
         pe_magnitude: attn_factor_org,

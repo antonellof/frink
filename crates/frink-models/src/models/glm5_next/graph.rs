@@ -105,7 +105,7 @@ impl BatchExec for Host<'_> {
                     start: self.start,
                     graph: engine.attn_graph(n),
                 };
-                a.forward(c, &mut self.kept, batch)
+                a.forward(c, None, &mut self.kept, batch)
             }
             _ => unreachable!("new_state builds each layer's own kind"),
         };

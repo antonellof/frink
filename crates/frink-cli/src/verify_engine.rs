@@ -425,7 +425,7 @@ fn forced_logits(
         engine.apply_runtime_context(runtime_ctx);
         return engine_rows(&engine, prompt, forced);
     }
-    // GLM-5.2, DeepSeek-V3.2 and dots3-note.
+    // The architectures of `frink_models::mla_dsa::SERVED`.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::MlaDsa)) {
         let served = load_mla_dsa_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::MlaDsa(engine) = served else {
@@ -640,6 +640,13 @@ mod tests {
             ("glm-dsa", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek32", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("dots3note", f32s, true, Attention::MulMat, FlashAttn::Off),
+            (
+                "mistral-large4",
+                f32s,
+                true,
+                Attention::MulMat,
+                FlashAttn::Off,
+            ),
             ("deepseek4", f32s, true, Attention::MulMat, FlashAttn::Off),
         ] {
             let got = Attention::of(arch, types, off);

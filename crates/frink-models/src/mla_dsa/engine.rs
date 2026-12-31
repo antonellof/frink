@@ -9,7 +9,7 @@ use std::sync::Arc;
 use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
-use frink_core::matmul::rms_norm;
+use frink_core::matmul::{rms_norm, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::ShardedGguf;
 use frink_moe::GluAct;
@@ -39,6 +39,8 @@ pub struct MlaDsaHparams {
     pub n_vocab: usize,
     pub rms_eps: f32,
     pub n_expert: usize,
+    /// `final_logit_softcapping`, where the graph has one.
+    pub logit_cap: Option<f32>,
 }
 
 /// What a file's keys say.
@@ -270,9 +272,11 @@ impl BatchExec for Host<'_> {
             start: self.start,
             graph: engine.attn_graph(n),
         };
+        let (before, here) = self.layers.split_at_mut(il);
+        let source = layer.attn.shape.rows_from.map(|from| &before[from]);
         let out = layer
             .attn
-            .forward(&mut self.layers[il], &mut self.kept, batch);
+            .forward(&mut here[0], source, &mut self.kept, batch);
         self.add(&out);
     }
 
@@ -288,7 +292,11 @@ impl BatchExec for Host<'_> {
         }
         let (hp, w) = (&self.engine.hp, &self.engine.weights);
         let last = &self.rows[self.rows.len() - hp.n_embd..];
-        mul_mat(&w.output, &rms_norm(last, &w.output_norm, hp.rms_eps), 1)
+        let mut logits = mul_mat(&w.output, &rms_norm(last, &w.output_norm, hp.rms_eps), 1);
+        if let Some(cap) = hp.logit_cap {
+            softcap_inplace(&mut logits, cap);
+        }
+        logits
     }
 }
 
@@ -377,7 +385,12 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
         let r = Reader::block(file, il);
-        let index = header.own_indexer[il].then_some(&header.index);
+        // An indexer rotates where its layer does.
+        let turns = header.attn[il].shape.rope.is_some();
+        let index = header.own_indexer[il].then(|| IndexDims {
+            rope: header.index.rope.clone().filter(|_| turns),
+            ..header.index.clone()
+        });
         let ffn = if il < header.n_dense {
             load_dense(&r, d, header.n_ff, GluAct::Swiglu)?
         } else {
@@ -395,7 +408,7 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         };
         layers.push(MlaDsaLayer {
             attn_norm: r.vec("attn_norm", &[d])?.into(),
-            attn: load_attn(file, il, &header.attn[il], index)?,
+            attn: load_attn(file, il, &header.attn[il], index.as_ref())?,
             ffn_norm: r.vec("ffn_norm", &[d])?.into(),
             ffn,
         });

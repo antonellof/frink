@@ -836,7 +836,8 @@ kernel void moe_topk_softmax_bias_batch(
         logits, bias, ids, weights, n, k, renormalize, n_tokens, tg, lane, probs);
 }
 
-// `expert_gating_func` 2, a sigmoid, or 4, the root of a softplus. The
+// `expert_gating_func` 2, a sigmoid, or 4, the root of a softplus; 1, a
+// softmax, needs the whole row and is the caller's. The
 // softplus of a far negative logit is its exponential, which `1 + e` drops.
 static inline float moe_gate_score(float x, uint func) {
     if (func == 2u) return 1.0f / (1.0f + exp(-x));
@@ -870,15 +871,28 @@ kernel void moe_topk_score_batch(
     device const float* row = logits + (size_t)t * n;
     device int* id = ids + (size_t)t * k;
     device float* w = weights + (size_t)t * k;
+    float most = 0.0f;
+    float part = 1.0f;
+    if (func == 1u) {
+        float top = -INFINITY;
+        for (uint i = lane; i < n; i += 32u) top = max(top, row[i]);
+        most = simd_max(top);
+        float all = 0.0f;
+        for (uint i = lane; i < n; i += 32u) all += exp(row[i] - most);
+        part = 1.0f / simd_sum(all);
+    }
+    auto score = [&](uint i) {
+        return func == 1u ? exp(row[i] - most) * part : moe_gate_score(row[i], func);
+    };
     for (uint i = lane; i < n; i += 32u) {
-        const float p = moe_gate_score(row[i], func);
+        const float p = score(i);
         scores[i] = has_bias != 0u ? p + bias[i] : p;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float sum = 0.0f;
     for (uint j = 0u; j < k; ++j) {
         const uint sel = given != 0u ? uint(id[j]) : moe_take_best(scores, n, lane).x;
-        const float p = moe_gate_score(row[sel], func);
+        const float p = score(sel);
         sum += p;
         if (lane == 0u) {
             if (given == 0u) id[j] = int(sel);

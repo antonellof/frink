@@ -134,9 +134,9 @@ pub(crate) fn routed<'a>(
         return Err("a routed layer with other than one shared expert's tensors");
     };
     let func = match m.routing.gating {
+        GatingFunction::Softmax => ScoreFunc::Softmax,
         GatingFunction::Sigmoid => ScoreFunc::Sigmoid,
         GatingFunction::SqrtSoftplus => ScoreFunc::SqrtSoftplus,
-        _ => return Err("a gating function the device's router has not"),
     };
     if matches!(m.selection, Selection::ByToken(_)) != hashed.is_some() {
         return Err("a hash-routed layer without its tokens' experts");
