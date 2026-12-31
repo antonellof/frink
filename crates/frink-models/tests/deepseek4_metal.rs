@@ -17,7 +17,7 @@ mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::deepseek4::{greedy, long_prompt, read_golden, worst_rows, STEPS};
-use common::engine_golden::{aperiodic_prompt, aperiodic_prompt_of, cut};
+use common::engine_golden::{aperiodic_prompt, aperiodic_prompt_of, cut, greedy_of};
 use common::{argmax, pin_backend, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
@@ -57,7 +57,7 @@ fn load(name: &str) -> Deepseek4Engine {
 /// llama.cpp's tokens and, within `tol`, its logits.
 fn check(engine: &Deepseek4Engine, golden: &str, batches: &[usize], tol: f32) {
     let g = read_golden(golden);
-    let rows = greedy(engine, &g.prompt, batches, STEPS);
+    let rows = greedy_of(golden, engine, &g.prompt, batches, STEPS);
     let worst = worst_rows(&rows, &g.logits);
     let what = format!("{golden} in {} batches from {}", batches.len(), batches[0]);
     eprintln!("{what}: worst |delta logit| {worst:e}");

@@ -24,7 +24,7 @@
 
 mod common;
 use common::engine_golden::{
-    cut, forced, greedy, long_prompt, median_row, read_golden, worst_rows, STEPS,
+    cut, forced, greedy_of, long_prompt, median_row, read_golden, worst_rows, STEPS,
 };
 use common::qwen4exp::{load_for_metal, load_on_metal as load};
 use common::{argmax, GRAPH_PROMPT};
@@ -51,7 +51,7 @@ const LAYOUTS: [&str; 5] = [
 /// llama.cpp's tokens and, within `tol`, its logits.
 fn check(engine: &Qwen4expEngine, golden: &str, batches: &[usize], tol: f32) {
     let g = read_golden(golden);
-    let rows = greedy(engine, &g.prompt, batches, STEPS);
+    let rows = greedy_of(golden, engine, &g.prompt, batches, STEPS);
     let worst = worst_rows(&rows, &g.logits);
     let what = format!("{golden} in {} batches from {}", batches.len(), batches[0]);
     eprintln!("{what}: worst |delta logit| {worst:e}");

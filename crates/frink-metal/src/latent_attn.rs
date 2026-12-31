@@ -648,7 +648,9 @@ impl LatentPass {
             let encoder = enc.span("mla_store")?;
             store_rows(encoder, dev, self.buf(rows), held, self.start, n)?;
         }
-        let (Some(own), Some(source)) = (&run.own.rows, &run.source.rows) else {
+        // `own` has rows only where the layer makes some: one that reads an
+        // earlier layer's has none.
+        let Some(source) = &run.source.rows else {
             return Err(other);
         };
         let again = matches!(run.twice, Some(Twice::Again { .. }));
@@ -676,6 +678,9 @@ impl LatentPass {
         crate::elem::encode_scale(encoder, dev, self.buf(q), scale, elems)?;
         let (held, mask) = match run.twice {
             Some(Twice::Again { place, window }) => {
+                let Some(own) = &run.own.rows else {
+                    return Err(other);
+                };
                 let kept = self.first[place].map(|(b, at)| (self.buf(at), b.kept as u32));
                 let more = MoreRows {
                     rows: &source.buf,
