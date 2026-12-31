@@ -64,8 +64,7 @@ oracle makes each of these cheap to verify.
    what already matches), largest first: the CPU decode residual (#901), and FFNs of 2 or 3 tokens and of a continuous
    batch that run row by row (#928). Then the dot products not yet in
    ggml's order: Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and
-   Q5_0 on ARM. On Metal, the vision tower's batches of up to 16 rows
-   and Inkling's routed experts.
+   Q5_0 on ARM. On Metal, the vision tower's batches of up to 16 rows.
 2. **Responses that differ from llama-server's**: tool calls left
    unconstrained under `tool_choice: "auto"` (#898).
 

@@ -175,7 +175,7 @@ pub(crate) fn launch_gqa_decode_host_biased(
         Score::default().args(head_dim as u32),
         sinks_buf.as_deref(),
         Some(crate::fa_vec_decode::FaRelBias {
-            table: &bias_buf,
+            table: (&bias_buf).into(),
             extent: extent as u32,
         }),
     )?;

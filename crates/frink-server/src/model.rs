@@ -140,7 +140,7 @@ pub enum LoadedModel {
     Mla(EngineLoaded<MlaEngine>),
     Gemma4(EngineLoaded<Gemma4Engine>),
     MlaDsa(EngineLoaded<MlaDsaEngine>),
-    /// Inkling 2 (`inkling2`, `inkling2_loop`), on the host.
+    /// Inkling 2 (`inkling2`, `inkling2_loop`), on the host or Metal.
     Inkling2(EngineLoaded<Inkling2Engine>),
     /// DeepSeek-V4 (`deepseek4`), on the host or on Metal.
     Deepseek4(EngineLoaded<Deepseek4Engine>),
@@ -470,10 +470,10 @@ fn load_gemma4_checkpoint(
     Ok(loaded)
 }
 
-/// Inkling 2, on the host or, on a Metal build with offload on, on
-/// Metal (the engine decides per operation, as under `frink run`). Its
-/// K/V store is on the host either way, so its width is `--ctk` on this
-/// build's backend, as for Gemma-4 and as `frink run` sets it.
+/// Inkling 2, on the host or, on a Metal build with offload on, whole on
+/// Metal, its K/V store included, where the device run takes the file
+/// (as under `frink run`). The store's width is `--ctk` on this build's
+/// backend, as for Gemma-4 and as `frink run` sets it.
 fn load_inkling2_checkpoint(
     path: &str,
     file: &ShardedGguf,
