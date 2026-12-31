@@ -359,10 +359,10 @@ resident, and a run with it set says so.
 | `bailingmoe3` and `_open`, 230 and 30 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.7e-3, 6.9e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 7.8e-3 |
 | `bailingmoe3_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.6e-3 |
-| `raon1`, 6 and 230 tokens | f32, no flash attention | 5.4e-5, 4.5e-5 | |
-| `raon1_open`, 6 and 230 tokens | f32, no flash attention | 4.2e-5, 2.8e-5 | |
-| `raon1`, 6 and 230 tokens | f16, flash attention | 8.3e-4, 3.0e-3 | 2.0e-3, 5.3e-3 |
-| `raon1_open`, 6 and 230 tokens | f16, flash attention | 2.3e-3, 5.8e-4 | 4.0e-3, 4.6e-3 |
+| `raon1`, 6 and 230 tokens | f32, no flash attention | 7.5e-5, 9.8e-5 | |
+| `raon1_open`, 6 and 230 tokens | f32, no flash attention | 4.4e-5, 3.8e-5 | |
+| `raon1`, 6 and 230 tokens | f16, flash attention | 9.0e-4, 1.3e-3 | 2.0e-3, 5.3e-3 |
+| `raon1_open`, 6 and 230 tokens | f16, flash attention | 2.8e-3, 3.0e-3 | 4.0e-3, 4.6e-3 |
 | `raon1`, 20 tokens in one batch | f16, flash attention | | 1.9e-2 with tensor units, 1.1e-2 without |
 | `raon1_open`, 20 tokens in one batch | f16, flash attention | | 2.2e-2 with tensor units, 1.7e-2 without |
 | `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 1.9e-3, 4.7e-3 |
