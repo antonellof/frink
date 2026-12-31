@@ -186,7 +186,7 @@ fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
     });
     if few {
         MatPath::FewRow { rt }
-    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && cols.is_multiple_of(32) && has_tile(name) {
+    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && has_tile(name) {
         MatPath::Gemm
     } else {
         MatPath::PerRow

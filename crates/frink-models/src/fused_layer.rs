@@ -479,10 +479,10 @@ impl<'a> LayerFfnParts<'a> {
         let routed = match &self.routed {
             None => None,
             Some(r) => {
-                let router = r.router.f32_rows()?;
+                // Only a router whose rows are f32: no file with another was checked.
+                r.router.f32_rows()?;
                 let moe = frink_metal::gpu::PrefillMoeMetal {
-                    router_w: &router.data,
-                    router_cols: r.packed.hidden_rows,
+                    router: crate::metal_launch::gemm(r.router)?,
                     top_k: r.routing.top_k,
                     renormalize: r.routing.renormalize,
                     gate: Default::default(),

@@ -104,22 +104,27 @@ ggml-metal ([#1160](https://github.com/antonellof/frink/issues/1160)); a plain M
 on half ones, as there. The experts of `kimi_k3_mxfp4_tiny` are too narrow for the GEMM:
 `kimi_linear_mxfp4_tiny` covers those.
 
-**Gap: the logits of `kimi_k3_mxfp4_tiny` after one batch of 12 tokens on Metal** are
-farther from libllama's than its own last bits move them. The tokens agree.
+**One batch of more than 8 tokens on Metal** was farther from libllama than its own last
+bits move it, for two reasons
+([#1177](https://github.com/antonellof/frink/issues/1177)):
 
-| 32 steps after one batch of 12, worst KL | before #1160 | now |
+- The router was multiplied in f32. ggml-metal multiplies it as any other matrix, on
+  half tiles above 8 rows. Some graphs ask for `GGML_PREC_F32` on it with
+  `ggml_prec_set_acc`, but that is the precision of the sum, which ggml-metal does not
+  read; it reads only what `ggml_prec_set_src` writes. In libllama's log DeepSeek V4, V4.1
+  and Inkling 2, whose graphs ask, run `kernel_mul_mm_f32_f32`.
+- `attn_output` is 48 wide there, and a width that is not a multiple of 32 went row by
+  row. ggml-metal's rule is `ne00 >= 32`, and it fills the last step with zeros.
+
+| 32 steps after one batch of 12, worst KL, four prompts | before | now |
 |---|---|---|
-| without tensor units, four prompts | 0.17 to 2.2 | 2.6e-3 to 3.4e-3 on three, 0.25 at one step of the fourth |
-| with them | 6.4e-5 to 4.6e-4 | 6.1e-5 to 4.5e-4 |
+| without tensor units | 2.6e-3 to 3.4e-3 on three, 0.25 on the fourth | 1.3e-6 to 2.0e-5 on three, 0.25 on the fourth |
+| with them | 6.1e-5 to 4.5e-4 | 3.6e-6 to 2.6e-5 |
 
-On the fourth prompt, where some tokens differed before, the worst logit is 1.7 off without tensor units and 8.8e-2 with them,
-where libllama's last bits move it by 1.6e-2. Why is not known
-([#1177](https://github.com/antonellof/frink/issues/1177)); the same prompt eight tokens at
-a time, all in f32, is within 9.7e-3 (`a_quantized_prompt_in_eights_is_llama_cpps_own_metal`),
-so it is in the wide batch. 230 tokens in one batch
-without tensor units gave other tokens before #1160; now the first token matches and the
-worst of 8 steps is 8.8e-3 in KL, but in 19 of 24 trials the last bit of the weights alone
-changes libllama's own answer to that prompt.
+The fourth prompt is a tie without tensor units: at its fifth step the last bit of the
+weights alone changes libllama's own answer in 5 of 64 trials, by as much as Frink is off.
+Such a near tie can fall the other way after a change that brings the numbers closer. With
+230 tokens in one batch that happens on Kimi K3.1's file.
 
 ## Kimi K3.1
 
@@ -363,11 +368,11 @@ resident, and a run with it set says so.
 | `raon1_open`, 6 and 230 tokens | f32, no flash attention | 4.4e-5, 3.8e-5 | |
 | `raon1`, 6 and 230 tokens | f16, flash attention | 9.0e-4, 1.3e-3 | 2.0e-3, 5.3e-3 |
 | `raon1_open`, 6 and 230 tokens | f16, flash attention | 2.8e-3, 3.0e-3 | 4.0e-3, 4.6e-3 |
-| `raon1`, 20 tokens in one batch | f16, flash attention | | 1.9e-2 with tensor units, 1.1e-2 without |
-| `raon1_open`, 20 tokens in one batch | f16, flash attention | | 2.2e-2 with tensor units, 1.7e-2 without |
-| `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 1.9e-3, 4.7e-3 |
-| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.4e-2 |
-| `raon1_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.6e-3 |
+| `raon1`, 20 tokens in one batch | f16, flash attention | | 1.4e-2 with tensor units, 1.3e-2 without |
+| `raon1_open`, 20 tokens in one batch | f16, flash attention | | 2.2e-2 with tensor units, 5.3e-3 without |
+| `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 1.8e-3, 4.8e-3 |
+| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.3e-2 |
+| `raon1_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.5e-3 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU.

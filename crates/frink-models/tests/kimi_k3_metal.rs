@@ -9,10 +9,7 @@
 //! without them, so a prompt in one batch has a golden of each. This model
 //! amplifies the rounding: libllama's answer in one batch stays within 1e-1
 //! of itself on 2 of 80 prompts of 12 tokens, on none of 40 of 20 and on
-//! none of 9 of 230. `kimi_k3_metal_f32_tiles.rs` holds the longer ones. The
-//! file with the converter's types has none: without tensor units
-//! ggml-metal rounds BF16 matrices and MXFP4 experts to bfloat there, and
-//! frink to half (#1160).
+//! none of 9 of 230. `kimi_k3_metal_f32_tiles.rs` holds the longer ones.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
@@ -81,45 +78,39 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
     check(&load("kimi_k3"), golden, 12, 1e-1);
 }
 
-/// The BF16 matrices take the GEMM here, on bfloat tiles (#1160). The experts
-/// are 32 wide, under its 64, so this does not cover theirs.
+/// The BF16 matrices take the GEMM here, on bfloat tiles (#1160), and so
+/// does `attn_output`, 48 wide; the router's is on half ones (#1177). The
+/// experts are 32 wide, under its 64, so this does not cover theirs.
 ///
 /// libllama's two kinds of GPU part on every prompt tried, so each has its
-/// golden. Only the tokens are held. The logits are NOT within what libllama's
-/// last bits move them by on this prompt, 1.6e-2 (12 seeds): the worst is
-/// 8.8e-2 off on tensor units, and without them 1.7 at one step of 32. Why is
-/// open (#1177). On half tiles the tokens differ too, without tensor units.
+/// golden. The prompt is the first of a fixed row of random ones that 256
+/// files with the last bits of their f32 weights moved all answer alike, by
+/// libllama alone (`prompt_margin.py`'s `moved`): they are up to 4.4e-2 apart
+/// on tensor units and 3.3e-2 without. The limits are twice that.
 #[test]
 #[ignore = "needs Metal"]
-fn a_quantized_prompt_in_one_batch_has_llama_cpps_own_tokens() {
-    let golden = match frink_metal::gemm_on_tensor_units() {
-        // No bfloat, no GEMM of a BF16 matrix: 12 rows are the f32 of 8.
-        _ if !frink_metal::has_bfloat() => {
-            return check(
-                &load("kimi_k3_mxfp4"),
-                "kimi_k3_mxfp4_metal_eights",
-                12,
-                9.3e-2,
-            );
-        }
-        true => "kimi_k3_mxfp4_metal_wide",
-        false => "kimi_k3_mxfp4_metal_wide_simd",
+fn a_quantized_prompt_in_one_batch_is_llama_cpps_own_metal() {
+    let (golden, tol) = match frink_metal::gemm_on_tensor_units() {
+        // No bfloat, no GEMM of a BF16 matrix: those are the f32 of eights,
+        // and the router's on half tiles is what is left between the two.
+        _ if !frink_metal::has_bfloat() => ("kimi_k3_mxfp4_metal_eights", EIGHTS),
+        true => ("kimi_k3_mxfp4_metal_wide", 8.8e-2),
+        false => ("kimi_k3_mxfp4_metal_wide_simd", 6.6e-2),
     };
-    check(&load("kimi_k3_mxfp4"), golden, 12, f32::INFINITY);
+    check(&load("kimi_k3_mxfp4"), golden, 12, tol);
 }
 
+/// Twice the 2.2e-2 that the same 256 files move libllama's Metal by when it
+/// takes the prompt eight rows at a time.
+const EIGHTS: f32 = 4.4e-2;
+
 /// The same prompt eight rows at a time, where ggml-metal multiplies in f32 on
-/// every GPU: the logits are held too. The last bit of every f32 weight moves
-/// libllama's Metal by 4.7e-2 here (12 seeds), and twice that is the limit.
+/// every GPU.
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_prompt_in_eights_is_llama_cpps_own_metal() {
-    check(
-        &load("kimi_k3_mxfp4"),
-        "kimi_k3_mxfp4_metal_eights",
-        8,
-        9.3e-2,
-    );
+    let engine = load("kimi_k3_mxfp4");
+    check(&engine, "kimi_k3_mxfp4_metal_eights", 8, EIGHTS);
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

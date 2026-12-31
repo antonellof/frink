@@ -281,7 +281,7 @@ pub struct MulMmSgLaunch<'a> {
 }
 
 impl MulMmSgLaunch<'_> {
-    pub(crate) fn cols(&self) -> usize {
+    pub fn cols(&self) -> usize {
         (self.row_bytes / self.block_bytes) * self.block_elems
     }
 }
@@ -341,9 +341,8 @@ pub fn mul_mm_sg_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
 /// The half-activation GEMM over plain f32 weights, llama
 /// `kernel_mul_mm_f32_f32` (weights and activations rounded to half in
 /// the tile, f32 accumulation), or `None` when `weights` is not `rows` by
-/// `cols`. A row that is not a whole number of its 32-wide blocks never
-/// takes that GEMM ([`crate::few_row::mat_path`]) and goes through the f32
-/// matvec. Not a [`mul_mm_sg_meta`] row: no GGUF quant kind is f32.
+/// `cols`. The GEMM pads the end of a row that is not whole steps of 32
+/// with zeros, as ggml-metal does. Not a [`mul_mm_sg_meta`] row: no GGUF quant kind is f32.
 /// With `bf16` the weights are BF16 values widened, and the tiles bfloat
 /// as `kernel_mul_mm_bf16_f32`'s are.
 pub fn f32_mul_mm_sg_launch(
@@ -355,7 +354,6 @@ pub fn f32_mul_mm_sg_launch(
     if cols == 0 || weights.len() != rows * cols {
         return None;
     }
-    let block_elems = if cols.is_multiple_of(32) { 32 } else { 1 };
     let bytes = crate::host_copy::bytes_of(weights);
     Some(MulMmSgLaunch {
         weights: bytes,
@@ -366,8 +364,8 @@ pub fn f32_mul_mm_sg_launch(
         } else {
             "f32_mul_mm_sg"
         },
-        block_bytes: block_elems * 4,
-        block_elems,
+        block_bytes: 4,
+        block_elems: 1,
         scale: None,
     })
 }

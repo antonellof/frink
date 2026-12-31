@@ -68,16 +68,10 @@ pub(crate) fn encode_route(
     pass.span("moe_router")?;
     let (enc, device) = (&**pass.encoder, pass.device);
     pass.mrs.begin_op(enc, &[x], &[logits]);
-    encode_moe_router_mm_f32(
-        enc,
-        device,
-        router_w,
-        x,
-        logits,
-        moe.router_cols as u32,
-        n_router as u32,
-        n_tokens as u32,
-    )?;
+    // llama.cpp asks for f32 accumulation here in some graphs
+    // (`ggml_prec_set_acc`), which ggml-metal does not read: the kernel is
+    // its rule's, on half tiles above eight rows.
+    encode_mul_mm_sg(enc, device, &moe.router, router_w, x, logits, n_tokens)?;
     pass.mrs.end_op(&[x], &[logits]);
     pass.span("moe_topk")?;
     let enc = &**pass.encoder;

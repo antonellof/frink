@@ -9,7 +9,7 @@ use std::sync::Arc;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::gdn_prefill::PrefillFfnBlock;
 use frink_metal::glu::GluMetal;
-use frink_metal::gpu::{ExpertsAt, MetalError, MoePackedQ4, MulMmSgLaunch};
+use frink_metal::gpu::{f32_mul_mm_sg_launch, ExpertsAt, MetalError, MoePackedQ4, MulMmSgLaunch};
 use frink_moe::{ClampForm, ExpertWeights, GluAct};
 
 use crate::decoder::{ExpertBacking, MoePackedQ4Planes, MoeWeights};
@@ -130,12 +130,12 @@ impl RoutedPlan {
         }
     }
 
-    /// `ffn_gate_inp`'s rows, `m` the layer this was made from.
-    pub fn router<'a>(&'a self, m: &'a MoeWeights) -> Result<&'a [f32], Refused> {
-        match (&self.router, m.router.f32_rows()) {
-            (Some(widened), _) => Ok(widened),
-            (None, Some(t)) => Ok(&t.data),
-            (None, None) => Err("ffn_gate_inp has no f32 rows"),
+    /// `ffn_gate_inp`, `m` the layer this was made from.
+    pub fn router<'a>(&'a self, m: &'a MoeWeights) -> Result<MulMmSgLaunch<'a>, Refused> {
+        match &self.router {
+            Some(widened) => f32_mul_mm_sg_launch(widened, m.router.rows(), m.router.cols(), false),
+            None => gemm(&m.router),
         }
+        .ok_or("ffn_gate_inp has no f32 rows")
     }
 }

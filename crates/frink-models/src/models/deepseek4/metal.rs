@@ -174,8 +174,7 @@ pub(crate) fn experts<'a>(
         WeightNorm::SumPlus(eps) => ScoreSum::Plus(eps),
     };
     let moe = PrefillMoeMetal {
-        router_w: plan.router(&m.routed)?,
-        router_cols: m.routed.router.cols(),
+        router: plan.router(&m.routed)?,
         top_k: m.routing.n_expert_used,
         renormalize: sum != ScoreSum::Off,
         gate: RouteGate::Scored {

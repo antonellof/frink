@@ -429,7 +429,7 @@ fn frink_core_silu(x: f32) -> f32 {
 /// The fused-prefill-stack MoE FFN (GPU router + top-k + `mul_mm_id`)
 /// against a host reference that routes with the same softmax top-k.
 /// Covers what the host-routed `launch_moe_prefill_q4_0` test cannot:
-/// `moe_router_mm_f32`, `moe_topk_softmax_batch`, the GPU `map0`, and
+/// the router's product, `moe_topk_softmax_batch`, the GPU `map0`, and
 /// the f16-src1 `mul_mm_id` twins.
 /// The `mul_mm_id` tile list covers every expert's entries once, in
 /// 32-entry tiles, and never outgrows the grid `mm_id_max_tiles`
@@ -541,63 +541,6 @@ fn gpu_map0_tiles_match_the_host_twin() {
     }
 }
 
-/// The tiled router kernel computes every logit as the same sum in
-/// the same order as one simdgroup per (token, expert): bit for bit,
-/// on ragged edges in all three dimensions, so tiling it cannot move
-/// a near-tie in the top-k. Also within f32 rounding of a host dot.
-#[test]
-#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
-fn moe_router_tile_is_bit_exact() {
-    let shared = shared_metal().expect("metal device");
-    let device = &shared.device;
-    let queue = &shared.queue;
-    let new_buf = |v: &[f32]| crate::host_copy::upload(device, v).expect("buffer");
-    for (hidden, n_experts, n_tokens) in [(2048usize, 64usize, 512usize), (1000, 70, 13)] {
-        let w: Vec<f32> = (0..n_experts * hidden)
-            .map(|i| ((i * 2654435761) % 2001) as f32 / 1000.0 - 1.0)
-            .collect();
-        let x: Vec<f32> = (0..n_tokens * hidden)
-            .map(|i| ((i * 40503 + 7) % 1999) as f32 / 999.0 - 1.0)
-            .collect();
-        let (w_buf, x_buf) = (new_buf(&w), new_buf(&x));
-        let run = |kernel: (&'static str, (usize, usize))| {
-            let out = new_buf(&vec![f32::NAN; n_tokens * n_experts]);
-            let cmd_buf = queue.commandBuffer().expect("command buffer");
-            let encoder = compute_encoder_concurrent(&cmd_buf).expect("encoder");
-            encode_moe_router_tiled(
-                &encoder,
-                device,
-                kernel,
-                (&w_buf, 0),
-                &x_buf,
-                &out,
-                hidden as u32,
-                n_experts as u32,
-                n_tokens as u32,
-            )
-            .expect("router");
-            encoder.endEncoding();
-            cmd_buf.commit();
-            crate::dispatch::wait_counted(&cmd_buf);
-            crate::host_copy::read::<f32>(&out, n_tokens * n_experts)
-        };
-        let tiled = run(("moe_router_mm_f32", ROUTER_TILE));
-        let one = run(("moe_router_mm_f32_1x1", (1, 1)));
-        for (i, (a, b)) in tiled.iter().zip(&one).enumerate() {
-            assert_eq!(a.to_bits(), b.to_bits(), "logit {i}: tiled {a} vs 1x1 {b}");
-        }
-        for t in 0..n_tokens {
-            for e in 0..n_experts {
-                let want: f64 = (0..hidden)
-                    .map(|i| w[e * hidden + i] as f64 * x[t * hidden + i] as f64)
-                    .sum();
-                let got = tiled[t * n_experts + e] as f64;
-                assert!((got - want).abs() <= 1e-3 * want.abs().max(1.0), "{t},{e}");
-            }
-        }
-    }
-}
-
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
 fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
@@ -675,8 +618,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         let log = crate::routed_log::RoutedLog::new();
         let mut chosen = Vec::new();
         let moe = PrefillMoeMetal {
-            router_w: &router_w,
-            router_cols: hidden,
+            router: f32_mul_mm_sg_launch(&router_w, n_experts, hidden, false).unwrap(),
             top_k,
             renormalize: false,
             gate: Default::default(),
@@ -688,15 +630,18 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
         };
         assert!(moe.is_supported());
 
-        // CPU reference: f32 router GEMM, softmax top-k, expert SwiGLU.
+        // CPU reference: the router over operands as its GEMM holds them
+        // (17 rows and more), softmax top-k, expert SwiGLU.
+        let router_h = crate::few_row::tests::as_half(&router_w);
+        let x_h = crate::few_row::tests::read_by_half_gemm(&x_batch);
         let mut expected = Vec::with_capacity(n_tokens * hidden);
         for t in 0..n_tokens {
             let x = &x_batch[t * hidden..(t + 1) * hidden];
             let logits: Vec<f32> = (0..n_experts)
                 .map(|e| {
-                    router_w[e * hidden..(e + 1) * hidden]
+                    router_h[e * hidden..(e + 1) * hidden]
                         .iter()
-                        .zip(x)
+                        .zip(&x_h[t * hidden..(t + 1) * hidden])
                         .map(|(w, v)| w * v)
                         .sum::<f32>()
                 })
@@ -746,7 +691,7 @@ fn encode_moe_prefill_ffn_matches_cpu_routed_reference() {
             )
             .expect("out buffer");
         let bound = moe_packed_resident(device, &moe.packed).expect("packed resident");
-        let router = resident_f32_matrix(device, &router_w).expect("router resident");
+        let router = resident_weight_buffer(device, moe.router.weights).expect("router resident");
 
         let cmd_buf = queue.commandBuffer().expect("command buffer");
         let mut encoder = compute_encoder_concurrent(&cmd_buf).expect("encoder");

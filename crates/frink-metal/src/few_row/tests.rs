@@ -284,8 +284,16 @@ fn a_shape_the_few_row_kernels_cannot_walk_falls_through() {
     assert_eq!(path_for("Q4_1", 96, 9, true), MatPath::Gemm);
     assert_eq!(path_for("Q3_K", 512, 8, false), MatPath::PerRow);
     assert_eq!(path_for("Q3_K", 512, 9, false), MatPath::Gemm);
-    // The GEMM steps 32 columns at a time.
-    assert_eq!(path_for("F32", 48, 9, true), MatPath::PerRow);
+    // `ne00 >= 32`, and no multiple of it (`ggml_metal_op_mul_mat_use_mm`).
+    for (cols, rows, want) in [
+        (48, 8, MatPath::PerRow),
+        (48, 9, MatPath::Gemm),
+        (33, 9, MatPath::Gemm),
+        (31, 9, MatPath::PerRow),
+        (64, 9, MatPath::FewRow { rt: 2 }),
+    ] {
+        assert_eq!(path_for("F32", cols, rows, true), want, "{cols} by {rows}");
+    }
 }
 
 /// Half staging starts exactly where the GEMM is the only answer, so a
@@ -406,6 +414,19 @@ pub(crate) fn bf16(v: &[f32]) -> Vec<f32> {
     v.iter()
         .map(|x| half::bf16::from_f32(*x).to_f32())
         .collect()
+}
+
+/// The activations as `kernel_mul_mm_f32_f32` multiplies them: half in the
+/// tile, or as [`read_by_bfloat_gemm`] says with tensor units.
+pub(crate) fn read_by_half_gemm(x: &[f32]) -> Vec<f32> {
+    match crate::tensor_mm::has_tensor() {
+        true => read_by_bfloat_gemm(x),
+        false => as_half(x),
+    }
+}
+
+pub(crate) fn as_half(v: &[f32]) -> Vec<f32> {
+    v.iter().map(|x| half::f16::from_f32(*x).to_f32()).collect()
 }
 
 /// The activations as `kernel_mul_mm_bf16_f32` multiplies them: rounded to
