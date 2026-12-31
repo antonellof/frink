@@ -1,7 +1,7 @@
 //! `gemma-embedding2` on Metal against libllama's own Metal build at the pin with
 //! every layer on the GPU (`tools/llama_logits.c --embed`,
-//! `LLAMA_LOGITS_NGL=99`). Only a quantized matrix is sent to the device,
-//! so the fixture is the Q8_0 one.
+//! `LLAMA_LOGITS_NGL=99`). The Q8_0 file is here and the F32 one in
+//! `encoder_plain_metal.rs`.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]

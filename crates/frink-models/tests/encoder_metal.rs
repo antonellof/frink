@@ -1,7 +1,7 @@
 //! `modern-bert` and `nomic-bert-moe` on Metal against libllama's own Metal
 //! build at the pin with every layer on the GPU (`tools/llama_logits.c
-//! --embed`, `LLAMA_LOGITS_NGL=99`). The encoders send only their products
-//! with a quantized matrix to the device, so the fixtures are the Q8_0 ones.
+//! --embed`, `LLAMA_LOGITS_NGL=99`). The Q8_0 files are here
+//! and the F32 ones in `encoder_plain_metal.rs`.
 //! The attention itself runs on the CPU.
 //!
 //! A binary of its own: a process computes on one backend.

@@ -1,8 +1,8 @@
 //! `llama-embed` on Metal, both ways through the text, against libllama's
 //! own Metal build at the pin with every layer on the GPU
-//! (`tools/llama_logits.c --embed`, `LLAMA_LOGITS_NGL=99`). Only a
-//! quantized matrix is sent to the device, so the fixture is the Q8_0
-//! one, whose products round no activation there as the CPU's do.
+//! (`tools/llama_logits.c --embed`, `LLAMA_LOGITS_NGL=99`). The
+//! fixture is the Q8_0 one, whose products round no activation there as
+//! the CPU's do.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]

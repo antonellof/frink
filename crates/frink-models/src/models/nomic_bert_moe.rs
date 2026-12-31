@@ -96,7 +96,8 @@ impl ExpertFfn {
     }
 
     /// The FFN over `n` rows. Each expert runs once, over the rows that
-    /// chose it; a row adds its experts up in the order it ranks them.
+    /// chose it, under `ggml_mul_mat_id`'s rule and not as a dense batch of
+    /// its own; a row adds its experts up in the order it ranks them.
     pub(crate) fn forward(&self, x: &[f32], n: usize) -> Vec<f32> {
         let d = x.len() / n;
         let logits = self.router.apply_batch(x, n);
@@ -120,9 +121,9 @@ impl ExpertFfn {
                 .iter()
                 .flat_map(|&(row, _)| x[row * d..][..d].iter().copied())
                 .collect();
-            let hidden = up.apply_batch(&rows, at.len());
+            let hidden = up.apply_batch_routed(&rows, at.len(), None);
             let hidden = BertFfn::GeluSeq.activate(hidden, None, up.rows());
-            let out = down.apply_batch(&hidden, at.len());
+            let out = down.apply_batch_routed(&hidden, at.len(), None);
             for (&(row, rank), out) in at.iter().zip(out.chunks_exact(d)) {
                 answers[(row * self.n_used + rank) * d..][..d].copy_from_slice(out);
             }
