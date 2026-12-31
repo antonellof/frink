@@ -137,10 +137,10 @@ kernel void block_top(
     }
 }
 
-// `to[i] = from[i]`, the two ranges apart.
+// `to[i] = from[i]`, the two ranges apart, whatever the 4 bytes are.
 kernel void block_take(
-    const device float* from [[buffer(0)]],
-    device float* to [[buffer(1)]],
+    const device uint* from [[buffer(0)]],
+    device uint* to [[buffer(1)]],
     constant uint& n [[buffer(2)]],
     uint i [[thread_position_in_grid]]
 ) {

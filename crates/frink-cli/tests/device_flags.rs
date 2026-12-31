@@ -154,6 +154,10 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         "bailingmoe3_tiny",
         "raon1_tiny",
         "xing4_0_tiny",
+        // Without an indexer. `hy_v4_tiny`'s has a cut nearer than a rounding
+        // on this prompt: libllama ends the answer with token 41 on the CPU
+        // and with 10 on Metal, and so does Frink.
+        "hy_v4_full_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }

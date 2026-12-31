@@ -285,6 +285,7 @@ async fn a_gguf_of_latent_attention_is_served_with_the_engines_own_tokens() {
         ("bailingmoe3", "Ling 3.0"),
         ("raon1", "Raon-1 mini"),
         ("xing4_0", "Xing 4.0"),
+        ("hy_v4", "Hy4"),
     ] {
         serves_latent_attention(name, family).await;
     }
@@ -301,10 +302,9 @@ async fn serves_latent_attention(name: &str, family: &str) {
     );
     let file = frink_gguf::ShardedGguf::open(&path).unwrap();
     let loaded = load(&path, &file, None).expect("the fixture loads");
-    let want: Vec<usize> = engine_greedy(&loaded, "hi", N)
-        .into_iter()
-        .filter(|&t| !loaded.stop_tokens.contains(t))
-        .collect();
+    // With the token that ends the answer: `skip_special_tokens: false`
+    // keeps it.
+    let want = engine_greedy(&loaded, "hi", N);
     let (want, model_name) = (loaded.tokenizer.decode(&want), loaded.name.clone());
     let state = test_state(
         Model::MlaDsa(loaded),

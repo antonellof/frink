@@ -17,6 +17,8 @@ mod backend;
 pub mod deepseek4;
 pub mod engine_golden;
 pub mod glm5_next;
+#[cfg(feature = "metal")]
+pub mod index_choice;
 pub mod iq_encode;
 pub mod mla;
 pub mod mla_dsa;

@@ -14,7 +14,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 use super::kimi_k3::{self, KIMI_K3};
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk, Turned};
 use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
@@ -26,11 +26,13 @@ pub const KIMI_K31: Family = Family {
     source: "kimi-k31.cpp",
     index: Some(IndexKind {
         pairs: Pairing::Norm,
+        turned: Turned::First,
         // `:47-48`.
         eps: KeyEps::Read {
             default: Some(1e-5),
         },
         hadamard: false,
+        optional: false,
     }),
     ..KIMI_K3
 };

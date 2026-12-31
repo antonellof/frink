@@ -69,7 +69,7 @@ pub enum SelectedEngineKind {
     Glm5Next,
     /// Latent attention under plain residual blocks, with a lightning
     /// indexer (`glm-dsa`), beside delta attention (`kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`, `raon1`) or
-    /// over residual streams (`raon1`, `xing4_0`); host, or whole on Metal.
+    /// over residual streams (`raon1`, `xing4_0`, `hy_v4`); host, or whole on Metal.
     MlaDsa,
 }
 

@@ -30,8 +30,7 @@ use crate::rope::{encode_rope_batch, EncodedPositions, MetalRope, MetalRopeLayou
 use crate::row_store::store_rows;
 use crate::scratch_pool::Scratch;
 use crate::streams::{
-    encode_gates, encode_reduce, encode_site_read, encode_site_write, GateParams, HcForm,
-    SiteMetal, StreamBufs, MIX, STREAMS,
+    encode_head_reduce, encode_site_read, encode_site_write, SiteMetal, StreamBufs, MIX, STREAMS,
 };
 
 /// The run's own scratch, beside the feed-forward's (`gdn_prefill::slot`).
@@ -470,57 +469,12 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
     /// `output`.
     fn head(&mut self) -> Result<(), MetalError> {
         let (m, d) = (self.model, self.model.n_embd);
-        let resident = |v| resident_f32_shared(&self.device, v);
-        let (ones, base, norm) = (
-            resident(m.ones)?,
-            resident(m.hc_head.base)?,
-            resident(m.output_norm)?,
-        );
+        let norm = resident_f32_shared(&self.device, m.output_norm)?;
         let encoder = self.enc.span("ds4_output_head")?;
         let (dev, buf) = (&self.device, |i: usize| self.own.buf(i));
-        let streams = At::row(buf(own::STREAMS), self.n - 1, m.width());
-        let width = m.width() as u32;
-        let normed = buf(own::NORMED);
-        crate::norm::encode_rms_norm_at(
-            encoder,
-            dev,
-            streams.buf,
-            streams.off,
-            &ones.buffer,
-            normed,
-            0,
-            width,
-            m.rms_eps,
-        )?;
-        encode_gemm(encoder, dev, &m.hc_head.fun, normed, buf(own::MIXES), 1)?;
-        let params = GateParams {
-            form: HcForm::DeepSeek,
-            iters: 0,
-            eps: m.hc_eps,
-            scale: [m.hc_head.scale; 3],
-        };
-        let at = |i: usize| At::of(buf(i));
-        let (mixes, gates) = (at(own::MIXES), at(own::GATES));
-        encode_gates(
-            encoder,
-            dev,
-            mixes,
-            At::of(&base.buffer),
-            gates,
-            1,
-            STREAMS,
-            params,
-        )?;
-        encode_reduce(
-            encoder,
-            dev,
-            streams,
-            gates,
-            at(own::REDUCED),
-            1,
-            (STREAMS, d),
-            STREAMS,
-        )?;
+        let head = (&m.hc_head.fun, m.hc_head.base, m.hc_head.scale);
+        let bufs = stream_bufs(&self.own);
+        encode_head_reduce(encoder, dev, m.streams(), head, bufs, self.n - 1)?;
         let x = self.sc.buf(slot::XN);
         let reduced = buf(own::REDUCED);
         let weight = &norm.buffer;
