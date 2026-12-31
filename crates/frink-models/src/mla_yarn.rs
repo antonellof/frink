@@ -54,7 +54,7 @@
 //! `qwen3_yarn_noorig_tiny`); this engine still refuses the file, which
 //! no MLA converter writes, until a golden evidences that arm here.
 
-use frink_core::attention::yarn_freq_factors;
+use frink_core::attention::{yarn_freq_factors, YarnMix};
 use frink_gguf::TensorSource;
 
 use crate::LoadError;
@@ -68,11 +68,22 @@ pub struct PeScaling {
     /// interpolated and extrapolated angle, in the per-band form the
     /// generic path uses.
     pub freq_factors: Vec<f32>,
+    /// The same rotation as ggml-metal computes it, whose angles have other
+    /// last bits. `None` where `freq_factors` are not YaRN's.
+    pub mixed: Option<MixedYarn>,
     /// `attn_factor_org`: what `q_pe` and `k_pe` are multiplied by
     /// after rotation (`deepseek2.cpp:440-444`).
     pub pe_magnitude: f32,
     /// `mscale^2 / sqrt(qk_nope + qk_rope)` (`deepseek2.cpp:446-448`).
     pub kq_scale: f32,
+}
+
+/// YaRN mixed per angle, after the angle's own divisor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixedYarn {
+    pub mix: YarnMix,
+    /// `rope_freqs`, or ones: [`PeScaling::freq_factors`] without YaRN.
+    pub divisors: Vec<f32>,
 }
 
 /// Whether an architecture's loader reads `yarn_log_multiplier`, and
@@ -243,6 +254,10 @@ pub fn resolve_mla_yarn(
     };
     Ok(Some(PeScaling {
         freq_factors: yarn_freq_factors(scaling, qk_rope_head_dim, rope_theta),
+        mixed: Some(MixedYarn {
+            mix: YarnMix::new(scaling, qk_rope_head_dim, rope_theta),
+            divisors: vec![1.0; qk_rope_head_dim / 2],
+        }),
         pe_magnitude: attn_factor_org,
         kq_scale,
     }))
@@ -298,6 +313,7 @@ mod tests {
         assert_eq!(kq_scale(None, 16), 0.25);
         let y = PeScaling {
             freq_factors: vec![1.0; 2],
+            mixed: None,
             pe_magnitude: 1.0,
             kq_scale: 0.3,
         };

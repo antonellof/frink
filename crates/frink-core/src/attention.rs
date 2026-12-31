@@ -42,7 +42,9 @@ pub(crate) use softmax::expf_neon_lanes;
 use softmax::softmax_row_exp_sum;
 use tile::{pv_tile, qk_tile, KvTile};
 use vec_ops::scale_inplace;
-pub use yarn::{proportional_freq_factors, yarn_correction_range, yarn_freq_factors, YarnScaling};
+pub use yarn::{
+    proportional_freq_factors, yarn_correction_range, yarn_freq_factors, YarnMix, YarnScaling,
+};
 
 /// Single-token causal attention for one query against all cached
 /// key/value positions (0..=pos), grouped-query style: `n_kv_heads` may

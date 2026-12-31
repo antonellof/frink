@@ -130,6 +130,30 @@ pub fn yarn_correction_range(scaling: YarnScaling, rotary_dim: usize, base: f32)
     (low, high)
 }
 
+/// What ggml's `rope_yarn` reads to mix an angle itself, for a backend
+/// that does so where [`yarn_freq_factors`] folds it into divisors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct YarnMix {
+    /// `1 / factor`.
+    pub freq_scale: f32,
+    pub ext_factor: f32,
+    /// The ramp's first and last band.
+    pub low: f32,
+    pub high: f32,
+}
+
+impl YarnMix {
+    pub fn new(scaling: YarnScaling, rotary_dim: usize, base: f32) -> Self {
+        let (low, high) = yarn_correction_range(scaling, rotary_dim, base);
+        Self {
+            freq_scale: 1.0 / scaling.factor,
+            ext_factor: scaling.ext_factor,
+            low: low as f32,
+            high: high as f32,
+        }
+    }
+}
+
 /// YaRN's frequency rewrite, expressed as the per-band **divisors**
 /// [`apply_rope_with_freq_factors`] already consumes: one entry per
 /// rotation band (`rotary_dim / 2`), each the number the band's RoPE

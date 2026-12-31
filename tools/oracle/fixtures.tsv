@@ -264,6 +264,7 @@ minicpm3_q8_tiny                         match                        make_minic
 minicpm3_tiny                            match                        make_minicpm3_fixture.py OUT
 mistral_large4_plain_tiny                match                        make_mistral_large4_fixture.py OUT --plain
 mistral_large4_tiny                      match                        make_mistral_large4_fixture.py OUT
+mistral_large4_wide_tiny                 match                        make_mistral_large4_fixture.py OUT --wide
 modern_bert_cls_tiny                     refused                      make_modern_bert_fixture.py OUT --cls
 modern_bert_granite_tiny                 refused                      make_modern_bert_fixture.py OUT --granite
 modern_bert_last_tiny                    refused                      make_modern_bert_fixture.py OUT --last

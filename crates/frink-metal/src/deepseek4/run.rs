@@ -250,6 +250,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             layout: MetalRopeLayout::Norm,
             rot_dim: Some(rope.n_rot),
             attn_factor: rope.mscale,
+            yarn: None,
         };
         encode_rope_batch(
             encoder,

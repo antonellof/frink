@@ -12,8 +12,8 @@ use frink_models::{load_deepseek4_engine_from_path, Deepseek4Engine, ServedEngin
 /// better defined than libllama's own is: with every element of the f32
 /// tensors moved one last bit up or down at random (12 seeds, M5 Max,
 /// batches of 7), its Metal moves by up to 9.9e-3 on this golden, and the
-/// limit is twice that. An Apple M1 is 1.0072e-2 from it. The others move
-/// less and keep 1e-2.
+/// limit is twice that. On GitHub's virtual M1 frink is 1.0072e-2 from it.
+/// The others move less and keep 1e-2.
 pub fn metal_tol(golden: &str) -> f32 {
     match golden {
         "deepseek4_q8_metal_aperiodic" => 2.0e-2,

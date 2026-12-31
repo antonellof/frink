@@ -105,6 +105,7 @@ fn the_trailing_channels_turn_and_turn_back() {
                 layout: MetalRopeLayout::Norm,
                 rot_dim: Some(n_rot),
                 attn_factor: 1.0,
+                yarn: None,
             };
             let at = RowsAt::after_f32(b, dim - n_rot);
             let (from, by) = (EncodedPositions::Run(start as u32), buf(dev, by));

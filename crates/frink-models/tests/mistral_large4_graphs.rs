@@ -54,6 +54,16 @@ fn the_default_cache_is_llama_cpps() {
     assert_engine_matches_golden(&engine, golden, &long, &[230], F16_TOL);
 }
 
+/// At widths real files have, on which `mla_dsa_metal.rs` holds Metal, from
+/// 60 tokens: `goldens.tsv` says why not 230.
+#[test]
+fn wide_heads_are_llama_cpps() {
+    let engine = load("mistral_large4_wide");
+    let golden = "mistral_large4_wide_long";
+    let prompt = read_golden(golden).prompt;
+    assert_engine_matches_golden(&engine, golden, &prompt, &[60], GRAPH_TOL);
+}
+
 /// A token's gain is its position's, and a layer reads another's rows up to
 /// its own position, wherever its batch starts.
 #[test]

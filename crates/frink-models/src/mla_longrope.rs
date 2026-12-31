@@ -76,6 +76,7 @@ impl MlaLongRope {
         crate::config::longrope_factors(ctx, self.orig_ctx, self.long.as_ref(), self.short.as_ref())
             .map(|factors| PeScaling {
                 freq_factors: factors.clone(),
+                mixed: None,
                 pe_magnitude: 1.0,
                 kq_scale: kq_scale(None, cfg.qk_nope_head_dim + cfg.qk_rope_head_dim),
             })

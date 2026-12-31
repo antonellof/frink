@@ -34,6 +34,15 @@ changed under us.
   `FRINK_METAL_TENSOR=0` against a libllama run with
   `GGML_METAL_TENSOR_DISABLE=1`. Where the two answers part, record both
   (`encoder_metal.rs`).
+- Where a layer chooses (an indexer's positions, a router's experts), a
+  Metal golden's prompt passes `tools/oracle/prompt_margin.py` first:
+  libllama alone gives one answer over the cuts of the prompt, under
+  last-bit changes of the f32 weights and, for an f32 file, on its CPU.
+  Otherwise the golden is one of two right answers and the next GPU gives
+  the other. The prompt is never chosen by where frink passes. A golden is
+  held no closer than twice what the last bits move it. GitHub's macOS
+  runner cannot answer for a GPU: its virtual device has no simdgroup
+  matrix products, and ggml-metal leaves most of the graph to the CPU.
 
 ## Consequences
 
