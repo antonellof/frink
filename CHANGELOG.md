@@ -33,6 +33,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   f32, as ggml's CPU does. The kernels used to read it in f32 always, which on small
   DeepSeek-V4 files gave logits up to 1.6 from llama.cpp's on Metal. On four real files
   the distance from llama.cpp's Metal is what it was.
+- The lightning indexer on Metal rounds its query to half where the index keys are 128
+  wide, as ggml-metal's does (#1157). On a small DeepSeek-V4 file with such keys it kept
+  another block on 4 of 24 prompts, and the logits were 5.9e-2 to 1.6 from llama.cpp's.
+  It changes DeepSeek V3.2 and V4, dots3-note, GLM-5.2, GLM-5.3-Flash and Qwen4-Exp on
+  Metal, for files with such keys.
 
 ## [0.94.0] - 2026-12-31
 

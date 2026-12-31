@@ -48,6 +48,11 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
 /// them. The worst is 4.5e-3; libllama's own Metal, in ones against sevens,
 /// is up to 5.2e-3 from itself on the same prompts. With half tiles the
 /// median alone is 1.8e-2 to 2.6e-2.
+///
+/// The MXFP4 file's `aperiodic` golden is not held above: in one batch of
+/// 230 Frink keeps another block there (6.0e-2). That is a tie as far as can
+/// be told without a libllama that has f32 tiles: over 72 prompts of 230 the
+/// wide batch parts from sevens on 13, libllama's ones from its sevens on 14.
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_the_narrow_one_on_every_prompt() {

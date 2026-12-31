@@ -93,9 +93,12 @@ query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart.
 **Near ties.** The indexer keeps 3 blocks, and rounding alone can move one past
 another. Of 72 prompts of 230 tokens on the three files, libllama's Metal in
 ones and in sevens differs by more than 1e-2 at some step on 14, and Frink and
-libllama, both in sevens, on 10; the rest differ by about 1e-3. So the MXFP4
+libllama, both in sevens, on 8, of which 6 are among the 14. So the MXFP4
 file's `aperiodic` golden has a prompt that libllama answers one way however it
-is cut (`tools/oracle/goldens.tsv` has the rule). A streamed run whose missing
+is cut (`tools/oracle/goldens.tsv` has the rule). A miss where libllama agrees
+with itself is worth a look before it is called a tie: 4 more on the MXFP4 file
+were the indexer's query, which ggml-metal rounds to half where the index keys
+are 128 wide, as that file's are, and Frink did not. A streamed run whose missing
 experts the CPU multiplies can part from the resident one in the same way
 (#1162: scores of 18.2547 and 18.2530), so the test that counts choices feeds
 both the same tokens.

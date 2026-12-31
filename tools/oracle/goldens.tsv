@@ -324,10 +324,11 @@ fixtures/decode_steps/deepseek4_mxfp4_metal.txt metal REF_NGL=99 REF_KV_F16=1 RE
 fixtures/decode_steps/deepseek4_mxfp4_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/deepseek4_mxfp4_tiny.gguf @LONG
 # @APERIODIC has two answers from libllama's own Metal on this file, 1.8e-1
 # apart: one in batches of 1, the other in batches of 2 to 8. Rounding alone
-# moves a block past another in the indexer's choice. Seed 7 is the first of
-# 1, 2, 3, ... to which it has one answer, within 1e-2, in batches of 1 to 8
-# with flash attention on and off. Frink's answers had no part in the choice.
-fixtures/decode_steps/deepseek4_mxfp4_metal_aperiodic.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/deepseek4_mxfp4_tiny.gguf @APERIODIC_7
+# moves a block past another in the indexer's choice. Seed 3 is the first to
+# which it has one answer, within 1e-2, in batches of 1 to 8. The file's index
+# keys are 128 wide, so its indexer ran on the GPU too, and an indexer that
+# does not round its query to half fails this golden by 6e-2.
+fixtures/decode_steps/deepseek4_mxfp4_metal_aperiodic.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/deepseek4_mxfp4_tiny.gguf @APERIODIC_3
 fixtures/decode_steps/nemochonk.txt decode REF_DECODE_STEPS=32 $F/nemochonk_tiny.gguf @GRAPH
 fixtures/decode_steps/nemochonk_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/nemochonk_tiny.gguf @LONG
 fixtures/decode_steps/nemochonk_logit.txt decode REF_DECODE_STEPS=32 $F/nemochonk_logit_tiny.gguf @GRAPH
