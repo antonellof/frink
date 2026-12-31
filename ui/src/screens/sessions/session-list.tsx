@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { SquareTerminal, Trash2 } from "lucide-react";
 import { Page, PageHeader, SectionTitle } from "@/components/page";
+import { Confirm } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState, Notice } from "@/components/ui/feedback";
@@ -74,9 +75,7 @@ function SessionRow({
   agent: string;
   onDelete: () => void;
 }) {
-  // Deleting cannot be undone, so it takes a second press.
-  const [sure, setSure] = useState(false);
-  const label = sure ? "Delete for good?" : "Delete the session";
+  const [deleting, setDeleting] = useState(false);
   return (
     <li className="flex items-center gap-2 pr-3 hover:bg-inset/50">
       <Link to={`/ui/sessions/${session.id}`} className="min-w-0 flex-1 space-y-1 px-4 py-3">
@@ -94,17 +93,24 @@ function SessionRow({
       </Link>
       {session.state === "ended" ? (
         <Button
-          variant={sure ? "danger" : "ghost"}
-          size={sure ? "sm" : "iconSm"}
-          aria-label={`${label}: ${session.title}`}
-          title={label}
-          onClick={() => (sure ? onDelete() : setSure(true))}
-          onBlur={() => setSure(false)}
+          variant="ghost"
+          size="iconSm"
+          aria-label={`Delete the session: ${session.title}`}
+          title="Delete the session"
+          onClick={() => setDeleting(true)}
         >
           <Trash2 />
-          {sure ? label : null}
         </Button>
       ) : null}
+      <Confirm
+        open={deleting}
+        title="Delete this session?"
+        onConfirm={onDelete}
+        onClose={() => setDeleting(false)}
+      >
+        <strong className="font-medium text-fg">{session.title}</strong> leaves the list, with what was said in it. This
+        cannot be undone. The files in its folder stay as they are.
+      </Confirm>
     </li>
   );
 }

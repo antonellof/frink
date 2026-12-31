@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button";
+import { Confirm } from "@/components/ui/confirm";
 import { IMAGE_REQUEST_KEY } from "@/lib/attachments";
 import type { ExportedRepository } from "@/lib/conversations";
 import { reworded, withEdit } from "@/lib/edit-turn";
@@ -24,6 +26,16 @@ export function EditComposer() {
     const sent = new Set(s.message.attachments?.map((file) => file.id));
     return s.composer.attachments.some((file) => !sent.has(file.id));
   });
+
+  // What there was to edit: only a change is asked about.
+  const [before] = useState(() => aui.composer.getState());
+  const [discarding, setDiscarding] = useState(false);
+  const cancel = () => {
+    const { text, attachments } = aui.composer.getState();
+    const files = (list: typeof attachments) => list.map((file) => file.id).join();
+    if (text === before.text && files(attachments) === files(before.attachments)) aui.composer.cancel();
+    else setDiscarding(true);
+  };
 
   const save = () => {
     const { text, attachments } = aui.composer.getState();
@@ -76,6 +88,12 @@ export function EditComposer() {
       </div>
       <ComposerPrimitive.Input
         autoFocus
+        cancelOnEscape={false}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          cancel();
+        }}
         // An answer has lines of its own, so Enter makes one.
         submitMode={isAnswer ? "ctrlEnter" : "enter"}
         aria-label={isAnswer ? "Edit the answer" : "Edit the message"}
@@ -83,11 +101,19 @@ export function EditComposer() {
         className="w-full resize-none bg-transparent px-1.5 py-1 text-base outline-none"
       />
       <div className="mt-1.5 flex justify-end gap-2">
-        <ComposerPrimitive.Cancel asChild>
-          <Button variant="ghost" size="sm">
-            Cancel
-          </Button>
-        </ComposerPrimitive.Cancel>
+        <Button variant="ghost" size="sm" type="button" onClick={cancel}>
+          Cancel
+        </Button>
+        <Confirm
+          open={discarding}
+          title="Discard your changes?"
+          action="Discard"
+          keep="Keep editing"
+          onConfirm={() => aui.composer.cancel()}
+          onClose={() => setDiscarding(false)}
+        >
+          The message stays as it was before you edited it.
+        </Confirm>
         <Button
           type="button"
           variant={isAnswer ? "primary" : "default"}

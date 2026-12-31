@@ -1,17 +1,16 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ChevronRight, Search } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { ConversationRow } from "@/components/conversation-row";
 import { chatPath, chatTabs } from "@/lib/chat-tabs";
 import { ImportWindow, type Offered } from "@/components/import-window";
 import { LibraryMenu, SelectionBar } from "@/components/library-menu";
-import { MOD } from "@/lib/screens";
-import { foundChats, librarySections, type Section } from "@/lib/library";
-import { useConversationList, useFoundConversations } from "@/lib/use-conversations";
+import { librarySections } from "@/lib/library";
+import { useConversationList } from "@/lib/use-conversations";
 
 /**
- * The chat library: a search box and every saved conversation, laid out
- * by `librarySections`. Lives in the shell rather than
+ * The chat library: every saved conversation, laid out by
+ * `librarySections`. Lives in the shell rather than
  * the chat header so it is there on every screen and never competes
  * with the model picker for the header.
  *
@@ -27,7 +26,6 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
   const { summaries, fetchedAt: now } = list;
   const { conversationId } = useParams();
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
 
   /** The chats ticked, while some are being selected. */
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
@@ -50,17 +48,12 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
     if (chats) setOffered({ file: file.name, chats });
   };
 
-  const found = useFoundConversations(query);
-  const sections = useMemo<Section[]>(() => {
-    if (!query.trim()) return librarySections(summaries, now);
-    const entries = foundChats(summaries, found, query);
-    return entries.length ? [{ kind: "found", label: "Found", entries }] : [];
-  }, [summaries, found, query, now]);
+  const sections = useMemo(() => librarySections(summaries, now), [summaries, now]);
   const groups = [...new Set(summaries.flatMap((entry) => entry.group ?? []))].sort();
 
   return (
     <div
-      className="relative flex min-h-0 flex-1 flex-col px-2"
+      className="relative flex min-h-0 flex-1 flex-col px-2 low:flex-none"
       onDragOver={(event) => {
         if (list.mode === "unsupported" || !event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -94,22 +87,6 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
       ) : null}
       {list.mode !== "unsupported" ? (
         <>
-          {/* A row like New chat above it, that is the box itself. */}
-          <label className="group/row flex items-center gap-2.5 rounded-lg px-2 py-2 text-sm focus-within:bg-inset hover:bg-inset">
-            <Search className="size-4 shrink-0" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search"
-              aria-label="Search chats"
-              data-search-chats
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-fg focus:placeholder:text-faint"
-            />
-            <kbd className="font-sans text-xs text-faint opacity-0 group-focus-within/row:hidden group-hover/row:opacity-100 max-md:hidden">
-              {MOD} K
-            </kbd>
-          </label>
           <div className="mt-4 flex items-center justify-between px-2">
             <p className="text-sm font-semibold">Recent conversations</p>
             <LibraryMenu
@@ -126,10 +103,6 @@ export function ConversationRail({ onNavigate }: { onNavigate?: () => void }) {
             ) : null}
             {list.mode === "checking" ? null : !summaries.length ? (
               <p className="py-6 text-center text-sm text-faint">No conversations yet</p>
-            ) : !sections.length ? (
-              <p className="px-2.5 py-2 text-2xs text-faint">
-                Nothing matches “{query}”.
-              </p>
             ) : (
               sections.map(({ kind, label, entries }) => (
                 // Only the archive starts closed.

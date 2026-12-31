@@ -35,6 +35,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Changed
 
+- Studio's search is a window over the page (⌘K, or Search in the sidebar). It finds chats
+  by name and by their messages, the server's models, settings and pages, and works from
+  the keyboard. It replaces the box in the sidebar.
+- Studio asks in a window before it deletes: a chat, several or all, a message with what
+  follows it, a model's file, an agent session, a tool server. These took a second press
+  on the same button. Resetting all settings and leaving a changed edit ask too, which they
+  did not.
 - **Metal attention is on by default wherever Metal is.** `FRINK_METAL_ATTN` unset used to
   mean off, and `run`, the server, `bench` and `verify` each turned it on. What did not,
   `frink parity`, `frink perplexity` and a program that uses the library, now attends on the
