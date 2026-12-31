@@ -21,22 +21,22 @@
 //! score = cur[0]
 //! ```
 //!
-//! Three of upstream's branches are deliberately **not** here, and each
-//! is refused rather than approximated, because each belongs to an
-//! architecture [`crate::bert_gguf_loader`] already refuses by name:
+//! `modern-bert` reads the MEAN of the rows and activates with the exact
+//! GELU (`modern-bert.cpp:27-36`); `{arch}.classifier.pooling_type` and
+//! `{arch}.classifier.activation` say otherwise for any of them.
 //!
-//! * `modern-bert` pools with MEAN rather than CLS and uses GELU in
-//!   place of the `tanh`.
+//! Two of upstream's branches are deliberately **not** here, because each
+//! belongs to an architecture that does not reach this module:
+//!
 //! * `qwen3` / `qwen3vl` take the **last** token rather than row 0
 //!   (`build_inp_cls`'s `last` flag, `llama-graph.cpp:296-299`) and
 //!   append a softmax over the outputs.
 //! * `jina-reranker-v1-tiny-en` is the checkpoint upstream cites for
-//!   the `cls_out`-absent case; it is `jina-bert-v2`, which this crate
-//!   does not load.
+//!   the `cls_out`-absent case; it is `jina-bert-v2`.
 //!
-//! Since only `bert` reaches here, row 0 is the CLS row unconditionally
-//! and there is no softmax. If another architecture is ever admitted,
-//! this module has to grow its branch — it must not inherit `bert`'s.
+//! So for the encoders that reach here row 0 is the CLS row and there is
+//! no softmax. If another architecture is ever admitted, this module has
+//! to grow its branch — it must not inherit `bert`'s.
 //!
 //! # The pooler, and the two score scales (issue #82)
 //!
@@ -80,6 +80,8 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 
 use crate::loader::{load_f32_vec_optional, load_weight_matrix, LoadError};
+use crate::models::modern_bert;
+use crate::pooling::PoolingType;
 
 /// `LLM_TENSOR_CLS` / `CLS_OUT` / `CLS_NORM`, by their GGUF names
 /// (`llama-arch.cpp:428-430`).
@@ -108,8 +110,8 @@ impl Dense {
     }
 }
 
-/// What follows `cls`: `{arch}.classifier.activation`, `tanh` when the
-/// file names none (`LLM_CLS_ACT_TYPES_FROM_STRING`,
+/// What follows `cls`: `{arch}.classifier.activation`; when the file
+/// names none, `tanh`, and for `modern-bert` the GELU (`LLM_CLS_ACT_TYPES_FROM_STRING`,
 /// `llama-model.cpp:1350`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClsActivation {
@@ -124,6 +126,7 @@ impl ClsActivation {
     fn read(file: &impl TensorSource, arch: &str) -> Result<Self, LoadError> {
         let key = format!("{arch}.classifier.activation");
         match file.metadata_str(&key) {
+            None if arch == modern_bert::ARCH => Ok(Self::Gelu),
             None | Some("tanh") => Ok(Self::Tanh),
             Some("gelu") => Ok(Self::Gelu),
             Some("relu") => Ok(Self::Relu),
@@ -160,6 +163,8 @@ pub struct RankHead {
     /// upstream: some checkpoints project straight to the output.
     dense: Option<Dense>,
     activation: ClsActivation,
+    /// What the head reads: [`read_pooling`].
+    pooling: PoolingType,
     /// `cls.norm`, applied after the activation. Upstream calls
     /// `build_norm(cur, cls_norm, NULL, LLM_NORM, -1)` — LayerNorm with
     /// a weight and **no bias**, so a `cls.norm.bias` in a checkpoint
@@ -186,8 +191,13 @@ impl RankHead {
         &self.labels
     }
 
+    /// The pooling whose answer [`Self::apply`] takes: MEAN or CLS.
+    pub fn pooling(&self) -> PoolingType {
+        self.pooling
+    }
+
     /// Every output of the head, for `pooled` — which must already be
-    /// the CLS row, not the whole hidden-state matrix.
+    /// [`Self::pooling`]'s one row, not the whole hidden-state matrix.
     pub fn apply(&self, pooled: &[f32]) -> Vec<f32> {
         let mut cur = pooled.to_vec();
         if let Some(dense) = &self.dense {
@@ -222,7 +232,7 @@ impl RankHead {
     }
 
     /// The composition [`Self::apply`] runs, as a formula over the CLS
-    /// row: `classifier(tanh(pooler(cls)))` for a head with its pooler,
+    /// row, or the `mean`: `classifier(tanh(pooler(cls)))` for a head with its pooler,
     /// `classifier(cls)` for one without.
     ///
     /// Built from the same three `Option`s [`Self::apply`] branches on,
@@ -233,7 +243,11 @@ impl RankHead {
     /// `the_graph_names_a_tanh_exactly_when_a_tanh_is_applied` closes
     /// the loop by checking the label against the arithmetic.
     pub fn graph(&self) -> String {
-        let mut g = "cls".to_string();
+        let mut g = match self.pooling {
+            PoolingType::Mean => "mean",
+            _ => "cls",
+        }
+        .to_string();
         if self.dense.is_some() {
             g = format!("{}(pooler({g}))", self.activation.name());
         }
@@ -244,6 +258,18 @@ impl RankHead {
             g = format!("classifier({g})");
         }
         g
+    }
+}
+
+/// `{arch}.classifier.pooling_type` (`llama-model.cpp:1649`): MEAN is the
+/// mean and anything else the CLS row (`llama-graph.cpp:4997-5005`), which
+/// a file without the key gets too, but for `modern-bert`.
+fn read_pooling(file: &impl TensorSource, arch: &str) -> PoolingType {
+    const MEAN: u64 = 1;
+    match file.metadata_u64(&format!("{arch}.classifier.pooling_type")) {
+        Some(MEAN) => PoolingType::Mean,
+        None if arch == modern_bert::ARCH => PoolingType::Mean,
+        Some(_) | None => PoolingType::Cls,
     }
 }
 
@@ -433,13 +459,17 @@ pub fn load_rank_head(
         )));
     }
 
-    if let Some(note) = missing_pooler_note(dense.is_some(), out.is_some(), &labels) {
-        eprintln!("{note}");
+    // `modern-bert`'s converter keeps its head.
+    if arch != modern_bert::ARCH {
+        if let Some(note) = missing_pooler_note(dense.is_some(), out.is_some(), &labels) {
+            eprintln!("{note}");
+        }
     }
 
     Ok(Some(RankHead {
         dense,
         activation: ClsActivation::read(file, arch)?,
+        pooling: read_pooling(file, arch),
         norm,
         out,
         labels,
@@ -473,6 +503,7 @@ mod tests {
                 b: Some(vec![0.5]),
             }),
             activation: ClsActivation::Tanh,
+            pooling: PoolingType::Cls,
             norm: None,
             // 1x1, weight [3], bias -1 -> 3*y - 1
             out: Some(Dense {
@@ -500,6 +531,7 @@ mod tests {
         let head = RankHead {
             dense: None,
             activation: ClsActivation::Tanh,
+            pooling: PoolingType::Cls,
             norm: None,
             out: Some(Dense {
                 w: WeightMatrix::F32(Tensor::new(vec![2.0, 0.0], vec![1, 2])),
@@ -545,6 +577,7 @@ mod tests {
                 RankHead {
                     dense: pooler(),
                     activation: ClsActivation::Tanh,
+                    pooling: PoolingType::Cls,
                     norm: None,
                     out: out(),
                     labels: vec![],
@@ -557,6 +590,7 @@ mod tests {
                 RankHead {
                     dense: None,
                     activation: ClsActivation::Tanh,
+                    pooling: PoolingType::Cls,
                     norm: None,
                     out: out(),
                     labels: vec![],
@@ -625,6 +659,7 @@ mod tests {
         let head = RankHead {
             dense: None,
             activation: ClsActivation::Tanh,
+            pooling: PoolingType::Cls,
             norm: None,
             out: Some(dense(3, 2, 1.0, None)),
             labels: vec!["a".into(), "b".into(), "c".into()],
@@ -651,6 +686,7 @@ mod tests {
             let head = RankHead {
                 dense: Some(dense(1, 1, 1.0, None)),
                 activation,
+                pooling: PoolingType::Cls,
                 norm: None,
                 out: None,
                 labels: vec![],

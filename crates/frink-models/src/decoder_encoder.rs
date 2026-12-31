@@ -8,13 +8,13 @@
 //! and what is left of the architecture is its mask, its pooling and what
 //! follows the pooling.
 
-use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
+use frink_gguf::{GgufValue, ShardedGguf};
 
 use crate::decoder::RowAttention;
 use crate::encoder::{EncodeError, TextEncoder};
 use crate::loader::LoadError;
 use crate::pooling::PoolingType;
-use crate::tokenizer::should_add_bos_token;
+use crate::text_specials::TextSpecials;
 use crate::{Decoder, ModelConfig};
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -64,11 +64,7 @@ pub(crate) fn read_pooling(file: &ShardedGguf, arch: &str) -> Result<PoolingType
 pub(crate) struct TextInput {
     n_ctx_train: usize,
     vocab_size: usize,
-    /// What the vocabulary puts before and after a text
-    /// (`llama-vocab.cpp:4182-4219` for SentencePiece, the same for the
-    /// others): its BOS, its EOS, each when its flag is on.
-    bos: Option<u32>,
-    eos: Option<u32>,
+    specials: TextSpecials,
 }
 
 impl TextInput {
@@ -81,18 +77,10 @@ impl TextInput {
         let n_ctx_train = file
             .metadata_u64(&key)
             .ok_or(LoadError::MissingHparam(key))? as usize;
-        let id = |key: &str| file.metadata_u64(key).map(|v| v as u32);
-        // `llama-vocab.cpp:3138-3142`: Unigram ends a text with EOS
-        // unless told not to, and nothing else does.
-        let unigram = file.metadata_str("tokenizer.ggml.model") == Some("t5");
-        let add_eos = file
-            .metadata_bool("tokenizer.ggml.add_eos_token")
-            .unwrap_or(unigram);
         Ok(Self {
             n_ctx_train,
             vocab_size,
-            bos: id("tokenizer.ggml.bos_token_id").filter(|_| should_add_bos_token(file)),
-            eos: id("tokenizer.ggml.eos_token_id").filter(|_| add_eos),
+            specials: TextSpecials::from_gguf(file),
         })
     }
 
@@ -101,8 +89,7 @@ impl TextInput {
     }
 
     pub(crate) fn wrap(&self, pieces: &[u32]) -> Vec<u32> {
-        let text = pieces.iter().copied();
-        self.bos.into_iter().chain(text).chain(self.eos).collect()
+        self.specials.text(pieces)
     }
 
     /// `tokens` as the indices a decoder takes, or why they do not run.

@@ -105,7 +105,21 @@ const ARMS: &[Arm] = &[
     arm(&["laguna"], LAGUNA, false),
     arm(&["exaone-moe"], EXAONE_MOE, false),
     arm(&["k2-horizon"], K2_HORIZON, false),
+    // SPM-style ([`is_spm_style`]): the text's own spaces are `▁` and the
+    // only cut is at newlines.
+    arm(&["gemma4", "granite-embed-multi-311m", MMBERT], NEWLINES, false),
 ];
+
+/// `LLAMA_VOCAB_PRE_TYPE_MMBERT`, whose text is cut into words after the
+/// newlines (`metaspace::always_words`).
+pub(super) const MMBERT: &str = "mmbert";
+
+/// Whether a `gpt2` vocabulary with this `pre` is a BPE over raw UTF-8 with
+/// `escape_whitespaces`, not over the GPT-2 byte map
+/// (`llama-vocab.cpp:2864-2874`, `:838-846`), of the ones served.
+pub(super) fn is_spm_style(pre: &str) -> bool {
+    matches!(pre, "gemma4" | "granite-embed-multi-311m" | MMBERT)
+}
 
 /// What a served `pre` selects.
 pub(super) struct PreSplit {
@@ -143,23 +157,6 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
         "`LLAMA_VOCAB_PRE_TYPE_DOMYN_SMALL` (llama-vocab.cpp:2653-2656, `:548-556`): SPM-style \
          BPE over raw UTF-8 with `escape_whitespaces`, not the GPT-2 byte map; it is the \
          Nemotron BPE tokenizer of #23343, on an architecture frink serves",
-    ),
-    (
-        "gemma4",
-        "`LLAMA_VOCAB_PRE_TYPE_GEMMA4` under `tokenizer.ggml.model = gpt2` \
-         (llama-vocab.cpp:2537-2541, `:537-546`): SPM-style BPE over raw UTF-8 with \
-         `escape_whitespaces`; frink runs that only for `tokenizer.ggml.model = gemma4`",
-    ),
-    (
-        "granite-embed-multi-311m",
-        "`LLAMA_VOCAB_PRE_TYPE_GEMMA4` (llama-vocab.cpp:2537-2541, `:537-546`): SPM-style \
-         BPE over raw UTF-8 with `escape_whitespaces`; frink runs that only for \
-         `tokenizer.ggml.model = gemma4`",
-    ),
-    (
-        "mmbert",
-        "`LLAMA_VOCAB_PRE_TYPE_MMBERT` (llama-vocab.cpp:556-562,679): raw UTF-8 and words \
-         split in `tokenize()`, not by a regex",
     ),
     (
         "nemotron-3.5-embed",
