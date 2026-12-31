@@ -8,6 +8,19 @@ use super::graph_fixture_path;
 use frink_core::kv_store::KvDtype;
 use frink_models::{load_deepseek4_engine_from_path, Deepseek4Engine, ServedEngine};
 
+/// How far a logit may be from a Metal golden. The recorded answer is no
+/// better defined than libllama's own is: with every element of the f32
+/// tensors moved one last bit up or down at random (12 seeds, M5 Max,
+/// batches of 7), its Metal moves by up to 9.9e-3 on this golden, and the
+/// limit is twice that. An Apple M1 is 1.0072e-2 from it. The others move
+/// less and keep 1e-2.
+pub fn metal_tol(golden: &str) -> f32 {
+    match golden {
+        "deepseek4_q8_metal_aperiodic" => 2.0e-2,
+        _ => 1e-2,
+    }
+}
+
 pub fn load(name: &str, expert_cache_bytes: Option<u64>) -> Deepseek4Engine {
     super::backend();
     let path = graph_fixture_path(name);

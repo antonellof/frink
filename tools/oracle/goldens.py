@@ -67,8 +67,9 @@ MACROS = {
     "@LLAMA4_LONG": llama4_long_prompt,
     "@LONG": long_prompt,
     "@APERIODIC": aperiodic_prompt,
-    # For deepseek4_mxfp4; goldens.tsv says why, beside the row.
-    "@APERIODIC_3": lambda: aperiodic_prompt(3),
+    # For DeepSeek-V4; goldens.tsv says why, beside the rows.
+    "@APERIODIC_8": lambda: aperiodic_prompt(8),
+    "@APERIODIC_16": lambda: aperiodic_prompt(16),
 }
 
 
