@@ -45,7 +45,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
   `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
   built from the file's flags as llama-server does it (#1144).
-
 - DeepSeek-V3.2 (`deepseek32`) runs, on the CPU and whole on Metal, with its sparse
   attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
   run (#1152).
