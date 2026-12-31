@@ -230,12 +230,13 @@ impl Decoder {
         }
         let stale = cache.metal_attn.as_ref()?.seq_len != rows;
         if stale {
-            // Split the borrows: the upload reads the authority and
-            // writes the mirror, and they are two fields of one cache.
+            // The upload reads the authority and writes the mirror, both
+            // of one cache: the mirror is out of it meanwhile.
+            let mut mirror = cache.metal_attn.take()?;
             // An f16 store is widened into a local first (the device
             // mirror is f32 whatever the host keeps); an f32 one is
             // uploaded in place.
-            let widened = match (cache.k.as_f32(), cache.v.as_f32()) {
+            let widened = match (cache.k_rows().as_f32(), cache.v_rows().as_f32()) {
                 (Some(_), Some(_)) => None,
                 _ => Some((
                     cache.k_rows().slice(0..width).to_f32_vec(),
@@ -244,11 +245,14 @@ impl Decoder {
             };
             let (k, v): (&[f32], &[f32]) = match &widened {
                 Some((k, v)) => (k, v),
-                None => (&cache.k.as_f32()?[..width], &cache.v.as_f32()?[..width]),
+                None => (
+                    &cache.k_rows().as_f32()?[..width],
+                    &cache.v_rows().as_f32()?[..width],
+                ),
             };
-            let mirror = cache.metal_attn.as_mut()?;
             mirror.upload_from_host(k, v, rows).ok()?;
             mirror.seq_len = rows;
+            cache.metal_attn = Some(mirror);
         }
         Some(())
     }

@@ -69,6 +69,7 @@ pub(super) fn attend(
     packed_q: bool,
     spread: Spread,
 ) {
+    super::note_host();
     let hd = head.head_dim;
     // Whole pads before the first row change no lane and weigh nothing.
     let first = first_cell % N_KV_PAD;

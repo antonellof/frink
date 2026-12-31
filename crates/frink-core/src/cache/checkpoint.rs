@@ -63,7 +63,20 @@ impl KvCache {
     /// rows cannot be dropped (a window drained past them; the caller
     /// bounds the block by [`Self::rollback_limit_with_checkpoint`]), or
     /// when the state's shape changed, which no forward pass does.
+    ///
+    /// Cuts the host's rows only, so it refuses what [`Self::truncate`]
+    /// refuses; `Decoder::restore_kv` cuts the device's too.
     pub fn restore(&mut self, checkpoint: &KvCheckpoint) {
+        self.restore_by(checkpoint, Self::truncate);
+    }
+
+    /// [`Self::restore`] for a caller that cuts the device's rows to
+    /// match ([`Self::truncate_with_device`]).
+    pub fn restore_with_device(&mut self, checkpoint: &KvCheckpoint) {
+        self.restore_by(checkpoint, Self::truncate_with_device);
+    }
+
+    fn restore_by(&mut self, checkpoint: &KvCheckpoint, truncate: fn(&mut Self, usize)) {
         let target = checkpoint.positions;
         assert!(
             target <= self.positions,
@@ -75,7 +88,7 @@ impl KvCache {
         // that holds one, and this one is about to be replaced.
         let state = self.recurrent.take();
         if target < self.positions {
-            self.truncate(target);
+            truncate(self, target);
         }
         self.recurrent = match (state, &checkpoint.recurrent) {
             (Some(mut live), Some(saved)) => {

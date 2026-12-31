@@ -170,6 +170,8 @@ fn prefix_cache_reuses_a_shared_prefix_and_produces_the_same_output_as_a_fresh_r
 
 #[test]
 fn an_exact_repeat_of_an_entry_stored_without_logits_recomputes_them() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     // A greedy Metal decode leaves only the argmax, so its entry
     // carries KV and no logit row. A query matching all of it must
     // back off one position rather than sample from nothing.

@@ -45,6 +45,7 @@
 //! what turns the WRONG verdict from a fitted constant into a
 //! measurement this run makes for itself. See [`calibration`].
 
+mod attended;
 mod calibration;
 mod decode;
 mod dump;
@@ -167,6 +168,7 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
             .with_context(|| format!("opening the tensor dump under {}", root.display()))?;
     }
 
+    attended::forget();
     let (tokens, frink_logits) = match &args.tokens {
         Some(ids) if ids.is_empty() => anyhow::bail!("--tokens is empty"),
         Some(ids) => {
@@ -195,6 +197,7 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
         "{}",
         crate::verify_engine::attention_line(Path::new(&path))?
     );
+    attended::print("the prompt");
     let backend = frink_core::weight_matrix::active_backend();
     let ref_ngl = reference_ngl(std::env::var("LLAMA_LOGITS_NGL").ok().as_deref());
     let ref_side = ref_ngl.map_or_else(|| "cpu".to_string(), |n| format!("ngl {n}"));

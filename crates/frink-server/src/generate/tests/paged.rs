@@ -8,6 +8,8 @@ use super::*;
 /// the time and with prompt lookup. Every page comes back.
 #[test]
 fn a_paged_store_speculates_and_answers_as_a_contiguous_one() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = small_decoder();
     // One layer of the target's two, with the same seed: right
     // often enough to be accepted, wrong often enough to be cut.

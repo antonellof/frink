@@ -19,6 +19,8 @@ use super::*;
 /// internally) against `forward_batch`'s independent ground truth.
 #[test]
 fn prompt_processing_matches_forward_batch_ground_truth_with_no_duplicate_position() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = small_decoder();
     let tokens = vec![1usize, 2, 3, 4];
 

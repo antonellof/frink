@@ -505,6 +505,8 @@ fn assert_blocks_have_the_bits_of_steps(decoder: &Decoder) {
 /// beside a row with no grammar.
 #[test]
 fn a_grammar_row_drafts_and_answers_as_it_does_undrafted() {
+    // Bit for bit is the CPU kernels' promise, not the GPU's.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = one_kernel_decoder();
     assert_blocks_have_the_bits_of_steps(&decoder);
     let eager = r#"root ::= [A-PR-Z]+"#;

@@ -430,8 +430,7 @@ fn child_probe(
     // Metal attention block (which owns the device-resident KV this
     // tool reads) on unless the shell ablated it. A copy of that
     // routing here missed `FRINK_VULKAN`, as verify's did (#651).
-    let metal_attn = std::env::var("FRINK_METAL_ATTN").ok();
-    cmd.envs(crate::verify::child_env(device, metal_attn.as_deref()));
+    cmd.envs(crate::verify::child_env(device));
     let out = cmd
         .output()
         .with_context(|| format!("spawning layer-divergence child for {backend}"))?;
@@ -480,7 +479,7 @@ fn emit(model: &str, prompt: &str, prompt_tokens: Option<usize>) -> anyhow::Resu
             // ROWS: `last` indexes the final resident row of k/v below.
             let seq = cache.rows();
             let last = seq.saturating_sub(1);
-            let (k, v) = (cache.k.to_f32_vec(), cache.v.to_f32_vec());
+            let (k, v) = (cache.k_rows().to_f32_vec(), cache.v_rows().to_f32_vec());
             LayerProbe {
                 seq,
                 k_all: head_norms(&k, heads, dim, 0, seq),

@@ -923,10 +923,10 @@ mod tests {
         for (restored, fresh) in restored_caches.iter().zip(fresh_caches.iter()) {
             assert_eq!(restored.positions(), fresh.positions());
             for (a, b) in restored
-                .k
+                .k_rows()
                 .to_f32_vec()
                 .iter()
-                .zip(fresh.k.to_f32_vec().iter())
+                .zip(fresh.k_rows().to_f32_vec().iter())
             {
                 assert!((a - b).abs() < 1e-3);
             }
