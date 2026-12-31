@@ -6,6 +6,7 @@
 //! A binary of its own: the switch is the process's.
 #![cfg(feature = "metal")]
 
+use std::io::Write;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 mod common;
@@ -83,7 +84,9 @@ fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
                     [vec![48], cut(p, 7)].map(|batches| frink_metal::traced(|| last(p, &batches)));
                 eprintln!("{name}, prompt {i}: {:e}", off[i]);
                 match near_tie(&wide.1, &narrow.1) {
-                    Ok(tie) => eprintln!("a tie: {tie}"),
+                    // Not `eprintln`, which a test that passes keeps to itself.
+                    Ok(tie) => writeln!(std::io::stderr(), "{name}, prompt {i}, a tie: {tie}")
+                        .expect("stderr"),
                     Err(why) => panic!("{name}, prompt {i}: {:e}: {why}", off[i]),
                 }
                 ties += 1;
