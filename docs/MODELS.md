@@ -427,7 +427,7 @@ row for row, and fails on a catalog name without a row.
 | `inkling2` | REQUIRED | `inkling2.cpp:99`, flag `0` | the Inkling 2 engine refuses a file without it, by name |
 | `inkling2_loop` | REQUIRED | `inkling2.cpp:99`, flag `0` (through `inkling2`'s loader, `inkling2-loop.cpp:44`) | the Inkling 2 engine refuses a file without it, by name |
 | `kimi-k31` | REQUIRED | `kimi-k31.cpp:75`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `mistral-large4` | REQUIRED | `mistral-large4.cpp:80`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `mistral-large4` | REQUIRED | `mistral-large4.cpp:80`, flag `0` | required by its own engine |
 | `moshi` | REQUIRED | `moshi.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `raon1` | REQUIRED | `raon1-mini.cpp:85`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `nemochonk` | REQUIRED | `nemochonk.cpp:90`, flag `0` | the NemoChonk engine refuses a file without it, by name |

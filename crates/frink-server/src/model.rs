@@ -394,8 +394,8 @@ fn load_engine_checkpoint<E>(
     })
 }
 
-/// An architecture of `frink_models::mla_dsa::SERVED`, on the host, whole on Metal, or on the host with its matrix
-/// products on a device.
+/// An architecture of `frink_models::mla_dsa::SERVED`: on the host, whole on
+/// Metal, or on the host with its matrix products on a device.
 pub(crate) fn load_mla_dsa_checkpoint(
     path: &str,
     file: &ShardedGguf,

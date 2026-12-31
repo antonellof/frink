@@ -30,6 +30,9 @@ pub struct BlockPool {
     pub ape: Arc<[f32]>,
 }
 
+/// A LayerNorm's weight and bias.
+pub type ScaleAndBias = (Arc<[f32]>, Arc<[f32]>);
+
 /// One layer's `indexer.*` and `indexer_compressor_*`.
 pub struct Indexer {
     pub heads: usize,
@@ -39,7 +42,7 @@ pub struct Indexer {
     pub q_b: WeightMatrix,
     /// `indexer.q_norm`: a LayerNorm's weight and bias, of the layer's input,
     /// where the queries are made of that and not of the query latent.
-    pub q_norm: Option<(Arc<[f32]>, Arc<[f32]>)>,
+    pub q_norm: Option<ScaleAndBias>,
     /// `indexer.ssmax`, on the queries before they are rotated.
     pub gain: Option<HeadGain>,
     /// `indexer.attn_k`, `[dim, n_embd]`.

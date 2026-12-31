@@ -76,6 +76,9 @@ pub struct PoolMetal<'a> {
     pub ape: &'a Arc<[f32]>,
 }
 
+/// A LayerNorm's weight and bias.
+pub type ScaleAndBias<'a> = (&'a Arc<[f32]>, &'a Arc<[f32]>);
+
 /// `indexer.*`.
 pub struct IndexerMetal<'a> {
     /// Keys a token keeps.
@@ -85,7 +88,7 @@ pub struct IndexerMetal<'a> {
     pub q_b: MulMmSgLaunch<'a>,
     /// `indexer.q_norm`, `[n_embd]` each: a LayerNorm of the layer's input,
     /// which `q_b` then reads.
-    pub q_norm: Option<(&'a Arc<[f32]>, &'a Arc<[f32]>)>,
+    pub q_norm: Option<ScaleAndBias<'a>>,
     /// `indexer.ssmax`, on the queries.
     pub gain: Option<GainMetal<'a>>,
     pub k: MulMmSgLaunch<'a>,

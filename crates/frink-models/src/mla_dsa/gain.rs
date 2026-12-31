@@ -47,7 +47,7 @@ mod tests {
         gain.apply(&mut q, 3, 0);
         let ln2 = 2f32.ln();
         let want = [1.0, 3.0, 0.5 * ln2 + 1.0, -2.0 * ln2 + 3.0];
-        for (head, want) in q.chunks_exact(3).zip(want) {
+        for (head, want) in q.as_chunks::<3>().0.iter().zip(want) {
             assert!(
                 head.iter().all(|v| (v - want).abs() < 1e-6),
                 "{head:?} {want}"
