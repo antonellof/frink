@@ -210,3 +210,42 @@ pub(crate) fn encode_glu_act(
     elementwise(encoder, n as usize);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bind::testing::{buf, close, noise, read, run};
+
+    /// Both stores, and a linear beta of 0, which leaves `up` as it is.
+    #[test]
+    #[ignore = "needs a real Metal GPU"]
+    fn a_situ_bounds_both_branches() {
+        let (gate, up) = (noise(300, 23, 6.0), noise(300, 24, 6.0));
+        let beta = 1.5f32;
+        for linear_beta in [2.0f32, 0.0] {
+            let want: Vec<f32> = std::iter::zip(&gate, &up)
+                .map(|(g, u)| {
+                    let u = match linear_beta > 0.0 {
+                        true => linear_beta * (u / linear_beta).tanh(),
+                        false => *u,
+                    };
+                    beta * (g / beta).tanh() / (1.0 + (-g).exp()) * u
+                })
+                .collect();
+            let mut got = Vec::new();
+            run(|enc, dev| {
+                let (g, u) = (buf(dev, &gate), buf(dev, &up));
+                let (full, half) = (buf(dev, &[9.0; 300]), buf(dev, &[9.0; 300]));
+                let act = GluMetal::Situ { beta, linear_beta };
+                for (out, as_half) in [(&full, false), (&half, true)] {
+                    encode_glu_act(enc, dev, &g, &u, out, 300, act, as_half).unwrap();
+                }
+                got = vec![full, half];
+            });
+            close(&read(&got[0], 300), &want, 5e-6, "f32");
+            let half: Vec<half::f16> = crate::host_copy::read(&got[1], 300);
+            let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
+            close(&half, &want, 5e-3, "half");
+        }
+    }
+}
