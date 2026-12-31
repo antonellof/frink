@@ -20,6 +20,7 @@ use crate::models::glm5_next::{Glm5NextEngine, GLM5_NEXT_ARCH};
 use crate::models::inkling2::Inkling2Engine;
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
+use crate::models::t5::{self, T5Engine};
 use thiserror::Error;
 
 /// Why a GGUF cannot be served by the currently compiled engine set.
@@ -46,7 +47,8 @@ pub enum SelectedEngineKind {
     Gemma4,
     /// Recurrent / hybrid SSM families — fail-closed until wired.
     RecurrentHybrid,
-    /// T5 encoder-decoder — fail-closed until wired.
+    /// T5 (`t5`): an encoder reads the prompt and a decoder answers
+    /// ([`T5Engine`]).
     EncoderDecoder,
     /// Inkling 2 (`inkling2`, `inkling2_loop`): relative attention, short
     /// convolutions, attention over depth, and a looped core.
@@ -160,13 +162,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
                 "recurrent/hybrid SSM engine stub present — not yet on the serve path",
             ))
         }
-        SelectedEngineKind::EncoderDecoder => {
-            let _ = crate::t5_engine::T5Engine::reject(arch);
-            Err(EngineSelectError::DedicatedUnavailable(
-                arch.to_string(),
-                "T5 encoder-decoder engine stub present — not yet on the serve path",
-            ))
-        }
+        SelectedEngineKind::EncoderDecoder => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_t5_engine_from_path / ServedEngine::T5 — not generic Decoder",
+        )),
     }
 }
 
@@ -182,6 +181,7 @@ pub enum ServedEngine {
     Inkling2(Box<Inkling2Engine>),
     Deepseek4(Box<Deepseek4Engine>),
     Nemochonk(Box<NemochonkEngine>),
+    T5(Box<T5Engine>),
     Qwen4exp(Box<Qwen4expEngine>),
     Glm5Next(Box<Glm5NextEngine>),
     MlaDsa(Box<MlaDsaEngine>),
@@ -197,6 +197,7 @@ impl ServedEngine {
             Self::Inkling2(e) => Engine::vocab_size(e.as_ref()),
             Self::Deepseek4(e) => Engine::vocab_size(e.as_ref()),
             Self::Nemochonk(e) => Engine::vocab_size(e.as_ref()),
+            Self::T5(e) => Engine::vocab_size(e.as_ref()),
             Self::Qwen4exp(e) => Engine::vocab_size(e.as_ref()),
             Self::Glm5Next(e) => Engine::vocab_size(e.as_ref()),
             Self::MlaDsa(e) => Engine::vocab_size(e.as_ref()),
@@ -434,6 +435,19 @@ pub fn load_nemochonk_engine_from_path(
     engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
         .map_err(|e| LoadError::UnsupportedFeature(NEMOCHONK_ARCH.to_string(), e))?;
     Ok(ServedEngine::Nemochonk(Box::new(engine)))
+}
+
+/// Open a `t5` GGUF and build [`ServedEngine::T5`].
+pub fn load_t5_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
+    let refused = |e| LoadError::UnsupportedFeature(t5::ARCH.to_string(), e);
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let mut engine = t5::load_t5_engine(&file)?;
+    engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype("T5", types))
+        .map_err(refused)?;
+    engine.flash_attn =
+        crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu).map_err(refused)?;
+    Ok(ServedEngine::T5(Box::new(engine)))
 }
 
 /// Open a `qwen4exp` GGUF and build [`ServedEngine::Qwen4exp`], its

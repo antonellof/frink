@@ -32,6 +32,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
   and its dense layers. On Metal the second one's attention stays on the CPU. Held to
   libllama on synthetic files; no real checkpoint has been run (#1144).
+- T5 and Flan-T5 (`t5`) run with `frink -m`: the prompt goes through the encoder and the
+  answer starts from the file's start token, as in llama-completion. The server refuses
+  them by name, because llama-server never runs the encoder over text. Held to libllama
+  on synthetic files; no published file has run (#1144).
+- `t5encoder` files on `/v1/embeddings`. As in llama.cpp, a token does not see the ones
+  after it unless the file says so, which the converter does not write (#1144).
 - `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
   (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
   `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load
@@ -39,7 +45,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
   `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
   built from the file's flags as llama-server does it (#1144).
-
 - DeepSeek-V3.2 (`deepseek32`) runs, on the CPU and whole on Metal, with its sparse
   attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
   run (#1152).
@@ -61,6 +66,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **Another answer than llama.cpp's** from `frink run --ignore-eos`, for every model: once
+  the model wanted to stop, its end token was hidden and still fed back. It is now banned
+  and the next best token taken, as in llama.cpp and in frink's server. The flag is
+  refused beside a grammar or a JSON schema, as there (#1144).
 - A question's card on Studio's Coding agents page keeps its buttons in reach in a low
   window. Yes locks again when folded lines are opened or the width changes, until the
   new end has been in view (#1145).

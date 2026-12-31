@@ -15,11 +15,16 @@ pub struct UsableModel {
 }
 
 /// Whether this can answer a chat: all of its parts are there, frink has
-/// an engine for it, and it is not an encoder, a projector or a draft.
+/// an engine for it, and it is not an encoder, an encoder-decoder, a projector or a
+/// draft.
 fn usable(found: &Discovered) -> bool {
     let file = found.path.file_name().and_then(|n| n.to_str());
     let runs = match &found.arch {
-        Some(arch) => !frink_models::is_embedding_arch(arch) && select_engine_kind(arch).is_ok(),
+        Some(arch) => {
+            !frink_models::is_embedding_arch(arch)
+                && select_engine_kind(arch).is_ok()
+                && crate::model::refuse_encoder_decoder(arch).is_none()
+        }
         // A checkpoint folder, which has no header to say.
         None => found.path.is_dir(),
     };

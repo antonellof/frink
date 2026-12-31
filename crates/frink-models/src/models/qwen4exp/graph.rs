@@ -143,7 +143,7 @@ pub(super) fn forward(
     want: Want,
 ) -> Answer {
     if state.failed.is_none() && engine.batch_fails() {
-        state.failed = Some(StepFailed("a test said so".to_string()));
+        state.failed = Some(StepFailed::Device("a test said so".to_string()));
     }
     if state.failed.is_some() {
         return Answer::default();
@@ -183,7 +183,7 @@ pub(super) fn forward(
         let input = paired.as_deref().unwrap_or(&embedded);
         let answer = super::metal::forward(engine, device, input, &found, &at, want);
         return answer.unwrap_or_else(|why| {
-            state.failed = Some(StepFailed(why));
+            state.failed = Some(StepFailed::Device(why));
             Answer::default()
         });
     }
