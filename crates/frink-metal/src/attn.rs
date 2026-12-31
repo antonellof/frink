@@ -75,7 +75,7 @@ use crate::norm::{
     encode_add_rms_norm, encode_add_rms_norm_batch, encode_rms_norm, encode_rms_norm_batch,
     encode_rms_norm_per_head_batch,
 };
-pub use crate::ple::{PerLayerGateMetal, PleInputMetal, PrefillMatMetal};
+pub use crate::ple::{PerLayerGateMetal, PleInputMetal};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{

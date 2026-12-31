@@ -33,7 +33,8 @@ changed under us.
   with both settings before a push: as it is, and with
   `FRINK_METAL_TENSOR=0` against a libllama run with
   `GGML_METAL_TENSOR_DISABLE=1`. Where the two answers part, record both
-  (`encoder_metal.rs`).
+  (`encoder_metal.rs`). CI's Mac has no bfloat either: run the Metal suites a
+  third time with `FRINK_METAL_TENSOR=0 FRINK_METAL_BF16=0`.
 - Where a layer chooses (an indexer's positions, a router's experts), a
   Metal golden's prompt passes `tools/oracle/prompt_margin.py` first:
   libllama alone gives one answer over the cuts of the prompt, under

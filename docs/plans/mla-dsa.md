@@ -97,15 +97,27 @@ there are two is a temporary exception to
 [ADR 0004](../adr/0004-one-path-per-layer.md), open in
 [#1159](https://github.com/antonellof/frink/issues/1159).
 
-**Gap: a prompt batch of BF16 matrices or MXFP4 experts on a GPU without tensor units**
-([#1160](https://github.com/antonellof/frink/issues/1160)). There ggml-metal's GEMM of a
-BF16 matrix (`kernel_mul_mm_bf16_f32`) and of MXFP4 experts (`kernel_mul_mm_id_mxfp4_f32`)
-rounds both sides to bfloat, and frink's shared GEMM to half. For a plain MXFP4 matrix
-ggml-metal uses half too, unless the graph asks for another precision. On
-`kimi_k3_mxfp4_tiny`, 230 tokens in one batch, frink with the tensor units off gives other
-tokens than libllama with them off; with them on, on both sides, the tokens are the same
-and the worst logit is 1.0e-1 off, where libllama's own last bits move it by up to 2.7e-1.
-The F32 file agrees either way. Batches of up to 8 tokens take no GEMM.
+**BF16 matrices and MXFP4 experts in a batch on Metal** multiply on bfloat tiles, as in
+ggml-metal ([#1160](https://github.com/antonellof/frink/issues/1160)); a plain MXFP4 matrix
+on half ones, as there. The experts of `kimi_k3_mxfp4_tiny` are too narrow for the GEMM:
+`kimi_linear_mxfp4_tiny` covers those.
+
+**Gap: the logits of `kimi_k3_mxfp4_tiny` after one batch of 12 tokens on Metal** are
+farther from libllama's than its own last bits move them. The tokens agree.
+
+| 32 steps after one batch of 12, worst KL | before #1160 | now |
+|---|---|---|
+| without tensor units, four prompts | 0.17 to 2.2 | 2.6e-3 to 3.4e-3 on three, 0.25 at one step of the fourth |
+| with them | 6.4e-5 to 4.6e-4 | 6.1e-5 to 4.5e-4 |
+
+On the fourth prompt, where some tokens differed before, the worst logit is 1.7 off without tensor units and 8.8e-2 with them,
+where libllama's last bits move it by 1.6e-2. Why is not known
+([#1177](https://github.com/antonellof/frink/issues/1177)); the same prompt eight tokens at
+a time, all in f32, is within 9.7e-3 (`a_quantized_prompt_in_eights_is_llama_cpps_own_metal`),
+so it is in the wide batch. 230 tokens in one batch
+without tensor units gave other tokens before #1160; now the first token matches and the
+worst of 8 steps is 8.8e-3 in KL, but in 19 of 24 trials the last bit of the weights alone
+changes libllama's own answer to that prompt.
 
 ## Kimi K3.1
 

@@ -121,7 +121,7 @@ fn f32_id_src() -> &'static str {
 /// translation unit that holds them, and their entry-point prefix.
 fn kind_entry(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
-        "F32" => Some((f32_id_src(), "f32")),
+        "F32" | "BF16" => Some((f32_id_src(), "f32")),
         "Q2_K" => Some((crate::q2_k::q2_k_matvec_src(), "q2_k")),
         "Q3_K" => Some((crate::q3_k::q3_k_matvec_src(), "q3_k")),
         "IQ4_NL" => Some((crate::codebook4::codebook4_matvec_src(), "iq4_nl")),

@@ -645,7 +645,7 @@ On the M5 Max, against libllama and libmtmd built there at the pin:
 | `qwen2vl_small` | 2.1e-6 | 5.2e-13 | MATCH |
 | `qwen2vl_large` | 2.4e-6 | 8.9e-13 | MATCH |
 | `qwen2vl_sections` | 3.0e-6 | 5.0e-13 | MATCH |
-| `qwen25vl_wide` | 4.6e-6 | 2.7e-12 | MATCH |
+| `qwen25vl_wide` (the prompt of #1160; 5.1e-4 from the committed golden, CI's x86 answer) | 0 | 0 | MATCH |
 | `qwen3vl_small` | 3.0e-6 | 9.7e-13 | MATCH |
 | `qwen3vl_large` | 2.6e-6 | 8.1e-13 | MATCH |
 | `qwen3vl_large_b5` | 4.5e-6 | 1.2e-12 | MATCH |
@@ -1035,7 +1035,12 @@ the device arithmetic's rounding, measured:
   `metal_decodes_through_an_image_as_libmtmd_does` now runs every golden
   twice, the encoder on the host (6a's bound, `METAL_TOL` 1e-2: worst
   4.2e-3) and on Metal (`METAL_ENCODER_TOL` 3e-2: worst 2.02e-2, p50
-  1.50e-2, max KL 2.8e-5), every token libmtmd's both times;
+  1.50e-2, max KL 2.8e-5), every token libmtmd's both times. Since #1160,
+  over every golden: 5.3e-3 with the encoder on the host, and on Metal
+  2.8e-2 with tensor units and 2.3e-2 without. #1160 also gave
+  `qwen25vl_wide` another prompt: the old one's top two logits were 0.004
+  apart at step 27, and libmtmd with its encoder on Metal left its CPU's
+  tokens at step 22 with tensor units and at step 27 without;
   `metal_image_positions_are_not_interchangeable` misses by 0.041 to
   1.09 with either encoder. The rope sabotage above turns the Metal
   encoder run red at the first step (1.75).
@@ -1090,16 +1095,18 @@ a bfloat activation for `bf16`. Here:
 - **F16** stays half on the device (`f16_mul_mm_sg_f16`, a new
   `F16Dequant`), half the bytes of step 6b's widened copy and the same
   bits (the tile rounded the f32 back to the same half).
-- **BF16** (`bf16_mul_mm_sg_f16`, a new `BF16Dequant`): the activation
-  is rounded to bf16 (to nearest even, in the padding cast) and then to
-  half, the weight's bf16 to half. Both are exact inside half's normal
-  range, so the tile holds the values ggml-metal's bfloat tile holds
-  and every product (8 by 8 significant bits) is exact in f32 either
-  way; only the f32 sum's order is the kernel's. A BF16 weight past
-  half's largest finite value (65504) is refused before upload; an
-  activation past it stages as infinity, the ceiling every other type's
-  half tile has in ggml-metal too, and a value under 2^-14 loses bits
-  as a half subnormal. ADR 0009 lists it.
+- **BF16** (`bf16_mul_mm_sg`, `BF16Dequant`): both sides on bfloat
+  tiles, over f32 activations, as ggml-metal's (#1160). On tensor units
+  the activation is read in place, as there, which cuts it to 11
+  significant bits and not to bf16's 8. ggml-metal takes no BF16
+  operand on a device without bfloat, so a tower with a BF16 tensor is
+  encoded on the CPU there (`VisionTower::place`), and `frink run` and the
+  server say so.
+- **A patch embedding's F32 kernel**: `ggml_conv_2d` multiplies with the
+  patches as `src0` and the kernel as `src1`, the operands the other way
+  round from here. Half tiles do not tell. A tensor unit rounds `src0`
+  to half and cuts `src1` to 11 bits, so there the kernel is cut before
+  upload (`VisionWeight::PatchKernel`).
 
 ### Proof
 
@@ -1133,18 +1140,27 @@ caught.
   scalar twin bit for bit over 1 to 9 blocks, the cell rounds apart
   from both one-column orders, and the batch width picks the cell.
 - Metal, on the M5 Max (2026-12-19):
-  - `every_golden_on_metal_is_libmtmds_within_rounding` runs the BF16
-    goldens too: max 6.15e-2 and 1.03e-1, mean 1.48e-2 and 2.16e-2.
-    A BF16 tower is worse conditioned than an F32 one, the same on
-    either backend: rounding every activation to bf16 turns an upstream
-    rounding difference that crosses a bf16 boundary into a whole bf16
-    step (2^-8, eight halves). Measured on the CPU encoder alone, the
-    same 5e-4 relative nudge to every pixel moves the F32 tower's
-    embeddings by mean 5.3e-3 and 6.7e-3 (what Metal moves them by) and
-    the BF16 tower's by 1.9e-2 and 2.2e-2. So BF16 gets its own bounds,
-    1.5 times the worst: 0.16 on the max, 0.033 on the mean. The
-    activation left at f32 misses them (max 0.22); a sabotage of any
-    shared op is caught by the F32 goldens first.
+  - `a_bf16_tower_on_metal_is_libmtmds_own_metal` holds a BF16 tower
+    to libmtmd's Metal, a golden for each image and kind of GPU (#1160).
+    The BF16 tower was held to libmtmd's CPU before, within 0.16, but
+    libmtmd's own Metal is 0.24 from that on tensor units. The fixture
+    (`--bf16 --head64`) has one head of 64, a width ggml-metal has a flash
+    attention kernel for, so every op of the reference ran on Metal. Each
+    limit is twice what the last bit of the f32 weights moves libmtmd by
+    (`tools/oracle/image_margin.py`). Max over the image:
+
+    | image | tensor units | libmtmd's last bits | limit | Frink |
+    |---|---|---|---|---|
+    | small | on | 1.07e-2 | 2.14e-2 | 1.22e-2 |
+    | large | on | 3.63e-2 | 7.26e-2 | 6.8e-3 |
+    | small | off | 5.08e-2 | 1.02e-1 | 5.22e-2 |
+    | large | off | 6.29e-2 | 1.26e-1 | 4.98e-2 |
+
+    Sabotaged: half tiles go past the limit without tensor units (0.28 on
+    the large image) and change nothing with them, since a BF16 weight is
+    exact in half and the activation is read in place; there
+    `frink-metal`'s `a_bf16_matrix_is_staged_as_bfloat` sees them. The
+    patch kernel not cut goes past it with them (2.98e-2 on the small one).
   - `a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`: libmtmd's
     Q8_0 goldens are the CPU's, whose activation quantization ggml-metal
     does not do, and they are 0.24 to 0.57 (max), 0.06 to 0.08 (mean)
@@ -1157,7 +1173,8 @@ caught.
     test below); GELU without its cubic term misses (0.16).
   - `frink-metal`'s `a_bf16_or_q8_0_product_is_ggml_metals_tile`: both
     GEMMs at K of 128, 588 (BF16, ragged) and 96 against ggml-metal's
-    tile in f64 (2e-3), and the BF16 refusal past 65504. Sabotaged: the
+    tile in f64 (2e-3), and the refusal of a BF16 matrix where the device
+    has no bfloat. Sabotaged: the
     BF16 activation unrounded (0.11), the Q8_0 activation bf16-rounded
     (0.11), the refusal removed. `a_product_of_any_width_is_the_half_staged_sum`
     now holds the half-resident F16 path to the F32 one bit for bit; a
@@ -1231,9 +1248,10 @@ regenerates byte for byte), as are `tall.png` and `grid.png`, its and
 with their Wuffs goldens. `tall` is the only image taller than wide:
 with every other image `nx` is `max(nx, ny)`, so a decode advancing by
 `nx` would pass. It opens `qwen2vl_two` and `qwen3vl_three`, so their
-next image starts `ny = 8` past it. Each multi-image prompt was chosen
+next image starts `ny = 8` past it. Each prompt is chosen
 so that no step's top two logits in the oracle's answer are within
-0.03 of each other: the Metal encoder's rounding moves the logits by up
+0.03 of each other (`no_step_of_a_golden_is_a_near_tie`, which names five
+older single-image prompts that are, #1178): the Metal encoder's rounding moves the logits by up
 to that much, and a near tie would flip a token there (the first
 three-image prompt tried had a gap of 1e-4 at step 9).
 
@@ -2567,8 +2585,7 @@ eviction between the lookup and the admission, and the 400.
   to the CPU encoder over its dequantized weights, not to an oracle
   answer: the oracle runs libmtmd on the CPU, whose Q8_0 activation
   quantization ggml-metal does not do. A golden for an F32 file holding
-  the dequantized weights would close that. A BF16 weight past 65504
-  is refused on Metal (the tile is half, not bfloat). Attention runs the scalar `gqa_prefill` kernel, since no simdgroup
+  the dequantized weights would close that. Attention runs the scalar `gqa_prefill` kernel, since no simdgroup
   attention kernel takes head widths of 80 or 72 or a per-query key
   range. The four new kernels are untuned, and nothing here was
   measured for speed (ADR 0006).

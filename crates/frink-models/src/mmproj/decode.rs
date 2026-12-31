@@ -256,8 +256,23 @@ impl VisionTower {
         })
     }
 
-    /// `f` given the encoder of one preprocessed image on `device`, the same
-    /// device session for every image it encodes.
+    /// Where this tower runs when `asked` for, and why when that is
+    /// elsewhere: ggml-metal takes no BF16 operand on a GPU without bfloat
+    /// (`ggml_metal_device_supports_op`), so such a tower's products are the
+    /// CPU's.
+    pub fn place(&self, asked: EncoderDevice) -> (EncoderDevice, Option<&'static str>) {
+        #[cfg(feature = "metal")]
+        if asked == EncoderDevice::Metal && self.hparams().bf16 && !frink_metal::has_bfloat() {
+            return (
+                EncoderDevice::Cpu,
+                Some("the projector has BF16 weights and this GPU has no bfloat"),
+            );
+        }
+        (asked, None)
+    }
+
+    /// `f` given the encoder of one preprocessed image on `device`
+    /// ([`Self::place`]), the same device session for every image it encodes.
     fn on_device<R>(
         &self,
         device: EncoderDevice,
@@ -265,7 +280,7 @@ impl VisionTower {
             &mut dyn FnMut(&RgbImage) -> Result<ImageRows, MmprojError>,
         ) -> Result<R, MmprojError>,
     ) -> Result<R, MmprojError> {
-        match device {
+        match self.place(device).0 {
             EncoderDevice::Cpu => f(&mut |img| self.encode_pixels(&mut Host, img)),
             #[cfg(feature = "metal")]
             EncoderDevice::Metal => {

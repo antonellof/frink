@@ -42,10 +42,9 @@ fn every_kind_has_both_id_paths() {
             "{kind}: no mul_mv_id"
         );
         assert!(mul_mm_id_meta(kind).is_some(), "{kind}: no mul_mm_id");
-        assert!(
-            crate::gpu::mul_mm_id_f16_meta(kind).is_some_and(|m| m.0.ends_with("_f16")),
-            "{kind}: no f16-activation mul_mm_id"
-        );
+        // A bfloat tile takes no half activations.
+        let twin = crate::gpu::mul_mm_id_f16_meta(kind).is_some_and(|m| m.0.ends_with("_f16"));
+        assert_eq!(twin, !["MXFP4", "NVFP4"].contains(&kind), "{kind}");
     }
 }
 
@@ -208,7 +207,8 @@ impl Pack {
     }
 
     /// The routed SwiGLU FFN in f64 over the CPU dequant: per token,
-    /// `sum_k route * down_e(silu(gate_e x) * up_e x)`.
+    /// `sum_k route * down_e(silu(gate_e x) * up_e x)`. With `bf16` both
+    /// products' activations are rounded to it, as a bfloat tile holds them.
     fn reference(
         &self,
         name: &str,
@@ -216,6 +216,7 @@ impl Pack {
         ids: &[i32],
         route: &[f32],
         top_k: usize,
+        bf16: bool,
     ) -> Vec<f64> {
         let (_, _, dequant) = kind(name);
         let (g, u, d) = (
@@ -228,17 +229,23 @@ impl Pack {
             w.iter().zip(v).map(|(&a, &b)| f64::from(a) * b).sum()
         };
         let scale = |of: usize, e: usize| self.scales[of].as_ref().map_or(1.0, |s| f64::from(s[e]));
+        let held = |v: f64| match bf16 {
+            true => half::bf16::from_f64(v).to_f64(),
+            false => v,
+        };
         let mut out = Vec::new();
         for (t, xt) in x.chunks_exact(h).enumerate() {
-            let xt: Vec<f64> = xt.iter().map(|&v| f64::from(v)).collect();
+            let xt: Vec<f64> = xt.iter().map(|&v| held(f64::from(v))).collect();
             let mut acc = vec![0f64; h];
             for k in 0..top_k {
                 let e = ids[t * top_k + k] as usize;
                 let act: Vec<f64> = (0..f)
                     .map(|r| {
                         let row = (e * f + r) * h;
-                        silu(scale(0, e) * dot(&g[row..row + h], &xt))
-                            * (scale(1, e) * dot(&u[row..row + h], &xt))
+                        held(
+                            silu(scale(0, e) * dot(&g[row..row + h], &xt))
+                                * (scale(1, e) * dot(&u[row..row + h], &xt)),
+                        )
                     })
                     .collect();
                 for (r, a) in acc.iter_mut().enumerate() {
@@ -282,8 +289,8 @@ fn routing(n_tokens: usize, top_k: usize, n_experts: usize, crowd: bool) -> (Vec
 /// `mul_mv_id` (3 tokens, and 31 with one expert gathering them all) and
 /// `mul_mm_id` (32 tokens). The bound is a
 /// fraction of the largest output: `mul_mv_id` is f32 throughout,
-/// `mul_mm_id` stages weights and activations as `half` (as ggml's
-/// does). Prints the worst error per kind and path.
+/// `mul_mm_id` stages weights and activations as `half`, or as bfloat for
+/// the kinds ggml's does. Prints the worst error per kind and path.
 #[test]
 #[ignore = "needs a real Metal GPU"]
 fn id_kernels_match_the_cpu_moe_ffn() {
@@ -314,12 +321,15 @@ fn id_kernels_match_the_cpu_moe_ffn() {
                 tokens: n_tokens,
                 experts: n_experts,
             };
-            let gemm = crate::few_row::id_path(hidden, op) == crate::few_row::IdPath::Gemm;
+            let gemm = crate::few_row::id_path(name, hidden, op) == crate::few_row::IdPath::Gemm;
             assert_eq!(gemm, path == "mul_mm_id", "{name} at {n_tokens} tokens");
             let x: Vec<f32> = (0..n_tokens * hidden)
                 .map(|i| ((i as f32) * 0.037).sin() * 0.5)
                 .collect();
-            let want = pack.reference(name, &x, &ids, &route, top_k);
+            let bf16 = gemm
+                && crate::gpu::mul_mm_id_f16_meta(name).is_none()
+                && crate::tensor_mm::has_bfloat();
+            let want = pack.reference(name, &x, &ids, &route, top_k, bf16);
             let got = launch_moe_prefill_q4_0(&x, n_tokens, &packed, &ids, &route, top_k, op)
                 .unwrap_or_else(|e| panic!("{name} {path}: {e:?}"));
             assert_eq!(got.len(), want.len());

@@ -23,10 +23,8 @@
 //!
 //! The prefill GEMM stages the dequantized weights as `half`, as
 //! ggml's `kernel_mul_mm_mxfp4_f32` does. The MoE indexed GEMM
-//! (`mul_mm_id`) instantiates the same functor and so stages `half`
-//! too, where ggml's stages MXFP4 as `bfloat` on devices that have it:
-//! `half` holds every E2M1 value times any scale up to 2^13, and the
-//! rounding is the plain GEMM's, which its tests bound. The MoE
+//! (`mul_mm_id`) stages `bfloat` on devices that have it, as ggml's
+//! `kernel_mul_mm_id_mxfp4_f32` does. The MoE
 //! matvec (`mul_mv_id`) is generated from the matvec `_impl` below
 //! (`crate::moe_mv_id`).
 
@@ -97,8 +95,7 @@ MUL_MM_SG_ENTRY(mxfp4_mul_mm_sg, MXFP4Dequant)
 MUL_MM_SG_F16_ENTRY(mxfp4_mul_mm_sg_f16, MXFP4Dequant)
 MUL_MM_ID_ENTRY(iq4_nl_mul_mm_id, IQ4NLDequant)
 MUL_MM_ID_F16_ENTRY(iq4_nl_mul_mm_id_f16, IQ4NLDequant)
-MUL_MM_ID_ENTRY(mxfp4_mul_mm_id, MXFP4Dequant)
-MUL_MM_ID_F16_ENTRY(mxfp4_mul_mm_id_f16, MXFP4Dequant)
+MUL_MM_ID_ENTRY(mxfp4_mul_mm_id, MXFP4Dequant, FRINK_BFLOAT)
 "#;
 
 /// The matvec translation unit: both entry points, one body.
