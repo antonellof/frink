@@ -150,6 +150,7 @@ pub mod step35;
 pub mod t5;
 pub mod t5encoder;
 pub mod talkie;
+pub mod xing4_0;
 pub mod xverse;
 
 #[cfg(test)]

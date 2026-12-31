@@ -6,7 +6,8 @@ against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
 `src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp`,
 `src/models/kimi-k31.cpp`, `src/models/bailingmoe3.cpp`,
-`src/models/raon1-mini.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/raon1-mini.cpp`, `src/models/xing4-0.cpp` and `llama-graph.cpp` at the
+pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
@@ -25,6 +26,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | Kimi K3.1 (`kimi-k31`) | Kimi K3 with an indexer whose keys and queries nothing rotates ([below](#kimi-k31); `models/kimi_k31.rs`) | CPU and Metal |
 | Ling 3.0 (`bailingmoe3`, text) | no indexer; delta attention on most layers, each gate one matrix; a rotation, and a sigmoid a head, on the others; limits on the activations, layer by layer ([below](#ling-30); `models/bailingmoe3.rs`) | CPU and Metal |
 | Raon-1 mini (`raon1`) | Kimi K3 without attention over the residual, on several residual streams; a write gate of its own in the delta attention; an epsilon of its own in the latents' norms ([below](#raon-1-mini); `streams.rs`, `models/raon1.rs`) | CPU and Metal |
+| Xing 4.0 (`xing4_0`) | no indexer; a layout like DeepSeek-V3's, YaRN included, on DeepSeek-V4's four residual streams with the mix read the other way round; a softmax router when the file names none ([below](#xing-40); `streams.rs`, `models/xing4_0.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -200,6 +202,40 @@ On Metal the streams stay on the device and every number of them runs there. ggm
 writes back to four streams only (`DSV4_HC_POST`), so on the test file with three, libllama
 did that one step on its CPU; with four, all of a layer ran on its GPU.
 
+## Xing 4.0
+
+DeepSeek-V3's layers, without an indexer, on four residual streams.
+
+- Before every block a matrix (`hc_attn_fn`, `hc_ffn_fn`) reads all of a token's streams,
+  divided by their root mean square, as in Raon-1 mini, but makes DeepSeek-V4's three
+  things of it: four gates to read by, four to write by, and a mix of the streams that is a
+  softmax and `hyper_connection.sinkhorn_iterations` of normalisation.
+- Two things differ from DeepSeek-V4. A gate to read by has no epsilon added, and the
+  mix's numbers come one stream of the result after another, where DeepSeek-V4's come one
+  stream of the source after another. The output norm reads the mean of the streams.
+- `expert_gating_func` absent, or 0, is a softmax. A file without `output` reads the
+  embedding for it.
+
+**llama.cpp has two graphs of the mix, and they are not one function.** The one with the
+fused op (`ggml_dsv4_hc_comb`) takes its numbers as they are and adds the epsilon after
+the softmax. The one without it first cuts them to 30 on either side, as the comment there
+says the original does, and adds nothing. Frink computes the fused one, which llama.cpp
+builds by default. No flag of llama.cpp chooses: it turns the fused op off by itself when
+the op would run on another device than its layer (`resolve_fused_ops` in
+`llama-context.cpp`), and its log says which it took. In the log of every golden here it
+was the fused one, on the CPU and on Metal. The test file has numbers of 38 and 45 in one
+mix, so the other graph would show.
+
+Refused by name: a stream count other than 4, as llama.cpp does; `ffn_gate_up_exps`, the
+experts' two matrices in one, which llama.cpp reads; a file with the draft block alone.
+Drafting with the MTP block, which llama.cpp has, is an open point of
+[#1159](https://github.com/antonellof/frink/issues/1159).
+
+On Metal the streams stay on the device and every number of them runs there, by
+DeepSeek-V4's kernels; so did libllama's.
+
+The chat template is the file's own. llama.cpp has no built-in one by this model's name.
+
 ## Layers that run twice
 
 GLM-5.4 runs the layers from `loop.start` to `loop.end` twice in a row, with the same
@@ -373,11 +409,21 @@ resident, and a run with it set says so.
 | `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 1.8e-3, 4.8e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.3e-2 |
 | `raon1_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.5e-3 |
+| `xing4_0`, 6 and 230 tokens | f32, no flash attention | 7.7e-5, 1.8e-4 | |
+| `xing4_0_tied`, 6 and 230 tokens | f32, no flash attention | 1.5e-4, 1.9e-4 | |
+| `xing4_0`, 6 and 230 tokens | f16, flash attention | 3.3e-3, 1.8e-3 | 1.6e-3, 5.2e-3 |
+| `xing4_0_tied`, 6 and 230 tokens | f16, flash attention | 1.3e-3, 2.7e-3 | 3.7e-3, 8.8e-3 |
+| `xing4_0`, 20 tokens in one batch | f16, flash attention | | 3.6e-2 with tensor units, 7.3e-3 without |
+| `xing4_0_tied`, 20 tokens in one batch | f16, flash attention | | 3.6e-2 with tensor units, 6.7e-3 without |
+| `xing4_0` and `_tied`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.0e-3, 7.0e-3 |
+| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.7e-2 |
+| `xing4_0_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 7.9e-3 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU.
-libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) when the last bit
-of every weight does, which is where the tests' limits come from. Kimi K3's
+libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) on the Kimis'
+files, and by up to 4.0e-4 and 2.0e-2 on Xing's, when the last bit of every weight does,
+which is where the tests' limits come from. Kimi K3's
 files amplify rounding more.
 
 **Prompts for these files' Metal goldens** are chosen by libllama alone

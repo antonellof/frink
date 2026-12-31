@@ -31,7 +31,7 @@ pub const KIMI_LINEAR: Family = Family {
     learned_freqs: false,
     yarn: Err("nothing is rotated"),
     weights_normed: true,
-    gating_optional: false,
+    gating_default: None,
     bias_optional: false,
     shared_optional: false,
 };

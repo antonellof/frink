@@ -83,6 +83,7 @@ mod tests {
             "kimi-k31",
             "bailingmoe3",
             "raon1",
+            "xing4_0",
             "deepseek32",
             "dots3note",
             "mistral-large4",

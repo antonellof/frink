@@ -572,3 +572,6 @@ unigram-prefix-test-vocab                both-fail                    -  # a voc
 unigram-test-vocab                       both-fail                    -  # a vocab-only tokenizer fixture, held by the tokenizer unit tests
 unigram-unused-test-vocab                both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 xverse_tiny                              match                        make_xverse_fixture.py OUT
+xing4_0_q8_tiny                          match                        make_xing4_0_fixture.py OUT --q8
+xing4_0_tied_tiny                        match                        make_xing4_0_fixture.py OUT --tied
+xing4_0_tiny                             match                        make_xing4_0_fixture.py OUT

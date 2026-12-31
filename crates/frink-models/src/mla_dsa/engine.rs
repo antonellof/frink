@@ -335,7 +335,7 @@ impl Host<'_> {
         let rows = &self.rows[from..];
         let made = match (&w.streams, &w.residual, place) {
             (Some(streams), _, Place::Block(il, at)) => {
-                let (out, back) = streams.read(&streams.sites[il][at], rows, d);
+                let (out, back) = streams.read((il, at), rows, d);
                 self.back = back;
                 Some(out)
             }
@@ -582,7 +582,7 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         },
         streams: match header.streams {
             None => None,
-            Some(dims) => Some(Streams::load(file, dims, hp.n_layer, d)?),
+            Some(dims) => Some(Streams::load(file, dims, hp.rms_eps, hp.n_layer, d)?),
         },
     };
     crate::loader::assert_every_tensor_consumed(file)?;

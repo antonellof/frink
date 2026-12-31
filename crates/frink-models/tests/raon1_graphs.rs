@@ -20,7 +20,7 @@ use common::engine_golden::{
 use common::{tolerance, GRAPH_PROMPT};
 use frink_core::attention::FlashAttn;
 use frink_core::kv_store::KvDtype;
-use frink_models::mla_dsa::streams::Streams;
+use frink_models::mla_dsa::streams::{Chart, Streams};
 use frink_models::mla_dsa::Ffn;
 use frink_models::MlaDsaEngine;
 use frink_moe::{GluAct, WeightNorm};
@@ -76,8 +76,11 @@ fn a_batch_boundary_changes_nothing() {
     }
 }
 
-fn streams(e: &mut MlaDsaEngine) -> &mut Streams {
-    e.weights.streams.as_mut().expect("several streams")
+fn streams(e: &mut MlaDsaEngine) -> &mut Chart {
+    match e.weights.streams.as_mut() {
+        Some(Streams::Chart(chart)) => chart,
+        _ => panic!("streams mixed by a chart"),
+    }
 }
 
 fn scales(e: &mut MlaDsaEngine, at: usize, to: f32) {

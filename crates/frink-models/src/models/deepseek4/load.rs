@@ -11,7 +11,7 @@ use frink_moe::{ExpertWeights, GatingFunction, GluAct, WeightNorm};
 
 use super::attend::{Attention, IndexKeys, Rope};
 use super::compress::{Compressor, Geometry};
-use super::hc::{HcHead, HcParams, HcSite, HC_MIX, HC_MULT};
+use super::hc::{HcForm, HcHead, HcParams, HcSite, HC_MIX, HC_MULT};
 use super::moe::{Ffn, Moe, Routing, Selection};
 use super::select::{History, Indexer};
 use super::{
@@ -179,6 +179,7 @@ pub(in crate::models) fn read_hparams(
     let index_head_dim = count("attention.indexer.key_length")?;
     let o_groups = count("attention.output_group_count")?;
     let hc = HcParams {
+        form: HcForm::DeepSeek,
         sinkhorn_iters: count("hyper_connection.sinkhorn_iterations")?,
         eps: req_f32(file, &k("hyper_connection.epsilon"))?,
         rms_eps: req_f32(file, &k("attention.layer_norm_rms_epsilon"))?,

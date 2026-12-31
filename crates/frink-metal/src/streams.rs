@@ -40,6 +40,8 @@ static inline float hc_sigmoid(float x) {
 // over the destinations of each source, then Sinkhorn, one column
 // normalisation (over the sources of a destination) and `iters - 1` times
 // rows and columns again. A `stride` of `HC` is a site with pre gates alone.
+// `xing` leaves a pre gate without the epsilon and takes the products of the
+// mix as given destination by destination: `comb` is turned over at the end.
 kernel void hc_gates(
     device const float* mixes [[buffer(0)]],
     device const float* base [[buffer(1)]],
@@ -51,13 +53,14 @@ kernel void hc_gates(
     constant float& post_scale [[buffer(7)]],
     constant float& comb_scale [[buffer(8)]],
     constant uint& stride [[buffer(9)]],
+    constant uint& xing [[buffer(10)]],
     uint t [[thread_position_in_grid]]
 ) {
     if (t >= n) return;
     device const float* m = mixes + (size_t)t * stride;
     device float* o = out + (size_t)t * stride;
     for (uint i = 0u; i < HC; ++i) {
-        o[i] = hc_sigmoid(m[i] * pre_scale + base[i]) + eps;
+        o[i] = hc_sigmoid(m[i] * pre_scale + base[i]) + (xing != 0u ? 0.0f : eps);
     }
     if (stride < MIX) return;
     for (uint i = 0u; i < HC; ++i) {
@@ -87,7 +90,7 @@ kernel void hc_gates(
     }
     for (uint src = 0u; src < HC; ++src) {
         for (uint dst = 0u; dst < HC; ++dst) {
-            o[(2u + src) * HC + dst] = comb[src][dst];
+            o[(2u + src) * HC + dst] = xing != 0u ? comb[dst][src] : comb[src][dst];
         }
     }
 }
@@ -174,6 +177,7 @@ impl SiteMetal<'_> {
 /// What every site of a model shares.
 #[derive(Clone, Copy)]
 pub(crate) struct Streams<'a> {
+    pub form: HcForm,
     pub n_embd: usize,
     pub rms_eps: f32,
     /// `hyper_connection.{sinkhorn_iterations,epsilon}`.
@@ -212,30 +216,9 @@ pub(crate) fn encode_site_read(
     n: usize,
 ) -> Result<(), MetalError> {
     let d = p.n_embd;
-    let ones = resident_f32_shared(dev, p.ones)?;
-    let base = resident_f32_shared(dev, site.base)?;
     let norm = resident_f32_shared(dev, site.norm)?;
     let encoder = enc.span("hc_read")?;
-    crate::norm::encode_rms_norm_batch(
-        encoder,
-        dev,
-        b.streams,
-        &ones.buffer,
-        b.normed,
-        (STREAMS * d) as u32,
-        n as u32,
-        p.rms_eps,
-    )?;
-    encode_gemm(encoder, dev, &site.fun, b.normed, b.mixes, n)?;
-    let params = GateParams {
-        iters: p.sinkhorn_iters,
-        eps: p.hc_eps,
-        scale: site.scale,
-    };
-    let (base, gates) = (At::of(&base.buffer), At::of(b.gates));
-    encode_gates(encoder, dev, At::of(b.mixes), base, gates, n, MIX, params)?;
-    let (from, to) = (At::of(b.streams), At::of(b.reduced));
-    encode_reduce(encoder, dev, from, gates, to, n, (STREAMS, d), MIX)?;
+    encode_site_reduce(encoder, dev, p, (&site.fun, site.base, site.scale), b, n)?;
     crate::norm::encode_rms_norm_batch(
         encoder,
         dev,
@@ -246,6 +229,42 @@ pub(crate) fn encode_site_read(
         n as u32,
         p.rms_eps,
     )
+}
+
+/// `n` tokens' streams reduced to `b.reduced` by the site
+/// `(fn, base, scale)`, whose gates stay in `b.gates`.
+pub(crate) fn encode_site_reduce(
+    encoder: &Enc,
+    dev: &Dev,
+    p: Streams<'_>,
+    (fun, base, scale): (&MulMmSgLaunch<'_>, &Arc<[f32]>, [f32; 3]),
+    b: StreamBufs<'_>,
+    n: usize,
+) -> Result<(), MetalError> {
+    let d = p.n_embd;
+    let ones = resident_f32_shared(dev, p.ones)?;
+    let base = resident_f32_shared(dev, base)?;
+    crate::norm::encode_rms_norm_batch(
+        encoder,
+        dev,
+        b.streams,
+        &ones.buffer,
+        b.normed,
+        (STREAMS * d) as u32,
+        n as u32,
+        p.rms_eps,
+    )?;
+    encode_gemm(encoder, dev, fun, b.normed, b.mixes, n)?;
+    let params = GateParams {
+        form: p.form,
+        iters: p.sinkhorn_iters,
+        eps: p.hc_eps,
+        scale,
+    };
+    let (base, gates) = (At::of(&base.buffer), At::of(b.gates));
+    encode_gates(encoder, dev, At::of(b.mixes), base, gates, n, MIX, params)?;
+    let (from, to) = (At::of(b.streams), At::of(b.reduced));
+    encode_reduce(encoder, dev, from, gates, to, n, (STREAMS, d), MIX)
 }
 
 /// The sublayer's answer in `out` given to the streams.
@@ -262,9 +281,17 @@ pub(crate) fn encode_site_write(
     encode_write(encoder, dev, x, At::of(out), gates, n, (STREAMS, n_embd))
 }
 
+/// `frink_models::models::deepseek4::hc::HcForm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HcForm {
+    DeepSeek,
+    Xing,
+}
+
 /// How a site's products become gates (`HcParams`, `hc_*_scale`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GateParams {
+    pub form: HcForm,
     pub iters: usize,
     pub eps: f32,
     /// Of the pre gates, the post gates and the mix.
@@ -286,7 +313,8 @@ pub(crate) fn encode_gates(
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "hc_gates")?;
     let [pre, post, comb] = p.scale.map(f);
-    let consts = [u(n), u(p.iters), f(p.eps), pre, post, comb, u(stride)];
+    let xing = u(usize::from(p.form == HcForm::Xing));
+    let consts = [u(n), u(p.iters), f(p.eps), pre, post, comb, u(stride), xing];
     bind(enc, &[mixes, base, out], &consts);
     elementwise(enc, n);
     Ok(())

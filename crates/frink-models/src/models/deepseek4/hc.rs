@@ -40,9 +40,22 @@ pub struct HcHead {
     pub scale: f32,
 }
 
+/// What the graphs over these gates do otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HcForm {
+    /// `deepseek4.cpp`, `glm5-next.cpp`: the epsilon is added to a pre gate
+    /// too, and the products of the mix come source by source.
+    DeepSeek,
+    /// `xing4-0.cpp`: a pre gate is the sigmoid alone, and the products of
+    /// the mix come destination by destination, through the same softmax
+    /// and Sinkhorn steps.
+    Xing,
+}
+
 /// `hyper_connection.{sinkhorn_iterations,epsilon}` and the norm's eps.
 #[derive(Clone, Copy, Debug)]
 pub struct HcParams {
+    pub form: HcForm,
     pub sinkhorn_iters: usize,
     pub eps: f32,
     pub rms_eps: f32,
@@ -125,19 +138,31 @@ impl HcSite {
             .as_chunks::<HC_MIX>()
             .0
             .iter()
-            .map(|m| HcGates {
-                pre: std::array::from_fn(|i| sigmoid(m[i] * self.scale[0] + self.base[i]) + p.eps),
-                post: std::array::from_fn(|i| {
-                    let i = HC_MULT + i;
-                    sigmoid(m[i] * self.scale[1] + self.base[i]) * 2.0
-                }),
-                comb: sinkhorn(
+            .map(|m| {
+                let pre = |i: usize| sigmoid(m[i] * self.scale[0] + self.base[i]);
+                let comb = sinkhorn(
                     &m[2 * HC_MULT..],
                     &self.base[2 * HC_MULT..],
                     self.scale[2],
                     p.sinkhorn_iters,
                     p.eps,
-                ),
+                );
+                HcGates {
+                    pre: std::array::from_fn(|i| match p.form {
+                        HcForm::DeepSeek => pre(i) + p.eps,
+                        HcForm::Xing => pre(i),
+                    }),
+                    post: std::array::from_fn(|i| {
+                        let i = HC_MULT + i;
+                        sigmoid(m[i] * self.scale[1] + self.base[i]) * 2.0
+                    }),
+                    comb: match p.form {
+                        HcForm::DeepSeek => comb,
+                        HcForm::Xing => {
+                            std::array::from_fn(|i| comb[i / HC_MULT + HC_MULT * (i % HC_MULT)])
+                        }
+                    },
+                }
             })
             .collect()
     }

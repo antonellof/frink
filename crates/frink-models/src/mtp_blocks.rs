@@ -50,6 +50,9 @@
 //! block with no expert width (`:157-160`), which a dense file has.
 //! `deepseek4` (`deepseek4.cpp:12-18`) resets the count to zero when
 //! its first `nextn.eh_proj` is absent (`crate::models::deepseek4`).
+//! `xing4_0`, which the census left out while frink refused the
+//! architecture, creates them too (`xing4-0.cpp:120`). So does
+//! `hy_v4_flash` (`hy-v4-flash.cpp:240`), which is still refused.
 //!
 //! **Array lengths.** `get_key_or_arr` arrays that `load_arch_hparams`
 //! sizes with `hparams.n_layer_all` (`mimo2.cpp:8`, `step35.cpp:12,28`,
@@ -75,7 +78,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 use crate::loader::LoadError;
 
 /// Every graph whose tensor loader creates the blocks past `n_layer()`,
-/// with the loop. Measured over all `src/models/*.cpp` at `604cc430`
+/// with the loop. Measured over all `src/models/*.cpp` at `447c7e64`
 /// (module doc); `exaone4`, `step35`, `mimo2`, `bailingmoe2`, `glm4`,
 /// `glm4moe`, `hy_v3`, `nemotron_h_moe`, `qwen35`, `qwen35moe` and
 /// `qwen3next` are in `crate::models`.
@@ -92,6 +95,7 @@ pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("mistral4", "src/models/models.h:1624 (deepseek2.cpp:88)"),
     ("nemochonk", "src/models/nemochonk.cpp:102"),
     ("qwen4exp", "src/models/qwen4exp.cpp:376"),
+    ("xing4_0", "src/models/xing4-0.cpp:120"),
 ];
 
 /// Does `arch`'s graph subtract `nextn_predict_layers` from its layer
@@ -389,7 +393,7 @@ mod tests {
             .filter(|d| d.facts.topology.reads_nextn)
             .map(|d| d.names.len())
             .sum::<usize>();
-        assert_eq!(NEXTN_READERS.len() + moved, 26, "measured at 752103e9");
+        assert_eq!(NEXTN_READERS.len() + moved, 27, "measured at 447c7e64");
     }
 
     /// Exactly the skipped range, and only `blk.` names.

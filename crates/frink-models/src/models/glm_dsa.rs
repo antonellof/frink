@@ -9,6 +9,7 @@
 //! layers choose for the ones after them.
 
 use frink_gguf::{ShardedGguf, TensorSource};
+use frink_moe::GatingFunction;
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
@@ -35,7 +36,7 @@ pub const GLM_DSA: Family = Family {
         "llama.cpp applies it to both rotations and to the attention's scale \
          (glm-dsa.cpp:202-207), and no golden holds that for this architecture yet",
     ),
-    gating_optional: true,
+    gating_default: Some(GatingFunction::Sigmoid),
     bias_optional: true,
     shared_optional: false,
 };
@@ -92,7 +93,6 @@ mod tests {
     use super::*;
     use crate::loader::required::testing::Edited;
     use frink_gguf::GgufValue::{self, Array, Bool, String as S, F32, U32};
-    use frink_moe::GatingFunction;
 
     fn read_from(name: &str, edits: &[(&str, Option<GgufValue>)]) -> Result<Header, LoadError> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");

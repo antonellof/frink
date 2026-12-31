@@ -20,7 +20,7 @@ use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::LoadError;
 use crate::mla_dsa::attn::{LatentAttn, LatentShape};
 use crate::mla_dsa::load::{load_attn, AttnDims, IndexDims};
-use crate::models::deepseek4::hc::{HcParams, HC_MULT};
+use crate::models::deepseek4::hc::{HcForm, HcParams, HC_MULT};
 use crate::models::deepseek4::load::{load_dense, load_moe, MoeShape, Reader};
 use crate::models::deepseek4::moe::{Ffn, Routing, Selection};
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
@@ -190,6 +190,7 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
         )));
     }
     let hc = HcParams {
+        form: HcForm::DeepSeek,
         sinkhorn_iters: count(file, "hyper_connection.sinkhorn_iterations")?,
         eps: req_f32(file, &key("hyper_connection.epsilon"))?,
         rms_eps,

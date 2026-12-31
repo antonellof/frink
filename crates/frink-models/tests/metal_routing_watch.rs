@@ -274,6 +274,7 @@ fn the_dedicated_device_runs_report_what_the_host_chooses() {
         "kimi_k31",
         "bailingmoe3",
         "raon1",
+        "xing4_0",
     ] {
         let mut engine = common::mla_dsa::load(name).expect("loads");
         let mut state = engine.new_state();

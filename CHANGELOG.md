@@ -19,6 +19,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
+  residual streams. Held to libllama on synthetic files; no real checkpoint has been run.
+  Drafting with the MTP block of its own file is not there yet (#1159).
+
 ### Fixed
 
 - On Metal an F32, F16 or BF16 matrix in a layer that no fused stack takes multiplies on

@@ -36,7 +36,7 @@ use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, ExpertsAt, MetalError, MulMmSgLaunch};
 use crate::hadamard::FoldPlan;
 use crate::row_store::{RowStore, Window};
-use crate::streams::{SiteMetal, Streams, STREAMS};
+use crate::streams::{HcForm, SiteMetal, Streams, STREAMS};
 
 pub use routed::GUESSED_ROWS;
 pub use run::{Deepseek4Run, Submissions};
@@ -257,6 +257,7 @@ impl Deepseek4Metal<'_> {
 
     fn streams(&self) -> Streams<'_> {
         Streams {
+            form: HcForm::DeepSeek,
             n_embd: self.n_embd,
             rms_eps: self.rms_eps,
             sinkhorn_iters: self.sinkhorn_iters,

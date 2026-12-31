@@ -197,10 +197,10 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "hy_v4",
-        "independent hyper-connections: several residual streams reduced before each \
-         layer and redistributed after (src/models/hy-v4.cpp:6-8, the DeepSeek-V4 \
-         hyper-connection layout without the comb term), over a DSA cache. Every \
-         decoder here carries ONE residual stream",
+        "`crate::mla_dsa` has its latent attention and indexer, but not its independent \
+         hyper-connections (src/models/hy-v4.cpp:228-300, residual streams that are never \
+         mixed with each other), its attention sinks or an indexer that rotates a key's last \
+         channels",
     ),
     ArchProfile::dedicated(
         "glm5-next",
@@ -229,10 +229,10 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::dedicated(
         "hy_v4_flash",
         "`hy_v4`'s independent hyper-connections (src/models/hy-v4-flash.cpp:543-626, \
-         several residual streams) plus a gated MLA with sinks (`:813-912`), a pooled \
+         residual streams that are never mixed with each other) plus a gated MLA with sinks (`:813-912`), a pooled \
          lightning indexer (`:715-811`), a latent MoE (`:914-955`) and `deepseek41`'s \
-         Engram n-gram memory (`:337-391,457-513`). Every decoder here carries ONE residual \
-         stream",
+         Engram n-gram memory with norms and biases of its own (`:337-391,508-563`). \
+         `crate::mla_dsa` has none of these but the gate and the latent MoE",
     ),
     ArchProfile::dedicated(
         "kimi-k31",
@@ -258,10 +258,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "xing4_0",
-        "DeepSeek-V3's MLA and MoE (src/models/xing4-0.cpp:641-719) under four \
-         hyper-connection residual streams with a Sinkhorn comb (`:440-577`, \
-         `deepseek4`'s mHC without its compressed attention), averaged before the head \
-         (`:797`). Every decoder here carries ONE residual stream",
+        "runs on frink_models::mla_dsa (DeepSeek-V3's latent attention over four residual \
+         streams), not on the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "nemochonk",

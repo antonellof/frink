@@ -42,7 +42,7 @@ pub const MISTRAL_LARGE4: Family = Family {
     query_latent: false,
     learned_freqs: true,
     yarn: Ok(YarnLogMul::Unscaled),
-    gating_optional: false,
+    gating_default: None,
     bias_optional: true,
     shared_optional: false,
 };

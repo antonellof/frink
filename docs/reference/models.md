@@ -101,6 +101,7 @@ supported stops at load with the reason.
 | StarCoder, StarCoder 2 | `starcoder`, `starcoder2` |
 | Step 3.5 | `step35` |
 | Talkie | `talkie` |
+| Xing 4.0 | `xing4_0` |
 | XVERSE | `xverse` |
 | Yi, TinyLlama, MiroThinker | `llama` |
 
@@ -140,7 +141,7 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 | Models | Why |
 |---|---|
-| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
+| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
 | MiniMax M3 | Need parts Frink does not have yet |
 | Gemma 3n, RWKV | The same |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |

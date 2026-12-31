@@ -62,7 +62,7 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "glm_loop_tiny", "kimi_linear_tiny", "kimi_linear_q8_tiny",
         "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny", "bailingmoe3_tiny",
         "bailingmoe3_open_tiny", "bailingmoe3_q8_tiny", "raon1_tiny",
-        "raon1_open_tiny")
+        "raon1_open_tiny", "xing4_0_tiny", "xing4_0_tied_tiny")
 # Not here: `kimi_k31_shared_tiny`. This prompt repeats itself after 45 tokens,
 # and which of two equal tokens a layer keeps moves with the last bits of the
 # weights in libllama itself: other answers for 3 of 12 such files over an f16
@@ -77,6 +77,8 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
 # changes of the F32 weights move its answer to this prompt for 32 of 32 files,
 # to other tokens for 29. The same file from three other seeds: 31, 32 and 32.
 # Such a run cannot tell a bug from a last bit. `raon1_int_dot.rs` holds the file.
+# Nor `xing4_0_q8_tiny`, for the same reason: 11 of 12 such files answer this
+# prompt otherwise, 9 with other tokens. `xing4_0_int_dot.rs` holds the file.
 #
 # If a row of `kimi_k3_mxfp4_tiny` turns red here, suspect the prompt first: the
 # same changes give libllama other answers to it for 9 of 12 files, over either
