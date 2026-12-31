@@ -4,9 +4,9 @@
 //! A binary of its own, holding one test, because `FRINK_CPU_INT_DOT` is
 //! read once per process (`streaming_int_dot.rs`).
 //!
-//! The prompt is chosen (ADR 0009, "One golden for every host"): of 400
-//! tried, libllama's answer to this one does not move when the last bit of
-//! every F32 weight does, over 24 seeds.
+//! The file and the prompt are chosen (ADR 0009, "One golden for every host"),
+//! by libllama alone: its answer does not move when the last bit of every F32
+//! weight does, over 64 copies, here and on the prompt of `frink parity`.
 
 mod common;
 use common::engine_golden::assert_engine_matches_golden;
@@ -22,6 +22,6 @@ fn a_quantized_decode_is_llama_cpps() {
     let mut engine = common::mla_dsa::load("raon1_q8").expect("loads");
     engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
     engine.flash_attn = frink_core::attention::FlashAttn::Off;
-    let prompt = [46, 6, 7, 14, 6, 30];
+    let prompt = [41, 31, 26, 15, 16, 4];
     assert_engine_matches_golden(&engine, "raon1_q8", &prompt, &[6], 2e-4);
 }

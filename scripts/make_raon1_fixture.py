@@ -73,7 +73,10 @@ def main(out_path: str, flags: set) -> None:
     hc = 3 if free else 4
     n_dense = 0 if free else 1
     n_shared = 0 if free else 2
-    rng = np.random.default_rng(0x5241 if free else 0x5240)
+    # The Q8_0 file's is the first from 0x5301 on for which libllama keeps its
+    # answer to the parity prompt when the last bit of every F32 weight moves (64
+    # copies): with 0x5240 an activation lay on a rounding tie (#901).
+    rng = np.random.default_rng(0x530A if q8 else 0x5241 if free else 0x5240)
 
     def rnd(*shape: int, s: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * s).astype(np.float32)

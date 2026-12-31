@@ -73,10 +73,10 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
 # 11 of 12 files over an f16 cache and 6 of 12 over an f32 one. Of 80 other
 # prompts of 100 the steadiest moves by a KL of 3.2e-3. Frink is equal on ARM
 # and 3.2e-3 away on x86 (#901). `kimi_k31_int_dot.rs` holds the file.
-# Nor `raon1_q8_tiny`: libllama's CPU rounds activations for Q8_0, and on this
-# prompt its first token moves by a KL of up to 6.4e-3 when the last bits of the
-# F32 weights do (12 seeds). Frink is 1.3e-3 away, and equal to the last digit
-# on 7 of 24 other prompts of 100. `raon1_int_dot.rs` holds the file.
+# Nor `raon1_q8_tiny`: libllama's CPU rounds activations for Q8_0, and last-bit
+# changes of the F32 weights move its answer to this prompt for 32 of 32 files,
+# to other tokens for 29. The same file from three other seeds: 31, 32 and 32.
+# Such a run cannot tell a bug from a last bit. `raon1_int_dot.rs` holds the file.
 #
 # If a row of `kimi_k3_mxfp4_tiny` turns red here, suspect the prompt first: the
 # same changes give libllama other answers to it for 9 of 12 files, over either
