@@ -143,7 +143,12 @@ def observe(frink, dumper, path, prompt=GRAPH_PROMPT, config=GOLDENS):
     prefill = re.search(r"^parity \S+: (\S+)", out, re.M)
     decode = re.search(r"^decode: (\S+)", out, re.M)
     if prefill and decode and prefill.group(1) == "MATCH" and decode.group(1) == "MATCH":
-        return "match", ""
+        # How far a match is, first token and worst step: under the noise
+        # line is not the same as equal, and only the number says which.
+        first = re.search(r"^ *KL\(llama\|\|frink\) (\S+) nats", out, re.M)
+        worst = re.search(r"worst KL\S* ([^\s;]+)", out)
+        kl = [m.group(1) if m else "?" for m in (first, worst)]
+        return "match", f"KL first token {kl[0]}, worst step {kl[1]}"
     if prefill:
         steps = [" ".join(s.split()) for s in re.findall(r"^ *(step +\d+ .*)$", out, re.M)]
         worst = re.findall(r"worst KL\S* \S+", out)
@@ -192,7 +197,8 @@ def main():
             continue
         got, why = observe(a.frink, a.dumper, os.path.join(FIXTURES, name + ".gguf"))
         if a.observe:
-            print(f"{name}\t{got}\t# {why}" if why else f"{name}\t{got}", flush=True)
+            note = why if got != "match" else ""
+            print(f"{name}\t{got}\t# {note}" if note else f"{name}\t{got}", flush=True)
             continue
         want = expect.get(name, "(not listed)")
         ok = got == want
