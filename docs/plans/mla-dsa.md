@@ -2,11 +2,12 @@
 
 Tracked in [#1152](https://github.com/antonellof/frink/issues/1152). Read
 against `src/models/glm-dsa.cpp`, `src/models/deepseek32.cpp`,
-`src/models/dots3note.cpp`, `src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
+`src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
-highest. `frink_models::mla_dsa` has it once. Four models use it:
+highest. `frink_models::mla_dsa` has it once. Five models use it:
 
 | Model | What is its own | State |
 |---|---|---|
@@ -14,10 +15,12 @@ highest. `frink_models::mla_dsa` has it once. Four models use it:
 | GLM-5.2 (`glm-dsa`) | which layers have an indexer (`models/glm_dsa.rs`) | CPU and Metal |
 | DeepSeek-V3.2 (`deepseek32`) | an indexer on every layer, whose heads rotate split halves where the attention's rotate neighbours; an epsilon of 1e-6 in the index key's LayerNorm; YaRN on both rotations and, squared, on the scores (`models/deepseek32.rs`) | CPU and Metal |
 | dots3-note (`dots3note`, text) | layers that read a sliding window beside layers with an indexer, each kind with heads, widths and a rope base of its own; a norm of a row's rotated channels before the rotation; a sigmoid a head on its answer (`models/dots3note.rs`) | CPU and Metal |
+| Mistral Large 4 (`mistral-large4`) | queries made without a latent of their own; a gain a head on them, and on the indexer's, that grows with the logarithm of the position; a norm of the indexer's input; layers that rotate nothing; layers that read an earlier layer's rows; learned divisors of the rotation, times YaRN's; a cap on the logits (`models/mistral_large4.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
-`mistral-large4` and `glm-loop` are the same
-attention with more parameters, and are refused by name until they are added.
+`glm-loop` is the same attention with more parameters, and is refused by name
+until it is added. llama.cpp also runs a DSpark draft for Mistral Large 4; frink
+refuses a draft for these models.
 
 **No real checkpoint has been run**, and no speed measured.
 
@@ -63,7 +66,7 @@ matrix products go to the device. The run says so once on stderr, with the
 reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
-- a router that is a softmax, or experts chosen by group;
+- experts chosen by group;
 - a weight kind or an expert count without Metal kernels; a row wider than
   4096; a routed layer with other than one shared expert.
 
@@ -92,12 +95,16 @@ resident, and a run with it set says so.
   by 5 logits or more.
 - `tests/dots3note_graphs.rs`: the same of `dots3note_tiny`, whose window is 5
   positions, with a tied head and with an MTP block.
-- `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`: the
-  headers' refusals.
+- `tests/mistral_large4_graphs.rs`: the same of `mistral_large4_tiny`, whose six
+  layers mix rotation, choice and rows of their own, and of a file without the
+  optional keys; and each thing of its own taken out, which moves the answer by
+  2.8 logits or more under a cap of 1.5.
+- `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`,
+  `models/mistral_large4.rs`: the headers' refusals.
 - `tests/device_flags.rs` of the CLI: the cache types, the offload and the two
   notes.
 - `frink parity` on every fixture, and on `glm_dsa_topk_tiny`,
-  `deepseek32_tiny` and `dots3note_tiny` at 100 tokens.
+  `deepseek32_tiny`, `dots3note_tiny` and `mistral_large4_tiny` at 100 tokens.
 
 **How close it is**, as the worst distance of a logit on an M5 Max:
 
@@ -122,6 +129,13 @@ resident, and a run with it set says so.
 | 6 tokens, 32 steps | f16, flash attention | 1.6e-5 | 7.9e-6 |
 | 230 tokens, 32 steps | f16, flash attention | 5.1e-5 | 3.6e-4 |
 
+| Golden (`mistral_large4`) | Cache | CPU | Metal |
+|---|---|---|---|
+| 6 tokens, 32 steps | f32, no flash attention | 1.2e-5 | |
+| 230 tokens, 32 steps | f32, no flash attention | 1.2e-5 | |
+| 6 tokens, 32 steps | f16, flash attention | 8.2e-6 | 1.6e-5 |
+| 230 tokens, 32 steps | f16, flash attention | 1.0e-4 | 5.2e-4 |
+
 The Metal column is against libllama's Metal, the CPU column against its CPU. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
@@ -136,6 +150,11 @@ changes nothing, on either side. libllama's CPU parts from its own Metal by
 1.1e-3 and 3.6e-4 at the same steps of the 60 and the 230 token prompts, and with
 f32 rows and no flash attention by at most 1.5e-5 at any of the five. A tolerance of 1e-3
 would therefore not hold at every length.
+
+**Mistral Large 4's fixture was chosen by its seed.** With four positions kept
+and f16 rows, rounding alone changes the choice on most seeds: libllama then
+parts from itself by up to 4e-2 when only the prompt's cut changes. On the seed
+taken, its cuts and its Metal stay within 1.2e-4 of each other.
 
 The GPU's tensor units, which an M5 has and CI's Mac has not, make no
 difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit

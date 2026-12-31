@@ -99,12 +99,17 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
     Ok(layers)
 }
 
+/// The first `exp_probs_b` of a file, which this graph has no use for.
+fn router_bias(file: &impl TensorSource, n_layer: usize) -> Option<String> {
+    let mut names = (0..n_layer).map(|il| format!("blk.{il}.exp_probs_b.bias"));
+    names.find(|name| file.find_tensor(name).is_some())
+}
+
 /// `load_arch_hparams` (`:6-61`).
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
     let f = MISTRAL_LARGE4;
     let mut header = f.read(file, |trunk| layers(file, trunk))?;
-    let bias = (0..header.hp.n_layer).map(|il| format!("blk.{il}.exp_probs_b.bias"));
-    if let Some(name) = bias.into_iter().find(|n| file.find_tensor(n).is_some()) {
+    if let Some(name) = router_bias(file, header.hp.n_layer) {
         return Err(f.no(format!(
             "`{name}`: the graph reads no such tensor (mistral-large4.cpp:444), and llama.cpp \
              refuses a file with one it does not read"
@@ -119,4 +124,124 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
 /// Reads a `mistral-large4` file into its engine.
 pub fn load_mistral_large4_engine(file: &ShardedGguf) -> Result<MlaDsaEngine, LoadError> {
     crate::mla_dsa::engine::load(file, read_hparams(file)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::required::testing::Edited;
+    use crate::mla_dsa::load::AttnDims;
+    use frink_gguf::GgufValue::{self, Array, Bool, F32, U32};
+
+    fn read(edits: &[(&str, Option<GgufValue>)]) -> Result<Header, LoadError> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let file = ShardedGguf::open(format!("{dir}/mistral_large4_tiny.gguf")).unwrap();
+        let edits = edits
+            .iter()
+            .map(|(k, v)| (MISTRAL_LARGE4.key(k), v.clone()));
+        let edits = edits.collect();
+        read_hparams(&Edited { file: &file, edits })
+    }
+
+    fn refusal(name: &str, value: GgufValue) -> String {
+        read(&[(name, Some(value))]).expect_err(name).to_string()
+    }
+
+    /// A layer that rotates nothing keeps the row's width, with the
+    /// channels the others rotate blank.
+    #[test]
+    fn a_layer_is_what_its_place_in_the_three_lists_says() {
+        let h = read(&[]).expect("a converter-written file loads");
+        let row =
+            |a: &AttnDims| a.kv_lora + a.shape.blank + a.shape.rope.as_ref().map_or(0, |r| r.n_rot);
+        assert!(h.attn.iter().all(|a| row(a) == row(&h.attn[0])));
+        let still: Vec<_> = h.attn.iter().map(|a| a.shape.rope.is_none()).collect();
+        assert!(still.contains(&true) && still.contains(&false));
+        assert!(h.own_indexer[0] && h.own_indexer.contains(&false));
+        let sources: Vec<_> = h.attn.iter().filter_map(|a| a.shape.rows_from).collect();
+        assert!(!sources.is_empty());
+        for a in &h.attn {
+            assert!(a.ssmax && a.q_lora.is_none());
+            // No magnitude of YaRN's in the scores (`:223-224`).
+            assert_eq!(a.shape.kq_scale, 1.0 / (a.k_head as f32).sqrt());
+        }
+        assert_eq!(h.hp.logit_cap, Some(1.5));
+    }
+
+    /// llama.cpp reads the three lists and the cap where they are there
+    /// (`:27-42,56`).
+    #[test]
+    fn what_a_file_leaves_out_has_llama_cpps_default() {
+        let h = read(&[
+            ("attention.indexer.types", None),
+            ("attention.rope_pattern", None),
+            ("attention.kv_source_map", None),
+            ("final_logit_softcapping", None),
+        ])
+        .expect("loads");
+        assert!(h.own_indexer.iter().all(|&own| own));
+        for a in &h.attn {
+            assert!(a.shape.rope.is_some() && a.shape.rows_from.is_none());
+            assert_eq!(a.shape.blank, 0);
+        }
+        assert_eq!(h.hp.logit_cap, None);
+        let zero = read(&[("final_logit_softcapping", Some(F32(0.0)))]);
+        assert_eq!(zero.expect("loads").hp.logit_cap, None);
+    }
+
+    #[test]
+    fn a_row_source_llama_cpp_throws_on_is_refused_with_its_reason() {
+        let n = read(&[]).expect("loads").hp.n_layer as u32;
+        let map = |il: usize, source: u32| {
+            let mut from: Vec<u32> = (0..n).collect();
+            from[il] = source;
+            from
+        };
+        let all_turn = ("attention.rope_pattern", None);
+        let err = |from: Vec<u32>| {
+            let from = Array(from.into_iter().map(U32).collect());
+            let edits = [("attention.kv_source_map", Some(from)), all_turn.clone()];
+            read(&edits).expect_err("refused").to_string()
+        };
+        assert!(err(map(1, 2)).contains("comes after it"));
+        let mut chain = map(1, 0);
+        chain[2] = 1;
+        assert!(err(chain).contains("no rows of its own"));
+        let turns = |il: u32| Bool(il != 1);
+        let edits = [
+            (
+                "attention.kv_source_map",
+                Some(Array(map(1, 0).into_iter().map(U32).collect())),
+            ),
+            (
+                "attention.rope_pattern",
+                Some(Array((0..n).map(turns).collect())),
+            ),
+        ];
+        let err = read(&edits).expect_err("refused").to_string();
+        assert!(err.contains("only one of the two rotates"), "{err}");
+    }
+
+    #[test]
+    fn what_the_graph_has_no_place_for_is_refused_by_name() {
+        let n = read(&[]).expect("loads").hp.n_layer as u32;
+        let types = Array((0..n).map(|il| Bool(il != 0)).collect());
+        let err = refusal("attention.indexer.types", types);
+        assert!(err.contains("gives layer 0 no indexer"), "{err}");
+        for name in ["attention.indexer.top_k", "attention.kv_lora_rank"] {
+            let err = read(&[(name, None)]).expect_err(name).to_string();
+            assert!(err.contains(&MISTRAL_LARGE4.key(name)), "{name}: {err}");
+        }
+    }
+
+    /// The graph hands the router no bias (`:444`), so a file with one
+    /// would be answered as if it had none.
+    #[test]
+    fn a_router_bias_is_refused() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let file = ShardedGguf::open(format!("{dir}/deepseek32_tiny.gguf")).unwrap();
+        assert!(router_bias(&file, 9).is_some());
+        let own = ShardedGguf::open(format!("{dir}/mistral_large4_tiny.gguf")).unwrap();
+        assert!(router_bias(&own, 9).is_none());
+    }
 }

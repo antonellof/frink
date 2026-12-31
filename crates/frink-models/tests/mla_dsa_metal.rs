@@ -1,7 +1,7 @@
-//! GLM-5.2, DeepSeek-V3.2 and dots3-note whole on Metal (`frink_metal::mla_dsa`), held
-//! to libllama's own Metal build at the pin over the same files: `-ngl 99`,
-//! its f16 cache and flash attention (`fixtures/decode_steps/*_metal*.txt`,
-//! `tools/oracle/goldens.tsv`).
+//! GLM-5.2, DeepSeek-V3.2, dots3-note and Mistral Large 4 whole on Metal
+//! (`frink_metal::mla_dsa`), held to libllama's own Metal build at the pin over
+//! the same files: `-ngl 99`, its f16 cache and flash attention
+//! (`fixtures/decode_steps/*_metal*.txt`, `tools/oracle/goldens.tsv`).
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
 //! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,
@@ -57,6 +57,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         "deepseek32",
         "deepseek32_plain",
         "dots3note",
+        "mistral_large4",
     ] {
         let engine = load(name);
         assert_eq!(engine.device_refusal(), None);
@@ -133,23 +134,17 @@ fn what_the_device_does_not_take_whole_runs_on_the_host_and_says_why() {
     let mut f32_cache = load("glm_dsa_topk");
     f32_cache.kv_dtype = KvDtype::F32;
     f32_cache.flash_attn = FlashAttn::Off;
-    let softmax = load("glm_dsa_softmax");
-    for (engine, why) in [(&f32_cache, "not f16"), (&softmax, "gating function")] {
-        assert!(engine.device_refusal().expect("refused").contains(why));
-        let notes = engine.notes();
-        assert!(notes[0].contains(why), "{notes:?}");
-        assert!(!engine.new_state().on_device());
-        assert_eq!(
-            engine
-                .prefill(&GRAPH_PROMPT, 0, &mut engine.new_state())
-                .len(),
-            48
-        );
-    }
+    let why = "not f16";
+    assert!(f32_cache.device_refusal().expect("refused").contains(why));
+    let notes = f32_cache.notes();
+    assert!(notes[0].contains(why), "{notes:?}");
+    assert!(!f32_cache.new_state().on_device());
     let golden = read_golden("glm_dsa_topk");
     let got = f32_cache.prefill(&GRAPH_PROMPT, 0, &mut f32_cache.new_state());
     let worst = worst_vs(&got, &golden.logits[0]);
     eprintln!("f32 rows on the host: {worst:e}");
     assert!(worst < TOL, "{worst:e}");
-    assert!(load("glm_dsa_topk").notes().is_empty());
+    for whole in ["glm_dsa_topk", "glm_dsa_softmax"] {
+        assert!(load(whole).notes().is_empty(), "{whole}");
+    }
 }

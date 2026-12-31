@@ -84,8 +84,8 @@ pub fn load_glm_dsa_engine(file: &ShardedGguf) -> Result<MlaDsaEngine, LoadError
 mod tests {
     use super::*;
     use crate::loader::required::testing::Edited;
+    use frink_gguf::GgufValue::{self, Array, Bool, String as S, F32, U32};
     use frink_moe::GatingFunction;
-    use GgufValue::{Array, Bool, String as S, F32, U32};
 
     fn read_from(name: &str, edits: &[(&str, Option<GgufValue>)]) -> Result<Header, LoadError> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");

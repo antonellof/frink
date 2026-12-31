@@ -60,7 +60,7 @@ pub enum RouteGate<'a> {
     /// A softmax over the experts.
     #[default]
     Softmax,
-    /// A score each, that no other expert's logit moves.
+    /// A score each, which a bias may choose by.
     Scored {
         func: ScoreFunc,
         /// `exp_probs_b`, `[n_experts]`: added to the score an expert is
@@ -80,6 +80,9 @@ pub enum RouteGate<'a> {
 /// `expert_gating_func` of [`RouteGate::Scored`], by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoreFunc {
+    /// Of all the experts' logits. The bias, the floor of the sum and the
+    /// scale apply as to the others, which [`RouteGate::Softmax`] has not.
+    Softmax = 1,
     Sigmoid = 2,
     SqrtSoftplus = 4,
 }

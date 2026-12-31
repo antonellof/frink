@@ -36,6 +36,7 @@ use crate::gpu::{
     mm_id_tpe_words, resident_f32_shared, resident_weight_buffer, MetalError, MulMmSgLaunch,
 };
 use crate::hadamard::FoldPlan;
+use crate::head_gain::encode_head_gain;
 use crate::head_gate::encode_head_gate;
 use crate::rope::{encode_rope_batch, MetalRope};
 use crate::rope_positions::EncodedPositions;
@@ -43,6 +44,7 @@ use crate::row_store::{store_rows, RowStore};
 use crate::scratch_pool::Scratch;
 
 pub use crate::by_head::HeadsMetal;
+pub use crate::head_gain::GainMetal;
 pub use crate::rope::MetalRopeLayout;
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
@@ -79,8 +81,13 @@ pub struct IndexerMetal<'a> {
     /// Keys a token keeps.
     pub kept: usize,
     pub heads: usize,
-    /// Reads the attention's `q_a`, normed.
+    /// Reads the attention's query latent, or the layer's input.
     pub q_b: MulMmSgLaunch<'a>,
+    /// `indexer.q_norm`, `[n_embd]` each: a LayerNorm of the layer's input,
+    /// which `q_b` then reads.
+    pub q_norm: Option<(&'a Arc<[f32]>, &'a Arc<[f32]>)>,
+    /// `indexer.ssmax`, on the queries.
+    pub gain: Option<GainMetal<'a>>,
     pub k: MulMmSgLaunch<'a>,
     /// `[dim]` each.
     pub k_norm: &'a Arc<[f32]>,
@@ -120,7 +127,11 @@ impl IndexerMetal<'_> {
             && b.kept > 0
             && b.dim > 0
             && self.q_b.rows == b.heads * b.dim
-            && cols_of(&self.q_b) == q_lora
+            && cols_of(&self.q_b) == if self.q_norm.is_some() { d } else { q_lora }
+            && self
+                .q_norm
+                .is_none_or(|(w, b)| w.len() == d && b.len() == d)
+            && self.gain.is_none_or(|g| g.fits(b.heads))
             && of(&self.proj, b.heads)
             && of(&self.k, b.dim)
             && self.k_norm_bias.len() == b.dim
@@ -133,6 +144,20 @@ impl IndexerMetal<'_> {
     }
 }
 
+/// `attn_q_a` and its norm: the query latent.
+pub struct QueryLatentMetal<'a> {
+    pub a: MulMmSgLaunch<'a>,
+    pub norm: &'a Arc<[f32]>,
+}
+
+/// What makes a layer's rows.
+pub struct RowMakerMetal<'a> {
+    pub kv_a: MulMmSgLaunch<'a>,
+    pub kv_a_norm: &'a Arc<[f32]>,
+    /// `attn_k_norm`, of a row's rotated channels before they are.
+    pub rope_norm: Option<&'a Arc<[f32]>>,
+}
+
 /// Latent attention: one row a position, K whole and V in its first
 /// channels, the normed latent.
 pub struct LatentMetal<'a> {
@@ -141,18 +166,24 @@ pub struct LatentMetal<'a> {
     pub k_head_dim: usize,
     /// What the scores are multiplied by besides: YaRN's magnitude squared.
     pub score_gain: f32,
-    pub q_a: MulMmSgLaunch<'a>,
-    pub q_a_norm: &'a Arc<[f32]>,
-    pub q_b: MulMmSgLaunch<'a>,
-    pub kv_a: MulMmSgLaunch<'a>,
-    pub kv_a_norm: &'a Arc<[f32]>,
+    /// `None` makes the queries of the layer's input.
+    pub q_a: Option<QueryLatentMetal<'a>>,
+    /// `attn_q_b`, or `attn_q` without a query latent.
+    pub q: MulMmSgLaunch<'a>,
+    /// `attn_ssmax`, on the queries as they meet the rows.
+    pub gain: Option<GainMetal<'a>>,
+    /// The latent's width. A row has no blank channels where the host's has
+    /// (`LatentShape::blank`): a zero adds nothing to a score.
+    pub latent: usize,
+    /// `None` where [`Self::rows_from`] names a layer.
+    pub rows: Option<RowMakerMetal<'a>>,
+    /// The earlier layer whose rows this one reads.
+    pub rows_from: Option<usize>,
     pub k_b: HeadsMetal<'a>,
     pub v_b: HeadsMetal<'a>,
     pub wo: MulMmSgLaunch<'a>,
     /// `None` rotates nothing, and the row is the latent alone.
     pub turn: Option<TurnMetal<'a>>,
-    /// `attn_k_norm`, of a row's rotated channels before they are.
-    pub rope_norm: Option<&'a Arc<[f32]>>,
     /// `attn_gate`: a sigmoid a head on its answer.
     pub gate: Option<MulMmSgLaunch<'a>>,
     /// The positions a token reads where no indexer chooses them.
@@ -165,30 +196,34 @@ pub struct LatentMetal<'a> {
 const MAX_ROW: usize = 4096;
 
 impl LatentMetal<'_> {
-    fn latent(&self) -> usize {
-        self.kv_a_norm.len()
-    }
-
     fn n_rot(&self) -> usize {
         self.turn.map_or(0, |t| t.n_rot)
     }
 
     /// A cached row's width.
     fn row(&self) -> usize {
-        self.latent() + self.n_rot()
+        self.latent + self.n_rot()
     }
 
     fn fits(&self, d: usize) -> bool {
-        let (nh, q_lora, latent) = (self.n_head, self.q_a_norm.len(), self.latent());
-        self.q_a.rows == q_lora
-            && cols_of(&self.q_a) == d
-            && self.q_b.rows == nh * self.k_head_dim
-            && cols_of(&self.q_b) == q_lora
-            && self.kv_a.rows == self.row()
-            && cols_of(&self.kv_a) == d
+        let (nh, latent) = (self.n_head, self.latent);
+        let q_lora = self.q_a.as_ref().map_or(d, |q| q.norm.len());
+        let rows_fit = |r: &RowMakerMetal<'_>| {
+            r.kv_a.rows == self.row()
+                && cols_of(&r.kv_a) == d
+                && r.kv_a_norm.len() == latent
+                && r.rope_norm.is_none_or(|w| w.len() == self.n_rot())
+        };
+        self.q_a
+            .as_ref()
+            .is_none_or(|q| q.a.rows == q_lora && cols_of(&q.a) == d)
+            && self.q.rows == nh * self.k_head_dim
+            && cols_of(&self.q) == q_lora
+            && self.gain.is_none_or(|g| g.fits(nh))
+            && self.rows.is_some() == self.rows_from.is_none()
+            && self.rows.as_ref().is_none_or(rows_fit)
             && self.n_rot() < self.k_head_dim
             && self.turn.is_none_or(|t| t.fits())
-            && self.rope_norm.is_none_or(|w| w.len() == self.n_rot())
             && self.window.is_none_or(|w| w > 0 && self.indexer.is_none())
             && self
                 .gate
@@ -210,6 +245,8 @@ pub(crate) fn check<'m, 'a: 'm>(
 ) -> Result<(), MetalError> {
     // The choice in force: a layer without an indexer reads the last.
     let (mut chosen, mut heads) = (false, HeadCounts::default());
+    // Each layer's row, where it has some of its own.
+    let mut rows = Vec::new();
     for a in layers {
         let no = |why| Err(MetalError::Unsupported(why));
         if a.row() > MAX_ROW {
@@ -221,6 +258,11 @@ pub(crate) fn check<'m, 'a: 'm>(
         if heads.add(a.n_head).is_none() {
             return no("latent attention layers of more than two head counts");
         }
+        let read = a.rows_from.map(|from| rows.get(from).copied().flatten());
+        if read.is_some_and(|width| width != Some(a.row())) {
+            return no("a layer that reads the rows of one that has none, or others");
+        }
+        rows.push(a.rows.as_ref().map(|_| a.row()));
         chosen |= a.indexer.is_some();
         if !chosen && a.window.is_none() {
             return no("a layer that shares an indexer before there is one");
@@ -261,7 +303,8 @@ struct IndexStore {
 
 /// One layer's history on the device.
 pub(crate) struct LatentStore {
-    rows: RowStore,
+    /// On a layer with rows of its own.
+    rows: Option<RowStore>,
     index: Option<IndexStore>,
 }
 
@@ -283,7 +326,10 @@ impl LatentStore {
             })
         });
         Ok(Self {
-            rows: half(a.row(), FIRST_CAPACITY)?,
+            rows: match a.rows {
+                None => None,
+                Some(_) => Some(half(a.row(), FIRST_CAPACITY)?),
+            },
             index: index.transpose()?,
         })
     }
@@ -295,7 +341,9 @@ impl LatentStore {
         total: usize,
         held: usize,
     ) -> Result<(), MetalError> {
-        self.rows.reserve(device, total, held)?;
+        if let Some(rows) = &mut self.rows {
+            rows.reserve(device, total, held)?;
+        }
         let Some(ix) = &mut self.index else {
             return Ok(());
         };
@@ -351,7 +399,11 @@ mod slot {
     pub const RAW_ROPE: usize = 26;
     pub const ROPE: usize = 27;
     pub const GATE: usize = 28;
-    pub const COUNT: usize = 29;
+    /// The layer's input as an indexer's queries read it, and the logarithm
+    /// of each token's position plus one.
+    pub const INDEX_IN: usize = 29;
+    pub const LOG_POS: usize = 30;
+    pub const COUNT: usize = 31;
 }
 
 /// The latent layers of one batch: `n` tokens after `start`.
@@ -376,11 +428,17 @@ impl LatentPass {
         rms_eps: f32,
     ) -> Result<Self, MetalError> {
         let (mut lens, mut heads) = ([1; slot::COUNT], HeadCounts::default());
+        let mut log_position = None;
         for a in layers {
+            let index_gain = a.indexer.as_ref().and_then(|ix| ix.gain);
+            log_position = log_position.or(a.gain.or(index_gain).map(|g| g.log_position));
             let at = heads.add(a.n_head).ok_or(MetalError::Unsupported(
                 "layers that did not pass the check",
             ))?;
             raise_lens(&mut lens, a, slot::HEADS[at], n, start);
+        }
+        if log_position.is_some() {
+            raise(&mut lens, slot::LOG_POS, n);
         }
         let pass = Self {
             sc: Scratch::take(device, &lens).ok_or(MetalError::BufferAllocFailed)?,
@@ -392,6 +450,11 @@ impl LatentPass {
         };
         for (at, &heads) in heads.0.iter().enumerate().filter(|(_, &h)| h > 0) {
             pass.head_slots(at).write(n, heads);
+        }
+        if let Some(log) = log_position {
+            let logs: Vec<f32> = (start..start + n).map(log).collect();
+            let written = pass.sc.write(slot::LOG_POS, &logs);
+            written.ok_or(MetalError::CommandFailed)?;
         }
         Ok(pass)
     }
@@ -492,16 +555,35 @@ impl LatentPass {
         encode_copy_cols(enc.span("mla_copy")?, dev, at(from), at(to), cols, rows)
     }
 
-    /// The heads' queries, and the slot they are in.
-    fn queries(&self, enc: &mut Enc, dev: &Dev, a: &LatentMetal<'_>) -> Result<usize, MetalError> {
-        use slot::{ABSORBED, HEAD_Q, Q, QR, STILL};
-        let (qr, head_q) = (self.buf(QR), self.buf(HEAD_Q));
-        encode_gemm(enc.span("mla_project")?, dev, &a.q_b, qr, head_q, self.n)?;
+    /// Slot `x`, `[n][heads][dim]`, by its heads' gains.
+    fn gain(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        gain: GainMetal<'_>,
+        x: usize,
+        dim: usize,
+    ) -> Result<(), MetalError> {
+        let (x, logs) = (At::of(self.buf(x)), At::of(self.buf(slot::LOG_POS)));
+        encode_head_gain(enc.span("mla_gain")?, dev, x, logs, gain, dim, self.n)
+    }
+
+    /// The heads' queries, made of `qr`, and the slot they are in.
+    fn queries(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        a: &LatentMetal<'_>,
+        qr: &Buffer,
+    ) -> Result<usize, MetalError> {
+        use slot::{ABSORBED, HEAD_Q, Q, STILL};
+        let head_q = self.buf(HEAD_Q);
+        encode_gemm(enc.span("mla_project")?, dev, &a.q, qr, head_q, self.n)?;
         let Some(t) = a.turn else {
             self.by_head(enc, dev, &a.k_b, [HEAD_Q, ABSORBED])?;
             return Ok(ABSORBED);
         };
-        let (rows, head, latent) = (self.n * a.n_head, a.k_head_dim, a.latent());
+        let (rows, head, latent) = (self.n * a.n_head, a.k_head_dim, a.latent);
         let still = head - t.n_rot;
         self.copy(
             enc,
@@ -519,27 +601,29 @@ impl LatentPass {
         Ok(Q)
     }
 
-    /// The rows of the batch's positions, and the slot they are in.
+    /// The rows of the batch's positions, by `make`, and the slot they are
+    /// in.
     fn rows(
         &self,
         enc: &mut Enc,
         dev: &Dev,
         a: &LatentMetal<'_>,
+        make: &RowMakerMetal<'_>,
         x: &Buffer,
     ) -> Result<usize, MetalError> {
         use slot::{LATENT, LOW, RAW, RAW_ROPE, ROPE, ROW};
         let low = self.buf(LOW);
-        encode_gemm(enc.span("mla_project")?, dev, &a.kv_a, x, low, self.n)?;
+        encode_gemm(enc.span("mla_project")?, dev, &make.kv_a, x, low, self.n)?;
         let Some(t) = a.turn else {
-            self.norm(enc, dev, [LOW, LATENT], a.kv_a_norm)?;
+            self.norm(enc, dev, [LOW, LATENT], make.kv_a_norm)?;
             return Ok(LATENT);
         };
-        let (n, latent, w) = (self.n, a.latent(), a.row());
+        let (n, latent, w) = (self.n, a.latent, a.row());
         self.copy(enc, dev, [(LOW, 0, w), (RAW, 0, latent)], latent, n)?;
-        self.norm(enc, dev, [RAW, LATENT], a.kv_a_norm)?;
+        self.norm(enc, dev, [RAW, LATENT], make.kv_a_norm)?;
         self.copy(enc, dev, [(LATENT, 0, latent), (ROW, 0, w)], latent, n)?;
         let (rot, tail) = (t.n_rot, (ROW, latent, w));
-        match a.rope_norm {
+        match make.rope_norm {
             None => self.copy(enc, dev, [(LOW, latent, w), tail], rot, n)?,
             Some(gamma) => {
                 self.copy(enc, dev, [(LOW, latent, w), (RAW_ROPE, 0, rot)], rot, n)?;
@@ -552,32 +636,54 @@ impl LatentPass {
     }
 
     /// One layer: `x`, `[n][n_embd]`, through `a` into `out`, its rows
-    /// added to `store`.
+    /// added to `store`. `source` is the store of the layer that
+    /// `a.rows_from` names, or `store` itself.
     pub(crate) fn encode(
         &mut self,
         enc: &mut Enc,
         dev: &Dev,
         a: &LatentMetal<'_>,
-        store: &LatentStore,
+        [store, source]: [&LatentStore; 2],
         x: &Buffer,
         out: &Buffer,
     ) -> Result<(), MetalError> {
         let n = self.n;
-        let low = self.buf(slot::LOW);
-        encode_gemm(enc.span("mla_project")?, dev, &a.q_a, x, low, n)?;
-        self.norm(enc, dev, [slot::LOW, slot::QR], a.q_a_norm)?;
-        let q = self.queries(enc, dev, a)?;
-        let rows = self.rows(enc, dev, a, x)?;
+        let other = MetalError::Unsupported("a state made for another model");
+        let has_latent = a.q_a.is_some();
+        if let Some(latent) = &a.q_a {
+            let low = self.buf(slot::LOW);
+            encode_gemm(enc.span("mla_project")?, dev, &latent.a, x, low, n)?;
+            self.norm(enc, dev, [slot::LOW, slot::QR], latent.norm)?;
+        }
+        let q = {
+            let qr = if has_latent { self.buf(slot::QR) } else { x };
+            self.queries(enc, dev, a, qr)?
+        };
+        if let Some(gain) = a.gain {
+            self.gain(enc, dev, gain, q, a.row())?;
+        }
+        if let Some(make) = &a.rows {
+            let Some(held) = &store.rows else {
+                return Err(other);
+            };
+            let rows = self.rows(enc, dev, a, make, x)?;
+            let encoder = enc.span("mla_store")?;
+            store_rows(encoder, dev, self.buf(rows), held, self.start, n)?;
+        }
+        let Some(held) = &source.rows else {
+            return Err(other);
+        };
         if let Some(ix) = &a.indexer {
             let Some(keys) = &store.index else {
-                return Err(MetalError::Unsupported("a state made for another model"));
+                return Err(other);
             };
-            self.chosen = self.index(enc, dev, ix, keys, x)?.then(|| ix.blocks());
+            self.chosen = self
+                .index(enc, dev, ix, keys, x, has_latent)?
+                .then(|| ix.blocks());
         }
 
-        let (w, latent) = (a.row(), a.latent());
+        let (w, latent) = (a.row(), a.latent);
         let encoder = enc.span("mla_attend")?;
-        store_rows(encoder, dev, self.buf(rows), &store.rows, self.start, n)?;
         // The kernel divides by the root of a row's width, the graph by
         // that of `key_length_mla`.
         let scale = (w as f32 / a.k_head_dim as f32).sqrt() * a.score_gain;
@@ -599,8 +705,8 @@ impl LatentPass {
             encoder,
             dev,
             self.buf(q),
-            &store.rows.buf,
-            &store.rows.buf,
+            &held.buf,
+            &held.buf,
             self.buf(slot::ATTENDED),
             a.n_head as u32,
             1,
@@ -662,6 +768,7 @@ impl LatentPass {
         ix: &IndexerMetal<'_>,
         store: &IndexStore,
         x: &Buffer,
+        has_latent: bool,
     ) -> Result<bool, MetalError> {
         let (n, start, b) = (self.n, self.start, ix.blocks());
         let buf = |i: usize| self.buf(i);
@@ -714,7 +821,26 @@ impl LatentPass {
             return Ok(false);
         }
         let (query, weights) = (buf(slot::QUERY), buf(slot::WEIGHTS));
-        encode_gemm(encoder, dev, &ix.q_b, buf(slot::QR), query, n)?;
+        let from = match ix.q_norm {
+            Some((w, bias)) => {
+                let normed = buf(slot::INDEX_IN);
+                let d = w.len();
+                let (w, bias) = (
+                    resident_f32_shared(dev, w)?,
+                    resident_f32_shared(dev, bias)?,
+                );
+                let (w, bias) = (Some(&*w.buffer), Some(&*bias.buffer));
+                let eps = ix.k_norm_eps;
+                crate::vision::encode_layer_norm_rows(encoder, dev, x, normed, w, bias, d, n, eps)?;
+                normed
+            }
+            None if has_latent => buf(slot::QR),
+            None => x,
+        };
+        encode_gemm(encoder, dev, &ix.q_b, from, query, n)?;
+        if let Some(gain) = ix.gain {
+            self.gain(enc, dev, gain, slot::QUERY, b.dim)?;
+        }
         self.as_scored(enc, dev, ix, slot::QUERY, b.heads)?;
         let encoder = enc.span("mla_index")?;
         encode_gemm(encoder, dev, &ix.proj, x, weights, n)?;
@@ -745,26 +871,27 @@ fn raise_lens(
     n: usize,
     start: usize,
 ) {
-    let (heads, latent, w) = (a.n_head, a.latent(), a.row());
+    let (heads, latent, w) = (a.n_head, a.latent, a.row());
+    let q_lora = a.q_a.as_ref().map_or(0, |q| q.a.rows);
     let mut rows = |slots: &[usize], width: usize| {
         slots.iter().for_each(|&s| raise(lens, s, n * width));
     };
-    rows(&[slot::LOW], w.max(a.q_a.rows));
-    rows(&[slot::QR], a.q_a.rows);
-    rows(&[slot::HEAD_Q], a.q_b.rows);
+    rows(&[slot::LOW], w.max(q_lora));
+    rows(&[slot::QR], q_lora);
+    rows(&[slot::HEAD_Q], a.q.rows);
     rows(&[slot::LATENT], latent);
     rows(&[slot::ABSORBED], heads * latent);
     rows(&[slot::ATTENDED], heads * w);
     if a.turn.is_some() {
         rows(&[slot::RAW], latent);
         rows(&[slot::ROW], w);
-        rows(&[slot::STILL], a.q_b.rows);
+        rows(&[slot::STILL], a.q.rows);
         rows(&[slot::Q], heads * w);
         rows(&[slot::READ], heads * latent);
     }
     rows(&[slot::HEAD_V], heads * a.v_b.rows);
     rows(&[ids, lists], heads);
-    if a.rope_norm.is_some() {
+    if a.rows.as_ref().is_some_and(|r| r.rope_norm.is_some()) {
         rows(&[slot::RAW_ROPE, slot::ROPE], a.n_rot());
     }
     if a.gate.is_some() {
@@ -782,6 +909,9 @@ fn raise_lens(
     }
     if finished > b.kept {
         raise(lens, slot::QUERY, n * b.heads * b.dim);
+        if let Some((w, _)) = ix.q_norm {
+            raise(lens, slot::INDEX_IN, n * w.len());
+        }
         raise(lens, slot::WEIGHTS, n * b.heads);
         raise(lens, slot::SCORES, n * score_stride(finished));
         raise(lens, slot::KEPT, n * b.kept);

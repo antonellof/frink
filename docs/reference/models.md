@@ -136,7 +136,7 @@ The BERT family needs a WordPiece tokenizer. Others stop with an error.
 
 | Models | Why |
 |---|---|
-| GLM-5.2, DeepSeek V3.2, dots3-note (text) | They run on test files only; no published file has been tried |
+| GLM-5.2, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
 | Kimi K3, Kimi K3.1 | Not finished |
 | MiniMax M3 | Need parts Frink does not have yet |
 | Gemma 3n, MiniCPM 3, RWKV, T5 | The same |

@@ -133,9 +133,7 @@ pub fn load_attn(
             Some(q_lora) => r.mat("attn_q_b", &[q_lora, nh * k_head])?,
             None => r.mat("attn_q", &[d, nh * k_head])?,
         },
-        gain: ssmax
-            .then(|| head_gain(&r, "attn_ssmax", nh))
-            .transpose()?,
+        gain: ssmax.then(|| head_gain(&r, "attn_ssmax", nh)).transpose()?,
         rows: shape.rows_from.is_none().then(rows).transpose()?,
         k_b: by_head("attn_k_b", [k_head - n_rot, kv_lora, nh])?,
         v_b: by_head("attn_v_b", [kv_lora, v_head, nh])?,
@@ -171,7 +169,10 @@ fn load_indexer(r: &Reader<'_>, of: &AttnDims, ix: &IndexDims) -> Result<Indexer
     Ok(Indexer {
         heads: ix.heads,
         kept: ix.kept,
-        q_b: r.mat("indexer.attn_q_b", &[of.q_lora.unwrap_or(d), ix.heads * dim])?,
+        q_b: r.mat(
+            "indexer.attn_q_b",
+            &[of.q_lora.unwrap_or(d), ix.heads * dim],
+        )?,
         q_norm: of.ssmax.then(q_norm).transpose()?,
         gain: of
             .ssmax

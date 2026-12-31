@@ -261,11 +261,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "mistral-large4",
-        "an MLA with a DSA lightning indexer (src/models/mistral-large4.cpp:25-33,239-305, \
-         `glm-dsa`'s family), a per-head `s * log(pos + 1) + b` scale on Q (`:190-199,345`), \
-         learned RoPE frequencies shared across layers (`:90`), NoPE layers by \
-         `rope_pattern` and cross-layer KV sharing (`:36-42`). frink's DSA lives in \
-         `mla_dsa`, which has none of the rest",
+        "runs on frink_models::mla_dsa (latent attention with an indexer), not on \
+         the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "metis16",

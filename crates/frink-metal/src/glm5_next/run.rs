@@ -196,7 +196,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
                 (MixerMetal::Latent(a), LayerDevice::Latent(store)) => {
                     let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
                     run.latents
-                        .encode(&mut run.enc, &run.device, a, store, x, out)?;
+                        .encode(&mut run.enc, &run.device, a, [store, store], x, out)?;
                 }
                 _ => return Err(MetalError::Unsupported("a state made for another model")),
             }

@@ -88,8 +88,8 @@ fn every_form_of_its_own_is_visible() {
         }),
         ("the indexer's gain", |e| {
             let layers = e.weights.layers.iter_mut();
-            let mut indexers = layers.filter_map(|l| l.attn.indexer.as_mut());
-            indexers.by_ref().for_each(|ix| ix.gain = None)
+            let indexers = layers.filter_map(|l| l.attn.indexer.as_mut());
+            indexers.for_each(|ix| ix.gain = None)
         }),
         ("the indexer's norm of its input", |e| {
             let layers = e.weights.layers.iter_mut();
