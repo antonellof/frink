@@ -117,25 +117,13 @@ fn expected_backend(device: OffloadDevice) -> Backend {
 }
 
 /// Every backend switch one child gets, from [`offload::switches_for`]
-/// so it cannot drift from `-dev`. `metal_attn` is the parent's
-/// `FRINK_METAL_ATTN`: where the table leaves that switch to the user
-/// (the Metal candidate), a pre-set value is an ablation and holds,
-/// and unset means on, as `-ngl 99` has it. `FRINK_METAL` alone turns
-/// on only the Metal matvecs, so a Metal candidate without the
-/// attention block would check a graph nobody runs.
-pub(crate) fn child_env(
-    device: OffloadDevice,
-    metal_attn: Option<&str>,
-) -> Vec<(&'static str, String)> {
+/// so it cannot drift from `-dev`. One the table leaves to the user is
+/// left out, and the child inherits it: `FRINK_METAL_ATTN=0` in the shell
+/// is an ablation of the Metal candidate, and unset is on.
+pub(crate) fn child_env(device: OffloadDevice) -> Vec<(&'static str, &'static str)> {
     offload::switches_for(device)
         .into_iter()
-        .filter_map(|(name, value)| match value {
-            Some(v) => Some((name, v.to_string())),
-            None if name == "FRINK_METAL_ATTN" => {
-                Some((name, metal_attn.unwrap_or("1").to_string()))
-            }
-            None => None,
-        })
+        .filter_map(|(name, value)| value.map(|v| (name, v)))
         .collect()
 }
 
@@ -265,8 +253,7 @@ fn child_tokens(
     if args.allow_multiple_instances {
         cmd.env("FRINK_ALLOW_MULTIPLE_INSTANCES", "1");
     }
-    let metal_attn = std::env::var("FRINK_METAL_ATTN").ok();
-    cmd.envs(child_env(device, metal_attn.as_deref()));
+    cmd.envs(child_env(device));
     let out = cmd
         .output()
         .with_context(|| format!("spawning verify child for {device}"))?;
@@ -358,17 +345,15 @@ fn emit_tokens(
 mod tests {
     use super::*;
 
-    fn get<'a>(env: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
-        env.iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.as_str())
+    fn get(env: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
+        env.iter().find(|(n, _)| *n == name).map(|&(_, v)| v)
     }
 
     /// The bug: the reference inherited the shell's `FRINK_VULKAN`, so a
     /// `FRINK_VULKAN=1` shell checked Vulkan against Vulkan.
     #[test]
     fn the_reference_child_turns_every_gpu_off() {
-        let env = child_env(OffloadDevice::Cpu, Some("1"));
+        let env = child_env(OffloadDevice::Cpu);
         for name in offload::SWITCHES {
             assert_eq!(get(&env, name), Some("0"), "{name}");
         }
@@ -384,7 +369,7 @@ mod tests {
             (OffloadDevice::Rocm, "FRINK_CUDA"),
             (OffloadDevice::Vulkan, "FRINK_VULKAN"),
         ] {
-            let env = child_env(device, None);
+            let env = child_env(device);
             for gpu in ["FRINK_METAL", "FRINK_CUDA", "FRINK_VULKAN"] {
                 let want = if gpu == own { "1" } else { "0" };
                 assert_eq!(get(&env, gpu), Some(want), "{device} {gpu}");
@@ -392,27 +377,13 @@ mod tests {
         }
     }
 
+    /// Written, it would undo the shell's `FRINK_METAL_ATTN=0`. Off the
+    /// Metal path it is off, whatever the shell said.
     #[test]
-    fn metal_attention_defaults_on_and_honours_an_ablation() {
-        assert_eq!(
-            get(&child_env(OffloadDevice::Metal, None), "FRINK_METAL_ATTN"),
-            Some("1")
-        );
-        assert_eq!(
-            get(
-                &child_env(OffloadDevice::Metal, Some("0")),
-                "FRINK_METAL_ATTN"
-            ),
-            Some("0")
-        );
-        // Off the Metal path it is off, whatever the shell said.
-        assert_eq!(
-            get(
-                &child_env(OffloadDevice::Vulkan, Some("1")),
-                "FRINK_METAL_ATTN"
-            ),
-            Some("0")
-        );
+    fn metal_attention_is_the_users_on_metal_and_off_elsewhere() {
+        let attn = |device| get(&child_env(device), "FRINK_METAL_ATTN");
+        assert_eq!(attn(OffloadDevice::Metal), None);
+        assert_eq!(attn(OffloadDevice::Vulkan), Some("0"));
     }
 
     #[test]

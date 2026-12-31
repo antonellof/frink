@@ -61,7 +61,7 @@ default.
 | Variable | Purpose |
 |---|---|
 | `FRINK_METAL` | `1` / `0` / `auto`, Metal offload |
-| `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. `-dev` / `-ngl` set it to `1` on Metal unless already set (so `FRINK_METAL_ATTN=0 -ngl 99` is the unfused Metal path); `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
+| `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. On wherever Metal is, in every command, unless set to `0`: the unfused Metal path, where Gemma 4 and layers with a sliding window attend on the host in decode steps and the other layers still attend on the GPU, one launch each; `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
 | `FRINK_CTK` | K cache type, what `-ctk` / `--ctk` sets (`--ctk` wins), `f16` when unset. K only, as llama.cpp's `-ctk`: it used to set V too, and V is now `FRINK_CTV`. Values per backend under [`--ctk` and `--ctv` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench`, `frink-server` and the reference dumper (`tools/llama_logits.c`) read it too |
 | `FRINK_ROPE_SCALING`, `FRINK_ROPE_FREQ_BASE`, `FRINK_ROPE_FREQ_SCALE`, `FRINK_YARN_ORIG_CTX`, `FRINK_YARN_EXT_FACTOR`, `FRINK_YARN_ATTN_FACTOR`, `FRINK_YARN_BETA_SLOW`, `FRINK_YARN_BETA_FAST` | `frink run`'s `--rope-scaling`, `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx` and `--yarn-*` for `frink parity`, read by its logits comparison and by the reference dumper (`tools/llama_logits.c`) so both sides run one context ([`frink parity`](CLI.md#the-logit-half)). `frink run` reads the flags, not these |
 | `FRINK_CTV` | V cache type, what `-ctv` / `--ctv` sets (`--ctv` wins), `f16` when unset, read by the same programs as `FRINK_CTK`. On `frink-server`, `LLAMA_ARG_CACHE_TYPE_V` is `--ctv` as `LLAMA_ARG_CACHE_TYPE_K` is `--ctk` |
@@ -441,7 +441,7 @@ How state that moves backwards is handled:
 - **Context shift** is refused before any of this matters.
 
 It turns itself off under `FRINK_METAL_ATTN` (on by default on Metal;
-`FRINK_METAL_ATTN=0` attends on the host and evicts as the CPU does),
+`FRINK_METAL_ATTN=0` attends for a windowed layer on the host and evicts as the CPU does),
 and on a draft model's decoder.
 
 The KV pool (`FRINK_KV_POOL_BLOCKS`) holds the same evicting caches,
