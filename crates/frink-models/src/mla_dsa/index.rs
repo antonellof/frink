@@ -18,7 +18,7 @@ use super::HeadRope;
 use crate::models::deepseek4::compress::gated_sum;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::inkling2::graph::f32_mul_mat;
-use crate::pooled_index::{Choice, PooledIndex};
+use crate::pooled_index::{Choice, Own, PooledIndex};
 
 /// What makes one key of the positions of a block.
 pub struct BlockPool {
@@ -186,7 +186,8 @@ impl Indexer {
             _ => unreachable!("new_keys builds each indexer's own kind"),
         };
         let kept = self.kept;
-        let choice = Choice { block, kept };
+        let own = Own::Scored;
+        let choice = Choice { block, kept, own };
         let width = self.heads * self.dim();
         let queries = choice.is_cut(start + n).then(|| {
             let scale = 1.0 / (width as f32).sqrt();

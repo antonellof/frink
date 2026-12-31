@@ -16,7 +16,7 @@ use frink_core::weight_matrix::WeightMatrix;
 use super::placed::Span;
 use super::{Qwen4expHparams, Rope};
 use crate::models::deepseek4::graph::mul_mat;
-use crate::pooled_index::{Choice, PooledIndex};
+use crate::pooled_index::{Choice, Own, PooledIndex};
 
 /// One layer's `indexer.*`.
 pub struct Indexer {
@@ -70,6 +70,7 @@ impl Indexer {
         let choice = Choice {
             block: self.block,
             kept: hp.index_blocks,
+            own: Own::Scored,
         };
         let raw = mul_mat(&self.wk, x, n);
         cache.push(self.block, &raw, dim, start, |members, first| {
