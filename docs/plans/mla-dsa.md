@@ -240,17 +240,17 @@ resident, and a run with it set says so.
 
 | Golden | Cache | CPU | Metal |
 |---|---|---|---|
-| `kimi_linear`, 6 and 230 tokens | f32, no flash attention | 2.4e-5, 2.9e-5 | |
-| `kimi_linear_open`, 6 and 230 tokens | f32, no flash attention | 2.1e-5, 3.3e-5 | |
-| `kimi_linear`, 6 and 230 tokens | f16, flash attention | 3.6e-4, 3.8e-4 | 5.2e-4, 6.7e-4 |
-| `kimi_linear_open`, 6 and 230 tokens | f16, flash attention | 4.7e-4, 4.3e-4 | 6.4e-4, 7.7e-4 |
+| `kimi_linear`, 6 and 230 tokens | f32, no flash attention | 5.2e-5, 3.0e-5 | |
+| `kimi_linear_open`, 6 and 230 tokens | f32, no flash attention | 3.3e-5, 5.2e-5 | |
+| `kimi_linear`, 6 and 230 tokens | f16, flash attention | 3.9e-4, 4.7e-4 | 5.2e-4, 6.7e-4 |
+| `kimi_linear_open`, 6 and 230 tokens | f16, flash attention | 4.0e-4, 6.7e-4 | 6.4e-4, 7.7e-4 |
 | `kimi_linear`, 20 tokens in one batch | f16, flash attention | | 5.8e-3 with tensor units, 4.6e-3 without |
 | `kimi_linear_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.2e-3 |
-| `kimi_k3`, 6 and 230 tokens | f32, no flash attention | 4.3e-5, 1.1e-4 | |
-| `kimi_k3_open`, 6 and 230 tokens | f32, no flash attention | 3.8e-4, 1.4e-3 | |
-| `kimi_k3_flat`, 6 and 230 tokens | f32, no flash attention | 5.5e-5, 8.8e-5 | |
-| `kimi_k3`, 6 and 230 tokens | f16, flash attention | 1.9e-3, 5.5e-3 | 4.6e-3, 6.4e-3 |
-| `kimi_k3_open`, 6 and 230 tokens on the CPU, 12 and 30 on Metal | f16, flash attention | 8.9e-4, 6.6e-3 | 3.7e-4, 9.9e-4 |
+| `kimi_k3`, 6 and 230 tokens | f32, no flash attention | 9.7e-5, 1.1e-4 | |
+| `kimi_k3_open`, 6 and 230 tokens | f32, no flash attention | 4.8e-4, 1.2e-3 | |
+| `kimi_k3_flat`, 6 and 230 tokens | f32, no flash attention | 5.4e-5, 4.8e-5 | |
+| `kimi_k3`, 6 and 230 tokens | f16, flash attention | 2.4e-3, 6.7e-3 | 4.6e-3, 6.4e-3 |
+| `kimi_k3_open`, 6 and 230 tokens on the CPU, 12 and 30 on Metal | f16, flash attention | 7.9e-3, 6.1e-3 | 3.7e-4, 9.9e-4 |
 | `kimi_k3_flat`, 6 and 230 tokens | f16, flash attention | | 4.5e-3, 2.3e-3 |
 | `kimi_k3`, 12 tokens in one batch | f16, flash attention | | 2.3e-2 with tensor units, 2.2e-2 without |
 | `kimi_k3`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 8.1e-3 |
