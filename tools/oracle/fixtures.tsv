@@ -529,6 +529,18 @@ starcoder_tiny                           match                        make_gpt2_
 step35_mtp_tiny                          match                        make_step35_fixture.py OUT --mtp
 step35_noclamp_tiny                      match                        make_step35_fixture.py OUT --no-clamp
 step35_tiny                              match                        make_step35_fixture.py OUT
+t5_tiny                                  match                        make_t5_fixture.py OUT
+t5_gated_tiny                            match                        make_t5_fixture.py OUT --gated
+t5_q8_tiny                               match                        make_t5_fixture.py OUT --q8
+t5_no_start_tiny                         both-fail                    make_t5_fixture.py OUT --no-start  # refusal evidence: nothing starts the decoder, and libllama cannot decode token -1
+t5_deep_decoder_tiny                     both-fail                    make_t5_fixture.py OUT --deep-decoder  # refusal evidence: libllama's cache has a layer for each of the encoder's, and its context fails
+t5encoder_mean_tiny                      refused                      make_t5_fixture.py OUT --encoder
+t5encoder_cls_tiny                       refused                      make_t5_fixture.py OUT --encoder-cls
+t5encoder_last_tiny                      refused                      make_t5_fixture.py OUT --encoder-last
+t5encoder_none_tiny                      refused                      make_t5_fixture.py OUT --encoder-none
+t5encoder_both_ways_tiny                 refused                      make_t5_fixture.py OUT --encoder-both-ways
+t5encoder_gated_tiny                     refused                      make_t5_fixture.py OUT --encoder-gated
+t5encoder_q8_tiny                        refused                      make_t5_fixture.py OUT --encoder-q8
 talkie_nogains_tiny                      match                        make_talkie_fixture.py OUT --no-gains
 talkie_tiny                              match                        make_talkie_fixture.py OUT
 unigram-bytes-test-vocab                 both-fail                    make_unigram_bytes_fixture.py crates/frink-models/tests/fixtures/unigram-test-vocab.gguf OUT  # a vocab-only tokenizer fixture with the 256 BYTE entries, held by the Unigram tokenizer unit tests
