@@ -130,6 +130,11 @@ pub trait BackendCaps {
     /// probe is ungated.
     const GEMM_FALLBACK: &'static str;
 
+    /// The narrowest plain float matrix whose batches this backend
+    /// multiplies in a GEMM of its own (`plain_metal`), or `None` where
+    /// the host multiplies them all.
+    const PLAIN_GEMM_MIN_COLS: Option<usize> = None;
+
     /// Which quant kinds have a **matvec** kernel (the decode path), as
     /// the kernel name the backend's own launch-meta table is keyed by,
     /// or `None` for a kind with no kernel.
@@ -354,6 +359,7 @@ impl BackendCaps for Metal {
     /// `apply_gpu_batch` re-reads the whole weight matrix once per
     /// position, on the GPU. Still Metal, still the 13.7x shape.
     const GEMM_FALLBACK: &'static str = "Metal N x matvec batch";
+    const PLAIN_GEMM_MIN_COLS: Option<usize> = Some(32);
 
     /// As the kernel name [`frink_metal::gpu::matvec_launch_meta`]
     /// resolves.

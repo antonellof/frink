@@ -49,6 +49,7 @@ mod attended;
 mod calibration;
 mod decode;
 mod dump;
+mod failure;
 mod layers;
 mod metrics;
 mod quant;

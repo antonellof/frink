@@ -41,7 +41,27 @@ fn greedy(
     plain
 }
 
+/// `tokens` in batches of eight, past which Metal's GEMM rounds to half
+/// (`qwen4exp_metal.rs`): libllama's rounds are its CPU's.
+fn rows_by_eight(
+    sequence: &mut dyn VerifySequence,
+    tokens: &[usize],
+    taps: &[usize],
+) -> TargetRows {
+    let batches = tokens.chunks(8).map(|t| sequence.verify(t, taps).unwrap());
+    let rows = batches.reduce(|mut all, rows| {
+        all.logits.extend(rows.logits);
+        all.features.extend(rows.features);
+        all
+    });
+    rows.expect("a batch")
+}
+
 impl Target for Decoder {
+    fn rows(&self, tokens: &[usize], taps: &[usize]) -> TargetRows {
+        self.sequence(|s| rows_by_eight(s, tokens, taps))
+    }
+
     fn sequence<R>(&self, f: impl FnOnce(&mut dyn VerifySequence) -> R) -> R {
         f(&mut DecoderSequence::new(self, &mut graph_caches(self)))
     }
@@ -56,17 +76,8 @@ impl Target for Decoder {
 }
 
 impl Target for Qwen4expEngine {
-    /// In batches of eight, past which Metal's GEMM rounds to half
-    /// (`qwen4exp_metal.rs`).
     fn rows(&self, tokens: &[usize], taps: &[usize]) -> TargetRows {
-        let mut sequence = Qwen4expSequence::new(self);
-        let batches = tokens.chunks(8).map(|t| sequence.verify(t, taps).unwrap());
-        let rows = batches.reduce(|mut all, rows| {
-            all.logits.extend(rows.logits);
-            all.features.extend(rows.features);
-            all
-        });
-        rows.expect("a batch")
+        self.sequence(|s| rows_by_eight(s, tokens, taps))
     }
 
     fn sequence<R>(&self, f: impl FnOnce(&mut dyn VerifySequence) -> R) -> R {

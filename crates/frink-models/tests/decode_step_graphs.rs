@@ -682,7 +682,7 @@ fn metal_short_prompts_match_the_row_body() {
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
-    metal::short_prompts();
+    short_prompts::run();
 }
 
 /// The CPU child of a device gate: when this process was spawned for
@@ -728,6 +728,10 @@ fn cpu_child() -> bool {
 #[cfg(any(feature = "metal", feature = "vulkan"))]
 #[path = "decode_step_graphs/device_gate.rs"]
 mod device_gate;
+
+#[cfg(feature = "metal")]
+#[path = "decode_step_graphs/short_prompts.rs"]
+mod short_prompts;
 
 /// The Vulkan decode gate: every graph fixture, 32 greedy steps on
 /// Vulkan against the CPU child and against llama.cpp's decode goldens,
@@ -811,23 +815,8 @@ mod metal {
     /// plane uploads), so one runs at a time.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn alone() -> std::sync::MutexGuard<'static, ()> {
+    pub fn alone() -> std::sync::MutexGuard<'static, ()> {
         ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// How far a short batch's logits may be from the row body's. All but
-    /// Q4_1's are within 3.4e-5 on an M5 Max, and Q4_1's reach 1.1e-3;
-    /// the half-staged GEMM is 3.9e-3 to 3.4e-2 out at 17 tokens.
-    ///
-    /// Q4_K has its own bound, for a difference ggml-metal has too: its
-    /// batched dequant rounds the high nibbles' `d / 16` to half and its
-    /// matvec does not, which on this fixture's small scales is 1.5e-2.
-    /// The kernel itself is held to 1e-6 in `frink_metal::few_row`.
-    fn short_prompt_tol(name: &str) -> f32 {
-        match name {
-            "llama_q4k" => 2e-2,
-            _ => 2e-3,
-        }
     }
 
     /// [`prefill_then_row`], with the resident f32 cache's `(hits,
@@ -861,50 +850,6 @@ mod metal {
             .skip(2)
             .find(|(_, (_, up))| *up > 0)
             .map(|(i, (_, up))| format!("decode token {} uploaded {up} f32 planes", i + 1))
-    }
-
-    /// Every prompt length on both sides of each edge of ggml-metal's
-    /// few-row rule (#902), as one batch against the same tokens fed one
-    /// at a time. Both sides keep the same f16 KV, so what is left is the
-    /// matmul: the few-row kernels and the matvec are f32, and the GEMM,
-    /// from 17 rows, rounds both operands to half.
-    pub fn short_prompts() {
-        let _alone = alone();
-        if frink_metal::gpu::probe().is_none() {
-            eprintln!("skip: no Metal GPU detected");
-            return;
-        }
-        common::pin_backend(common::Backend::Metal);
-        frink_models::set_metal_greedy_argmax(false);
-        let mut bad = Vec::new();
-        for name in common::graph_fixture_names()
-            .into_iter()
-            .filter(|n| n.starts_with("llama_q"))
-        {
-            let d = common::load_graph_fixture(&name);
-            for n in [2, 3, 4, 5, 8, 9, 15, 16, 17] {
-                let prompt: Vec<usize> = (0..n).map(|i| 3 + (i * 7919 + 13) % 41).collect();
-                let mut kv = d.config.new_kv_caches();
-                let before = frink_metal::metal_encode_stats().dispatches;
-                let batch = d.forward_batch_last(&prompt, 0, &mut kv);
-                assert!(frink_metal::metal_encode_stats().dispatches > before);
-                let mut kv = d.config.new_kv_caches();
-                let mut row = Vec::new();
-                for (pos, &tok) in prompt.iter().enumerate() {
-                    row = d.forward_token(tok, pos, &mut kv);
-                }
-                let worst = batch
-                    .iter()
-                    .zip(&row)
-                    .map(|(a, b)| (a - b).abs())
-                    .fold(0f32, common::nan_max);
-                eprintln!("metal-short {name:>12} {n:>2} tokens: {worst:.2e}");
-                if n <= frink_metal::few_row::ROWS_MAX && worst > short_prompt_tol(&name) {
-                    bad.push(format!("{name} at {n} tokens: {worst:.2e}"));
-                }
-            }
-        }
-        assert!(bad.is_empty(), "{bad:?}");
     }
 
     pub fn run() {

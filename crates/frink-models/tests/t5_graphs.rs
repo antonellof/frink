@@ -13,7 +13,7 @@
 mod common;
 use common::engine_golden::{assert_engine_matches_golden, long_prompt};
 use common::t5::try_load;
-use common::{graph_fixture_path, worst_vs, GELU_STEP_TOL, GRAPH_PROMPT};
+use common::{graph_fixture_path, pin_backend, worst_vs, Backend, GELU_STEP_TOL, GRAPH_PROMPT};
 use frink_models::decoder::StepFailed;
 use frink_models::encoder::EncodeError;
 use frink_models::pooling::PoolingType;
@@ -346,6 +346,7 @@ fn a_decoder_without_a_prompt_is_a_named_error() {
 }
 
 fn embedder(name: &str) -> EmbeddingModel {
+    pin_backend(Backend::Cpu);
     EmbeddingModel::from_gguf_path(graph_fixture_path(name))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }

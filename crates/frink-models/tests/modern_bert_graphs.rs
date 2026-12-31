@@ -10,7 +10,7 @@
 //! how the files differ.
 
 mod common;
-use common::{graph_fixture_path, worst_vs, GELU_STEP_TOL};
+use common::{graph_fixture_path, pin_backend, worst_vs, Backend, GELU_STEP_TOL};
 use frink_models::pooling::PoolingType;
 use frink_models::EmbeddingModel;
 
@@ -269,6 +269,7 @@ const RANK_GOLDEN: [f32; 1] = [0.9150526];
 const RANK_CLS_GOLDEN: [f32; 1] = [0.46447718];
 
 fn load(name: &str) -> EmbeddingModel {
+    pin_backend(Backend::Cpu);
     EmbeddingModel::from_gguf_path(graph_fixture_path(name))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }

@@ -168,10 +168,7 @@ pub(super) fn reference_logits(
     if !out.status.success() {
         anyhow::bail!(
             "reference dumper failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .last()
-                .unwrap_or("(no stderr)")
+            super::failure::reason(&out.stderr)
         );
     }
     let bytes = std::fs::read(&out_path)

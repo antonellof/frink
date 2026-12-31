@@ -369,3 +369,36 @@ pub fn f32_mul_mm_sg_launch(
         scale: None,
     })
 }
+
+/// `[batch, rows]` of a plain matrix through [`f32_mul_mm_sg_launch`]'s
+/// GEMM, in a command buffer of its own, or `None` where ggml-metal's rule
+/// ([`crate::few_row::mat_path`]) names another kernel. Those multiply in
+/// f32, so the caller's host product is the same one. The weights stay
+/// resident from the first launch on.
+pub fn launch_plain_gemm(
+    weights: &[f32],
+    rows: usize,
+    cols: usize,
+    bf16: bool,
+    x_batch: &[f32],
+    batch: usize,
+) -> Result<Option<Vec<f32>>, MetalError> {
+    let Some(l) = f32_mul_mm_sg_launch(weights, rows, cols, bf16) else {
+        return Ok(None);
+    };
+    if crate::few_row::mat_path(&l, 0, batch) != crate::few_row::MatPath::Gemm {
+        return Ok(None);
+    }
+    launch_k_quant_mul_mm_sg(
+        l.weights,
+        x_batch,
+        l.rows,
+        l.row_bytes,
+        batch,
+        l.fn_name,
+        l.block_bytes,
+        l.block_elems,
+        None,
+    )
+    .map(Some)
+}

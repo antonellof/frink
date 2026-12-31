@@ -1,0 +1,32 @@
+Leaves the ops named in HOST_OPS to ggml's CPU while the rest runs on Metal: how far libllama
+is from its own Metal when it is split as frink splits an encoder (encoder_plain_metal.rs, #1181).
+Apply in a COPY of the pin's sources, never the oracle's: patch -p1 < host_ops.patch
+Then, with tools/llama_logits.c built against it, beside the same command without the two switches:
+  LLAMA_LOGITS_NGL=99 HOST_OPS=DYN,GELU,RELU,NORM,RMS_NORM,SOFT_MAX,ADD,MUL LLAMA_LOGITS_FLASH_ATTN=1 \
+      llama_logits --embed FILE.gguf TEXT
+T5 has no flash attention: leave LLAMA_LOGITS_FLASH_ATTN out. GGML_METAL_TENSOR_DISABLE=1 on both
+sides is a GPU without tensor units. Ops go by ggml_op_name and ggml_unary_op_name.
+
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1647,7 +1647,20 @@
+     }
+ }
+ 
++// HOST_OPS="GELU,NORM,DYN": the ops named there are refused, so the CPU backend runs them.
++// DYN is a MUL_MAT of two computed tensors, such as an attention's K by Q.
++static bool host_op(const struct ggml_tensor * op) {
++    const char * ops = getenv("HOST_OPS");
++    if (!ops) { return false; }
++    const char * name = op->op == GGML_OP_UNARY ? ggml_unary_op_name(ggml_get_unary_op(op)) : ggml_op_name(op->op);
++    char list[512], key[72];
++    snprintf(list, sizeof(list), ",%s,", ops);
++    snprintf(key, sizeof(key), ",%s,", name);
++    return strstr(list, key) || (strstr(list, ",DYN,") && op->op == GGML_OP_MUL_MAT && op->src[0]->op != GGML_OP_NONE);
++}
++
+ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_tensor * op) {
++    if (host_op(op)) { return false; }
+     const bool has_simdgroup_mm        = dev->props.has_simdgroup_mm;
+     const bool has_simdgroup_reduction = dev->props.has_simdgroup_reduction;
+     const bool has_bfloat              = dev->props.has_bfloat;

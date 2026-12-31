@@ -9,7 +9,7 @@
 //! `scripts/make_gemma_embedding2_fixture.py` says how the files differ.
 
 mod common;
-use common::{graph_fixture_path, worst_vs, GELU_STEP_TOL};
+use common::{graph_fixture_path, pin_backend, worst_vs, Backend, GELU_STEP_TOL};
 use frink_models::embedding_model::{is_embedding_arch, EmbedError};
 use frink_models::pooling::PoolingType;
 use frink_models::EmbeddingModel;
@@ -112,6 +112,7 @@ const LONG_GOLDEN: [f32; 20] = [
 ];
 
 fn load(name: &str) -> EmbeddingModel {
+    pin_backend(Backend::Cpu);
     EmbeddingModel::from_gguf_path(graph_fixture_path(name))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
