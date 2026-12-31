@@ -164,6 +164,18 @@ fn argmax(v: &[f32]) -> usize {
         .0
 }
 
+/// One token on the host. Unscoped, a Metal build ran the reference's own
+/// matvecs on the device it is the reference for.
+fn host_step(
+    e: &Gemma4Engine,
+    token: usize,
+    pos: usize,
+    state: &mut Gemma4DecodeState,
+) -> Vec<f32> {
+    let _host = frink_core::weight_matrix::HostScope::new();
+    e.forward_token_host(token, pos, state)
+}
+
 /// `|a - b| / |a|` over the whole vector.
 fn rel_err(want: &[f32], got: &[f32]) -> f32 {
     assert_eq!(want.len(), got.len());
@@ -251,7 +263,7 @@ fn metal_decode_matches_the_host_body_across_the_window() {
     let toks = tokens(3 * WINDOW);
     let (mut host, mut dev) = (e.new_state(), e.new_state());
     for (pos, &t) in toks.iter().enumerate() {
-        let want = e.forward_token_host(t, pos, &mut host);
+        let want = host_step(&e, t, pos, &mut host);
         let got = e
             .decode_on_metal(t, pos, &mut dev)
             .expect("the fixture is Metal-eligible");
@@ -276,14 +288,14 @@ fn metal_prefill_matches_the_host_body() {
     let mut host = e.new_state();
     let mut want = Vec::new();
     for (pos, &t) in short.iter().enumerate() {
-        want = e.forward_token_host(t, pos, &mut host);
+        want = host_step(&e, t, pos, &mut host);
     }
     let mut dev = e.new_state();
     let (done, got) = e.prefill_on_metal(&short, 0, &mut dev);
     assert_eq!(done, short.len(), "batched in one chunk");
     assert_close("prefill inside the window", &want, &got);
     // ...and decoding on from it reads the KV the prefill wrote.
-    let next = e.forward_token_host(5, short.len(), &mut host);
+    let next = host_step(&e, 5, short.len(), &mut host);
     let got = e.decode_on_metal(5, short.len(), &mut dev).expect("decode");
     assert_close("decode after prefill", &next, &got);
 
@@ -293,7 +305,7 @@ fn metal_prefill_matches_the_host_body() {
     let mut host = e.new_state();
     let mut want = Vec::new();
     for (pos, &t) in long.iter().enumerate() {
-        want = e.forward_token_host(t, pos, &mut host);
+        want = host_step(&e, t, pos, &mut host);
     }
     let mut dev = e.new_state();
     let (done, got) = e.prefill_on_metal(&long, 0, &mut dev);
@@ -311,7 +323,7 @@ fn metal_prefill_matches_the_host_body() {
     assert_close("second batch past the window", &want, &got);
     // ...and decoding on from it reads the right rows.
     let n = long.len();
-    let next = e.forward_token_host(7, n, &mut host);
+    let next = host_step(&e, 7, n, &mut host);
     let got = e.decode_on_metal(7, n, &mut dev).expect("decode");
     assert_close("decode after a windowed prefill", &next, &got);
 }
@@ -327,13 +339,13 @@ fn leaving_metal_hands_the_host_the_device_rows() {
     let (mut host, mut dev) = (e.new_state(), e.new_state());
     let split = WINDOW + 3;
     for (pos, &t) in toks.iter().enumerate().take(split) {
-        e.forward_token_host(t, pos, &mut host);
+        host_step(&e, t, pos, &mut host);
         e.decode_on_metal(t, pos, &mut dev).expect("decode");
     }
     Gemma4Engine::drop_device_kv(&mut dev);
     for (pos, &t) in toks.iter().enumerate().skip(split) {
-        let want = e.forward_token_host(t, pos, &mut host);
-        let got = e.forward_token_host(t, pos, &mut dev);
+        let want = host_step(&e, t, pos, &mut host);
+        let got = host_step(&e, t, pos, &mut dev);
         assert_close(&format!("host after Metal, pos {pos}"), &want, &got);
     }
 }
@@ -405,7 +417,7 @@ fn metal_matches_the_host_body_under_partial_rope() {
     let mut host = e.new_state();
     let mut want = Vec::new();
     for (pos, &t) in toks.iter().enumerate() {
-        want = e.forward_token_host(t, pos, &mut host);
+        want = host_step(&e, t, pos, &mut host);
     }
     let mut dev = e.new_state();
     let (done, got) = e.prefill_on_metal(&toks, 0, &mut dev);
@@ -413,7 +425,7 @@ fn metal_matches_the_host_body_under_partial_rope() {
     assert_close("partial-RoPE prefill", &want, &got);
     for (i, t) in [5usize, 9, 13].into_iter().enumerate() {
         let pos = toks.len() + i;
-        let want = e.forward_token_host(t, pos, &mut host);
+        let want = host_step(&e, t, pos, &mut host);
         let got = e.decode_on_metal(t, pos, &mut dev).expect("decode");
         assert_close(&format!("partial-RoPE decode pos {pos}"), &want, &got);
     }
