@@ -12,12 +12,22 @@ fn fixture(name: &str) -> String {
 
 /// What it said on stdout, or why it failed, and all of stderr.
 fn run(model: &str, draft: &[&str], prompt: &str) -> (Result<String, ()>, String) {
+    run_on(&["-dev", "none"], model, draft, prompt)
+}
+
+fn run_on(
+    device: &[&str],
+    model: &str,
+    draft: &[&str],
+    prompt: &str,
+) -> (Result<String, ()>, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_frink"));
     for switch in frink_models::offload::SWITCHES {
         cmd.env_remove(switch);
     }
     let out = cmd
-        .args(["--allow-multiple-instances", "-dev", "none", "--no-cnv"])
+        .args(["--allow-multiple-instances", "--no-cnv"])
+        .args(device)
         .args(["-m", &fixture(model), "-p", prompt])
         .args(["-n", "32", "--temp", "0", "--ignore-eos"])
         .args(draft)
@@ -112,4 +122,25 @@ fn what_does_not_draft_for_a_qwen4_is_refused_by_name() {
         let (text, stderr) = run("qwen4exp_mtp", &draft, "hi");
         assert!(text.is_err() && stderr.contains(why), "{stderr}");
     }
+}
+
+/// A Gemma 4 on Metal is not drafted for, whatever its matrices are stored
+/// as, and the refusal's two ways out are ways out. An F32 file used to be
+/// drafted for: its prompt was not a batch there (#1192).
+#[cfg(feature = "metal")]
+#[test]
+#[ignore = "needs Metal"]
+fn a_gemma4_on_metal_is_not_drafted_for() {
+    let assistant = fixture("gemma4_assistant");
+    let mtp: &[&str] = &["-md", &assistant, "--spec-type", "draft-mtp"];
+    let metal = ["-ngl", "99"];
+    for draft in [mtp, &NGRAM] {
+        let (text, stderr) = run_on(&metal, "gemma4", draft, "hi");
+        let why = "Run it with -ngl 0, or without the draft";
+        assert!(text.is_err() && stderr.contains(why), "{stderr}");
+        let (text, stderr) = run_on(&["-ngl", "0"], "gemma4", draft, "hi");
+        assert!(text.is_ok(), "{stderr}");
+    }
+    let (text, stderr) = run_on(&metal, "gemma4", &[], "hi");
+    assert!(text.is_ok(), "{stderr}");
 }
