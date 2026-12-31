@@ -80,6 +80,7 @@ mod tests {
             "glm-loop",
             "kimi-linear",
             "kimi-k3",
+            "kimi-k31",
             "deepseek32",
             "dots3note",
             "mistral-large4",

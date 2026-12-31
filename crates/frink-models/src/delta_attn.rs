@@ -1,5 +1,5 @@
 //! Kimi's delta attention, as `glm5-next.cpp` (`build_kda_layer`),
-//! `kimi-linear.cpp` and `kimi-k3.cpp` have it: Q, K and V through a causal depthwise
+//! `kimi-linear.cpp`, `kimi-k3.cpp` and `kimi-k31.cpp` have it: Q, K and V through a causal depthwise
 //! convolution each, and the gated delta rule ([`frink_core::gdn`]) with a
 //! decay for every key channel of a head. The output is normed head by head
 //! and gated by a sigmoid.

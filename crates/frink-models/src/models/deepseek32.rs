@@ -14,7 +14,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, Layers};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers};
 use crate::mla_dsa::Pairing;
 use crate::mla_yarn::YarnLogMul;
 
@@ -25,9 +25,11 @@ pub const DEEPSEEK32: Family = Family {
     arch: DEEPSEEK32_ARCH,
     name: "DeepSeek-V3.2",
     source: "deepseek32.cpp",
-    index_pairs: Pairing::Neox,
-    k_norm_eps: Some(1e-6),
-    indexed: true,
+    index: Some(IndexKind {
+        pairs: Pairing::Neox,
+        eps: KeyEps::Fixed(1e-6),
+        hadamard: true,
+    }),
     rotates: true,
     weights_normed: false,
     query_latent: true,

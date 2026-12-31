@@ -12,7 +12,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, Layers, Trunk};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk};
 use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
@@ -22,9 +22,11 @@ pub const GLM_DSA: Family = Family {
     arch: GLM_DSA_ARCH,
     name: "GLM-5.2",
     source: "glm-dsa.cpp",
-    index_pairs: Pairing::Norm,
-    k_norm_eps: Some(0.0),
-    indexed: true,
+    index: Some(IndexKind {
+        pairs: Pairing::Norm,
+        eps: KeyEps::Fixed(0.0),
+        hadamard: true,
+    }),
     rotates: true,
     weights_normed: false,
     query_latent: true,

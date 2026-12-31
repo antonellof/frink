@@ -1,6 +1,6 @@
 //! The header of a model whose layers are Kimi's delta attention where
 //! `attention.head_count_kv` is 0 and latent attention where it is 1
-//! (`kimi-linear.cpp`, `kimi-k3.cpp`).
+//! (`kimi-linear.cpp`, `kimi-k3.cpp`, `kimi-k31.cpp`).
 
 use frink_gguf::TensorSource;
 

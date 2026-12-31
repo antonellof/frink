@@ -452,6 +452,23 @@ fixtures/decode_steps/kimi_k3_flat_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 
 fixtures/decode_steps/kimi_k3_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_tiny.gguf 13 47 32 45 33 22 39 43 8 12 29 6
 fixtures/decode_steps/kimi_k3_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_tiny.gguf 13 47 32 45 33 22 39 43 8 12 29 6
 fixtures/decode_steps/kimi_k3_mxfp4_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_mxfp4_tiny.gguf 9 15 19 28 24 27
+# In the Metal rows of kimi_linear, kimi_k3 and kimi_k31 libllama ran all but the
+# lookup of the tokens' embeddings on MTL0, attention and indexer included
+# (GGML_SCHED_DEBUG=2).
+fixtures/decode_steps/kimi_k31.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_k31_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_k31_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_k31_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_k31_shared.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_shared_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_k31_shared_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_k31_shared_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_k31_shared_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_shared_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_k31_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_k31_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_k31_shared_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_k31_shared_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_k31_mxfp4.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_mxfp4_tiny.gguf 44 38 14 37 16 16
+fixtures/decode_steps/kimi_k31_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_k31_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/kimi_k31_tiny.gguf @APERIODIC_9
+fixtures/decode_steps/kimi_k31_shared_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_shared_tiny.gguf 44 14 42 45 14 17
+fixtures/decode_steps/kimi_k31_shared_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/kimi_k31_shared_tiny.gguf @APERIODIC_9
+fixtures/decode_steps/kimi_k31_mxfp4_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k31_mxfp4_tiny.gguf 44 38 14 37 16 16
 fixtures/decode_steps/deepseek41.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek41_tiny.gguf @GRAPH
 fixtures/decode_steps/deepseek41_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG
 fixtures/decode_steps/deepseek41_long_by_one.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG
