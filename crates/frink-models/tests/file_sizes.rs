@@ -16,7 +16,6 @@ const LIMIT: usize = 1000;
 const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-cli/src/main.rs",
     "crates/frink-cli/src/run/args.rs",
-    "crates/frink-core/src/cache.rs",
     "crates/frink-core/src/expert_cache.rs",
     "crates/frink-core/src/weight_matrix.rs",
     "crates/frink-core/src/weight_matrix/gpu_backend.rs",

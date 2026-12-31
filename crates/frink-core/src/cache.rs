@@ -677,6 +677,33 @@ impl KvCache {
         self.v.view()
     }
 
+    /// The K and V rows beside the CUDA mirror a launch fills from them.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    #[allow(clippy::type_complexity)]
+    pub fn rows_and_cuda_mirror(
+        &mut self,
+    ) -> (
+        KvRows<'_>,
+        KvRows<'_>,
+        &mut Option<frink_cuda::prefill::CudaKvMirror>,
+    ) {
+        self.assert_rows_are_real();
+        (self.k.view(), self.v.view(), &mut self.cuda_attn)
+    }
+
+    /// The K and V buffers beside the Vulkan mirror kept in step with them.
+    #[cfg(feature = "vulkan")]
+    pub fn bufs_and_vulkan_mirror(
+        &mut self,
+    ) -> (
+        &KvBuf,
+        &KvBuf,
+        &mut Option<crate::vulkan_kv::VulkanKvMirror>,
+    ) {
+        self.assert_rows_are_real();
+        (&self.k, &self.v, &mut self.vulkan_attn)
+    }
+
     /// Elements the K and V buffers hold, placeholders included.
     pub fn stored_elems(&self) -> (usize, usize) {
         (self.k.len(), self.v.len())

@@ -11,6 +11,8 @@
 //! both sides and is what a caller wants.
 
 use super::{KvCache, KvPoolExhausted};
+#[cfg(doc)]
+use crate::kv_swa::KvWindow;
 
 /// What a caller does instead, for every refusal here.
 const INSTEAD: &str = "Roll back with `Decoder::truncate_kv`, which cuts the device's rows too, \
@@ -26,6 +28,12 @@ impl KvCache {
             self.device_from = Some(self.rows());
         }
         self.advance_len(n)
+    }
+
+    /// The first row that only a device holds, `None` when every row is
+    /// real here.
+    pub fn device_rows_from(&self) -> Option<usize> {
+        self.device_from
     }
 
     /// Panics, by name, when a host row is a placeholder.

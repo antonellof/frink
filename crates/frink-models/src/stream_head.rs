@@ -63,6 +63,15 @@ pub trait StreamHead {
     fn logits(&self, row: &[f32]) -> Option<Vec<f32>>;
 }
 
+/// A head whose KV a second sequence can go on from.
+///
+/// Not `H::Kv: Clone`: a cache's clone copies its host rows, which are
+/// placeholders after a fused Metal prefill, and the copy drafted after a
+/// prompt of zeros.
+pub trait ForkHead: StreamHead + Clone {
+    fn fork_kv(&self, kv: &mut Self::Kv) -> Self::Kv;
+}
+
 /// The two rows of one position the target has decoded.
 #[derive(Clone)]
 struct Followed {
@@ -72,8 +81,8 @@ struct Followed {
     head: Vec<f32>,
 }
 
-/// One sequence's draft state over a head.
-#[derive(Clone)]
+/// One sequence's draft state over a head. No `Clone`:
+/// [`HeadDrafter::fork`] copies it.
 pub struct HeadDrafter<H: StreamHead> {
     head: H,
     kv: H::Kv,
@@ -105,6 +114,23 @@ impl<H: StreamHead> HeadDrafter<H> {
 
     pub fn n_max(&self) -> usize {
         self.n_max
+    }
+
+    /// A drafter that goes on from where this one is: how `n` completions
+    /// of one prompt each get one that has seen it.
+    pub fn fork(&mut self) -> Self
+    where
+        H: ForkHead,
+    {
+        HeadDrafter {
+            kv: self.head.fork_kv(&mut self.kv),
+            head: self.head.clone(),
+            len: self.len,
+            rows: self.rows.clone(),
+            lost: self.lost,
+            n_max: self.n_max,
+            p_min: self.p_min,
+        }
     }
 
     /// The target took back everything from position `len` on.

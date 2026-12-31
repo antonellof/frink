@@ -53,27 +53,26 @@ fn turns(answer: &mut dyn FnMut(&str) -> (String, usize)) -> Vec<(String, usize)
 #[ignore = "needs an Apple Metal GPU"]
 fn a_kept_prefix_answers_as_a_cold_cache() {
     let decoder = metal_decoder();
-    let mut run =
-        |prompt: &str, paged: Option<&PagedKvConfig>, kept: Option<&Mutex<PrefixCache>>| {
-            let mut out = String::new();
-            let (_, _, _, usage) = generate(
-                &decoder,
-                &ServerTokenizer::Byte,
-                &StopTokens::default(),
-                None,
-                prompt,
-                &greedy_params(24),
-                None,
-                paged,
-                kept,
-                None,
-                None,
-                |_, s| out.push_str(s),
-            )
-            .expect("generates");
-            assert_eq!(out.len(), 24, "a reply is not one byte a token");
-            (out, usage.cached_tokens.unwrap_or(0))
-        };
+    let run = |prompt: &str, paged: Option<&PagedKvConfig>, kept: Option<&Mutex<PrefixCache>>| {
+        let mut out = String::new();
+        let (_, _, _, usage) = generate(
+            &decoder,
+            &ServerTokenizer::Byte,
+            &StopTokens::default(),
+            None,
+            prompt,
+            &greedy_params(24),
+            None,
+            paged,
+            kept,
+            None,
+            None,
+            |_, s| out.push_str(s),
+        )
+        .expect("generates");
+        assert_eq!(out.len(), 24, "a reply is not one byte a token");
+        (out, usage.cached_tokens.unwrap_or(0))
+    };
     let cold = turns(&mut |p| run(p, None, None));
 
     let kept = Mutex::new(PrefixCache::new(8));

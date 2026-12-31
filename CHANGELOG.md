@@ -57,7 +57,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   after decode steps (a second turn). The batch now goes on from the device's rows, and
   `Decoder::truncate_kv` cuts among decode steps too. `KvCache::truncate`, a clone's next
   forward, and `k_rows` / `v_rows` panic with the call to use instead when a row is only on
-  the device. `frink run` and the server were not affected (#1163).
+  the device. No answer of `frink run` or the server was affected (#1163).
+- The server's MTP drafting (`--spec-type draft-mtp`) on Metal drafted as if the prompt
+  were zeros: every answer's drafter, or in a batch each one after a request's first, was
+  a copy whose rows had stayed on the device. The answers were right, since the model
+  checks each drafted token, but the drafts were not the head's. `HeadDrafter` and
+  `TappedDrafter` have `fork` in place of `Clone` (#1163).
 - Attention on Metal rounds the query to half where ggml-metal does, before the score's
   scale and after a scale the graph puts on the query, and computes RoPE's angle in
   ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
