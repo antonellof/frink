@@ -119,6 +119,7 @@ pub fn bidirectional_attention(
             visible,
             Score::scaled(scale, None),
             slopes,
+            None,
         );
     }
     let ops = F16Ops::host();

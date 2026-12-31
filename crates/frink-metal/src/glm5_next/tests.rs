@@ -118,7 +118,7 @@ fn streams_are_reduced_mixed_and_averaged() {
         let [xa, ga, oa, qa, ra, ma] = [&xb, &gb, &o, &quarters, &r, &m].map(|b| At::of(b));
         encode_reduce(enc, dev, xa, ga, ra, n, (STREAMS, d), MIX).unwrap();
         encode_reduce(enc, dev, xa, qa, ma, n, (STREAMS, d), 0).unwrap();
-        encode_write(enc, dev, xa, oa, ga, n, (STREAMS, d)).unwrap();
+        encode_write(enc, dev, xa, oa, ga, n, (STREAMS, d), MIX).unwrap();
         got = vec![r, m, xb];
     });
     close(&read(&got[0], n * d), &reduced, 2e-6, "reduced");

@@ -271,7 +271,7 @@ impl BatchExec for Host<'_> {
         let (hp, w) = (&self.engine.hp, &self.engine.weights);
         let last = &self.streams[self.streams.len() - HC_MULT * hp.n_embd..];
         let out = match (&w.hc_head, self.lagged.as_ref().and_then(|pre| pre.last())) {
-            (Some(head), _) => head.reduce(last, hp.hc),
+            (Some(head), _) => head.reduce(last, hp.hc.rms_eps, hp.hc.eps),
             (None, Some(pre)) => collapse(last, pre),
             (None, None) => unreachable!("a file with no `output_hc_*` has lagged gates"),
         };

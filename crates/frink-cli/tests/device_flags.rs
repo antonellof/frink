@@ -154,6 +154,7 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         "bailingmoe3_tiny",
         "raon1_tiny",
         "xing4_0_tiny",
+        "hy_v4_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }

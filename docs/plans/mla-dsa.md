@@ -6,8 +6,8 @@ against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
 `src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp`,
 `src/models/kimi-k31.cpp`, `src/models/bailingmoe3.cpp`,
-`src/models/raon1-mini.cpp`, `src/models/xing4-0.cpp` and `llama-graph.cpp` at the
-pin (`447c7e64`).
+`src/models/raon1-mini.cpp`, `src/models/xing4-0.cpp`, `src/models/hy-v4.cpp` and
+`llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
@@ -27,6 +27,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | Ling 3.0 (`bailingmoe3`, text) | no indexer; delta attention on most layers, each gate one matrix; a rotation, and a sigmoid a head, on the others; limits on the activations, layer by layer ([below](#ling-30); `models/bailingmoe3.rs`) | CPU and Metal |
 | Raon-1 mini (`raon1`) | Kimi K3 without attention over the residual, on several residual streams; a write gate of its own in the delta attention; an epsilon of its own in the latents' norms ([below](#raon-1-mini); `streams.rs`, `models/raon1.rs`) | CPU and Metal |
 | Xing 4.0 (`xing4_0`) | no indexer; a layout like DeepSeek-V3's, YaRN included, on DeepSeek-V4's four residual streams with the mix read the other way round; a softmax router when the file names none ([below](#xing-40); `streams.rs`, `models/xing4_0.rs`) | CPU and Metal |
+| Hy4 (`hy_v4`) | an indexer whose keys and queries rotate their last channels, by an epsilon of the model's; attention sinks; a sigmoid a channel on the answer; streams that never mix, summed at the end by learned weights; a limit on the routed experts' activation, layer by layer ([below](#hy4); `streams.rs`, `models/hy_v4.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -236,6 +237,38 @@ DeepSeek-V4's kernels; so did libllama's.
 
 The chat template is the file's own. llama.cpp has no built-in one by this model's name.
 
+## Hy4
+
+GLM-5.2's attention and choice of positions, on residual streams of another kind.
+
+- **The streams never mix.** Before every block a matrix (`hc_attn_fn`, `hc_ffn_fn`) reads
+  all of a token's streams, divided by their root mean square, and gives a gate to read each
+  one by and a gate to write each one by. The block's answer is added to every stream,
+  times its gate, and no stream reads another. There may be any number of them. The gates
+  to write by are multiplied by `hyper_connection.magnitude`, and both kinds have
+  `hyper_connection.epsilon` added. After the last layer `output_hc_*` gives one gate a
+  stream, and the output norm reads the sum: DeepSeek-V4's head, whose function it is.
+- **The indexer** rotates the last `rope.dimension_count` channels of a head, where the
+  other models rotate the first, takes the model's RMS epsilon for its LayerNorm and has no
+  Walsh-Hadamard rotation. `indexer.types` says which layers have one, and
+  `indexer.top_k` of 0 that none has.
+- **Sinks.** `attn_sinks` is one score a head that takes part in the softmax and gives no
+  value, as in gpt-oss and DeepSeek-V4, whose path it takes on the CPU and on Metal.
+- `swiglu_clamp_exp` limits the routed experts' gate before its SiLU, layer by layer, and
+  0 is no limit. llama.cpp does not read `swiglu_clamp_shexp` for this model,
+  so it does nothing here either.
+
+Refused by name: a first layer without an indexer when others have one, and indexer tensors
+on a layer that `indexer.types` gives none; a rotation as wide as an index head; YaRN,
+since llama.cpp's graph leaves its scale out of the scores; `expert_gating_func` absent or
+0, where llama.cpp aborts; experts whose width differs by layer. The converter does not
+write the MTP block.
+
+On Metal every number runs on the device, as in libllama.
+
+The chat template is the file's own. llama.cpp has no built-in one by this model's name, and
+its detection knows two of Hunyuan's templates by their markers, not this model's.
+
 ## Layers that run twice
 
 GLM-5.4 runs the layers from `loop.start` to `loop.end` twice in a row, with the same
@@ -375,7 +408,7 @@ resident, and a run with it set says so.
 | `kimi_linear_open`, 6 and 230 tokens | f32, no flash attention | 3.3e-5, 5.2e-5 | |
 | `kimi_linear`, 6 and 230 tokens | f16, flash attention | 3.9e-4, 4.7e-4 | 5.2e-4, 6.7e-4 |
 | `kimi_linear_open`, 6 and 230 tokens | f16, flash attention | 4.0e-4, 6.7e-4 | 6.4e-4, 7.7e-4 |
-| `kimi_linear`, 20 tokens in one batch | f16, flash attention | | 5.8e-3 with tensor units, 4.6e-3 without |
+| `kimi_linear`, 20 tokens in one batch | f16, flash attention | | 2.8e-3 with tensor units, 2.6e-3 without |
 | `kimi_linear_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.2e-3 |
 | `kimi_k3`, 6 and 230 tokens | f32, no flash attention | 9.7e-5, 1.1e-4 | |
 | `kimi_k3_open`, 6 and 230 tokens | f32, no flash attention | 4.8e-4, 1.2e-3 | |
@@ -383,7 +416,7 @@ resident, and a run with it set says so.
 | `kimi_k3`, 6 and 230 tokens | f16, flash attention | 2.4e-3, 6.7e-3 | 4.6e-3, 6.4e-3 |
 | `kimi_k3_open`, 6 and 230 tokens on the CPU, 12 and 30 on Metal | f16, flash attention | 7.9e-3, 6.1e-3 | 3.7e-4, 9.9e-4 |
 | `kimi_k3_flat`, 6 and 230 tokens | f16, flash attention | | 4.5e-3, 2.3e-3 |
-| `kimi_k3`, 12 tokens in one batch | f16, flash attention | | 2.3e-2 with tensor units, 2.2e-2 without |
+| `kimi_k3`, 12 tokens in one batch | f16, flash attention | | 7.3e-3 with tensor units, 3.7e-3 without |
 | `kimi_k3`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 8.1e-3 |
 | `kimi_k3_mxfp4`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 5.2e-3 |
 | `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 1.2e-4, 1.3e-4 | |
@@ -396,7 +429,7 @@ resident, and a run with it set says so.
 | `bailingmoe3_open`, 6 and 230 tokens | f32, no flash attention | 5.5e-5, 8.7e-5 | |
 | `bailingmoe3`, 6 and 230 tokens | f16, flash attention | 2.0e-4, 5.8e-3 | 4.2e-3, 1.7e-3 |
 | `bailingmoe3_open`, 6 and 230 tokens on the CPU, 6 and 30 on Metal | f16, flash attention | 2.6e-4, 1.0e-3 | 4.7e-4, 6.7e-3 |
-| `bailingmoe3`, 20 tokens in one batch | f16, flash attention | | 2.0e-2 with tensor units, 1.4e-2 without |
+| `bailingmoe3`, 20 tokens in one batch | f16, flash attention | | 3.1e-3 with tensor units, 6.0e-3 without |
 | `bailingmoe3` and `_open`, 230 and 30 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.7e-3, 6.9e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 7.8e-3 |
 | `bailingmoe3_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.6e-3 |
@@ -404,8 +437,8 @@ resident, and a run with it set says so.
 | `raon1_open`, 6 and 230 tokens | f32, no flash attention | 4.4e-5, 3.8e-5 | |
 | `raon1`, 6 and 230 tokens | f16, flash attention | 9.0e-4, 1.3e-3 | 2.0e-3, 5.3e-3 |
 | `raon1_open`, 6 and 230 tokens | f16, flash attention | 2.8e-3, 3.0e-3 | 4.0e-3, 4.6e-3 |
-| `raon1`, 20 tokens in one batch | f16, flash attention | | 1.4e-2 with tensor units, 1.3e-2 without |
-| `raon1_open`, 20 tokens in one batch | f16, flash attention | | 2.2e-2 with tensor units, 5.3e-3 without |
+| `raon1`, 20 tokens in one batch | f16, flash attention | | 1.2e-2 with tensor units, 1.3e-2 without |
+| `raon1_open`, 20 tokens in one batch | f16, flash attention | | 9.0e-3 with tensor units, 5.3e-3 without |
 | `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 1.8e-3, 4.8e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.3e-2 |
 | `raon1_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.5e-3 |
@@ -413,16 +446,34 @@ resident, and a run with it set says so.
 | `xing4_0_tied`, 6 and 230 tokens | f32, no flash attention | 1.5e-4, 1.9e-4 | |
 | `xing4_0`, 6 and 230 tokens | f16, flash attention | 3.3e-3, 1.8e-3 | 1.6e-3, 5.2e-3 |
 | `xing4_0_tied`, 6 and 230 tokens | f16, flash attention | 1.3e-3, 2.7e-3 | 3.7e-3, 8.8e-3 |
-| `xing4_0`, 20 tokens in one batch | f16, flash attention | | 3.6e-2 with tensor units, 7.3e-3 without |
-| `xing4_0_tied`, 20 tokens in one batch | f16, flash attention | | 3.6e-2 with tensor units, 6.7e-3 without |
+| `xing4_0`, 20 tokens in one batch | f16, flash attention | | 1.5e-2 with tensor units, 7.3e-3 without |
+| `xing4_0_tied`, 20 tokens in one batch | f16, flash attention | | 1.1e-2 with tensor units, 6.7e-3 without |
 | `xing4_0` and `_tied`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.0e-3, 7.0e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.7e-2 |
 | `xing4_0_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 7.9e-3 |
+| `hy_v4`, 6 and 230 tokens | f32, no flash attention | 1.9e-5, 3.4e-5 | |
+| `hy_v4_full`, 6 and 230 tokens | f32, no flash attention | 1.8e-5, 4.9e-5 | |
+| `hy_v4`, 6 and 230 tokens | f16, flash attention | 5.2e-4, 6.6e-4 | 3.8e-3, 1.0e-2 |
+| `hy_v4_full`, 6 and 230 tokens | f16, flash attention | 3.7e-5, 1.9e-3 | 4.8e-3, 7.1e-3 |
+| `hy_v4`, 20 tokens in one batch | f16, flash attention | | 4.4e-3 with tensor units, 2.8e-3 without |
+| `hy_v4_full`, 20 tokens in one batch | f16, flash attention | | 1.3e-2 with tensor units, 9.3e-3 without |
+| `hy_v4` and `_full`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.3e-3, 4.5e-3 |
+| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 4.9e-3 |
+| `hy_v4_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.1e-3 |
+
+**A matrix a head in a wide batch.** `attn_k_b` and `attn_v_b` go through the routed
+experts' Metal kernel here (`frink_metal::by_head`), and through the plain one in
+ggml-metal. With tensor units those round differently: the experts' takes the activations
+as half, the plain one as they are and with relaxed precision. Frink had the experts'
+rounding for both until Hy4's file showed it (1.4e-1 at one step, 4.4e-3 since; Xing 4.0
+went from 3.6e-2 to 1.5e-2). The
+product by head has kernel entries of its own now, made from the plain product's, and a
+test holds the two to the same bits.
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU.
 libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) on the Kimis'
-files, and by up to 4.0e-4 and 2.0e-2 on Xing's, when the last bit of every weight does,
+files, by up to 4.0e-4 and 2.0e-2 on Xing's, and by up to 1.9e-4 and 1.1e-2 on Hy4's, when the last bit of every weight does,
 which is where the tests' limits come from. Kimi K3's
 files amplify rounding more.
 

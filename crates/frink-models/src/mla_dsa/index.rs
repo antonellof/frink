@@ -54,8 +54,9 @@ pub struct Indexer {
     pub k_norm_eps: f32,
     /// `indexer.proj`, `[heads, n_embd]`: a token's weight of each head.
     pub proj: WeightMatrix,
-    /// The first channels of a key and of a query head.
+    /// On the channels of a key and of a query head from `rope_from` on.
     pub rope: Option<HeadRope>,
+    pub rope_from: usize,
     /// [`hadamard`], which a key and a query head are multiplied by last.
     /// It leaves their product alone and decides how a key rounds in the
     /// cache.
@@ -128,7 +129,7 @@ impl Indexer {
         let dim = self.dim();
         if let Some(rope) = &self.rope {
             for (i, row) in x.chunks_exact_mut(dim).enumerate() {
-                rope.turn(&mut row[..rope.n_rot], start + i / each);
+                rope.turn(&mut row[self.rope_from..][..rope.n_rot], start + i / each);
             }
         }
         match &self.rotation {

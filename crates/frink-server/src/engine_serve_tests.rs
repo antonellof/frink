@@ -285,6 +285,7 @@ async fn a_gguf_of_latent_attention_is_served_with_the_engines_own_tokens() {
         ("bailingmoe3", "Ling 3.0"),
         ("raon1", "Raon-1 mini"),
         ("xing4_0", "Xing 4.0"),
+        ("hy_v4", "Hy4"),
     ] {
         serves_latent_attention(name, family).await;
     }

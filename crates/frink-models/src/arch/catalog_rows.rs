@@ -197,10 +197,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "hy_v4",
-        "`crate::mla_dsa` has its latent attention and indexer, but not its independent \
-         hyper-connections (src/models/hy-v4.cpp:228-300, residual streams that are never \
-         mixed with each other), its attention sinks or an indexer that rotates a key's last \
-         channels",
+        "runs on frink_models::mla_dsa (gated latent attention with sinks and an optional \
+         indexer, over residual streams that never mix), not on the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "glm5-next",

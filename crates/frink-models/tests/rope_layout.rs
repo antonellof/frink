@@ -129,6 +129,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("hunyuan-dense", RopeLayout::Neox),
     ("hunyuan-moe", RopeLayout::Neox),
     ("hy_v3", RopeLayout::Neox),
+    ("hy_v4", RopeLayout::Norm),
     ("internlm2", RopeLayout::Norm),
     ("jais2", RopeLayout::Neox),
     ("jina-bert-v3", RopeLayout::Neox),

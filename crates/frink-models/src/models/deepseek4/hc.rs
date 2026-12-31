@@ -35,7 +35,7 @@ pub struct HcSite {
 /// The output's `output_hc_{fn,base,scale}`: pre gates only.
 pub struct HcHead {
     pub fun: WeightMatrix,
-    /// `[HC_MULT]`.
+    /// A value a stream.
     pub base: Arc<[f32]>,
     pub scale: f32,
 }
@@ -119,9 +119,9 @@ fn sinkhorn(
     comb
 }
 
-/// `fn · rms_norm(streams)` for `n` tokens, the four streams flattened
-/// into one `4 * n_embd` row and normed without a weight.
-fn mixes(fun: &WeightMatrix, streams: &[f32], n: usize, rms_eps: f32) -> Vec<f32> {
+/// `fn · rms_norm(streams)` for `n` tokens, a token's streams flattened
+/// into one row and normed without a weight.
+pub fn mixes(fun: &WeightMatrix, streams: &[f32], n: usize, rms_eps: f32) -> Vec<f32> {
     let width = streams.len() / n;
     let mut flat = streams.to_vec();
     for row in flat.chunks_exact_mut(width) {
@@ -171,22 +171,25 @@ impl HcSite {
 impl HcHead {
     /// `build_hc_head` for one token's streams: the vector the output
     /// norm reads.
-    pub fn reduce(&self, streams: &[f32], p: HcParams) -> Vec<f32> {
-        let m = mixes(&self.fun, streams, 1, p.rms_eps);
-        let pre: [f32; HC_MULT] =
-            std::array::from_fn(|i| sigmoid(m[i] * self.scale + self.base[i]) + p.eps);
+    pub fn reduce(&self, streams: &[f32], rms_eps: f32, eps: f32) -> Vec<f32> {
+        let m = mixes(&self.fun, streams, 1, rms_eps);
+        let gates = m.iter().zip(&*self.base);
+        let pre: Vec<f32> = gates
+            .map(|(m, base)| sigmoid(m * self.scale + base) + eps)
+            .collect();
         collapse(streams, &pre)
     }
 }
 
 /// `build_hc_pre` in front of the output norm, for one token. Upstream's
 /// fused op needs a layer number (`il >= 0`, `:291`), so here its products
-/// and sums are ggml ops of their own.
-pub fn collapse(streams: &[f32], pre: &[f32; HC_MULT]) -> Vec<f32> {
-    let n_embd = streams.len() / HC_MULT;
+/// and sums are ggml ops of their own, as they are everywhere in
+/// `hy-v4.cpp`.
+pub fn collapse(streams: &[f32], pre: &[f32]) -> Vec<f32> {
+    let n_embd = streams.len() / pre.len();
     (0..n_embd)
         .map(|e| {
-            (1..HC_MULT).fold(streams[e] * pre[0], |sum, i| {
+            (1..pre.len()).fold(streams[e] * pre[0], |sum, i| {
                 sum + streams[i * n_embd + e] * pre[i]
             })
         })

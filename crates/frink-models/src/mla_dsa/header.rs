@@ -23,6 +23,16 @@ pub enum KeyEps {
     Fixed(f32),
     /// `attention.layer_norm_epsilon`, required where there is no default.
     Read { default: Option<f32> },
+    /// `attention.layer_norm_rms_epsilon`.
+    Rms,
+}
+
+/// Which channels of an indexer head are rotated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Turned {
+    First,
+    /// With at least one before them, as in an attention head.
+    Last,
 }
 
 /// How an architecture's indexers differ from another's.
@@ -31,9 +41,12 @@ pub struct IndexKind {
     /// How an indexer head pairs the channels it rotates
     /// (`get_rope_params_indexer`). An attention head turns neighbours.
     pub pairs: Pairing,
+    pub turned: Turned,
     pub eps: KeyEps,
     /// Whether keys are cached under a Hadamard rotation (`lid_k_hdmd`).
     pub hadamard: bool,
+    /// Whether a file whose `top_k` is absent or 0 has no indexer.
+    pub optional: bool,
 }
 
 /// What an architecture's header says that another's does not.
@@ -45,8 +58,8 @@ pub struct Family {
     pub name: &'static str,
     /// The file in llama.cpp's `src/models`.
     pub source: &'static str,
-    /// Its indexers, whose keys are then required. `None` where no layer
-    /// has one.
+    /// Its indexers, whose keys are then required unless they are
+    /// `optional`. `None` where no layer has one.
     pub index: Option<IndexKind>,
     /// Whether the last channels of a head and of a row are rotated. Where
     /// not, they meet as they are.
@@ -266,6 +279,7 @@ impl Family {
                 tail_normed: false,
                 gate: None,
                 ssmax: false,
+                sinks: false,
                 shape: LatentShape {
                     n_head,
                     kq_scale: kq_scale(yarn, k_head),
@@ -298,34 +312,53 @@ impl Family {
         dims(yarn.as_ref(), Some(rope))
     }
 
+    /// How `file`'s indexers are, where its layers have any.
+    pub fn indexers(&self, file: &impl TensorSource) -> Option<IndexKind> {
+        let kept = file.metadata_u64(&self.key("attention.indexer.top_k"));
+        let none = kept.unwrap_or(0) == 0;
+        self.index.filter(|kind| !(kind.optional && none))
+    }
+
     /// `attention.indexer.*`, on layers whose heads turn by `rope`.
     fn index_dims(
         &self,
         file: &impl TensorSource,
         kind: IndexKind,
         rope: Option<&HeadRope>,
+        rms_eps: f32,
     ) -> Result<IndexDims, LoadError> {
         let eps = self.key("attention.layer_norm_epsilon");
+        let head_dim = self.count(file, "attention.indexer.key_length")?;
+        let n_rot = rope.map_or(0, |r| r.n_rot);
+        let (fits, rule) = match kind.turned {
+            Turned::First => (n_rot <= head_dim, "n_rot <= the indexer head"),
+            Turned::Last => (n_rot < head_dim, "n_rot < the indexer head"),
+        };
+        if !fits {
+            return Err(self.no(format!(
+                "the rope width is {n_rot} and `attention.indexer.key_length` {head_dim}; \
+                 llama.cpp asserts {rule} ({})",
+                self.source
+            )));
+        }
         let index = IndexDims {
             heads: self.count(file, "attention.indexer.head_count")?,
-            head_dim: self.count(file, "attention.indexer.key_length")?,
+            head_dim,
             kept: self.count(file, "attention.indexer.top_k")?,
             k_norm_eps: match kind.eps {
                 KeyEps::Fixed(eps) => eps,
                 KeyEps::Read { default: None } => req_f32(file, &eps)?,
                 KeyEps::Read { default: Some(d) } => file.metadata_f32(&eps).unwrap_or(d),
+                KeyEps::Rms => rms_eps,
             },
             rope: rope.map(|r| r.paired(kind.pairs)),
+            rope_from: match kind.turned {
+                Turned::First => 0,
+                Turned::Last => head_dim - n_rot,
+            },
             rotated: kind.hadamard,
             block: None,
         };
-        if let Some(rope) = rope.filter(|r| r.n_rot > index.head_dim) {
-            return Err(self.no(format!(
-                "the rope width ({}) exceeds `attention.indexer.key_length` ({}); llama.cpp \
-                 asserts n_rot <= the indexer head ({})",
-                rope.n_rot, index.head_dim, self.source
-            )));
-        }
         match index.unrotatable() {
             Some(why) => Err(self.no(why)),
             None => Ok(index),
@@ -398,8 +431,8 @@ impl Family {
         };
         let heads = self.heads(file, &trunk)?;
         let attn = self.attention(file, n_embd, heads[0], rms_eps)?;
-        let index = match self.index {
-            Some(kind) => Some(self.index_dims(file, kind, attn.shape.rope.as_ref())?),
+        let index = match self.indexers(file) {
+            Some(kind) => Some(self.index_dims(file, kind, attn.shape.rope.as_ref(), rms_eps)?),
             None => None,
         };
         let Layers {

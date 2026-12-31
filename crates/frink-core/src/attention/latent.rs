@@ -17,13 +17,15 @@ pub struct LatentRows {
 }
 
 /// One token's heads `q`, `[n_heads][width]`, over the rows its `mask` cells
-/// leave it (0, or `-inf`), one a row. `[n_heads][value]`.
+/// leave it (0, or `-inf`), one a row, and over its head's sink where there
+/// are `sinks`. `[n_heads][value]`.
 pub fn causal_latent_attention(
     q: &[f32],
     latents: KvRows<'_>,
     of: LatentRows,
     score: Score,
     mask: &[f32],
+    sinks: Option<&[f32]>,
     graph: AttnGraph,
 ) -> Vec<f32> {
     let (n_heads, seen) = (q.len() / of.width, mask.len());
@@ -39,7 +41,7 @@ pub fn causal_latent_attention(
         v_stride: of.width,
     };
     let bias = mask.repeat(n_heads);
-    attend_biased(q, &rows, n_heads, 0..seen, score, &bias, None, graph)
+    attend_biased(q, &rows, n_heads, 0..seen, score, &bias, sinks, graph)
 }
 
 /// [`causal_latent_attention`] for a batch as wide as ggml's tiled kernel
@@ -47,6 +49,7 @@ pub fn causal_latent_attention(
 /// f16 store widened. `held` is a mask row for each of the `n` tokens from
 /// position `start` on: a cell a position up to the last of them, or where
 /// more rows follow those, a cell a row.
+#[allow(clippy::too_many_arguments)]
 pub fn causal_latent_attention_tiled(
     q: &[f32],
     latents: impl FnOnce() -> Vec<f32>,
@@ -54,6 +57,7 @@ pub fn causal_latent_attention_tiled(
     n_heads: usize,
     start: usize,
     score: Score,
+    sinks: Option<&[f32]>,
     held: impl FnOnce() -> Vec<bool>,
 ) -> Option<Vec<f32>> {
     let n = q.len() / (n_heads * of.width);
@@ -70,7 +74,7 @@ pub fn causal_latent_attention_tiled(
     };
     let v = (of.value, of.width);
     Some(tiled(
-        q, &latents, &latents, n_heads, 1, of.width, v, n, visible, score, None,
+        q, &latents, &latents, n_heads, 1, of.width, v, n, visible, score, None, sinks,
     ))
 }
 
@@ -128,7 +132,7 @@ mod tests {
                 None,
                 graph,
             );
-            let got = causal_latent_attention(&q, store.view(), of, score, &mask, graph);
+            let got = causal_latent_attention(&q, store.view(), of, score, &mask, None, graph);
             assert_eq!(got, head(&full), "{graph:?}");
         }
 
@@ -137,7 +141,7 @@ mod tests {
         let held: Vec<bool> = (0..n * seen).map(|i| i % 5 != 2).collect();
         let tiles = |of| {
             let (rows, held) = (|| rows.clone(), || held.clone());
-            causal_latent_attention_tiled(&q, rows, of, heads, start, score, held).unwrap()
+            causal_latent_attention_tiled(&q, rows, of, heads, start, score, None, held).unwrap()
         };
         let whole = LatentRows {
             value: of.width,

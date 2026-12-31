@@ -236,6 +236,9 @@ hy_v3_noqnorm_tiny                       both-fail                    make_hy_v3
 hy_v3_softmax_tiny                       match                        make_hy_v3_fixture.py OUT --softmax
 hy_v3_suffixed_bias_tiny                 both-fail                    make_hy_v3_fixture.py OUT --suffixed-bias  # refusal evidence: hy-v3.cpp:59 creates blk.N.exp_probs_b with no suffix, so the .bias one is a tensor too many
 hy_v3_tiny                               match                        make_hy_v3_fixture.py OUT
+hy_v4_full_tiny                          match                        make_hy_v4_fixture.py OUT --full
+hy_v4_q8_tiny                            match                        make_hy_v4_fixture.py OUT --q8
+hy_v4_tiny                               match                        make_hy_v4_fixture.py OUT
 idefics3_mmproj_f16_tiny                 both-fail                    make_idefics3_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 idefics3_mmproj_tiny                     both-fail                    make_idefics3_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 idefics3_noedge_mmproj_tiny              both-fail                    make_idefics3_mmproj_fixture.py OUT --no-edge  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
