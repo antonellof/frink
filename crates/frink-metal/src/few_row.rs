@@ -59,11 +59,12 @@ pub fn takes_batch(rows: usize) -> bool {
 }
 
 /// Whether a batch of `rows` can be staged as `half`: only where every
-/// matmul over it is the GEMM, whose half tile rounds it in any case. A
-/// GEMM with bfloat tiles has no entry for one
-/// ([`crate::act_plane::ActPlane::new`]).
+/// matmul over it is the GEMM, whose half tile rounds it in any case. The
+/// tensor units' GEMM has no such tile: `kernel_mul_mm`'s tensor arm reads
+/// the activations in place, in f32 (#1192). A GEMM with bfloat tiles has
+/// no entry for half ([`crate::act_plane::ActPlane::new`]).
 pub(crate) fn stages_half(rows: usize) -> bool {
-    rows > ROWS_MAX && !crate::gpu::f32_tiles::on()
+    rows > ROWS_MAX && !crate::gpu::f32_tiles::on() && !crate::gemm_on_tensor_units()
 }
 
 /// The kernel a batch of activation rows takes.

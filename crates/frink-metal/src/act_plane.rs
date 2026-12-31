@@ -40,11 +40,10 @@ impl<'a> ActPlane<'a> {
     /// needs: a shorter batch staged as f32 may reuse the same buffer, and
     /// without `twins` every batch is f32.
     pub(crate) fn halves(rows: usize, width: usize, twins: bool) -> usize {
-        if !twins {
-            return 2 * rows * width;
-        }
-        let halves = rows.max(2 * rows.min(crate::few_row::ROWS_MAX)) * width;
-        crate::gpu::f32_tiles::smem(halves)
+        // The most rows staged as f32, by the rule that stages them.
+        let mut in_f32 = (1..=rows).rev();
+        let in_f32 = in_f32.find(|&n| !(twins && crate::few_row::stages_half(n)));
+        rows.max(2 * in_f32.unwrap_or(0)) * width
     }
 
     pub(crate) fn is_half(&self) -> bool {
