@@ -52,17 +52,9 @@ const NOT_YET: &[(&str, &str)] = &[
     // the architecture through `bert_gguf_loader::ENCODER_ARCHS` and
     // checked against llama.cpp's own pooled embedding
     // (`tests/nomic_bert_graphs.rs`).
-    (
-        "nomic-bert-moe",
-        "a second FFN shape on its MoE layers (moe_every_n_layers)",
-    ),
     // `llama-embed` was HERE until 2026-12-30: llama's layers with no
     // head and no cache are `crate::models::llama_embed`. So were
     // `gemma-embedding` and `gemma-embedding2`.
-    (
-        "modern-bert",
-        "its own graph (local/global alternating attention)",
-    ),
     ("t5encoder", "the T5 encoder stack"),
     (
         "clef",
@@ -156,12 +148,8 @@ pub enum EmbedError {
         served_archs().collect::<Vec<_>>().join(", ")
     )]
     NotAnEmbeddingModel(String),
-    #[error(
-        "{arch:?} carries tokenizer.ggml.model = {model:?}, but a BERT-family encoder is \
-         served with WordPiece (\"bert\") only"
-    )]
-    UnsupportedTokenizer { arch: String, model: String },
-    /// [`GgufTokenizer::from_gguf`]'s refusal, for a decoder's vocabulary.
+    /// [`GgufTokenizer::from_gguf`]'s refusal, for any other vocabulary
+    /// than WordPiece.
     #[error("{0}")]
     TextTokenizer(String),
     #[error(
@@ -193,7 +181,17 @@ pub enum EmbedError {
         arch: String,
         rows: usize,
     },
+    #[error(
+        "the reranker checkpoint {name:?} ({arch}) carries `{RERANK_TEMPLATE}`, a template of \
+         its own for the query and the document, which frink cannot render yet. Without it the \
+         scores would be others than llama-server's (#1149)"
+    )]
+    RerankTemplate { name: String, arch: String },
 }
+
+/// The template llama-server builds a rerank prompt from in place of the
+/// tokens around the pair (`server-common.cpp:2340-2357`).
+const RERANK_TEMPLATE: &str = "tokenizer.chat_template.rerank";
 
 /// The one condition under which a checkpoint that HAS a classification
 /// head still cannot serve `/v1/rerank`: its token-type table has no
@@ -225,8 +223,8 @@ fn refuse_unpairable_reranker(
     None
 }
 
-/// The vocabulary of an embedding model: WordPiece for the BERT family,
-/// a decoder's own otherwise. Neither adds the special tokens around a
+/// The vocabulary of an embedding model: WordPiece, which only the BERT
+/// family has, or one a decoder can have too. Neither adds the special tokens around a
 /// text; [`TextEncoder::wrap_special`] does.
 enum EmbedTokenizer {
     WordPiece(GgufWordPieceTokenizer),
@@ -234,6 +232,15 @@ enum EmbedTokenizer {
 }
 
 impl EmbedTokenizer {
+    fn from_gguf(file: &frink_gguf::ShardedGguf) -> Result<Self, EmbedError> {
+        match frink_gguf::TensorSource::metadata_str(file, "tokenizer.ggml.model") {
+            Some("bert") => Ok(Self::WordPiece(GgufWordPieceTokenizer::from_gguf(file)?)),
+            _ => GgufTokenizer::from_gguf(file)
+                .map(Self::Text)
+                .map_err(|e| EmbedError::TextTokenizer(e.to_string())),
+        }
+    }
+
     fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<u32> {
         match self {
             Self::WordPiece(t) => t.encode(text, specials),
@@ -285,27 +292,16 @@ impl EmbeddingModel {
             .unwrap_or_else(|| arch.clone());
         crate::refuse_flash_attn_off(&arch)
             .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
+        let tokenizer = EmbedTokenizer::from_gguf(&file)?;
         if let Some((_, load)) = DECODER_ARCHS.iter().find(|(a, _)| *a == arch) {
-            let tokenizer = GgufTokenizer::from_gguf(&file)
-                .map_err(|e| EmbedError::TextTokenizer(e.to_string()))?;
             return Ok(Self {
                 encoder: load(&file)?,
-                tokenizer: EmbedTokenizer::Text(tokenizer),
+                tokenizer,
                 rank_head: None,
                 arch,
                 name,
             });
         }
-        let tok_model = frink_gguf::TensorSource::metadata_str(&file, "tokenizer.ggml.model")
-            .unwrap_or_default()
-            .to_string();
-        if tok_model != "bert" {
-            return Err(EmbedError::UnsupportedTokenizer {
-                arch,
-                model: tok_model,
-            });
-        }
-        let tokenizer = GgufWordPieceTokenizer::from_gguf(&file)?;
 
         // ORDER IS LOAD-BEARING. `load_rank_head` MUST run before
         // `load_bert_encoder`, which ends in
@@ -319,15 +315,24 @@ impl EmbeddingModel {
         let rank_head = load_rank_head(&file, &hp.arch, hp.n_embd, hp.layer_norm_eps)?;
         let encoder = load_bert_encoder(&file)?;
 
+        let template = frink_gguf::TensorSource::metadata_str(&file, RERANK_TEMPLATE);
+        if rank_head.is_some() && template.is_some() {
+            return Err(EmbedError::RerankTemplate { name, arch });
+        }
+        // Only WordPiece puts the document on a segment of its own.
+        let has_two_segments = match &tokenizer {
+            EmbedTokenizer::WordPiece(_) => rank_head.is_some(),
+            EmbedTokenizer::Text(_) => false,
+        };
         if let Some(refusal) =
-            refuse_unpairable_reranker(rank_head.is_some(), encoder.n_segments(), &name, &arch)
+            refuse_unpairable_reranker(has_two_segments, encoder.n_segments(), &name, &arch)
         {
             return Err(refusal);
         }
 
         Ok(Self {
             encoder: Box::new(encoder),
-            tokenizer: EmbedTokenizer::WordPiece(tokenizer),
+            tokenizer,
             rank_head,
             arch,
             name,
@@ -451,8 +456,9 @@ impl EmbeddingModel {
     }
 
     /// The exact input [`Self::rerank_score`] will see for one
-    /// `(query, document)` pair: `[CLS] query [SEP] document [SEP]`,
-    /// **with** the segment id of every position.
+    /// `(query, document)` pair, for WordPiece `[CLS] query [SEP] document
+    /// [SEP]`, **with** the segment id of every position
+    /// ([`crate::text_specials::TextSpecials`]).
     ///
     /// Separate from the scoring call for the same reason
     /// [`Self::token_ids`] is separate from [`Self::embed`] — a route
@@ -478,11 +484,12 @@ impl EmbeddingModel {
     /// The head's relevance score for a pair sequence built by
     /// [`Self::rerank_input`].
     ///
-    /// This is upstream's RANK path in full: encode, take the **CLS**
-    /// row, run the classification head, report output 0
-    /// (`send_rerank`'s `embd[0]`). The CLS row is taken here regardless
+    /// This is upstream's RANK path in full: encode, take the row the head
+    /// reads ([`RankHead::pooling`]: the **CLS** one, or for `modern-bert`
+    /// the mean), run the classification head, report output 0
+    /// (`send_rerank`'s `embd[0]`). That row is taken here regardless
     /// of what `{arch}.pooling_type` says, because the head was trained
-    /// on that position — `pooling_type = RANK` is the checkpoint
+    /// on it — `pooling_type = RANK` is the checkpoint
     /// *declaring* this path, not naming a pooling rule, which is why
     /// [`crate::pooling::pool`] still refuses RANK and must keep
     /// refusing it.
@@ -499,9 +506,9 @@ impl EmbeddingModel {
                 arch: self.arch.clone(),
             })?;
         let hidden = self.pair_hidden_states(pair)?;
-        let cls = pool(&hidden, self.encoder.n_embd(), PoolingType::Cls)
+        let pooled = pool(&hidden, self.encoder.n_embd(), head.pooling())
             .map_err(|e| EmbedError::Encode(EncodeError::Pooling(e)))?;
-        Ok(head.score(&cls))
+        Ok(head.score(&pooled))
     }
 
     /// Un-pooled `n_tokens × n_embd` hidden states for a pair built by

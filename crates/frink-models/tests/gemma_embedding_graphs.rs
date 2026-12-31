@@ -200,9 +200,12 @@ fn load(name: &str) -> EmbeddingModel {
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// At `GELU_STEP_TOL`: the gate goes through ggml's f16 table, one step of
-/// which moves an answer 1e-4 or more, and libllama's own builds are as far
-/// apart. Another mask, scale or order moves it 1e-2 at the least.
+/// At `GELU_STEP_TOL`: ggml rounds to f16 in two places, so an input that
+/// differs in its last bit can move an answer 1e-4 or more, and libllama's
+/// own builds are as far apart. The gate's GELU is a table over f16, the
+/// larger part here: without it the median spread is 2 to 2.5 times
+/// smaller. Flash /// attention casts K and V to f16 as well. Another mask, scale or order
+/// moves an answer 1e-2 at the least.
 ///
 /// The fixture's seed was picked: of 40, the one closest to libllama's CPU
 /// and Metal builds together, which keeps its gates away from the edges of

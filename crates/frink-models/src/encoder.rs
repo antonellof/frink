@@ -62,11 +62,6 @@ pub enum EncodeError {
     #[error("token id {id} is outside this checkpoint's {vocab_size}-entry vocabulary")]
     TokenOutOfRange { id: u32, vocab_size: usize },
     #[error(
-        "layer {layer} runs a gated FFN and carries no ffn_gate; the loader builds the \
-         pair together, so this is a bug in frink rather than in the checkpoint"
-    )]
-    MissingGate { layer: usize },
-    #[error(
         "segment id {id} at position {pos} is outside this checkpoint's {n_segments}-row \
          token-type table"
     )]

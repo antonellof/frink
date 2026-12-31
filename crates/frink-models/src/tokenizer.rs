@@ -350,10 +350,10 @@ pub struct GgufBpeTokenizer {
     /// vocabulary entry is that one token, whatever the merges would
     /// have made of it.
     ignore_merges: bool,
-    /// `tokenizer.ggml.metaspace.prepend_scheme = first`: the input's
+    /// `tokenizer.ggml.metaspace.prepend_scheme`. `first`: the input's
     /// first fragment, when it is raw text, gets a leading `▁`
-    /// (`llama-vocab.cpp:3904-3908`). `always` is refused at load.
-    prepend_first: bool,
+    /// (`llama-vocab.cpp:3904-3908`). `always`: [`metaspace::always_words`].
+    prepend_scheme: metaspace::PrependScheme,
     style: BpeEncodingStyle,
     /// What [`Self::render`] does beyond the pieces: see [`detokenize`].
     rendering: detokenize::Rendering,
@@ -448,21 +448,20 @@ impl GgufBpeTokenizer {
             .map(|(i, t)| (t.clone(), i as u32))
             .collect();
 
-        let style = match file.metadata_str("tokenizer.ggml.model") {
-            Some("gemma4") => BpeEncodingStyle::SpmWhitespace,
-            _ => BpeEncodingStyle::Gpt2,
-        };
-
         // Keyed on the checkpoint's own `tokenizer.ggml.pre`. Upstream
         // ignores the key for `tokenizer.ggml.model = gemma4` and forces
-        // `gemma4` (`llama-vocab.cpp:2446`), so it is read only for GPT-2
-        // style; a missing key is upstream's `DEFAULT` list.
-        let pre = match style {
-            BpeEncodingStyle::Gpt2 => Some(file.metadata_str("tokenizer.ggml.pre").unwrap_or("")),
-            BpeEncodingStyle::SpmWhitespace => None,
+        // `gemma4` (`llama-vocab.cpp:2446`), so it is not read there; a
+        // missing key is upstream's `DEFAULT` list.
+        let pre = match file.metadata_str("tokenizer.ggml.model") {
+            Some("gemma4") => None,
+            _ => Some(file.metadata_str("tokenizer.ggml.pre").unwrap_or("")),
         };
-        let (pretokenize_pattern, ignore_merges) = match (style, pre) {
-            (BpeEncodingStyle::Gpt2, Some(pre)) => {
+        let style = match pre.is_none_or(pretokenize::is_spm_style) {
+            true => BpeEncodingStyle::SpmWhitespace,
+            false => BpeEncodingStyle::Gpt2,
+        };
+        let (pretokenize_pattern, ignore_merges) = match pre {
+            Some(pre) => {
                 let arm = pretokenize::pre_split(pre).map_err(|reason| {
                     TokenizerLoadError::UnservedPreTokenizer {
                         pre: pre.to_string(),
@@ -471,11 +470,18 @@ impl GgufBpeTokenizer {
                 })?;
                 (arm.pretokenizer, arm.ignore_merges)
             }
-            _ => (pretokenize::newline_regex(), false),
+            None => (pretokenize::newline_regex(), false),
         };
 
-        let prepend_first =
-            metaspace::PrependScheme::for_bpe(file)? == metaspace::PrependScheme::First;
+        let prepend_scheme = metaspace::PrependScheme::for_bpe(
+            file,
+            match pre {
+                Some(pretokenize::MMBERT) => metaspace::PrependScheme::Always,
+                _ => metaspace::PrependScheme::Never,
+            },
+            style == BpeEncodingStyle::SpmWhitespace,
+        )?;
+        let prepend_first = prepend_scheme == metaspace::PrependScheme::First;
 
         let mut merge_rank = std::collections::HashMap::new();
         if let Some(frink_gguf::GgufValue::Array(items)) = file.metadata("tokenizer.ggml.merges") {
@@ -507,7 +513,7 @@ impl GgufBpeTokenizer {
             special_tokens,
             pretokenize_pattern,
             ignore_merges,
-            prepend_first,
+            prepend_scheme,
             style,
             rendering,
         })
@@ -576,14 +582,15 @@ impl GgufBpeTokenizer {
         }
         match self.style {
             BpeEncodingStyle::Gpt2 => {
-                // Fall back to first remapped-byte character (GPT-2 base).
+                // llama.cpp looks the piece's UTF-8 bytes up one at a
+                // time and drops those with no token
+                // (`llama-vocab.cpp:1131-1146`). A byte on its own spells
+                // a token only where it is ASCII.
                 piece
                     .chars()
-                    .next()
-                    .and_then(|c| self.token_to_id.get(&c.to_string()))
-                    .copied()
-                    .map(|id| vec![id])
-                    .unwrap_or_else(|| vec![0])
+                    .filter(char::is_ascii)
+                    .filter_map(|c| self.token_to_id.get(c.to_string().as_str()).copied())
+                    .collect()
             }
             BpeEncodingStyle::SpmWhitespace => {
                 // llama.cpp non-byte-encoded BPE: unknown pieces → `<0xXX>`.
@@ -616,7 +623,7 @@ impl GgufBpeTokenizer {
                     TextOrSpecial::Special(id) => vec![id],
                     TextOrSpecial::Text(t)
                         if i == 0
-                            && self.prepend_first
+                            && self.prepend_scheme == metaspace::PrependScheme::First
                             && metaspace::bpe_first_prefix(t, escaped) =>
                     {
                         self.encode_text_run(&format!("{SPM_SPACE}{t}"))
@@ -662,6 +669,10 @@ impl GgufBpeTokenizer {
                             out.push(id);
                         } else {
                             out.extend(self.encode_word(word));
+                        }
+                    } else if self.prepend_scheme == metaspace::PrependScheme::Always {
+                        for word in metaspace::always_words(word) {
+                            out.extend(self.encode_word(&word));
                         }
                     } else {
                         out.extend(self.encode_word(word));

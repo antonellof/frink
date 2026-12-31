@@ -3,7 +3,8 @@
 //! libmtmd's `mtmd-graph.cpp` with a null mask), only the keys of its
 //! window (Qwen2.5-VL's windowed layers: an f16 mask of 0 inside the
 //! window and `-inf` outside), or every key under ALiBi's `-|i - j|`
-//! (`jina-bert-v2`). [`EncoderMask`] names the three. Both libraries run
+//! (`jina-bert-v2`), or the keys near it (`modern-bert`'s sliding
+//! layers). [`EncoderMask`] names the four. Both libraries run
 //! it through `ggml_flash_attn_ext` on the CPU by default (flash
 //! attention AUTO resolves to enabled there), with K and V cast to f16
 //! first.
@@ -38,6 +39,10 @@ pub enum EncoderMask<'a> {
     /// key count, which is then the query count too), each token seeing
     /// the tokens of its own window only.
     Windows(&'a [usize]),
+    /// A window that slides with the token and reaches this far to either
+    /// side of it: `LLAMA_SWA_TYPE_SYMMETRIC` (`llama-hparams.h:601-610`),
+    /// where a window of `n` reaches `n / 2`. Self-attention only.
+    Near(usize),
     /// `-|i - j|` times the head's slope, one per query head: what
     /// `llm_graph_input_attn_no_cache::set_input` fills for a non-causal
     /// model with `use_alibi`. Self-attention only.
@@ -78,6 +83,13 @@ pub fn bidirectional_attention(
             assert_eq!(n_q, n_kv, "bidirectional_attention: ALiBi is over one row");
             assert_eq!(slopes.len(), n_heads, "ALiBi slopes are per query head");
             (Visible::All { n_kv }, Some(slopes))
+        }
+        EncoderMask::Near(half) => {
+            assert_eq!(
+                n_q, n_kv,
+                "bidirectional_attention: a window is over one row"
+            );
+            (Visible::Near { n_kv, half }, None)
         }
         EncoderMask::Windows(ends) => {
             assert!(
@@ -300,6 +312,41 @@ mod tests {
                 let off = worst(&got[b * w..(b + 1) * w], &want[..w]);
                 assert!(off < 1e-5, "{n_q} over {n_kv}, query {b}: {off}");
             }
+        }
+    }
+
+    /// A sliding window is, for each query, the block of the keys it
+    /// reaches: on both kernels, across a key tile's edge, and cut at both
+    /// ends of the text.
+    ///
+    /// Sabotage: `b + half` for the end in `Visible::range`.
+    #[test]
+    fn a_sliding_window_is_each_querys_own_block() {
+        let (nh, hd, half) = (2, 16, 9);
+        let w = nh * hd;
+        let scale = 1.0 / (hd as f32).sqrt();
+        for n in [24usize, 140] {
+            let (q, k, v) = inputs(n, w);
+            let run = |mask| bidirectional_attention(&q, &k, &v, (nh, nh), hd, (n, n), scale, mask);
+            let got = run(EncoderMask::Near(half));
+            for b in 0..n {
+                let (lo, hi) = (b.saturating_sub(half), n.min(b + half + 1));
+                let mut ends = vec![lo, hi, n];
+                ends.dedup();
+                ends.retain(|&e| e > 0);
+                let want = bidirectional_attention(
+                    &q,
+                    &k,
+                    &v,
+                    (nh, nh),
+                    hd,
+                    (n, n),
+                    scale,
+                    EncoderMask::Windows(&ends),
+                );
+                assert_eq!(got[b * w..][..w], want[b * w..][..w], "{n} rows, query {b}");
+            }
+            assert_eq!(run(EncoderMask::Near(n)), run(EncoderMask::None));
         }
     }
 
