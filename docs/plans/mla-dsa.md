@@ -421,8 +421,9 @@ resident, and a run with it set says so.
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU.
-libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) on the Kimis' files, and by up to 4.0e-4 and 2.0e-2 on Xing's, when the last bit
-of every weight does, which is where the tests' limits come from. Kimi K3's
+libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) on the Kimis'
+files, and by up to 4.0e-4 and 2.0e-2 on Xing's, when the last bit of every weight does,
+which is where the tests' limits come from. Kimi K3's
 files amplify rounding more.
 
 **Prompts for these files' Metal goldens** are chosen by libllama alone
