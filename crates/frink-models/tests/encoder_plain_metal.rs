@@ -51,7 +51,7 @@ struct Case {
 const LETTERS: &str = "q a b c ab  i k s k m a b c q a b c ab  i k s k m a b c q a b c ab  i k s k m a b c q a b c ab  i k s k m a b c q a b c ab  i k s k m a b c q a b c ab  i k s k m a b c";
 const GEMMA_LETTERS: &str = "a q q a m i k s k i m a q q a m i k s k i a q q a m i k s k i m a q q a m i k s k i a q q a m i k s k i m a q q a m i k s k i";
 
-const GEMMA: [f32; 32] = [
+const GEMMA_GOLDEN: [f32; 32] = [
     0.065727144,
     0.2010948,
     -0.019197049,
@@ -86,7 +86,7 @@ const GEMMA: [f32; 32] = [
     0.6296028,
 ];
 
-const GEMMA_SIMD: [f32; 32] = [
+const GEMMA_SIMD_GOLDEN: [f32; 32] = [
     0.0661591,
     0.20067856,
     -0.019361753,
@@ -121,7 +121,7 @@ const GEMMA_SIMD: [f32; 32] = [
     0.62963927,
 ];
 
-const GEMMA2: [f32; 20] = [
+const GEMMA2_GOLDEN: [f32; 20] = [
     1.3257073,
     -0.07283976,
     -1.138514,
@@ -144,7 +144,7 @@ const GEMMA2: [f32; 20] = [
     0.90332043,
 ];
 
-const GEMMA2_SIMD: [f32; 20] = [
+const GEMMA2_SIMD_GOLDEN: [f32; 20] = [
     1.3264997,
     -0.072429754,
     -1.1412195,
@@ -167,7 +167,7 @@ const GEMMA2_SIMD: [f32; 20] = [
     0.901314,
 ];
 
-const MODERN: [f32; 32] = [
+const MODERN_GOLDEN: [f32; 32] = [
     -0.4734836,
     0.7418699,
     0.88238025,
@@ -202,7 +202,7 @@ const MODERN: [f32; 32] = [
     0.0956304,
 ];
 
-const MODERN_SIMD: [f32; 32] = [
+const MODERN_SIMD_GOLDEN: [f32; 32] = [
     -0.4754913,
     0.74133563,
     0.883636,
@@ -237,7 +237,7 @@ const MODERN_SIMD: [f32; 32] = [
     0.09378135,
 ];
 
-const NOMIC_MOE: [f32; 32] = [
+const NOMIC_MOE_GOLDEN: [f32; 32] = [
     -0.45402429,
     0.83351845,
     -0.37147605,
@@ -272,7 +272,7 @@ const NOMIC_MOE: [f32; 32] = [
     -0.5024286,
 ];
 
-const NOMIC_MOE_SIMD: [f32; 32] = [
+const NOMIC_MOE_SIMD_GOLDEN: [f32; 32] = [
     -0.4529443,
     0.8344765,
     -0.3721016,
@@ -307,7 +307,7 @@ const NOMIC_MOE_SIMD: [f32; 32] = [
     -0.5029869,
 ];
 
-const T5: [f32; 32] = [
+const T5_GOLDEN: [f32; 32] = [
     -0.1431981,
     0.19486359,
     -0.6216588,
@@ -342,7 +342,7 @@ const T5: [f32; 32] = [
     -0.029529259,
 ];
 
-const T5_SIMD: [f32; 32] = [
+const T5_SIMD_GOLDEN: [f32; 32] = [
     -0.14150877,
     0.19238934,
     -0.62112945,
@@ -390,35 +390,35 @@ fn the_encoders_plain_matrices_on_metal_are_llama_cpps_metal() {
         Case {
             name: "gemma_embedding_mean",
             text: GEMMA_LETTERS,
-            goldens: [&GEMMA, &GEMMA_SIMD],
+            goldens: [&GEMMA_GOLDEN, &GEMMA_SIMD_GOLDEN],
             tols: [1.05e-3; 2],
             sent: 66,
         },
         Case {
             name: "gemma_embedding2_mean",
             text: GEMMA_LETTERS,
-            goldens: [&GEMMA2, &GEMMA2_SIMD],
+            goldens: [&GEMMA2_GOLDEN, &GEMMA2_SIMD_GOLDEN],
             tols: [1.18e-3; 2],
             sent: 34,
         },
         Case {
             name: "modern_bert_mean",
             text: LETTERS,
-            goldens: [&MODERN, &MODERN_SIMD],
+            goldens: [&MODERN_GOLDEN, &MODERN_SIMD_GOLDEN],
             tols: [9.7e-4; 2],
             sent: 30,
         },
         Case {
             name: "nomic_bert_moe_mean",
             text: LETTERS,
-            goldens: [&NOMIC_MOE, &NOMIC_MOE_SIMD],
+            goldens: [&NOMIC_MOE_GOLDEN, &NOMIC_MOE_SIMD_GOLDEN],
             tols: [1.55e-3, 8e-4],
             sent: 22,
         },
         Case {
             name: "t5encoder_mean",
             text: LETTERS,
-            goldens: [&T5, &T5_SIMD],
+            goldens: [&T5_GOLDEN, &T5_SIMD_GOLDEN],
             tols: [2.7e-3, 1.37e-3],
             sent: 18,
         },
