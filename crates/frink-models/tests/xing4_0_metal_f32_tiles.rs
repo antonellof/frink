@@ -11,7 +11,9 @@ use common::engine_golden::{aperiodic_prompt_of, cut, greedy, read_golden, worst
 use common::{argmax, pin_backend, Backend};
 use frink_models::{Engine, MlaDsaEngine};
 
-const TOL: f32 = 1e-2;
+/// Under twice what the last bit of every F32 weight moves libllama by
+/// (1.1e-2 and 1.9e-2, as in `xing4_0_metal.rs`).
+const TOL: f32 = 2e-2;
 
 fn load(name: &str) -> MlaDsaEngine {
     pin_backend(Backend::Metal);

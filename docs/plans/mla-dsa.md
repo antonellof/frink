@@ -409,10 +409,10 @@ resident, and a run with it set says so.
 | `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 1.8e-3, 4.8e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 1.3e-2 |
 | `raon1_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.5e-3 |
-| `xing4_0`, 6 and 230 tokens | f32, no flash attention | 3.5e-5, 1.9e-4 | |
-| `xing4_0_tied`, 6 and 230 tokens | f32, no flash attention | 6.7e-5, 1.6e-4 | |
-| `xing4_0`, 6 and 230 tokens | f16, flash attention | 1.5e-3, 2.6e-3 | 1.6e-3, 5.2e-3 |
-| `xing4_0_tied`, 6 and 230 tokens | f16, flash attention | 9.4e-3, 6.6e-3 | 3.7e-3, 8.8e-3 |
+| `xing4_0`, 6 and 230 tokens | f32, no flash attention | 7.7e-5, 1.8e-4 | |
+| `xing4_0_tied`, 6 and 230 tokens | f32, no flash attention | 1.5e-4, 1.9e-4 | |
+| `xing4_0`, 6 and 230 tokens | f16, flash attention | 3.3e-3, 1.8e-3 | 1.6e-3, 5.2e-3 |
+| `xing4_0_tied`, 6 and 230 tokens | f16, flash attention | 1.3e-3, 2.7e-3 | 3.7e-3, 8.8e-3 |
 | `xing4_0`, 20 tokens in one batch | f16, flash attention | | 3.6e-2 with tensor units, 7.3e-3 without |
 | `xing4_0_tied`, 20 tokens in one batch | f16, flash attention | | 3.6e-2 with tensor units, 6.7e-3 without |
 | `xing4_0` and `_tied`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.0e-3, 7.0e-3 |

@@ -43,12 +43,13 @@ fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
-/// libllama's Metal moves by up to 1.1e-2 on the first file and 2.0e-2 on
-/// the second when the last bit of every F32 weight does (64 copies).
+/// The limits are twice what the last bit of every F32 weight moves
+/// libllama's Metal by on the long prompt, over 64 copies: 1.1e-2 on the
+/// first file and 1.9e-2 on the second.
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    for (name, tol) in [("xing4_0", 1e-2), ("xing4_0_tied", 2e-2)] {
+    for (name, tol) in [("xing4_0", 2.2e-2), ("xing4_0_tied", 3.8e-2)] {
         let engine = load(name);
         check(&engine, &format!("{name}_metal"), 6, tol);
         for rows in [1, 7, 8] {
