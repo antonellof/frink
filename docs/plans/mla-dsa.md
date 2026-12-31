@@ -274,8 +274,8 @@ resident, and a run with it set says so.
 
 | Golden (`mistral_large4_wide`) | Cache | CPU | Metal |
 |---|---|---|---|
-| 230 tokens, 32 steps | f32, no flash attention | 2.1e-4 | |
-| 230 tokens, 32 steps | f16, flash attention | not held, see below | 2.1e-3 |
+| 60 tokens, 32 steps | f32, no flash attention | 2.4e-5 | |
+| 60 tokens, 32 steps | f16, flash attention | no golden | 2.4e-3 |
 
 | Golden (`glm_loop`) | Cache | CPU | Metal |
 |---|---|---|---|
@@ -370,12 +370,15 @@ and indexer on the GPU in libllama too. Three things there are ggml-metal's:
   beforehand, as the CPU has it, the angle has other last bits.
 
 Such a file is a hard judge: with four positions kept, one changed choice moves a logit by
-whole units, and libllama's Metal parts from itself on most of them when the batches grow
-past 8 rows. Of 160 seeds, libllama gave one answer in batches of 1 and 7, with and
-without the GPU's tensor units, on 29. On those frink misses by more than 1e-2 on 6, and
-on 13 with the butterfly. The 6 have not been explained. On an f16 cache the CPU parts
-from libllama's CPU at one of the 32 steps of the wide file; its CPU golden is on an f32
-cache.
+whole units. Its first golden, from 230 tokens, was one of two right answers: libllama
+agreed with itself in batches of 1 to 8, but gave other tokens on 10 of 12 files whose f32
+weights were moved by one last bit, and on its CPU. No 230 token prompt of 40 tried holds
+under all three. The golden is from 60 tokens and holds (`tools/oracle/prompt_margin.py`:
+1.3e-3, 3.7e-3 and 1.0e-2). A prompt that firm does not notice which kernel rotates, so a
+kernel test in `index_rotation.rs` holds that. Of 160 seeds of such a file, libllama gave
+one answer in batches of 1 and 7, with and without the GPU's tensor units, on 29. On those
+frink missed by more than 1e-2 on 13 with the butterfly and misses on 6 now, and all 6 are
+such ties by the same script.
 
 **Not done:** the other models with YaRN still fold it into divisors on Metal.
 

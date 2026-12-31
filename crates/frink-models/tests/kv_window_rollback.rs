@@ -21,6 +21,8 @@
 //! the whole claim: eviction changes where a row sits, never whether a
 //! query reads it.
 
+mod common;
+
 use frink_core::cache::KvCache;
 use frink_models::config::{test_dense_fixture, ModelConfig};
 use frink_models::decoder::{Decoder, KvWindowPolicy};
@@ -36,6 +38,7 @@ const WINDOW: usize = 12;
 const SLIDES: [bool; 6] = [true, true, false, true, false, true];
 
 fn array_swa_config() -> ModelConfig {
+    common::pin_backend(common::Backend::Cpu);
     let mut cfg = test_dense_fixture();
     cfg.n_layers = SLIDES.len();
     cfg.n_kv_heads = 2;
