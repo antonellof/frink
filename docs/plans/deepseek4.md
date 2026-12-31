@@ -93,9 +93,14 @@ query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart.
 **Near ties.** The indexer keeps 3 blocks, and rounding alone can move one past
 another. Of 72 prompts of 230 tokens on the three files, libllama's Metal in
 ones and in sevens differs by more than 1e-2 at some step on 14, and Frink and
-libllama, both in sevens, on 8, of which 6 are among the 14. So the MXFP4
-file's `aperiodic` golden has a prompt that libllama answers one way however it
-is cut (`tools/oracle/goldens.tsv` has the rule). A miss where libllama agrees
+libllama, both in sevens, on 8, of which 6 are among the 14. Agreeing
+with itself over the cuts is not enough: moving every element of the f32 tensors
+by one last bit, at random, can flip a choice that all cuts agree on. So the F32
+file's `long` and the MXFP4 file's `aperiodic` golden have prompts that libllama
+answers one way however they are cut and under 12 such changes, the F32 one on its
+CPU too (`tools/oracle/goldens.tsv` says which prompts failed). The same measure sets
+a limit where it is large: the Q8_0 file's `aperiodic` golden moves by 9.9e-3, and
+is held to twice that (`metal_tol`); the others are held to 1e-2. A miss where libllama agrees
 with itself is worth a look before it is called a tie: 4 more on the MXFP4 file
 were the indexer's query, which ggml-metal rounds to half where the index keys
 are 128 wide, as that file's are, and Frink did not. A streamed run whose missing
