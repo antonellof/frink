@@ -74,9 +74,15 @@ static inline void mul_mm_sg_impl(
         mc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
     }
 
+    const bool ragged = RowEnd<DQ>::ragged(n_cols);
     for (uint loop_k = 0; loop_k < n_cols; loop_k += NK) {
+        const int left = int(n_cols - loop_k);
         float4x4 temp_a;
-        DQ::get(x, il, temp_a);
+        if (ragged) {
+            RowEnd<DQ>::get(x, il, left, temp_a);
+        } else {
+            DQ::get(x, il, temp_a);
+        }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -102,10 +108,14 @@ static inline void mul_mm_sg_impl(
             // path (`*(threadgroup S1_2x4 *)(sb + ...) = (S1_2x4)(*(device
             // T1_2x4 *) y)`); the scalar loop it replaces was costing
             // 8 loads and 8 stores per thread per K step. Both sides are
-            // 32-byte aligned: `iy` is a multiple of 8 floats and every
-            // real tensor's column count is a multiple of 8.
-            *(threadgroup matrix<S, 2, 4>*)(sb + 64 * ib + 8 * ly) =
-                matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+            // 16-byte aligned: `iy` is a multiple of 8 and so is the
+            // width of a row that is not ragged.
+            if (ragged) {
+                row_end_b(sb + 64 * ib + 8 * ly, y, left - iy);
+            } else {
+                *(threadgroup matrix<S, 2, 4>*)(sb + 64 * ib + 8 * ly) =
+                    matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+            }
         }
 
         // Advance two 16-value sub-blocks; step to the next super-block
@@ -257,9 +267,15 @@ static inline void mul_mm_id_impl(
         mc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
     }
 
+    const bool ragged = RowEnd<DQ>::ragged(n_cols);
     for (uint loop_k = 0; loop_k < n_cols; loop_k += NK) {
+        const int left = int(n_cols - loop_k);
         float4x4 temp_a;
-        DQ::get(x, il, temp_a);
+        if (ragged) {
+            RowEnd<DQ>::get(x, il, left, temp_a);
+        } else {
+            DQ::get(x, il, temp_a);
+        }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -278,8 +294,12 @@ static inline void mul_mm_id_impl(
             const short sy = (short(tiitg) / NL1) / 8;
             const short ly = (short(tiitg) / NL1) % 8;
             const short ib = 4 * sx + sy;
-            *(threadgroup matrix<S, 2, 4>*)(sb + 64 * ib + 8 * ly) =
-                matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+            if (ragged) {
+                row_end_b(sb + 64 * ib + 8 * ly, y, left - iy);
+            } else {
+                *(threadgroup matrix<S, 2, 4>*)(sb + 64 * ib + 8 * ly) =
+                    matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+            }
         }
 
         il = (il + 2 < NL) ? il + 2 : il % 2;

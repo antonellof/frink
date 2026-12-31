@@ -145,8 +145,7 @@ impl Qwen4expEngine {
             return Err("the shared expert's gate is not a sigmoid");
         }
         let moe = PrefillMoeMetal {
-            router_w: plan.router(&m.routed)?,
-            router_cols: m.routed.router.cols(),
+            router: plan.router(&m.routed)?,
             top_k: self.hp.n_expert_used,
             renormalize: true,
             gate: Default::default(),

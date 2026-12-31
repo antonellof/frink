@@ -458,9 +458,9 @@ fixtures/decode_steps/kimi_k3_flat_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 
 fixtures/decode_steps/kimi_k3_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_tiny.gguf 13 47 32 45 33 22 39 43 8 12 29 6
 fixtures/decode_steps/kimi_k3_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_tiny.gguf 13 47 32 45 33 22 39 43 8 12 29 6
 fixtures/decode_steps/kimi_k3_mxfp4_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_mxfp4_tiny.gguf 9 15 19 28 24 27
-fixtures/decode_steps/kimi_k3_mxfp4_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_mxfp4_tiny.gguf 39 13 45 26 3 35 33 19 44 26 41 9
-fixtures/decode_steps/kimi_k3_mxfp4_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_mxfp4_tiny.gguf 39 13 45 26 3 35 33 19 44 26 41 9
-fixtures/decode_steps/kimi_k3_mxfp4_metal_eights.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=8,4 $F/kimi_k3_mxfp4_tiny.gguf 39 13 45 26 3 35 33 19 44 26 41 9
+fixtures/decode_steps/kimi_k3_mxfp4_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_mxfp4_tiny.gguf 30 6 36 34 29 33 25 5 36 14 45 26
+fixtures/decode_steps/kimi_k3_mxfp4_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_k3_mxfp4_tiny.gguf 30 6 36 34 29 33 25 5 36 14 45 26
+fixtures/decode_steps/kimi_k3_mxfp4_metal_eights.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=8,4 $F/kimi_k3_mxfp4_tiny.gguf 30 6 36 34 29 33 25 5 36 14 45 26
 # In the Metal rows of kimi_linear, kimi_k3, kimi_k31 and bailingmoe3 libllama
 # ran all but the lookup of the tokens' embeddings on MTL0, attention and indexer included
 # (GGML_SCHED_DEBUG=2).

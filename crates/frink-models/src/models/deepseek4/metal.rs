@@ -161,8 +161,7 @@ pub(crate) fn routed<'a>(
         WeightNorm::SumPlus(_) => return Err("expert weights divided by a sum plus an epsilon"),
     };
     let moe = PrefillMoeMetal {
-        router_w: plan.router(&m.routed)?,
-        router_cols: m.routed.router.cols(),
+        router: plan.router(&m.routed)?,
         top_k: m.routing.n_expert_used,
         renormalize: least_sum.is_some(),
         gate: RouteGate::Scored {

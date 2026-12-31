@@ -66,15 +66,6 @@ struct DeviceKv {
     kvs: Vec<MetalKvBuffers>,
 }
 
-/// A batched launch for `m`: the quantized GEMM, or f32 rows (which
-/// the GEMM takes 32 columns at a time; a wider row that is not a
-/// multiple of that stays on the host).
-fn prefill_mat(m: &WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'_>> {
-    // The per-row kernel a wider one takes reads no half rows.
-    let on_host = m.f32_rows().is_some() && m.cols() > 32 && !m.cols().is_multiple_of(32);
-    (!on_host).then(|| crate::metal_launch::gemm(m))?
-}
-
 impl Gemma4Engine {
     fn device_aux(&self) -> &DeviceAux {
         self.device_aux.get_or_init(|| {
@@ -251,8 +242,8 @@ impl Gemma4Engine {
                     &l.per_layer_post_norm,
                 ) {
                     (Some(g), Some(p), Some(n)) => Some(PerLayerGateMetal {
-                        gate: prefill_mat(g)?,
-                        proj: prefill_mat(p)?,
+                        gate: crate::metal_launch::gemm(g)?,
+                        proj: crate::metal_launch::gemm(p)?,
                         post_norm: n,
                         slot: il,
                     }),
@@ -298,7 +289,7 @@ impl Gemma4Engine {
             && self.prefill_layers().is_some()
             && crate::metal_launch::matvec(&self.weights.output_head).is_some()
             && self.ple_input(crate::metal_launch::matvec, &tok).is_some()
-            && self.ple_input(prefill_mat, &tok).is_some()
+            && self.ple_input(crate::metal_launch::gemm, &tok).is_some()
     }
 
     /// Make the device KV hold exactly positions `[0, pos)` with room for
@@ -565,7 +556,7 @@ impl Gemma4Engine {
                 tok_rows.extend_from_slice(&row);
             }
         }
-        let ple = self.ple_input(prefill_mat, &tok_rows)?;
+        let ple = self.ple_input(crate::metal_launch::gemm, &tok_rows)?;
         let rope = self.metal_rope()?;
         let dev = self.ensure_device_kv(state, pos, chunk.len())?;
         let result = frink_metal::attn::launch_prefill_dense_stack(

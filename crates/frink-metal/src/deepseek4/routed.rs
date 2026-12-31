@@ -30,7 +30,7 @@ use crate::few_row::IdOp;
 use crate::gdn_prefill::{encode_glu, slot, Enc};
 use crate::gpu::{
     encode_route, encode_routed_products, encode_routed_sum, launch_routed_rows,
-    moe_packed_resident, resident_f32_matrix, routed_scratch, shared_metal, MetalError,
+    moe_packed_resident, resident_weight_buffer, routed_scratch, shared_metal, MetalError,
     MoePackedQ4, Pass, PlaneSlots, PrefillMoeMetal, Products, Routes,
 };
 use crate::kernel_timing::SpanClock;
@@ -119,7 +119,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
                 }
                 crate::host_copy::write_at(run.own.buf(own::ROUTES), at * 4, g);
             }
-            let router = resident_f32_matrix(&run.device, moe.router_w)?;
+            let router = resident_weight_buffer(&run.device, moe.router.weights)?;
             let scratch = routed_scratch(&run.device, moe, n)?;
             let routes = chosen(&run.own, at);
             let mut mrs = MemRanges::new();
