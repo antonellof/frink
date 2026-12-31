@@ -17,7 +17,6 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | DeepSeek-V3.2 (`deepseek32`) | an indexer on every layer, whose heads rotate split halves where the attention's rotate neighbours; an epsilon of 1e-6 in the index key's LayerNorm; YaRN on both rotations and, squared, on the scores (`models/deepseek32.rs`) | CPU and Metal |
 | dots3-note (`dots3note`, text) | layers that read a sliding window beside layers with an indexer, each kind with heads, widths and a rope base of its own; a norm of a row's rotated channels before the rotation; a sigmoid a head on its answer (`models/dots3note.rs`) | CPU and Metal |
 | Mistral Large 4 (`mistral-large4`) | queries made without a latent of their own; a gain a head on them, and on the indexer's, that grows with the logarithm of the position; a norm of the indexer's input; layers that rotate nothing; layers that read an earlier layer's rows; learned divisors of the rotation, times YaRN's; a cap on the logits (`models/mistral_large4.rs`) | CPU and Metal |
-
 | GLM-5.4 (`glm-loop`) | GLM-5.2 with a range of layers that runs twice ([below](#layers-that-run-twice); `looped.rs`, `models/glm_loop.rs`) | CPU and Metal |
 | Kimi Linear (`kimi-linear`) | no indexer and no rotation; queries made without a latent of their own; delta attention on most layers ([below](#kimi-linear); `mixer.rs`, `models/kimi_linear.rs`) | CPU and Metal |
 
