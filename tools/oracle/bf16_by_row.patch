@@ -1,0 +1,38 @@
+Sends BF16 weights through ggml-metal's f32 matvec where BF16_BY_ROW is set: what its
+arithmetic is on a GPU without bfloat if BF16 stays on Metal (kimi_linear_metal.rs, #1177).
+Apply in a COPY of the pin's sources, never the oracle's: patch -p1 < bf16_by_row.patch
+
+--- a/ggml/src/ggml-metal/ggml-metal-common.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-common.cpp
+@@ -1,4 +1,5 @@
+ #include "ggml-metal-common.h"
++#include <cstdlib>
+ #include "ggml-metal-fusion.h"
+ 
+ #include "ggml.h"
+@@ -32,13 +33,15 @@
+            ggml_metal_fwht_supported_size(op->src[1]->ne[0], max_tg_mem);
+ }
+ 
++static bool bf16_by_row(const struct ggml_tensor * op) { static const bool on = getenv("BF16_BY_ROW") != nullptr; return on && op->src[0]->type == GGML_TYPE_BF16; }
++
+ bool ggml_metal_op_mul_mat_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
+     const int64_t ne00 = op->src[0]->ne[0];
+     const int64_t ne11 = op->src[1]->ne[1];
+ 
+     return !ggml_is_transposed(op->src[0]) &&
+            !ggml_is_transposed(op->src[1]) &&
+-           has_simdgroup_mm && ne11 > 8 && ne00 >= 32;
++           has_simdgroup_mm && ne11 > 8 && ne00 >= 32 && !bf16_by_row(op);
+ }
+ 
+ bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
+@@ -46,7 +49,7 @@
+     const int64_t ne02 = op->src[0]->ne[2];
+     const int64_t ne21 = op->src[2]->ne[1];
+ 
+-    return has_simdgroup_mm && ne00 >= 64 && ne02 <= 1024 && ne21 >= 32;
++    return has_simdgroup_mm && !bf16_by_row(op) && ne00 >= 64 && ne02 <= 1024 && ne21 >= 32;
+ }
+ 
+ // the most src1 rows of the few-row MMA kernels
