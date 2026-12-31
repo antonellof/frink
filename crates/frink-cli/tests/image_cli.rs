@@ -6,7 +6,8 @@
 //! `tools/oracle/mtmd_decode.cpp`) with each image as a PNG (byte for byte
 //! the golden's PPM, `frink-models/tests/image_decode.rs`), the golden's
 //! prompt taken raw, greedy, 32 tokens, and must print the golden's 32
-//! tokens. So the flags, the PNG decode, the marker split, the image's
+//! tokens, or those up to an end token, where the command stops and the
+//! golden's decode does not. So the flags, the PNG decode, the marker split, the image's
 //! positions and the decode after it are the library's
 //! (`tests/mtmd_decode_graphs.rs`) through the command line, against
 //! libmtmd's tokens.
@@ -156,7 +157,6 @@ mod decodes {
             "0",
             "--repeat-penalty",
             "1.0",
-            "--ignore-eos",
             // The golden's ids are compared by their text.
             "--special",
             "-n",
@@ -180,7 +180,12 @@ mod decodes {
         );
         let file = frink_gguf::GgufFile::open(&text_model).unwrap();
         let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();
-        let want: String = tokens.iter().map(|&t| tok.decode(&[t])).collect();
+        // The golden's decode goes on through an end token, which neither
+        // tool does: the command prints it (`--special`) and stops.
+        let stops = frink_models::tokenizer::StopTokens::from_gguf(&file);
+        let end = tokens.iter().position(|&t| stops.contains(t as usize));
+        let answer = &tokens[..end.map_or(tokens.len(), |at| at + 1)];
+        let want: String = answer.iter().map(|&t| tok.decode(&[t])).collect();
         assert_eq!(
             stdout.trim_end_matches('\n'),
             want,

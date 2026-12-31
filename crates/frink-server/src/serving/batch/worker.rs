@@ -564,7 +564,7 @@ pub(super) fn worker_loop(
                 let step = 1 + counters.decode_steps.fetch_add(1, Ordering::Relaxed);
                 #[cfg(test)]
                 if config.fail_step == Some(step) {
-                    *chosen = Err(StepFailed("a test said so".to_string()));
+                    *chosen = Err(StepFailed::Device("a test said so".to_string()));
                 }
                 #[cfg(not(test))]
                 let _ = (step, chosen);

@@ -176,10 +176,9 @@ const LIGHTNING_INDEXER_DIM: usize = 128;
 /// What a head's match with a block's key counts for in its score.
 #[derive(Clone, Copy)]
 pub(crate) enum HeadWeights<'a> {
-    /// Qwen4's, whose graph scores with a product of its own.
+    /// Qwen4's, whose graph fills the indexer's weights with one value.
     One(f32),
-    /// `[n][heads]`, of either sign: `ggml_lightning_indexer`'s, which
-    /// rounds the queries to half at [`LIGHTNING_INDEXER_DIM`].
+    /// `[n][heads]`, of either sign.
     PerToken(At<'a>),
 }
 
@@ -242,9 +241,7 @@ pub(crate) fn encode_select_weighted(
             u(ix.block),
             f(one),
             u(usize::from(per_token.is_some())),
-            u(usize::from(
-                per_token.is_some() && ix.dim == LIGHTNING_INDEXER_DIM,
-            )),
+            u(usize::from(ix.dim == LIGHTNING_INDEXER_DIM)),
         ],
     );
     dispatch_counted(enc, size(finished.div_ceil(64), n), size(64, 1));
@@ -278,12 +275,12 @@ mod tests {
     use crate::bind::testing::{buf, read, run};
 
     /// `1 + 2^-12` is 1 in half. ggml-metal's indexer rounds the queries so
-    /// at the one width it takes; no other score does.
+    /// at the one width it takes, however the heads are weighed.
     #[test]
     #[ignore = "needs Metal"]
     fn a_query_is_rounded_to_half_only_where_ggml_metal_scores() {
         let x = 1.0 + 1.0 / 4096.0;
-        for (dim, per_token, each) in [(128, true, 1.0), (128, false, x), (64, true, x)] {
+        for (dim, per_token, each) in [(128, true, 1.0), (128, false, 1.0), (64, true, x)] {
             let ix = Blocks {
                 block: 1,
                 kept: 1,

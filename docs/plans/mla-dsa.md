@@ -222,8 +222,8 @@ resident, and a run with it set says so.
 - `tests/glm_loop_graphs.rs`: the same of `glm_loop_tiny`, six layers of which the third
   and fourth run twice under a window of 5, and of a file with a tied head and no
   `exp_probs_b`; and each part of the loop taken out, which moves the answer by 6
-  logits or more. Its Metal run has no golden yet: it waits for
-  [#1157](https://github.com/antonellof/frink/issues/1157), which may move it.
+  logits or more. On Metal `tests/mla_dsa_metal.rs` holds it, with the attention and
+  the indexer on the GPU in libllama too.
 - `tests/kimi_linear_graphs.rs`: the same of three files, with a latent layer first, a
   softmax router and no experts among them; a prompt cut in three ways; and each form of
   its own taken out, which moves the answer by 1.5 logits or more.
@@ -262,113 +262,122 @@ resident, and a run with it set says so.
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 2.1e-6 | |
 | 230 tokens, 32 steps | f32, no flash attention | 4.9e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 1.6e-5 | 7.9e-6 |
-| 230 tokens, 32 steps | f16, flash attention | 5.1e-5 | 3.6e-4 |
+| 6 tokens, 32 steps | f16, flash attention | 1.6e-5 | 1.3e-5 |
+| 230 tokens, 32 steps | f16, flash attention | 5.1e-5 | 2.7e-5 |
 
 | Golden (`mistral_large4`) | Cache | CPU | Metal |
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 1.2e-5 | |
 | 230 tokens, 32 steps | f32, no flash attention | 1.2e-5 | |
-| 6 tokens, 32 steps | f16, flash attention | 8.2e-6 | 1.6e-5 |
-| 230 tokens, 32 steps | f16, flash attention | 1.0e-4 | 5.2e-4 |
+| 6 tokens, 32 steps | f16, flash attention | 8.2e-6 | 9.7e-5 |
+| 230 tokens, 32 steps | f16, flash attention | 1.0e-4 | 2.8e-4 |
+
+| Golden (`mistral_large4_wide`) | Cache | CPU | Metal |
+|---|---|---|---|
+| 230 tokens, 32 steps | f32, no flash attention | 2.1e-4 | |
+| 230 tokens, 32 steps | f16, flash attention | not held, see below | 2.1e-3 |
 
 | Golden (`glm_loop`) | Cache | CPU | Metal |
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 7.0e-6 | |
 | 230 tokens, 32 steps | f32, no flash attention | 6.2e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 2.7e-5 | no golden yet |
-| 230 tokens, 32 steps | f16, flash attention | 2.7e-4 | no golden yet |
+| 6 tokens, 32 steps | f16, flash attention | 2.7e-5 | 3.4e-4 |
+| 230 tokens, 32 steps | f16, flash attention | 2.7e-4 | 6.2e-4 |
 
 | Golden | Cache | CPU | Metal |
 |---|---|---|---|
 | `kimi_linear`, 6 and 230 tokens | f32, no flash attention | 2.4e-5, 2.9e-5 | |
 | `kimi_linear_open`, 6 and 230 tokens | f32, no flash attention | 2.1e-5, 3.3e-5 | |
-| `kimi_linear`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 3.6e-4, 3.8e-4 | 5.6e-4, 6.2e-4 |
-| `kimi_linear_open`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 4.7e-4, 4.3e-4 | 3.7e-4, 5.9e-4 |
-| `kimi_linear`, 230 tokens in one batch | f16, no flash attention | | 7.2e-3 with tensor units, 6.3e-3 without |
-| `kimi_linear_q8`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 8.4e-4 |
+| `kimi_linear`, 6 and 230 tokens | f16, flash attention | 3.6e-4, 3.8e-4 | 5.2e-4, 6.7e-4 |
+| `kimi_linear_open`, 6 and 230 tokens | f16, flash attention | 4.7e-4, 4.3e-4 | 6.4e-4, 7.7e-4 |
+| `kimi_linear`, 20 tokens in one batch | f16, flash attention | | 5.8e-3 with tensor units, 4.6e-3 without |
+| `kimi_linear_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.2e-3 |
 | `kimi_k3`, 6 and 230 tokens | f32, no flash attention | 4.3e-5, 1.1e-4 | |
 | `kimi_k3_open`, 6 and 230 tokens | f32, no flash attention | 3.8e-4, 1.4e-3 | |
 | `kimi_k3_flat`, 6 and 230 tokens | f32, no flash attention | 5.5e-5, 8.8e-5 | |
-| `kimi_k3`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.9e-3, 5.5e-3 | 4.7e-3, 8.0e-3 |
-| `kimi_k3_open`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 8.9e-4, 6.6e-3 | 5.4e-3, 1.9e-3 |
-| `kimi_k3`, 230 tokens in one batch | f16, no flash attention | | 4.7e-2 with tensor units, 5.5e-2 without |
-| `kimi_k3_flat`, 230 tokens in one batch | f16, no flash attention | | 2.1e-2 with tensor units, 2.1e-2 without |
-| `kimi_k3_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 6.0e-3 |
+| `kimi_k3`, 6 and 230 tokens | f16, flash attention | 1.9e-3, 5.5e-3 | 4.6e-3, 6.4e-3 |
+| `kimi_k3_open`, 6 and 230 tokens on the CPU, 12 and 30 on Metal | f16, flash attention | 8.9e-4, 6.6e-3 | 3.7e-4, 9.9e-4 |
+| `kimi_k3_flat`, 6 and 230 tokens | f16, flash attention | | 4.5e-3, 2.3e-3 |
+| `kimi_k3`, 12 tokens in one batch | f16, flash attention | | 2.3e-2 with tensor units, 2.2e-2 without |
+| `kimi_k3`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 8.1e-3 |
+| `kimi_k3_mxfp4`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 5.2e-3 |
 | `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 7.7e-5, 7.2e-5 | |
 | `kimi_k31_shared`, 6 and 230 tokens | f32, no flash attention | 1.3e-4, 2.9e-4 | |
-| `kimi_k31`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 2.8e-3, 1.2e-3 | 2.1e-3, 3.3e-3 |
-| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.0e-3, 2.2e-3 | 1.1e-2, 4.7e-3 |
-| `kimi_k31_shared`, 20 tokens in one batch | f16, no flash attention | | 5.5e-2 with tensor units, 7.3e-2 without |
-| `kimi_k31_mxfp4`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 1.9e-2 |
+| `kimi_k31`, 6 and 230 tokens | f16, flash attention | 2.8e-3, 1.2e-3 | 2.3e-3, 3.9e-3 |
+| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention | 1.0e-3, 2.2e-3 | 5.5e-3, 5.6e-3 |
+| `kimi_k31` and `_shared`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 4.2e-3, 4.9e-3 |
+| `kimi_k31_mxfp4`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.9e-2 |
 | `bailingmoe3`, 6 and 230 tokens | f32, no flash attention | 9.3e-5, 1.1e-4 | |
 | `bailingmoe3_open`, 6 and 230 tokens | f32, no flash attention | 2.7e-5, 6.2e-5 | |
-| `bailingmoe3`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 5.0e-3, 5.9e-3 | 9.7e-4, 2.5e-3 |
-| `bailingmoe3_open`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 1.2e-3, 6.8e-4 | 2.8e-4, 8.6e-3 |
-| `bailingmoe3`, 20 tokens in one batch | f16, no flash attention | | 1.6e-2 with tensor units, 1.4e-2 without |
-| `bailingmoe3_open`, 230 tokens in one batch | f16, no flash attention | | 4.8e-2 with tensor units, 5.0e-2 without |
-| `bailingmoe3` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, no flash attention | | 5.1e-3, 8.4e-3 |
-| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, no flash attention | | 7.2e-3 |
-| `bailingmoe3_q8`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 4.6e-3 |
+| `bailingmoe3`, 6 and 230 tokens | f16, flash attention | 5.0e-3, 5.9e-3 | 4.2e-3, 1.7e-3 |
+| `bailingmoe3_open`, 6 and 230 tokens on the CPU, 6 and 30 on Metal | f16, flash attention | 1.2e-3, 6.8e-4 | 4.7e-4, 6.7e-3 |
+| `bailingmoe3`, 20 tokens in one batch | f16, flash attention | | 2.0e-2 with tensor units, 1.4e-2 without |
+| `bailingmoe3` and `_open`, 230 and 30 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.7e-3, 6.9e-3 |
+| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 7.8e-3 |
+| `bailingmoe3_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.6e-3 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
-Metal build all of a layer ran on the GPU. These goldens are without flash attention
-because of the gap below: on Kimi Linear's three files libllama's flash and plain answers
-are 6.0e-3, 3.8e-2 and 6.9e-3 apart, and frink's is as far from the flash one.
-libllama itself moves by up to 1.6e-4 (f32), 8.7e-3 (f16) and 1.2e-2 (one batch on
-Metal) when the last bit of every weight does, which is where the tests' limits come
-from. Kimi K3's files amplify rounding more: 2.2e-3, 1.9e-2 and 3.9e-1.
+Metal build all of a layer ran on the GPU.
+libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) when the last bit
+of every weight does, which is where the tests' limits come from. Kimi K3's
+files amplify rounding more.
+
+**Prompts for these files' Metal goldens** are chosen by libllama alone
+(`tools/oracle/prompt_margin.py`): one is taken when batches of 1 to 8, the GPU's tensor
+units, the last bit of every weight and, for an F32 file, libllama's CPU all leave its
+answer alone. On others two experts or positions are so close that another GPU may choose
+the other one. The first two checks alone passed prompts that the last one failed.
 
 The Metal column is against libllama's Metal build, the CPU column against its CPU.
-**In that Metal build the attention and the indexer of the files with an indexer ran on the CPU**
+**In that Metal build the attention and the indexer of these files ran on the CPU**,
+all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
 (`GGML_SCHED_DEBUG=2` shows it): ggml-metal has flash attention for rows of 32, 40,
 48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
 narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
-GPU attention to ggml's CPU attention, and no golden here covers ggml-metal's. In
+GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
 
-**Where dots3-note's 3.6e-4 comes from**: the f16 rows, and it is one step of the
-32. Against libllama's Metal, over prompts of 30, 60, 120, 230 and 460 tokens,
-the worst step is 6.7e-5, 1.1e-3, 1.7e-5, 3.6e-4 and 2.9e-4 off and the median
-one 2e-6 to 3e-5, with the same tokens. How the prompt is cut (1, 2, 4, 5, 7 or 8)
-changes nothing, on either side. libllama's CPU parts from its own Metal build
-(the attention on the CPU in both) by 1.1e-3 and 3.6e-4 at the same steps of the 60 and the 230 token prompts, and with
-f32 rows and no flash attention by at most 1.5e-5 at any of the five. A tolerance of 1e-3
-would therefore not hold at every length.
+**dots3-note at other lengths**: before Metal's RoPE took ggml-metal's order (#1157), over
+prompts of 30, 60, 120, 230 and 460 tokens, the worst step was 6.7e-5, 1.1e-3, 1.7e-5,
+3.6e-4 and 2.9e-4 off. The 230 token prompt is 2.7e-5 off since; the others were not
+measured again. libllama's CPU parts from its own Metal build by 1.1e-3 at 60 tokens and
+3.6e-4 at 230 on f16 rows, and by at most 1.5e-5 on f32 rows.
 
 **Mistral Large 4's fixture was chosen by its seed.** With four positions kept
 and f16 rows, rounding alone changes the choice on most seeds: libllama then
 parts from itself by up to 4e-2 when only the prompt's cut changes. On the seed
 taken, its cuts and its Metal build stay within 1.2e-4 of each other.
 
-**Where Mistral Large 4's 5.2e-4 comes from**: rounding, in two places. Every stage of
-every layer was compared with libllama's at all 262 positions. The position's
-logarithm is the same to the bit. The first difference is in the rotated channels of
-layer 0: Metal's RoPE kernel computes `pos * (1 / pow(base, i / n))` and ggml-metal
-`pos * pow(base, -i / n)`, each then divided by the learned factor. With ggml's order
-the worst step falls from 5.2e-4 to 2.9e-4. The kernel is every model's, so it is not
-changed here. The rest appears in layer 0's attention, which is the GPU's here and the
-CPU's in libllama; it was not traced to one operation. The 1.2e-4 between libllama's
-two builds has no attention on two devices in it and is no measure for this.
+**Where Mistral Large 4's 2.8e-4 comes from**: rounding. It was 5.2e-4 before Metal's
+RoPE kernel took ggml-metal's order, `pos * pow(base, -i / n)` (#1157). The rest appears
+in layer 0's attention, which is the GPU's here and the CPU's in libllama; it was not
+traced to one operation.
 
-**Known gap: at the widths real files have, frink's Metal attention follows ggml's CPU
-and not ggml-metal.** ggml-metal's flash attention rounds the query to half
-(`FA_TYPES`), and frink's Metal kernel keeps it in f32. Measured on 12 files made for it
-(rows of 96 with values of 64, keys of 128, every position kept, 230 tokens and 32
-steps, all of it on the GPU in both engines):
+**At the widths real files have** (#1164) `mistral_large4_wide_tiny` holds Metal: rows of
+96 with values of 64, index keys of 128, 20 index heads, 4 positions kept, with attention
+and indexer on the GPU in libllama too. Three things there are ggml-metal's:
 
-| Pair | Worst logit |
-|---|---|
-| libllama's Metal and its CPU | other tokens on 5 files, 4.9e-2 to 2.0e-1 on 7 |
-| frink's Metal and libllama's CPU | 2.4e-3 to 1.7e-2 on 9 files, 4.2e-2 to 4.0e-1 on 3 |
-| frink's Metal and libllama's Metal | 4.7e-2 to 2.4 |
-| the same with frink's query rounded to half | 7.2e-3 to 2.0e-2 on 9 files, 1.0e-1 to 2.2e-1 on 3 |
+- The attention's and the indexer's query are rounded to half (#1157).
+- The index queries and keys are rotated by a matrix product, which these graphs write as
+  a plain `ggml_mul_mat`; DeepSeek-V4, DeepSeek V4.1 and Qwen4-Exp ask for the butterfly
+  (`llama_mul_mat_hadamard`). ggml-metal takes its kernel by the heads of one token, so
+  above 16 index heads the queries go through the GEMM and its rounding
+  (`frink_metal::index_rotation`). GLM-5.3-Flash rotates nothing.
+- YaRN is mixed into the angle on the GPU, after the learned divisor. Folded into divisors
+  beforehand, as the CPU has it, the angle has other last bits.
 
-With four positions kept, libllama's Metal chose other tokens than its CPU on 30 of 40
-such files. The files are not checked in.
+Such a file is a hard judge: with four positions kept, one changed choice moves a logit by
+whole units, and libllama's Metal parts from itself on most of them when the batches grow
+past 8 rows. Of 160 seeds, libllama gave one answer in batches of 1 and 7, with and
+without the GPU's tensor units, on 29. On those frink misses by more than 1e-2 on 6, and
+on 13 with the butterfly. The 6 have not been explained. On an f16 cache the CPU parts
+from libllama's CPU at one of the 32 steps of the wide file; its CPU golden is on an f32
+cache.
+
+**Not done:** the other models with YaRN still fold it into divisors on Metal.
 
 The GPU's tensor units, which an M5 has and CI's Mac has not, make no
 difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit
@@ -381,9 +390,9 @@ and frink each keep others
 `glm_dsa_topk_tiny`, which has no such tie.
 
 **A choice and a wide batch.** A batch of more than 8 rows rounds to half, which may
-change a kept position and then the tokens. On `kimi_k31_shared_tiny` libllama answered
-36 of 500 prompts of 20 tokens alike on both kinds of GPU and row by row, up to 1.4e-1
-apart on the one that is checked in.
+change a kept position and then the tokens. On Kimi K3.1's two F32 files no prompt of 240
+tried, 12 or 20 tokens in one batch, keeps libllama's answer within 1e-1 of itself, so
+none is a golden; `kimi_k31_metal_f32_tiles.rs` holds the wide batch to the narrow one.
 
 A prompt that repeats itself does the same without any rounding to half: on the 100
 tokens of `tools/oracle/parity.py`, which repeat after 45, last-bit changes of

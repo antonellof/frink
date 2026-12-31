@@ -466,7 +466,7 @@ impl<'d> InklingRun<'d> {
             hd as u32,
             seq_len as u32,
             kv_start as u32,
-            0.0,
+            crate::attn::Score::per_head_width(None).args(hd as u32),
             Some(&sc.zero_sinks),
             Some(FaRelBias {
                 table: &sc.table,

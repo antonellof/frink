@@ -123,7 +123,7 @@ pub(super) fn forward(
     want_logits: bool,
 ) -> Vec<f32> {
     if state.failed.is_none() && engine.batch_fails() {
-        state.failed = Some(StepFailed("a test said so".to_string()));
+        state.failed = Some(StepFailed::Device("a test said so".to_string()));
     }
     if state.failed.is_some() {
         return Vec::new();
@@ -153,7 +153,7 @@ pub(super) fn forward(
             want_logits,
         );
         return logits.unwrap_or_else(|why| {
-            state.failed = Some(StepFailed(why));
+            state.failed = Some(StepFailed::Device(why));
             Vec::new()
         });
     }

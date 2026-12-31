@@ -211,7 +211,7 @@ fn serialized_small_kernel_costs() {
                 d,
                 kv_len as u32,
                 0,
-                Some(50.0),
+                Some(50.0).into(),
             )
         }),
     );
@@ -230,7 +230,7 @@ fn serialized_small_kernel_costs() {
                 d,
                 kv_len as u32,
                 0,
-                None,
+                None::<f32>.into(),
             )
         }),
     );
