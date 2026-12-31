@@ -25,11 +25,27 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   on most layers and latent attention on the others. Held to libllama on synthetic
   files, all of whose layers ran on the GPU in libllama's Metal build; no real
   checkpoint has been run (#1159).
+- Kimi K3 (`kimi-k3`) runs from a GGUF, on the CPU and whole on Metal: Kimi Linear's
+  layers with attention over the residual, routed experts in a latent of their own and
+  SiTU activations, and the MXFP4 and BF16 its converter writes. Held to libllama on
+  synthetic files; no real checkpoint has been run. A Hugging Face directory still goes
+  to `frink run-kimi`'s older loader (#1159).
+- Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
+  file ran on the CPU with single products on the device (#1159).
 
 ### Removed
 
 - `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
   no command or route used. Breaking for code that imported it (#1159).
+
+### Fixed
+
+- A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
+  `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
+  `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
+- The server refuses a Hugging Face directory it cannot read by the name of its
+  architecture, as the command line does. It handed every such directory to the Kimi K3
+  loader, whose error was about a missing Kimi file (#1159).
 
 ## [0.95.0] - 2026-12-31
 

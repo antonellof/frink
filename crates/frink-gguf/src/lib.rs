@@ -11,7 +11,7 @@ mod hf;
 pub mod sharded;
 pub mod split;
 pub mod writer;
-pub use hf::{is_convertible_hf_dir, HfError};
+pub use hf::{hf_dir_architecture, HfError};
 pub use sharded::{ShardError, ShardName, ShardedGguf};
 pub use writer::{GgufWriteError, GgufWriter, TensorPlan};
 

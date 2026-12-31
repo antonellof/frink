@@ -128,6 +128,15 @@ pub enum GluAct {
         /// Where the gate's clamp goes relative to the SiLU.
         form: ClampForm,
     },
+    /// `beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)`, `up` as it is
+    /// where `lb` is 0 or less: llama.cpp's `LLM_FFN_SITU`
+    /// ([`frink_core::matmul::situ`]).
+    Situ {
+        /// `activation.situ_beta`.
+        beta: f32,
+        /// `activation.situ_linear_beta`.
+        linear_beta: f32,
+    },
     /// `gelu(gate) * up`.
     Geglu,
     /// `gelu_erf(gate) * up`: llama.cpp's `LLM_FFN_GELU_ERF` under
@@ -229,6 +238,9 @@ impl GluAct {
             GluAct::Swiglu => swiglu(gate, up),
             GluAct::Geglu => geglu(gate, up),
             GluAct::Reglu => frink_core::matmul::reglu(gate, up),
+            GluAct::Situ { beta, linear_beta } => {
+                frink_core::matmul::situ_and_mul(gate, up, beta, linear_beta)
+            }
             GluAct::GegluErf => gate
                 .iter()
                 .zip(up)
@@ -267,6 +279,9 @@ impl GluAct {
                 g * up.clamp(-limit, limit)
             }
             GluAct::Geglu => GeluTable::host().at(gate) * up,
+            GluAct::Situ { beta, linear_beta } => {
+                frink_core::matmul::situ(gate, up, beta, linear_beta)
+            }
             GluAct::GegluErf => frink_core::erf::gelu_erf(gate) * up,
             GluAct::Reglu => frink_core::matmul::relu(gate) * up,
             GluAct::ReluSqr => relu_sqr_one(up),
@@ -298,6 +313,7 @@ impl GluAct {
             GluAct::Swiglu => Some(false),
             GluAct::Geglu => Some(true),
             GluAct::GegluErf
+            | GluAct::Situ { .. }
             | GluAct::Reglu
             | GluAct::ReluSqr
             | GluAct::ReluSqrTanh { .. }
@@ -325,6 +341,7 @@ impl GluAct {
         match self {
             GluAct::Swiglu
             | GluAct::SwigluClamped { .. }
+            | GluAct::Situ { .. }
             | GluAct::Geglu
             | GluAct::GegluErf
             | GluAct::Reglu => None,

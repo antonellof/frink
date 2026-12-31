@@ -301,7 +301,7 @@ pub fn launch_dense_ffn_swiglu_batch(
     if gelu {
         crate::elem::encode_gelu_mul(&enc, device, gate_buf, up_buf, act_buf, ffn_elems as u32)?;
     } else {
-        crate::elem::encode_silu_mul(&enc, device, gate_buf, up_buf, act_buf, ffn_elems as u32)?;
+        crate::glu::encode_silu_mul(&enc, device, gate_buf, up_buf, act_buf, ffn_elems as u32)?;
     }
     memory_barrier_buffers(&enc);
     encode_mul_mm_sg(&enc, device, down, &down_w, act_buf, out_buf, batch_size)?;

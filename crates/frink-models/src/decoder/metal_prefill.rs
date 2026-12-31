@@ -99,10 +99,11 @@ impl Decoder {
         }
         let moe = frink_metal::gpu::PrefillMoeMetal {
             router_w: &router.data,
+            router_cols: packed.hidden_rows,
             top_k: config.moe.n_experts_active,
             renormalize: config.moe.norm_topk_prob,
             gate: Default::default(),
-            clamp: None,
+            act: frink_metal::glu::GluMetal::Swiglu,
             packed,
             oai,
             experts_at,

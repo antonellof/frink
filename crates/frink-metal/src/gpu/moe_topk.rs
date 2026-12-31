@@ -360,7 +360,7 @@ pub fn launch_moe_topk_swiglu(
         )?;
     }
     for (i, _) in experts.iter().enumerate() {
-        crate::elem::encode_silu_mul(
+        crate::glu::encode_silu_mul(
             &encoder,
             device,
             &gate_bufs[i],

@@ -191,7 +191,7 @@ pub struct LatentMetal<'a> {
     /// The last channels of a head and of a row that meet as they are,
     /// cached beside the latent like the rotated ones.
     pub unturned: usize,
-    /// `attn_gate`: a sigmoid a head on its answer.
+    /// `attn_gate`: a sigmoid a head on its answer, or one a channel.
     pub gate: Option<MulMmSgLaunch<'a>>,
     /// The positions a token reads where no indexer chooses them.
     pub window: Option<usize>,
@@ -245,7 +245,7 @@ impl LatentMetal<'_> {
             && self
                 .gate
                 .as_ref()
-                .is_none_or(|g| g.rows == nh && cols_of(g) == d)
+                .is_none_or(|g| [nh, nh * self.v_b.rows].contains(&g.rows) && cols_of(g) == d)
             && self.k_b.fits(nh, latent, self.k_head_dim - self.tail())
             && self.v_b.fits(nh, self.v_b.rows, latent)
             && self.wo.rows == d
@@ -742,8 +742,10 @@ impl LatentPass {
         if let Some(w) = &a.gate {
             let gates = self.buf(slot::GATE);
             encode_gemm(enc.span("mla_project")?, dev, w, x, gates, n)?;
-            let (v, gates, heads) = (At::of(v), At::of(gates), n * a.n_head);
-            encode_head_gate(enc.span("mla_gate")?, dev, v, gates, a.v_b.rows, heads)?;
+            // The channels one gate spans: a head's, or one.
+            let span = a.n_head * a.v_b.rows / w.rows;
+            let (v, gates) = (At::of(v), At::of(gates));
+            encode_head_gate(enc.span("mla_gate")?, dev, v, gates, span, n * w.rows)?;
         }
         encode_gemm(enc.span("mla_project")?, dev, &a.wo, v, out, n)
     }
@@ -907,8 +909,8 @@ fn raise_lens(
     if a.rows.as_ref().is_some_and(|r| r.rope_norm.is_some()) {
         rows(&[slot::RAW_ROPE, slot::ROPE], a.tail());
     }
-    if a.gate.is_some() {
-        rows(&[slot::GATE], heads);
+    if let Some(g) = &a.gate {
+        rows(&[slot::GATE], g.rows);
     }
     raise(lens, tiles, mm_id_tpe_words(n * heads, heads));
     let Some(ix) = &a.indexer else { return };

@@ -6,9 +6,47 @@
 
 use std::collections::BTreeMap;
 
+use std::sync::Arc;
+
+use frink_core::matmul::rms_norm;
+use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::{ExpertWeights, GluAct, RoutingDecision};
 
 use crate::decoder::MoeWeights;
+use crate::models::deepseek4::graph::mul_mat;
+
+/// The matrices between the model's width and one of the routed experts'
+/// own (`kimi-k3.cpp`'s `build_latent_moe`, `nemochonk.cpp`).
+pub struct Latent {
+    pub down: WeightMatrix,
+    /// On the experts' weighted sum, and its epsilon.
+    pub norm: Option<(Arc<[f32]>, f32)>,
+    pub up: WeightMatrix,
+}
+
+impl Latent {
+    pub fn matrices(&self) -> [(&WeightMatrix, &'static str); 2] {
+        [(&self.down, "ffn_latent_down"), (&self.up, "ffn_latent_up")]
+    }
+
+    /// [`run`] in the latent, `x` and the answer in the model's width.
+    pub(crate) fn run(
+        &self,
+        moe: &MoeWeights,
+        act: GluAct,
+        routes: &[RoutingDecision],
+        x: &[f32],
+    ) -> Vec<f32> {
+        let (n, width) = (routes.len(), self.down.rows());
+        let mut sum = run(moe, act, routes, &mul_mat(&self.down, x, n), width);
+        if let Some((weight, eps)) = &self.norm {
+            for row in sum.chunks_exact_mut(width) {
+                row.copy_from_slice(&rms_norm(row, weight, *eps));
+            }
+        }
+        mul_mat(&self.up, &sum, n)
+    }
+}
 
 /// Per token of `routes`, the weighted sum of its experts' outputs in
 /// selection order. `x` is the experts' input, one `width`-wide row a

@@ -620,7 +620,7 @@ mod no_copy_tests {
         let out = unsafe { buffer_no_copy(device, ptr, N * 4) }.unwrap();
         let cmd = shared.queue.commandBuffer().unwrap();
         let enc = cmd.computeCommandEncoder().unwrap();
-        crate::elem::encode_silu_mul(&enc, device, &one, &up, &out, N as u32).unwrap();
+        crate::glu::encode_silu_mul(&enc, device, &one, &up, &out, N as u32).unwrap();
         enc.endEncoding();
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);

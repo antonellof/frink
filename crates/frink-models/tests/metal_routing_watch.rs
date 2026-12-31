@@ -270,6 +270,7 @@ fn the_dedicated_device_runs_report_what_the_host_chooses() {
         "mistral_large4",
         "glm_loop",
         "kimi_linear",
+        "kimi_k3",
     ] {
         let mut engine = common::mla_dsa::load(name).expect("loads");
         let mut state = engine.new_state();

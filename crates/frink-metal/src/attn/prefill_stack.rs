@@ -476,6 +476,7 @@ fn encode_prefill_dense_layer(
                 router_w,
                 oai.as_ref(),
                 x2_buf,
+                x2_buf,
                 half_act,
                 down_buf,
                 batch,

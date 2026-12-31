@@ -49,8 +49,8 @@ pub struct KdaMetal<'a> {
     /// `kda.gate_lower_bound`.
     pub lower_bound: Option<f32>,
     pub beta: MulMmSgLaunch<'a>,
-    /// `ssm_g_a` then `ssm_g_b`.
-    pub gate: [MulMmSgLaunch<'a>; 2],
+    /// `ssm_g`, or `ssm_g_a` then `ssm_g_b`.
+    pub gate: Vec<MulMmSgLaunch<'a>>,
     /// `[head_dim]`, and its epsilon.
     pub norm: &'a Arc<[f32]>,
     pub rms_eps: f32,
@@ -75,13 +75,15 @@ impl KdaMetal<'_> {
 
     fn fits(&self, d: usize) -> bool {
         let inner = self.d_inner();
-        let two = |[a, b]: &[MulMmSgLaunch<'_>; 2]| {
-            cols_of(a) == d && cols_of(b) == a.rows && b.rows == inner
+        let chain = |m: &[MulMmSgLaunch<'_>]| match m {
+            [one] => cols_of(one) == d && one.rows == inner,
+            [a, b] => cols_of(a) == d && cols_of(b) == a.rows && b.rows == inner,
+            _ => false,
         };
         self.qkv.iter().all(|m| m.rows == inner && cols_of(m) == d)
             && self.taps.iter().all(|t| t.len() == inner * self.d_conv)
-            && two(&self.decay)
-            && two(&self.gate)
+            && chain(&self.decay)
+            && chain(&self.gate)
             && self.decay_bias.len() == inner
             && self.a.len() == self.n_head
             && self.beta.rows == self.n_head
@@ -160,7 +162,11 @@ impl KdaPass {
         use slot::{BETA, DECAY, K, LOW, O, OUT_GATE, PROJ, Q, V, Y};
         let mut lens = [1; slot::COUNT];
         for k in layers {
-            raise(&mut lens, LOW, n * k.decay[0].rows.max(k.gate[0].rows));
+            for chain in [&k.decay[..], &k.gate] {
+                if let [low, _] = chain {
+                    raise(&mut lens, LOW, n * low.rows);
+                }
+            }
             raise(&mut lens, BETA, n * k.n_head);
             for s in [PROJ, Q, K, V, DECAY, OUT_GATE, O, Y] {
                 raise(&mut lens, s, n * k.d_inner());
@@ -186,17 +192,23 @@ impl KdaPass {
         encode_gemm(enc.span("kda_project")?, dev, m, x, self.buf(out), self.n)
     }
 
-    /// `b · (a · x)` into slot `out`.
-    fn low_rank(
+    /// `m · x`, or `b · (a · x)`, into slot `out`.
+    fn chain(
         &self,
         enc: &mut Enc,
         dev: &Dev,
-        [a, b]: &[MulMmSgLaunch<'_>; 2],
+        matrices: &[MulMmSgLaunch<'_>],
         x: &Buffer,
         out: usize,
     ) -> Result<(), MetalError> {
-        self.project(enc, dev, a, x, slot::LOW)?;
-        self.project(enc, dev, b, self.buf(slot::LOW), out)
+        match matrices {
+            [one] => self.project(enc, dev, one, x, out),
+            [a, b] => {
+                self.project(enc, dev, a, x, slot::LOW)?;
+                self.project(enc, dev, b, self.buf(slot::LOW), out)
+            }
+            _ => Err(MetalError::Unsupported("a gate of more than two matrices")),
+        }
     }
 
     /// One layer: `x`, `[n][n_embd]`, through `k` into `out`, `store`
@@ -211,9 +223,9 @@ impl KdaPass {
         out: &Buffer,
     ) -> Result<(), MetalError> {
         let (n, heads, dim, width) = (self.n, k.n_head, k.head_dim, k.d_inner());
-        self.low_rank(enc, dev, &k.decay, x, slot::DECAY)?;
+        self.chain(enc, dev, &k.decay, x, slot::DECAY)?;
         self.project(enc, dev, &k.beta, x, slot::BETA)?;
-        self.low_rank(enc, dev, &k.gate, x, slot::OUT_GATE)?;
+        self.chain(enc, dev, &k.gate, x, slot::OUT_GATE)?;
         for (i, to) in [slot::Q, slot::K, slot::V].into_iter().enumerate() {
             self.project(enc, dev, &k.qkv[i], x, slot::PROJ)?;
             let taps = resident_f32_shared(dev, k.taps[i])?;

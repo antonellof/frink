@@ -318,7 +318,7 @@ pub fn launch_dense_ffn_swiglu_folded(
     }
     encode_matvec(&encoder, device, gate, &gate_w, &x_buf, &gate_buf)?;
     encode_matvec(&encoder, device, up, &up_w, &x_buf, &up_buf)?;
-    crate::elem::encode_silu_mul(
+    crate::glu::encode_silu_mul(
         &encoder,
         device,
         &gate_buf,

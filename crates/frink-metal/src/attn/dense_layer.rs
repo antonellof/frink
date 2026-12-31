@@ -1,6 +1,7 @@
 //! One dense decode layer.
 
 use super::*;
+use crate::glu::encode_silu_mul;
 
 /// Full dense decode layer on one CB: RMSNorm → QKV→RoPE→KV→GQA→O →
 /// residual → RMSNorm → gate/up → SiLU×up → down → residual.

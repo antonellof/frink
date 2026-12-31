@@ -23,6 +23,7 @@ use frink_metal::latent_attn::{
 };
 use frink_metal::mla_dsa::{
     LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun,
+    ResidualMetal,
 };
 use frink_metal::routed_log::RoutedLog;
 
@@ -32,6 +33,7 @@ use super::gain::{log_position, HeadGain};
 use super::index::Indexer;
 use super::looped::{Looped, Visit, GATE_EPS};
 use super::mixer::Mixer;
+use super::residual::Residual;
 use super::HeadRope;
 use crate::config::RopeLayout;
 use crate::delta_attn::KdaPlan;
@@ -198,6 +200,14 @@ fn looped(l: &Looped) -> Result<LoopMetal<'_>, Refused> {
     })
 }
 
+fn residual(r: &Residual) -> ResidualMetal<'_> {
+    ResidualMetal {
+        block: r.block,
+        scores: r.scores.iter().map(|s| s.each_ref()).collect(),
+        output: &r.output,
+    }
+}
+
 enum MixerPlan {
     Latent(LatentPlan),
     Delta(KdaPlan),
@@ -265,6 +275,7 @@ impl MlaDsaEngine {
             output: gemm(&w.output).ok_or("output's weights have no Metal kernel")?,
             logit_cap: self.hp.logit_cap,
             looped: w.looped.as_ref().map(looped).transpose()?,
+            residual: w.residual.as_ref().map(residual),
         })
     }
 

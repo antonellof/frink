@@ -22,6 +22,7 @@ use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::{load_f32_vec, load_weight_matrix, LoadError};
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
 use crate::norm::NormOp;
+use crate::routed_batch::Latent;
 use crate::routing_counts::RoutingCounts;
 
 /// `LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID`.
@@ -407,9 +408,14 @@ fn load_moe(
             packed_q4: Default::default(),
         },
         used,
-        latent_down: r.mat("ffn_latent_down", &[d, latent])?,
-        latent_up: r.mat("ffn_latent_up", &[latent, d])?,
-        routed_norm: r.vec("ffn_routed_norm.weight", &[latent])?,
+        latent: Latent {
+            down: r.mat("ffn_latent_down", &[d, latent])?,
+            norm: Some((
+                r.vec("ffn_routed_norm.weight", &[latent])?.into(),
+                hp.rms_eps,
+            )),
+            up: r.mat("ffn_latent_up", &[latent, d])?,
+        },
         shared: r.up_down("_shexp", d, width)?,
     })
 }

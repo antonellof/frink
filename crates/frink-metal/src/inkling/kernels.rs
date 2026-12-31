@@ -24,6 +24,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder};
 
 use crate::dispatch::dispatch_counted;
+use crate::glu::{situ_betas, situ_msl};
 use crate::gpu::{ensure_pipeline, MetalError};
 
 /// The most states one depth mix reads (`ink_mix`'s threadgroup arrays).
@@ -37,10 +38,9 @@ pub(crate) const MAX_CONV: usize = 64;
 /// output for the ones already taken).
 pub(crate) const MAX_TOP_K: usize = 64;
 
-pub(crate) const INKLING_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
+pub(crate) const INKLING_KERNEL_SRC: &str = concat!(
+    situ_msl!(),
+    r#"
 #define INK_MAX_STATES 64
 #define INK_MAX_CONV 64
 
@@ -298,14 +298,8 @@ kernel void ink_situ(
     if (i >= total) return;
     const uint slot = i / n_ff;
     const uint j = i - slot * n_ff;
-    const float g = gu[(size_t)slot * 2u * n_ff + j];
-    float u = gu[(size_t)slot * 2u * n_ff + n_ff + j];
-    // betas: (1/beta, beta, 1/lb, lb)
-    const float a = (precise::tanh(g * betas.x) * betas.y) * (1.0f / (1.0f + exp(-g)));
-    if (betas.w > 0.0f) {
-        u = precise::tanh(u * betas.z) * betas.w;
-    }
-    act[i] = a * u;
+    const size_t at = (size_t)slot * 2u * n_ff + j;
+    act[i] = situ(gu[at], gu[at + n_ff], betas);
 }
 
 // The selected experts' outputs `[k, n]` weighted and summed in
@@ -353,7 +347,8 @@ kernel void ink_add(
     if (i >= n) return;
     out[i] = has_a != 0u ? a[i] + b[i] : b[i];
 }
-"#;
+"#
+);
 
 pub(crate) use crate::bind::At;
 use crate::bind::{bind, elementwise, f, row_threads, size, u, Dev, Enc};
@@ -519,12 +514,7 @@ pub(crate) fn encode_situ(
     linear_beta: f32,
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "ink_situ")?;
-    let inv_lb = if linear_beta > 0.0 {
-        1.0 / linear_beta
-    } else {
-        0.0
-    };
-    let betas = [1.0 / beta, beta, inv_lb, linear_beta];
+    let betas = situ_betas(beta, linear_beta);
     bind(enc, &[gate_up, act], &[u(n_ff), u(k * n_ff)]);
     // SAFETY: a live 16-byte local `setBytes` copies before returning.
     unsafe {
