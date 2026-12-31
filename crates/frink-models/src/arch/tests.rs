@@ -275,7 +275,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          graphs. Eight of them are generic-path candidates and are triaged here \
          (`granite_swa`, `graniteswitch`, `muse-glimmer`, `maple`, `spark2_5`, \
          `hrm_text`, `minimax-01`, `qwen4exp`); four need an attention this engine \
-         does not have and are `dedicated` refusals (`bailingmoe3`, `dots3note`, \
+         did not have and became `dedicated` rows (`bailingmoe3`, `dots3note`, \
          `hy_v4`, `kimi-k3`); two are text-to-speech and are deferred with the audio \
          scope. TWO of the eight were ONE MATCH ARM -- `maple` needs one \
          `crate::rope_layers` row and `spark2_5` needed one `crate::attn_gate` row -- \

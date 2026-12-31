@@ -11,7 +11,6 @@ use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
-use crate::glu::GluMetal;
 use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, MIX, STREAMS};
 
 fn sigmoid(x: f32) -> f32 {
@@ -293,46 +292,6 @@ fn each_head_has_a_matrix_of_its_own() {
             close(&read(&got[0], want.len()), &want, tol, &what);
         }
     }
-}
-
-/// `min` on the gate and both ends on the other half, in f32 and stored as
-/// half.
-#[test]
-#[ignore = "needs Metal"]
-fn a_clamped_swiglu_clamps_before_the_silu() {
-    let (gate, up) = (noise(200, 23, 8.0), noise(200, 24, 8.0));
-    let limit = 3.0f32;
-    let want: Vec<f32> = gate
-        .iter()
-        .zip(&up)
-        .map(|(g, u)| {
-            let g = g.min(limit);
-            g * sigmoid(g) * u.clamp(-limit, limit)
-        })
-        .collect();
-    let mut got = Vec::new();
-    run(|enc, dev| {
-        let (g, u) = (buf(dev, &gate), buf(dev, &up));
-        let (full, half) = (buf(dev, &[9.0; 200]), buf(dev, &[9.0; 200]));
-        for (out, as_half) in [(&full, false), (&half, true)] {
-            crate::glu::encode_glu_act(
-                enc,
-                dev,
-                &g,
-                &u,
-                out,
-                200,
-                GluMetal::Clamped(limit),
-                as_half,
-            )
-            .unwrap();
-        }
-        got = vec![full, half];
-    });
-    close(&read(&got[0], 200), &want, 2e-6, "f32");
-    let half: Vec<half::f16> = crate::host_copy::read(&got[1], 200);
-    let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
-    close(&half, &want, 1e-3, "half");
 }
 
 /// A sigmoid of the router, and DeepSeek-V4's root of a softplus: the bias

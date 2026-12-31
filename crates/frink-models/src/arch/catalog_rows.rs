@@ -185,15 +185,10 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "runs on frink_models::mla_dsa (Kimi Linear's layers, with attention over the residual \
          and experts in a latent), not on the generic GQA Decoder",
     ),
-    // Landed upstream after the pin, each needing an attention this
-    // engine does not have; `dedicated` rather than a triaged
-    // generic row because the generic decoder is not a candidate.
     ArchProfile::dedicated(
         "bailingmoe3",
-        "MLA and KDA in one model (src/models/bailingmoe3.cpp:5-14: the `_mla` key \
-         lengths, `attention.kv_lora_rank`, an SSM conv kernel and `kda.head_dim`). \
-         The MLA half is frink_models::mla; the KDA half is a linear-attention block \
-         the gated-delta-net seam does not cover, and the two alternate by layer",
+        "runs on frink_models::mla_dsa (Kimi's delta attention with whole gates, and rotated \
+         latent attention), not on the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "dots3note",

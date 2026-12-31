@@ -642,6 +642,7 @@ mod tests {
             ("kimi-linear", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("kimi-k3", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("kimi-k31", f32s, true, Attention::MulMat, FlashAttn::Off),
+            ("bailingmoe3", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek32", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("dots3note", f32s, true, Attention::MulMat, FlashAttn::Off),
             (

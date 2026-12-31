@@ -49,7 +49,7 @@ pub struct Served {
 
 /// Every architecture on [`engine`]. What selects one, names it and lists
 /// it reads this.
-pub const SERVED: [Served; 8] = [
+pub const SERVED: [Served; 9] = [
     Served {
         family: &crate::models::glm_dsa::GLM_DSA,
         load: crate::models::glm_dsa::load_glm_dsa_engine,
@@ -81,6 +81,10 @@ pub const SERVED: [Served; 8] = [
     Served {
         family: &crate::models::kimi_k31::KIMI_K31,
         load: crate::models::kimi_k31::load_kimi_k31_engine,
+    },
+    Served {
+        family: &crate::models::bailingmoe3::BAILINGMOE3,
+        load: crate::models::bailingmoe3::load_bailingmoe3_engine,
     },
 ];
 

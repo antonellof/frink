@@ -16,6 +16,7 @@
 use frink_gguf::{ShardedGguf, TensorSource};
 use frink_moe::GluAct;
 
+use crate::delta_attn::KdaGates;
 use crate::loader::required::{req_f32, req_u64};
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
@@ -55,7 +56,7 @@ pub(super) fn layers(
     let a_dims = vec![trunk.attn.shape.n_head];
     let mut layers = hybrid::layers(f, file, trunk, a_dims, |mut hp| {
         hp.gate_lower_bound = bound;
-        hp.full_gate = true;
+        hp.gates = KdaGates::WholeOutput;
         hp
     })?;
     for (il, attn) in layers.attn.iter_mut().enumerate() {
@@ -88,7 +89,7 @@ pub(super) fn read_with(
              the activation divides by the first and multiplies by both"
         )));
     }
-    header.act = GluAct::Situ { beta, linear_beta };
+    header.acts.fill([GluAct::Situ { beta, linear_beta }; 2]);
     let latent = file.metadata_u64(&f.key("expert_latent_length"));
     header.expert_latent = latent.filter(|&n| n > 0).map(|n| n as usize);
     let block = req_u64(file, &f.key("attn_res.block_size"))? as usize;
@@ -125,7 +126,7 @@ mod tests {
         let delta = h.delta.expect("a hybrid");
         assert_eq!(delta.at, [true, true, false, true, false]);
         assert_eq!(delta.a_dims, [4]);
-        assert!(delta.hp.full_gate);
+        assert_eq!(delta.hp.gates, KdaGates::WholeOutput);
         assert_eq!(delta.hp.gate_lower_bound, Some(-2.0));
         assert_eq!(h.attn[2].q_lora, Some(24));
         assert_eq!(h.attn[2].gate, Some(GateWidth::Channel));
@@ -134,7 +135,7 @@ mod tests {
             beta: 1.5,
             linear_beta: 2.0,
         };
-        assert_eq!(h.act, act);
+        assert_eq!(h.acts, [[act; 2]; 5]);
     }
 
     /// What a file may leave out, and the keys that say 0 for it.

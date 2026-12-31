@@ -347,6 +347,8 @@ impl Family {
         let n_ff_exp =
             read_u64_per_layer(file, &name, n_all)?.ok_or(LoadError::MissingHparam(name))?;
         let n_expert_shared = self.count(file, "expert_shared_count")?;
+        let n_ff_shexp = n_ff_exp.iter().map(|&w| w as usize * n_expert_shared);
+        let n_ff_shexp = n_ff_shexp.collect();
         let opt = |name: &str| file.metadata_u64(&key(name)).unwrap_or(0) as usize;
         let n_dense = opt("leading_dense_block_count").min(n_layer);
         if n_dense < n_layer && experts.n_expert == 0 {
@@ -412,9 +414,9 @@ impl Family {
             n_dense,
             n_ff: opt("feed_forward_length"),
             n_ff_exp,
-            n_expert_shared,
+            n_ff_shexp,
             routing,
-            act: GluAct::Swiglu,
+            acts: vec![[GluAct::Swiglu; 2]; n_layer],
             expert_latent: None,
             residual_block: None,
             bias_optional: self.bias_optional,

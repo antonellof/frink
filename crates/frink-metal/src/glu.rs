@@ -19,6 +19,9 @@ pub enum GluMetal {
     /// `silu(min(gate, limit)) * clamp(up, -limit, limit)`
     /// (`ggml_swiglu_clamp`).
     Clamped(f32),
+    /// `min(silu(gate), limit) * clamp(up, -limit, limit)`: the nodes other
+    /// graphs build.
+    ClampedAfterSilu(f32),
     /// `beta tanh(gate / beta) sigmoid(gate) * lb tanh(up / lb)`, `up` as it
     /// is where `lb`, the linear beta, is not above 0 (`LLM_FFN_SITU`).
     Situ { beta: f32, linear_beta: f32 },
@@ -58,9 +61,12 @@ static inline float silu_mul(float g, float u) {
     return (g / (1.0f + exp(-g))) * u;
 }
 
-// `ggml_swiglu_clamp`: the gate's bound is in front of the SiLU.
-static inline float silu_mul_clamped(float g, float u, float limit) {
-    return silu_mul(min(g, limit), clamp(u, -limit, limit));
+// `bound.x` is the limit. `ggml_swiglu_clamp` has the gate's bound in front
+// of the SiLU; with `bound.y` it is behind.
+static inline float silu_mul_clamped(float g, float u, float2 bound) {
+    const float limit = bound.x;
+    u = clamp(u, -limit, limit);
+    return bound.y != 0.0f ? min(silu_mul(g, 1.0f), limit) * u : silu_mul(min(g, limit), u);
 }
 
 kernel void silu_mul_f32(
@@ -80,11 +86,11 @@ kernel void silu_mul_clamped_f32(
     device const float* up [[buffer(1)]],
     device float* out [[buffer(2)]],
     constant uint& n [[buffer(3)]],
-    constant float& limit [[buffer(4)]],
+    constant float2& bound [[buffer(4)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i < n) {
-        out[i] = silu_mul_clamped(gate[i], up[i], limit);
+        out[i] = silu_mul_clamped(gate[i], up[i], bound);
     }
 }
 
@@ -93,11 +99,11 @@ kernel void silu_mul_clamped_f32_to_f16(
     device const float* up [[buffer(1)]],
     device half* out [[buffer(2)]],
     constant uint& n [[buffer(3)]],
-    constant float& limit [[buffer(4)]],
+    constant float2& bound [[buffer(4)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i < n) {
-        out[i] = half(silu_mul_clamped(gate[i], up[i], limit));
+        out[i] = half(silu_mul_clamped(gate[i], up[i], bound));
     }
 }
 
@@ -179,17 +185,26 @@ pub(crate) fn encode_glu_act(
     let name = match (act, half) {
         (GluMetal::Swiglu, false) => "silu_mul_f32",
         (GluMetal::Swiglu, true) => "silu_mul_f32_to_f16",
-        (GluMetal::Clamped(_), false) => "silu_mul_clamped_f32",
-        (GluMetal::Clamped(_), true) => "silu_mul_clamped_f32_to_f16",
+        (GluMetal::Clamped(_) | GluMetal::ClampedAfterSilu(_), false) => "silu_mul_clamped_f32",
+        (GluMetal::Clamped(_) | GluMetal::ClampedAfterSilu(_), true) => {
+            "silu_mul_clamped_f32_to_f16"
+        }
         (GluMetal::Situ { .. }, false) => "situ_mul_f32",
         (GluMetal::Situ { .. }, true) => "situ_mul_f32_to_f16",
     };
     let pipe = ensure_pipeline(device, GLU_KERNEL_SRC, name)?;
     encoder.setComputePipelineState(&pipe.0);
-    let betas;
+    let (betas, bound);
     let consts: &[f32] = match act {
         GluMetal::Swiglu => &[],
-        GluMetal::Clamped(ref limit) => std::slice::from_ref(limit),
+        GluMetal::Clamped(limit) => {
+            bound = [limit, 0.0];
+            &bound
+        }
+        GluMetal::ClampedAfterSilu(limit) => {
+            bound = [limit, 1.0];
+            &bound
+        }
         GluMetal::Situ { beta, linear_beta } => {
             betas = situ_betas(beta, linear_beta);
             &betas
@@ -215,6 +230,40 @@ pub(crate) fn encode_glu_act(
 mod tests {
     use super::*;
     use crate::bind::testing::{buf, close, noise, read, run};
+
+    /// `up` between both ends, and the gate's bound in front of the SiLU or
+    /// behind it, in f32 and stored as half.
+    #[test]
+    #[ignore = "needs a real Metal GPU"]
+    fn a_clamped_swiglu_clamps_on_its_side_of_the_silu() {
+        let (gate, up) = (noise(300, 23, 8.0), noise(300, 24, 8.0));
+        let limit = 3.0f32;
+        let silu = |g: f32| g / (1.0 + (-g).exp());
+        for act in [GluMetal::Clamped(limit), GluMetal::ClampedAfterSilu(limit)] {
+            let want: Vec<f32> = std::iter::zip(&gate, &up)
+                .map(|(&g, u)| {
+                    let g = match act {
+                        GluMetal::Clamped(_) => silu(g.min(limit)),
+                        _ => silu(g).min(limit),
+                    };
+                    g * u.clamp(-limit, limit)
+                })
+                .collect();
+            let mut got = Vec::new();
+            run(|enc, dev| {
+                let (g, u) = (buf(dev, &gate), buf(dev, &up));
+                let (full, half) = (buf(dev, &[9.0; 300]), buf(dev, &[9.0; 300]));
+                for (out, as_half) in [(&full, false), (&half, true)] {
+                    encode_glu_act(enc, dev, &g, &u, out, 300, act, as_half).unwrap();
+                }
+                got = vec![full, half];
+            });
+            close(&read(&got[0], 300), &want, 2e-6, "f32");
+            let half: Vec<half::f16> = crate::host_copy::read(&got[1], 300);
+            let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
+            close(&half, &want, 1e-3, "half");
+        }
+    }
 
     /// Both stores, and a linear beta of 0, which leaves `up` as it is.
     #[test]

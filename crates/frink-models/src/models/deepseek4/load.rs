@@ -556,8 +556,8 @@ pub(crate) struct MoeShape {
     pub n_embd: usize,
     pub n_expert: usize,
     pub n_ff_exp: usize,
-    /// The shared expert's width in routed ones.
-    pub n_expert_shared: usize,
+    /// The shared expert's width.
+    pub n_ff_shexp: usize,
     /// Whether a file may leave `exp_probs_b` out.
     pub bias_optional: bool,
     /// The routed experts' own width, `ffn_routed_down` and `_up` beside
@@ -626,7 +626,7 @@ pub(crate) fn load_moe(
     if r.file.find_tensor(&vl).is_some() {
         r.file.note_consumed(&vl);
     }
-    let sh = ff * shape.n_expert_shared;
+    let sh = shape.n_ff_shexp;
     Ok(Moe {
         routed: MoeWeights {
             router: r.mat("ffn_gate_inp", &[d, ne])?,
@@ -689,7 +689,7 @@ pub fn load_deepseek4_engine(
         n_embd: d,
         n_expert: hp.n_expert,
         n_ff_exp: hp.n_ff_exp,
-        n_expert_shared: hp.n_expert_shared,
+        n_ff_shexp: hp.n_ff_exp * hp.n_expert_shared,
         bias_optional: false,
         latent: None,
     };

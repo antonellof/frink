@@ -60,7 +60,8 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "glm_dsa_topk_tiny", "deepseek32_tiny", "dots3note_tiny",
         "mistral_large4_tiny", "mistral_large4_wide_tiny",
         "glm_loop_tiny", "kimi_linear_tiny", "kimi_linear_q8_tiny",
-        "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny")
+        "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny", "bailingmoe3_tiny",
+        "bailingmoe3_open_tiny", "bailingmoe3_q8_tiny")
 # Not here: `kimi_k31_shared_tiny`. This prompt repeats itself after 45 tokens,
 # and which of two equal tokens a layer keeps moves with the last bits of the
 # weights in libllama itself: other answers for 3 of 12 such files over an f16

@@ -39,6 +39,10 @@ pub(crate) fn glu_act(act: GluAct) -> Result<GluMetal, Refused> {
             limit,
             form: ClampForm::BeforeSilu,
         } => Ok(GluMetal::Clamped(limit)),
+        GluAct::SwigluClamped {
+            limit,
+            form: ClampForm::AfterSilu,
+        } => Ok(GluMetal::ClampedAfterSilu(limit)),
         GluAct::Situ { beta, linear_beta } => Ok(GluMetal::Situ { beta, linear_beta }),
         _ => Err("the feed-forward's activation has no Metal kernel"),
     }
