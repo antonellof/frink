@@ -278,10 +278,10 @@ resident, and a run with it set says so.
 | `kimi_k3`, 12 tokens in one batch | f16, flash attention | | 2.3e-2 with tensor units, 2.2e-2 without |
 | `kimi_k3`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 8.1e-3 |
 | `kimi_k3_mxfp4`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 5.2e-3 |
-| `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 7.7e-5, 7.2e-5 | |
-| `kimi_k31_shared`, 6 and 230 tokens | f32, no flash attention | 1.3e-4, 2.9e-4 | |
-| `kimi_k31`, 6 and 230 tokens | f16, flash attention | 2.8e-3, 1.2e-3 | 2.3e-3, 3.9e-3 |
-| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention | 1.0e-3, 2.2e-3 | 5.5e-3, 5.6e-3 |
+| `kimi_k31`, 6 and 230 tokens | f32, no flash attention | 1.2e-4, 1.3e-4 | |
+| `kimi_k31_shared`, 6 and 230 tokens | f32, no flash attention | 2.3e-4, 2.0e-4 | |
+| `kimi_k31`, 6 and 230 tokens | f16, flash attention | 8.7e-4, 4.3e-3 | 2.3e-3, 3.9e-3 |
+| `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention | 7.7e-3, 2.2e-3 | 5.5e-3, 5.6e-3 |
 | `kimi_k31` and `_shared`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 4.2e-3, 4.9e-3 |
 | `kimi_k31_mxfp4`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.9e-2 |
 
@@ -370,6 +370,10 @@ A prompt that repeats itself does the same without any rounding to half: on the 
 tokens of `tools/oracle/parity.py`, which repeat after 45, last-bit changes of
 that file's weights gave libllama other answers for 3 of 12 files over an f16 cache. The
 file is held on a prompt without repeats.
+
+`kimi_k31_mxfp4_tiny` is not run over 100 tokens either. ggml's CPU rounds activations for
+MXFP4, and the same changes gave libllama other answers for 11 of 12 files. No other
+prompt of 80 keeps its answer within parity's noise. `kimi_k31_tiny` is run over 100.
 
 **Scores.** ggml-metal's `kernel_lightning_indexer` takes index keys 128 wide and no
 others (`ggml-metal-device.m`, `OP_LIGHTNING_INDEXER_DK`), with an f16 mask, and rounds

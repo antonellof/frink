@@ -60,13 +60,17 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "glm_dsa_topk_tiny", "deepseek32_tiny", "dots3note_tiny",
         "mistral_large4_tiny", "mistral_large4_wide_tiny",
         "glm_loop_tiny", "kimi_linear_tiny", "kimi_linear_q8_tiny",
-        "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny",
-        "kimi_k31_mxfp4_tiny")
+        "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny")
 # Not here: `kimi_k31_shared_tiny`. This prompt repeats itself after 45 tokens,
 # and which of two equal tokens a layer keeps moves with the last bits of the
 # weights in libllama itself: other answers for 3 of 12 such files over an f16
 # cache and 11 of 12 over an f32 one. `kimi_k31_graphs.rs` holds it on a prompt
 # that repeats nothing.
+# Nor `kimi_k31_mxfp4_tiny`: libllama's CPU rounds activations for MXFP4, and
+# last-bit changes of the F32 weights give it other answers to this prompt for
+# 11 of 12 files over an f16 cache and 6 of 12 over an f32 one. Of 80 other
+# prompts of 100 the steadiest moves by a KL of 3.2e-3. Frink agrees on ARM and
+# is 3.2e-3 away on x86. `kimi_k31_int_dot.rs` holds the file.
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
 # What a run sets on both sides: FRINK_CTK is K's type and FRINK_CTV V's,
 # and frink and the dumper read both. LLAMA_LOGITS_FLASH_ATTN=0 is -fa off.
