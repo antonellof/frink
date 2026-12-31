@@ -49,6 +49,7 @@ supported stops at load with the reason.
 | AI21 | Jamba | `jamba` |
 | Google | T5, Flan-T5 (`frink -m`, not the server) | `t5` |
 | Preferred Networks | PLaMo, PLaMo 2, PLaMo 3 | `plamo`, `plamo2`, `plamo3` |
+| KRAFTON | Raon-1 mini | `raon1` |
 
 ::: details More models
 
@@ -139,7 +140,7 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 | Models | Why |
 |---|---|
-| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
+| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
 | MiniMax M3 | Need parts Frink does not have yet |
 | Gemma 3n, RWKV | The same |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |

@@ -168,10 +168,10 @@ pub fn collapse(streams: &[f32], pre: &[f32; HC_MULT]) -> Vec<f32> {
         .collect()
 }
 
-/// `ggml_dsv4_hc_pre` for one token: the streams weighted by `pre`, in
-/// stream order.
-pub fn reduce(streams: &[f32], pre: &[f32; HC_MULT]) -> Vec<f32> {
-    let n_embd = streams.len() / HC_MULT;
+/// `ggml_dsv4_hc_pre` for one token: the streams weighted by `pre`, one
+/// weight a stream, in stream order.
+pub fn reduce(streams: &[f32], pre: &[f32]) -> Vec<f32> {
+    let n_embd = streams.len() / pre.len();
     let mut out = vec![0f32; n_embd];
     for (stream, &w) in streams.chunks_exact(n_embd).zip(pre) {
         add_scaled(&mut out, stream, w);
@@ -179,17 +179,30 @@ pub fn reduce(streams: &[f32], pre: &[f32; HC_MULT]) -> Vec<f32> {
     out
 }
 
+/// One token's streams summed and divided by their number, as ggml ops of
+/// their own (`build_hc_mean`, and the end of `raon1-mini.cpp`).
+pub fn mean(streams: &[f32], count: usize) -> Vec<f32> {
+    let (first, rest) = streams.split_at(streams.len() / count);
+    let mut out = first.to_vec();
+    for stream in rest.chunks_exact(first.len()) {
+        out.iter_mut().zip(stream).for_each(|(o, s)| *o += s);
+    }
+    out.iter_mut().for_each(|o| *o *= 1.0 / count as f32);
+    out
+}
+
 /// `ggml_dsv4_hc_post` for one token, in place: stream `dst` becomes
-/// `out * post[dst]` plus every stream `src` times `comb[dst, src]`.
-pub fn redistribute(streams: &mut [f32], out: &[f32], gates: &HcGates) {
+/// `out * post[dst]` plus every stream `src` times `comb[dst + n * src]`,
+/// of `n` streams.
+pub fn redistribute(streams: &mut [f32], out: &[f32], post: &[f32], comb: &[f32]) {
     let n_embd = out.len();
     let residual = streams.to_vec();
     for (dst, stream) in streams.chunks_exact_mut(n_embd).enumerate() {
         for (s, &x) in stream.iter_mut().zip(out) {
-            *s = x * gates.post[dst];
+            *s = x * post[dst];
         }
         for (src, r) in residual.chunks_exact(n_embd).enumerate() {
-            add_scaled(stream, r, gates.comb[dst + HC_MULT * src]);
+            add_scaled(stream, r, comb[dst + post.len() * src]);
         }
     }
 }
@@ -234,15 +247,10 @@ mod tests {
     #[test]
     fn a_stream_is_mixed_from_its_own_column() {
         let comb = lopsided();
-        let gates = HcGates {
-            pre: [0.0; 4],
-            post: [0.5, 0.0, 0.0, 0.0],
-            comb,
-        };
         // Stream 2 alone is nonzero.
         let mut streams = vec![0f32; 4];
         streams[2] = 1.0;
-        redistribute(&mut streams, &[3.0], &gates);
+        redistribute(&mut streams, &[3.0], &[0.5, 0.0, 0.0, 0.0], &comb);
         assert_eq!(streams[0], contracted(1.0, comb[8], 1.5));
         assert_eq!(streams[3], comb[3 + 8]);
         assert_ne!(comb[3 + 8], comb[2 + 12]);

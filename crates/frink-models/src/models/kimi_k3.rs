@@ -40,6 +40,7 @@ pub const KIMI_K3: Family = Family {
     weights_normed: false,
     gating_optional: false,
     bias_optional: false,
+    shared_optional: false,
 };
 
 /// The layers of Kimi K3, and of Kimi K3.1 as `f`.

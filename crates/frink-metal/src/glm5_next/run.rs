@@ -216,7 +216,16 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
         let streams = At::row(self.own.buf(own::STREAMS), self.n - 1, m.width());
         let at = |i: usize| At::of(self.own.buf(i));
         let (quarters, to) = (at(own::QUARTERS), at(own::REDUCED));
-        encode_reduce(encoder, &self.device, streams, quarters, to, 1, d, 0)?;
+        encode_reduce(
+            encoder,
+            &self.device,
+            streams,
+            quarters,
+            to,
+            1,
+            (STREAMS, d),
+            0,
+        )?;
         self.norm(own::REDUCED, m.output_norm, None, 1)?;
         let (x, logits) = (self.sc.buf(slot::XN), self.own.buf(own::LOGITS));
         encode_gemm(&self.enc.encoder, &self.device, &m.output, x, logits, 1)

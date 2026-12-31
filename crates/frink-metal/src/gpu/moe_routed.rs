@@ -99,7 +99,7 @@ pub(crate) fn encode_route(
         RouteGate::Scored {
             func,
             selection_bias,
-            least_sum,
+            sum,
             scale,
             given,
         } => encode_moe_topk_score_batch(
@@ -111,7 +111,7 @@ pub(crate) fn encode_route(
             top_k,
             n_tokens,
             selection_bias,
-            moe.renormalize.then_some(least_sum),
+            sum,
             scale,
             func,
             given.is_some(),

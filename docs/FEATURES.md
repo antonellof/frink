@@ -45,7 +45,7 @@ CPU is behind on prefill, and CUDA is behind on both.
 
 Mistral 5 Nano matches libllama on its real file with the default f16 cache
 ([`plans/nemochonk.md`](plans/nemochonk.md#on-the-real-nano-file)) and has no
-measured speed, so it is not in the table. GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3, Kimi K3.1, Ling 3.0, Qwen4, dots3-note, Mistral Large 4, DeepSeek-V3.2 and V4.1
+measured speed, so it is not in the table. GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3, Kimi K3.1, Ling 3.0, Raon-1 mini, Qwen4, dots3-note, Mistral Large 4, DeepSeek-V3.2 and V4.1
 have not run end to end on a real checkpoint, and DeepSeek-V4 has with no speed
 measured, so they are not either. All of them match libllama on synthetic files shaped
 like the converter's.
@@ -317,7 +317,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 | MXFP4 / BF16 | **Yes**, executable. GGUF-block MXFP4 has Metal and CUDA matvec and GEMM kernels; the safetensors two-buffer form is CPU-only. |
 | NVFP4 / FP8 | **NVFP4 runs** on the CPU and on Metal, with the `.scale` its files hold beside every projection, one value an expert on a routed layer (#1093); one without its `.scale`, or on a token embedding, is refused by name as llama.cpp refuses it. A scale beside a weight of another kind is applied too (older BitNet exports, Talkie), and one with a value per output channel is refused. Streamed experts with scales run on the CPU or one launch an expert on Metal, not in the fused routed kernels. **FP8 weights are refused**; FP8 is only a KV cache wire (`--ctk fp8`). |
 | Qwen4-35B-A3B | One real file (Q4_K_M) run [beside llama.cpp](plans/qwen4exp.md#a-real-file) on 26 prompts: near it, not equal to it. Not run: its MTP block and its projector |
-| DeepSeek-V3.2, V4-Flash, V4.1-Flash, dots3-note, Mistral Large 4, GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3, Kimi K3.1, Ling 3.0 | **Not run on a real checkpoint**, but for [two prompts of DeepSeek-V4-Flash](plans/deepseek4.md#on-a-real-file), up to 624 tokens, which agreed with llama.cpp but for one word of a 160-token answer, a near-tie. GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Qwen4, dots3-note, Mistral Large 4, DeepSeek-V3.2, V4 and V4.1 match libllama on converter-shaped synthetic files. |
+| DeepSeek-V3.2, V4-Flash, V4.1-Flash, dots3-note, Mistral Large 4, GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3, Kimi K3.1, Ling 3.0, Raon-1 mini | **Not run on a real checkpoint**, but for [two prompts of DeepSeek-V4-Flash](plans/deepseek4.md#on-a-real-file), up to 624 tokens, which agreed with llama.cpp but for one word of a 160-token answer, a near-tie. GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Qwen4, dots3-note, Mistral Large 4, DeepSeek-V3.2, V4 and V4.1 match libllama on converter-shaped synthetic files. |
 | OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in each family's own wire format. |
 | NVIDIA RTX 30/40/50 | **Runs, correct, behind, and the published receipts are stale.** Receipts on an RTX 3060 and an RTX 3090 (0.17.1 and 0.21.0) and an L40S (0.59.0); correct by `frink verify` and `frink parity`. The RTX receipts read 22x to 43x on prefill and predate the resident prefill and the tensor-core GEMM; the ledger marks every CUDA row stale. The last RTX 3090 prefill number measured after those landed is 4.2x (1932 tok/s against ~8,200), not a receipt. No GPU in CI, and no receipt on this build. |
 

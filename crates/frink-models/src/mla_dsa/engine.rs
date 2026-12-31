@@ -20,6 +20,7 @@ use super::load::{load_attn, AttnDims, IndexDims};
 use super::looped::{visit, Began, LoopRange, Looped, Visit};
 use super::mixer::{DeltaLayers, Held, Mixer};
 use super::residual::{mix, Residual};
+use super::streams::{Back, StreamDims, Streams};
 use crate::decoder::{MoeWeights, StepFailed};
 use crate::delta_attn::Kda;
 use crate::engine::{Engine, ExpertMap, Placement};
@@ -76,6 +77,8 @@ pub struct Header {
     pub expert_latent: Option<usize>,
     /// `attn_res.block_size`, where the residual is attended over.
     pub residual_block: Option<usize>,
+    /// Where the residual is several streams.
+    pub streams: Option<StreamDims>,
     /// Whether a router may have no `exp_probs_b`.
     pub bias_optional: bool,
     /// The layers that run twice, where some do.
@@ -97,11 +100,19 @@ pub struct MlaDsaWeights {
     pub output: WeightMatrix,
     pub looped: Option<Looped>,
     pub residual: Option<Residual>,
+    pub streams: Option<Streams>,
 }
 
 impl MlaDsaWeights {
     pub(super) fn visit(&self, step: usize) -> Visit {
         visit(self.looped.as_ref().map(|l| &l.range), step)
+    }
+
+    /// The epsilon of the latents' norms, one for all layers.
+    #[cfg(feature = "metal")]
+    pub(super) fn latent_eps(&self) -> Option<f32> {
+        let latent = self.layers.iter().find_map(|l| l.mixer.latent())?;
+        Some(latent.shape.rms_eps)
     }
 
     /// The layers of the second pass.
@@ -216,6 +227,7 @@ impl MlaDsaEngine {
         let w = &self.weights;
         let mut matrices = vec![(&w.tok_embd, "token_embd"), (&w.output, "output")];
         matrices.extend(w.looped.iter().flat_map(Looped::matrices));
+        matrices.extend(w.streams.iter().flat_map(Streams::matrices));
         for l in &w.layers {
             matrices.extend(l.mixer.matrices());
             matrices.extend(l.ffn.matrices());
@@ -261,6 +273,9 @@ impl MlaDsaEngine {
                 Vec::new()
             });
         }
+        if let Some(streams) = &self.weights.streams {
+            rows = streams.start(&rows, hp.n_embd);
+        }
         let host = Host {
             engine: self,
             layers: &mut state.layers,
@@ -268,6 +283,7 @@ impl MlaDsaEngine {
             start: start_pos,
             rows,
             stored: Vec::new(),
+            back: Vec::new(),
             kept: Choice::default(),
             first_kept: Vec::new(),
             began: None,
@@ -283,10 +299,12 @@ struct Host<'a> {
     layers: &'a mut [Held],
     tokens: &'a [usize],
     start: usize,
-    /// `[n][n_embd]`: the residual.
+    /// `[n][n_embd]`: the residual, or `[n][count][n_embd]` its streams.
     rows: Vec<f32>,
     /// The residual's earlier states, where it is attended over.
     stored: Vec<Vec<f32>>,
+    /// How the next answer goes back to the streams, token by token.
+    back: Vec<Back>,
     /// What the last layer with an indexer kept, a list a token.
     kept: Choice,
     /// What each layer that runs twice read the first time.
@@ -296,20 +314,50 @@ struct Host<'a> {
     want_logits: bool,
 }
 
+/// Who reads the residual.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Layer `.0`'s attention (0) or feed-forward (1).
+    Block(usize, usize),
+    /// The output, of the last token alone.
+    Output,
+}
+
 impl Host<'_> {
-    /// What a block reads of the tokens from `from` on, whose rows of the
-    /// residual these are: them, or the mix that `score` makes of the
-    /// states.
-    fn read(&self, from: usize, score: Option<&Arc<[f32]>>, norm: &[f32]) -> Vec<f32> {
-        let (rows, eps) = (&self.rows[from * norm.len()..], self.engine.hp.rms_eps);
-        let mixed = score.filter(|_| !self.stored.is_empty());
-        let mixed = mixed.map(|score| mix(&self.stored, rows, score, eps));
-        let rows = mixed.as_deref().unwrap_or(rows).chunks_exact(norm.len());
+    /// What `place` reads of the residual, normed: its rows, the mix that a
+    /// score makes of its states, or a sum of its streams.
+    fn read(&mut self, place: Place, norm: &[f32]) -> Vec<f32> {
+        let (w, eps, d) = (&self.engine.weights, self.engine.hp.rms_eps, norm.len());
+        let from = match place {
+            Place::Block(..) => 0,
+            Place::Output => (self.tokens.len() - 1) * self.rows.len() / self.tokens.len(),
+        };
+        let rows = &self.rows[from..];
+        let made = match (&w.streams, &w.residual, place) {
+            (Some(streams), _, Place::Block(il, at)) => {
+                let (out, back) = streams.read(&streams.sites[il][at], rows, d);
+                self.back = back;
+                Some(out)
+            }
+            (Some(streams), _, Place::Output) => Some(streams.end(rows, d)),
+            (None, Some(r), _) if !self.stored.is_empty() => {
+                let score = match place {
+                    Place::Block(il, at) => &r.scores[il][at],
+                    Place::Output => &r.output,
+                };
+                Some(mix(&self.stored, rows, score, eps))
+            }
+            _ => None,
+        };
+        let rows = made.as_deref().unwrap_or(rows).chunks_exact(d);
         rows.flat_map(|r| rms_norm(r, norm, eps)).collect()
     }
 
     fn add(&mut self, out: &[f32]) {
-        self.rows.iter_mut().zip(out).for_each(|(r, o)| *r += o);
+        match self.engine.weights.streams {
+            Some(_) => Streams::write(&mut self.rows, out, &self.back),
+            None => self.rows.iter_mut().zip(out).for_each(|(r, o)| *r += o),
+        }
     }
 }
 
@@ -326,9 +374,8 @@ impl BatchExec for Host<'_> {
             self.began = Some(Began::new(looped, pass, &self.rows));
         }
         let layer = &engine.weights.layers[il];
-        let residual = weights.residual.as_ref();
-        let x = self.read(0, residual.map(|r| &r.scores[il][0]), &layer.attn_norm);
-        if residual.is_some_and(|r| r.stores(il)) {
+        let x = self.read(Place::Block(il, 0), &layer.attn_norm);
+        if weights.residual.as_ref().is_some_and(|r| r.stores(il)) {
             let fresh = vec![0.0; self.rows.len()];
             self.stored.push(std::mem::replace(&mut self.rows, fresh));
         }
@@ -368,22 +415,20 @@ impl BatchExec for Host<'_> {
 
     fn ffn(&mut self, step: usize) {
         let Visit { il, ends, .. } = self.engine.weights.visit(step);
-        let weights = &self.engine.weights;
-        let (layer, residual) = (&weights.layers[il], weights.residual.as_ref());
-        let x = self.read(0, residual.map(|r| &r.scores[il][1]), &layer.ffn_norm);
+        let layer = &self.engine.weights.layers[il];
+        let x = self.read(Place::Block(il, 1), &layer.ffn_norm);
         self.add(&layer.ffn.forward(self.tokens, &x));
         if let Some(began) = ends.and_then(|_| self.began.take()) {
             began.end(&mut self.rows);
         }
     }
 
-    fn finish(self) -> Vec<f32> {
+    fn finish(mut self) -> Vec<f32> {
         if !self.want_logits {
             return Vec::new();
         }
         let (hp, w) = (&self.engine.hp, &self.engine.weights);
-        let score = w.residual.as_ref().map(|r| &r.output);
-        let last = self.read(self.tokens.len() - 1, score, &w.output_norm);
+        let last = self.read(Place::Output, &w.output_norm);
         let mut logits = mul_mat(&w.output, &last, 1);
         if let Some(cap) = hp.logit_cap {
             softcap_inplace(&mut logits, cap);
@@ -534,6 +579,10 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         residual: match header.residual_block {
             None => None,
             Some(block) => Some(Residual::load(file, block, hp.n_layer, d)?),
+        },
+        streams: match header.streams {
+            None => None,
+            Some(dims) => Some(Streams::load(file, dims, hp.n_layer, d)?),
         },
     };
     crate::loader::assert_every_tensor_consumed(file)?;

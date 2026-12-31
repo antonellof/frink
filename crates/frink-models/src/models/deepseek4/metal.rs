@@ -30,7 +30,7 @@ use frink_metal::deepseek4::{
 };
 use frink_metal::gdn_prefill::{ExpertLatent, PrefillFfnBlock, PrefillRouted};
 use frink_metal::glm5_next::{HeadsMetal, SiteMetal};
-use frink_metal::gpu::{PrefillMoeMetal, RouteGate, ScoreFunc};
+use frink_metal::gpu::{PrefillMoeMetal, RouteGate, ScoreFunc, ScoreSum};
 use frink_metal::routed_log::RoutedSlot;
 use frink_moe::{GatingFunction, WeightNorm};
 
@@ -131,9 +131,7 @@ fn expert_latent(l: &Latent) -> Result<ExpertLatent<'_>, Refused> {
     })
 }
 
-/// A routed layer and its shared expert, `hashed` the batch's experts where
-/// the token's id names them ([`Selection::ByToken`]). A watched layer's
-/// choices go to `report`; DeepSeek-V4 reads them itself and has none.
+/// A routed layer and its shared expert, as [`experts`] takes them.
 pub(crate) fn routed<'a>(
     m: &'a Moe,
     plan: &'a RoutedPlan,
@@ -143,6 +141,21 @@ pub(crate) fn routed<'a>(
     let [shared] = &m.routed.shared_experts[..] else {
         return Err("a routed layer with other than one shared expert's tensors");
     };
+    Ok(PrefillFfnBlock {
+        routed: Some(experts(m, plan, hashed, report)?),
+        ..glu(shared, m.shared_act)?
+    })
+}
+
+/// A layer's routed experts alone, `hashed` the batch's where the token's
+/// id names them ([`Selection::ByToken`]). A watched layer's choices go to
+/// `report`; DeepSeek-V4 reads them itself and has none.
+pub(crate) fn experts<'a>(
+    m: &'a Moe,
+    plan: &'a RoutedPlan,
+    hashed: Option<&'a [i32]>,
+    report: Option<RoutedSlot<'a>>,
+) -> Result<PrefillRouted<'a>, Refused> {
     let func = match m.routing.gating {
         GatingFunction::Softmax => ScoreFunc::Softmax,
         GatingFunction::Sigmoid => ScoreFunc::Sigmoid,
@@ -154,21 +167,21 @@ pub(crate) fn routed<'a>(
     if m.routing.groups.0 > 1 {
         return Err("experts chosen by group");
     }
-    let least_sum = match m.routing.weight_norm {
-        WeightNorm::Off => None,
+    let sum = match m.routing.weight_norm {
+        WeightNorm::Off => ScoreSum::Off,
         // ggml's `build_moe_ffn` clamps the sum it divides by.
-        WeightNorm::ClampedSum => Some(6.103_515_6e-5),
-        WeightNorm::SumPlus(_) => return Err("expert weights divided by a sum plus an epsilon"),
+        WeightNorm::ClampedSum => ScoreSum::AtLeast(6.103_515_6e-5),
+        WeightNorm::SumPlus(eps) => ScoreSum::Plus(eps),
     };
     let moe = PrefillMoeMetal {
         router: plan.router(&m.routed)?,
         top_k: m.routing.n_expert_used,
-        renormalize: least_sum.is_some(),
+        renormalize: sum != ScoreSum::Off,
         gate: RouteGate::Scored {
             func,
             given: hashed,
             selection_bias: plan.selection_bias.as_ref(),
-            least_sum: least_sum.unwrap_or(0.0),
+            sum,
             scale: match m.routing.scale {
                 0.0 => 1.0,
                 scale => scale,
@@ -183,13 +196,10 @@ pub(crate) fn routed<'a>(
     if !moe.is_supported() {
         return Err("no Metal routing for this expert count or kind");
     }
-    Ok(PrefillFfnBlock {
-        routed: Some(PrefillRouted {
-            moe,
-            shared_gate: None,
-            latent: m.latent.as_ref().map(expert_latent).transpose()?,
-        }),
-        ..glu(shared, m.shared_act)?
+    Ok(PrefillRouted {
+        moe,
+        shared_gate: None,
+        latent: m.latent.as_ref().map(expert_latent).transpose()?,
     })
 }
 
@@ -429,7 +439,7 @@ mod tests {
     #[test]
     fn what_the_run_cannot_take_is_named() {
         type Edit = fn(&mut Deepseek4Engine);
-        let edits: [(&str, Edit); 9] = [
+        let edits: [(&str, Edit); 8] = [
             ("", |_| ()),
             ("not f16", |e| e.kv_dtype = KvDtype::Q8_0),
             ("the attention's shape", |e| {
@@ -440,9 +450,6 @@ mod tests {
             }),
             ("without its rotation", |e| e.hp.index_rotation = None),
             ("no output_hc_fn", |e| e.weights.hc_head = None),
-            ("sum plus an epsilon", |e| {
-                e.weights.layers[0].moe.routing.weight_norm = WeightNorm::SumPlus(1e-6);
-            }),
             ("one shared expert", |e| {
                 e.weights.layers[0].moe.routed.shared_experts.clear();
             }),

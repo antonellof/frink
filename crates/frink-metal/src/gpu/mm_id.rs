@@ -271,7 +271,7 @@ pub(crate) fn encode_moe_topk_softmax_batch(
 }
 
 /// [`encode_moe_topk_softmax_batch`] for [`RouteGate::Scored`]:
-/// `least_sum` is `Some` where the weights are divided by their sum, and
+/// `sum` is what the weights are divided by, and
 /// with `given` the experts are in `routes.ids` already.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_moe_topk_score_batch(
@@ -283,7 +283,7 @@ pub(crate) fn encode_moe_topk_score_batch(
     k: usize,
     n_tokens: usize,
     selection_bias: Option<&Arc<[f32]>>,
-    least_sum: Option<f32>,
+    sum: ScoreSum,
     scale: f32,
     func: ScoreFunc,
     given: bool,
@@ -299,13 +299,18 @@ pub(crate) fn encode_moe_topk_score_batch(
         buf: routes.ids.buf,
         off: routes.ids.offset,
     };
+    let (divide, by) = match sum {
+        ScoreSum::Off => (0, 0.0),
+        ScoreSum::AtLeast(least) => (1, least),
+        ScoreSum::Plus(eps) => (2, eps),
+    };
     bind(
         enc,
         &[At::of(logits), ids, routes.weights],
-        &[u(n), u(k), u(usize::from(least_sum.is_some())), u(n_tokens)],
+        &[u(n), u(k), u(divide), u(n_tokens)],
     );
     let mut has_bias = u32::from(bias.is_some());
-    let mut norm = [least_sum.unwrap_or(0.0), scale];
+    let mut norm = [by, scale];
     let mut how = [func as u32, u32::from(given)];
     // SAFETY: arguments bound as `crate::host_copy` says; with no bias the
     // logits stand in for it, which the kernel then never reads.

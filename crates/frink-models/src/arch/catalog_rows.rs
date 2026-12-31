@@ -253,10 +253,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "raon1",
-        "`kimi-k3`'s family (src/models/raon1-mini.cpp:18-28,202-258,264-341): a gated delta \
-         net with separate q/k/v short convolutions and a low-rank decay gate on the \
-         recurrent layers, a nope MLA with a sigmoid output gate, DeepSeek-V4-style \
-         hyper-connections with a Helmert-parametrised comb, and `situ` FFNs",
+        "runs on frink_models::mla_dsa (Kimi K3's layers over several residual streams), not on \
+         the generic GQA Decoder",
     ),
     ArchProfile::dedicated(
         "xing4_0",

@@ -64,6 +64,8 @@ pub struct Family {
     pub gating_optional: bool,
     /// Whether a router may have no `exp_probs_b`.
     pub bias_optional: bool,
+    /// Whether `expert_shared_count` may be 0.
+    pub shared_optional: bool,
 }
 
 /// What a file says of its layers before what sets them apart is known.
@@ -346,7 +348,10 @@ impl Family {
         let name = key("expert_feed_forward_length");
         let n_ff_exp =
             read_u64_per_layer(file, &name, n_all)?.ok_or(LoadError::MissingHparam(name))?;
-        let n_expert_shared = self.count(file, "expert_shared_count")?;
+        let n_expert_shared = match self.shared_optional {
+            true => req_u64(file, &key("expert_shared_count"))? as usize,
+            false => self.count(file, "expert_shared_count")?,
+        };
         let n_ff_shexp = n_ff_exp.iter().map(|&w| w as usize * n_expert_shared);
         let n_ff_shexp = n_ff_shexp.collect();
         let opt = |name: &str| file.metadata_u64(&key(name)).unwrap_or(0) as usize;
@@ -419,6 +424,7 @@ impl Family {
             acts: vec![[GluAct::Swiglu; 2]; n_layer],
             expert_latent: None,
             residual_block: None,
+            streams: None,
             bias_optional: self.bias_optional,
             looped: None,
         })

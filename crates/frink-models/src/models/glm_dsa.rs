@@ -37,6 +37,7 @@ pub const GLM_DSA: Family = Family {
     ),
     gating_optional: true,
     bias_optional: true,
+    shared_optional: false,
 };
 
 /// `GLM_5_2_DEFAULT_INDEXER_TYPES` (`:10-30`): layers 0 and 1, then one in

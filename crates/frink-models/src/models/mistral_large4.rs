@@ -44,6 +44,7 @@ pub const MISTRAL_LARGE4: Family = Family {
     yarn: Ok(YarnLogMul::Unscaled),
     gating_optional: false,
     bias_optional: true,
+    shared_optional: false,
 };
 
 /// The layer whose rows each layer reads, its own by default (`:36-42`).

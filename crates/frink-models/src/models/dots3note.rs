@@ -42,6 +42,7 @@ pub const DOTS3NOTE: Family = Family {
     ),
     gating_optional: false,
     bias_optional: false,
+    shared_optional: false,
 };
 
 /// An array of a flag a layer, which has to be there.

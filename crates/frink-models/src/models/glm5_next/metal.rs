@@ -208,7 +208,6 @@ mod tests {
     use crate::delta_attn::Kda;
     use crate::models::deepseek4::moe::Moe;
     use crate::{load_glm5_next_engine_from_path, ServedEngine};
-    use frink_moe::WeightNorm;
 
     /// What the run has no kernel for is refused by its name before a
     /// sequence starts, and the fixture as it is has none of it.
@@ -229,15 +228,12 @@ mod tests {
             })
             .expect("a routed layer")
         }
-        let edits: [(&str, Edit); 7] = [
+        let edits: [(&str, Edit); 6] = [
             ("", |_| ()),
             ("not f16", |e| e.kv_dtype = KvDtype::Q8_0),
             ("not 2 to 8 taps", |e| delta(e).hp.d_conv = 9),
             ("the delta attention's shape", |e| {
                 delta(e).a = vec![1.0; 3].into();
-            }),
-            ("sum plus an epsilon", |e| {
-                routed(e).routing.weight_norm = WeightNorm::SumPlus(1e-6);
             }),
             ("one shared expert", |e| {
                 routed(e).routed.shared_experts.clear();

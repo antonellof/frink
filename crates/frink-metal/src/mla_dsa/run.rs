@@ -15,15 +15,24 @@ use objc2_metal::{
 
 use super::looped::{self, encode_loop_gate};
 use super::residual::{encode_mix, States};
-use super::{LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal};
+use super::{FfnMetal, LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
 use crate::delta_attn::KdaPass;
 use crate::elem::{encode_softcap, encode_vec_add};
-use crate::gdn_prefill::{encode_ffn_block, encode_gemm, slot, stream_lens, Enc};
+use crate::gdn_prefill::{encode_ffn_block, encode_gemm, routed, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::{LatentPass, LayerRun, Twice};
 use crate::scratch_pool::Scratch;
+
+/// Who reads the residual.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Layer `.0`'s attention (0) or feed-forward (1).
+    Block(usize, usize),
+    /// The output, of the last token alone.
+    Output,
+}
 
 const OTHER: MetalError = MetalError::Unsupported("a state made for another model");
 
@@ -34,7 +43,8 @@ pub struct MlaDsaRun<'d, 'a> {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     enc: Enc,
     ended: bool,
-    /// The feed-forward's scratch, whose `slot::H` is the residual.
+    /// The feed-forward's scratch, whose `slot::H` is the residual where
+    /// that is one row a token.
     sc: Scratch,
     /// The logits.
     out: Scratch,
@@ -43,6 +53,8 @@ pub struct MlaDsaRun<'d, 'a> {
     /// The residual's stored states of this batch, `[n][n_embd]` each, and
     /// how many there are.
     stored: Option<Scratch>,
+    /// The residual's streams and their gates, where it has several.
+    streams: Option<Scratch>,
     held: usize,
     /// Whether the residual starts again from the next answer.
     fresh: bool,
@@ -75,7 +87,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let device = shared.device.clone();
         let mut lens = stream_lens(n, d);
         for l in &model.layers {
-            l.ffn.raise_lens(&mut lens, n);
+            l.ffn.raise_lens(&mut lens, n, d);
         }
         let take =
             |lens: &[usize]| Scratch::take(&device, lens).ok_or(MetalError::BufferAllocFailed);
@@ -87,9 +99,11 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let states = model.residual.as_ref();
         let states = states.map(|r| take(&[r.states(model.layers.len()) * n * d]));
         let stored = states.transpose()?;
+        let streams = model.streams.as_ref().map(|s| s.begin(&device, rows, d));
+        let streams = streams.transpose()?;
         let (batch, twice) = ((n, dev.n_past), model.second_pass());
         let layers = model.latent_layers();
-        let latents = LatentPass::begin(&device, layers, batch, model.rms_eps, twice)?;
+        let latents = LatentPass::begin(&device, layers, batch, model.latent_eps, twice)?;
         let deltas = KdaPass::begin(&device, model.delta_layers(), n)?;
         let cmd = shared
             .queue
@@ -113,6 +127,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             out,
             pass,
             stored,
+            streams,
             held: 0,
             fresh: false,
             n,
@@ -130,17 +145,31 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         }
     }
 
-    /// What a block reads of `rows` rows of the residual from row `first`
-    /// on, them or the mix that `score` makes of the stored states and them,
-    /// normed by `gamma` into `slot::XN`.
-    fn read(
-        &mut self,
-        score: Option<&Arc<[f32]>>,
-        gamma: &Arc<[f32]>,
-        first: usize,
-        rows: usize,
-    ) -> Result<(), MetalError> {
-        let gamma = (gamma, self.model.rms_eps);
+    /// What `place` reads of the residual, normed by `gamma` into
+    /// `slot::XN`: its rows, the mix that a score makes of the stored states
+    /// and them, or a sum of its streams.
+    fn read(&mut self, place: Place, gamma: &Arc<[f32]>) -> Result<(), MetalError> {
+        let (model, gamma) = (self.model, (gamma, self.model.rms_eps));
+        let (first, rows) = match place {
+            Place::Block(..) => (0, self.n),
+            Place::Output => (self.n - 1, 1),
+        };
+        if let (Some(streams), Some(sc)) = (&model.streams, &self.streams) {
+            let encoder = self.enc.span("mla_streams_read")?;
+            let (dev, out) = (&self.device, At::of(self.sc.buf(slot::OUT)));
+            match place {
+                Place::Block(il, at) => {
+                    let (site, shape) = (&streams.sites[il][at], (rows, model.n_embd));
+                    streams.encode_read(encoder, dev, site, sc, out, shape)?;
+                }
+                Place::Output => streams.encode_end(encoder, dev, sc, first, out, model.n_embd)?,
+            }
+            return self.norm_from(slot::OUT, gamma, rows);
+        }
+        let score = model.residual.as_ref().map(|r| match place {
+            Place::Block(il, at) => r.scores[il][at],
+            Place::Output => r.output,
+        });
         let (Some(score), Some(stored), 1..) = (score, &self.stored, self.held) else {
             return self.norm_by(gamma, first, rows);
         };
@@ -207,11 +236,15 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         crate::norm::encode_rms_norm_batch(encoder, dev, from, &weight.buffer, xn, d, rows, eps)
     }
 
-    /// `slot::OUT` added to the residual, or the residual's new start.
-    fn add(&mut self) -> Result<(), MetalError> {
+    /// The answer in `slot` `from` added to the residual, given to its
+    /// streams, or the residual's new start.
+    fn add(&mut self, from: usize) -> Result<(), MetalError> {
         let encoder = self.enc.span("mla_add")?;
-        let (h, out) = (self.sc.buf(slot::H), self.sc.buf(slot::OUT));
+        let (h, out) = (self.sc.buf(slot::H), self.sc.buf(from));
         let (n, d) = (self.n, self.model.n_embd);
+        if let (Some(streams), Some(sc)) = (&self.model.streams, &self.streams) {
+            return streams.encode_write(encoder, &self.device, sc, At::of(out), (n, d));
+        }
         if std::mem::take(&mut self.fresh) {
             let (from, to) = ((At::of(out), d), (At::of(h), d));
             return encode_copy_cols(encoder, &self.device, from, to, d, n);
@@ -269,7 +302,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
             let residual = run.model.residual.as_ref();
-            run.read(residual.map(|r| r.scores[il][0]), layer.attn_norm, 0, run.n)?;
+            run.read(Place::Block(il, 0), layer.attn_norm)?;
             if residual.is_some_and(|r| il.is_multiple_of(r.block)) {
                 run.store()?;
             }
@@ -282,7 +315,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 (MixerMetal::Latent(a), _) => a,
                 (MixerMetal::Delta(k), LayerDevice::Delta(state)) => {
                     run.deltas.encode(enc, dev, k, state, x, out)?;
-                    return run.add();
+                    return run.add(slot::OUT);
                 }
                 _ => return Err(OTHER),
             };
@@ -302,7 +335,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 },
             };
             run.latents.encode(enc, dev, attn, runs, x, out)?;
-            run.add()
+            run.add(slot::OUT)
         });
     }
 
@@ -310,23 +343,28 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     pub fn ffn(&mut self, il: usize) {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
-            let score = run.model.residual.as_ref().map(|r| r.scores[il][1]);
-            run.read(score, layer.ffn_norm, 0, run.n)?;
+            run.read(Place::Block(il, 1), layer.ffn_norm)?;
             let (n, d) = (run.n, run.model.n_embd);
-            encode_ffn_block(&mut run.enc, &run.device, &layer.ffn, &run.sc, n, d)?;
-            if layer.ffn.routed.is_some() {
+            let block = match &layer.ffn {
+                FfnMetal::Block(block) => block,
+                FfnMetal::Experts(r) => {
+                    routed::encode(&mut run.enc, &run.device, r, &run.sc, n)?;
+                    return run.add(slot::MOE_OUT);
+                }
+            };
+            encode_ffn_block(&mut run.enc, &run.device, block, &run.sc, n, d)?;
+            if block.routed.is_some() {
                 let encoder = run.enc.span("mla_moe_sum")?;
                 let (out, experts) = (run.sc.buf(slot::OUT), run.sc.buf(slot::MOE_OUT));
                 encode_vec_add(encoder, &run.device, out, experts, (n * d) as u32)?;
             }
-            run.add()
+            run.add(slot::OUT)
         });
     }
 
     /// The last token's residual, normed, through `output`.
     fn head(&mut self) -> Result<(), MetalError> {
-        let score = self.model.residual.as_ref().map(|r| r.output);
-        self.read(score, self.model.output_norm, self.n - 1, 1)?;
+        self.read(Place::Output, self.model.output_norm)?;
         let encoder = self.enc.span("mla_output")?;
         let (x, logits) = (self.sc.buf(slot::XN), self.out.buf(0));
         encode_gemm(encoder, &self.device, &self.model.output, x, logits, 1)?;

@@ -203,7 +203,11 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
         rms_eps,
         // Whatever the header's norms use (`:832`).
         l2_eps: 1e-6,
+        l2_floor: false,
         gates: KdaGates::LowRank,
+        decay_rank: count(file, "kda.head_dim")?,
+        rate_inside: false,
+        writes_apart: false,
     };
     if kda.d_conv < 2 {
         return Err(no(

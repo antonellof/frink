@@ -1,8 +1,8 @@
 //! A model that is latent attention, and on some layers delta attention,
-//! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), or under attention over the residual (`kimi-k3`), whole on
-//! the device: every layer of a
-//! batch, a prompt's ubatch or one decode token, in ONE command buffer
-//! with one wait. The host's body is `frink_models::mla_dsa::engine`.
+//! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), under
+//! attention over the residual (`kimi-k3`) or with several residual streams
+//! (`raon1`), whole on the device: every layer of a batch, a prompt's ubatch
+//! or one decode token, in ONE command buffer with one wait. The host's body is `frink_models::mla_dsa::engine`.
 //!
 //! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers,
 //!   `crate::delta_attn`'s and the crate's own feed-forward block ([`PrefillFfnBlock`]).
@@ -16,11 +16,13 @@
 mod looped;
 mod residual;
 mod run;
+mod streams;
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use crate::delta_attn::{KdaMetal, KdaStore};
+use crate::gdn_prefill::routed::PrefillRouted;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use crate::latent_attn::{LatentMetal, LatentStore};
@@ -28,6 +30,7 @@ use crate::latent_attn::{LatentMetal, LatentStore};
 pub use looped::{LoopGateMetal, LoopMetal};
 pub use residual::ResidualMetal;
 pub use run::MlaDsaRun;
+pub use streams::{StreamSite, StreamsMetal};
 
 /// What a layer mixes its tokens with.
 pub enum MixerMetal<'a> {
@@ -51,17 +54,43 @@ impl<'a> MixerMetal<'a> {
     }
 }
 
+/// A layer's feed-forward.
+pub enum FfnMetal<'a> {
+    /// A dense one, or routed experts beside a shared one.
+    Block(Box<PrefillFfnBlock<'a>>),
+    /// Routed experts alone.
+    Experts(Box<PrefillRouted<'a>>),
+}
+
+impl FfnMetal<'_> {
+    fn fits(&self, d: usize) -> bool {
+        match self {
+            Self::Block(b) => b.fits(d),
+            Self::Experts(r) => r.fits(d),
+        }
+    }
+
+    fn raise_lens(&self, lens: &mut [usize], n: usize, d: usize) {
+        match self {
+            Self::Block(b) => b.raise_lens(lens, n),
+            Self::Experts(r) => r.raise_lens(lens, n, d),
+        }
+    }
+}
+
 pub struct LayerMetal<'a> {
     pub attn_norm: &'a Arc<[f32]>,
     pub mixer: MixerMetal<'a>,
     pub ffn_norm: &'a Arc<[f32]>,
-    pub ffn: PrefillFfnBlock<'a>,
+    pub ffn: FfnMetal<'a>,
 }
 
 /// The model as the run takes it.
 pub struct MlaDsaMetal<'a> {
     pub n_embd: usize,
     pub rms_eps: f32,
+    /// Of the norms of the latents.
+    pub latent_eps: f32,
     pub layers: Vec<LayerMetal<'a>>,
     pub output_norm: &'a Arc<[f32]>,
     pub output: MulMmSgLaunch<'a>,
@@ -71,6 +100,8 @@ pub struct MlaDsaMetal<'a> {
     pub looped: Option<LoopMetal<'a>>,
     /// Where the residual is attended over.
     pub residual: Option<ResidualMetal<'a>>,
+    /// Where the residual is several streams.
+    pub streams: Option<StreamsMetal<'a>>,
 }
 
 impl MlaDsaMetal<'_> {
@@ -112,6 +143,11 @@ impl MlaDsaMetal<'_> {
         if let Some(r) = &self.residual {
             let fits = r.fits(d, self.layers.len()) && self.looped.is_none();
             ok(fits, "the attention over the residual")?;
+        }
+        if let Some(s) = &self.streams {
+            let alone = self.looped.is_none() && self.residual.is_none();
+            let fits = alone && s.fits(d, self.layers.len());
+            ok(fits, "the residual streams")?;
         }
         ok(
             self.output_norm.len() == d && cols_of(&self.output) == d,

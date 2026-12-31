@@ -135,6 +135,7 @@ pub mod qwen3next;
 pub mod qwen3vl;
 pub mod qwen3vlmoe;
 pub mod qwen4exp;
+pub mod raon1;
 pub mod refact;
 mod refused_keys;
 pub mod ricursive;

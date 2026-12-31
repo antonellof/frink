@@ -33,6 +33,7 @@ pub const KIMI_LINEAR: Family = Family {
     weights_normed: true,
     gating_optional: false,
     bias_optional: false,
+    shared_optional: false,
 };
 
 /// The tensors llama.cpp's loader takes and this engine does not, by name.

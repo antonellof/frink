@@ -517,7 +517,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             gates,
             at(own::REDUCED),
             1,
-            d,
+            (STREAMS, d),
             STREAMS,
         )?;
         let x = self.sc.buf(slot::XN);

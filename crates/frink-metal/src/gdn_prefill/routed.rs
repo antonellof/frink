@@ -38,7 +38,7 @@ impl ExpertLatent<'_> {
 }
 
 impl PrefillRouted<'_> {
-    pub(super) fn fits(&self, hidden: usize) -> bool {
+    pub(crate) fn fits(&self, hidden: usize) -> bool {
         let width = self.moe.packed.hidden_rows;
         self.moe.oai.is_none()
             && self.moe.is_supported()
@@ -50,7 +50,7 @@ impl PrefillRouted<'_> {
             && self.shared_gate.is_none_or(|g| g.len() == hidden)
     }
 
-    pub(super) fn raise_lens(&self, lens: &mut [usize], rows: usize, hidden: usize) {
+    pub(crate) fn raise_lens(&self, lens: &mut [usize], rows: usize, hidden: usize) {
         let width = self.moe.packed.hidden_rows;
         // Half the floats would hold the f16 copy; a whole width keeps the
         // pool's sizes few.
@@ -64,7 +64,7 @@ impl PrefillRouted<'_> {
 }
 
 /// The experts over `rows` rows of `slot::XN`, into `slot::MOE_OUT`.
-pub(super) fn encode(
+pub(crate) fn encode(
     enc: &mut Enc,
     device: &Dev,
     r: &PrefillRouted<'_>,
