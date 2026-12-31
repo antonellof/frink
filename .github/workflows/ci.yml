@@ -220,7 +220,7 @@ jobs:
       - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages --test expert_profile -- --ignored
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
-      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps --test metal_routing_watch -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_kv_rollback --test metal_multi_seq --test metal_greedy_steps --test metal_routing_watch -- --ignored
       # The batch's lanes over a quantized KV store, which is read back
       # through one scratch and picked once per process.
       - run: |
@@ -234,6 +234,7 @@ jobs:
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # Steps launched before the last one's tokens are read (#1083).
       - run: cargo test -p frink-server --features metal --lib batch::tests::ahead -- --ignored
+      - run: cargo test -p frink-server --features metal --lib metal_turns -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
       # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,

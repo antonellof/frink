@@ -148,10 +148,10 @@ pub struct KvCache {
     /// `[rows, n_kv_heads, head_dim]`, flattened, at the cache's dtype
     /// (`crate::kv_store`): f32 from every constructor, f16 once
     /// [`Self::with_dtype`] says so, which is what a model's caches do.
-    pub k: KvBuf,
+    pub(crate) k: KvBuf,
     /// `[rows, n_kv_heads, v_head_dim]`, flattened, at the V type
     /// ([`Self::with_types`]), which need not be `k`'s.
-    pub v: KvBuf,
+    pub(crate) v: KvBuf,
     /// This sequence's KV on the Metal device, when a layer's attention
     /// runs there.
     ///
@@ -265,6 +265,10 @@ pub struct KvCache {
     /// ([`Self::can_truncate_to`]). Public because the block that owns
     /// the geometry lives in another crate.
     pub recurrent: Option<crate::recurrent_state::RecurrentState>,
+    /// The first row that only a device holds: from here on the host's
+    /// rows are zeros that keep the count. `None` when every row is
+    /// real. See `cache/rollback.rs`.
+    device_from: Option<usize>,
     /// Which sequence this is, for a device mirror held OUTSIDE the
     /// cache to tell whose rows it holds: [`Self::identity`].
     identity: u64,
@@ -308,6 +312,9 @@ impl Clone for KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: self.recurrent.clone(),
+            // Carried: the clone's placeholders are placeholders, and it
+            // has no device copy to replace them from.
+            device_from: self.device_from,
             // A clone is a new holder: what it is pushed from here on
             // is not what the original is pushed.
             identity: next_identity(),
@@ -457,6 +464,7 @@ impl KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: None,
+            device_from: None,
             identity: next_identity(),
         }
     }
@@ -496,6 +504,7 @@ impl KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: None,
+            device_from: None,
             identity: next_identity(),
         }
     }
@@ -575,6 +584,7 @@ impl KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: None,
+            device_from: None,
             identity: next_identity(),
         })
     }
@@ -653,13 +663,33 @@ impl KvCache {
 
     /// Every K row, borrowed at the store's dtype: what the attention
     /// kernels read.
+    ///
+    /// Panics when some of them are only on a device.
     pub fn k_rows(&self) -> KvRows<'_> {
+        self.assert_rows_are_real();
         self.k.view()
     }
 
-    /// Every V row, borrowed at the store's dtype.
+    /// Every V row, borrowed at the store's dtype. Panics as
+    /// [`Self::k_rows`] does.
     pub fn v_rows(&self) -> KvRows<'_> {
+        self.assert_rows_are_real();
         self.v.view()
+    }
+
+    /// Elements the K and V buffers hold, placeholders included.
+    pub fn stored_elems(&self) -> (usize, usize) {
+        (self.k.len(), self.v.len())
+    }
+
+    /// The widths the K and V rows are rotated in ([`KvBuf::rotation`]).
+    pub fn rotations(&self) -> (usize, usize) {
+        (self.k.rotation(), self.v.rotation())
+    }
+
+    /// Elements the K and V buffers have room for.
+    pub fn capacity_elems(&self) -> (usize, usize) {
+        (self.k.capacity(), self.v.capacity())
     }
 
     /// Advance length by `n` positions without storing real K/V values
@@ -748,121 +778,7 @@ impl KvCache {
         self.positions = 0;
         self.lag.cut_to(0);
         self.recurrent = None;
-    }
-
-    /// Whether [`Self::truncate`] to `new_seq_len` is possible.
-    ///
-    /// Always, for an attention layer's cache: its rows are a history.
-    /// For a cache holding a recurrent state only to zero (the state
-    /// resets) or to where it already is: the state is a reduction
-    /// over the whole prefix and has no "one token ago"
-    /// (`crate::recurrent_state`). Every caller that rolls a cache back
-    /// to a middle position asks this first, or is fenced off the model.
-    ///
-    /// For a windowed cache (#61), only while the rows left behind still
-    /// cover the window the next query reads
-    /// ([`KvWindow::rows_needed_at`]). A cache that has drained to
-    /// `window` rows and is rolled back `d` positions would otherwise
-    /// hand the next query `d - 1` rows fewer than the model attends
-    /// over, with nothing to say so. [`Self::rollback_limit`] is how far
-    /// a caller may plan to roll back before it writes.
-    pub fn can_truncate_to(&self, new_seq_len: usize) -> bool {
-        if new_seq_len > self.positions {
-            return false;
-        }
-        let recurrent_ok =
-            self.recurrent.is_none() || new_seq_len == 0 || new_seq_len == self.positions;
-        let dropped = self.positions - new_seq_len;
-        let rows = self.rows();
-        // Only a windowed cache can hold fewer rows than positions. An
-        // unwindowed one with no rows at all is a recurrent layer's,
-        // whose history is its state and not its rows.
-        let window_ok = match self.window {
-            None => true,
-            Some(w) => {
-                dropped <= rows
-                    && (new_seq_len == 0 || rows - dropped >= w.rows_needed_at(new_seq_len))
-            }
-        };
-        recurrent_ok && window_ok
-    }
-
-    /// How many of the positions written from now on a later
-    /// [`Self::truncate`] is guaranteed to be able to undo.
-    ///
-    /// The question a speculative decoder asks BEFORE it writes a draft
-    /// block, because asking [`Self::can_truncate_to`] afterwards is too
-    /// late: the rows are written and some of them are already wrong.
-    ///
-    /// - Unbounded for an ordinary attention cache: its rows are a
-    ///   history.
-    /// - Zero for one holding a recurrent state, which is a reduction
-    ///   over the whole prefix with no "one token ago".
-    /// - [`KvWindow::max_rollback`] for a windowed one, because the
-    ///   drain may run between the write and the rollback and only the
-    ///   window's reserve is kept for it.
-    pub fn rollback_limit(&self) -> usize {
-        if self.recurrent.is_some() {
-            return 0;
-        }
-        match self.window {
-            None => usize::MAX,
-            Some(w) => w.max_rollback(),
-        }
-    }
-
-    /// Rolls the cache back to exactly `new_seq_len` positions,
-    /// discarding everything after. Used to reject speculatively
-    /// decoded draft tokens that turned out wrong: their K/V were
-    /// already pushed during batched verification, and rejection means
-    /// removing them so the next real decode step continues from the
-    /// last *accepted* position, not the last *attempted* one. The
-    /// target is in POSITIONS.
-    ///
-    /// A windowed cache can only roll back into rows it still holds, and
-    /// only as far as leaves the window the next query reads still
-    /// resident ([`Self::can_truncate_to`]). Further back names a
-    /// position this cache dropped, or leaves a hole the next query
-    /// would attend across, and there is no honest thing to return for
-    /// either. So it stops, rather than silently answering the next
-    /// token out of a shorter history than the model reads.
-    ///
-    /// Unreachable for a cache that has not been armed by
-    /// [`Self::arm_window`]: `rows == positions` there, so every target
-    /// at or below `positions` is a row it holds.
-    pub fn truncate(&mut self, new_seq_len: usize) {
-        assert!(
-            new_seq_len <= self.positions,
-            "truncate target {new_seq_len} must not exceed current seq_len {}",
-            self.positions
-        );
-        let rows = self.rows();
-        let dropped = self.positions - new_seq_len;
-        assert!(
-            self.recurrent.is_some() || self.can_truncate_to(new_seq_len),
-            "truncate target {new_seq_len} is {dropped} positions back but only {rows} rows \
-             are resident: this cache evicted behind a {:?} window (#61), and what is left \
-             would not cover the window the next query reads. A caller that rolls back asks \
-             `rollback_limit` before it writes, or `can_truncate_to` before it truncates; \
-             FRINK_KV_WINDOW=0 keeps every row for a workload that needs more.",
-            self.window.map(|w| w.window())
-        );
-        assert!(
-            self.can_truncate_to(new_seq_len),
-            "truncate target {new_seq_len} on a cache holding a recurrent state at {} positions: \
-             a Mamba state is a reduction over the whole prefix and cannot be rolled back to a \
-             middle position (`crate::recurrent_state`); the caller should have asked \
-             `can_truncate_to` or been fenced off a recurrent model",
-            self.positions
-        );
-        if new_seq_len == 0 {
-            self.recurrent = None;
-        }
-        let keep_rows = rows.saturating_sub(dropped);
-        self.k.truncate(keep_rows * self.k_width());
-        self.v.truncate(keep_rows * self.v_width());
-        self.positions = new_seq_len;
-        self.lag.cut_to(new_seq_len);
+        self.forget_device_rows();
     }
 
     /// Tells this cache it may drop rows that have fallen behind
@@ -943,6 +859,7 @@ impl KvCache {
         // happens once every `slack + 1` positions.
         self.k.drain_front(drop_rows * k_width);
         self.v.drain_front(drop_rows * v_width);
+        self.device_from = self.device_from.map(|from| from.saturating_sub(drop_rows));
         // `drain` frees no memory, and the saving this exists for is
         // memory. A cache that just absorbed a 32k-token prefill holds
         // 32k rows of capacity behind `window + slack` rows of data
@@ -999,6 +916,7 @@ impl KvCache {
 
 mod checkpoint;
 mod position_lag;
+mod rollback;
 pub use checkpoint::KvCheckpoint;
 
 mod paged;

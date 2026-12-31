@@ -413,7 +413,7 @@ fn load_tiny_gemma4_and_forward() {
     // (#634: they were f32 whatever `--ctk` said).
     use frink_core::kv_store::KvDtype;
     let dtypes = |s: &crate::gemma4_engine::Gemma4DecodeState| -> Vec<KvDtype> {
-        s.kv.iter().flatten().map(|c| c.k.dtype()).collect()
+        s.kv.iter().flatten().map(|c| c.types().k).collect()
     };
     assert_eq!(engine.kv_dtype, KvDtype::F16);
     assert_eq!(dtypes(&state), vec![KvDtype::F16; 2]);

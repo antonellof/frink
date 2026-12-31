@@ -543,8 +543,8 @@ impl Decoder {
             // (`kv_budget::host_kv_dtype`); an f16 one, which a CUDA
             // build can still be handed, takes the host body rather than
             // being reinterpreted.
-            prefix_k: &cache.k.as_f32()?[..start_pos * kv_width],
-            prefix_v: &cache.v.as_f32()?[..start_pos * kv_width],
+            prefix_k: &cache.k_rows().as_f32()?[..start_pos * kv_width],
+            prefix_v: &cache.v_rows().as_f32()?[..start_pos * kv_width],
             start_pos,
         };
         Some((desc, params))

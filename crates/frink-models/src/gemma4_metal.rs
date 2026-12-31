@@ -374,7 +374,7 @@ impl Gemma4Engine {
             let mut m =
                 MetalKvBuffers::with_capacity(hp.kv_heads(il), hp.head_dim(il), cap).ok()?;
             if pos > 0 {
-                m.upload_from_host(&c.k.to_f32_vec(), &c.v.to_f32_vec(), pos)
+                m.upload_from_host(&c.k_rows().to_f32_vec(), &c.v_rows().to_f32_vec(), pos)
                     .ok()?;
             }
             kvs.push(m);

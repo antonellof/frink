@@ -479,7 +479,7 @@ fn emit(model: &str, prompt: &str, prompt_tokens: Option<usize>) -> anyhow::Resu
             // ROWS: `last` indexes the final resident row of k/v below.
             let seq = cache.rows();
             let last = seq.saturating_sub(1);
-            let (k, v) = (cache.k.to_f32_vec(), cache.v.to_f32_vec());
+            let (k, v) = (cache.k_rows().to_f32_vec(), cache.v_rows().to_f32_vec());
             LayerProbe {
                 seq,
                 k_all: head_norms(&k, heads, dim, 0, seq),

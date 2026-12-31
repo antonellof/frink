@@ -38,13 +38,26 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **Metal attention is on by default wherever Metal is.** `FRINK_METAL_ATTN` unset used to
   mean off, and `run`, the server, `bench` and `verify` each turned it on. What did not,
   `frink parity`, `frink perplexity` and a program that uses the library, now attends on the
-  GPU too, as `run -ngl 99` does. `FRINK_METAL_ATTN=0` turns it off as before (#1163).
+  GPU too, as `run -ngl 99` does. The KV cache is then on the device: a program that drives
+  the decoder itself rolls back with `Decoder::truncate_kv` and copies a sequence with
+  `Decoder::fork_kv` (`KvCache::truncate` and a clone refuse, below), and layers with a
+  sliding window keep every row (`FRINK_KV_WINDOW` is off). `FRINK_METAL_ATTN=0` turns it
+  off as before (#1163).
+- `KvCache`'s fields `k` and `v` are no longer public: with the rows on the device they held
+  zeros and nothing said so. `k_rows` and `v_rows` read them and refuse then; `types`,
+  `rotations`, `stored_elems` and `capacity_elems` answer the rest (#1163).
 - `frink parity` on Metal says where its attention was computed. Its verdicts were in part
   about the CPU's attention: all of Gemma 4, and the decode steps of layers with a sliding
   window (#1163).
 
 ### Fixed
 
+- A program that drives `Decoder` itself with Metal attention could get a wrong answer with
+  no error: from `KvCache::truncate` or a cloned cache after a prefill, and from a batch
+  after decode steps (a second turn). The batch now goes on from the device's rows, and
+  `Decoder::truncate_kv` cuts among decode steps too. `KvCache::truncate`, a clone's next
+  forward, and `k_rows` / `v_rows` panic with the call to use instead when a row is only on
+  the device. `frink run` and the server were not affected (#1163).
 - Attention on Metal rounds the query to half where ggml-metal does, before the score's
   scale and after a scale the graph puts on the query, and computes RoPE's angle in
   ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
