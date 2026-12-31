@@ -66,10 +66,12 @@ pub struct Header {
     pub n_ff: usize,
     /// The routed experts' width, layer by layer.
     pub n_ff_exp: Vec<u64>,
-    pub n_expert_shared: usize,
+    /// The shared expert's width, layer by layer.
+    pub n_ff_shexp: Vec<usize>,
     pub routing: Routing,
-    /// Of every feed-forward.
-    pub act: GluAct,
+    /// Layer by layer, the routed experts' and that of the shared expert or
+    /// the dense layer.
+    pub acts: Vec<[GluAct; 2]>,
     /// The routed experts' own width, where they have one.
     pub expert_latent: Option<usize>,
     /// `attn_res.block_size`, where the residual is attended over.
@@ -494,17 +496,17 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
             }
         };
         let ffn = if il < header.n_dense {
-            load_dense(&r, d, header.n_ff, header.act)?
+            load_dense(&r, d, header.n_ff, header.acts[il][1])?
         } else {
             let shape = MoeShape {
                 n_embd: d,
                 n_expert: hp.n_expert,
                 n_ff_exp: header.n_ff_exp[il] as usize,
-                n_expert_shared: header.n_expert_shared,
+                n_ff_shexp: header.n_ff_shexp[il],
                 bias_optional: header.bias_optional,
                 latent: header.expert_latent.map(|width| (width, hp.rms_eps)),
             };
-            let (routing, acts) = (header.routing, (header.act, header.act));
+            let (routing, acts) = (header.routing, header.acts[il].into());
             let scored = Selection::Scored;
             let moe = load_moe(&r, il, &shape, scored, routing, acts, &mut routed)?;
             Ffn::Routed(Box::new(moe))

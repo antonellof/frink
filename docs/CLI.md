@@ -174,7 +174,7 @@ frink's own:
 | `--no-cnv` | Raw prompt, no chat template (llama-completion's spelling). Refused together with `--system`, which only the template can place |
 | `--ctk fp8`, `--ctv fp8` | The Q8_0 wire under another name |
 
-The dedicated engines (MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2,
+The dedicated engines (MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft`,
 `--spec-type` and the RoPE overrides by name. Two of them draft: Qwen4 with its MTP head (`--mtp`, or
 `-md` with a file that holds one), and Gemma-4, off Metal, with its assistant (`-md` and
@@ -184,7 +184,7 @@ a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSee
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
 run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. For Qwen4 and
 GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
-GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, DeepSeek-V3.2, dots3-note and Mistral Large 4 run whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with its larger matrix
+GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, DeepSeek-V3.2, dots3-note and Mistral Large 4 run whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with its larger matrix
 products on the device, and say so.
 
 A `CONTROL` or `UNKNOWN` token is not printed, as in llama-completion.
@@ -246,7 +246,7 @@ llama.cpp's CPU does (its tiled and split-KV paths take only K and V of
 one type). A `q8_0` half whose heads are not a whole number of
 32-element blocks is refused at load, in llama.cpp's words and naming
 the flag; the dedicated engines (Gemma-4, Inkling 2,
-DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, DeepSeek-V3.2, dots3-note, Mistral Large 4) refuse `q8_0` and
+DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, DeepSeek-V3.2, dots3-note, Mistral Large 4) refuse `q8_0` and
 a pair that differs by name (llama.cpp runs `q8_0` for the last six:
 [a gap](plans/mla-dsa.md#the-attention)), the MLA engine refuses a pair that differs
 as llama.cpp does, and slot files refuse a `q8_0` cache and a pair that

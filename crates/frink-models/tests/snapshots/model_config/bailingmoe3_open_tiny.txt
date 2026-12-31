@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/bailingmoe3_open_tiny.gguf
+config: REFUSED: architecture 'bailingmoe3' cannot use the generic Decoder: runs on frink_models::mla_dsa (Kimi's delta attention with whole gates, and rotated latent attention), not on the generic GQA Decoder

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::act_layers::{clamp_form, read_f32_per_layer, SwigluClamps};
 use crate::decoder::MoeWeights;
-use crate::delta_attn::{Kda, KdaHparams};
+use crate::delta_attn::{Kda, KdaGates, KdaHparams};
 use crate::layer_shapes::read_u64_per_layer;
 use crate::loader::required::{opt_integers, refuse, req_f32, req_u64};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
@@ -203,7 +203,7 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError
         rms_eps,
         // Whatever the header's norms use (`:832`).
         l2_eps: 1e-6,
-        full_gate: false,
+        gates: KdaGates::LowRank,
     };
     if kda.d_conv < 2 {
         return Err(no(
@@ -365,7 +365,7 @@ fn load_ffn(
         n_embd: d,
         n_expert: header.hp.n_expert,
         n_ff_exp: header.n_ff_exp[il] as usize,
-        n_expert_shared: header.n_expert_shared,
+        n_ff_shexp: header.n_ff_exp[il] as usize * header.n_expert_shared,
         bias_optional: false,
         latent: None,
     };

@@ -375,8 +375,8 @@ impl ZeroKvLayer {
             // count is zero, attention elsewhere; served since 2026-09-18
             // by its own spelling (`crate::plamo2_ssm`).
             "plamo2" => ZeroKvLayer::Plamo2,
-            "kimi-linear" | "kimi-k3" | "kimi-k31" => ZeroKvLayer::Unserved(
-                "a KDA block (kimi-linear.cpp:18, kimi-k3.cpp, kimi-k31.cpp), served by `crate::mla_dsa` and \
+            "kimi-linear" | "kimi-k3" | "kimi-k31" | "bailingmoe3" => ZeroKvLayer::Unserved(
+                "a KDA block (kimi-linear.cpp:18, kimi-k3.cpp, kimi-k31.cpp, bailingmoe3.cpp:36), served by `crate::mla_dsa` and \
                  not the generic path",
             ),
             _ => ZeroKvLayer::Linear,

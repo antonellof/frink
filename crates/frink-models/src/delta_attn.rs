@@ -1,5 +1,5 @@
 //! Kimi's delta attention, as `glm5-next.cpp` (`build_kda_layer`),
-//! `kimi-linear.cpp`, `kimi-k3.cpp` and `kimi-k31.cpp` have it: Q, K and V through a causal depthwise
+//! `kimi-linear.cpp`, `kimi-k3.cpp`, `kimi-k31.cpp` and `bailingmoe3.cpp` have it: Q, K and V through a causal depthwise
 //! convolution each, and the gated delta rule ([`frink_core::gdn`]) with a
 //! decay for every key channel of a head. The output is normed head by head
 //! and gated by a sigmoid.
@@ -21,6 +21,18 @@ use crate::loader::LoadError;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::deepseek4::load::Reader;
 
+/// How a graph makes the two gates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KdaGates {
+    /// Both of two matrices of low rank, `ssm_f_a`, `ssm_f_b` and `ssm_g_a`,
+    /// `ssm_g_b`.
+    LowRank,
+    /// The output gate of one, `ssm_g`.
+    WholeOutput,
+    /// Each of one, `ssm_f_a` and `ssm_g_a`, with `ssm_a` stored positive.
+    Whole,
+}
+
 /// What a file's keys, and the graph that reads them, say of these layers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KdaHparams {
@@ -35,9 +47,7 @@ pub struct KdaHparams {
     pub rms_eps: f32,
     /// `build_gdn_l2_norm`'s epsilon, on Q and K.
     pub l2_eps: f32,
-    /// Whether the output gate is one matrix, `ssm_g`, and not two of low
-    /// rank.
-    pub full_gate: bool,
+    pub gates: KdaGates,
 }
 
 /// One layer's tensors. `d_inner` is `n_head * head_dim`.
@@ -49,15 +59,15 @@ pub struct Kda {
     /// `ssm_conv1d_q`, `_k` and `_v` one after the other,
     /// `[3 * d_inner][d_conv]`.
     pub taps: Vec<f32>,
-    /// `ssm_f_a` then `ssm_f_b`: the decay gate, at low rank.
-    pub decay: [WeightMatrix; 2],
+    /// The decay gate: `ssm_f_a`, then `ssm_f_b` where it is of low rank.
+    pub decay: Vec<WeightMatrix>,
     /// `ssm_dt.bias`, `[d_inner]`.
     pub decay_bias: Arc<[f32]>,
-    /// `ssm_a`, `[n_head]`, stored negative.
+    /// `ssm_a`, `[n_head]`, negative.
     pub a: Arc<[f32]>,
     /// `ssm_beta`, `[n_head, n_embd]`.
     pub beta: WeightMatrix,
-    /// The output gate: `ssm_g`, or `ssm_g_a` then `ssm_g_b`.
+    /// The output gate, as [`KdaGates`] says.
     pub gate: Vec<WeightMatrix>,
     /// `ssm_norm`, `[head_dim]`.
     pub norm: Arc<[f32]>,
@@ -88,19 +98,20 @@ impl Kda {
     ) -> Result<frink_metal::delta_attn::KdaMetal<'a>, crate::device_plan::Refused> {
         let why = "the delta attention's weights have no Metal kernel";
         let m = |m| crate::device_plan::launch(m, why);
-        let ([q, k, v], [f_a, f_b]) = (&self.qkv, &self.decay);
+        let each = |chain: &'a [WeightMatrix]| chain.iter().map(m).collect::<Result<_, _>>();
+        let [q, k, v] = &self.qkv;
         Ok(frink_metal::delta_attn::KdaMetal {
             n_head: self.dims.n_k_heads,
             head_dim: self.dims.head_dim,
             d_conv: self.hp.d_conv,
             qkv: [m(q)?, m(k)?, m(v)?],
             taps: plan.0.each_ref(),
-            decay: [m(f_a)?, m(f_b)?],
+            decay: each(&self.decay)?,
             decay_bias: &self.decay_bias,
             a: &self.a,
             lower_bound: self.hp.gate_lower_bound,
             beta: m(&self.beta)?,
-            gate: self.gate.iter().map(m).collect::<Result<_, _>>()?,
+            gate: each(&self.gate)?,
             norm: &self.norm,
             rms_eps: self.hp.rms_eps,
             l2_eps: self.hp.l2_eps,
@@ -138,12 +149,22 @@ impl Kda {
     ) -> Result<Kda, LoadError> {
         let d_inner = n_head * hp.head_dim;
         let taps = |of: &str| r.f32s(&format!("ssm_conv1d_{of}"), &[hp.d_conv, 1, d_inner]);
-        let two = |name: &str| -> Result<[WeightMatrix; 2], LoadError> {
-            Ok([
+        let two = |name: &str| -> Result<Vec<WeightMatrix>, LoadError> {
+            Ok(vec![
                 r.mat(&format!("{name}_a"), &[d, hp.head_dim])?,
                 r.mat(&format!("{name}_b"), &[hp.head_dim, d_inner])?,
             ])
         };
+        let one = |name: &str| Ok::<_, LoadError>(vec![r.mat(name, &[d, d_inner])?]);
+        let (decay, gate) = match hp.gates {
+            KdaGates::LowRank => (two("ssm_f")?, two("ssm_g")?),
+            KdaGates::WholeOutput => (two("ssm_f")?, one("ssm_g")?),
+            KdaGates::Whole => (one("ssm_f_a")?, one("ssm_g_a")?),
+        };
+        let mut a = r.named("ssm_a", a_dims)?;
+        if hp.gates == KdaGates::Whole {
+            a.iter_mut().for_each(|a| *a = -*a);
+        }
         Ok(Kda {
             hp,
             dims: DeltaDims {
@@ -158,14 +179,11 @@ impl Kda {
                 r.mat("attn_v", &[d, d_inner])?,
             ],
             taps: [taps("q")?, taps("k")?, taps("v")?].concat(),
-            decay: two("ssm_f")?,
+            decay,
             decay_bias: r.named("ssm_dt.bias", &[d_inner])?.into(),
-            a: r.named("ssm_a", a_dims)?.into(),
+            a: a.into(),
             beta: r.mat("ssm_beta", &[d, n_head])?,
-            gate: match hp.full_gate {
-                true => vec![r.mat("ssm_g", &[d, d_inner])?],
-                false => two("ssm_g")?.into(),
-            },
+            gate,
             norm: r.vec("ssm_norm", &[hp.head_dim])?.into(),
             wo: r.mat("attn_output", &[d_inner, d])?,
         })
@@ -177,11 +195,10 @@ impl Kda {
             (q, "attn_q"),
             (k, "attn_k"),
             (v, "attn_v"),
-            (&self.decay[0], "ssm_f_a"),
-            (&self.decay[1], "ssm_f_b"),
             (&self.beta, "ssm_beta"),
             (&self.wo, "attn_output"),
         ];
+        m.extend(self.decay.iter().map(|g| (g, "ssm_f")));
         m.extend(self.gate.iter().map(|g| (g, "ssm_g")));
         m
     }

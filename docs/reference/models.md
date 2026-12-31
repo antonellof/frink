@@ -43,7 +43,7 @@ supported stops at load with the reason.
 | Baidu | ERNIE 4.5 | `ernie4_5`, `ernie4_5-moe` |
 | Tencent | Hunyuan, HY V3 | `hunyuan-dense`, `hunyuan-moe`, `hy_v3` |
 | ByteDance | Seed-OSS | `seed_oss` |
-| Ant Group | Ling, GroveMoE | `bailingmoe`, `bailingmoe2`, `grovemoe` |
+| Ant Group | Ling, GroveMoE | `bailingmoe`, `bailingmoe2`, `bailingmoe3`, `grovemoe` |
 | TII | Falcon, Falcon-H1, FalconMamba | `falcon`, `falcon-h1`, `mamba` |
 | xAI | Grok 1, Grok 2 | `grok` |
 | AI21 | Jamba | `jamba` |
@@ -137,7 +137,7 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 | Models | Why |
 |---|---|
-| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
+| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
 | MiniMax M3 | Need parts Frink does not have yet |
 | Gemma 3n, MiniCPM 3, RWKV, T5 | The same |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |

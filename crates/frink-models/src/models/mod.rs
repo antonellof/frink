@@ -14,6 +14,7 @@ pub mod arctic;
 pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
+pub mod bailingmoe3;
 pub mod beam;
 pub mod bienenelfe1;
 pub mod bitnet;

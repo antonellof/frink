@@ -151,6 +151,7 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         "kimi_linear_tiny",
         "kimi_k3_tiny",
         "kimi_k31_shared_tiny",
+        "bailingmoe3_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }

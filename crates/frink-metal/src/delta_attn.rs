@@ -40,16 +40,16 @@ pub struct KdaMetal<'a> {
     pub qkv: [MulMmSgLaunch<'a>; 3],
     /// `ssm_conv1d_{q,k,v}`, `[d_inner][d_conv]` each.
     pub taps: [&'a Arc<[f32]>; 3],
-    /// `ssm_f_a` then `ssm_f_b`.
-    pub decay: [MulMmSgLaunch<'a>; 2],
+    /// The decay gate, of one matrix or two.
+    pub decay: Vec<MulMmSgLaunch<'a>>,
     /// `[d_inner]`.
     pub decay_bias: &'a Arc<[f32]>,
-    /// `[n_head]`.
+    /// `[n_head]`, negative.
     pub a: &'a Arc<[f32]>,
     /// `kda.gate_lower_bound`.
     pub lower_bound: Option<f32>,
     pub beta: MulMmSgLaunch<'a>,
-    /// `ssm_g`, or `ssm_g_a` then `ssm_g_b`.
+    /// The output gate, of one matrix or two.
     pub gate: Vec<MulMmSgLaunch<'a>>,
     /// `[head_dim]`, and its epsilon.
     pub norm: &'a Arc<[f32]>,
@@ -162,8 +162,8 @@ impl KdaPass {
         use slot::{BETA, DECAY, K, LOW, O, OUT_GATE, PROJ, Q, V, Y};
         let mut lens = [1; slot::COUNT];
         for k in layers {
-            for chain in [&k.decay[..], &k.gate] {
-                if let [low, _] = chain {
+            for chain in [&k.decay, &k.gate] {
+                if let [low, _] = &chain[..] {
                     raise(&mut lens, LOW, n * low.rows);
                 }
             }
