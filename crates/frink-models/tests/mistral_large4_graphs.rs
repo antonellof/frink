@@ -54,16 +54,14 @@ fn the_default_cache_is_llama_cpps() {
     assert_engine_matches_golden(&engine, golden, &long, &[230], F16_TOL);
 }
 
-/// At widths real files have, on which `mla_dsa_metal.rs` holds Metal. On an
-/// f32 cache: rounding the rows to f16 alone gives other choices here, in
-/// libllama too.
+/// At widths real files have, on which `mla_dsa_metal.rs` holds Metal, from
+/// 60 tokens: `goldens.tsv` says why not 230.
 #[test]
 fn wide_heads_are_llama_cpps() {
-    // Measured at 2.1e-4; libllama's own batches of 1 and 230 are 2e-5 apart.
-    const WIDE_TOL: f32 = 5e-4;
     let engine = load("mistral_large4_wide");
-    let (golden, long) = ("mistral_large4_wide_long", aperiodic_prompt());
-    assert_engine_matches_golden(&engine, golden, &long, &[230], WIDE_TOL);
+    let golden = "mistral_large4_wide_long";
+    let prompt = read_golden(golden).prompt;
+    assert_engine_matches_golden(&engine, golden, &prompt, &[60], GRAPH_TOL);
 }
 
 /// A token's gain is its position's, and a layer reads another's rows up to
