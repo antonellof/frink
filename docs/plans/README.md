@@ -31,7 +31,7 @@ become ADRs and the plan is deleted; git history is the archive
 - **[`qwen4exp.md`](qwen4exp.md)**, Qwen4 on its own engine (#1086): the
   graph, how it is held to libllama, its MTP block as a drafter, and images.
 - **[`mla-dsa.md`](mla-dsa.md)**, the latent attention with an indexer that
-  GLM-5.2, GLM-5.4, DeepSeek-V3.2, dots3-note, Mistral Large 4 and
+  GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note, Mistral Large 4 and
   GLM-5.3-Flash share (#1152).
 - **[`glm5-next.md`](glm5-next.md)**, GLM-5.3-Flash on its own engine
   (#1100): the graph, its Metal run, how it is held to libllama, and the MTP

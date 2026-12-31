@@ -40,6 +40,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
   built from the file's flags as llama-server does it (#1144).
 
+- Kimi Linear (`kimi-linear`) runs, on the CPU and whole on Metal: Kimi's delta attention
+  on most layers and latent attention on the others. Held to libllama on synthetic
+  files, all of whose layers ran on the GPU in libllama's Metal build; no real
+  checkpoint has been run (#1159).
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
   run twice. Held to libllama on synthetic files, on the CPU only so far; no real
   checkpoint has been run (#1152).

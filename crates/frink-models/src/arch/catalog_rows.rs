@@ -177,15 +177,15 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "kimi-linear",
-        "use frink_models::kimi_decoder / kimi_loader, not the generic GQA Decoder",
+        "runs on frink_models::mla_dsa (latent attention, and delta attention on most layers), \
+         not on the generic GQA Decoder",
     ),
     // `kimi-k3`, with a HYPHEN. This row spelled it `kimi_k3` until
     // 2026-09-19, and `src/llama-arch.cpp:155` writes
     // `{ LLM_ARCH_KIMI_K3, "kimi-k3" }` -- so the refusal could not
     // fire on any real file, and a Kimi-K3 export fell through to
     // the unknown-architecture message instead of the one naming
-    // its loader. frink's own preset and Kimi loader
-    // (`frink-cli/src/main.rs:509`, `kimi_gguf_loader.rs:1022`)
+    // its loader. frink's own preset (`frink-cli/src/main.rs:509`)
     // had the hyphen all along, which is the disagreement this
     // repo keeps paying for: two spellings of one name with
     // nothing comparing them.

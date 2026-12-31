@@ -82,7 +82,7 @@ comparison against real `libllama`, or a fixture. The list is derived
 from the `crate::models` definitions that state that evidence. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
-Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, DeepSeek-V3.2, dots3-note, Mistral Large 4, the MLA rows and the encoders run on engines of their own and are
+Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note, Mistral Large 4, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
@@ -95,6 +95,7 @@ counted separately. `frink archs` is the authoritative list.
 | dots3-note (`dots3note`) | Text only: llama.cpp also runs its images and audio, and Frink does not yet ([#1152](https://github.com/antonellof/frink/issues/1152)). On the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (288B). The engine is GLM-5.2's, with layers that read a sliding window beside those with an indexer. It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the window and the indexer's top-k. The MTP block is skipped. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | Mistral Large 4 (`mistral-large4`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. The engine is GLM-5.2's, with layers that rotate nothing or read an earlier layer's rows, a gain a head that grows with the position, and learned rotation divisors. It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the indexer's top-k. Its DSpark draft is refused. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | GLM-5.2 (`glm-dsa`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (744B). Its attention is shared with GLM-5.3-Flash ([`plans/mla-dsa.md`](plans/mla-dsa.md)). It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the indexer's top-k. The cache is f16 or f32; `q8_0`, which llama.cpp takes, is refused. A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
+| Kimi Linear (`kimi-linear`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (48B). Most layers are Kimi's delta attention, with a state that does not grow; the others are GLM-5.2's latent attention without an indexer or a rotation. F32 and Q8_0 files shaped like the converter's match libllama on the first token and a 32-step greedy decode. The cache is f16 or f32. A file with `attn_qkv`, `attn_kv_b` or a query latent is refused by name ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | GLM-5.4 (`glm-loop`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. The engine is GLM-5.2's, with a range of layers run twice: the second time each reads its own rows through a window beside what it read the first time, and a learned gate says how far each pass counts. On the CPU it matches libllama on converter-shaped synthetic files, a first token and a 32-step decode, with prompts far past the window and the indexer's top-k. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | `bailingmoe3`, `hy_v4` | Each needs an attention or residual layout this engine does not have, and is refused by name |
 | `phi4` | Unaudited; see below |
@@ -339,7 +340,7 @@ The Gemma-4 engine applies no RoPE scaling, so a `gemma4` file whose
 `rope.scaling.*` keys would move llama.cpp's rotation (a factor other
 than 1 under any type but `none`, or a magnitude other than 1 from
 `rope.scaling.attn_factor` or `yarn_attn_factor`) is refused by name
-(#712). The Kimi engines read none of the keys and need not refuse
+(#712). The Kimi engines (`kimi-linear` and Kimi K3's) read none of the keys and need not refuse
 them: llama.cpp's Kimi graphs build no RoPE at all (`kimi-k3.cpp:465`,
 `kimi-k31.cpp:539`, `kimi-linear.cpp`), so the keys are dead there too.
 
@@ -417,7 +418,7 @@ row for row, and fails on a catalog name without a row.
 | `glm5-next` | REQUIRED | `glm5-next.cpp:74`, flag `0` | required by its own engine |
 | `hy_v4` | REQUIRED | `hy-v4.cpp:87`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `kimi-k3` | REQUIRED | `kimi-k3.cpp:61`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `kimi-linear` | REQUIRED | `kimi-linear.cpp:41`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `kimi-linear` | REQUIRED | `kimi-linear.cpp:41`, flag `0` | required by its own engine |
 | `llada-moe` | REQUIRED | `llada-moe.cpp:23`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `minimax-m3` | REQUIRED | `minimax-m3.cpp:50`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `rwkv6` | REQUIRED | `rwkv6.cpp:38`, flag `0` | refused for another reason; the row is stated for the day it runs |
