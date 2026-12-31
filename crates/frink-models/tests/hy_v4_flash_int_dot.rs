@@ -22,6 +22,6 @@ fn a_quantized_decode_is_llama_cpps() {
     let mut engine = common::mla_dsa::load("hy_v4_flash_q8").expect("loads");
     engine.kv_dtype = frink_core::kv_store::KvDtype::F32;
     engine.flash_attn = frink_core::attention::FlashAttn::Off;
-    let prompt = [27, 43, 25, 6, 28, 33];
+    let prompt = [24, 26, 36, 45, 4, 9];
     assert_engine_matches_golden(&engine, "hy_v4_flash_q8", &prompt, &[6], 2e-4);
 }

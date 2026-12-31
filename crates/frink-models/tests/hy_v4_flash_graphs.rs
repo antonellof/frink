@@ -31,10 +31,10 @@ use frink_moe::GluAct;
 
 /// With the limits over an f32 cache and an f16 one: at most twice what the
 /// last bit of every F32 weight moves libllama's own logits, over 64 copies
-/// (@M1 on the first file, @M2 on the second).
+/// (1.1e-4 and 4.9e-3 on the first file, 9.2e-5 and 8.8e-3 on the second).
 const FILES: [(&str, f32, f32); 2] = [
-    ("hy_v4_flash", @F1, @H1),
-    ("hy_v4_flash_plain", @F2, @H2),
+    ("hy_v4_flash", 2.2e-4, 9.8e-3),
+    ("hy_v4_flash_plain", 1.8e-4, 1.7e-2),
 ];
 
 /// `-ctk f32 -ctv f32 -fa off`.
@@ -70,8 +70,8 @@ fn the_default_cache_is_llama_cpps() {
 }
 
 /// A file converted from a checkpoint with images answers a text as the one
-/// without does: here to the bit, and in llama.cpp too
-/// (`hy_v4_flash_vl_long.txt`).
+/// without does: here to the bit, and in llama.cpp, whose rotation by
+/// sections is another kernel, up to a rounding (`hy_v4_flash_vl_long.txt`).
 #[test]
 fn an_images_sections_change_nothing_for_text() {
     let (name, tol, _) = FILES[0];
@@ -124,7 +124,7 @@ fn same(w: &mut Arc<[f32]>, value: f32) {
 #[test]
 fn every_form_of_its_own_is_visible() {
     type Edit = fn(&mut MlaDsaEngine);
-    let both: [(&str, Edit); 13] = [
+    let both: [(&str, Edit); 12] = [
         ("the window", |e| {
             attns(e, |a| a.shape.window = a.shape.window.map(|_| 999));
         }),
@@ -158,9 +158,12 @@ fn every_form_of_its_own_is_visible() {
         ("the keys' norm", |e| {
             indexers(e, |ix| same(&mut ix.k_norm, 1.0))
         }),
-        ("the places' bias", |e| pools(e, |p, _| same(&mut p.ape, 0.0))),
-        ("the gate", |e| pools(e, |p, of| p.gate = of.value.clone())),
-        ("the value", |e| pools(e, |p, of| of.value = p.gate.clone())),
+        ("the places' bias", |e| {
+            pools(e, |p, _| same(&mut p.ape, 0.0))
+        }),
+        ("the gate and the value in their places", |e| {
+            pools(e, |p, of| std::mem::swap(&mut p.gate, &mut of.value));
+        }),
         ("the pooled keys' norm", |e| {
             pools(e, |_, of| same(&mut of.norm, 1.0))
         }),

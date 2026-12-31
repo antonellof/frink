@@ -195,8 +195,8 @@ mod tests {
         // With the MTP block and the sections the trunk is the same.
         for name in ["hy_v4_flash", "hy_v4_flash_vl"] {
             let h = read_of(name, &[]).expect("a converter-written file loads");
-            assert_eq!(h.hp.n_layer, 5, "{name}");
-            assert_eq!(h.own_indexer, [false, true, false, true, true]);
+            assert_eq!(h.hp.n_layer, 3, "{name}");
+            assert_eq!(h.own_indexer, [false, true, true]);
             for (a, own) in h.attn.iter().zip(&h.own_indexer) {
                 let rope = a.shape.rope.as_ref().expect("rotated");
                 let got = (a.shape.n_head, a.shape.window, rope.cfg.theta);
@@ -221,7 +221,7 @@ mod tests {
                 limit: 0.5,
                 form: ClampForm::BeforeSilu,
             };
-            assert_eq!(h.acts[3], [clamped, GluAct::Swiglu]);
+            assert_eq!(h.acts[1], [clamped, GluAct::Swiglu]);
         }
         let plain = read_of("hy_v4_flash_plain", &[]).expect("loads");
         assert_eq!((plain.expert_latent, plain.n_dense), (None, 0));
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn what_is_not_served_is_refused_by_name() {
-        let flags = |of: [bool; 5]| Some(Array(of.map(Bool).to_vec()));
+        let flags = |of: [bool; 3]| Some(Array(of.map(Bool).to_vec()));
         let ints = |of: &[i32]| Some(Array(of.iter().map(|&n| I32(n)).collect()));
         const TYPES: &str = "attention.indexer.types";
         const SLIDES: &str = "attention.sliding_window_pattern";
@@ -242,19 +242,15 @@ mod tests {
             ("attention.sliding_window", None, ""),
             ("rope.freq_base_swa", None, ""),
             (SLIDES, None, ""),
-            (SLIDES, flags([false; 5]), "no layer a window"),
+            (SLIDES, flags([false; 3]), "no layer a window"),
             (TYPES, None, "no layer an indexer"),
-            (TYPES, flags([false; 5]), "no layer an indexer"),
+            (TYPES, flags([false; 3]), "no layer an indexer"),
             (
                 TYPES,
-                flags([true, true, false, true, true]),
+                flags([true, true, true]),
                 "layer 0 has a window and an indexer",
             ),
-            (
-                TYPES,
-                flags([false, true, false, false, true]),
-                "layer 3 has neither",
-            ),
+            (TYPES, flags([false, true, false]), "layer 2 has neither"),
             (TOP_K, None, ""),
             (TOP_K, Some(U32(10)), "blocks of at least 2"),
             // Room for a token's own block alone.
