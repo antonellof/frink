@@ -23,6 +23,7 @@ mod tile;
 mod vec_ops;
 mod yarn;
 
+pub use ggml_fa::tiled::takes_tiled;
 pub use graph::{AttnGraph, FlashAttn};
 use head_runs::{
     attend_in_head_runs, heads_per_task, ContiguousRows, HeadTerms, KvRowSource, Spread,

@@ -176,6 +176,9 @@ pub(crate) enum Visible<'a> {
     /// that `held[b * (kv_prefix + n_q) + row]` keeps: a causal mask with
     /// a top-k mask on it (`build_top_k_mask`).
     Chosen { kv_prefix: usize, held: &'a [bool] },
+    /// Query `b` sees the rows that `held[b * n_kv + row]` keeps, wherever
+    /// they are.
+    Cells { n_kv: usize, held: &'a [bool] },
 }
 
 impl<'a> Visible<'a> {
@@ -186,6 +189,10 @@ impl<'a> Visible<'a> {
             Self::Chosen { kv_prefix, held } => {
                 assert_eq!(held.len(), n_q * (kv_prefix + n_q), "one mask row a query");
                 kv_prefix + n_q
+            }
+            Self::Cells { n_kv, held } => {
+                assert_eq!(held.len(), n_q * n_kv, "one mask row a query");
+                n_kv
             }
             Self::All { n_kv } | Self::Near { n_kv, .. } => n_kv,
             Self::Blocks { ends } => ends.last().copied().unwrap_or(0),
@@ -200,7 +207,7 @@ impl<'a> Visible<'a> {
                 (window.map_or(0, |w| hi.saturating_sub(w)), hi)
             }
             Self::Chosen { kv_prefix, .. } => (0, kv_prefix + b + 1),
-            Self::All { n_kv } => (0, n_kv),
+            Self::All { n_kv } | Self::Cells { n_kv, .. } => (0, n_kv),
             Self::Near { n_kv, half } => (b.saturating_sub(half), n_kv.min(b + half + 1)),
             Self::Blocks { ends } => {
                 let i = ends.partition_point(|&e| e <= b);
@@ -215,7 +222,9 @@ impl<'a> Visible<'a> {
     pub(crate) fn distance(self, b: usize, row: usize) -> f32 {
         match self {
             Self::Causal { .. } | Self::Chosen { .. } => row as f32 - (self.range(b).1 - 1) as f32,
-            Self::All { .. } | Self::Blocks { .. } | Self::Near { .. } => -(row.abs_diff(b) as f32),
+            Self::All { .. } | Self::Cells { .. } | Self::Blocks { .. } | Self::Near { .. } => {
+                -(row.abs_diff(b) as f32)
+            }
         }
     }
 
@@ -223,7 +232,9 @@ impl<'a> Visible<'a> {
     /// indexed by cache row; `None` when it keeps them all.
     fn held(self, b: usize, kv_len: usize) -> Option<&'a [bool]> {
         match self {
-            Self::Chosen { held, .. } => Some(&held[b * kv_len..(b + 1) * kv_len]),
+            Self::Chosen { held, .. } | Self::Cells { held, .. } => {
+                Some(&held[b * kv_len..(b + 1) * kv_len])
+            }
             Self::Causal { .. } | Self::All { .. } | Self::Blocks { .. } | Self::Near { .. } => {
                 None
             }

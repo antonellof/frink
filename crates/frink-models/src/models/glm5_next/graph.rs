@@ -6,7 +6,7 @@ use frink_core::matmul::rms_norm;
 
 use super::{Glm5NextEngine, Glm5NextState, LayerState, Mixer};
 use crate::decoder::StepFailed;
-use crate::mla_dsa::attn::Batch;
+use crate::mla_dsa::attn::{Batch, Choice, Reads};
 use crate::models::deepseek4::graph::{mul_mat, sublayer, walk, BatchExec};
 use crate::models::deepseek4::hc::HC_MULT;
 
@@ -71,7 +71,7 @@ pub(super) fn forward(
             .chunks_exact(hp.n_embd)
             .flat_map(|row| std::iter::repeat_n(row, HC_MULT).flatten().copied())
             .collect(),
-        kept: Vec::new(),
+        kept: Default::default(),
         want_logits,
     };
     walk(hp.n_layer, host)
@@ -86,7 +86,7 @@ struct Host<'a> {
     /// `[n][HC_MULT][n_embd]`.
     streams: Vec<f32>,
     /// What the last layer with an indexer kept, a list a token.
-    kept: Vec<Vec<usize>>,
+    kept: Choice,
     want_logits: bool,
 }
 
@@ -105,7 +105,7 @@ impl BatchExec for Host<'_> {
                     start: self.start,
                     graph: engine.attn_graph(n),
                 };
-                a.forward(c, None, &mut self.kept, batch)
+                a.forward(c, Reads::Own, &mut self.kept, batch)
             }
             _ => unreachable!("new_state builds each layer's own kind"),
         };

@@ -44,7 +44,8 @@ fn default_own_indexer(il: usize) -> bool {
 /// without the key a file whose context is below 2^20 is GLM-5 or 5.1,
 /// every layer with an indexer, and any other GLM-5.2's pattern. A scalar
 /// is every layer's; an array holds one entry a layer.
-fn own_indexers(
+pub(super) fn own_indexers(
+    of: Family,
     file: &impl TensorSource,
     &Trunk {
         n_layer,
@@ -53,16 +54,16 @@ fn own_indexers(
     }: &Trunk,
 ) -> Result<Vec<bool>, LoadError> {
     const TYPES: &str = "attention.indexer.types";
-    let own = match GLM_DSA.layer_flags(file, TYPES, n_layer)? {
+    let own = match of.layer_flags(file, TYPES, n_layer)? {
         Some(own) => own,
         None if n_ctx_train < 1 << 20 => vec![true; n_layer],
         None => (0..n_layer).map(default_own_indexer).collect(),
     };
     if own.first() == Some(&false) {
-        return Err(GLM_DSA.no(format!(
+        return Err(of.no(format!(
             "layer 0 is a shared indexer layer (`{}`): there is no earlier one whose choice \
              it could read, and llama.cpp aborts on it (glm-dsa.cpp:336)",
-            GLM_DSA.key(TYPES)
+            of.key(TYPES)
         )));
     }
     Ok(own)
@@ -71,7 +72,7 @@ fn own_indexers(
 /// `load_arch_hparams` (`:32-91`).
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
     GLM_DSA.read(file, |trunk| {
-        Layers::alike(GLM_DSA, trunk, own_indexers(file, trunk)?)
+        Layers::alike(GLM_DSA, trunk, own_indexers(GLM_DSA, file, trunk)?)
     })
 }
 

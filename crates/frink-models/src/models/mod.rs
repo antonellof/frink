@@ -53,6 +53,7 @@ pub mod glm4;
 pub mod glm4moe;
 pub mod glm5_next;
 pub mod glm_dsa;
+pub mod glm_loop;
 pub mod gpt2;
 pub mod gpt_oss;
 pub mod gptneox;
