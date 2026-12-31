@@ -23,9 +23,9 @@ use common::engine_golden::{greedy, read_golden, worst_rows, STEPS};
 fn a_wide_batch_is_as_close_as_a_narrow_one() {
     frink_metal::tiles_as_f32();
     for (name, golden) in [
-        ("qwen4exp", "qwen4exp_long"),
-        ("qwen4exp_merged", "qwen4exp_merged_long"),
-        ("qwen4exp_dense", "qwen4exp_dense_long"),
+        ("qwen4exp", "qwen4exp_metal_long"),
+        ("qwen4exp_merged", "qwen4exp_merged_metal_long"),
+        ("qwen4exp_dense", "qwen4exp_dense_metal_long"),
         ("qwen4exp_q8", "qwen4exp_q8_metal_long"),
     ] {
         let engine = common::qwen4exp::load_on_metal(name);

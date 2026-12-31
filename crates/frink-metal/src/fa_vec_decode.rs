@@ -8,6 +8,7 @@
 //! touches next: per token, these kernels cost a Gemma-2-2B layer
 //! ~3x what llama.cpp's `flash_attn_ext_vec` does at the same shape.
 
+use crate::attn::score::{score_msl, ScoreArgs};
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
 use objc2::rc::Retained;
@@ -23,10 +24,9 @@ use std::ptr::NonNull;
 /// of the V accumulators. This keeps all 32 lanes busy where a naive
 /// D4=16 port would idle half the warp (TinyLlama / Llama-3.2-1B are
 /// d=64).
-const GQA_DECODE_FA_VEC_D64_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
+const GQA_DECODE_FA_VEC_D64_KERNEL_SRC: &str = concat!(
+    score_msl!(),
+    r#"
 kernel void gqa_decode_fa_vec_d64(
     device const float* q [[buffer(0)]],
     device const half* k_cache [[buffer(1)]],
@@ -37,7 +37,7 @@ kernel void gqa_decode_fa_vec_d64(
     constant uint& head_dim [[buffer(6)]],
     constant uint& seq_len [[buffer(7)]],
     constant uint& kv_start [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     uint h [[threadgroup_position_in_grid]],
@@ -67,11 +67,12 @@ kernel void gqa_decode_fa_vec_d64(
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(D));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
 
     device const float4* q4 = (device const float4*)(q + h * D);
     for (uint i = tid; i < D4; i += tg) {
-        sq4[i] = q4[i];
+        sq4[i] = load_query(q4[i], score_args);
     }
     if (tiisg < D4) {
         so4[tiisg] = float4(0.0f);
@@ -186,16 +187,16 @@ kernel void gqa_decode_fa_vec_d64(
         out4[tiisg] = so0[tiisg] * inv;
     }
 }
-"#;
+"#
+);
 
 /// FA-vec decode for **head_dim=96** (Phi-3-mini). D4=24 float4 slices —
 /// lanes `tiisg < 24` own Q/K/V float4 work; remaining warp lanes contribute
 /// zeros to the simd_sum score reduce so the tile/merge structure stays
 /// identical to the d=128 kernel.
-const GQA_DECODE_FA_VEC_D96_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
+const GQA_DECODE_FA_VEC_D96_KERNEL_SRC: &str = concat!(
+    score_msl!(),
+    r#"
 kernel void gqa_decode_fa_vec_d96(
     device const float* q [[buffer(0)]],
     device const half* k_cache [[buffer(1)]],
@@ -206,7 +207,7 @@ kernel void gqa_decode_fa_vec_d96(
     constant uint& head_dim [[buffer(6)]],
     constant uint& seq_len [[buffer(7)]],
     constant uint& kv_start [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     uint h [[threadgroup_position_in_grid]],
@@ -232,11 +233,12 @@ kernel void gqa_decode_fa_vec_d96(
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(D));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
 
     device const float4* q4 = (device const float4*)(q + h * D);
     for (uint i = tid; i < D4; i += tg) {
-        sq4[i] = q4[i];
+        sq4[i] = load_query(q4[i], score_args);
     }
     if (tiisg < D4) {
         so4[tiisg] = float4(0.0f);
@@ -338,7 +340,8 @@ kernel void gqa_decode_fa_vec_d96(
         out4[tiisg] = so0[tiisg] * inv;
     }
 }
-"#;
+"#
+);
 
 /// FA-vec decode for the two head widths a lane can own whole float4
 /// slices of: **128** (one slice per lane) and **256** (two). f16 KV,
@@ -361,10 +364,9 @@ kernel void gqa_decode_fa_vec_d96(
 /// exactly zero and it adds exactly `v * 0.0f` to the output. The
 /// arithmetic order for every valid key is unchanged, so the result
 /// is bit-identical to the loop it replaces.
-const GQA_DECODE_FA_VEC_WIDE_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
+const GQA_DECODE_FA_VEC_WIDE_KERNEL_SRC: &str = concat!(
+    score_msl!(),
+    r#"
 #define FOR_UNROLL _Pragma("clang loop unroll(full)") for
 
 template <uint D>
@@ -378,7 +380,7 @@ kernel void gqa_decode_fa_vec_wide(
     constant uint& head_dim [[buffer(6)]],
     constant uint& seq_len [[buffer(7)]],
     constant uint& kv_start [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     device const float* bias [[buffer(12)]],
@@ -410,13 +412,14 @@ kernel void gqa_decode_fa_vec_wide(
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(D));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
     // float4 stride from one cached token's row of this kv head to the next.
     const uint row4 = n_kv_heads * D4;
 
     device const float4* q4 = (device const float4*)(q + h * D);
     for (uint i = tid; i < D4; i += tg) {
-        sq4[i] = q4[i];
+        sq4[i] = load_query(q4[i], score_args);
     }
     FOR_UNROLL (uint sl = 0; sl < SL; sl++) {
         so4[tiisg + sl * NW] = float4(0.0f);
@@ -557,7 +560,8 @@ typedef decltype(gqa_decode_fa_vec_wide<128>) gqa_decode_fa_vec_wide_t;
 template [[host_name("gqa_decode_fa_vec_d128")]] kernel gqa_decode_fa_vec_wide_t gqa_decode_fa_vec_wide<128>;
 template [[host_name("gqa_decode_fa_vec_d256")]] kernel gqa_decode_fa_vec_wide_t gqa_decode_fa_vec_wide<256>;
 template [[host_name("gqa_decode_fa_vec_d512")]] kernel gqa_decode_fa_vec_wide_t gqa_decode_fa_vec_wide<512>;
-"#;
+"#
+);
 
 /// TG size for FA-vec decode (d=64/96/128/256/512): NSG=8 × NW=32.
 pub(crate) fn gqa_fa_vec_threadgroup_size(_head_dim: u32) -> u32 {
@@ -597,7 +601,7 @@ pub(crate) fn encode_gqa_fa_vec(
     head_dim: u32,
     seq_len: u32,
     kv_start: u32,
-    softcap: f32,
+    score: ScoreArgs,
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
     bias: Option<FaRelBias<'_>>,
 ) -> Result<(), MetalError> {
@@ -608,6 +612,10 @@ pub(crate) fn encode_gqa_fa_vec(
     let (bias_buf, bias_extent) = match bias {
         None => (None, 0u32),
         Some(FaRelBias { table, extent }) => (Some(table), extent),
+    };
+    let score = match bias_buf {
+        None => score,
+        Some(_) => score.on_ggmls_cpu(),
     };
     let pipe = match head_dim {
         512 => ensure_pipeline(
@@ -662,8 +670,7 @@ pub(crate) fn encode_gqa_fa_vec(
         encoder.setBytes_length_atIndex(NonNull::new(&mut sl as *mut u32 as *mut _).unwrap(), 4, 7);
         let mut ks = kv_start;
         encoder.setBytes_length_atIndex(NonNull::new(&mut ks as *mut u32 as *mut _).unwrap(), 4, 8);
-        let mut sc = softcap;
-        encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
+        crate::attn::bind_score(encoder, &score);
         crate::attn::bind_sinks(encoder, sinks, q, 10, 11);
         crate::attn::bind_sinks(encoder, bias_buf, q, 12, 13);
         let mut be = bias_extent;

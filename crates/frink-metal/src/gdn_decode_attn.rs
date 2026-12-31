@@ -230,7 +230,7 @@ pub(crate) fn encode_attn_core(
     main: crate::scratch_pool::Scratch,
     slots: AttnSlots,
     n_heads: usize,
-    softcap: Option<f32>,
+    score: crate::attn::Score,
     out_proj: &MatvecLaunch<'_>,
     fold_branch: Option<&FoldPlan<'_>>,
     ffn: &LayerFfn<'_>,
@@ -279,7 +279,7 @@ pub(crate) fn encode_attn_core(
         kv.head_dim as u32,
         seq_len as u32,
         0,
-        softcap,
+        score,
         None,
     )?;
     if let Some(g) = slots.gate {
@@ -485,7 +485,7 @@ impl GdnRun {
                 attn: 6,
             },
             w.n_heads,
-            w.extras.attn_logit_softcap,
+            w.extras.score,
             w.o_proj,
             w.fold_branch,
             w.ffn,

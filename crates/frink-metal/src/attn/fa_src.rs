@@ -1,9 +1,10 @@
 //! MSL for one-row decode attention and the narrow prefill kernels.
 
-pub(super) const GQA_DECODE_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
+use super::score::score_msl;
 
+pub(super) const GQA_DECODE_KERNEL_SRC: &str = concat!(
+    score_msl!(),
+    r#"
 // Online-softmax GQA decode (B=1, full causal).
 // One threadgroup per query head. V accumulators stay register-local
 // through the seq scan (float4 dots/axpy when head_dim % 4 == 0); each
@@ -26,7 +27,7 @@ kernel void gqa_decode(
     constant uint& head_dim [[buffer(6)]],
     constant uint& seq_len [[buffer(7)]],
     constant uint& kv_start [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     uint h [[threadgroup_position_in_grid]],
@@ -49,7 +50,8 @@ kernel void gqa_decode(
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(head_dim));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
     device const float* q_h = q + h * head_dim;
 
     float m = -INFINITY;
@@ -69,15 +71,15 @@ kernel void gqa_decode(
         if (vec4) {
             float4 acc4 = float4(0.0f);
             for (uint d = 0; d < head_dim; d += 4u) {
-                acc4 += float4(
-                    q_h[d], q_h[d + 1u], q_h[d + 2u], q_h[d + 3u])
+                acc4 += load_query(
+                    float4(q_h[d], q_h[d + 1u], q_h[d + 2u], q_h[d + 3u]), score_args)
                     * float4(
                         float(k_t[d]), float(k_t[d + 1u]), float(k_t[d + 2u]), float(k_t[d + 3u]));
             }
             dot = acc4[0] + acc4[1] + acc4[2] + acc4[3];
         } else {
             for (uint d = 0; d < head_dim; d++) {
-                dot += q_h[d] * float(k_t[d]);
+                dot += load_query(q_h[d], score_args) * float(k_t[d]);
             }
         }
         float score = dot * scale;
@@ -167,7 +169,8 @@ kernel void gqa_decode(
         out[h * head_dim + d] = acc0[d] * inv_s;
     }
 }
-"#;
+"#
+);
 
 /// FA-vec multi-query causal prefill for head_dim **64 / 96 / 128**, f16
 /// KV, C=32. One TG per `(head, query_token)`; same tile/merge as decode
@@ -190,10 +193,8 @@ kernel void gqa_decode(
 macro_rules! gqa_prefill_fa_vec_src {
     ($name:literal, $d:literal) => {
         concat!(
+            score_msl!(),
             r#"
-#include <metal_stdlib>
-using namespace metal;
-
 kernel void "#,
             $name,
             r#"(
@@ -206,7 +207,7 @@ kernel void "#,
     constant uint& head_dim [[buffer(6)]],
     constant uint& n_q [[buffer(7)]],
     constant uint& kv_prefix_len [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     constant uint& window [[buffer(12)]],
@@ -248,11 +249,12 @@ kernel void "#,
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(D));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
 
     device const float4* q4 = (device const float4*)(q + (qi * n_heads + h) * D);
     for (uint i = tid; i < D4; i += tg) {
-        sq4[i] = q4[i];
+        sq4[i] = load_query(q4[i], score_args);
     }
     if (own) {
         so4[tiisg] = float4(0.0f);
@@ -425,10 +427,8 @@ pub(super) const GQA_PREFILL_FA_VEC_D96_KERNEL_SRC: &str =
 macro_rules! gqa_prefill_fa_ext_mma_src {
     ($name:literal, $d:literal) => {
         concat!(
+            score_msl!(),
             r#"
-#include <metal_stdlib>
-using namespace metal;
-
 kernel void "#,
             $name,
             r#"(
@@ -441,7 +441,7 @@ kernel void "#,
     constant uint& head_dim [[buffer(6)]],
     constant uint& n_q [[buffer(7)]],
     constant uint& kv_prefix_len [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     constant uint& window [[buffer(12)]],
@@ -472,7 +472,8 @@ kernel void "#,
     const uint group_size = n_heads / max(n_kv_heads, 1u);
     const uint kv_h = h / max(group_size, 1u);
     const uint kv_stride = n_kv_heads * D;
-    const float scale = 1.0f / sqrt(float(D));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
     const uint n_local = min(QN, n_q - qi0);
 
     // sq[QN,D] f32 | so[QN,D] f32 | ss[QN,SH] f32 | kpad[8,D] f16 | vpad[8,D] f16
@@ -494,7 +495,7 @@ kernel void "#,
         if (gqi < n_q) {
             device const float4* q4 =
                 (device const float4*)(q + (gqi * n_heads + h) * D);
-            for (uint i = tiisg; i < D4; i += NW) sq4[i] = q4[i];
+            for (uint i = tiisg; i < D4; i += NW) sq4[i] = load_query(q4[i], score_args);
         } else {
             // Zero query rows: their MMA scores are 0, the softmax skips them,
             // and nothing reads their `so` rows back out.
