@@ -67,7 +67,7 @@ JSON lines, imports such a file, and deletes. The lines are the ones llama-serve
 web UI writes, so chats move either way; its ZIP and older JSON files are read
 too. Sound, video and tool calls are left out. A chat can be forked at any answer.
 
-A chat can be pinned, archived or put in a group from its menu. The search box
+A chat can be pinned, archived or put in a group from its menu. The search
 looks in names and in messages. A message can be deleted, with everything after
 it. These need a `frink-server` of the same version or later.
 

@@ -16,6 +16,7 @@ mod head_runs;
 mod latent;
 mod mla;
 mod paged;
+mod ran;
 mod rope;
 mod score;
 mod softmax;
@@ -31,6 +32,8 @@ use head_runs::{
 pub use latent::{causal_latent_attention, causal_latent_attention_tiled, LatentRows};
 pub use mla::{causal_mla_attention, causal_mla_attention_scaled, causal_mla_attention_sinks};
 pub use paged::{causal_gqa_attention_paged, causal_gqa_attention_paged_sinks};
+pub(crate) use ran::note_host;
+pub use ran::take_host_attention_ran;
 pub(crate) use rope::rope_cache;
 pub use rope::{
     apply_mrope, apply_rope, apply_rope_interleaved, apply_rope_interleaved_back,
@@ -575,6 +578,7 @@ pub fn causal_gqa_attention_prefill_shared_kv_split(
         acc: Vec<f32>,
     }
 
+    note_host();
     const Q_BLOCK: usize = 8;
     let n_blocks = n_q.div_ceil(Q_BLOCK);
     let out_w = OutPtr(out.as_mut_ptr());

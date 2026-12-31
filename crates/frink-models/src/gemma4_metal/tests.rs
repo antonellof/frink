@@ -353,6 +353,97 @@ fn leaving_metal_hands_the_host_the_device_rows() {
     }
 }
 
+/// A prompt in one batch, then three tokens, all on the device.
+fn on_device(e: &Gemma4Engine, prompt: usize) -> Gemma4DecodeState {
+    let mut state = e.new_state();
+    let (done, _) = e.prefill_on_metal(&tokens(prompt), 0, &mut state);
+    assert_eq!(done, prompt);
+    for pos in prompt..prompt + 3 {
+        e.decode_on_metal(pos % VOCAB, pos, &mut state)
+            .expect("decode");
+    }
+    state
+}
+
+/// The state's caches are public, and their rows are the device's (#1163).
+#[test]
+#[ignore = "needs Metal"]
+fn a_row_only_the_device_has_is_refused_by_name() {
+    let e = fixture();
+    let mut state = on_device(&e, WINDOW);
+    let refused = |f: &mut dyn FnMut()| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let why = caught.expect_err("it answered from zeros");
+        let why = why.downcast_ref::<String>().expect("a message");
+        assert!(why.contains("only on the Metal device"), "{why}");
+        assert!(why.contains("a Gemma 4 state"), "{why}");
+    };
+    for cache in state.kv.iter_mut().flatten() {
+        assert_eq!(cache.positions(), WINDOW + 3);
+        refused(&mut || assert_ne!(cache.k_rows().len(), 0));
+        refused(&mut || assert_ne!(cache.v_rows().len(), 0));
+        refused(&mut || assert_ne!(cache.clone().k_rows().len(), 0));
+        refused(&mut || cache.truncate(WINDOW));
+    }
+}
+
+/// A rewind among the device's rows goes on as from the same rows brought
+/// to the host, cut there and uploaded: bit for bit, the same f16 rows
+/// under the same kernels. So does the host itself.
+#[test]
+#[ignore = "needs Metal"]
+fn a_rewind_keeps_the_devices_rows() {
+    let e = fixture();
+    let prompt = 2 * WINDOW + 3;
+    // Among the decode steps, at the prompt's end, and inside it.
+    for pos in [prompt + 1, prompt, prompt - 5] {
+        let brought = || {
+            let mut state = on_device(&e, prompt);
+            Gemma4Engine::drop_device_kv(&mut state);
+            state.kv.iter_mut().flatten().for_each(|c| c.truncate(pos));
+            state
+        };
+        let (mut dev, mut want) = (on_device(&e, prompt), brought());
+        for at in pos..pos + 2 {
+            assert_eq!(
+                e.decode_on_metal(9, at, &mut dev).expect("decode"),
+                e.decode_on_metal(9, at, &mut want).expect("decode"),
+                "back to {pos}, at {at}"
+            );
+        }
+        // Back again, across a row both paths wrote, and on to the host.
+        let mut want = brought();
+        e.decode_on_metal(9, pos, &mut dev).expect("decode");
+        e.decode_on_metal(9, pos, &mut want).expect("decode");
+        for state in [&mut dev, &mut want] {
+            Gemma4Engine::drop_device_kv(state);
+        }
+        assert_eq!(
+            host_step(&e, 4, pos + 1, &mut dev),
+            host_step(&e, 4, pos + 1, &mut want),
+            "back to {pos}, then the host"
+        );
+    }
+}
+
+/// A token the stacks do not take after some they did: the host goes on
+/// from the device's rows, with no caller bringing them.
+#[test]
+#[ignore = "needs Metal"]
+fn a_declined_token_leaves_the_host_the_devices_rows() {
+    let mut e = fixture();
+    let (mut fell, mut want) = (on_device(&e, WINDOW), on_device(&e, WINDOW));
+    Gemma4Engine::drop_device_kv(&mut want);
+    // K stands in for V in this layer, which the stacks have no arm for.
+    e.weights.layers[1].attn.v_proj = None;
+    let pos = WINDOW + 3;
+    assert!(e.decode_on_metal(4, pos, &mut fell).is_none());
+    assert_eq!(
+        host_step(&e, 4, pos, &mut fell),
+        host_step(&e, 4, pos, &mut want)
+    );
+}
+
 /// `Engine::prefill` is `forward_token` per token unless an engine
 /// overrides it; on a fresh state with Metal switched off here, the
 /// override must give the same answer as the loop.

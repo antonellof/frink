@@ -53,6 +53,7 @@ pub fn causal_mla_absorbed_attention(
     let width = kv_lora_rank + rope_dim;
     assert_eq!(q.len(), n_heads * width);
     assert_eq!(latent_cache.len(), seq_len * width);
+    crate::attention::note_host();
     let mut out = vec![0f32; n_heads * kv_lora_rank];
     let mut scores = vec![0f32; seq_len];
     for h in 0..n_heads {

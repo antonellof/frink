@@ -212,6 +212,12 @@ impl Decoder {
 
         #[cfg(feature = "metal")]
         if let Some(arena) = metal_kv.as_mut() {
+            // Decode steps came before this batch and only the device has
+            // their rows. Not when `start_pos` is short of them: that
+            // caller cut the host's rows and not the device's.
+            Self::count_device_rows(arena, kv_caches, |m, c| {
+                m.seq_len == Self::device_row(start_pos, c)
+            });
             // SLOTS: the batch lands after the cache's rows, which run
             // past `start_pos` after an image.
             let slots = kv_caches.iter().map(KvCache::positions).max().unwrap_or(0);

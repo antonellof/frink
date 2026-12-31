@@ -26,12 +26,13 @@
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLCommandBuffer, MTLComputeCommandEncoder, MTLSize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 static BARRIER_COUNT: AtomicU64 = AtomicU64::new(0);
 static BEGIN_OP_COUNT: AtomicU64 = AtomicU64::new(0);
 static WAIT_COUNT: AtomicU64 = AtomicU64::new(0);
+static ATTENDED: AtomicBool = AtomicBool::new(false);
 
 /// What one encode pass cost the host, in the two units that matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,6 +83,19 @@ thread_local! {
 /// while other tests encode Metal work on theirs.
 pub fn metal_waits_on_this_thread() -> u64 {
     THREAD_WAITS.with(std::cell::Cell::get)
+}
+
+/// Called by the encoders every attention kernel is reached through.
+#[inline]
+pub(crate) fn note_attention() {
+    ATTENDED.store(true, Ordering::Relaxed);
+}
+
+/// Whether attention was encoded for the device since the last call,
+/// process-wide. The host's half is
+/// `frink_core::attention::take_host_attention_ran`.
+pub fn take_attention_ran() -> bool {
+    ATTENDED.swap(false, Ordering::Relaxed)
 }
 
 /// Block until `cmd` has completed, counting the wait.

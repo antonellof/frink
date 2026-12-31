@@ -42,6 +42,30 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
 
+### Changed
+
+- Studio's search is a window over the page (⌘K, or Search in the sidebar). It finds chats
+  by name and by their messages, the server's models, settings and pages, and works from
+  the keyboard. It replaces the box in the sidebar.
+- Studio asks in a window before it deletes: a chat, several or all, a message with what
+  follows it, a model's file, an agent session, a tool server. These took a second press
+  on the same button. Resetting all settings and leaving a changed edit ask too, which they
+  did not.
+- **Metal attention is on by default wherever Metal is.** `FRINK_METAL_ATTN` unset used to
+  mean off, and `run`, the server, `bench` and `verify` each turned it on. What did not,
+  `frink parity`, `frink perplexity` and a program that uses the library, now attends on the
+  GPU too, as `run -ngl 99` does. The KV cache is then on the device: a program that drives
+  the decoder itself rolls back with `Decoder::truncate_kv` and copies a sequence with
+  `Decoder::fork_kv` (`KvCache::truncate` and a clone refuse, below), and layers with a
+  sliding window keep every row (`FRINK_KV_WINDOW` is off). `FRINK_METAL_ATTN=0` turns it
+  off as before (#1163).
+- `KvCache`'s fields `k` and `v` are no longer public: with the rows on the device they held
+  zeros and nothing said so. `k_rows` and `v_rows` read them and refuse then; `types`,
+  `rotations`, `stored_elems` and `capacity_elems` answer the rest (#1163).
+- `frink parity` on Metal says where its attention was computed. Its verdicts were in part
+  about the CPU's attention: all of Gemma 4, and the decode steps of layers with a sliding
+  window (#1163).
+
 ### Removed
 
 - `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
@@ -49,6 +73,30 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- On Metal a batch of 4 tokens or more over BF16 matrices, and one of 32 or more over
+  BF16, MXFP4 or NVFP4 experts, multiplies on bfloat tiles as ggml-metal does (#1160).
+  Frink used half ones. On two small Kimi Linear files its logits are up to 3.2e-2 from
+  llama.cpp's Metal; the same kernels on half tiles give up to 0.29. Kimi K3 in MXFP4
+  is closer without tensor units but does not match yet (#1177). BF16 experts of the
+  models that run whole on Metal now run there too.
+- Images through a BF16 projector on Metal use bfloat tiles too, and on chips with tensor
+  units a patch embedding's F32 kernel is rounded as llama.cpp's is (#1160). On a small
+  Qwen2-VL projector the worst value was 0.17 from llama.cpp's Metal on such a chip, now
+  2.4e-2.
+- On a Mac GPU without bfloat, where ggml-metal takes no BF16 weights, BF16 matrices and
+  experts multiply in f32 on Metal, and a projector with BF16 weights is encoded on the
+  CPU, with a line that says so (#1160). `FRINK_METAL_BF16=0` treats any GPU that way.
+- A program that drives `Decoder` itself with Metal attention could get a wrong answer with
+  no error: from `KvCache::truncate` or a cloned cache after a prefill, and from a batch
+  after decode steps (a second turn). The batch now goes on from the device's rows, and
+  `Decoder::truncate_kv` cuts among decode steps too. `KvCache::truncate`, a clone's next
+  forward, and `k_rows` / `v_rows` panic with the call to use instead when a row is only on
+  the device. No answer of `frink run` or the server was affected (#1163).
+- The server's MTP drafting (`--spec-type draft-mtp`) on Metal drafted as if the prompt
+  were zeros: every answer's drafter, or in a batch each one after a request's first, was
+  a copy whose rows had stayed on the device. The answers were right, since the model
+  checks each drafted token, but the drafts were not the head's. 0.94.0 and 0.95.0 do
+  this. `HeadDrafter` and `TappedDrafter` have `fork` in place of `Clone` (#1172).
 - A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
   `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
   `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).

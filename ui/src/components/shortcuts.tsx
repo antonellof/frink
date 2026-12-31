@@ -7,7 +7,7 @@ import { MOD } from "@/lib/screens";
  * `app-shell.tsx` and in the composer. */
 const SHORTCUTS: [string, string[]][] = [
   ["New chat", [MOD, "Shift", "O"]],
-  ["Search chats", [MOD, "K"]],
+  ["Search", [MOD, "K"]],
   ["Close the tab", [MOD, "Shift", "X"]],
   ["The tab before, or the next", [MOD, "Alt", "Shift", "[ or ]"]],
   ["Rename the open chat", [MOD, "Shift", "E"]],

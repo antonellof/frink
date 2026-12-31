@@ -110,9 +110,10 @@ pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
         .iter()
         .map(|p| read_image(Path::new(p)))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let encoder = encoder_device(args);
+    let (encoder, why) = tower.place(encoder_device(args));
     if !images.is_empty() {
-        eprintln!("frink: vision encoder on {}", encoder.as_str());
+        let why = why.map_or(String::new(), |why| format!(": {why}"));
+        eprintln!("frink: vision encoder on {}{why}", encoder.as_str());
         if speculation::drafters(args)?.is_some() {
             anyhow::bail!(
                 "--image with a draft model: speculative decoding through an image is not \

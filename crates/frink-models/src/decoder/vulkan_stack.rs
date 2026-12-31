@@ -838,12 +838,7 @@ impl Decoder {
         let o_bias = constant(a.o_bias)?;
         let qk_norm = [constant(a.q_norm)?, constant(a.k_norm)?];
         let rows = cache.rows();
-        let KvCache {
-            k: hk,
-            v: hv,
-            vulkan_attn,
-            ..
-        } = cache;
+        let (hk, hv, vulkan_attn) = cache.bufs_and_vulkan_mirror();
         let m = VulkanKvMirror::sync(vulkan_attn, rt, hk, hv, rows, pos, kv_dim, need)?;
         Ok(AttnBound {
             tab,

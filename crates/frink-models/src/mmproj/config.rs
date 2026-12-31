@@ -37,7 +37,7 @@
 
 use std::path::Path;
 
-use frink_gguf::{GgufFile, GgufValue, TensorSource};
+use frink_gguf::{GgmlType, GgufFile, GgufValue, TensorSource};
 
 use super::ops::{Linear, Matrix, Norm, NormKind};
 use super::preprocess::{Resample, Resize, SmartResize};
@@ -144,6 +144,8 @@ pub struct VisionHparams {
     pub image_mean: [f32; 3],
     pub image_std: [f32; 3],
     pub ffn_op: FfnOp,
+    /// Whether the file holds a BF16 tensor ([`VisionTower::place`]).
+    pub bf16: bool,
     /// The preprocessor's sizing: for Qwen-VL `smart_resize`'s bounds
     /// after `set_limit_image_tokens(8, 4096)`, the file's optional pixel
     /// keys and `set_default_max_tokens(46*46)`; for Pixtral the same box
@@ -372,10 +374,7 @@ pub fn projector_of(file: &impl TensorSource) -> Result<Projector, MmprojError> 
 /// `load_hparams`: the keys every projector reads, then the arm of the
 /// projector's own (`PROJECTOR_TYPE_QWEN2VL`, `_QWEN25VL` and
 /// `_QWEN3VL` share one upstream, `_GEMMA3` has its own).
-pub(super) fn hparams(
-    file: &impl TensorSource,
-    projector: Projector,
-) -> Result<VisionHparams, MmprojError> {
+pub(super) fn hparams(file: &GgufFile, projector: Projector) -> Result<VisionHparams, MmprojError> {
     let name = projector.name();
     let n_embd = required_u32(file, "clip.vision.embedding_length")?;
     let n_head = required_u32(file, "clip.vision.attention.head_count")?;
@@ -539,6 +538,7 @@ pub(super) fn hparams(
         image_mean: [mean[0], mean[1], mean[2]],
         image_std: [std[0], std[1], std[2]],
         ffn_op,
+        bf16: file.tensors.iter().any(|t| t.dtype == GgmlType::BF16),
         resize: arm.resize,
     })
 }

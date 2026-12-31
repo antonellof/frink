@@ -30,16 +30,21 @@ fn load(name: &str) -> MlaDsaEngine {
     engine
 }
 
-/// llama.cpp's tokens and, within `tol`, its logits.
-fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
+/// Whether the tokens are llama.cpp's, and the worst distance of a logit.
+fn measure(engine: &MlaDsaEngine, golden: &str, rows: usize) -> (bool, f32) {
     let g = read_golden(golden);
     let got = greedy_of(golden, engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
     let worst = worst_rows(&got, &g.logits);
-    let what = format!("{golden} by {rows}");
-    eprintln!("{what}: worst |delta logit| {worst:e}");
     let tokens: Vec<usize> = got.iter().map(|r| argmax(r)).collect();
-    assert_eq!(tokens, g.tokens, "{what}: worst {worst:e}");
-    assert!(worst < tol, "{what}: {worst:e}");
+    let same = tokens == g.tokens;
+    eprintln!("{golden} by {rows}: worst |delta logit| {worst:e}, same tokens: {same}");
+    (same, worst)
+}
+
+/// llama.cpp's tokens and, within `tol`, its logits.
+fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
+    let (same, worst) = measure(engine, golden, rows);
+    assert!(same && worst < tol, "{golden} by {rows}: {same} {worst:e}");
 }
 
 /// libllama's Metal moves by up to 1.7e-3 on the first file and 1.6e-2 on
@@ -73,6 +78,56 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
         false => "kimi_linear_metal_wide_simd",
     };
     check(&load("kimi_linear"), golden, 20, 5e-2);
+}
+
+/// Every matrix BF16, and the experts MXFP4 beside BF16: ggml-metal's tiles
+/// are bfloat for a BF16 matrix and for experts of both types (#1160). At 33
+/// tokens over 64 columns the experts take the GEMM too.
+///
+/// bf16 keeps eight bits of an activation and tensor units read eleven, so
+/// libllama's two answers part, by 0.31 and 0.20, with no choice in any layer:
+/// a token takes every expert. Each has its golden. The last bit of every f32
+/// weight moves either by up to 3.6e-2 (12 seeds), and twice that is the limit.
+///
+/// A GPU without bfloat multiplies BF16 matrices in f32 here, at 33 rows as at
+/// 8 ([`bf16_matrices_in_f32_are_llama_cpps_own_metal`]), so it has that
+/// golden, and with BF16 experts its limit. MXFP4 ones are on half tiles.
+/// libllama computes BF16 matrices on its CPU there, over activations rounded
+/// to bf16 (ADR 0009).
+#[test]
+#[ignore = "needs Metal"]
+fn bfloat_tiles_are_llama_cpps_own_metal() {
+    let batch = match (
+        frink_metal::has_bfloat(),
+        frink_metal::gemm_on_tensor_units(),
+    ) {
+        (false, _) => "eights",
+        (true, true) => "wide",
+        (true, false) => "wide_simd",
+    };
+    // Both are measured before either is judged.
+    let far = [("bf16", 4.6e-3), ("mxfp4", 7.2e-2)].map(|(kind, in_f32)| {
+        let name = format!("kimi_linear_{kind}");
+        let (same, worst) = measure(&load(&name), &format!("{name}_metal_{batch}"), 33);
+        let tol = match batch {
+            "eights" => in_f32,
+            _ => 7.2e-2,
+        };
+        (same, worst, tol)
+    });
+    assert!(far.iter().all(|(same, d, tol)| *same && d < tol), "{far:?}");
+}
+
+/// The same files eight rows at a time, where ggml-metal multiplies in f32 on
+/// every GPU. The limits are twice what the last bit of every f32 weight moves
+/// libllama's Metal by (12 seeds).
+#[test]
+#[ignore = "needs Metal"]
+fn bf16_matrices_in_f32_are_llama_cpps_own_metal() {
+    for (kind, tol) in [("bf16", 4.6e-3), ("mxfp4", 6.0e-3)] {
+        let name = format!("kimi_linear_{kind}");
+        check(&load(&name), &format!("{name}_metal_eights"), 8, tol);
+    }
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

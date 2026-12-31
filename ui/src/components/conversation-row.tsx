@@ -15,6 +15,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
+import { Confirm } from "@/components/ui/confirm";
 import { GroupInput } from "@/components/group-input";
 import { chatPath, openTab } from "@/lib/chat-tabs";
 import { onChatCommand } from "@/lib/chat-commands";
@@ -58,8 +59,7 @@ export function ConversationRow({
   const isAnswering = useSyncExternalStore(background.subscribe, background.running).has(entry.id);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<"name" | "group" | null>(null);
-  // Deleting cannot be undone, so it takes a second press.
-  const [sure, setSure] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const row = useRef<HTMLLIElement>(null);
 
   // The keys for the open chat do what its menu does.
@@ -69,8 +69,7 @@ export function ConversationRow({
       // The sidebar can be in the page twice, once out of sight.
       if (command === "models" || !row.current?.offsetParent) return;
       if (command === "rename") return setEditing("name");
-      setOpen(true);
-      setSure(true);
+      setDeleting(true);
     });
   }, [isActive]);
 
@@ -138,7 +137,6 @@ export function ConversationRow({
       className="group relative"
       onContextMenu={(e) => {
         e.preventDefault();
-        setSure(false);
         setOpen(true);
       }}
     >
@@ -169,17 +167,8 @@ export function ConversationRow({
           />
         ) : null}
         {label}
-        {entry.snippet ? (
-          <span className="block truncate text-2xs font-normal text-faint">{entry.snippet}</span>
-        ) : null}
       </NavLink>
-      <Popover.Root
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          setSure(false);
-        }}
-      >
+      <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger
           aria-label={`Options for ${label}`}
           className={cn(
@@ -237,17 +226,17 @@ export function ConversationRow({
               <Download />
               Export
             </button>
-            <button
-              type="button"
-              className={cn(ITEM, "text-err", sure && "bg-err-soft font-medium")}
-              onClick={sure ? act(onDelete) : () => setSure(true)}
-            >
+            <button type="button" className={cn(ITEM, "text-err")} onClick={act(() => setDeleting(true))}>
               <Trash2 />
-              {sure ? "Delete for good?" : "Delete"}
+              Delete
             </button>
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
+      <Confirm open={deleting} title="Delete this chat?" onConfirm={onDelete} onClose={() => setDeleting(false)}>
+        <strong className="font-medium text-fg">{label}</strong> and all its messages are deleted from the server. This
+        cannot be undone.
+      </Confirm>
     </li>
   );
 }

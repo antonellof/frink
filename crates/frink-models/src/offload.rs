@@ -130,7 +130,9 @@ pub const SWITCHES: [&str; 4] = [
 ];
 
 /// What [`select`] writes for `device`, as `(variable, value)`. `None`
-/// as the value means "leave it as the user set it". Pure, so a test
+/// as the value means "leave it as the user set it": unset, Metal
+/// attention is on with Metal (`frink_metal::attn::metal_attn_enabled`)
+/// and Vulkan is off. Pure, so a test
 /// can hold every arm without touching the process environment.
 pub fn switches_for(device: OffloadDevice) -> [(&'static str, Option<&'static str>); 4] {
     let [metal, attn, cuda, vulkan] = SWITCHES;
@@ -300,17 +302,9 @@ fn conflict(device: OffloadDevice, on: &[OffloadDevice]) -> Option<String> {
 pub unsafe fn select(device: OffloadDevice) -> anyhow::Result<()> {
     check_available(device)?;
     for (name, value) in switches_for(device) {
-        match value {
+        if let Some(v) = value {
             // SAFETY: the caller guarantees no other thread exists.
-            Some(v) => unsafe { std::env::set_var(name, v) },
-            // `FRINK_METAL_ATTN` defaults on with Metal, but a pre-set
-            // value is an ablation (`FRINK_METAL_ATTN=0 -ngl 99`) and
-            // must hold.
-            None if name == "FRINK_METAL_ATTN" && std::env::var_os(name).is_none() => {
-                // SAFETY: as above.
-                unsafe { std::env::set_var(name, "1") }
-            }
-            None => {}
+            unsafe { std::env::set_var(name, v) }
         }
     }
     // `auto` is left unasked: its probe opens a device, and nothing it

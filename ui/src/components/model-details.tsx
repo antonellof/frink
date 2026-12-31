@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Trash2, X } from "lucide-react";
+import { Confirm } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { getJson, routes, type ModelEntry } from "@/lib/api";
 import { fmtBytes, fmtInt, fmtParams, isNum } from "@/lib/format";
 import { projectorFor } from "@/lib/model-files";
-import { cn } from "@/lib/utils";
 
 /** What `GET /props` says about the model that is loaded. */
 type Props = {
@@ -33,8 +33,7 @@ export function ModelDetails({
   onDelete: () => void;
   onClose: () => void;
 }) {
-  // Deleting cannot be undone, so it takes a second press.
-  const [sure, setSure] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [props, setProps] = useState<Props | null>(null);
   useEffect(() => {
     if (!isActive) return;
@@ -119,17 +118,26 @@ export function ModelDetails({
               {/\.gguf$/i.test(entry.path ?? "") ? (
                 <Button
                   size="sm"
-                  className={cn("text-err", sure && "bg-err-soft")}
+                  className="text-err"
                   title="Delete it from the server's disk"
-                  onBlur={() => setSure(false)}
-                  onClick={() => (sure ? onDelete() : setSure(true))}
+                  onClick={() => setDeleting(true)}
                 >
                   <Trash2 />
-                  {sure ? `Delete ${fmtBytes(entry.size_bytes)} for good?` : "Delete"}
+                  Delete
                 </Button>
               ) : null}
             </div>
           )}
+          <Confirm
+            open={deleting}
+            title="Delete this model?"
+            onConfirm={onDelete}
+            onClose={() => setDeleting(false)}
+          >
+            <strong className="font-medium text-fg">{entry.id}</strong>
+            {isNum(entry.size_bytes) ? `, ${fmtBytes(entry.size_bytes)},` : ""} is deleted from the server's disk. To have
+            it again, it has to be downloaded again.
+          </Confirm>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

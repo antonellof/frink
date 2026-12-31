@@ -51,9 +51,14 @@ pub(crate) struct IdPaths {
 
 impl IdPaths {
     pub(crate) fn of(packed: &MoePackedQ4<'_>, op: IdOp) -> Self {
+        // Gate and up share the staged activations, so they share a path.
+        let gate_up = [packed.gate_kind, packed.up_kind]
+            .map(|kind| id_path(kind, packed.hidden_rows, op))
+            .into_iter()
+            .find(|p| *p == IdPath::PerSlot);
         Self {
-            gate_up: id_path(packed.hidden_rows, op),
-            down: id_path(packed.ffn_rows, op),
+            gate_up: gate_up.unwrap_or(IdPath::Gemm),
+            down: id_path(packed.down_kind, packed.ffn_rows, op),
         }
     }
 

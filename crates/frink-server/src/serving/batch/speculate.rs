@@ -86,13 +86,13 @@ impl RowDrafter {
     /// drafter's copy has read the prompt already; the others read the
     /// row's own tokens when they first draft.
     pub(super) fn another(
-        &self,
+        &mut self,
         draft: Option<&ServerDraft>,
         decoder: &Arc<Decoder>,
     ) -> Option<Self> {
         let mut another = Self::for_row(draft, decoder)?;
-        if let Some(Other::Tapped(d)) = &self.other {
-            another.other = Some(Other::Tapped(d.clone()));
+        if let Some(Other::Tapped(d)) = &mut self.other {
+            another.other = Some(Other::Tapped(Box::new(d.fork())));
         }
         Some(another)
     }

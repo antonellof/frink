@@ -311,6 +311,9 @@ pub fn gemm_on_tensor_units() -> bool {
     tensor_mm::has_tensor()
 }
 
+#[cfg(feature = "metal")]
+pub use tensor_mm::has_bfloat;
+
 /// Argument binding for the model runs' own kernels.
 #[cfg(feature = "metal")]
 mod bind;
@@ -318,7 +321,7 @@ mod bind;
 #[cfg(feature = "metal")]
 pub use dispatch::{
     metal_encode_stats, metal_encode_stats_reset, metal_waits, metal_waits_on_this_thread,
-    EncodeStats,
+    take_attention_ran, EncodeStats,
 };
 
 #[cfg(feature = "metal")]

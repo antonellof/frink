@@ -4,6 +4,8 @@ use frink_models::KvShape;
 
 mod admission;
 mod choices_and_drafts;
+#[cfg(feature = "metal")]
+mod metal_turns;
 mod ngram;
 mod paged;
 mod prefix_reuse;

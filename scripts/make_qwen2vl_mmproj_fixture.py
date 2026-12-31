@@ -7,6 +7,7 @@ models mtmd pairs them with, and the test images.
     PYTHONPATH=/path/to/llama.cpp/gguf-py python3 scripts/make_qwen2vl_mmproj_fixture.py OUT.gguf [--f16]
     ... OUT.gguf --q8_0                            # the same tower as --outtype q8_0 writes it
     ... OUT.gguf --bf16                            # the same tower as --outtype bf16 writes it
+    ... OUT.gguf --bf16 --head64                   # one head of 64, for libmtmd on Metal
     ... OUT.gguf --qwen25vl                        # the Qwen2.5-VL mmproj
     ... OUT.gguf --qwen3vl                         # the Qwen3-VL mmproj
     ... OUT.gguf --qwen3vl --plain                 # the same without deepstack, 32 wide:
@@ -164,7 +165,7 @@ FTYPES = {
 }
 
 
-def write_mmproj(out_path, projector, ftype="f32"):
+def write_mmproj(out_path, projector, ftype="f32", n_embd=N_EMBD, n_head=N_HEAD):
     """The Qwen2-VL tower in `ftype`. The weights are drawn the same
     for every type (one seed, one order), so the F16, Q8_0 and BF16
     files are the F32 one stored as the converter stores it:
@@ -177,6 +178,11 @@ def write_mmproj(out_path, projector, ftype="f32"):
         blocks: `ffn_down`) falls back to F16 (`gguf.QuantError`), so
         the Q8_0 file has F32, F16 and Q8_0 tensors, as a real one
         with such a width does.
+
+    `--head64` is one head of 64, a width ggml-metal has a flash attention
+    kernel for, as it has for the real towers' 72 and 80 and not for 16. Its
+    matrices are drawn narrower by the root of their longer rows, so that the
+    activations keep their size.
     """
     rnd = rng_for(0x51C0)
     file_type, weight_type = FTYPES[ftype]
@@ -189,10 +195,10 @@ def write_mmproj(out_path, projector, ftype="f32"):
     w.add_vision_projection_dim(N_EMBD_TEXT)
     w.add_vision_image_size(PATCH * 8)
     w.add_vision_patch_size(PATCH)
-    w.add_vision_embedding_length(N_EMBD)
+    w.add_vision_embedding_length(n_embd)
     w.add_vision_feed_forward_length(N_FF)
     w.add_vision_block_count(N_LAYER)
-    w.add_vision_head_count(N_HEAD)
+    w.add_vision_head_count(n_head)
     w.add_vision_attention_layernorm_eps(EPS)
     w.add_vision_image_mean(IMAGE_MEAN)
     w.add_vision_image_std(IMAGE_STD)
@@ -209,8 +215,10 @@ def write_mmproj(out_path, projector, ftype="f32"):
             except gguf.quants.QuantError:
                 store(name, data, gguf.GGMLQuantizationType.F16)
 
+    fan_in = (N_EMBD / n_embd) ** 0.5
+
     def mat(name, data):
-        store(name, data, weight_type)
+        store(name, data if fan_in == 1 else (data * fan_in).astype(np.float32), weight_type)
 
     def patch(name, data):
         f16 = weight_type == gguf.GGMLQuantizationType.F16
@@ -220,31 +228,31 @@ def write_mmproj(out_path, projector, ftype="f32"):
         w.add_tensor(name, data)
 
     # [c_out, c_in, kh, kw]: ggml's conv kernel ne = [kw, kh, c_in, c_out].
-    patch("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
-    patch("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    patch("v.patch_embd.weight", rnd(n_embd, 3, PATCH, PATCH, scale=0.5))
+    patch("v.patch_embd.weight.1", rnd(n_embd, 3, PATCH, PATCH, scale=0.5))
     for il in range(N_LAYER):
         p = f"v.blk.{il}."
-        vec(p + "ln1.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-        vec(p + "ln1.bias", rnd(N_EMBD))
+        vec(p + "ln1.weight", (1.0 + rnd(n_embd)).astype(np.float32))
+        vec(p + "ln1.bias", rnd(n_embd))
         # Q and K wide: an attention that is nearly uniform cannot see
         # a rotation on the wrong axis.
-        mat(p + "attn_q.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
-        vec(p + "attn_q.bias", rnd(N_EMBD))
-        mat(p + "attn_k.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
-        vec(p + "attn_k.bias", rnd(N_EMBD))
-        mat(p + "attn_v.weight", rnd(N_EMBD, N_EMBD))
-        vec(p + "attn_v.bias", rnd(N_EMBD))
-        mat(p + "attn_out.weight", rnd(N_EMBD, N_EMBD))
-        vec(p + "attn_out.bias", rnd(N_EMBD))
-        vec(p + "ln2.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-        vec(p + "ln2.bias", rnd(N_EMBD))
-        mat(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
+        mat(p + "attn_q.weight", rnd(n_embd, n_embd, scale=0.8))
+        vec(p + "attn_q.bias", rnd(n_embd))
+        mat(p + "attn_k.weight", rnd(n_embd, n_embd, scale=0.8))
+        vec(p + "attn_k.bias", rnd(n_embd))
+        mat(p + "attn_v.weight", rnd(n_embd, n_embd))
+        vec(p + "attn_v.bias", rnd(n_embd))
+        mat(p + "attn_out.weight", rnd(n_embd, n_embd))
+        vec(p + "attn_out.bias", rnd(n_embd))
+        vec(p + "ln2.weight", (1.0 + rnd(n_embd)).astype(np.float32))
+        vec(p + "ln2.bias", rnd(n_embd))
+        mat(p + "ffn_up.weight", rnd(N_FF, n_embd))
         vec(p + "ffn_up.bias", rnd(N_FF))
-        mat(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
-        vec(p + "ffn_down.bias", rnd(N_EMBD))
-    vec("v.post_ln.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-    vec("v.post_ln.bias", rnd(N_EMBD))
-    hidden = N_EMBD * MERGE * MERGE
+        mat(p + "ffn_down.weight", rnd(n_embd, N_FF))
+        vec(p + "ffn_down.bias", rnd(n_embd))
+    vec("v.post_ln.weight", (1.0 + rnd(n_embd)).astype(np.float32))
+    vec("v.post_ln.bias", rnd(n_embd))
+    hidden = n_embd * MERGE * MERGE
     mat("mm.0.weight", rnd(hidden, hidden))
     vec("mm.0.bias", rnd(hidden))
     mat("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
@@ -652,7 +660,8 @@ def main(argv):
     if "--projector" in argv:
         projector = argv[argv.index("--projector") + 1]
     ftype = next((t for t in ("f16", "q8_0", "bf16") if f"--{t}" in argv), "f32")
-    write_mmproj(out, projector, ftype)
+    wide = {"n_embd": 64, "n_head": 1} if "--head64" in argv else {}
+    write_mmproj(out, projector, ftype, **wide)
 
 
 if __name__ == "__main__":

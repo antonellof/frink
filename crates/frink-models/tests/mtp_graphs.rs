@@ -101,6 +101,49 @@ fn metal_drafts_as_the_cpu_does() {
     }
 }
 
+/// A drafter for another completion has the prompt's K and V, which a
+/// Metal prefill leaves on the device: a plain copy of the caches drafted
+/// after zeros (#1163).
+fn assert_a_fork_drafts_the_same() {
+    for name in FAMILIES {
+        let target = load_graph_fixture(name);
+        let prompt = prompts().next().expect("a prompt");
+        let shown = || {
+            let mut d = drafter(name, &target);
+            let taps = d.target_layers().to_vec();
+            let mut kv = graph_caches(&target);
+            let seen = target.forward_batch_with_taps(&prompt, 0, &mut kv, &taps);
+            d.observe_target(0, &prompt, &seen.unwrap().features);
+            d
+        };
+        let draft = |d: &mut MtpDrafter| d.draft_after(prompt[0], prompt.len(), N_MAX);
+        let want = draft(&mut shown());
+        assert_eq!(want.len(), N_MAX, "{name}");
+        let mut first = shown();
+        let mut second = first.fork();
+        assert_eq!(draft(&mut second), want, "{name}: the fork");
+        assert_eq!(draft(&mut first), want, "{name}: the one it was taken from");
+    }
+}
+
+#[test]
+fn a_fork_drafts_the_same() {
+    assert_a_fork_drafts_the_same();
+}
+
+/// `cargo test -p frink-models --features metal --test mtp_graphs -- --ignored --exact a_fork_drafts_the_same_on_metal`
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_fork_drafts_the_same_on_metal() {
+    #[cfg(not(feature = "metal"))]
+    eprintln!("skip: built without --features metal");
+    #[cfg(feature = "metal")]
+    {
+        common::pin_backend(common::Backend::Metal);
+        assert_a_fork_drafts_the_same();
+    }
+}
+
 #[test]
 fn a_head_that_cannot_draft_is_refused_by_name() {
     for (name, why) in [

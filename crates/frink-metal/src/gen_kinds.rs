@@ -46,7 +46,10 @@ pub(crate) struct GenKind {
     pub mm_sg_f16: &'static str,
     pub mm_sg_f16_a: &'static str,
     pub mm_id: &'static str,
-    pub mm_id_f16: &'static str,
+    /// `None` for NVFP4, whose experts ggml-metal stages as bfloat
+    /// (`kernel_mul_mm_id_nvfp4_f32`): half activations would lose what
+    /// that tile keeps.
+    pub mm_id_f16: Option<&'static str>,
     pub moe_matvec_id: &'static str,
     pub moe_down_id: &'static str,
 }
@@ -66,7 +69,7 @@ macro_rules! gen_kind {
             mm_sg_f16: concat!($p, "_mul_mm_sg_f16"),
             mm_sg_f16_a: concat!($p, "_mul_mm_sg_f16_a"),
             mm_id: concat!($p, "_mul_mm_id"),
-            mm_id_f16: concat!($p, "_mul_mm_id_f16"),
+            mm_id_f16: Some(concat!($p, "_mul_mm_id_f16")),
             moe_matvec_id: concat!($p, "_moe_matvec_id"),
             moe_down_id: concat!($p, "_moe_down_id"),
         }
@@ -185,14 +188,17 @@ pub(crate) const KINDS: [GenKind; 14] = [
         256,
         "tq2_0"
     ),
-    gen_kind!(
-        "NVFP4",
-        Family::Functor,
-        "NVFP4Dequant",
-        q::nvfp4::NVFP4_BLOCK_BYTES,
-        q::nvfp4::NVFP4_BLOCK_ELEMS,
-        "nvfp4"
-    ),
+    GenKind {
+        mm_id_f16: None,
+        ..gen_kind!(
+            "NVFP4",
+            Family::Functor,
+            "NVFP4Dequant",
+            q::nvfp4::NVFP4_BLOCK_BYTES,
+            q::nvfp4::NVFP4_BLOCK_ELEMS,
+            "nvfp4"
+        )
+    },
 ];
 
 /// Rows one matvec threadgroup owns in both bodies: four per
@@ -264,7 +270,7 @@ pub(crate) fn f16_fn(fn_name: &str) -> Option<&'static str> {
         if k.mm_sg == fn_name {
             Some(k.mm_sg_f16)
         } else if k.mm_id == fn_name {
-            Some(k.mm_id_f16)
+            k.mm_id_f16
         } else {
             None
         }
@@ -277,10 +283,18 @@ pub(crate) fn gemm_entries_msl() -> String {
     for k in &KINDS {
         let dq = k.dequant;
         s.push_str(&format!(
-            "MUL_MM_SG_ENTRY({}, {dq})\nMUL_MM_SG_F16_ENTRY({}, {dq})\n\
-             MUL_MM_ID_ENTRY({}, {dq})\nMUL_MM_ID_F16_ENTRY({}, {dq})\n",
-            k.mm_sg, k.mm_sg_f16, k.mm_id, k.mm_id_f16
+            "MUL_MM_SG_ENTRY({}, {dq})\nMUL_MM_SG_F16_ENTRY({}, {dq})\n",
+            k.mm_sg, k.mm_sg_f16
         ));
+        s.push_str(&match k.mm_id_f16 {
+            Some(f16) => {
+                format!(
+                    "MUL_MM_ID_ENTRY({}, {dq})\nMUL_MM_ID_F16_ENTRY({f16}, {dq})\n",
+                    k.mm_id
+                )
+            }
+            None => format!("MUL_MM_ID_ENTRY({}, {dq}, FRINK_BFLOAT)\n", k.mm_id),
+        });
     }
     s
 }
@@ -374,10 +388,11 @@ mod tests {
                     k.mm_sg_f16,
                     k.mm_sg_f16_a,
                     k.mm_id,
-                    k.mm_id_f16,
                     k.moe_matvec_id,
                     k.moe_down_id,
                 ]
+                .into_iter()
+                .chain(k.mm_id_f16)
             })
             .collect();
         let n = names.len();
@@ -414,12 +429,20 @@ mod tests {
             let dq = k.dequant;
             once(mm, format!("MUL_MM_SG_ENTRY({}, {dq})", k.mm_sg));
             once(mm, format!("MUL_MM_SG_F16_ENTRY({}, {dq})", k.mm_sg_f16));
-            once(mm, format!("MUL_MM_ID_ENTRY({}, {dq})", k.mm_id));
-            once(mm, format!("MUL_MM_ID_F16_ENTRY({}, {dq})", k.mm_id_f16));
+            match k.mm_id_f16 {
+                Some(f16) => {
+                    once(mm, format!("MUL_MM_ID_ENTRY({}, {dq})", k.mm_id));
+                    once(mm, format!("MUL_MM_ID_F16_ENTRY({f16}, {dq})"));
+                }
+                None => once(
+                    mm,
+                    format!("MUL_MM_ID_ENTRY({}, {dq}, FRINK_BFLOAT)", k.mm_id),
+                ),
+            }
             assert_eq!(aligned_fn(k.mm_sg), Some(k.mm_sg_a));
             assert_eq!(aligned_fn(k.mm_sg_f16), Some(k.mm_sg_f16_a));
             assert_eq!(f16_fn(k.mm_sg), Some(k.mm_sg_f16));
-            assert_eq!(f16_fn(k.mm_id), Some(k.mm_id_f16));
+            assert_eq!(f16_fn(k.mm_id), k.mm_id_f16);
         }
     }
 

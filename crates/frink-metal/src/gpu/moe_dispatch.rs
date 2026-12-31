@@ -167,9 +167,9 @@ impl PrefillMoeMetal<'_> {
                 self.packed.up_kind,
                 self.packed.down_kind,
             )
-            && mul_mm_id_f16_meta(self.packed.gate_kind).is_some()
-            && mul_mm_id_f16_meta(self.packed.up_kind).is_some()
-            && mul_mm_id_f16_meta(self.packed.down_kind).is_some()
+            && mul_mm_id_meta(self.packed.gate_kind).is_some()
+            && mul_mm_id_meta(self.packed.up_kind).is_some()
+            && mul_mm_id_meta(self.packed.down_kind).is_some()
             && match self.gate {
                 RouteGate::Softmax => true,
                 RouteGate::Scored {

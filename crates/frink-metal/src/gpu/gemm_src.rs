@@ -188,10 +188,7 @@ struct F16Dequant {
 };
 
 // BF16 rows (a bf16 is an f32's top sixteen bits), taken 32 at a time
-// and staged in the half tile. Exact for a value inside half's normal
-// range; the vision GEMM refuses a weight past half's largest finite
-// value before upload (`crate::vision`). llama's `kernel_mul_mm_bf16_f32`
-// stages bfloat instead: see `crate::vision` for why the products agree.
+// and held in a bfloat tile, as llama's `kernel_mul_mm_bf16_f32` does.
 struct BF16Dequant {
     static constexpr constant short NL = 2;
     static constexpr constant short BLOCK_BYTES = 64;

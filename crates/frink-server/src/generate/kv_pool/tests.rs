@@ -33,7 +33,7 @@ fn alternating(policy: KvWindowPolicy) -> Decoder {
 /// which `KvCache::with_pool` sizes from the reservation and never
 /// shrinks.
 fn reserved_rows(cache: &KvCache) -> usize {
-    cache.k.capacity() / cache.k_width()
+    cache.capacity_elems().0 / cache.k_width()
 }
 
 /// The text the run emitted, and the distributions its logprobs

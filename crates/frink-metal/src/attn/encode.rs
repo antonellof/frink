@@ -753,6 +753,7 @@ pub(super) fn encode_gqa(
     score: Score,
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
+    crate::dispatch::note_attention();
     let score = score.args(head_dim);
     // FA-vec supports SWA (`kv_start`) and softcap; use it whenever
     // head_dim has a specialized kernel.
@@ -829,6 +830,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
     kernel: PrefillAttnKernel,
     kv_dequantized: bool,
 ) -> Result<(), MetalError> {
+    crate::dispatch::note_attention();
     let (q, out) = (q.into(), out.into());
     let score = score.args(head_dim);
     // Only `gqa_prefill` reads per-query keys (`AttnMask::visible`,

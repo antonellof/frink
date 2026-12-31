@@ -1,13 +1,14 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { matchPath, NavLink, Outlet, useLocation, useNavigate } from "react-router";
-import { PanelLeftClose, Settings, SquarePen } from "lucide-react";
+import { PanelLeftClose, Search, Settings, SquarePen, type LucideIcon } from "lucide-react";
 import { ThemeButton } from "@/components/theme-controls";
 import { MOD, SCREENS } from "@/lib/screens";
 import { HealthPill } from "@/components/health-pill";
 import { ChatTabs } from "@/components/chat-tabs";
 import { ConversationRail } from "@/components/conversation-rail";
 import { FrinkMark } from "@/components/logo";
+import { SearchWindow } from "@/components/search-window";
 import { SettingsWindow } from "@/components/settings-window";
 import { ShortcutsDialog } from "@/components/shortcuts";
 import { chatPath, chatTabs, closeTabs, followRoute, hasTabs, openTab, stepped } from "@/lib/chat-tabs";
@@ -115,9 +116,10 @@ export function AppShell() {
   const [drawer, setDrawer] = useState(false);
   const [hidden, setHidden] = useState(sidebarHidden);
   const [shortcuts, setShortcuts] = useState(false);
+  const [searching, setSearching] = useState(false);
   const location = useLocation();
-  // `#settings`, or `#settings/<section>`.
-  const [, open, section] = /^#(settings)(?:\/(\w+))?$/.exec(location.hash) ?? [];
+  // `#settings`, `#settings/<section>`, or that and `/<setting>`.
+  const [, open, section, target] = /^#(settings)(?:\/(\w+)(?:\/(\w+))?)?$/.exec(location.hash) ?? [];
   const showSettings = (hash: string, replace = false) =>
     navigate({ pathname: location.pathname, search: location.search, hash }, { replace });
 
@@ -144,6 +146,15 @@ export function AppShell() {
       rememberSidebar(false);
       if (!isDesktop()) setDrawer(true);
     });
+  const newChat = () => {
+    setDrawer(false);
+    inItsTab();
+    navigate(chatPath(NEW_CHAT));
+  };
+  const search = () => {
+    setDrawer(false);
+    setSearching(true);
+  };
   const onRow = (command: ChatCommand) => {
     showSidebar();
     sendChatCommand(command);
@@ -162,11 +173,7 @@ export function AppShell() {
       }
       const key = `${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
       const run = {
-        "shift+o": () => {
-          setDrawer(false);
-          inItsTab();
-          navigate(chatPath(NEW_CHAT));
-        },
+        "shift+o": newChat,
         "shift+x": () => {
           // A new chat by itself has nothing to close.
           if (tab && (tab !== NEW_CHAT || hasTabs())) navigate(closeTabs([tab]));
@@ -181,12 +188,8 @@ export function AppShell() {
           setDrawer(false);
           if (!open) showSettings("settings");
         },
-        k: () => {
-          showSidebar();
-          [...document.querySelectorAll<HTMLInputElement>("[data-search-chats]")]
-            .find((box) => box.offsetParent)
-            ?.focus();
-        },
+        // Held down, it would flicker.
+        k: () => event.repeat || (searching ? setSearching(false) : search()),
       }[key];
       if (!run) return;
       event.preventDefault();
@@ -208,6 +211,16 @@ export function AppShell() {
       <FrinkMark className="size-5" />
     </button>
   );
+  const icon = (label: string, Icon: LucideIcon, onClick: () => void) => (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-inset"
+    >
+      <Icon className="size-4" />
+    </button>
+  );
   const sidebar = (
     <>
       <div className="flex items-center justify-between px-1">
@@ -226,6 +239,11 @@ export function AppShell() {
       </div>
       <div className="mt-4 px-2">
         <NewChatLink onNavigate={closeDrawer} />
+        <button type="button" className={ROW} onClick={search}>
+          <Search />
+          Search
+          <Keys>{`${MOD} K`}</Keys>
+        </button>
         {SCREENS.filter((s) => s.to === "/ui/sessions").map((screen) => (
           <ScreenLink
             key={screen.to}
@@ -259,7 +277,8 @@ export function AppShell() {
       </nav>
     </>
   );
-  const panel = "flex flex-col rounded-2xl border border-line bg-panel py-2 shadow-pop";
+  // In a low window it scrolls whole: the chats alone would have no room.
+  const panel = "flex flex-col rounded-2xl border border-line bg-panel py-2 shadow-pop low:overflow-y-auto";
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
@@ -273,7 +292,11 @@ export function AppShell() {
       {/* On a wide screen: the panel, or the logo that brings it back. */}
       {hidden ? (
         <aside className="hidden w-14 shrink-0 flex-col items-center justify-between py-4 md:flex">
-          {logo("Open the sidebar", toggleSidebar)}
+          <div className="flex flex-col items-center gap-1">
+            {logo("Open the sidebar", toggleSidebar)}
+            {icon("New chat", SquarePen, newChat)}
+            {icon("Search", Search, search)}
+          </div>
           <ThemeButton />
         </aside>
       ) : (
@@ -321,11 +344,13 @@ export function AppShell() {
       </div>
       <SettingsWindow
         section={open ? (section ?? "general") : null}
+        target={target}
         onSection={(id) => showSettings(`settings/${id}`, true)}
         onClose={() => showSettings("", true)}
         loadedModel={health.health?.model?.id ?? null}
         onShortcuts={() => setShortcuts(true)}
       />
+      <SearchWindow open={searching} onOpenChange={setSearching} onNewChat={newChat} />
       <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
       <Tooltips />
     </div>

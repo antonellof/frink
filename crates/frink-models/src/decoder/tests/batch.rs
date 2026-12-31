@@ -420,8 +420,13 @@ fn forward_batch_and_forward_token_leave_kv_caches_in_the_same_state() {
 
     for (ca, cb) in caches_a.iter().zip(caches_b.iter()) {
         assert_eq!(ca.positions(), cb.positions());
-        assert_eq!(ca.k.len(), cb.k.len());
-        for (a, b) in ca.k.to_f32_vec().iter().zip(cb.k.to_f32_vec().iter()) {
+        assert_eq!(ca.stored_elems(), cb.stored_elems());
+        for (a, b) in ca
+            .k_rows()
+            .to_f32_vec()
+            .iter()
+            .zip(cb.k_rows().to_f32_vec().iter())
+        {
             assert!((a - b).abs() < 1e-4);
         }
     }

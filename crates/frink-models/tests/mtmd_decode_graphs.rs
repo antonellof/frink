@@ -27,10 +27,10 @@
 //! also in batches of five). `tall` is the one image taller than wide
 //! (3 by 8), first in `qwen2vl_two` and `qwen3vl_three`, so the next
 //! image starts `max(nx, ny) = ny` past it, where `nx` or `nx * ny`
-//! would put it elsewhere. Each multi-image prompt was picked so that
-//! no step's top two logits are within 0.03 of each other in the
-//! oracle's answer: the Metal encoder's rounding moves the logits by up
-//! to 3e-2, and a near tie would flip a token there.
+//! would put it elsewhere. A prompt is picked so that no step's top two
+//! logits are within 0.03 of each other in the oracle's answer
+//! (`no_step_of_a_golden_is_a_near_tie`): the Metal encoder's rounding
+//! moves the logits by up to 3e-2, and a near tie would flip a token there.
 //!
 //! The suite runs on the host, pinned there on a Metal build too (the
 //! `-ngl 0` case of such a build). The Metal bodies are held to the same
@@ -543,6 +543,42 @@ fn qwen2vl_decodes_through_a_large_image_in_three_batches() {
 #[test]
 fn qwen2vl_with_its_own_sections_decodes_through_an_image() {
     check_named("qwen2vl_sections");
+}
+
+/// Older prompts, picked before the rule (#1178).
+const NEAR_TIES: [&str; 5] = [
+    "qwen3vl_large",
+    "qwen3vl_large_b5",
+    "qwen3vl_sections",
+    "qwen3vl_small",
+    "qwen4exp_large",
+];
+
+/// Every file, the ones other suites read too, and [`NEAR_TIES`] are still
+/// what they are called.
+#[test]
+fn no_step_of_a_golden_is_a_near_tie() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mtmd_decode");
+    let mut near = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let name = file.trim_end_matches(".txt");
+        let margin = |row: &Vec<f32>| {
+            let mut row = row.clone();
+            row.sort_by(|a, b| b.total_cmp(a));
+            row[0] - row[1]
+        };
+        let least = golden(name)
+            .logits
+            .iter()
+            .map(margin)
+            .fold(f32::MAX, f32::min);
+        if least < 0.03 {
+            near.push(name.to_string());
+        }
+    }
+    near.sort();
+    assert_eq!(near, NEAR_TIES);
 }
 
 #[test]

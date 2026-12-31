@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { Plug, RefreshCw, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Confirm } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/field";
@@ -106,7 +107,7 @@ export function McpCard() {
 }
 
 function Row({ server, status }: { server: McpServer; status: McpStatus | undefined }) {
-  const [sure, setSure] = useState(false);
+  const [removing, setRemoving] = useState(false);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line px-3 py-2">
       <label className="flex min-w-0 flex-1 items-center gap-2.5 text-sm">
@@ -138,15 +139,22 @@ function Row({ server, status }: { server: McpServer; status: McpStatus | undefi
       ) : null}
       <Button
         variant="ghost"
-        size={sure ? "sm" : "iconSm"}
-        aria-label={sure ? undefined : `Remove ${server.name}`}
+        size="iconSm"
+        aria-label={`Remove ${server.name}`}
         title="Remove"
-        onBlur={() => setSure(false)}
-        onClick={() => (sure ? removeServer(server.id) : setSure(true))}
+        onClick={() => setRemoving(true)}
       >
         <Trash2 />
-        {sure ? "Remove?" : null}
       </Button>
+      <Confirm
+        open={removing}
+        title="Remove this server?"
+        action="Remove"
+        onConfirm={() => removeServer(server.id)}
+        onClose={() => setRemoving(false)}
+      >
+        This browser forgets <strong className="font-medium text-fg">{server.name}</strong>, its address and its key.
+      </Confirm>
       {status?.state === "failed" ? (
         <p role="alert" className="w-full text-xs text-err">
           {status.error}

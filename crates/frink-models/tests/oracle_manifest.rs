@@ -106,36 +106,35 @@ fn golden_consts() -> BTreeSet<String> {
     out
 }
 
-/// The file goldens: `decode_steps/` (greedy decodes), `dflash/`
-/// (DFlash drafting rounds), `eagle3/` and `mtp/` (EAGLE-3 and MTP ones), `mtmd_decode/` (greedy decodes through
-/// an image) and `images/wuffs/` (libmtmd's decoded RGB), one file each.
-fn decode_goldens() -> BTreeSet<String> {
-    [
-        "decode_steps",
-        "dflash",
-        "eagle3",
-        "mtp",
-        "mtmd_decode",
-        "images/wuffs",
-    ]
-    .into_iter()
-    .flat_map(|dir| {
-        std::fs::read_dir(tests_dir().join("fixtures").join(dir))
-            .unwrap()
-            .map(move |e| {
-                format!(
-                    "fixtures/{dir}/{}",
-                    e.unwrap().file_name().to_string_lossy()
-                )
-            })
-    })
-    .collect()
+/// The folders under `fixtures/` whose own files are no golden of
+/// `goldens.tsv`: test images, and answers taken on Apple silicon at another
+/// commit (`q8_0_host_kv_exact.rs`).
+const NOT_GOLDENS: [&str; 3] = ["apple_silicon", "images", "mmproj_images"];
+
+/// The file goldens: every file in a folder under `fixtures/`, but for
+/// [`NOT_GOLDENS`]. Read from the disk, so a new folder is seen.
+fn file_goldens() -> BTreeSet<String> {
+    let root = tests_dir().join("fixtures");
+    let mut out = BTreeSet::new();
+    let mut dirs = vec![String::new()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(root.join(&dir)).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(format!("{dir}{name}/"));
+            } else if !dir.is_empty() && !NOT_GOLDENS.contains(&dir.trim_end_matches('/')) {
+                out.insert(format!("fixtures/{dir}{name}"));
+            }
+        }
+    }
+    out
 }
 
 #[test]
 fn every_golden_has_an_oracle_row_and_every_row_a_golden() {
     let mut tree = golden_consts();
-    tree.extend(decode_goldens());
+    tree.extend(file_goldens());
     assert!(
         tree.len() > 100,
         "the scan found {} goldens: it has stopped seeing them",

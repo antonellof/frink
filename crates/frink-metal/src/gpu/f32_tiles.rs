@@ -45,15 +45,12 @@ fn widened(src: &str) -> String {
     const HALF: &str = "\u{1}";
     let kept = |s: &str| s.replace("half", HALF);
     let mut out = src.to_string();
-    for keep in ["device const half", "PARAMS(half)", "<DQ, half>"] {
-        out = out.replace(keep, &kept(keep));
-    }
-    let read = kept("*(device const half2x4*)y");
+    out = out.replace("device const half", &kept("device const half"));
     out.replace("half", "float")
+        .replace("FRINK_BFLOAT", "float")
         .replace("shmem + 4096", "shmem + 8192")
         // `matmul2d`'s relaxed precision, which rounds inside the unit.
         .replace("false, true, true,", "false, true, false,")
-        .replace(&read, &format!("float2x4({read})"))
         .replace(HALF, "half")
 }
 
@@ -64,13 +61,13 @@ mod tests {
     #[test]
     fn only_the_tiles_are_widened() {
         let body = "threadgroup half* sb = (threadgroup half*)(shmem + 4096);\n\
-                    device const half* y; simdgroup_half8x8 ma[4];\n\
-                    *(threadgroup half2x4*)(sb) = *(device const half2x4*)y;";
+                    device const half* y; ENTRY(a, DQ, FRINK_BFLOAT)\n\
+                    template<typename DQ, typename S = half, typename T1>";
         assert_eq!(
             widened(body),
             "threadgroup float* sb = (threadgroup float*)(shmem + 8192);\n\
-             device const half* y; simdgroup_float8x8 ma[4];\n\
-             *(threadgroup float2x4*)(sb) = float2x4(*(device const half2x4*)y);"
+             device const half* y; ENTRY(a, DQ, float)\n\
+             template<typename DQ, typename S = float, typename T1>"
         );
     }
     /// The replacement is by text, so the text has to be there.

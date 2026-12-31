@@ -63,6 +63,8 @@ const SIZES: [(&str, &str); 5] = [
 /// Sabotage: in `ServerEngine::draft`, leave the n-gram drafter out; red.
 #[test]
 fn an_ngram_drafter_changes_the_forward_count_and_not_the_answer() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = Decoder::new_random_small(one_kernel_config(), 2, 256);
     let params = greedy_params(80);
     let prompt = "abcabcabcabcabcabc";
@@ -81,6 +83,8 @@ fn an_ngram_drafter_changes_the_forward_count_and_not_the_answer() {
 /// Sabotage: in `ServerEngine::observe`, leave `accepted` out; red.
 #[test]
 fn the_private_loop_tells_the_drafter_what_was_kept() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let decoder = Decoder::new_random_small(one_kernel_config(), 2, 4);
     let mut params = greedy_params(120);
     params.sampling.temperature = 5.0;
@@ -97,6 +101,8 @@ fn the_private_loop_tells_the_drafter_what_was_kept() {
 /// Sabotage: in `ServerEngine::draft`, leave out the bound; red.
 #[test]
 fn a_draft_is_cut_to_what_the_window_can_undo() {
+    // About a KV cache in host memory; Metal attention keeps it on the device.
+    let _host = frink_core::weight_matrix::HostScope::new();
     let mut cfg = one_kernel_config();
     cfg.sliding_window = Some(16);
     let mut decoder = Decoder::new_random_small(cfg, 2, 256);

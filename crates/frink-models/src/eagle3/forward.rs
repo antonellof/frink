@@ -19,7 +19,7 @@ use super::{Eagle3Error, EAGLE3_ARCH};
 use crate::decoder::Decoder;
 use crate::draft_shape::{DraftShape, HeadKv, TokenMap};
 use crate::loader::{load_f32_vec, load_weight_matrix};
-use crate::stream_head::StreamHead;
+use crate::stream_head::{ForkHead, StreamHead};
 
 /// A loaded EAGLE-3 draft, shared by every drafter over it.
 pub struct Eagle3Draft {
@@ -321,6 +321,13 @@ impl<T: Deref<Target = Decoder>> Eagle3Head<T> {
     pub fn new(draft: Arc<Eagle3Draft>, target: T) -> Result<Self, Eagle3Error> {
         draft.check_target(&target)?;
         Ok(Eagle3Head { draft, target })
+    }
+}
+
+impl<T: Deref<Target = Decoder> + Clone> ForkHead for Eagle3Head<T> {
+    /// Its rows are on the host only.
+    fn fork_kv(&self, kv: &mut HeadKv) -> HeadKv {
+        kv.clone()
     }
 }
 

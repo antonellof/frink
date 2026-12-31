@@ -338,8 +338,9 @@ function DirectDownload({ repo, file, library }: { repo: string; file: string; l
   );
 }
 
-export function ExploreView({ library }: { library: Library }) {
-  const [text, setText] = useState("");
+/** `asked`: what the search was opened with. */
+export function ExploreView({ library, asked }: { library: Library; asked: string }) {
+  const [text, setText] = useState(asked);
   const [sort, setSort] = useState<HubSort>("downloads");
   const [onlyHere, setOnlyHere] = useState(true);
   const [limit, setLimit] = useState(FIRST);
