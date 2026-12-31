@@ -342,7 +342,8 @@ impl Gemma4Engine {
                     m.host_rows_real = m.host_rows_real.min(pos);
                 }
                 for c in state.kv[..n_own].iter_mut().flatten() {
-                    c.truncate(pos);
+                    // The rows it keeps may be the device's alone.
+                    c.truncate_with_device(pos);
                 }
             }
             if pos + n > dev.kvs[0].capacity() {
@@ -414,7 +415,7 @@ impl Gemma4Engine {
             .iter_mut()
             .flatten()
         {
-            c.advance_len(n)
+            c.advance_on_device(n)
                 .expect("unbounded KvCache growth is infallible");
         }
     }
@@ -429,17 +430,30 @@ impl Gemma4Engine {
         state: &mut Gemma4DecodeState,
     ) -> Option<Vec<f32>> {
         if !Self::metal_switched_on() {
-            if state.metal.kv.is_some() {
-                Self::drop_device_kv(state);
-            }
+            Self::drop_device_kv(state);
             return None;
         }
         self.decode_on_metal(token_id, pos, state)
     }
 
     /// [`Self::forward_token_metal`] without the process switch, so a
-    /// test can hold the host body and this one side by side.
+    /// test can hold the host body and this one side by side. `None` for
+    /// whatever reason leaves the host the device's rows, which it goes on
+    /// from.
     pub(crate) fn decode_on_metal(
+        &self,
+        token_id: usize,
+        pos: usize,
+        state: &mut Gemma4DecodeState,
+    ) -> Option<Vec<f32>> {
+        let logits = self.launch_decode(token_id, pos, state);
+        if logits.is_none() {
+            Self::drop_device_kv(state);
+        }
+        logits
+    }
+
+    fn launch_decode(
         &self,
         token_id: usize,
         pos: usize,
@@ -482,7 +496,6 @@ impl Gemma4Engine {
             }
             Err(e) => {
                 eprintln!("frink: Gemma-4 Metal decode stack failed, host fallback: {e}");
-                Self::drop_device_kv(state);
                 None
             }
         }

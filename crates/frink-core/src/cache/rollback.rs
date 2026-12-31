@@ -17,7 +17,8 @@ use crate::kv_swa::KvWindow;
 /// What a caller does instead, for every refusal here.
 const INSTEAD: &str = "Roll back with `Decoder::truncate_kv`, which cuts the device's rows too, \
      and copy a sequence with `Decoder::fork_kv`; or bring the rows to the host first with \
-     `Decoder::sync_metal_attn_kv_to_host`; or run with FRINK_METAL_ATTN=0";
+     `Decoder::sync_metal_attn_kv_to_host`; a Gemma 4 state is rolled back by giving its engine \
+     the earlier position; or run with FRINK_METAL_ATTN=0";
 
 impl KvCache {
     /// [`Self::advance_len`] for rows a device holds and the host does
