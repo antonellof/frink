@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/kimi_linear_q8_tiny.gguf
+config: REFUSED: architecture 'kimi-linear' cannot use the generic Decoder: runs on frink_models::mla_dsa (latent attention, and delta attention on most layers), not on the generic GQA Decoder

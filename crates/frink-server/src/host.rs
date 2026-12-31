@@ -78,6 +78,7 @@ mod tests {
             "deepseek2",
             "glm-dsa",
             "glm-loop",
+            "kimi-linear",
             "deepseek32",
             "dots3note",
             "mistral-large4",

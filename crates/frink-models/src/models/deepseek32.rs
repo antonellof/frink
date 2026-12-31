@@ -27,6 +27,9 @@ pub const DEEPSEEK32: Family = Family {
     source: "deepseek32.cpp",
     index_pairs: Pairing::Neox,
     k_norm_eps: Some(1e-6),
+    indexed: true,
+    rotates: true,
+    weights_normed: false,
     query_latent: true,
     learned_freqs: false,
     yarn: Ok(YarnLogMul::Read {
@@ -66,8 +69,9 @@ mod tests {
     fn the_header_is_deepseek32_cpps() {
         let h = read(&[]).expect("a converter-written file loads");
         assert_eq!(h.own_indexer, vec![true; h.hp.n_layer]);
-        assert_eq!(h.index.k_norm_eps, 1e-6);
-        let (attn, index) = (h.attn[0].shape.rope.clone().unwrap(), h.index.rope.unwrap());
+        let index = h.index.unwrap();
+        assert_eq!(index.k_norm_eps, 1e-6);
+        let (attn, index) = (h.attn[0].shape.rope.clone().unwrap(), index.rope.unwrap());
         assert_eq!(
             (attn.pairs(), index.pairs()),
             (Pairing::Norm, Pairing::Neox)

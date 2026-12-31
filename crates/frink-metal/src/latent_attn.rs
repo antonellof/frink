@@ -15,10 +15,9 @@
 //! position being a block of one where the indexer pools nothing, and a
 //! pooled block's key `crate::block_pool`'s.
 //!
-//! Where the heads rotate, a row is the latent and then the rotated
-//! channels, and the attention kernel, which has one width for K and V,
-//! reads the row as both. What it answers for the rotated channels is
-//! dropped.
+//! Where the last channels of a head rotate, or meet as they are, a row is
+//! the latent and then those, and the attention kernel, which has one width
+//! for K and V, reads the row as both. What it answers for them is dropped.
 
 mod store;
 
@@ -187,13 +186,16 @@ pub struct LatentMetal<'a> {
     pub k_b: HeadsMetal<'a>,
     pub v_b: HeadsMetal<'a>,
     pub wo: MulMmSgLaunch<'a>,
-    /// `None` rotates nothing, and the row is the latent alone.
+    /// `None` rotates nothing.
     pub turn: Option<TurnMetal<'a>>,
+    /// The last channels of a head and of a row that meet as they are,
+    /// cached beside the latent like the rotated ones.
+    pub unturned: usize,
     /// `attn_gate`: a sigmoid a head on its answer.
     pub gate: Option<MulMmSgLaunch<'a>>,
     /// The positions a token reads where no indexer chooses them.
     pub window: Option<usize>,
-    /// `None` reads what the last layer with one kept.
+    /// `None` reads what the last layer with one kept, or all there is.
     pub indexer: Option<IndexerMetal<'a>>,
 }
 
@@ -201,13 +203,15 @@ pub struct LatentMetal<'a> {
 const MAX_ROW: usize = 4096;
 
 impl LatentMetal<'_> {
-    fn n_rot(&self) -> usize {
-        self.turn.map_or(0, |t| t.n_rot)
+    /// The channels of a head, and of a row after the latent, that
+    /// `attn_k_b` does not read.
+    fn tail(&self) -> usize {
+        self.unturned + self.turn.map_or(0, |t| t.n_rot)
     }
 
     /// A cached row's width.
     fn row(&self) -> usize {
-        self.latent + self.n_rot()
+        self.latent + self.tail()
     }
 
     /// Whether this layer may stand in a model with layers that run twice:
@@ -225,7 +229,7 @@ impl LatentMetal<'_> {
             r.kv_a.rows == self.row()
                 && cols_of(&r.kv_a) == d
                 && r.kv_a_norm.len() == latent
-                && r.rope_norm.is_none_or(|w| w.len() == self.n_rot())
+                && r.rope_norm.is_none_or(|w| w.len() == self.tail())
         };
         self.q_a
             .as_ref()
@@ -235,14 +239,14 @@ impl LatentMetal<'_> {
             && self.gain.is_none_or(|g| g.fits(nh))
             && self.rows.is_some() == self.rows_from.is_none()
             && self.rows.as_ref().is_none_or(rows_fit)
-            && self.n_rot() < self.k_head_dim
-            && self.turn.is_none_or(|t| t.fits())
+            && self.tail() < self.k_head_dim
+            && self.turn.is_none_or(|t| t.fits() && self.unturned == 0)
             && self.window.is_none_or(|w| w > 0 && self.indexer.is_none())
             && self
                 .gate
                 .as_ref()
                 .is_none_or(|g| g.rows == nh && cols_of(g) == d)
-            && self.k_b.fits(nh, latent, self.k_head_dim - self.n_rot())
+            && self.k_b.fits(nh, latent, self.k_head_dim - self.tail())
             && self.v_b.fits(nh, self.v_b.rows, latent)
             && self.wo.rows == d
             && cols_of(&self.wo) == nh * self.v_b.rows
@@ -256,8 +260,7 @@ pub(crate) fn check<'m, 'a: 'm>(
     layers: impl Iterator<Item = &'m LatentMetal<'a>>,
     d: usize,
 ) -> Result<(), MetalError> {
-    // The choice in force: a layer without an indexer reads the last.
-    let (mut chosen, mut heads) = (false, HeadCounts::default());
+    let mut heads = HeadCounts::default();
     // Each layer's row, where it has some of its own.
     let mut rows = Vec::new();
     for a in layers {
@@ -276,10 +279,6 @@ pub(crate) fn check<'m, 'a: 'm>(
             return no("a layer that reads the rows of one that has none, or others");
         }
         rows.push(a.rows.as_ref().map(|_| a.row()));
-        chosen |= a.indexer.is_some();
-        if !chosen && a.window.is_none() {
-            return no("a layer that shares an indexer before there is one");
-        }
     }
     Ok(())
 }
@@ -329,8 +328,8 @@ mod slot {
     /// The query latent, and the heads' queries before `attn_k_b`.
     pub const QR: usize = 1;
     pub const HEAD_Q: usize = 2;
-    /// What `attn_k_b` reads of them and answers, where some of a head's
-    /// channels are rotated instead.
+    /// What `attn_k_b` reads of them and answers, where it does not read
+    /// all of a head's channels.
     pub const STILL: usize = 3;
     pub const ABSORBED: usize = 4;
     /// The heads' queries in a row's space.
@@ -556,12 +555,13 @@ impl LatentPass {
         use slot::{ABSORBED, HEAD_Q, Q, STILL};
         let head_q = self.buf(HEAD_Q);
         encode_gemm(enc.span("mla_project")?, dev, &a.q, qr, head_q, self.n)?;
-        let Some(t) = a.turn else {
+        let tail = a.tail();
+        if tail == 0 {
             self.by_head(enc, dev, &a.k_b, [HEAD_Q, ABSORBED])?;
             return Ok(ABSORBED);
-        };
+        }
         let (rows, head, latent) = (self.n * a.n_head, a.k_head_dim, a.latent);
-        let still = head - t.n_rot;
+        let still = head - tail;
         self.copy(
             enc,
             dev,
@@ -572,9 +572,11 @@ impl LatentPass {
         self.by_head(enc, dev, &a.k_b, [STILL, ABSORBED])?;
         let w = a.row();
         self.copy(enc, dev, [(ABSORBED, 0, latent), (Q, 0, w)], latent, rows)?;
-        let tail = [(HEAD_Q, still, head), (Q, latent, w)];
-        self.copy(enc, dev, tail, t.n_rot, rows)?;
-        self.turn(enc, dev, t, Q, (a.n_head, w, latent))?;
+        let ends = [(HEAD_Q, still, head), (Q, latent, w)];
+        self.copy(enc, dev, ends, tail, rows)?;
+        if let Some(t) = a.turn {
+            self.turn(enc, dev, t, Q, (a.n_head, w, latent))?;
+        }
         Ok(Q)
     }
 
@@ -591,15 +593,16 @@ impl LatentPass {
         use slot::{LATENT, LOW, RAW, RAW_ROPE, ROPE, ROW};
         let low = self.buf(LOW);
         encode_gemm(enc.span("mla_project")?, dev, &make.kv_a, x, low, self.n)?;
-        let Some(t) = a.turn else {
+        let rot = a.tail();
+        if rot == 0 {
             self.norm(enc, dev, [LOW, LATENT], make.kv_a_norm)?;
             return Ok(LATENT);
-        };
+        }
         let (n, latent, w) = (self.n, a.latent, a.row());
         self.copy(enc, dev, [(LOW, 0, w), (RAW, 0, latent)], latent, n)?;
         self.norm(enc, dev, [RAW, LATENT], make.kv_a_norm)?;
         self.copy(enc, dev, [(LATENT, 0, latent), (ROW, 0, w)], latent, n)?;
-        let (rot, tail) = (t.n_rot, (ROW, latent, w));
+        let tail = (ROW, latent, w);
         match make.rope_norm {
             None => self.copy(enc, dev, [(LOW, latent, w), tail], rot, n)?,
             Some(gamma) => {
@@ -608,7 +611,9 @@ impl LatentPass {
                 self.copy(enc, dev, [(ROPE, 0, rot), tail], rot, n)?;
             }
         }
-        self.turn(enc, dev, t, ROW, (1, w, latent))?;
+        if let Some(t) = a.turn {
+            self.turn(enc, dev, t, ROW, (1, w, latent))?;
+        }
         Ok(ROW)
     }
 
@@ -724,9 +729,9 @@ impl LatentPass {
             PrefillAttnKernel::Auto,
             false,
         )?;
-        let read = match a.turn {
-            None => slot::ATTENDED,
-            Some(_) => {
+        let read = match a.tail() {
+            0 => slot::ATTENDED,
+            _ => {
                 let bands = [(slot::ATTENDED, 0, w), (slot::READ, 0, latent)];
                 self.copy(enc, dev, bands, latent, n * a.n_head)?;
                 slot::READ
@@ -890,7 +895,7 @@ fn raise_lens(
     rows(&[slot::LATENT], latent);
     rows(&[slot::ABSORBED], heads * latent);
     rows(&[slot::ATTENDED], heads * w);
-    if a.turn.is_some() {
+    if a.tail() > 0 {
         rows(&[slot::RAW], latent);
         rows(&[slot::ROW], w);
         rows(&[slot::STILL], a.q.rows);
@@ -900,7 +905,7 @@ fn raise_lens(
     rows(&[slot::HEAD_V], heads * a.v_b.rows);
     rows(&[ids, lists], heads);
     if a.rows.as_ref().is_some_and(|r| r.rope_norm.is_some()) {
-        rows(&[slot::RAW_ROPE, slot::ROPE], a.n_rot());
+        rows(&[slot::RAW_ROPE, slot::ROPE], a.tail());
     }
     if a.gate.is_some() {
         rows(&[slot::GATE], heads);

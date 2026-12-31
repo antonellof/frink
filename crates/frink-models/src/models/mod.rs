@@ -75,6 +75,7 @@ pub mod jais;
 pub mod jais2;
 pub mod jamba;
 pub mod k2_horizon;
+pub mod kimi_linear;
 pub mod laguna;
 pub mod lfm2;
 pub mod lfm2moe;

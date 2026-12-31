@@ -33,8 +33,8 @@ pub struct AttnDims {
     pub q_lora: Option<usize>,
     /// `attention.kv_lora_rank`: the latent.
     pub kv_lora: usize,
-    /// `attention.key_length_mla`: a query head, the rotated channels
-    /// among them.
+    /// `attention.key_length_mla`: a query head, the channels that are
+    /// rotated or left as they are among them.
     pub k_head: usize,
     /// `attention.value_length_mla`.
     pub v_head: usize,
@@ -96,7 +96,7 @@ pub fn load_attn(
         ref shape,
     } = *dims;
     let nh = shape.n_head;
-    let n_rot = shape.rope.as_ref().map_or(0, |r| r.n_rot);
+    let tail = shape.tail();
     let by_head = |name: &str, dims: [usize; 3]| {
         let name = format!("blk.{il}.{name}.weight");
         check_shape(file, &name, &dims)?;
@@ -110,10 +110,10 @@ pub fn load_attn(
     };
     let rows = || -> Result<_, LoadError> {
         Ok(RowMaker {
-            kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora + n_rot])?,
+            kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora + tail])?,
             kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?.into(),
             rope_norm: normed_and_gated
-                .then(|| r.vec("attn_k_norm", &[n_rot]))
+                .then(|| r.vec("attn_k_norm", &[tail]))
                 .transpose()?
                 .map(Into::into),
         })
@@ -135,7 +135,7 @@ pub fn load_attn(
         },
         gain: ssmax.then(|| head_gain(&r, "attn_ssmax", nh)).transpose()?,
         rows: shape.rows_from.is_none().then(rows).transpose()?,
-        k_b: by_head("attn_k_b", [k_head - n_rot, kv_lora, nh])?,
+        k_b: by_head("attn_k_b", [k_head - tail, kv_lora, nh])?,
         v_b: by_head("attn_v_b", [kv_lora, v_head, nh])?,
         wo: r.mat("attn_output", &[nh * v_head, d])?,
         gate: normed_and_gated

@@ -107,7 +107,7 @@ fn every_form_of_its_own_is_visible() {
             .weights
             .layers
             .iter_mut()
-            .for_each(|l| edit(&mut l.attn));
+            .for_each(|l| edit(l.mixer.latent_mut().unwrap()));
         let rows = greedy(&engine, &golden.prompt, &[230], STEPS);
         let worst = worst_rows(&rows, &golden.logits);
         eprintln!("without {what}: {worst:e}");

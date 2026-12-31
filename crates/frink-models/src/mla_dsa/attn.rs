@@ -36,8 +36,19 @@ pub struct LatentShape {
     /// on a layer that rotates nothing in a model whose others do
     /// (`mistral-large4.cpp:247-252`).
     pub blank: usize,
+    /// The last channels of a query head and of a row that meet as they are:
+    /// neither under `attn_k_b` nor rotated (`kimi-linear.cpp:425-445`).
+    pub unturned: usize,
     /// The earlier layer whose rows this one reads, having none of its own.
     pub rows_from: Option<usize>,
+}
+
+impl LatentShape {
+    /// The channels of a head, and of a row after the latent, that
+    /// `attn_k_b` does not read.
+    pub fn tail(&self) -> usize {
+        self.unturned + self.rope.as_ref().map_or(0, |r| r.n_rot)
+    }
 }
 
 /// `attn_q_a` and its RMS norm: the query latent.
@@ -48,7 +59,8 @@ pub struct QueryLatent {
 
 /// What makes a layer's rows.
 pub struct RowMaker {
-    /// `attn_kv_a_mqa`: the latent, then the channels that are rotated.
+    /// `attn_kv_a_mqa`: the latent, then the channels that are rotated or
+    /// left as they are.
     pub kv_a: WeightMatrix,
     pub kv_a_norm: Arc<[f32]>,
     /// `attn_k_norm`: an RMS norm of a row's last channels before they are
@@ -76,7 +88,7 @@ pub struct LatentAttn {
     /// `attn_gate`: a sigmoid a head, of the layer's input, on what the
     /// head answers.
     pub gate: Option<WeightMatrix>,
-    /// `None` reads what the last layer with one kept.
+    /// `None` reads what the last layer with one kept, or all there is.
     pub indexer: Option<Indexer>,
 }
 
@@ -289,9 +301,8 @@ impl LatentAttn {
     /// The widths of a cached row.
     pub fn row(&self) -> LatentRows {
         let value = self.k_b[0].rows();
-        let turned = self.shape.rope.as_ref().map_or(0, |r| r.n_rot);
         LatentRows {
-            width: value + turned + self.shape.blank,
+            width: value + self.shape.tail() + self.shape.blank,
             value,
         }
     }
@@ -306,19 +317,20 @@ impl LatentAttn {
     }
 
     /// What `attn_k_b` makes of a head's first channels, and its last ones
-    /// rotated or blank.
+    /// rotated, as they are or blank.
     fn unscaled_queries(&self, qr: &[f32], n: usize, start: usize) -> Vec<f32> {
         let q = mul_mat(&self.q, qr, n);
         let of = self.row();
-        let Some(rope) = &self.shape.rope else {
+        let tail = self.shape.tail();
+        if tail == 0 {
             let absorbed = by_head(&self.k_b, &q, n, false);
             return match self.shape.blank {
                 0 => absorbed,
                 _ => with_blanks(&absorbed, of),
             };
-        };
+        }
         let still = self.k_b[0].cols();
-        let head = still + rope.n_rot;
+        let head = still + tail;
         let unrotated: Vec<f32> = q
             .chunks_exact(head)
             .flat_map(|h| &h[..still])
@@ -333,14 +345,17 @@ impl LatentAttn {
             out.extend_from_slice(absorbed);
             let turned = out.len();
             out.extend_from_slice(&head[still..]);
-            rope.turn(&mut out[turned..], start + i / self.shape.n_head);
+            if let Some(rope) = &self.shape.rope {
+                rope.turn(&mut out[turned..], start + i / self.shape.n_head);
+            }
         }
         out
     }
 
     /// `kept` holds the positions each token of the batch reads: written
-    /// here by a layer with an indexer, read by one without, and left alone
-    /// by one with a window. On a second pass it holds what the first read,
+    /// here by a layer with an indexer, or by the batch's first without one
+    /// when nothing is chosen yet; read by the others without one, and left
+    /// alone by one with a window. On a second pass it holds what the first read,
     /// and no indexer runs.
     pub fn forward(
         &self,
@@ -367,6 +382,9 @@ impl LatentAttn {
         if let (Some(ix), Some(keys)) = (&self.indexer, &mut cache.index) {
             *kept = Arc::new(ix.select(keys, x, qr, n, start));
         }
+        if kept.is_empty() && window.is_none() {
+            *kept = Arc::new(in_window(usize::MAX, start, n));
+        }
         let q = self.queries(qr, n, start);
         let of = self.row();
         if let Some(make) = &self.rows {
@@ -386,10 +404,10 @@ impl LatentAttn {
             }
             cache.latent.extend_from_f32(&made);
         }
-        // The two parts of a rotated head are joined token by token, so the
+        // The two parts of a head with a tail are joined token by token, so the
         // plain graph's product meets the tokens of a head apart.
-        let read_with = match rope {
-            None if blank == 0 => graph.with_packed_q(),
+        let read_with = match self.shape.tail() {
+            0 if blank == 0 => graph.with_packed_q(),
             _ => graph,
         };
         let score = Score::scaled(kq_scale, None);

@@ -19,6 +19,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- Kimi Linear (`kimi-linear`) runs, on the CPU and whole on Metal: Kimi's delta attention
+  on most layers and latent attention on the others. Held to libllama on synthetic
+  files, all of whose layers ran on the GPU in libllama's Metal build; no real
+  checkpoint has been run (#1159).
+
+### Removed
+
+- `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
+  no command or route used. Breaking for code that imported it (#1159).
+
 ## [0.95.0] - 2026-12-31
 
 ### Added
