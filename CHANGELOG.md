@@ -21,6 +21,22 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
+  run twice. Held to libllama on synthetic files, on the CPU only so far; no real
+  checkpoint has been run (#1152).
+- Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1152).
+- A router that is a softmax now runs on Metal in the models that run whole there
+  (GLM-5.2's family, GLM-5.3-Flash, DeepSeek-V4), which refused it or ran it on the
+  CPU (#1152).
+- dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
+  images and audio, which llama.cpp runs, are still refused. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1152).
+
+## [0.94.0] - 2026-12-31
+
+### Added
+
 - Coding-agent sessions (`--agent-dir`) run Claude Code (2.1.358) as well as pi. It asks
   this server before every tool, and the same calls wait for the page's answer. Neither
   your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
@@ -45,24 +61,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
   `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
   built from the file's flags as llama-server does it (#1144).
-- GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
-  run twice. Held to libllama on synthetic files, on the CPU only so far; no real
-  checkpoint has been run (#1152).
-- Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
-  libllama on synthetic files; no real checkpoint has been run (#1152).
-- A router that is a softmax now runs on Metal in the models that run whole there
-  (GLM-5.2's family, GLM-5.3-Flash, DeepSeek-V4), which refused it or ran it on the
-  CPU (#1152).
-- dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
-  images and audio, which llama.cpp runs, are still refused. Held to
-  libllama on synthetic files; no real checkpoint has been run (#1152).
 - DeepSeek-V3.2 (`deepseek32`) runs, on the CPU and whole on Metal, with its sparse
   attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
   run (#1152).
 - GLM-5.2 (`glm-dsa`) runs whole on Metal with `-ngl all`: a prompt batch or a token in
-  one command buffer. Held to libllama's own Metal build on synthetic files, whose
-  narrow attention that build runs on the CPU; no real checkpoint has been run. What cannot run whole keeps its earlier split, larger matrix
-  products on the device, and says why on stderr (#1152).
+  one command buffer. Held to libllama on synthetic files, whose narrow attention
+  libllama's Metal build runs on the CPU; no real checkpoint has been run. What cannot
+  run whole keeps its earlier split, larger matrix products on the device, and says why
+  on stderr (#1152).
 
 ### Changed
 
