@@ -62,6 +62,14 @@ impl TextSpecials {
         }
     }
 
+    /// [`Self::text`] of the vocabulary in `file`, for the prompt an
+    /// encoder-decoder reads.
+    pub fn encoder_prompt(file: &impl TensorSource, pieces: &[usize]) -> Vec<usize> {
+        let pieces: Vec<u32> = pieces.iter().map(|&t| t as u32).collect();
+        let ids = Self::from_gguf(file).text(&pieces);
+        ids.into_iter().map(|t| t as usize).collect()
+    }
+
     pub(crate) fn text(&self, pieces: &[u32]) -> Vec<u32> {
         let (before, after) = match *self {
             Self::WordPiece { cls, sep } => (Some(cls), Some(sep)),

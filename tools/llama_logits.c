@@ -696,7 +696,26 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
     if (dump) {
         dump->active = 1;
     }
-    const int prompt_rc = llama_decode(ctx, batch);
+    // An encoder-decoder reads the prompt with its encoder, and its decoder
+    // starts from a token of its own (tools/completion/completion.cpp:527).
+    // By name: `llama_model_has_encoder` is also true of the EAGLE-3 and
+    // DFlash draft heads, whose encoder reads features and not a prompt.
+    char arch[64] = {0};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    int prompt_rc = 0;
+    if (strcmp(arch, "t5") == 0) {
+        prompt_rc = llama_encode(ctx, batch);
+        llama_token start = llama_model_decoder_start_token(model);
+        if (start == LLAMA_TOKEN_NULL) {
+            start = llama_vocab_bos(llama_model_get_vocab(model));
+        }
+        batch.token[0]  = start;
+        batch.logits[0] = 1;
+        batch.n_tokens  = 1;
+    }
+    if (prompt_rc == 0) {
+        prompt_rc = llama_decode(ctx, batch);
+    }
     if (dump) {
         dump->active = 0;
         fclose(dump->manifest);
@@ -713,7 +732,7 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
     const struct llama_vocab * vocab = llama_model_get_vocab(model);
     const int32_t n_vocab = llama_vocab_n_tokens(vocab);
 
-    const float * logits = llama_get_logits_ith(ctx, (int32_t) n_tokens - 1);
+    const float * logits = llama_get_logits_ith(ctx, batch.n_tokens - 1);
     if (!logits) {
         fprintf(stderr, "llama_get_logits_ith returned NULL\n");
         llama_batch_free(batch);

@@ -251,7 +251,7 @@ fn encode_moe_layer_fused(
             // (`causal_gqa_attention_windowed`). A windowed layer's rows
             // are its positions: no image reaches one.
             layer.window.map_or(0, |w| (row + 1).saturating_sub(w)) as u32,
-            layer.extras.attn_logit_softcap,
+            layer.extras.score,
             tail.sinks(),
         )?;
     }
@@ -428,7 +428,7 @@ pub fn launch_moe_decode_layer_fused(
             q_norm: extras.q_norm,
             k_norm: extras.k_norm,
             v_norm: extras.v_norm,
-            attn_logit_softcap: extras.attn_logit_softcap,
+            score: extras.score,
             sinks: extras.sinks,
             o_bias: extras.o_bias,
         },

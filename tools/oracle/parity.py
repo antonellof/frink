@@ -58,8 +58,9 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "qwen4exp_q8_tiny",
         "glm5_next_tiny", "glm5_next_dense_tiny", "glm5_next_q8_tiny",
         "glm_dsa_topk_tiny", "deepseek32_tiny", "dots3note_tiny",
-        "mistral_large4_tiny", "glm_loop_tiny", "kimi_linear_tiny",
-        "kimi_linear_q8_tiny", "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny",
+        "mistral_large4_tiny", "mistral_large4_wide_tiny",
+        "glm_loop_tiny", "kimi_linear_tiny", "kimi_linear_q8_tiny",
+        "kimi_k3_tiny", "kimi_k3_mxfp4_tiny", "kimi_k31_tiny",
         "kimi_k31_mxfp4_tiny")
 # Not here: `kimi_k31_shared_tiny`. This prompt repeats itself after 45 tokens,
 # and which of two equal tokens a layer keeps moves with the last bits of the

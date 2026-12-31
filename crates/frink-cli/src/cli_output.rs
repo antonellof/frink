@@ -169,7 +169,10 @@ pub fn warm_up_engine<E: Engine>(
         return Ok(());
     }
     let mut scratch = engine.new_state();
-    engine.try_forward_token(0, 0, &mut scratch).map(drop)
+    // Token 0 is in every vocabulary and the prompt is not empty.
+    let first = engine.encode_prompt(&[0], &mut scratch);
+    let first = first.ok().flatten().unwrap_or(0);
+    engine.try_forward_token(first, 0, &mut scratch).map(drop)
 }
 
 /// What a finished run reports.

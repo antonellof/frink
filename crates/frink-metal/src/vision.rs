@@ -947,7 +947,7 @@ impl VisionSession {
             d_head as u32,
             n as u32,
             0,
-            None,
+            crate::attn::Score::per_head_width(None),
             AttnMask {
                 sinks: None,
                 window: 0,

@@ -138,7 +138,7 @@ pub(crate) fn encode(
     head_dim: u32,
     n_q: u32,
     kv_prefix_len: u32,
-    softcap: f32,
+    score: crate::attn::score::ScoreArgs,
     mask: crate::attn::AttnMask<'_>,
 ) -> Result<(), MetalError> {
     if !crate::tensor_mm::has_tensor() || n_kv_heads == 0 || !n_heads.is_multiple_of(n_kv_heads) {
@@ -148,13 +148,18 @@ pub(crate) fn encode(
     let pipe = ensure_pipeline(device, SRC.as_str(), name)?;
     // llama: `scale = 1/sqrt(D)` from the graph, then `scale /= softcap`
     // on the host when a softcap is set.
-    let mut scale = 1.0f32 / (head_dim as f32).sqrt();
+    let crate::attn::score::ScoreArgs {
+        q_scale,
+        mut scale,
+        softcap,
+        half_query: _,
+    } = score;
     if softcap > 0.0 {
         scale /= softcap;
     }
     encoder.setComputePipelineState(&pipe.0);
     let mut args: [u32; 4] = [n_heads, n_kv_heads, n_q, kv_prefix_len];
-    let mut fargs: [f32; 2] = [scale, softcap];
+    let mut fargs: [f32; 4] = [scale, softcap, q_scale, 0.0];
     // SAFETY: the bound buffers outlive the command buffer (the callers
     // hold them across commit/wait or in the stack scratch), and the
     // `setBytes` sources are locals copied by Metal before the call returns.
@@ -201,7 +206,7 @@ using namespace metal;
 
 #define FOR_UNROLL(x) _Pragma("clang loop unroll(full)") for (x)
 
-// args: n_heads, n_kv_heads, n_q, kv_prefix_len; fargs: scale, softcap;
+// args: n_heads, n_kv_heads, n_q, kv_prefix_len; fargs: scale, softcap, q_scale;
 // sinks/has_sinks/window: `crate::attn::AttnMask` (window 0 = full causal).
 template<short DK, short DV, short Q, short C, short NSG>
 kernel void gqa_prefill_fa_tensor(
@@ -210,7 +215,7 @@ kernel void gqa_prefill_fa_tensor(
         device const half  * v    [[buffer(2)]],
         device       float * dst  [[buffer(3)]],
         constant uint4     & args [[buffer(4)]],
-        constant float2    & fargs [[buffer(5)]],
+        constant float4    & fargs [[buffer(5)]],
         device const float * sinks [[buffer(10)]],
         constant uint      & has_sinks [[buffer(11)]],
         constant uint      & window [[buffer(12)]],
@@ -258,6 +263,8 @@ kernel void gqa_prefill_fa_tensor(
 
     // with softcap the scale is small (scale/softcap), so it is applied to the scores to keep the precision of Q
     const float qscale = has_scap ? 1.0f : scale;
+    // a scale the graph puts on Q itself (`crate::attn::Score`)
+    const float gscale   = fargs[2];
 
     // load the queries, with the scale folded in
     for (int i = tiitg; i < Q*DK/4; i += NT) {
@@ -268,7 +275,7 @@ kernel void gqa_prefill_fa_tensor(
             q4 = ((device const float4 *) (q + (int64_t) j*q_row))[i%(DK/4)];
         }
 
-        ((threadgroup half4 *) sq)[i] = (half4) (q4*qscale);
+        ((threadgroup half4 *) sq)[i] = (half4) (q4*gscale*qscale);
     }
 
     float M[NQ];
@@ -596,7 +603,7 @@ mod tests {
         (q, k, v)
     }
 
-    /// Causal GQA in f64 over the f16-rounded K/V the kernel reads.
+    /// Causal GQA in f64 over the f16-rounded Q, K and V the kernels read.
     fn cpu(t: &Case, q: &[f32], k: &[f32], v: &[f32]) -> Vec<f32> {
         let r = |x: f32| f64::from(half::f16::from_f32(x).to_f32());
         let scale = 1.0 / (t.d as f64).sqrt();
@@ -612,7 +619,7 @@ mod tests {
                 let mut s: Vec<f64> = (lo..clen)
                     .map(|p| {
                         let kp = &k[(p * t.n_kv_heads + kh) * t.d..][..t.d];
-                        let dot: f64 = qh.iter().zip(kp).map(|(a, b)| f64::from(*a) * r(*b)).sum();
+                        let dot: f64 = qh.iter().zip(kp).map(|(a, b)| r(*a) * r(*b)).sum();
                         let x = dot * scale;
                         match t.softcap {
                             Some(c) => f64::from(c) * (x / f64::from(c)).tanh(),
@@ -664,7 +671,7 @@ mod tests {
             t.d as u32,
             t.n_q as u32,
             t.prefix as u32,
-            t.softcap.unwrap_or(0.0),
+            crate::attn::Score::from(t.softcap).args(t.d as u32),
             crate::attn::AttnMask {
                 sinks: None,
                 window: t.window.map_or(0, |w| w as u32),
@@ -805,7 +812,7 @@ mod tests {
     /// that ignores `window` (or masks one key too many or too few at
     /// `clen - window`) goes red. Needs only Metal; the tensor arm is
     /// covered by `tensor_prefill_matches_cpu`. FA-vec and the legacy
-    /// kernel run f32 Q against f16 K/V, so they hold to 1e-4; `fa_ext`
+    /// kernel round Q alone before an f32 dot, so they hold to 1e-4; `fa_ext`
     /// is held to the same bound as before its window.
     #[test]
     #[ignore = "needs Metal"]

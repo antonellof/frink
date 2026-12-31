@@ -53,7 +53,7 @@ impl Decoder {
         #[cfg(feature = "metal")]
         if self.metal_takes_blocked_prefill(head_dim, v_head_dim) {
             if let Ok(out) = frink_metal::attn::launch_gqa_prefill_host_ex(
-                &score.q_for_fixed_scale(q_batch, head_dim),
+                q_batch,
                 cache_k,
                 cache_v,
                 n_heads,
@@ -61,7 +61,7 @@ impl Decoder {
                 head_dim,
                 batch_size,
                 base_seq_len,
-                score.softcap,
+                self.metal_score_of(score, head_dim),
                 window,
             ) {
                 return out;
