@@ -74,6 +74,7 @@ pub(super) fn mla_attention_inner(
         );
     }
 
+    super::note_host();
     let mut out = vec![0f32; n_heads * v_head_dim];
 
     for h in 0..n_heads {

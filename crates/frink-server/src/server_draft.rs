@@ -787,6 +787,8 @@ mod tests {
     /// serve it, and one that matches can.
     #[test]
     fn check_holds_the_drafter_to_the_target() {
+        // About a KV cache in host memory; Metal attention keeps it on the device.
+        let _host = frink_core::weight_matrix::HostScope::new();
         let t = target();
         let draft = ModelDraft {
             kind: DraftKind::Model(frink_models::DraftWeights::new(

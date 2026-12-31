@@ -129,7 +129,7 @@ impl Decoder {
                     };
                     let n = c.hidden_dim();
                     let history = cache
-                        .k
+                        .k_rows()
                         .as_f32()
                         .expect(super::recurrent_block::SHORT_CONV_HISTORY_IS_F32);
                     let have = cache.rows();

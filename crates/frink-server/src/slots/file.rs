@@ -206,10 +206,10 @@ pub(crate) fn encode(identity: &SlotIdentity, payload: &SlotPayload) -> Vec<u8> 
     }
     for layer in &payload.layers {
         for value in layer
-            .k
+            .k_rows()
             .to_f32_vec()
             .iter()
-            .chain(layer.v.to_f32_vec().iter())
+            .chain(layer.v_rows().to_f32_vec().iter())
         {
             body.extend_from_slice(&value.to_le_bytes());
         }
@@ -476,8 +476,9 @@ mod tests {
         assert_eq!(restored.pending_logits, original.pending_logits);
         assert_eq!(restored.layers.len(), original.layers.len());
         for (got, want) in restored.layers.iter().zip(original.layers.iter()) {
-            assert_eq!(got.k, want.k);
-            assert_eq!(got.v, want.v);
+            assert_eq!(got.types(), want.types());
+            assert_eq!(got.k_rows().to_f32_vec(), want.k_rows().to_f32_vec());
+            assert_eq!(got.v_rows().to_f32_vec(), want.v_rows().to_f32_vec());
             // The counter, not just the buffer: a cache rebuilt by
             // writing `k`/`v` directly would pass the two assertions
             // above and still report zero positions.

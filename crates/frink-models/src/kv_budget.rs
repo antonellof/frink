@@ -1470,7 +1470,9 @@ mod tests {
         }
         let allocated: u64 = caches
             .iter()
-            .map(|c| (c.k.len() + c.v.len()) as u64 * std::mem::size_of::<f32>() as u64)
+            .map(|c| {
+                (c.stored_elems().0 + c.stored_elems().1) as u64 * std::mem::size_of::<f32>() as u64
+            })
             .sum();
 
         let shape = KvShape::from_config(&cfg, KvElem::F32);
@@ -1533,7 +1535,9 @@ mod tests {
         }
         let held: u64 = caches
             .iter()
-            .map(|c| (c.k.len() + c.v.len()) as u64 * std::mem::size_of::<f32>() as u64)
+            .map(|c| {
+                (c.stored_elems().0 + c.stored_elems().1) as u64 * std::mem::size_of::<f32>() as u64
+            })
             .sum();
 
         let shape = KvShape::from_config(&cfg, KvElem::F32);
@@ -1655,7 +1659,7 @@ mod tests {
             .collect();
         let reserved: u64 = caches
             .iter()
-            .map(|c| c.k.capacity() as u64 + c.v.capacity() as u64)
+            .map(|c| (c.capacity_elems().0 + c.capacity_elems().1) as u64)
             .sum::<u64>()
             * std::mem::size_of::<f32>() as u64;
 

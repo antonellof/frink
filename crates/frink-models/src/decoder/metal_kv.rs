@@ -172,7 +172,7 @@ impl Decoder {
     /// anyone will READ the host rows.
     ///
     /// The contiguous path never does: Metal stays authoritative from
-    /// prefill through decode, so [`KvCache::advance_len`]'s zero fill
+    /// prefill through decode, so [`KvCache::advance_on_device`]'s zero fill
     /// is a placeholder that only has to keep `seq_len` in step for the
     /// sync checks, and skipping the download is the whole point.
     ///
@@ -200,7 +200,7 @@ impl Decoder {
             debug_assert_eq!(cache.positions(), mkv.seq_len);
         } else {
             cache
-                .advance_len(batch_size)
+                .advance_on_device(batch_size)
                 .expect("unbounded/planned KvCache growth is infallible");
         }
     }
@@ -318,6 +318,24 @@ impl Decoder {
         mkv.host_owner == Some(cache.identity())
     }
 
+    /// Has each host cache count the rows a fused decode left only on its
+    /// device layer, where `goes_on` says the caller goes on from them. A
+    /// host that does not count them looks like the authority for a
+    /// shorter sequence.
+    #[cfg(feature = "metal")]
+    pub(super) fn count_device_rows(
+        arena: &MetalArena,
+        kv_caches: &mut [KvCache],
+        goes_on: impl Fn(&frink_metal::attn::MetalKvBuffers, &KvCache) -> bool,
+    ) {
+        for (m, c) in arena.iter().flatten().zip(kv_caches) {
+            if Self::arena_mirrors(m, c) && m.seq_len > c.rows() && goes_on(m, c) {
+                c.advance_on_device(m.seq_len - c.rows())
+                    .expect("unbounded/planned KvCache growth is infallible");
+            }
+        }
+    }
+
     /// Fill the arena layer `mkv` from `cache`, the authority for it,
     /// and record whose rows it now holds. The one way rows enter the
     /// arena from the host, so no upload can leave the owner behind.
@@ -328,7 +346,10 @@ impl Decoder {
     ) -> Result<(), frink_metal::gpu::MetalError> {
         // ROWS: this uploads `cache.k` / `cache.v` themselves, so the
         // count must describe those buffers.
-        mkv.upload_from_host(&cache.k.to_f32_vec(), &cache.v.to_f32_vec(), cache.rows())?;
+        // `k_rows` refuses a cache with placeholders: uploading them would
+        // answer from zeros.
+        let (k, v) = (cache.k_rows().to_f32_vec(), cache.v_rows().to_f32_vec());
+        mkv.upload_from_host(&k, &v, cache.rows())?;
         mkv.host_owner = Some(cache.identity());
         Ok(())
     }
@@ -414,14 +435,14 @@ mod tests {
         let mut cache = KvCache::new(n_kv_heads, head_dim);
         // The prefill's placeholders, one row short of the device: the
         // last row is the decode step the host never saw.
-        cache.advance_len(rows - 1).expect("unbounded");
+        cache.advance_on_device(rows - 1).expect("unbounded");
         assert_eq!(cache.rows(), rows - 1);
 
         Decoder::catch_up_host_kv_from_metal(&mut mkv, &mut cache);
 
         assert_eq!((cache.rows(), cache.positions()), (rows, rows));
-        assert_eq!(cache.k.to_f32_vec(), k, "K rows are the device's");
-        assert_eq!(cache.v.to_f32_vec(), v, "V rows are the device's");
+        assert_eq!(cache.k_rows().to_f32_vec(), k, "K rows are the device's");
+        assert_eq!(cache.v_rows().to_f32_vec(), v, "V rows are the device's");
         assert_eq!(mkv.host_rows_real, rows);
 
         // Caught up, it is a no-op: a host row pushed past the device's
@@ -430,7 +451,7 @@ mod tests {
         cache.push(&own, &own).expect("unbounded");
         Decoder::catch_up_host_kv_from_metal(&mut mkv, &mut cache);
         assert_eq!(cache.rows(), rows + 1);
-        assert_eq!(cache.k.to_f32_vec()[rows * width..], own[..]);
+        assert_eq!(cache.k_rows().to_f32_vec()[rows * width..], own[..]);
     }
 
     /// Device rows into a host cache: an f16 store copies its bits into
@@ -462,8 +483,17 @@ mod tests {
                 let mut got = KvCache::new(n_kv_heads, head_dim).with_dtype(dtype);
                 Decoder::push_rows_from_metal(&mkv, &mut got, 1, 3);
                 let case = format!("{store:?} store, {dtype:?} cache");
-                assert_eq!(got.k, want.k, "{case}");
-                assert_eq!(got.v, want.v, "{case}");
+                assert_eq!(
+                    got.k_rows().to_f32_vec(),
+                    want.k_rows().to_f32_vec(),
+                    "{case}"
+                );
+                assert_eq!(
+                    got.v_rows().to_f32_vec(),
+                    want.v_rows().to_f32_vec(),
+                    "{case}"
+                );
+                assert_eq!(got.types(), want.types(), "{case}");
                 assert_eq!(got.positions(), 3, "{case}");
             }
         }

@@ -357,7 +357,9 @@ pub struct Gemma4DecodeState {
     /// While the Metal stacks serve this state the device holds the KV
     /// and these advance by placeholder rows, so their position counts
     /// stay true; `crate::gemma4_metal` downloads the real rows before
-    /// the host body reads them again.
+    /// the host body reads them again. Until then `k_rows`, `v_rows` and a
+    /// `truncate` among them refuse. To roll back, give the engine the
+    /// earlier position.
     pub kv: Vec<Option<KvCache>>,
     #[cfg(feature = "metal")]
     pub(crate) metal: crate::gemma4_metal::Gemma4MetalState,

@@ -12,7 +12,6 @@ use crate::eagle3::Eagle3Drafter;
 use crate::mtp::MtpDrafter;
 use crate::speculative::Drafter;
 
-#[derive(Clone)]
 pub enum TappedDrafter<T: Deref<Target = Decoder>> {
     DFlash(DFlashDrafter<T>),
     Eagle3(Eagle3Drafter<T>),
@@ -29,6 +28,18 @@ impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
             Self::Mtp(d) => d.draft_after(anchor, anchor_pos, max),
         };
         block.into_iter().map(|(token, _)| token).collect()
+    }
+
+    /// A drafter for another completion of the prompt this one has seen.
+    pub fn fork(&mut self) -> Self
+    where
+        T: Clone,
+    {
+        match self {
+            Self::DFlash(d) => Self::DFlash(d.clone()),
+            Self::Eagle3(d) => Self::Eagle3(d.fork()),
+            Self::Mtp(d) => Self::Mtp(d.fork()),
+        }
     }
 
     /// The target took back every position from `len` on.

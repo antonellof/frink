@@ -65,13 +65,13 @@ fn metal_pinned() -> bool {
 /// [`METAL_ENCODER_TOL`].
 ///
 /// And that the device served the image: a Metal prefill leaves the
-/// rows it wrote as placeholders in the host cache (zeros,
-/// `advance_host_kv_after_metal_prefill`), where the host body
-/// pushes the real ones. Every layer's image rows being zero on the
-/// host is the device arms having taken the embedding batches rather
-/// than declining them to the host.
+/// rows it wrote as placeholders in the host cache
+/// (`KvCache::device_rows_from`), where the host body pushes the real
+/// ones. Every layer's image rows being the device's alone is the
+/// device arms having taken the embedding batches rather than declining
+/// them to the host.
 ///
-/// Sabotage: drop `cache.resume_at(n_past)` from `eval_chunks`. Every
+/// Sabotage: drop `target.resume_at` from `mmproj/cursor.rs`. Every
 /// device check then reads the text after the image as a different
 /// sequence and declines it, the host body takes those tokens and
 /// pulls the image's rows down from the device first, and the
@@ -124,12 +124,9 @@ fn metal_decodes_through_an_image_as_libmtmd_does() {
             // An image is at least one chunk, a tiled one several.
             assert!(images_at.len() >= images.len(), "{name}");
             for (l, cache) in got.kv.iter().enumerate() {
-                let width = cache.k_width();
-                let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
                 for (i, at) in images_at.iter().enumerate() {
-                    let rows = &k[at.start * width..at.end * width];
                     assert!(
-                        rows.iter().all(|&v| v == 0.0),
+                        cache.device_rows_from().is_some_and(|n| n <= at.start),
                         "{name}: layer {l}'s rows for image {i} are real on the host, so \
                          the host body served them and not the Metal arms"
                     );

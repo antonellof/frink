@@ -323,6 +323,7 @@ pub(crate) fn kq_scale(scale: f32, softcap: Option<f32>) -> (f32, Option<f32>) {
 
 impl F16Head {
     pub(crate) fn new(v_head_dim: usize) -> Self {
+        super::note_host();
         Self {
             m: f32::NEG_INFINITY,
             s: 0.0,

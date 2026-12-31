@@ -184,8 +184,10 @@ pub(super) fn run(
     let reference = &references[0];
     let fed: Vec<usize> = reference[..steps - 1].iter().map(|r| argmax(r)).collect();
     let prompt: Vec<usize> = prompt.iter().map(|&t| t as usize).collect();
+    super::attended::forget();
     let frink = crate::verify_engine::teacher_forced_logits(model, &prompt, &fed)
         .context("frink teacher-forced decode")?;
+    super::attended::print("the prompt and the decode steps");
     if frink.len() != reference.len() || frink[0].len() != reference[0].len() {
         anyhow::bail!(
             "decode shapes disagree: llama.cpp {} x {}, frink {} x {}",

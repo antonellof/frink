@@ -89,7 +89,7 @@ impl KvCache {
     pub fn rewrite_from(&mut self, from: usize, push: impl FnOnce(&mut Self)) {
         let (positions, lag) = (self.positions, self.lag.clone());
         let recurrent = self.recurrent.take();
-        self.truncate(from);
+        self.truncate_with_device(from);
         push(self);
         assert!(
             self.positions >= positions,

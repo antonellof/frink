@@ -43,7 +43,7 @@ use frink_gguf::ShardedGguf;
 use crate::config::ModelConfig;
 use crate::decoder::{Decoder, FINAL_NORM_TAP};
 use crate::loader::{LoadError, MtpInput};
-use crate::stream_head::{HeadDrafter, StreamHead};
+use crate::stream_head::{ForkHead, HeadDrafter, StreamHead};
 
 /// The families whose MTP graph is held to libllama, and the graph.
 pub const MTP_GRAPHS: &[(&str, &str)] = &[
@@ -154,6 +154,12 @@ impl MtpHead {
 
 /// The target layers an MTP head reads: none, but the final norm.
 const MTP_TAPS: &[usize] = &[FINAL_NORM_TAP];
+
+impl ForkHead for Arc<MtpHead> {
+    fn fork_kv(&self, kv: &mut Vec<KvCache>) -> Vec<KvCache> {
+        self.layer.fork_kv(kv, 1).remove(0)
+    }
+}
 
 impl StreamHead for Arc<MtpHead> {
     type Kv = Vec<KvCache>;

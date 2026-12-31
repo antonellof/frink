@@ -395,12 +395,10 @@ fn against_the_host(layout: &Layout) {
             "n_batch {n_batch}: Metal misses the host by {worst}"
         );
         for (l, cache) in kv.iter().enumerate() {
-            let w = cache.k_width();
-            let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
+            let device = cache.device_rows_from();
             for (i, at) in image_rows(layout).into_iter().enumerate() {
-                let image = &k[at.start * w..at.end * w];
                 assert!(
-                    image.iter().all(|&v| v == 0.0),
+                    device.is_some_and(|from| from <= at.start),
                     "n_batch {n_batch}: layer {l}'s rows for image {i} are real on the host, \
                      so the host body served them and not the Metal arms"
                 );

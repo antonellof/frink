@@ -8,7 +8,8 @@ impl Decoder {
     /// Rolls every layer's cache back to `len` positions, the device
     /// mirrors with it: what a rejected speculative block needs.
     ///
-    /// `KvCache::truncate` alone is not enough on Metal. The prefill
+    /// `KvCache::truncate` alone is not enough on Metal, and refuses there
+    /// when it would leave placeholders to be read. The prefill
     /// and verify bodies keep K/V in the sequence's Metal arena and
     /// leave the host rows as placeholders
     /// (`advance_host_kv_after_metal_prefill`), so a host cache shorter
@@ -18,11 +19,15 @@ impl Decoder {
     /// truncation. The CUDA mirror needs nothing: it holds a copy of
     /// complete host rows and re-validates against them
     /// (`frink_cuda::prefill::kv_mirror`).
+    ///
+    /// Rows a decode step left only on the device count: a cut can land
+    /// among them.
     pub fn truncate_kv(&self, kv_caches: &mut [KvCache], len: usize) {
-        for cache in kv_caches.iter_mut() {
-            cache.truncate(len);
-        }
-        self.rewind_device_kv(kv_caches);
+        self.cut_with_device(kv_caches, |kv_caches| {
+            for cache in kv_caches {
+                cache.truncate_with_device(len);
+            }
+        });
     }
 
     /// [`Self::truncate_kv`] for a target with recurrent layers: every
@@ -36,22 +41,28 @@ impl Decoder {
             checkpoints.len(),
             "one checkpoint per layer's cache"
         );
-        for (cache, cp) in kv_caches.iter_mut().zip(checkpoints) {
-            cache.restore(cp);
-        }
-        self.rewind_device_kv(kv_caches);
+        self.cut_with_device(kv_caches, |kv_caches| {
+            for (cache, cp) in kv_caches.iter_mut().zip(checkpoints) {
+                cache.restore_with_device(cp);
+            }
+        });
     }
 
-    /// Shortens the device mirrors to the host caches' rows.
-    #[cfg_attr(not(feature = "metal"), allow(unused_variables))]
-    fn rewind_device_kv(&self, kv_caches: &mut [KvCache]) {
+    /// Runs `cut` on the host caches, then shortens the device mirrors to
+    /// their rows.
+    fn cut_with_device(&self, kv_caches: &mut [KvCache], cut: impl FnOnce(&mut [KvCache])) {
+        #[cfg(not(feature = "metal"))]
+        cut(kv_caches);
         #[cfg(feature = "metal")]
         {
             Self::with_metal_arena(kv_caches, |kv_caches, arena| {
+                Self::count_device_rows(arena, kv_caches, |_, _| true);
+                cut(kv_caches);
                 for (mkv, cache) in arena.iter_mut().flatten().zip(kv_caches.iter()) {
                     // ROWS: the arena holds rows, and a rollback only
                     // ever shortens them.
                     mkv.seq_len = mkv.seq_len.min(cache.rows());
+                    mkv.host_rows_real = mkv.host_rows_real.min(mkv.seq_len);
                 }
             });
             self.rewind_metal_hybrid(kv_caches);
