@@ -38,6 +38,9 @@ pub(crate) enum Feed<'a> {
     GemmHalf(&'a Buf),
     /// `mul_mm_id` over f32 activations, rounded in the tile.
     GemmF32(&'a Buf),
+    /// The GEMM of a matrix a head ([`crate::by_head::gemm_fn`]), over f32
+    /// activations.
+    GemmByHead(&'a Buf),
     /// `mul_mv_id`, f32 throughout.
     PerSlot(&'a Buf),
 }
@@ -188,11 +191,15 @@ pub(crate) fn encode_id_product(
             .ok_or(MetalError::NoMoeIdKernel(kind))
     };
     let encoded = match feed {
-        Feed::GemmHalf(x) | Feed::GemmF32(x) => {
+        Feed::GemmHalf(x) | Feed::GemmF32(x) | Feed::GemmByHead(x) => {
             let (encode, name) = match feed {
                 Feed::GemmHalf(_) => (
                     encode_mul_mm_id_f16 as crate::gpu::EncodeMulMmId,
                     gemm(mul_mm_id_f16_meta(kind))?,
+                ),
+                Feed::GemmByHead(_) => (
+                    encode_mul_mm_id as _,
+                    crate::by_head::gemm_fn(kind).ok_or(MetalError::NoMoeIdKernel(kind))?,
                 ),
                 _ => (encode_mul_mm_id as _, gemm(mul_mm_id_meta(kind))?),
             };

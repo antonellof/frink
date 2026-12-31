@@ -1,7 +1,8 @@
 //! Several residual streams (`frink_models::mla_dsa::streams`), by how they
 //! are mixed: by a point of a chart (`raon1-mini.cpp`), whose gates are made
-//! here, or by a softmax and Sinkhorn steps (`xing4-0.cpp`), whose gates are
-//! `crate::streams`'. So are the reduction and the write of both.
+//! here, by a softmax and Sinkhorn steps (`xing4-0.cpp`), or not at all
+//! (`hy-v4.cpp`). The gates of the last two are `crate::streams`', and so are
+//! the reduction and the write of all.
 
 use std::sync::Arc;
 
@@ -16,8 +17,8 @@ use crate::gdn_prefill::{cols_of, encode_gemm};
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
 use crate::scratch_pool::Scratch;
 use crate::streams::{
-    self, encode_reduce, encode_site_reduce, encode_write, HcForm, StreamBufs, MIX, MOST_STREAMS,
-    STREAMS,
+    self, encode_head_reduce, encode_reduce, encode_site_reduce, encode_write, HcForm, StreamBufs,
+    MIX, MOST_STREAMS, STREAMS,
 };
 
 /// `hc_{attn,ffn}_{fn,base,scale}`, whose products are `SCALES` kinds of
@@ -26,7 +27,7 @@ pub struct StreamSite<'a, const SCALES: usize> {
     pub fun: MulMmSgLaunch<'a>,
     pub base: &'a Arc<[f32]>,
     /// The scales of the pre gates, the post gates and the mix, and on a
-    /// chart the share of the mix before its sigmoid.
+    /// chart the share of the mix before its sigmoid: as many as there are.
     pub scale: [f32; SCALES],
 }
 
@@ -60,8 +61,23 @@ pub struct SinkhornMetal<'a> {
     pub ones: &'a Arc<[f32]>,
 }
 
+/// Streams that never mix.
+pub struct ApartMetal<'a> {
+    pub count: usize,
+    /// `hyper_connection.{epsilon,magnitude}`.
+    pub eps: f32,
+    pub magnitude: f32,
+    pub rms_eps: f32,
+    pub sites: Sites<'a, 2>,
+    /// `output_hc_{fn,base,scale}`.
+    pub head: StreamSite<'a, 1>,
+    /// `[count * n_embd]` ones, as [`SinkhornMetal::ones`].
+    pub ones: &'a Arc<[f32]>,
+}
+
 pub enum StreamsMetal<'a> {
     Chart(ChartMetal<'a>),
+    Apart(ApartMetal<'a>),
     Sinkhorn(SinkhornMetal<'a>),
 }
 
@@ -69,8 +85,8 @@ pub enum StreamsMetal<'a> {
 mod slot {
     /// `[n][count][d]`.
     pub const STREAMS: usize = 0;
-    /// A site's products, `[n][selectors]`, and `[n][(2 + count) * count]`
-    /// the gates they give, which the next answer goes back by.
+    /// A site's products, `[n][selectors]`, and the gates they give,
+    /// `[pre | post | mix]`, which the next answer goes back by.
     pub const PICKED: usize = 1;
     pub const GATES: usize = 2;
     /// `1 / count`, once a stream.
@@ -83,6 +99,7 @@ impl StreamsMetal<'_> {
     fn count(&self) -> usize {
         match self {
             Self::Chart(c) => c.count,
+            Self::Apart(a) => a.count,
             Self::Sinkhorn(_) => STREAMS,
         }
     }
@@ -90,12 +107,16 @@ impl StreamsMetal<'_> {
     fn selectors(&self) -> usize {
         match self {
             Self::Chart(c) => 2 * c.count + (c.count - 1) * (c.count - 1),
+            Self::Apart(a) => 2 * a.count,
             Self::Sinkhorn(_) => MIX,
         }
     }
 
     fn gates(&self) -> usize {
-        (2 + self.count()) * self.count()
+        match self {
+            Self::Chart(_) | Self::Sinkhorn(_) => (2 + self.count()) * self.count(),
+            Self::Apart(a) => 2 * a.count,
+        }
     }
 
     pub(super) fn fits(&self, d: usize, n_layer: usize) -> bool {
@@ -108,6 +129,12 @@ impl StreamsMetal<'_> {
                 c.helmert.len() == c.count * (c.count - 1)
                     && c.sites.len() == n_layer
                     && c.sites.iter().flatten().all(|s| s.fits(width, selectors))
+            }
+            Self::Apart(a) => {
+                a.ones.len() == width
+                    && a.sites.len() == n_layer
+                    && a.sites.iter().flatten().all(|s| s.fits(width, selectors))
+                    && a.head.fits(width, a.count)
             }
             Self::Sinkhorn(k) => {
                 k.ones.len() == width
@@ -122,7 +149,7 @@ impl StreamsMetal<'_> {
         let (n, count) = (rows.len() / d, self.count());
         let normed = match self {
             Self::Chart(_) => 1,
-            Self::Sinkhorn(_) => n * count * d,
+            Self::Apart(_) | Self::Sinkhorn(_) => n * count * d,
         };
         let lens = [
             n * count * d,
@@ -155,9 +182,15 @@ impl StreamsMetal<'_> {
         let c = match self {
             Self::Chart(c) => c,
             Self::Sinkhorn(k) => {
-                let (site, bufs) = (&k.sites[il][at], k.bufs(sc, out));
+                let site = &k.sites[il][at];
                 let of = (&site.fun, site.base, site.scale);
-                return encode_site_reduce(enc, dev, k.shared(d), of, bufs, n);
+                return encode_site_reduce(enc, dev, k.shared(d), of, bufs(sc, out), n);
+            }
+            Self::Apart(a) => {
+                let site = &a.sites[il][at];
+                let [pre, post] = site.scale;
+                let of = (&site.fun, site.base, [pre, post, 0.0]);
+                return encode_site_reduce(enc, dev, a.shared(d), of, bufs(sc, out), n);
             }
         };
         let site = &c.sites[il][at];
@@ -191,22 +224,37 @@ impl StreamsMetal<'_> {
         (n, d): (usize, usize),
     ) -> Result<(), MetalError> {
         let [streams, gates] = [slot::STREAMS, slot::GATES].map(|i| At::of(sc.buf(i)));
-        encode_write(enc, dev, streams, out, gates, n, (self.count(), d))
+        let shape = (self.count(), d);
+        encode_write(enc, dev, streams, out, gates, n, shape, self.gates())
     }
 
-    /// The mean of token `row`'s streams into `out`.
+    /// What the output's norm reads of token `row` into `out`: the mean of
+    /// its streams, or a sum by weights of its own.
     pub(super) fn encode_end(
         &self,
         enc: &Enc,
         dev: &Dev,
         sc: &Scratch,
         row: usize,
-        out: At<'_>,
+        out: &Buffer,
         d: usize,
     ) -> Result<(), MetalError> {
+        if let Self::Apart(a) = self {
+            let head = (&a.head.fun, a.head.base, a.head.scale[0]);
+            return encode_head_reduce(enc, dev, a.shared(d), head, bufs(sc, out), row);
+        }
         let streams = At::row(sc.buf(slot::STREAMS), row, self.count() * d);
         let mean = At::of(sc.buf(slot::MEAN));
-        encode_reduce(enc, dev, streams, mean, out, 1, (self.count(), d), 0)
+        encode_reduce(
+            enc,
+            dev,
+            streams,
+            mean,
+            At::of(out),
+            1,
+            (self.count(), d),
+            0,
+        )
     }
 }
 
@@ -221,15 +269,31 @@ impl SinkhornMetal<'_> {
             ones: self.ones,
         }
     }
+}
 
-    fn bufs<'b>(&self, sc: &'b Scratch, reduced: &'b Buffer) -> StreamBufs<'b> {
-        StreamBufs {
-            streams: sc.buf(slot::STREAMS),
-            normed: sc.buf(slot::NORMED),
-            mixes: sc.buf(slot::PICKED),
-            gates: sc.buf(slot::GATES),
-            reduced,
+impl ApartMetal<'_> {
+    fn shared(&self, n_embd: usize) -> streams::Streams<'_> {
+        streams::Streams {
+            form: HcForm::Apart {
+                count: self.count,
+                magnitude: self.magnitude,
+            },
+            n_embd,
+            rms_eps: self.rms_eps,
+            sinkhorn_iters: 0,
+            hc_eps: self.eps,
+            ones: self.ones,
         }
+    }
+}
+
+fn bufs<'b>(sc: &'b Scratch, reduced: &'b Buffer) -> StreamBufs<'b> {
+    StreamBufs {
+        streams: sc.buf(slot::STREAMS),
+        normed: sc.buf(slot::NORMED),
+        mixes: sc.buf(slot::PICKED),
+        gates: sc.buf(slot::GATES),
+        reduced,
     }
 }
 
@@ -434,6 +498,53 @@ mod tests {
                 5e-6,
                 &format!("{hc} streams"),
             );
+        }
+    }
+
+    /// `frink_models::mla_dsa::streams::Apart`: the gates of any number of
+    /// streams, and a write that takes nothing from another stream.
+    #[test]
+    #[ignore = "needs Metal"]
+    fn streams_that_never_mix_are_the_hosts() {
+        let (n, d, eps, magnitude) = (3, 20, 0.05, 1.7);
+        for hc in [1, 3, 5, 8] {
+            let stride = 2 * hc;
+            let picked = noise(n * stride, 1, 3.0);
+            let base = noise(stride, 2, 1.0);
+            let (x, answer) = (noise(n * hc * d, 3, 2.0), noise(n * d, 4, 2.0));
+            let scale = [1.3, 0.8];
+            let mut gates = Vec::new();
+            for (i, m) in picked.iter().enumerate() {
+                let at = i % stride;
+                let open = sigmoid(m * scale[at / hc] + base[at]);
+                gates.push(open * if at < hc { 1.0 } else { magnitude } + eps);
+            }
+            let mut want = x.clone();
+            for (i, v) in want.iter_mut().enumerate() {
+                let (t, stream, e) = (i / (hc * d), i / d % hc, i % d);
+                *v += answer[t * d + e] * gates[t * stride + hc + stream];
+            }
+            let mut got = Vec::new();
+            run(|enc, dev| {
+                let [x, m, b, a] = [&x, &picked, &base, &answer].map(|v| buf(dev, v));
+                let g = buf(dev, &vec![9.0; n * stride]);
+                let params = streams::GateParams {
+                    form: HcForm::Apart {
+                        count: hc,
+                        magnitude,
+                    },
+                    iters: 0,
+                    eps,
+                    scale: [scale[0], scale[1], 0.0],
+                };
+                let [xa, ma, ba, aa, ga] = [&x, &m, &b, &a, &g].map(|b| At::of(b));
+                streams::encode_gates(enc, dev, ma, ba, ga, n, stride, params).unwrap();
+                encode_write(enc, dev, xa, aa, ga, n, (hc, d), stride).unwrap();
+                got = vec![g, x];
+            });
+            let what = format!("{hc} streams");
+            close(&read(&got[0], gates.len()), &gates, 2e-6, &what);
+            close(&read(&got[1], want.len()), &want, 2e-6, &what);
         }
     }
 }

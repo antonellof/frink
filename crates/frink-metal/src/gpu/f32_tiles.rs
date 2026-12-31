@@ -51,6 +51,7 @@ fn widened(src: &str) -> String {
         .replace("shmem + 4096", "shmem + 8192")
         // `matmul2d`'s relaxed precision, which rounds inside the unit.
         .replace("false, true, true,", "false, true, false,")
+        .replace("false, true, RELAXED,", "false, true, false,")
         .replace(HALF, "half")
 }
 
@@ -74,7 +75,9 @@ mod tests {
     #[test]
     fn the_tensor_arm_loses_its_relaxed_precision() {
         let shipped = crate::tensor_mm::TENSOR_IMPL_MSL;
-        assert_eq!(shipped.matches("false, true, true,").count(), 1);
-        assert!(!widened(shipped).contains("false, true, true,"));
+        for relaxed in ["false, true, true,", "false, true, RELAXED,"] {
+            assert_eq!(shipped.matches(relaxed).count(), 1);
+            assert!(!widened(shipped).contains(relaxed));
+        }
     }
 }

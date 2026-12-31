@@ -69,6 +69,7 @@ pub mod hrm_text;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
 pub mod hy_v3;
+pub mod hy_v4;
 pub mod inkling2;
 pub mod inkling2_loop;
 pub mod internlm2;

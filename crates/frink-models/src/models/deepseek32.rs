@@ -14,7 +14,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
-use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers};
+use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Turned};
 use crate::mla_dsa::Pairing;
 use crate::mla_yarn::YarnLogMul;
 
@@ -27,8 +27,10 @@ pub const DEEPSEEK32: Family = Family {
     source: "deepseek32.cpp",
     index: Some(IndexKind {
         pairs: Pairing::Neox,
+        turned: Turned::First,
         eps: KeyEps::Fixed(1e-6),
         hadamard: true,
+        optional: false,
     }),
     rotates: true,
     weights_normed: false,

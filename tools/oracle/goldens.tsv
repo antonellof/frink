@@ -756,3 +756,22 @@ fixtures/decode_steps/xing4_0_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TE
 fixtures/decode_steps/xing4_0_tied_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/xing4_0_tied_tiny.gguf 39 45 33 7 5 10 34 40 13 32 13 42 4 34 43 5 20 20 8 43
 fixtures/decode_steps/xing4_0_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/xing4_0_q8_tiny.gguf 16 13 16 26 25 6
 fixtures/decode_steps/xing4_0_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/xing4_0_q8_tiny.gguf 16 13 16 26 25 6
+# Hy4. Every layer ran on MTL0 in the Metal rows (libllama's log, GGML_SCHED_DEBUG=2).
+fixtures/decode_steps/hy_v4.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v4_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/hy_v4_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v4_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/hy_v4_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v4_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/hy_v4_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_full.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_full_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v4_full_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/hy_v4_full_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_full_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_full_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v4_full_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/hy_v4_full_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_full_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_full_tiny.gguf @GRAPH
+fixtures/decode_steps/hy_v4_full_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/hy_v4_full_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_tiny.gguf 28 26 45 12 21 17 11 37 16 26 22 9 22 3 24 35 21 25 8 21
+fixtures/decode_steps/hy_v4_full_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_full_tiny.gguf 28 26 45 12 21 17 11 37 16 26 22 9 22 3 24 35 21 25 8 21
+fixtures/decode_steps/hy_v4_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_tiny.gguf 28 26 45 12 21 17 11 37 16 26 22 9 22 3 24 35 21 25 8 21
+fixtures/decode_steps/hy_v4_full_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_full_tiny.gguf 28 26 45 12 21 17 11 37 16 26 22 9 22 3 24 35 21 25 8 21
+fixtures/decode_steps/hy_v4_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_q8_tiny.gguf 27 43 25 6 28 33
+fixtures/decode_steps/hy_v4_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_q8_tiny.gguf 27 43 25 6 28 33

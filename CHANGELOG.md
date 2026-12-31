@@ -24,6 +24,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
   residual streams. Held to libllama on synthetic files; no real checkpoint has been run.
   Drafting with the MTP block of its own file is not there yet (#1159).
+- Hy4 (`hy_v4`) runs, on the CPU and whole on Metal: latent attention with an indexer and
+  attention sinks, on residual streams that never mix. Held to libllama on synthetic files;
+  no real checkpoint has been run (#1159).
 
 ### Fixed
 
@@ -45,6 +48,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   BF16 matrix multiplied on the host gives each token the answer it has alone, as
   ggml-metal's kernels do (#1184). From 4 tokens on it was summed in another order, that
   of ggml's CPU. Only the last bits move, in every architecture with such matrices.
+- On Metal with tensor units (M5) the matrices a head has to itself (`attn_k_b`, `attn_v_b`,
+  DeepSeek-V4's `attn_output_a`) multiply in batches of 9 tokens or more as ggml-metal's
+  plain product does: activations in f32, relaxed precision. Frink rounded the activations
+  to half, as for routed experts. This moves the logits of a prompt in the models with
+  latent attention, by up to 1.4e-1 on a small file (#1159). Other GPUs change only for
+  MXFP4 and NVFP4 matrices, whose tiles are half there.
 - `frink parity` names the assert or the load error of a reference that fails, where it
   printed the last line of a backtrace (#1181).
 - `frink parity` says which side answered NaN or infinity, and at which position, where it

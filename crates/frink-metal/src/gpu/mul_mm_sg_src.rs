@@ -204,7 +204,9 @@ static inline void mul_mm_sg_impl(
 // scattered dst rows (MoE prefill). One threadgroup per (work tile, 64
 // rows), the tile read from `tpe` by `mm_id_tile`; `ids[im*ids_stride +
 // j]` encodes `token*top_k + slot` for output layout `dst[id*rows + r]`.
-template<typename DQ, typename S = half, typename T1>
+// `SB` and `RELAXED` are the tensor arm's: here a matrix a head is
+// multiplied as an expert is.
+template<typename DQ, typename S = half, typename SB = S, bool RELAXED = false, typename T1>
 static inline void mul_mm_id_impl(
     device const uchar* src0,
     device const T1* src1,

@@ -125,6 +125,13 @@ const KINDS: [Kind; 14] = [
     kind("ptq1_0_mul_mm_sg", "PTQ1_0", "PTQ1_0Dequant"),
 ];
 
+/// The GEMM entry point of a matrix of kind `name`.
+pub(crate) fn gemm_of(name: &str) -> Option<&'static str> {
+    let mut own = KINDS.iter().filter(|k| k.name == name).map(|k| k.gemm);
+    own.next()
+        .or_else(|| crate::gen_kinds::by_name(name).map(|k| k.mm_sg))
+}
+
 /// The kind whose GEMM entry point is `gemm`.
 fn by_gemm(gemm: &str) -> Option<Kind> {
     KINDS.iter().copied().find(|k| k.gemm == gemm).or_else(|| {

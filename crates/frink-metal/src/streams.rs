@@ -1,6 +1,6 @@
-//! The four hyper-connected residual streams of DeepSeek-V4 and
-//! GLM-5.3-Flash: reduced to one row and normed in front of a sublayer,
-//! and mixed again with its answer.
+//! The hyper-connected residual streams of DeepSeek-V4, GLM-5.3-Flash and
+//! `crate::mla_dsa`: reduced to one row and normed in front of a sublayer,
+//! and mixed again with its answer, or in Hy4 given it and nothing else.
 //!
 //! | kernel      | upstream (at the pin, `447c7e64`)                          |
 //! |-------------|------------------------------------------------------------|
@@ -20,8 +20,8 @@ use crate::bind::{bind, elementwise, f, u, At, Dev, Enc};
 use crate::gdn_prefill::{cols_of, encode_gemm};
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
 
-/// Residual streams, and what a site's product gives a token: the pre
-/// gates, the post gates and the mix.
+/// Residual streams where they mix, and what a site's product then gives a
+/// token: the pre gates, the post gates and the mix.
 pub(crate) const STREAMS: usize = 4;
 pub(crate) const MIX: usize = (2 + STREAMS) * STREAMS;
 
@@ -30,7 +30,9 @@ const STREAMS_SRC: &str = r#"
 using namespace metal;
 
 constant uint HC = 4u;
-constant uint MIX = 24u;
+// `HcForm`.
+constant uint XING = 1u;
+constant uint APART = 2u;
 
 static inline float hc_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
@@ -39,9 +41,11 @@ static inline float hc_sigmoid(float x) {
 // `out[t]` is `[pre | post | comb]`, `comb` at `dst + HC * src`: a softmax
 // over the destinations of each source, then Sinkhorn, one column
 // normalisation (over the sources of a destination) and `iters - 1` times
-// rows and columns again. A `stride` of `HC` is a site with pre gates alone.
-// `xing` leaves a pre gate without the epsilon and takes the products of the
+// rows and columns again. A `stride` of `hc` is a site with pre gates alone.
+// `XING` leaves a pre gate without the epsilon and takes the products of the
 // mix as given destination by destination: `comb` is turned over at the end.
+// `APART` has any number `hc` of streams and no `comb`, and adds the epsilon
+// to a post gate too. The others have four.
 kernel void hc_gates(
     device const float* mixes [[buffer(0)]],
     device const float* base [[buffer(1)]],
@@ -53,19 +57,23 @@ kernel void hc_gates(
     constant float& post_scale [[buffer(7)]],
     constant float& comb_scale [[buffer(8)]],
     constant uint& stride [[buffer(9)]],
-    constant uint& xing [[buffer(10)]],
+    constant uint& form [[buffer(10)]],
+    constant uint& hc [[buffer(11)]],
+    constant float& magnitude [[buffer(12)]],
     uint t [[thread_position_in_grid]]
 ) {
     if (t >= n) return;
     device const float* m = mixes + (size_t)t * stride;
     device float* o = out + (size_t)t * stride;
-    for (uint i = 0u; i < HC; ++i) {
-        o[i] = hc_sigmoid(m[i] * pre_scale + base[i]) + (xing != 0u ? 0.0f : eps);
+    for (uint i = 0u; i < hc; ++i) {
+        o[i] = hc_sigmoid(m[i] * pre_scale + base[i]) + (form == XING ? 0.0f : eps);
     }
-    if (stride < MIX) return;
-    for (uint i = 0u; i < HC; ++i) {
-        o[HC + i] = hc_sigmoid(m[HC + i] * post_scale + base[HC + i]) * 2.0f;
+    if (stride == hc) return;
+    for (uint i = 0u; i < hc; ++i) {
+        const float open = hc_sigmoid(m[hc + i] * post_scale + base[hc + i]);
+        o[hc + i] = open * magnitude + (form == APART ? eps : 0.0f);
     }
+    if (form == APART) return;
     // A source's row, its destinations in the vector.
     float4 comb[4];
     for (uint src = 0u; src < HC; ++src) {
@@ -90,7 +98,7 @@ kernel void hc_gates(
     }
     for (uint src = 0u; src < HC; ++src) {
         for (uint dst = 0u; dst < HC; ++dst) {
-            o[(2u + src) * HC + dst] = xing != 0u ? comb[dst][src] : comb[src][dst];
+            o[(2u + src) * HC + dst] = form == XING ? comb[dst][src] : comb[src][dst];
         }
     }
 }
@@ -120,6 +128,7 @@ kernel void hc_reduce(
 
 // Stream `dst` becomes `out * post[dst]` plus every stream `src` times
 // `comb[dst + hc * src]`, `hc` 8 at most. A thread owns one element of all.
+// With `stride` `2 * hc` there is no `comb`, and a stream keeps what it has.
 kernel void hc_write(
     device float* x [[buffer(0)]],
     device const float* out [[buffer(1)]],
@@ -127,12 +136,17 @@ kernel void hc_write(
     constant uint& n [[buffer(3)]],
     constant uint& d [[buffer(4)]],
     constant uint& hc [[buffer(5)]],
+    constant uint& stride [[buffer(6)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= n * d) return;
     const uint t = i / d;
-    device const float* g = gates + (size_t)t * (2u + hc) * hc;
+    device const float* g = gates + (size_t)t * stride;
     device float* s = x + (size_t)t * hc * d + i % d;
+    if (stride == 2u * hc) {
+        for (uint k = 0u; k < hc; ++k) s[k * d] += out[i] * g[hc + k];
+        return;
+    }
     float was[8];
     for (uint k = 0u; k < hc; ++k) {
         was[k] = s[k * d];
@@ -183,7 +197,7 @@ pub(crate) struct Streams<'a> {
     /// `hyper_connection.{sinkhorn_iterations,epsilon}`.
     pub sinkhorn_iters: usize,
     pub hc_eps: f32,
-    /// `[4 * n_embd]` ones: the streams' norm has no weight.
+    /// `[streams * n_embd]` ones: the streams' norm has no weight.
     pub ones: &'a Arc<[f32]>,
 }
 
@@ -192,10 +206,10 @@ type Buffer = ProtocolObject<dyn MTLBuffer>;
 /// A batch's streams and what a site writes on the way.
 #[derive(Clone, Copy)]
 pub(crate) struct StreamBufs<'b> {
-    /// `[n][4][n_embd]`: the residual streams, and those normed.
+    /// `[n][streams][n_embd]`: the residual streams, and those normed.
     pub streams: &'b Buffer,
     pub normed: &'b Buffer,
-    /// `[n][24]`: a site's products, and the gates they give.
+    /// `[n][selectors]`: a site's products, and the gates they give.
     pub mixes: &'b Buffer,
     pub gates: &'b Buffer,
     /// The streams reduced to one, before the sublayer's norm.
@@ -241,7 +255,7 @@ pub(crate) fn encode_site_reduce(
     b: StreamBufs<'_>,
     n: usize,
 ) -> Result<(), MetalError> {
-    let d = p.n_embd;
+    let (d, count, selectors) = (p.n_embd, p.form.count(), p.form.selectors());
     let ones = resident_f32_shared(dev, p.ones)?;
     let base = resident_f32_shared(dev, base)?;
     crate::norm::encode_rms_norm_batch(
@@ -250,7 +264,7 @@ pub(crate) fn encode_site_reduce(
         b.streams,
         &ones.buffer,
         b.normed,
-        (STREAMS * d) as u32,
+        (count * d) as u32,
         n as u32,
         p.rms_eps,
     )?;
@@ -262,9 +276,57 @@ pub(crate) fn encode_site_reduce(
         scale,
     };
     let (base, gates) = (At::of(&base.buffer), At::of(b.gates));
-    encode_gates(encoder, dev, At::of(b.mixes), base, gates, n, MIX, params)?;
+    encode_gates(
+        encoder,
+        dev,
+        At::of(b.mixes),
+        base,
+        gates,
+        n,
+        selectors,
+        params,
+    )?;
     let (from, to) = (At::of(b.streams), At::of(b.reduced));
-    encode_reduce(encoder, dev, from, gates, to, n, (STREAMS, d), MIX)
+    encode_reduce(encoder, dev, from, gates, to, n, (count, d), selectors)
+}
+
+/// `build_hc_head`: token `row`'s streams reduced to `b.reduced` by
+/// `(output_hc_fn, output_hc_base, output_hc_scale)`, which has pre gates
+/// alone.
+pub(crate) fn encode_head_reduce(
+    encoder: &Enc,
+    dev: &Dev,
+    p: Streams<'_>,
+    (fun, base, scale): (&MulMmSgLaunch<'_>, &Arc<[f32]>, f32),
+    b: StreamBufs<'_>,
+    row: usize,
+) -> Result<(), MetalError> {
+    let (d, count) = (p.n_embd, p.form.count());
+    let ones = resident_f32_shared(dev, p.ones)?;
+    let base = resident_f32_shared(dev, base)?;
+    let streams = At::row(b.streams, row, count * d);
+    crate::norm::encode_rms_norm_at(
+        encoder,
+        dev,
+        streams.buf,
+        streams.off,
+        &ones.buffer,
+        b.normed,
+        0,
+        (count * d) as u32,
+        p.rms_eps,
+    )?;
+    encode_gemm(encoder, dev, fun, b.normed, b.mixes, 1)?;
+    let params = GateParams {
+        form: p.form,
+        iters: 0,
+        eps: p.hc_eps,
+        scale: [scale; 3],
+    };
+    let (base, gates) = (At::of(&base.buffer), At::of(b.gates));
+    encode_gates(encoder, dev, At::of(b.mixes), base, gates, 1, count, params)?;
+    let to = At::of(b.reduced);
+    encode_reduce(encoder, dev, streams, gates, to, 1, (count, d), count)
 }
 
 /// The sublayer's answer in `out` given to the streams.
@@ -278,14 +340,60 @@ pub(crate) fn encode_site_write(
 ) -> Result<(), MetalError> {
     let encoder = enc.span("hc_write")?;
     let (x, gates) = (At::of(b.streams), At::of(b.gates));
-    encode_write(encoder, dev, x, At::of(out), gates, n, (STREAMS, n_embd))
+    encode_write(
+        encoder,
+        dev,
+        x,
+        At::of(out),
+        gates,
+        n,
+        (STREAMS, n_embd),
+        MIX,
+    )
 }
 
-/// `frink_models::models::deepseek4::hc::HcForm`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `frink_models::models::deepseek4::hc::HcForm`, and beside its two forms
+/// of four streams that mix the streams of
+/// `frink_models::mla_dsa::streams::Apart`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum HcForm {
     DeepSeek,
     Xing,
+    Apart { count: usize, magnitude: f32 },
+}
+
+impl HcForm {
+    pub(crate) fn count(self) -> usize {
+        match self {
+            Self::DeepSeek | Self::Xing => STREAMS,
+            Self::Apart { count, .. } => count,
+        }
+    }
+
+    /// The gates of a token at a site.
+    pub(crate) fn selectors(self) -> usize {
+        match self {
+            Self::DeepSeek | Self::Xing => MIX,
+            Self::Apart { count, .. } => 2 * count,
+        }
+    }
+
+    /// What a post gate's sigmoid is multiplied by.
+    fn magnitude(self) -> f32 {
+        match self {
+            Self::DeepSeek | Self::Xing => 2.0,
+            Self::Apart { magnitude, .. } => magnitude,
+        }
+    }
+
+    /// The kernel's name for it.
+    fn id(self) -> usize {
+        match self {
+            Self::DeepSeek => 0,
+            Self::Xing => 1,
+            Self::Apart { .. } => 2,
+        }
+    }
 }
 
 /// How a site's products become gates (`HcParams`, `hc_*_scale`).
@@ -294,12 +402,13 @@ pub(crate) struct GateParams {
     pub form: HcForm,
     pub iters: usize,
     pub eps: f32,
-    /// Of the pre gates, the post gates and the mix.
+    /// Of the pre gates, the post gates and the mix, where there is one.
     pub scale: [f32; 3],
 }
 
-/// `[n][MIX]` products into `[n][MIX]` gates, `base` `[MIX]`; or with
-/// `stride` [`STREAMS`] in place of [`MIX`], the pre gates alone.
+/// `[n][stride]` products into as many gates, `base` `[stride]`: with
+/// [`HcForm::selectors`] for a `stride` all of a site's, and with
+/// [`HcForm::count`] the pre gates alone.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_gates(
     enc: &Enc,
@@ -313,8 +422,11 @@ pub(crate) fn encode_gates(
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "hc_gates")?;
     let [pre, post, comb] = p.scale.map(f);
-    let xing = u(usize::from(p.form == HcForm::Xing));
-    let consts = [u(n), u(p.iters), f(p.eps), pre, post, comb, u(stride), xing];
+    let (form, hc) = (u(p.form.id()), u(p.form.count()));
+    let shape = [u(n), u(p.iters), f(p.eps)];
+    let magnitude = f(p.form.magnitude());
+    let consts = [pre, post, comb, u(stride), form, hc, magnitude];
+    let consts = [&shape[..], &consts[..]].concat();
     bind(enc, &[mixes, base, out], &consts);
     elementwise(enc, n);
     Ok(())
@@ -342,7 +454,9 @@ pub(crate) fn encode_reduce(
 /// The most streams [`encode_write`] mixes.
 pub(crate) const MOST_STREAMS: usize = 8;
 
-/// `gates` are `[pre | post | comb]` a token, `(2 + count) * count` floats.
+/// `gates` are `[pre | post | comb]` a token, `stride` floats: `comb` is
+/// `count * count` of them, or none.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_write(
     enc: &Enc,
     dev: &Dev,
@@ -351,12 +465,13 @@ pub(crate) fn encode_write(
     gates: At<'_>,
     n: usize,
     (count, d): (usize, usize),
+    stride: usize,
 ) -> Result<(), MetalError> {
     if count > MOST_STREAMS {
         return Err(MetalError::Unsupported("more than 8 residual streams"));
     }
     pipe(enc, dev, "hc_write")?;
-    bind(enc, &[x, out, gates], &[u(n), u(d), u(count)]);
+    bind(enc, &[x, out, gates], &[u(n), u(d), u(count), u(stride)]);
     elementwise(enc, n * d);
     Ok(())
 }

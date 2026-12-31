@@ -1,8 +1,8 @@
 //! Several residual streams: what a block reads is a weighted sum of them,
 //! and its answer goes back to each by a weight of its own, over streams
-//! mixed with each other. The mix is what sets the kinds apart
-//! ([`Streams`]); the reduction and the write are DeepSeek-V4's
-//! ([`crate::models::deepseek4::hc`]) in all of them.
+//! mixed with each other, or left as they are. The mix is what sets the kinds
+//! apart ([`Streams`]); the reduction and the write are DeepSeek-V4's
+//! ([`crate::models::deepseek4::hc`]) in all that have one.
 //!
 //! [`Chart`] is `raon1-mini.cpp`'s: the mix is `chart_base + e / rho`, `e` a
 //! matrix whose rows and columns sum to zero, given in the basis of
@@ -17,6 +17,10 @@
 //! side and adds no epsilon after the softmax. This is the first (ADR 0009).
 //! No flag selects the other: `resolve_fused_ops` (`llama-context.cpp:828`)
 //! does, when the op would run on another device than its layer.
+//!
+//! [`Apart`] is `hy-v4.cpp`'s: a stream keeps what it has and takes a share
+//! of each answer, nothing else. The streams meet in what a block reads, and
+//! at the end in a sum by learned weights where the others take the mean.
 
 use std::sync::Arc;
 
@@ -26,7 +30,9 @@ use frink_gguf::ShardedGguf;
 
 use crate::loader::LoadError;
 use crate::models::deepseek4::graph::mul_mat;
-use crate::models::deepseek4::hc::{mean, redistribute, reduce, sigmoid, HcGates, HC_MULT};
+use crate::models::deepseek4::hc::{
+    collapse, mean, mixes, redistribute, reduce, sigmoid, HcGates, HcHead, HC_MULT,
+};
 use crate::models::deepseek4::load::Reader;
 
 pub use crate::models::deepseek4::hc::{HcForm, HcParams, HcSite};
@@ -34,7 +40,8 @@ pub use crate::models::deepseek4::hc::{HcForm, HcParams, HcSite};
 /// `hyper_connection.*`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StreamDims {
-    Chart(ChartDims),
+    Chart(GateDims),
+    Apart(GateDims),
     /// Four streams.
     Sinkhorn {
         iters: usize,
@@ -44,19 +51,17 @@ pub enum StreamDims {
 
 /// `hyper_connection.{count,epsilon,magnitude}`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChartDims {
+pub struct GateDims {
     pub count: usize,
     pub eps: f32,
-    /// The largest weight an answer goes back by.
+    /// What the sigmoid of an answer's weight is multiplied by.
     pub magnitude: f32,
 }
 
-impl ChartDims {
-    /// What a site's matrix makes of a token: the pre gates, the post gates
-    /// and the mix in the Helmert basis.
-    pub fn selectors(&self) -> usize {
-        2 * self.count + (self.count - 1) * (self.count - 1)
-    }
+/// What a [`Chart`] site's matrix makes of a token: the pre gates, the post
+/// gates and the mix in the Helmert basis.
+fn chart_selectors(count: usize) -> usize {
+    2 * count + (count - 1) * (count - 1)
 }
 
 /// `hc_{attn,ffn}_{fn,base,scale}` of a [`Chart`].
@@ -70,7 +75,7 @@ pub struct ChartSite {
 }
 
 pub struct Chart {
-    pub dims: ChartDims,
+    pub dims: GateDims,
     /// Before the attention and before the feed-forward, layer by layer.
     pub sites: Vec<[ChartSite; 2]>,
     /// `[count][count - 1]`.
@@ -83,9 +88,29 @@ pub struct Sinkhorn {
     pub sites: Vec<[HcSite; 2]>,
 }
 
+/// `hc_{attn,ffn}_{fn,base,scale}` of [`Apart`]: the pre gates, then the post
+/// gates.
+pub struct ApartSite {
+    pub fun: WeightMatrix,
+    /// `[2 * count]`.
+    pub base: Arc<[f32]>,
+    /// Of the pre gates and of the post gates.
+    pub scale: [f32; 2],
+}
+
+pub struct Apart {
+    pub dims: GateDims,
+    pub rms_eps: f32,
+    /// As [`Chart::sites`].
+    pub sites: Vec<[ApartSite; 2]>,
+    /// `output_hc_{fn,base,scale}`.
+    pub head: HcHead,
+}
+
 /// A model's residual streams, by how they are mixed.
 pub enum Streams {
     Chart(Chart),
+    Apart(Apart),
     Sinkhorn(Sinkhorn),
 }
 
@@ -93,8 +118,8 @@ pub enum Streams {
 #[derive(Debug, Clone)]
 pub struct Back {
     pub post: Vec<f32>,
-    /// `[dst + count * src]`.
-    pub comb: Vec<f32>,
+    /// `[dst + count * src]`, `None` where no stream takes from another.
+    pub comb: Option<Vec<f32>>,
 }
 
 /// An orthonormal basis of what sums to zero over `n` streams,
@@ -125,7 +150,7 @@ impl Streams {
             StreamDims::Chart(dims) => Self::Chart(Chart {
                 dims,
                 sites: sites(n_layer, |il, of| {
-                    let (r, width) = (Reader::block(file, il), dims.selectors());
+                    let (r, width) = (Reader::block(file, il), chart_selectors(dims.count));
                     let scale = r.vec(&format!("hc_{of}_scale"), &[4])?;
                     Ok(ChartSite {
                         fun: r.mat(&format!("hc_{of}_fn"), &[dims.count * n_embd, width])?,
@@ -135,6 +160,27 @@ impl Streams {
                 })?,
                 helmert: helmert(dims.count).into(),
             }),
+            StreamDims::Apart(dims) => {
+                let (top, count) = (Reader::top(file), dims.count);
+                Self::Apart(Apart {
+                    dims,
+                    rms_eps,
+                    sites: sites(n_layer, |il, of| {
+                        let (r, width) = (Reader::block(file, il), 2 * count);
+                        let scale = r.vec(&format!("hc_{of}_scale"), &[2])?;
+                        Ok(ApartSite {
+                            fun: r.mat(&format!("hc_{of}_fn"), &[count * n_embd, width])?,
+                            base: r.vec(&format!("hc_{of}_base"), &[width])?.into(),
+                            scale: [scale[0], scale[1]],
+                        })
+                    })?,
+                    head: HcHead {
+                        fun: top.mat("output_hc_fn", &[count * n_embd, count])?,
+                        base: top.vec("output_hc_base", &[count])?.into(),
+                        scale: top.vec("output_hc_scale", &[1])?[0],
+                    },
+                })
+            }
             StreamDims::Sinkhorn { iters, eps } => Self::Sinkhorn(Sinkhorn {
                 params: HcParams {
                     form: HcForm::Xing,
@@ -152,6 +198,7 @@ impl Streams {
     pub fn count(&self) -> usize {
         match self {
             Self::Chart(c) => c.dims.count,
+            Self::Apart(a) => a.dims.count,
             Self::Sinkhorn(_) => HC_MULT,
         }
     }
@@ -160,6 +207,10 @@ impl Streams {
         let named = |fun| (fun, "hc_fn");
         match self {
             Self::Chart(c) => c.sites.iter().flatten().map(|s| named(&s.fun)).collect(),
+            Self::Apart(a) => {
+                let sites = a.sites.iter().flatten().map(|s| named(&s.fun));
+                sites.chain([named(&a.head.fun)]).collect()
+            }
             Self::Sinkhorn(k) => k.sites.iter().flatten().map(|s| named(&s.fun)).collect(),
         }
     }
@@ -182,10 +233,11 @@ impl Streams {
         let width = self.count() * d;
         let gates = match self {
             Self::Chart(c) => c.gates(&c.sites[il][at], streams, width),
+            Self::Apart(a) => a.gates(&a.sites[il][at], streams, width),
             Self::Sinkhorn(k) => {
                 let gates = k.sites[il][at].gates(streams, streams.len() / width, k.params);
                 let split = |g: HcGates| {
-                    let (post, comb) = (g.post.to_vec(), g.comb.to_vec());
+                    let (post, comb) = (g.post.to_vec(), Some(g.comb.to_vec()));
                     (g.pre.to_vec(), Back { post, comb })
                 };
                 gates.into_iter().map(split).collect()
@@ -194,7 +246,10 @@ impl Streams {
         let mut out = Vec::with_capacity(streams.len() / self.count());
         let tokens = streams.chunks_exact(width).zip(gates);
         let back = tokens.map(|(token, (pre, back))| {
-            out.extend(reduce(token, &pre));
+            out.extend(match self {
+                Self::Apart(_) => collapse(token, &pre),
+                Self::Chart(_) | Self::Sinkhorn(_) => reduce(token, &pre),
+            });
             back
         });
         let back = back.collect();
@@ -207,14 +262,27 @@ impl Streams {
         let (width, d) = (streams.len() / back.len(), out.len() / back.len());
         let tokens = streams.chunks_exact_mut(width).zip(out.chunks_exact(d));
         for ((token, out), back) in tokens.zip(back) {
-            redistribute(token, out, &back.post, &back.comb);
+            match &back.comb {
+                Some(comb) => redistribute(token, out, &back.post, comb),
+                None => {
+                    for (stream, post) in token.chunks_exact_mut(d).zip(&back.post) {
+                        stream.iter_mut().zip(out).for_each(|(s, x)| *s += x * post);
+                    }
+                }
+            }
         }
     }
 
-    /// What the output's norm reads: the mean of the streams.
+    /// What the output's norm reads: the mean of the streams, or a sum of
+    /// them by weights of its own.
     pub(super) fn end(&self, streams: &[f32], d: usize) -> Vec<f32> {
         let tokens = streams.chunks_exact(self.count() * d);
-        tokens.flat_map(|t| mean(t, self.count())).collect()
+        let one = |t| match self {
+            Self::Apart(a) => a.head.reduce(t, a.rms_eps, a.dims.eps),
+            Self::Chart(c) => mean(t, c.dims.count),
+            Self::Sinkhorn(_) => mean(t, HC_MULT),
+        };
+        tokens.flat_map(one).collect()
     }
 }
 
@@ -227,11 +295,31 @@ fn sites<S>(
     (0..n_layer).map(layer).collect()
 }
 
+impl Apart {
+    /// The gates of every token of `streams`, each `width` floats.
+    fn gates(&self, site: &ApartSite, streams: &[f32], width: usize) -> Vec<(Vec<f32>, Back)> {
+        let GateDims {
+            count,
+            eps,
+            magnitude,
+        } = self.dims;
+        let picked = mixes(&site.fun, streams, streams.len() / width, self.rms_eps);
+        let token = |m: &[f32]| {
+            let open = |i: usize| sigmoid(m[i] * site.scale[i / count] + site.base[i]);
+            let post = (count..2 * count).map(|i| open(i) * magnitude + eps);
+            let (post, comb) = (post.collect(), None);
+            let pre = (0..count).map(|i| open(i) + eps).collect();
+            (pre, Back { post, comb })
+        };
+        picked.chunks_exact(2 * count).map(token).collect()
+    }
+}
+
 impl Chart {
     /// The gates of every token of `streams`, each `width` floats.
     fn gates(&self, site: &ChartSite, streams: &[f32], width: usize) -> Vec<(Vec<f32>, Back)> {
         let picked = mul_mat(&site.fun, streams, streams.len() / width);
-        let selected = picked.chunks_exact(self.dims.selectors());
+        let selected = picked.chunks_exact(chart_selectors(self.dims.count));
         let tokens = streams.chunks_exact(width).zip(selected);
         tokens
             .map(|(t, picked)| self.token(site, t, picked))
@@ -240,7 +328,7 @@ impl Chart {
 
     /// One token's gates, `picked` what the site's matrix makes of it.
     fn token(&self, site: &ChartSite, token: &[f32], picked: &[f32]) -> (Vec<f32>, Back) {
-        let ChartDims {
+        let GateDims {
             count: n,
             eps,
             magnitude,
@@ -256,10 +344,10 @@ impl Chart {
         let post = affine(n..2 * n, 1).map(|x| sigmoid(x) * magnitude);
         let back = Back {
             post: post.collect(),
-            comb: self.mix(
+            comb: Some(self.mix(
                 &affine(2 * n..z.len(), 2).collect::<Vec<f32>>(),
                 sigmoid(site.scale[3]),
-            ),
+            )),
         };
         (pre, back)
     }
@@ -296,7 +384,7 @@ mod tests {
 
     fn of(count: usize) -> Chart {
         Chart {
-            dims: ChartDims {
+            dims: GateDims {
                 count,
                 eps: 1e-6,
                 magnitude: 1.0,

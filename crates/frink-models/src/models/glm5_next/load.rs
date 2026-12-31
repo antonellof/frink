@@ -333,6 +333,7 @@ fn load_latent(
         tail_normed: false,
         gate: None,
         ssmax: false,
+        sinks: false,
         shape: LatentShape {
             n_head: hp.n_head,
             kq_scale: 1.0 / (k_head_dim as f32).sqrt(),
@@ -350,6 +351,7 @@ fn load_latent(
         kept: hp.index.kept,
         k_norm_eps: hp.norm_eps,
         rope: None,
+        rope_from: 0,
         rotated: false,
         block: Some(hp.index.block),
     };

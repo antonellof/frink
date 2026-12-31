@@ -284,8 +284,10 @@ static inline void mul_mm_sg_impl(
 // memory and the product taken by two 16-token `matmul2d` halves, the
 // upper one skipped when the expert did not fill it. The result goes
 // through the same `[token][row]` f32 staging the simdgroup arm uses,
-// then is scattered by `ids`.
-template<typename DQ, typename S = half, typename T1>
+// then is scattered by `ids`. `SB` and `RELAXED` are for a matrix a head,
+// which ggml-metal multiplies by its plain kernel (`crate::by_head`): that one
+// reads the activations in place, unrounded, and with relaxed precision.
+template<typename DQ, typename S = half, typename SB = S, bool RELAXED = false, typename T1>
 static inline void mul_mm_id_impl(
     device const uchar* src0,
     device const T1* src1,
@@ -306,7 +308,7 @@ static inline void mul_mm_id_impl(
     ushort sgitg
 ) {
     threadgroup S* sa = (threadgroup S*)(shmem);
-    threadgroup S* sb = (threadgroup S*)(shmem + 4096);
+    threadgroup SB* sb = (threadgroup SB*)(shmem + 4096);
     threadgroup float* sc = (threadgroup float*)(shmem);
 
     constexpr short NR0 = 64;
@@ -343,16 +345,16 @@ static inline void mul_mm_id_impl(
     device const T1* y = src1 + (size_t)src1_row * n_cols + iy;
 
     auto tA  = tensor<threadgroup S, dextents<int32_t, 2>, tensor_inline>(sa, dextents<int32_t, 2>(NK, NR0));
-    auto tB0 = tensor<threadgroup S, dextents<int32_t, 2>, tensor_inline>(sb, dextents<int32_t, 2>(NK, NR1H));
-    auto tB1 = tensor<threadgroup S, dextents<int32_t, 2>, tensor_inline>(sb + NR1H * NK, dextents<int32_t, 2>(NK, NR1H));
+    auto tB0 = tensor<threadgroup SB, dextents<int32_t, 2>, tensor_inline>(sb, dextents<int32_t, 2>(NK, NR1H));
+    auto tB1 = tensor<threadgroup SB, dextents<int32_t, 2>, tensor_inline>(sb + NR1H * NK, dextents<int32_t, 2>(NK, NR1H));
 
     mpp::tensor_ops::matmul2d<
-        mpp::tensor_ops::matmul2d_descriptor(NR1H, NR0, NK, false, true, false,
+        mpp::tensor_ops::matmul2d_descriptor(NR1H, NR0, NK, false, true, RELAXED,
             mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
         execution_simdgroups<4>> mm;
 
-    auto cT0 = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB0), float>();
-    auto cT1 = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB1), float>();
+    auto cT0 = mm.template get_destination_cooperative_tensor<decltype(tB0), decltype(tA), float>();
+    auto cT1 = mm.template get_destination_cooperative_tensor<decltype(tB1), decltype(tA), float>();
 
     const bool has_hi = nr1 > NR1H;
 
@@ -384,8 +386,8 @@ static inline void mul_mm_id_impl(
             if (ragged) {
                 row_end_b(sb + NK * (8 * sy + ly) + 8 * sx, y, left - iy);
             } else {
-                *(threadgroup matrix<S, 2, 4>*)(sb + NK * (8 * sy + ly) + 8 * sx) =
-                    matrix<S, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
+                *(threadgroup matrix<SB, 2, 4>*)(sb + NK * (8 * sy + ly) + 8 * sx) =
+                    matrix<SB, 2, 4>(*(device const matrix<T1, 2, 4>*)y);
             }
         }
 

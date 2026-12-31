@@ -84,6 +84,7 @@ mod tests {
             "bailingmoe3",
             "raon1",
             "xing4_0",
+            "hy_v4",
             "deepseek32",
             "dots3note",
             "mistral-large4",

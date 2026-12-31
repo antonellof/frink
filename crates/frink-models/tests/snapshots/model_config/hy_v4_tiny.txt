@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/hy_v4_tiny.gguf
+config: REFUSED: architecture 'hy_v4' cannot use the generic Decoder: runs on frink_models::mla_dsa (gated latent attention with sinks and an optional indexer, over residual streams that never mix), not on the generic GQA Decoder

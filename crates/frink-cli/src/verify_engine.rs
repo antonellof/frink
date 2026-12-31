@@ -675,6 +675,7 @@ mod tests {
             ("bailingmoe3", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("raon1", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("xing4_0", f32s, true, Attention::MulMat, FlashAttn::Off),
+            ("hy_v4", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek32", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("dots3note", f32s, true, Attention::MulMat, FlashAttn::Off),
             (

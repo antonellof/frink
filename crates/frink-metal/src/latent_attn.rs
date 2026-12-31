@@ -57,7 +57,7 @@ pub(crate) use store::LatentStore;
 type Buffer = ProtocolObject<dyn MTLBuffer>;
 
 /// A rotation of `n_rot` of a head's channels: the last ones of an
-/// attention head, the first ones of an indexer head.
+/// attention head, those from `turn_from` on of an indexer head.
 #[derive(Clone, Copy, Debug)]
 pub struct TurnMetal<'a> {
     pub n_rot: usize,
@@ -107,6 +107,8 @@ pub struct IndexerMetal<'a> {
     pub k_norm_eps: f32,
     pub proj: MulMmSgLaunch<'a>,
     pub turn: Option<TurnMetal<'a>>,
+    /// The first channel that `turn` rotates.
+    pub turn_from: usize,
     /// Whether the keys are stored under the Walsh-Hadamard rotation, and
     /// the queries brought under it.
     pub rotated: bool,
@@ -140,7 +142,9 @@ impl IndexerMetal<'_> {
             && of(&self.proj, b.heads)
             && of(&self.k, b.dim)
             && self.k_norm_bias.len() == b.dim
-            && self.turn.is_none_or(|t| t.n_rot <= b.dim && t.fits())
+            && self
+                .turn
+                .is_none_or(|t| self.turn_from + t.n_rot <= b.dim && t.fits())
             && self
                 .pool
                 .as_ref()
@@ -193,6 +197,8 @@ pub struct LatentMetal<'a> {
     pub unturned: usize,
     /// `attn_gate`: a sigmoid a head on its answer, or one a channel.
     pub gate: Option<MulMmSgLaunch<'a>>,
+    /// `attn_sinks`, a score a head.
+    pub sinks: Option<&'a Arc<[f32]>>,
     /// The positions a token reads where no indexer chooses them.
     pub window: Option<usize>,
     /// `None` reads what the last layer with one kept, or all there is.
@@ -246,6 +252,7 @@ impl LatentMetal<'_> {
                 .gate
                 .as_ref()
                 .is_none_or(|g| [nh, nh * self.v_b.rows].contains(&g.rows) && cols_of(g) == d)
+            && self.sinks.is_none_or(|s| s.len() == nh)
             && self.k_b.fits(nh, latent, self.k_head_dim - self.tail())
             && self.v_b.fits(nh, self.v_b.rows, latent)
             && self.wo.rows == d
@@ -674,6 +681,8 @@ impl LatentPass {
         }
 
         let (w, latent) = (a.row(), a.latent);
+        let sinks = a.sinks.map(|s| resident_f32_shared(dev, s)).transpose()?;
+        let sinks = sinks.as_ref().map(|s| &*s.buffer);
         let encoder = enc.span("mla_attend")?;
         // The graph divides by the root of `key_length_mla`, not of a
         // row's width.
@@ -692,6 +701,7 @@ impl LatentPass {
                     start: self.start as u32,
                 };
                 let mask = AttnMask {
+                    sinks,
                     window: window as u32,
                     more: Some(more),
                     ..AttnMask::default()
@@ -701,6 +711,7 @@ impl LatentPass {
             _ => {
                 let chosen = self.chosen.filter(|_| a.window.is_none());
                 let mask = AttnMask {
+                    sinks,
                     window: a.window.map_or(0, |w| w as u32),
                     blocks: chosen.map(|(b, at)| KeptBlocks {
                         ids: self.buf(at),
@@ -762,7 +773,7 @@ impl LatentPass {
     ) -> Result<usize, MetalError> {
         let dim = ix.k_norm.len();
         if let Some(t) = ix.turn {
-            self.turn(enc, dev, t, x, (each, dim, 0))?;
+            self.turn(enc, dev, t, x, (each, dim, ix.turn_from))?;
         }
         if !ix.rotated {
             return Ok(x);
@@ -873,6 +884,15 @@ impl LatentPass {
             b,
             HeadWeights::PerToken(At::of(weights)),
         )?;
+        let shape = crate::choice_trace::Shape {
+            stride: score_stride(finished),
+            n,
+            start,
+            block: b.block,
+            kept: b.kept,
+        };
+        let made = [slot::SCORES, to].map(|i| At::of(buf(i)));
+        crate::choice_trace::note(encoder, dev, made, shape)?;
         Ok(true)
     }
 }
