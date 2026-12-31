@@ -21,7 +21,7 @@ mod attend;
 mod cache;
 pub(crate) mod compress;
 pub(crate) mod graph;
-pub(super) mod hc;
+pub(crate) mod hc;
 mod history;
 pub(crate) mod load;
 #[cfg(feature = "metal")]

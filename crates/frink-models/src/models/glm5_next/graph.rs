@@ -8,19 +8,7 @@ use super::{Glm5NextEngine, Glm5NextState, LayerState, Mixer};
 use crate::decoder::StepFailed;
 use crate::mla_dsa::attn::{Batch, Choice, Reads};
 use crate::models::deepseek4::graph::{mul_mat, sublayer, walk, BatchExec};
-use crate::models::deepseek4::hc::HC_MULT;
-
-/// `build_hc_mean` for one token's streams.
-pub(super) fn mean(streams: &[f32]) -> Vec<f32> {
-    let n_embd = streams.len() / HC_MULT;
-    let (first, rest) = streams.split_at(n_embd);
-    let mut out = first.to_vec();
-    for stream in rest.chunks_exact(n_embd) {
-        out.iter_mut().zip(stream).for_each(|(o, s)| *o += s);
-    }
-    out.iter_mut().for_each(|o| *o *= 1.0 / HC_MULT as f32);
-    out
-}
+use crate::models::deepseek4::hc::{mean, HC_MULT};
 
 /// Runs `tokens` as one ubatch after what `state` holds, and returns the
 /// last one's logits when `want_logits`. Nothing after a batch that the
@@ -126,7 +114,7 @@ impl BatchExec for Host<'_> {
         }
         let (hp, w) = (&self.engine.hp, &self.engine.weights);
         let last = self.streams.len() - HC_MULT * hp.n_embd;
-        let out = mean(&self.streams[last..]);
+        let out = mean(&self.streams[last..], HC_MULT);
         mul_mat(&w.output, &rms_norm(&out, &w.output_norm, hp.rms_eps), 1)
     }
 }

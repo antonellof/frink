@@ -71,7 +71,7 @@ pub(in crate::models) fn sublayer(
         .zip(out.chunks_exact(n_embd))
         .zip(&gates)
     {
-        redistribute(s, out, g);
+        redistribute(s, out, &g.post, &g.comb);
     }
 }
 

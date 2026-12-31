@@ -92,8 +92,8 @@ kernel void hc_gates(
     }
 }
 
-// `x` is `[n][HC][d]`, `out` `[n][d]`: the streams weighed by the first
-// `HC` of each token's `stride` gates.
+// `x` is `[n][hc][d]`, `out` `[n][d]`: the streams weighed by the first
+// `hc` of each token's `stride` gates.
 kernel void hc_reduce(
     device const float* x [[buffer(0)]],
     device const float* gates [[buffer(1)]],
@@ -101,41 +101,43 @@ kernel void hc_reduce(
     constant uint& n [[buffer(3)]],
     constant uint& d [[buffer(4)]],
     constant uint& stride [[buffer(5)]],
+    constant uint& hc [[buffer(6)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= n * d) return;
     const uint t = i / d;
     device const float* g = gates + (size_t)t * stride;
-    device const float* s = x + (size_t)t * HC * d + i % d;
+    device const float* s = x + (size_t)t * hc * d + i % d;
     float sum = 0.0f;
-    for (uint k = 0u; k < HC; ++k) {
+    for (uint k = 0u; k < hc; ++k) {
         sum += s[k * d] * g[k];
     }
     out[i] = sum;
 }
 
 // Stream `dst` becomes `out * post[dst]` plus every stream `src` times
-// `comb[dst + HC * src]`. A thread owns one element of all four.
+// `comb[dst + hc * src]`, `hc` 8 at most. A thread owns one element of all.
 kernel void hc_write(
     device float* x [[buffer(0)]],
     device const float* out [[buffer(1)]],
     device const float* gates [[buffer(2)]],
     constant uint& n [[buffer(3)]],
     constant uint& d [[buffer(4)]],
+    constant uint& hc [[buffer(5)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= n * d) return;
     const uint t = i / d;
-    device const float* g = gates + (size_t)t * MIX;
-    device float* s = x + (size_t)t * HC * d + i % d;
-    float was[4];
-    for (uint k = 0u; k < HC; ++k) {
+    device const float* g = gates + (size_t)t * (2u + hc) * hc;
+    device float* s = x + (size_t)t * hc * d + i % d;
+    float was[8];
+    for (uint k = 0u; k < hc; ++k) {
         was[k] = s[k * d];
     }
-    for (uint dst = 0u; dst < HC; ++dst) {
-        float sum = out[i] * g[HC + dst];
-        for (uint src = 0u; src < HC; ++src) {
-            sum += was[src] * g[(2u + src) * HC + dst];
+    for (uint dst = 0u; dst < hc; ++dst) {
+        float sum = out[i] * g[hc + dst];
+        for (uint src = 0u; src < hc; ++src) {
+            sum += was[src] * g[(2u + src) * hc + dst];
         }
         s[dst * d] = sum;
     }
@@ -233,7 +235,7 @@ pub(crate) fn encode_site_read(
     let (base, gates) = (At::of(&base.buffer), At::of(b.gates));
     encode_gates(encoder, dev, At::of(b.mixes), base, gates, n, MIX, params)?;
     let (from, to) = (At::of(b.streams), At::of(b.reduced));
-    encode_reduce(encoder, dev, from, gates, to, n, d, MIX)?;
+    encode_reduce(encoder, dev, from, gates, to, n, (STREAMS, d), MIX)?;
     crate::norm::encode_rms_norm_batch(
         encoder,
         dev,
@@ -257,7 +259,7 @@ pub(crate) fn encode_site_write(
 ) -> Result<(), MetalError> {
     let encoder = enc.span("hc_write")?;
     let (x, gates) = (At::of(b.streams), At::of(b.gates));
-    encode_write(encoder, dev, x, At::of(out), gates, n, n_embd)
+    encode_write(encoder, dev, x, At::of(out), gates, n, (STREAMS, n_embd))
 }
 
 /// How a site's products become gates (`HcParams`, `hc_*_scale`).
@@ -290,8 +292,8 @@ pub(crate) fn encode_gates(
     Ok(())
 }
 
-/// `stride` floats from one token's gates to the next's, 0 for the same
-/// four throughout.
+/// `count` streams of `d`. `stride` floats from one token's gates to the
+/// next's, 0 for the same ones throughout.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_reduce(
     enc: &Enc,
@@ -300,15 +302,19 @@ pub(crate) fn encode_reduce(
     gates: At<'_>,
     out: At<'_>,
     n: usize,
-    d: usize,
+    (count, d): (usize, usize),
     stride: usize,
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "hc_reduce")?;
-    bind(enc, &[x, gates, out], &[u(n), u(d), u(stride)]);
+    bind(enc, &[x, gates, out], &[u(n), u(d), u(stride), u(count)]);
     elementwise(enc, n * d);
     Ok(())
 }
 
+/// The most streams [`encode_write`] mixes.
+pub(crate) const MOST_STREAMS: usize = 8;
+
+/// `gates` are `[pre | post | comb]` a token, `(2 + count) * count` floats.
 pub(crate) fn encode_write(
     enc: &Enc,
     dev: &Dev,
@@ -316,10 +322,13 @@ pub(crate) fn encode_write(
     out: At<'_>,
     gates: At<'_>,
     n: usize,
-    d: usize,
+    (count, d): (usize, usize),
 ) -> Result<(), MetalError> {
+    if count > MOST_STREAMS {
+        return Err(MetalError::Unsupported("more than 8 residual streams"));
+    }
     pipe(enc, dev, "hc_write")?;
-    bind(enc, &[x, out, gates], &[u(n), u(d)]);
+    bind(enc, &[x, out, gates], &[u(n), u(d), u(count)]);
     elementwise(enc, n * d);
     Ok(())
 }

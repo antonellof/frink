@@ -1,6 +1,7 @@
 //! The header of a model whose layers are Kimi's delta attention where
 //! `attention.head_count_kv` is 0 and latent attention where it is 1
-//! (`kimi-linear.cpp`, `kimi-k3.cpp`, `kimi-k31.cpp`, `bailingmoe3.cpp`).
+//! (`kimi-linear.cpp`, `kimi-k3.cpp`, `kimi-k31.cpp`, `bailingmoe3.cpp`,
+//! `raon1-mini.cpp`).
 
 use frink_gguf::TensorSource;
 
@@ -86,7 +87,11 @@ pub fn layers(
         rms_eps: shape.rms_eps,
         // Of `f_norm_rms_eps` too (`kimi-linear.cpp:345`).
         l2_eps: shape.rms_eps,
+        l2_floor: false,
         gates: KdaGates::LowRank,
+        decay_rank: f.count(file, "kda.head_dim")?,
+        rate_inside: false,
+        writes_apart: false,
     });
     if hp.d_conv < 2 {
         return Err(f.no("`ssm.conv_kernel` = 1 leaves the convolution no history"));

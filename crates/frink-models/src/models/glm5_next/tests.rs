@@ -188,5 +188,5 @@ fn a_file_with_the_mtp_head_alone_is_refused_by_name() {
 #[test]
 fn the_head_reads_the_mean_of_the_streams() {
     let streams = [1.0, -2.0, 3.0, 4.0, 5.0, 0.5, 7.0, 1.5];
-    assert_eq!(graph::mean(&streams), [4.0, 1.0]);
+    assert_eq!(crate::models::deepseek4::hc::mean(&streams, 4), [4.0, 1.0]);
 }

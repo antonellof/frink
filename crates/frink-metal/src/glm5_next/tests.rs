@@ -112,9 +112,9 @@ fn streams_are_reduced_mixed_and_averaged() {
         let quarters = buf(dev, &[0.25; 4]);
         let (r, m) = (buf(dev, &vec![9.0; n * d]), buf(dev, &vec![9.0; n * d]));
         let [xa, ga, oa, qa, ra, ma] = [&xb, &gb, &o, &quarters, &r, &m].map(|b| At::of(b));
-        encode_reduce(enc, dev, xa, ga, ra, n, d, MIX).unwrap();
-        encode_reduce(enc, dev, xa, qa, ma, n, d, 0).unwrap();
-        encode_write(enc, dev, xa, oa, ga, n, d).unwrap();
+        encode_reduce(enc, dev, xa, ga, ra, n, (STREAMS, d), MIX).unwrap();
+        encode_reduce(enc, dev, xa, qa, ma, n, (STREAMS, d), 0).unwrap();
+        encode_write(enc, dev, xa, oa, ga, n, (STREAMS, d)).unwrap();
         got = vec![r, m, xb];
     });
     close(&read(&got[0], n * d), &reduced, 2e-6, "reduced");
@@ -296,7 +296,7 @@ fn each_head_has_a_matrix_of_its_own() {
 
 /// A sigmoid of the router, and DeepSeek-V4's root of a softplus: the bias
 /// moves the choice and not the weight, a tie keeps the lower expert, and
-/// the sum they are divided by has a floor. Experts the host names are
+/// the sum they are divided by has a floor or an epsilon. Experts the host names are
 /// weighed and no other is.
 #[test]
 #[ignore = "needs Metal"]
@@ -310,6 +310,7 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
     (logits[3 * n], logits[3 * n + 1]) = (30.0, -30.0);
     let bias: Arc<[f32]> = noise(n, 26, 1.5).iter().map(|b| b - 1.5).collect();
     use crate::gpu::ScoreFunc::{self, Sigmoid, Softmax, SqrtSoftplus};
+    use crate::gpu::ScoreSum::{AtLeast, Off, Plus};
     let score = |f: ScoreFunc, x: f32, row: &[f32]| match f {
         Softmax => 1.0 / row.iter().map(|&l| (l - x).exp()).sum::<f32>(),
         Sigmoid => sigmoid(x),
@@ -318,17 +319,19 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
     };
     let mut named: Vec<i32> = (0..tokens * k).map(|i| (i * 13 % n) as i32).collect();
     named[3 * k] = 1;
-    let floor = Some(6.103_515_6e-5f32);
+    let floor = AtLeast(6.103_515_6e-5f32);
     for (func, bias, floor, scale, given) in [
         (Sigmoid, Some(&bias), floor, 2.5f32, None),
         (Sigmoid, None, floor, 1.0, None),
-        (Sigmoid, Some(&bias), None, 1.0, None),
+        (Sigmoid, Some(&bias), Off, 1.0, None),
+        // As much again as the smallest sums.
+        (Sigmoid, Some(&bias), Plus(3e-6), 1.5, None),
         (Softmax, Some(&bias), floor, 2.5, None),
-        (Softmax, None, None, 1.0, None),
+        (Softmax, None, Off, 1.0, None),
         (Softmax, None, floor, 1.5, Some(&named)),
         (SqrtSoftplus, Some(&bias), floor, 1.5, None),
         (SqrtSoftplus, None, floor, 1.5, Some(&named)),
-        (SqrtSoftplus, None, None, 1.0, Some(&named)),
+        (SqrtSoftplus, None, Off, 1.0, Some(&named)),
     ] {
         let (mut ids, mut weights) = (Vec::new(), Vec::new());
         for (t, row) in logits.chunks_exact(n).enumerate() {
@@ -341,7 +344,11 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
                 order = given[t * k..][..k].iter().map(|&e| e as usize).collect();
             }
             let sum: f32 = order.iter().map(|&e| p[e]).sum();
-            let by = floor.map_or(1.0, |f| sum.max(f));
+            let by = match floor {
+                Off => 1.0,
+                AtLeast(least) => sum.max(least),
+                Plus(eps) => sum + eps,
+            };
             weights.extend(order.iter().map(|&e| p[e] / by * scale));
             ids.extend(order.into_iter().map(|e| e as i32));
         }

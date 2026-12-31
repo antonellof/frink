@@ -66,15 +66,25 @@ pub enum RouteGate<'a> {
         /// `exp_probs_b`, `[n_experts]`: added to the score an expert is
         /// chosen by and not to its weight.
         selection_bias: Option<&'a std::sync::Arc<[f32]>>,
-        /// The least the chosen weights' sum is taken for where
-        /// [`PrefillMoeMetal::renormalize`] divides by it.
-        least_sum: f32,
+        /// What the chosen weights are divided by. This and not
+        /// [`PrefillMoeMetal::renormalize`] says it for these.
+        sum: ScoreSum,
         /// `expert_weights_scale`, 1 for none.
         scale: f32,
         /// The batch's experts where the router does not choose them
         /// (`ffn_gate_tid2eid`), `[n_tokens][top_k]`: it weighs them alone.
         given: Option<&'a [i32]>,
     },
+}
+
+/// What [`RouteGate::Scored`] divides the chosen experts' scores by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScoreSum {
+    Off,
+    /// Their sum, or this where it is less.
+    AtLeast(f32),
+    /// Their sum and this.
+    Plus(f32),
 }
 
 /// `expert_gating_func` of [`RouteGate::Scored`], by its number.

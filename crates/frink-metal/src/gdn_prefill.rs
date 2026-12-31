@@ -27,7 +27,7 @@
 //! where the small ops run, and those are pinned against the host body
 //! by `frink_models`' prefill test.
 
-mod routed;
+pub(crate) mod routed;
 
 use crate::glu::GluMetal;
 use objc2::rc::Retained;
@@ -649,7 +649,7 @@ pub(crate) fn encode_gdn_block(
         2 * h.n_k_heads,
         rows,
         conv_dim,
-        eps,
+        crate::gdn_head::UnitEps::InRoot(eps),
     )?;
     let encoder = enc.span("pf_gdn_chunk")?;
     encode_delta_chunk(

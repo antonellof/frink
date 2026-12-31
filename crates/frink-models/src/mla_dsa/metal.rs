@@ -22,8 +22,8 @@ use frink_metal::latent_attn::{
     RowMakerMetal, TurnMetal,
 };
 use frink_metal::mla_dsa::{
-    LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun,
-    ResidualMetal,
+    FfnMetal, LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice, MlaDsaMetal,
+    MlaDsaRun, ResidualMetal, StreamSite, StreamsMetal,
 };
 use frink_metal::routed_log::RoutedLog;
 
@@ -34,6 +34,7 @@ use super::index::Indexer;
 use super::looped::{Looped, Visit, GATE_EPS};
 use super::mixer::Mixer;
 use super::residual::Residual;
+use super::streams::{Site, Streams};
 use super::HeadRope;
 use crate::config::RopeLayout;
 use crate::delta_attn::KdaPlan;
@@ -42,7 +43,7 @@ use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
 use crate::mla_yarn::PeScaling;
 use crate::models::deepseek4::graph::{walk, BatchExec};
-use crate::models::deepseek4::metal::{heads, routed};
+use crate::models::deepseek4::metal::{experts, heads, routed};
 use crate::models::deepseek4::moe::Ffn;
 
 /// `attn_k_b` and `attn_v_b`, their heads side by side, and YaRN's divisors,
@@ -195,6 +196,28 @@ fn residual(r: &Residual) -> ResidualMetal<'_> {
     }
 }
 
+fn site(s: &Site) -> Result<StreamSite<'_>, Refused> {
+    Ok(StreamSite {
+        fun: launch(&s.fun, "a hyper-connection's weights have no Metal kernel")?,
+        base: &s.base,
+        scale: s.scale,
+    })
+}
+
+fn streams(s: &Streams) -> Result<StreamsMetal<'_>, Refused> {
+    let layers = s
+        .sites
+        .iter()
+        .map(|[attn, ffn]| Ok([site(attn)?, site(ffn)?]));
+    Ok(StreamsMetal {
+        count: s.dims.count,
+        eps: s.dims.eps,
+        magnitude: s.dims.magnitude,
+        sites: layers.collect::<Result<_, Refused>>()?,
+        helmert: &s.helmert,
+    })
+}
+
 enum MixerPlan {
     Latent(LatentPlan),
     Delta(KdaPlan),
@@ -232,7 +255,7 @@ impl MlaDsaEngine {
     ) -> Result<MlaDsaMetal<'a>, Refused> {
         let w = &self.weights;
         let layers = w.layers.iter().zip(&plan.0).enumerate();
-        let layers = layers.map(|(il, (l, (mixer, experts)))| {
+        let layers = layers.map(|(il, (l, (mixer, plan)))| {
             Ok(LayerMetal {
                 attn_norm: &l.attn_norm,
                 mixer: match (&l.mixer, mixer) {
@@ -245,10 +268,14 @@ impl MlaDsaEngine {
                     _ => return Err("a layer with another kind's plan"),
                 },
                 ffn_norm: &l.ffn_norm,
-                ffn: match (&l.ffn, experts) {
-                    (Ffn::Dense(w, act), _) => glu(w, *act)?,
+                ffn: match (&l.ffn, plan) {
+                    (Ffn::Dense(w, act), _) => FfnMetal::Block(Box::new(glu(w, *act)?)),
                     (Ffn::Routed(m), Some(plan)) => {
-                        routed(m, plan, None, chosen.map(|log| log.slot(il)))?
+                        let report = chosen.map(|log| log.slot(il));
+                        match m.routed.shared_experts[..] {
+                            [] => FfnMetal::Experts(Box::new(experts(m, plan, None, report)?)),
+                            _ => FfnMetal::Block(Box::new(routed(m, plan, None, report)?)),
+                        }
                     }
                     (Ffn::Routed(_), None) => return Err("a routed layer without its experts"),
                 },
@@ -257,12 +284,14 @@ impl MlaDsaEngine {
         Ok(MlaDsaMetal {
             n_embd: self.hp.n_embd,
             rms_eps: self.hp.rms_eps,
+            latent_eps: w.latent_eps().unwrap_or(self.hp.rms_eps),
             layers: layers.collect::<Result<_, Refused>>()?,
             output_norm: &w.output_norm,
             output: gemm(&w.output).ok_or("output's weights have no Metal kernel")?,
             logit_cap: self.hp.logit_cap,
             looped: w.looped.as_ref().map(looped).transpose()?,
             residual: w.residual.as_ref().map(residual),
+            streams: w.streams.as_ref().map(streams).transpose()?,
         })
     }
 

@@ -40,6 +40,7 @@ pub const BAILINGMOE3: Family = Family {
     weights_normed: false,
     gating_optional: false,
     bias_optional: false,
+    shared_optional: false,
 };
 
 fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> {

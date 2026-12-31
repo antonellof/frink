@@ -66,7 +66,7 @@ pub enum SelectedEngineKind {
     /// host or Metal.
     Glm5Next,
     /// Latent attention under plain residual blocks, with a lightning
-    /// indexer (`glm-dsa`) or beside delta attention (`kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`); host,
+    /// indexer (`glm-dsa`) or beside delta attention (`kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`, `raon1`); host,
     /// or whole on Metal.
     MlaDsa,
 }

@@ -39,6 +39,7 @@ pub const DEEPSEEK32: Family = Family {
     }),
     gating_optional: false,
     bias_optional: true,
+    shared_optional: false,
 };
 
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {

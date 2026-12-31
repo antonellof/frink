@@ -5,7 +5,8 @@ models, [#1159](https://github.com/antonellof/frink/issues/1159). Read
 against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
 `src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp`,
-`src/models/kimi-k31.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/kimi-k31.cpp`, `src/models/bailingmoe3.cpp`,
+`src/models/raon1-mini.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
@@ -23,6 +24,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | Kimi K3 (`kimi-k3`) | Kimi Linear with attention over the residual, experts in a latent, SiTU, a sigmoid a channel on the attention's answer ([below](#kimi-k3); `residual.rs`, `models/kimi_k3.rs`) | CPU and Metal |
 | Kimi K3.1 (`kimi-k31`) | Kimi K3 with an indexer whose keys and queries nothing rotates ([below](#kimi-k31); `models/kimi_k31.rs`) | CPU and Metal |
 | Ling 3.0 (`bailingmoe3`, text) | no indexer; delta attention on most layers, each gate one matrix; a rotation, and a sigmoid a head, on the others; limits on the activations, layer by layer ([below](#ling-30); `models/bailingmoe3.rs`) | CPU and Metal |
+| Raon-1 mini (`raon1`) | Kimi K3 without attention over the residual, on several residual streams; a write gate of its own in the delta attention; an epsilon of its own in the latents' norms ([below](#raon-1-mini); `streams.rs`, `models/raon1.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -150,6 +152,36 @@ and routed experts beside a shared one.
 The MTP blocks after the trunk are skipped, as in a plain llama.cpp run. Refused by name:
 drafting with them, the vision variant (`rope.dimension_sections`), YaRN, and
 `kda.safe_gate` false, on which llama.cpp aborts.
+
+## Raon-1 mini
+
+Kimi K3's layers without attention over the residual and without a latent for the experts.
+The residual is `hyper_connection.count` streams instead, 2 to 8.
+
+- Before every block a matrix (`hc_attn_fn`, `hc_ffn_fn`) reads all of a token's streams at
+  once, divided by their root mean square, and gives three things: how much of each stream
+  the block reads, how much of its answer each stream gets (up to
+  `hyper_connection.magnitude`), and a matrix that mixes the streams. That matrix is
+  `(I + 1/n) / 2` plus a term in the Helmert basis, shrunk until no weight is negative, and
+  only a part of it is applied, by one learned number a block. The output norm reads the
+  mean of the streams.
+- A head of the delta attention writes by another gate than it erases by: `ssm_rda` is added
+  to `ssm_beta` before the sigmoid. Without `kda.gate_lower_bound` the decay has its rate
+  inside the softplus. The unit norm of Q and K has its epsilon as a floor, where the other
+  graphs add it under the root.
+- The norms of the latents have an epsilon of their own
+  (`attention.latent_norm_rms_epsilon`), and each channel of the latent attention's answer
+  goes through a sigmoid of the layer's input.
+- The experts' weights are divided by their sum plus 1e-20. `expert_shared_count` 0 is a
+  layer without a shared expert.
+
+Refused by name, as llama.cpp does: another convolution than 4 wide, a delta head other
+than 16, 32, 64 or 128 wide, and an `attention.value_length` that is not the width of the
+latents.
+
+On Metal the streams stay on the device and every number of them runs there. ggml-metal
+writes back to four streams only (`DSV4_HC_POST`), so on the test file with three, libllama
+did that one step on its CPU; with four, all of a layer ran on its GPU.
 
 ## Layers that run twice
 
@@ -310,6 +342,15 @@ resident, and a run with it set says so.
 | `bailingmoe3` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, no flash attention | | 5.1e-3, 8.4e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, no flash attention | | 7.2e-3 |
 | `bailingmoe3_q8`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 4.6e-3 |
+| `raon1`, 6 and 230 tokens | f32, no flash attention | 5.4e-5, 4.5e-5 | |
+| `raon1_open`, 6 and 230 tokens | f32, no flash attention | 4.2e-5, 2.8e-5 | |
+| `raon1`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 8.3e-4, 3.0e-3 | 4.6e-4, 4.6e-3 |
+| `raon1_open`, 6 and 230 tokens | f16, flash attention on the CPU, none on Metal | 2.3e-3, 5.8e-4 | 2.1e-3, 4.9e-3 |
+| `raon1`, 20 tokens in one batch | f16, no flash attention | | 1.9e-2 with tensor units, 1.1e-2 without |
+| `raon1_open`, 20 tokens in one batch | f16, no flash attention | | 2.6e-2 with tensor units, 1.7e-2 without |
+| `raon1` and `_open`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, no flash attention | | 1.8e-3, 2.4e-3 |
+| all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, no flash attention | | 1.2e-2 |
+| `raon1_q8`, 6 tokens | f32 on the CPU, f16 on Metal, no flash attention | 0 | 3.0e-3 |
 
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU. These goldens are without flash attention
@@ -318,6 +359,7 @@ are 6.0e-3, 3.8e-2 and 6.9e-3 apart, and frink's is as far from the flash one.
 libllama itself moves by up to 1.6e-4 (f32), 8.7e-3 (f16) and 1.2e-2 (one batch on
 Metal) when the last bit of every weight does, which is where the tests' limits come
 from. Kimi K3's files amplify rounding more: 2.2e-3, 1.9e-2 and 3.9e-1.
+Raon-1 mini's move by up to 4.3e-4 (f32), 1.2e-2 (f16) and 2.9e-2 (20 tokens in one batch).
 
 The Metal column is against libllama's Metal build, the CPU column against its CPU.
 **In that Metal build the attention and the indexer of the files with an indexer ran on the CPU**

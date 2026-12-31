@@ -900,7 +900,9 @@ kernel void moe_topk_score_batch(
         }
     }
     if (lane == 0u) {
-        const float inv = renormalize != 0u ? 1.0f / max(sum, norm.x) : 1.0f;
+        float inv = 1.0f;
+        if (renormalize == 1u) inv = 1.0f / max(sum, norm.x);
+        if (renormalize == 2u) inv = 1.0f / (sum + norm.x);
         for (uint j = 0u; j < k; ++j) {
             w[j] = w[j] * inv * norm.y;
         }

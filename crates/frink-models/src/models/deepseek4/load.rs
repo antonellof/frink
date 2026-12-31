@@ -631,11 +631,14 @@ pub(crate) fn load_moe(
         routed: MoeWeights {
             router: r.mat("ffn_gate_inp", &[d, ne])?,
             experts,
-            shared_experts: vec![ExpertWeights {
-                gate: r.mat("ffn_gate_shexp", &[d, sh])?,
-                up: r.mat("ffn_up_shexp", &[d, sh])?,
-                down: r.mat("ffn_down_shexp", &[sh, d])?,
-            }],
+            shared_experts: match sh {
+                0 => Vec::new(),
+                _ => vec![ExpertWeights {
+                    gate: r.mat("ffn_gate_shexp", &[d, sh])?,
+                    up: r.mat("ffn_up_shexp", &[d, sh])?,
+                    down: r.mat("ffn_down_shexp", &[sh, d])?,
+                }],
+            },
             shared_expert_gate: None,
             // The norm runs on the hyper-connection's output, outside.
             norm_weight: NormOp::None,

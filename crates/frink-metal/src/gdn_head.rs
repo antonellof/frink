@@ -201,7 +201,8 @@ kernel void gdn_conv_state(
 }
 
 // `frink_core::gdn::gdn_l2_norm` over one head of Q or K, `eps` inside
-// the root: `sum/n + eps/n` under it, then `1/sqrt(n)`. One
+// the root: `sum/n + eps/n` under it, then `1/sqrt(n)`. `floor`, 0 for
+// none, is the least `sqrt(sum)` is taken for (`l2_normalize`). One
 // threadgroup per head, one thread per element. A head is
 // `heads_per_row` heads into a row of `row_stride` floats, so a batch
 // of `[q | k | v]` rows normalises its Q and K heads in one dispatch
@@ -215,6 +216,7 @@ kernel void gdn_l2_norm_heads(
     device float* x [[buffer(0)]],
     constant uint4& dims [[buffer(1)]],
     constant float& eps [[buffer(2)]],
+    constant float& floor [[buffer(3)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]]
 ) {
@@ -238,7 +240,7 @@ kernel void gdn_l2_norm_heads(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     const float n = float(s);
-    const float rms = 1.0f / sqrt(partial[0] / n + eps / n);
+    const float rms = 1.0f / sqrt(max(partial[0], floor * floor) / n + eps / n);
     head[tid] = v * rms * (1.0f / sqrt(n));
 }
 
@@ -432,8 +434,17 @@ pub fn encode_l2_norm_heads(
         n_heads,
         1,
         n_heads * head_dim,
-        eps,
+        UnitEps::InRoot(eps),
     )
+}
+
+/// Where a unit norm has its epsilon.
+#[derive(Clone, Copy, Debug)]
+pub enum UnitEps {
+    /// `build_gdn_l2_norm`: added under the root.
+    InRoot(f32),
+    /// `ggml_l2_norm`: the least the norm is taken for.
+    Floor(f32),
 }
 
 /// [`encode_l2_norm_heads`] over the first `n_heads` heads of each of
@@ -448,7 +459,7 @@ pub fn encode_l2_norm_heads_rows(
     n_heads: usize,
     rows: usize,
     row_stride: usize,
-    eps: f32,
+    eps: UnitEps,
 ) -> Result<(), MetalError> {
     // The reduction halves its stride from `head_dim`, so a width that
     // is not a power of two would drop the odd tail silently.
@@ -473,8 +484,12 @@ pub fn encode_l2_norm_heads_rows(
             row_stride as u32,
         ];
         encoder.setBytes_length_atIndex(NonNull::new(dims.as_mut_ptr() as *mut _).unwrap(), 16, 1);
-        let mut e = eps;
-        encoder.setBytes_length_atIndex(NonNull::new(&mut e as *mut f32 as *mut _).unwrap(), 4, 2);
+        let (mut e, mut floor) = match eps {
+            UnitEps::InRoot(eps) => (eps, 0.0f32),
+            UnitEps::Floor(floor) => (0.0, floor),
+        };
+        encoder.setBytes_length_atIndex(NonNull::from(&mut e).cast(), 4, 2);
+        encoder.setBytes_length_atIndex(NonNull::from(&mut floor).cast(), 4, 3);
     }
     crate::dispatch::dispatch_counted(
         encoder,
