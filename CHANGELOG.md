@@ -61,8 +61,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - The server's MTP drafting (`--spec-type draft-mtp`) on Metal drafted as if the prompt
   were zeros: every answer's drafter, or in a batch each one after a request's first, was
   a copy whose rows had stayed on the device. The answers were right, since the model
-  checks each drafted token, but the drafts were not the head's. `HeadDrafter` and
-  `TappedDrafter` have `fork` in place of `Clone` (#1163).
+  checks each drafted token, but the drafts were not the head's. 0.94.0 and 0.95.0 do
+  this. `HeadDrafter` and `TappedDrafter` have `fork` in place of `Clone` (#1172).
 - Attention on Metal rounds the query to half where ggml-metal does, before the score's
   scale and after a scale the graph puts on the query, and computes RoPE's angle in
   ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
