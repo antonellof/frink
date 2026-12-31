@@ -134,13 +134,14 @@ fn runs_on_its_own_engine(kind: SelectedEngineKind) -> bool {
     match kind {
         K::Mla | K::Gemma4 | K::Inkling2 | K::Deepseek4 => true,
         K::Nemochonk | K::Qwen4exp | K::Glm5Next | K::MlaDsa => true,
+        K::EncoderDecoder => true,
         // The audited count's.
         K::GenericDecoder => false,
         // Kimi's loader reads safetensors, and nothing has run end to end;
         // the other rows of this kind are refused by name.
         K::DedicatedStack => false,
         // No engine yet.
-        K::RecurrentHybrid | K::EncoderDecoder => false,
+        K::RecurrentHybrid => false,
     }
 }
 

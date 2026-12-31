@@ -143,6 +143,8 @@ pub mod stablelm;
 pub mod starcoder;
 pub mod starcoder2;
 pub mod step35;
+pub mod t5;
+pub mod t5encoder;
 pub mod talkie;
 pub mod xverse;
 

@@ -344,7 +344,8 @@ fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
     };
     let k = half(noise(rows * n_kv * hd, 18, 1.0));
     let v = half(noise(rows * n_kv * hd, 19, 1.0));
-    let q = noise(n * n_heads * hd, 20, 1.0);
+    // The kernel rounds the query as ggml-metal does.
+    let q = half(noise(n * n_heads * hd, 20, 1.0));
     // Token `t` keeps blocks it has finished, never the first two.
     let ids: Vec<u32> = (0..n)
         .flat_map(|t| {
@@ -423,7 +424,7 @@ fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
             n_heads as u32,
             n_kv as u32,
             hd as u32,
-            None,
+            None::<f32>.into(),
             mask,
         )
         .unwrap();

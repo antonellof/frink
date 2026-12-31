@@ -1,6 +1,6 @@
 //! `/v1/embeddings` and `/v1/rerank` over the encoders whose vocabulary is
 //! not WordPiece. The vectors and the scores are the library's, which
-//! `frink-models/tests/{modern_bert,nomic_bert_moe}_graphs.rs` hold to
+//! `frink-models/tests/{modern_bert,nomic_bert_moe,t5}_graphs.rs` hold to
 //! llama.cpp's.
 
 use super::embedding_routes::{app, far, fixture, vector};
@@ -21,6 +21,10 @@ async fn each_pooling_answers_with_the_librarys_vector() {
         ("nomic_bert_moe_last", None, "nomic_bert_moe_last"),
         ("nomic_bert_moe_none", Some("last"), "nomic_bert_moe_last"),
         ("bert_xlmr_mean", None, "bert_xlmr_mean"),
+        ("t5encoder_mean", None, "t5encoder_mean"),
+        ("t5encoder_cls", None, "t5encoder_cls"),
+        ("t5encoder_last", None, "t5encoder_last"),
+        ("t5encoder_none", Some("mean"), "t5encoder_mean"),
     ] {
         let mut ask = serde_json::json!({ "input": TEXT });
         if let Some(named) = named {
@@ -55,4 +59,14 @@ async fn a_reranker_scores_each_document_with_its_head() {
         let (status, body) = post_json_uri(&app, routes::V1_EMBEDDINGS, input).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
     }
+}
+
+/// llama-server starts over a T5 file and answers without its prompt.
+#[test]
+fn an_encoder_decoder_is_refused_by_name() {
+    let Err(err) = crate::model::load_gguf_file(&fixture("t5")) else {
+        panic!("served")
+    };
+    let err = err.to_string();
+    assert!(err.contains("is an encoder-decoder"), "{err}");
 }

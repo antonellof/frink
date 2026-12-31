@@ -1,5 +1,7 @@
 //! MSL for the wide-head and the plain prefill kernels.
 
+use super::score::score_msl;
+
 /// FA-vec prefill for the wide heads: `D4 = D/4` float4 columns over 32
 /// lanes, so each lane owns `NL = D4/32` of them, two at d=256
 /// (Gemma-2/3) and four at d=512 (Gemma-4's full-attention layers).
@@ -10,10 +12,8 @@
 macro_rules! gqa_prefill_fa_vec_wide_src {
     ($name:literal, $d:literal) => {
         concat!(
+            score_msl!(),
             r#"
-#include <metal_stdlib>
-using namespace metal;
-
 kernel void "#,
             $name,
             r#"(
@@ -26,7 +26,7 @@ kernel void "#,
     constant uint& head_dim [[buffer(6)]],
     constant uint& n_q [[buffer(7)]],
     constant uint& kv_prefix_len [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     constant uint& window [[buffer(12)]],
@@ -66,11 +66,12 @@ kernel void "#,
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(D));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
 
     device const float4* q4 = (device const float4*)(q + (qi * n_heads + h) * D);
     for (uint i = tid; i < D4; i += tg) {
-        sq4[i] = q4[i];
+        sq4[i] = load_query(q4[i], score_args);
     }
     for (uint l = 0u; l < NL; l++) {
         so4[tiisg + l * NW] = float4(0.0f);
@@ -199,10 +200,9 @@ pub(super) const GQA_PREFILL_FA_VEC_D512_KERNEL_SRC: &str =
 // K/V[0 ..= kv_prefix_len + qi] (inclusive), matching host
 // `causal_gqa_attention` per position after the batch KV append.
 // Used when FA-vec is off or head_dim lacks a specialized prefill kernel.
-pub(super) const GQA_PREFILL_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
+pub(super) const GQA_PREFILL_KERNEL_SRC: &str = concat!(
+    score_msl!(),
+    r#"
 inline float online_rescale_prefill(float m_old, float m_new) {
     return (m_old == -INFINITY) ? 0.0f : exp(m_old - m_new);
 }
@@ -217,7 +217,7 @@ kernel void gqa_prefill(
     constant uint& head_dim [[buffer(6)]],
     constant uint& n_q [[buffer(7)]],
     constant uint& kv_prefix_len [[buffer(8)]],
-    constant float& softcap [[buffer(9)]],
+    constant ScoreArgs& score_args [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     constant uint& window [[buffer(12)]],
@@ -269,7 +269,8 @@ kernel void gqa_prefill(
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
-    float scale = 1.0f / sqrt(float(head_dim));
+    const float scale = score_args.scale;
+    const float softcap = score_args.softcap;
     device const float* q_h = q + (qi * n_heads + h) * head_dim;
 
     float m = -INFINITY;
@@ -292,7 +293,7 @@ kernel void gqa_prefill(
             (second ? more_rows : k_cache) + (t * n_kv_heads + kv_h) * head_dim;
         float dot = 0.0f;
         for (uint d = 0; d < head_dim; d++) {
-            dot += q_h[d] * float(k_t[d]);
+            dot += load_query(q_h[d], score_args) * float(k_t[d]);
         }
         float score = dot * scale;
         if (softcap > 0.0f) {
@@ -351,4 +352,5 @@ kernel void gqa_prefill(
         out_h[d] = acc0[d] * inv_s;
     }
 }
-"#;
+"#
+);

@@ -90,8 +90,6 @@ pub struct PrefillAttnBlock<'a> {
     pub rope: MetalRope,
     /// `None` for a layer that does not rotate.
     pub layer_rope: Option<LayerRope<'a>>,
-    /// Q's multiplier after RoPE (`crate::attn::AttnMixer::q_scale`).
-    pub q_scale: Option<f32>,
     pub o_proj: MulMmSgLaunch<'a>,
     pub fold_branch: Option<FoldPlan<'a>>,
 }
@@ -357,10 +355,6 @@ pub(crate) fn encode_attn_block(
             )?;
         }
     }
-    if let Some(s) = w.q_scale {
-        let encoder = enc.span("pf_q_scale")?;
-        crate::elem::encode_scale(encoder, device, b(slot::AQR), s, (rows * q_width) as u32)?;
-    }
     let encoder = enc.span("pf_kv_append")?;
     crate::attn::encode_kv_store_append(
         encoder,
@@ -382,7 +376,7 @@ pub(crate) fn encode_attn_block(
         w.n_heads as u32,
         n_kv as u32,
         hd as u32,
-        w.extras.attn_logit_softcap,
+        w.extras.score,
         mask,
     )?;
     if w.q_gate {

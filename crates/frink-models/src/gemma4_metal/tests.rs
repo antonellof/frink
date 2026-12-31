@@ -213,13 +213,9 @@ fn the_stacks_describe_every_gemma4_layer() {
     for (il, l) in prefill.iter().enumerate() {
         assert_eq!(l.window, e.hp.is_swa_layer(il).then_some(WINDOW));
     }
-    // The attention scale folded into Q's norm, as the host's `compensate`.
-    let aux = e.device_aux();
-    let hd = e.hp.head_dim(4) as f32;
-    assert_eq!(
-        aux.q_norm[4][0],
-        e.weights.layers[4].attn.q_norm[0] * hd.sqrt()
-    );
+    // The score's scale reaches the kernel as the graph has it.
+    let score = e.layer_extras(4).expect("extras").score;
+    assert_eq!(score, frink_metal::attn::Score::scaled(1.0, None));
 }
 
 /// llama.cpp reads the raw K as V when a layer has no `attn_v`, as the

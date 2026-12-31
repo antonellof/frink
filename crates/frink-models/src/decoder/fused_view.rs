@@ -56,10 +56,9 @@ pub(crate) struct FusedAttnCaps {
     /// run splits it and gates the attention before `wo`.
     pub q_gate: bool,
     /// `{arch}.attention.scale` (Granite's `kq_scale`,
-    /// `granite-hybrid.cpp:223-224`), folded into Q after RoPE, since
-    /// the launches' own scale is fixed at `1/sqrt(head_dim)`: only the
-    /// launches that run Granite-4.0-H, the hybrid decode stack and the
-    /// Metal prefill run, have the uniform.
+    /// `granite-hybrid.cpp:223-224`), an operand of the score. Only
+    /// the launches that run Granite-4.0-H, the hybrid decode stack and
+    /// the Metal prefill run, are handed it.
     pub attention_scale: bool,
 }
 

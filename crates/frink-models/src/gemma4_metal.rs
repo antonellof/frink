@@ -13,17 +13,11 @@
 //! | sliding window (`is_masked_swa` STANDARD) | `window`, decode and prefill        |
 //! | `rope_freqs` on full layers only          | per-layer `LayerRope`               |
 //! | `n_rot(il)` (`rope.dimension_count[_swa]`)| `MetalRope::rot_dim`, one per run   |
-//! | `f_attention_scale = 1.0`                 | folded into the Q norm (below)      |
+//! | `f_attention_scale = 1.0`                 | `AttnExtras::score`                 |
 //! | weightless RMSNorm on V                   | `AttnExtras::v_norm` of ones        |
 //! | per-layer embeddings and their gate       | `PleInputMetal`, `PerLayerGateMetal`|
 //! | `layer_output_scale`                      | `out_scale`                         |
 //! | sandwich norms, GELU FFN, logit softcap   | already there                       |
-//!
-//! The attention scale: every Metal attention kernel scores with
-//! `1/sqrt(head_dim)`, and Gemma-4 wants `1.0`. The host kernels take
-//! that scale; here Q carries `attention_scale * sqrt(head_dim)` in its
-//! norm's weight, which RoPE, being linear, keeps, and which costs no
-//! dispatch.
 //!
 //! The whole prompt is batched: the prefill attention kernels take the
 //! sliding window, so a chunk past the window needs no per-token
@@ -36,7 +30,7 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::attn::{
     AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers,
     PerLayerGateMetal, PleInputMetal, PrefillDenseLayerMetal, PrefillFfnMetal, PrefillMatMetal,
-    TokenMixer,
+    Score, TokenMixer,
 };
 use frink_metal::rope::{LayerRope, MetalRope, MetalRopeLayout};
 
@@ -47,13 +41,11 @@ const PREFILL_CHUNK: usize = 512;
 
 /// Engine constants the stacks read; see [`Gemma4Engine::device_aux`].
 pub(crate) struct DeviceAux {
-    /// Per layer: `q_norm * attention_scale * sqrt(head_dim)`.
-    q_norm: Vec<std::sync::Arc<[f32]>>,
     /// `head_dim` ones per layer, V's weightless norm.
     ones: Vec<std::sync::Arc<[f32]>>,
     /// Per layer: the first `n_rot/2` of `rope_freqs` on a full layer,
     /// `None` on a sliding one or with no `rope_freqs`. Built once,
-    /// like the two above, so the stacks find their resident copy by
+    /// like the one above, so the stacks find their resident copy by
     /// address (`frink_metal`'s `resident_f32_shared`) rather than
     /// being handed a fresh plane every token.
     rope_ff: Vec<Option<std::sync::Arc<[f32]>>>,
@@ -101,20 +93,9 @@ impl Gemma4Engine {
     fn device_aux(&self) -> &DeviceAux {
         self.device_aux.get_or_init(|| {
             let hp = &self.hp;
-            let (q_norm, ones) = self
-                .weights
-                .layers
-                .iter()
-                .enumerate()
-                .map(|(il, l)| {
-                    let hd = hp.head_dim(il);
-                    // These kernels always apply `1/sqrt(hd)`; from the same
-                    // expression.
-                    let compensate = hp.attention_scale * (hd as f32).sqrt();
-                    let q = l.attn.q_norm.iter().map(|w| w * compensate).collect();
-                    (q, vec![1.0f32; hd].into())
-                })
-                .unzip();
+            let ones = (0..hp.n_layer)
+                .map(|il| vec![1.0f32; hp.head_dim(il)].into())
+                .collect();
             let rope_ff = (0..hp.n_layer)
                 .map(|il| {
                     if hp.is_swa_layer(il) {
@@ -124,11 +105,7 @@ impl Gemma4Engine {
                     self.weights.rope_freqs.as_deref().map(|f| f[..half].into())
                 })
                 .collect();
-            DeviceAux {
-                q_norm,
-                ones,
-                rope_ff,
-            }
+            DeviceAux { ones, rope_ff }
         })
     }
 
@@ -172,20 +149,21 @@ impl Gemma4Engine {
         }
     }
 
-    /// Q norm (scaled), and for a layer that owns its KV, K norm and V's
-    /// ones.
+    /// Q norm and the score's scale, and for a layer that owns its KV, K
+    /// norm and V's ones.
     fn layer_extras(&self, il: usize) -> Option<AttnExtras<'_>> {
         let aux = self.device_aux();
         let attn = &self.weights.layers[il].attn;
         let own = self.hp.has_kv(il);
         Some(AttnExtras {
-            q_norm: Some(&aux.q_norm[il]),
+            q_norm: Some(&attn.q_norm),
             k_norm: if own {
                 Some(attn.k_norm.as_ref()?)
             } else {
                 None
             },
             v_norm: own.then(|| &aux.ones[il]),
+            score: Score::scaled(self.hp.attention_scale, None),
             ..AttnExtras::default()
         })
     }
@@ -223,8 +201,6 @@ impl Gemma4Engine {
                     o: mv(&a.o_proj)?,
                     extras: self.layer_extras(il)?,
                     rope: Some(self.layer_rope(il)),
-                    // Gemma-4's scale rides its Q norm (`layer_extras`).
-                    q_scale: None,
                     window: self.hp.is_swa_layer(il).then_some(self.hp.sliding_window),
                 }),
                 ffn: Some(DenseFfnMetal {
@@ -606,7 +582,7 @@ impl Gemma4Engine {
             frink_metal::attn::RopePositions::Run(pos),
             hp.rms_norm_eps,
             true,
-            None,
+            Score::scaled(hp.attention_scale, None),
             ple.as_ref(),
         );
         match result {

@@ -329,6 +329,8 @@ pub mod elem;
 mod head_gain;
 #[cfg(feature = "metal")]
 mod head_gate;
+#[cfg(feature = "metal")]
+mod index_rotation;
 
 #[cfg(feature = "metal")]
 pub mod norm;

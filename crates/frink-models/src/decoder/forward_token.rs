@@ -445,7 +445,6 @@ impl Decoder {
                                         rope: self.metal_layer_rope(li),
                                         // Refused upstream of here
                                         // (`fused_attn_layer_ok`).
-                                        q_scale: None,
                                         window: self.config.layer_spec(li).sliding_window,
                                     },
                                 ),
