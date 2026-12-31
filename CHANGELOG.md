@@ -37,6 +37,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
 
+### Removed
+
+- `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
+  no command or route used. Breaking for code that imported it (#1159).
+
 ### Fixed
 
 - Attention on Metal rounds the query to half where ggml-metal does, before the score's
