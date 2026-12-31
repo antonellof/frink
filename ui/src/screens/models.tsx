@@ -51,6 +51,7 @@ export function ModelsScreen() {
   // In the address, so that a link or a reload opens the same half.
   const [params, setParams] = useSearchParams();
   const view: View = params.get("view") === "explore" ? "explore" : "library";
+  const asked = params.get("q") ?? "";
   const show = (next: View) => setParams(next === "explore" ? { view: next } : {}, { replace: true });
 
   if (library.unsupported)
@@ -114,7 +115,7 @@ export function ModelsScreen() {
         </Card>
       ) : null}
       {view === "explore" ? (
-        <ExploreView library={library} />
+        <ExploreView key={asked} library={library} asked={asked} />
       ) : (
         <LibraryView library={library} onExplore={() => show("explore")} />
       )}

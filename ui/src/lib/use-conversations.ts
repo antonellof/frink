@@ -148,8 +148,8 @@ export function useConversationList(): ConversationList {
 /** Wait this long after a key: a search reads every chat on the server. */
 const SEARCH_MS = 250;
 
-/** What the server finds for `query`, once it has. */
-export function useFoundConversations(query: string): ConversationSummary[] {
+/** What the server finds in messages for `query`, and whether it is still looking. */
+export function useFoundConversations(query: string): { found: ConversationSummary[]; searching: boolean } {
   const [found, setFound] = useState<{ query: string; list: ConversationSummary[] } | null>(null);
   const words = query.trim();
   useEffect(() => {
@@ -158,9 +158,8 @@ export function useFoundConversations(query: string): ConversationSummary[] {
     const timer = setTimeout(() => {
       listConversations(words).then(
         (list) => live && setFound({ query: words, list }),
-        () => {
-          /* the names are still searched */
-        },
+        // The names are still searched.
+        () => live && setFound({ query: words, list: NONE }),
       );
     }, SEARCH_MS);
     return () => {
@@ -168,7 +167,8 @@ export function useFoundConversations(query: string): ConversationSummary[] {
       clearTimeout(timer);
     };
   }, [words]);
-  return found?.query === words ? found.list : NONE;
+  const here = found?.query === words ? found : null;
+  return { found: here?.list ?? NONE, searching: !!words && !here };
 }
 
 const NONE: ConversationSummary[] = [];

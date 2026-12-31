@@ -13,6 +13,7 @@ import {
   Upload,
   type LucideIcon,
 } from "lucide-react";
+import { Confirm } from "@/components/ui/confirm";
 import { GroupInput } from "@/components/group-input";
 import type { Filing } from "@/lib/conversations";
 import { cn } from "@/lib/utils";
@@ -35,8 +36,7 @@ export function LibraryMenu({
   onDelete: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  // Deleting cannot be undone, so it takes a second press.
-  const [sure, setSure] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const act = (run: () => void) => () => {
     setOpen(false);
@@ -45,13 +45,7 @@ export function LibraryMenu({
 
   return (
     <>
-      <Popover.Root
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          setSure(false);
-        }}
-      >
+      <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger
           aria-label="Options for all chats"
           className="rounded-md p-1 text-faint hover:bg-inset hover:text-fg"
@@ -82,16 +76,26 @@ export function LibraryMenu({
             </button>
             <button
               type="button"
-              className={cn(ITEM, "text-err", sure && "bg-err-soft font-medium")}
+              className={cn(ITEM, "text-err")}
               disabled={!count}
-              onClick={sure ? act(onDelete) : () => setSure(true)}
+              onClick={act(() => setDeleting(true))}
             >
               <Trash2 />
-              {sure ? `Delete all ${count} for good?` : "Delete all"}
+              Delete all
             </button>
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
+      <Confirm
+        open={deleting}
+        title="Delete all chats?"
+        action={`Delete all ${count}`}
+        onConfirm={onDelete}
+        onClose={() => setDeleting(false)}
+      >
+        Every chat, the archived ones too, is deleted from the server. This cannot be undone. Export all, in the same
+        menu, keeps a copy.
+      </Confirm>
       <input
         ref={picker}
         type="file"
@@ -130,11 +134,8 @@ export function SelectionBar({
   onDelete: () => void;
   onDone: () => void;
 }) {
-  // Asked again when the selection changes: these are what was agreed to.
   const count = ids.length;
-  const selection = ids.join();
-  const [sureOf, setSureOf] = useState("");
-  const sure = count > 0 && sureOf === selection;
+  const [deleting, setDeleting] = useState(false);
   const [grouping, setGrouping] = useState(false);
   const button = "rounded-md px-2 py-1 hover:bg-inset disabled:opacity-50 [&_svg]:size-4";
   const icon = (label: string, Icon: LucideIcon, run: () => void) => (
@@ -162,12 +163,20 @@ export function SelectionBar({
       {icon("Export", Download, onExport)}
       <button
         type="button"
-        className={cn(button, "text-err", sure && "bg-err-soft font-medium")}
+        className={cn(button, "text-err")}
         disabled={!count}
-        onClick={sure ? onDelete : () => setSureOf(selection)}
+        onClick={() => setDeleting(true)}
       >
-        {sure ? `Really delete ${count}?` : `Delete ${count || ""}`}
+        Delete {count || ""}
       </button>
+      <Confirm
+        open={deleting && count > 0}
+        title={count === 1 ? "Delete this chat?" : `Delete ${count} chats?`}
+        onConfirm={onDelete}
+        onClose={() => setDeleting(false)}
+      >
+        {count === 1 ? "It is" : "They are"} deleted from the server, with all messages. This cannot be undone.
+      </Confirm>
       <span className="flex-1" />
       <button type="button" className={button} onClick={onDone}>
         Done

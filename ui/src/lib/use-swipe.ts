@@ -6,7 +6,7 @@ import { useLatest } from "./use-latest.ts";
  * code block scrolls, and text is selected. */
 function isTaken(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return true;
-  if (target.closest("input, textarea, select, [role=dialog]")) return true;
+  if (target.closest("input, textarea, select, [role=dialog], [role=alertdialog]")) return true;
   for (let at: Element | null = target; at; at = at.parentElement) {
     if (at.scrollWidth > at.clientWidth && /auto|scroll/.test(getComputedStyle(at).overflowX)) return true;
   }

@@ -24,7 +24,7 @@ export function recencyBucket(updatedAtSeconds: number, now: number): RecencyBuc
 }
 
 export type Section = {
-  kind: "pinned" | "group" | "recent" | "archived" | "found";
+  kind: "pinned" | "group" | "recent" | "archived";
   label: string;
   entries: ConversationSummary[];
 };
