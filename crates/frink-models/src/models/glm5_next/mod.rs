@@ -263,7 +263,7 @@ impl Engine for Glm5NextEngine {
         #[cfg(feature = "metal")]
         let (device, failed) = match metal::new_device(self) {
             Ok(device) => (device, None),
-            Err(why) => (None, Some(StepFailed(why))),
+            Err(why) => (None, Some(StepFailed::Device(why))),
         };
         #[cfg(not(feature = "metal"))]
         let failed = None;

@@ -39,7 +39,8 @@ LETTERS = "abcdefghijklmnopqrstuv"
 VARIANTS = ("", "--cls", "--last", "--none", "--q8", "--bert", "--bert-rank", "--bert-rank-template")
 
 
-def vocabulary(w: gguf.GGUFWriter) -> int:
+def vocabulary(w: gguf.GGUFWriter, roberta: bool = True) -> int:
+    """XLM-RoBERTa's special tokens and flags, or T5's: an EOS and no flag."""
     space = "\u2581"
     tokens = ["<s>", "<pad>", "</s>", "<unk>", space]
     scores = [0.0, 0.0, 0.0, 0.0, -2.0]
@@ -61,11 +62,15 @@ def vocabulary(w: gguf.GGUFWriter) -> int:
     w.add_token_types(kinds)
     w.add_add_space_prefix(True)
     w.add_remove_extra_whitespaces(True)
-    w.add_bos_token_id(0)
+    if roberta:
+        w.add_bos_token_id(0)
     w.add_pad_token_id(1)
     w.add_eos_token_id(2)
-    w.add_sep_token_id(2)
+    if roberta:
+        w.add_sep_token_id(2)
     w.add_unk_token_id(3)
+    if not roberta:
+        return n
     w.add_mask_token_id(n - 1)
     w.add_add_bos_token(True)
     w.add_add_eos_token(True)

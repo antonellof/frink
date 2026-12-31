@@ -18,6 +18,7 @@ use crate::bert_gguf_loader::{load_bert_encoder, read_bert_hparams, ENCODER_ARCH
 use crate::encoder::{EncodeError, PairSequence, TextEncoder};
 use crate::loader::LoadError;
 use crate::models::gemma_embedding2::{self, GemmaEmbedding2};
+use crate::models::t5encoder::{self, T5TextEncoder};
 use crate::models::{gemma_embedding, llama_embed};
 use crate::pooling::{l2_normalize, pool, PoolingType};
 use crate::rank_head::{load_rank_head, RankHead};
@@ -54,8 +55,7 @@ const NOT_YET: &[(&str, &str)] = &[
     // (`tests/nomic_bert_graphs.rs`).
     // `llama-embed` was HERE until 2026-12-30: llama's layers with no
     // head and no cache are `crate::models::llama_embed`. So were
-    // `gemma-embedding` and `gemma-embedding2`.
-    ("t5encoder", "the T5 encoder stack"),
+    // `gemma-embedding`, `gemma-embedding2` and `t5encoder`.
     (
         "clef",
         "a decision head over qwen35's layers that emits one score per token \
@@ -84,9 +84,10 @@ const NOT_YET: &[(&str, &str)] = &[
 
 type LoadEncoder = fn(&ShardedGguf) -> Result<Box<dyn TextEncoder + Send + Sync>, LoadError>;
 
-/// The embedding models over a generating model's layers. They read a text
-/// with that model's tokenizer and have no classification head.
-const DECODER_ARCHS: &[(&str, LoadEncoder)] = &[
+/// The embedding models over a generating model's layers, or over its
+/// encoder. They read a text with that model's tokenizer and have no
+/// classification head.
+const HEADLESS_ARCHS: &[(&str, LoadEncoder)] = &[
     (llama_embed::ARCH, |f| Ok(Box::new(llama_embed::load(f)?))),
     (gemma_embedding::ARCH, |f| {
         Ok(Box::new(gemma_embedding::load(f)?))
@@ -94,6 +95,7 @@ const DECODER_ARCHS: &[(&str, LoadEncoder)] = &[
     (gemma_embedding2::ARCH, |f| {
         Ok(Box::new(GemmaEmbedding2::load(f)?))
     }),
+    (t5encoder::ARCH, |f| Ok(Box::new(T5TextEncoder::load(f)?))),
 ];
 
 /// Every architecture [`EmbeddingModel::from_gguf_path`] loads.
@@ -101,7 +103,7 @@ fn served_archs() -> impl Iterator<Item = &'static str> {
     ENCODER_ARCHS
         .iter()
         .map(|(arch, _)| *arch)
-        .chain(DECODER_ARCHS.iter().map(|(arch, _)| *arch))
+        .chain(HEADLESS_ARCHS.iter().map(|(arch, _)| *arch))
 }
 
 /// True when `general.architecture` names an encoder / embedding model
@@ -293,7 +295,7 @@ impl EmbeddingModel {
         crate::refuse_flash_attn_off(&arch)
             .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e))?;
         let tokenizer = EmbedTokenizer::from_gguf(&file)?;
-        if let Some((_, load)) = DECODER_ARCHS.iter().find(|(a, _)| *a == arch) {
+        if let Some((_, load)) = HEADLESS_ARCHS.iter().find(|(a, _)| *a == arch) {
             return Ok(Self {
                 encoder: load(&file)?,
                 tokenizer,
