@@ -862,10 +862,17 @@ LLAMA_LOGITS_NGL=99 FRINK_METAL=1 ./target/release/frink parity -m model.gguf \
   --dumper target/llama_logits_metal --dumper target/llama_logits
 ```
 
+`parity` runs Metal as `run -ngl 99` does, attention included (#1163),
+and says where frink's attention was computed, as the kernels noted it:
+`on the GPU`, `on the CPU`, or `on the GPU, and in part on the CPU` for
+a model with layers the Metal stacks refuse. There is one line for the
+prompt and one for the decode half. `FRINK_METAL_ATTN=0` gives the
+unfused path ([`CONFIG.md`](CONFIG.md)).
+
 On `qwen35_q8_tiny` (#714) the two llama.cpp backends are KL 7.2e-2
 apart on the oracle's 6-token prompt, and frink's Metal path is
-KL 1.8e-6 from llama.cpp's Metal one (32 greedy steps, worst 1.9e-5),
-where against the CPU reference it reads WRONG. The `qwen35_tiny` F32
+KL 1.1e-12 from llama.cpp's Metal one (32 greedy steps, worst 6.3e-10,
+on an M5), where against the CPU reference it reads WRONG. The `qwen35_tiny` F32
 twin is MATCH against the CPU reference from Metal too: the gap is the
 activation precision of the quantized matmuls, nothing in the delta
 net.

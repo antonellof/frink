@@ -241,6 +241,8 @@ jobs:
       # and for several (step 8; `mtmd_decode_graphs` and
       # `metal_image_stack` above hold the library's multi-image runs).
       - run: cargo test -p frink-cli --features metal --test image_cli --test device_flags --test layer_divergence
+      # `frink parity` attends on the GPU, as `run -ngl 99` does (#1163).
+      - run: cargo test -p frink-cli --features metal --test parity_metal_attention -- --ignored
       - run: cargo test -p frink-server --features metal media::tests::served -- --ignored
       # frink-core's and frink-models' default suites on a device build,
       # where a projection that a test assumes is on the host goes to the

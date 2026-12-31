@@ -33,6 +33,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
 
+### Changed
+
+- **Metal attention is on by default wherever Metal is.** `FRINK_METAL_ATTN` unset used to
+  mean off, and `run`, the server, `bench` and `verify` each turned it on. What did not,
+  `frink parity`, `frink perplexity` and a program that uses the library, now attends on the
+  GPU too, as `run -ngl 99` does. `FRINK_METAL_ATTN=0` turns it off as before (#1163).
+- `frink parity` on Metal says where its attention was computed. Its verdicts were in part
+  about the CPU's attention: all of Gemma 4, and the decode steps of layers with a sliding
+  window (#1163).
+
 ### Fixed
 
 - Attention on Metal rounds the query to half where ggml-metal does, before the score's

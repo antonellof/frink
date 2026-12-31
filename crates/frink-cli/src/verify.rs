@@ -17,8 +17,7 @@
 //! environment, so this cannot switch backends in-process — it re-invokes
 //! itself once per backend, exactly as `bench --suite` does.
 //!
-//! Each child's switches are written out in full ([`child_env`]), from
-//! the table `-dev` uses: the reference turns every GPU off and the
+//! Each child's switches come from the table `-dev` uses ([`child_env`]): the reference turns every GPU off and the
 //! candidate turns on exactly the named one. Until #651 the children set
 //! only `FRINK_METAL` and `FRINK_CUDA`, so `--backend vulkan` never set
 //! `FRINK_VULKAN`: it compared the CPU with itself, Vulkan with itself
