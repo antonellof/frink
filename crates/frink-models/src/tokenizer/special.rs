@@ -50,10 +50,10 @@
 //! whitespace (`isspace`) before an `LSTRIP` special or after an
 //! `RSTRIP` one (`:3748-3777`). Ported: the `aion` row, `RSTRIP` on its
 //! ten chat markers (`:3562-3567`), because `aion` is served and its
-//! chat template puts a newline after each. Not ported: the jina-v2,
-//! mmbert, phi-3 and modern-bert rows, whose architectures are not on a
-//! path that tokenizes chat here or whose checkpoints no fixture
-//! carries.
+//! chat template puts a newline after each. Ported too: `LSTRIP` on the
+//! mask token of the jina-v2, mmbert, nomic-bert-moe, jina-bert-v3 and
+//! modern-bert rows. Not ported: the phi-3 row, whose checkpoints no
+//! fixture carries.
 
 use super::eog::{self, EOG_TOKEN_TEXTS};
 
@@ -155,6 +155,8 @@ pub(crate) struct SpecialToken {
     /// `LLAMA_TOKEN_ATTR_RSTRIP`: [`SpecialTokenTable::split`] drops the
     /// ASCII whitespace that follows this special.
     pub rstrip: bool,
+    /// Drops the whitespace before it, the same way.
+    pub lstrip: bool,
 }
 
 /// `aion`'s `RSTRIP` specials (`llama-vocab.cpp:3562-3567` at
@@ -173,29 +175,41 @@ const AION_RSTRIP: &[&str] = &[
     "<|tag|>",
 ];
 
-/// The texts `llama-vocab.cpp:3544-3575` marks `RSTRIP` for this file,
-/// among the arms ported here. The chain is `else if`: a `pre` naming
-/// a jina-v2 or mmbert tokenizer, or a `general.name` naming phi-3,
-/// takes an earlier arm and `aion`'s is never reached.
-fn rstrip_texts(file: &impl frink_gguf::TensorSource) -> &'static [&'static str] {
+/// The texts `llama-vocab.cpp:3836-3869` marks `LSTRIP` and `RSTRIP` for
+/// this file, among the arms ported here. The chain is `else if`: a
+/// `pre` naming a jina-v2 or mmbert tokenizer, or a `general.name` naming
+/// phi-3, takes an earlier arm than `aion`'s and `modern-bert`'s.
+fn strip_texts(
+    file: &impl frink_gguf::TensorSource,
+) -> (&'static [&'static str], &'static [&'static str]) {
     let pre = file.metadata_str("tokenizer.ggml.pre").unwrap_or("");
     let name = file
         .metadata_str("general.name")
         .unwrap_or("")
         .to_ascii_lowercase();
     let arch = file.metadata_str("general.architecture").unwrap_or("");
-    let earlier = ["jina-v2-de", "jina-v2-es", "jina-v2-code", "mmbert"]
+    if ["jina-v2-de", "jina-v2-es", "jina-v2-code", "mmbert"]
         .iter()
         .any(|p| pre.contains(p))
         || ["nomic-bert-moe", "jina-bert-v3"]
             .iter()
             .any(|a| arch.contains(a))
-        || ["phi-3", "phi3"].iter().any(|n| name.contains(n));
-    if !earlier && arch == "aion" {
-        AION_RSTRIP
+    {
+        (&["<mask>"], &[])
+    } else if ["phi-3", "phi3"].iter().any(|n| name.contains(n)) {
+        (&[], &[])
+    } else if arch == "aion" {
+        (&[], AION_RSTRIP)
+    } else if name.contains("modern-bert") {
+        (&["[MASK]"], &[])
     } else {
-        &[]
+        (&[], &[])
     }
+}
+
+/// `isspace` in the C locale: the six ASCII whitespace bytes.
+fn is_c_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
 /// One chunk of [`SpecialTokenTable::split`]'s output: either a raw
@@ -283,8 +297,9 @@ impl SpecialTokenTable {
                 .enumerate()
                 .filter_map(|(id, kind)| Some((id_to_token[id].as_str(), id as u32, (*kind)?))),
         );
-        let rstrip = rstrip_texts(file);
+        let (lstrip, rstrip) = strip_texts(file);
         for e in table.entries.iter_mut() {
+            e.lstrip = lstrip.contains(&e.text.as_str());
             e.rstrip = rstrip.contains(&e.text.as_str());
         }
         // A special keeps its text whatever else its type said: upstream
@@ -312,6 +327,7 @@ impl SpecialTokenTable {
                 text: text.to_string(),
                 id,
                 kind,
+                lstrip: false,
                 rstrip: false,
             })
             .collect();
@@ -414,17 +430,17 @@ impl SpecialTokenTable {
                     TextOrSpecial::Text(run) => {
                         let mut rest = run;
                         while let Some(at) = rest.find(special.text.as_str()) {
-                            if at > 0 {
-                                next.push(TextOrSpecial::Text(&rest[..at]));
+                            let mut before = &rest[..at];
+                            if special.lstrip {
+                                before = before.trim_end_matches(is_c_space);
+                            }
+                            if !before.is_empty() {
+                                next.push(TextOrSpecial::Text(before));
                             }
                             next.push(TextOrSpecial::Special(special.id));
                             rest = &rest[at + special.text.len()..];
                             if special.rstrip {
-                                // `isspace` in the C locale: the six
-                                // ASCII whitespace bytes (`:3773-3777`).
-                                rest = rest.trim_start_matches(|c: char| {
-                                    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
-                                });
+                                rest = rest.trim_start_matches(is_c_space);
                             }
                         }
                         if !rest.is_empty() {
@@ -612,6 +628,7 @@ mod tests {
                 text: "<|im_end|>".to_string(),
                 id: 1,
                 kind: SpecialKind::Control,
+                lstrip: false,
                 rstrip: false,
             }]
         );
@@ -733,5 +750,27 @@ mod tests {
         assert_eq!(runs("aion", "Aion 8B"), vec!["hi", "\nok"]);
         assert_eq!(runs("qwen3", "Aion 8B"), vec!["\n \thi", "\nok"]);
         assert_eq!(runs("aion", "Phi3-aion"), vec!["\n \thi", "\nok"]);
+    }
+
+    /// Which mask token takes the spaces before it is told by the
+    /// pre-tokenizer, the architecture or the model's name
+    /// (`llama-vocab.cpp:3805-3850`).
+    #[test]
+    fn the_mask_that_eats_its_spaces_is_told_three_ways() {
+        use crate::test_source::StubSource;
+        let of = |key: &str, value: &str| {
+            let file = StubSource::default().with_key(key, GgufValue::String(value.into()));
+            strip_texts(&file).0
+        };
+        for (key, value) in [
+            ("tokenizer.ggml.pre", "mmbert"),
+            ("general.architecture", "nomic-bert-moe"),
+            ("general.architecture", "jina-bert-v3"),
+        ] {
+            assert!(of(key, value).contains(&"<mask>"), "{key} {value}");
+        }
+        assert!(of("general.name", "ModernBERT-base").is_empty());
+        assert_eq!(of("general.name", "A Modern-BERT"), ["[MASK]"]);
+        assert!(of("general.architecture", "bert").is_empty());
     }
 }

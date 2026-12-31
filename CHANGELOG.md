@@ -32,6 +32,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
   and its dense layers. On Metal the second one's attention stays on the CPU. Held to
   libllama on synthetic files; no real checkpoint has been run (#1144).
+- `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
+  (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
+  `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load
+  with them (#1144).
+- The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
+  `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
+  built from the file's flags as llama-server does it (#1144).
 
 - Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
@@ -71,6 +78,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - **A prompt without its BOS on some Gemma 4 files.** With Gemma 4's vocabulary a prompt
   now starts with the BOS also when `add_bos_token` is false or absent, as in llama.cpp.
   The answers of such a file change (#1144).
+- **Wrong vectors** on a quantized `neo-bert` file: its fused Q, K and V were widened
+  to f32, so their activations were not quantized as llama.cpp's are, and none of the
+  three ran on the GPU (#1144).
+- The mask token of the vocabularies that llama.cpp gives an `lstrip` takes the
+  spaces before it, in every model that has one (#1144).
+- A reranker file with a chat template of its own for the query and the document
+  (`tokenizer.chat_template.rerank`) is refused by name. The template was ignored, so the
+  scores were others than llama-server's (#1149).
+- An encoder file whose rotation is scaled (`rope.scaling`) is refused by name. The
+  scaling was not applied (#1144).
+- A piece that a GPT-2 vocabulary has no token for is spelled by its ASCII letters and
+  the rest is dropped, as in llama.cpp. It was token 0 (#1144).
 
 ## [0.93.0] - 2026-12-30
 

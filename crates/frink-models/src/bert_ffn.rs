@@ -1,12 +1,30 @@
 //! What a BERT-family encoder computes between `ffn_up` and `ffn_down`
 //! (`bert.cpp:176-208`). Its GELU is ggml's table, gated or not
-//! (`frink_core::ggml_gelu`, #969).
+//! (`frink_core::ggml_gelu`, #969), but for `modern-bert`'s, which is the
+//! exact one.
 
 use crate::bert_encoder::BertFfn;
+use frink_core::erf::gelu_erf;
 use frink_core::ggml_f32::silu_row;
 use frink_core::ggml_gelu::{vec_gelu, GeluTable};
 
 impl BertFfn {
+    /// Whether `ffn_up` holds the gate too, `2 * n_ff` rows of it.
+    pub(crate) fn gate_is_in_up(self) -> bool {
+        match self {
+            BertFfn::GeluSeq | BertFfn::SwigluPar | BertFfn::GegluPar => false,
+            BertFfn::SwigluFusedUp
+            | BertFfn::GegluFusedUp
+            | BertFfn::GegluErfFusedUp
+            | BertFfn::RegluFusedUp => true,
+        }
+    }
+
+    /// Whether `ffn_gate` is a matrix of its own.
+    pub(crate) fn has_gate(self) -> bool {
+        matches!(self, BertFfn::SwigluPar | BertFfn::GegluPar)
+    }
+
     /// `ffn_down`'s input. `up` is `ffn_up`'s output and `gate`
     /// `ffn_gate`'s, which only the two `Par` forms have.
     pub(crate) fn activate(self, mut up: Vec<f32>, gate: Option<&[f32]>, n_ff: usize) -> Vec<f32> {
@@ -16,6 +34,12 @@ impl BertFfn {
                 up
             }
             BertFfn::SwigluPar | BertFfn::SwigluFusedUp => gated(up, gate, n_ff, silu_row),
+            BertFfn::GegluErfFusedUp => gated(up, gate, n_ff, |row| {
+                row.iter().map(|&x| gelu_erf(x)).collect()
+            }),
+            BertFfn::RegluFusedUp => gated(up, gate, n_ff, |row| {
+                row.iter().map(|&x| x.max(0.0)).collect()
+            }),
             BertFfn::GegluPar | BertFfn::GegluFusedUp => {
                 let table = GeluTable::host();
                 gated(up, gate, n_ff, |row| {

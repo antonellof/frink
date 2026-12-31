@@ -5,14 +5,13 @@
 //! hparam keys follow its `load_arch_hparams` plus the shared
 //! `LLM_KV_*` set.
 //!
-//! # `bert.cpp` upstream is five architectures; this is one of them
+//! # One loader for the family
 //!
-//! `nomic-bert`, `nomic-bert-moe`, `jina-bert-v2`, `jina-bert-v3` and
-//! `neo-bert` all build their graph from the same file, each switching
-//! on `model.arch` for RoPE, a gated FFN, expert layers or a second
-//! attention norm. [`crate::bert_encoder`] implements only the plain
-//! `bert` shape, so every one of those differences is checked for here
-//! and **refused by name**: a checkpoint that carries `ffn_gate` or
+//! `bert.cpp`'s graph switches on `model.arch` for RoPE, a gated FFN,
+//! expert layers or a second attention norm, and `neo-bert`, `eurobert`
+//! and `modern-bert` are its pre-norm kin. [`ENCODER_ARCHS`] says which
+//! each architecture has. A tensor that belongs to another one is
+//! **refused by name**: a `bert` file that carries `ffn_gate` or
 //! `attn_q_norm` is not silently run without it.
 //!
 //! The last line of defence is
@@ -23,20 +22,20 @@
 
 use frink_gguf::{ShardedGguf, TensorSource};
 
-use crate::bert_encoder::{BertEncoder, BertFfn, BertHparams, BertLayer, BertTopology};
+use crate::bert_encoder::{
+    BertEncoder, BertFfn, BertHparams, BertLayer, BertTopology, DenseFfn, LayerFfn,
+};
 use crate::loader::{
     assert_every_tensor_consumed, load_f32_vec, load_f32_vec_optional, load_weight_matrix,
     LoadError,
 };
+use crate::models::nomic_bert_moe::{ExpertFfn, ExpertLayers};
+use crate::models::{modern_bert, nomic_bert_moe};
 use crate::pooling::PoolingType;
+use crate::text_specials::TextSpecials;
 
 /// The architecture string this loader implements.
 pub const BERT_ARCH: &str = "bert";
-
-/// llama.cpp's `tokenizer_model == "bert"` defaults, applied when the
-/// GGUF carries no explicit id (`llama-vocab.cpp`).
-const DEFAULT_CLS_ID: u32 = 101;
-const DEFAULT_SEP_ID: u32 = 102;
 
 fn meta_u64(file: &impl TensorSource, key: &str) -> Result<u64, LoadError> {
     file.metadata_u64(key)
@@ -56,7 +55,7 @@ fn reject_tensor(file: &ShardedGguf, name: &str, why: &str) -> Result<(), LoadEr
 }
 
 /// The whole architecture policy of this loader, in one place so it can
-/// be tested without a GGUF: `bert` and nothing else.
+/// be tested without a GGUF: the names of [`ENCODER_ARCHS`].
 pub fn check_arch(arch: &str) -> Result<(), LoadError> {
     if ENCODER_ARCHS.iter().any(|(a, _)| *a == arch) {
         Ok(())
@@ -65,15 +64,6 @@ pub fn check_arch(arch: &str) -> Result<(), LoadError> {
     }
 }
 
-/// The architectures this loader builds, with the FFN each one runs.
-///
-/// Both share `bert.cpp`'s graph; what differs is two lines of it,
-/// and both are read from the architecture because upstream reads
-/// them that way: the rotation at `:126-133` and the FFN at
-/// `:179-201`. A row here is a promise that every OTHER line of that
-/// graph is the same, which is why `nomic-bert-moe` is not in it (its
-/// `moe_every_n_layers` layers are a second FFN shape) and
-/// `jina-bert-v2` is not either (a second attention norm).
 /// One architecture's row on this loader: the FFN, where the norms
 /// sit, and which rotation (if any) the attention uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,8 +87,22 @@ const POST: EncoderSpec = EncoderSpec {
     final_norm_name: "",
 };
 
+/// The architectures this loader builds. What a row does not say is the
+/// same for all, or read from the file where upstream reads it there.
 pub const ENCODER_ARCHS: &[(&str, EncoderSpec)] = &[
     ("bert", POST),
+    // Its dense layers; the others are `crate::models::nomic_bert_moe`'s.
+    (nomic_bert_moe::ARCH, POST),
+    // The file can name another FFN (`modern_bert::read_ffn`).
+    (
+        modern_bert::ARCH,
+        EncoderSpec {
+            ffn: BertFfn::GegluErfFusedUp,
+            topology: BertTopology::PreNormLayerNorm,
+            rope_interleaved: false,
+            final_norm_name: "output_norm.weight",
+        },
+    ),
     (
         "nomic-bert",
         EncoderSpec {
@@ -150,24 +154,6 @@ pub const ENCODER_ARCHS: &[(&str, EncoderSpec)] = &[
 /// `jina-bert-v2.cpp:5` assigns this as a literal; no key carries it.
 const JINA_V2_ALIBI_MAX_BIAS: f32 = 8.0;
 
-/// A `WeightMatrix` copy for the three slices of a split fused QKV.
-///
-/// `WeightMatrix` is not `Clone` (a quantized one owns its bytes and a
-/// folded one an `Arc`), and the encoder needs three owned matrices out
-/// of one fused tensor, so this dequantizes into an owned F32 matrix
-/// (`Bf16` for a BF16 one, which multiplies apart). Only the fused path
-/// reaches it, and only at load.
-fn clone_matrix(m: &frink_core::WeightMatrix) -> frink_core::WeightMatrix {
-    let (base, _) = m.scale_parts();
-    let cols = base.cols();
-    let mut data = Vec::with_capacity(base.rows() * cols);
-    for r in 0..base.rows() {
-        data.extend_from_slice(&base.dequant_row(r));
-    }
-    let copy = base.plain_float_like(frink_core::Tensor::new(data, vec![base.rows(), cols]));
-    m.scaled_like(copy)
-}
-
 /// Reads and checks `bert.*` hparams. Fails closed on anything the
 /// graph in [`crate::bert_encoder`] does not implement.
 pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadError> {
@@ -183,7 +169,14 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
         .find(|(a, _)| *a == arch)
         .map(|(_, s)| *s)
         .expect("check_arch admitted this architecture");
-    let ffn = spec.ffn;
+    // `modern-bert.cpp` creates no token types table.
+    let types_are_optional = arch == modern_bert::ARCH;
+    let ffn = if arch == modern_bert::ARCH {
+        modern_bert::check(file)?;
+        modern_bert::read_ffn(file)
+    } else {
+        spec.ffn
+    };
     let block_count = meta_u64(file, &p("block_count"))? as usize;
     let n_layer = crate::mtp_blocks::checked_block_count(file, &p("block_count"), block_count)?;
     // The common loader's expert asserts (`crate::expert_counts`, #655).
@@ -206,7 +199,9 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
     // `eurobert.cpp:4` read `attention.layer_norm_rms_epsilon`. Both
     // are required by upstream, so neither gets a default here.
     let eps_key = match spec.topology {
-        BertTopology::PostNormLayerNorm => p("attention.layer_norm_epsilon"),
+        BertTopology::PostNormLayerNorm | BertTopology::PreNormLayerNorm => {
+            p("attention.layer_norm_epsilon")
+        }
         BertTopology::PreNormRms => p("attention.layer_norm_rms_epsilon"),
     };
     let layer_norm_eps = match file.metadata_f32(&eps_key) {
@@ -215,8 +210,12 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
     };
 
     // `n_token_types` is required by upstream's own loader, which
-    // throws "model needs to define token type count".
-    let n_token_types = meta_u64(file, "tokenizer.ggml.token_type_count")? as usize;
+    // throws "model needs to define token type count". `modern-bert`
+    // has no such table and no such key.
+    let n_token_types = match types_are_optional {
+        true => 1,
+        false => meta_u64(file, "tokenizer.ggml.token_type_count")? as usize,
+    };
     if n_token_types == 0 {
         return Err(refuse("tokenizer.ggml.token_type_count is 0"));
     }
@@ -240,11 +239,15 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
             "embedding_length {n_embd} is not divisible by head_count {n_head}"
         )));
     }
-    if experts.n_expert != 0 || file.metadata_u64(&p("moe_every_n_layers")).unwrap_or(0) != 0 {
-        return Err(refuse(
-            "expert layers (nomic-bert-moe's moe_every_n_layers) are not implemented",
-        ));
-    }
+    let expert_layers = if arch == nomic_bert_moe::ARCH {
+        let used = experts.uniform_used(&arch)? as usize;
+        ExpertLayers::read(file, experts.n_expert as usize, used)?
+    } else {
+        if experts.n_expert != 0 || file.metadata_u64(&p("moe_every_n_layers")).unwrap_or(0) != 0 {
+            return Err(refuse("expert layers, which only nomic-bert-moe has"));
+        }
+        None
+    };
 
     // Upstream defaults `hparams.pooling_type` to NONE and reads the key
     // as optional, so an absent key means "return every row", not
@@ -252,13 +255,6 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
     let pooling = PoolingType::from_gguf(file, &arch)
         .map_err(|e| refuse(&e.to_string()))?
         .unwrap_or(PoolingType::None);
-
-    let cls_id = file
-        .metadata_u64("tokenizer.ggml.bos_token_id")
-        .unwrap_or(u64::from(DEFAULT_CLS_ID)) as u32;
-    let sep_id = file
-        .metadata_u64("tokenizer.ggml.seperator_token_id")
-        .unwrap_or(u64::from(DEFAULT_SEP_ID)) as u32;
 
     // `bert.cpp:126-133` rotates for the architectures listed there and
     // adds no position table for them (`:90` is gated on `bert`); the
@@ -279,9 +275,14 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
     // learned table. Three architectures, three answers, one place.
     let rope_theta = (arch != BERT_ARCH && arch != "jina-bert-v2")
         .then(|| file.metadata_f32(&p("rope.freq_base")).unwrap_or(10_000.0));
-    // The pre-norm rows read the RMS epsilon key, not the LayerNorm
-    // one (`neo-bert.cpp:4`, `eurobert.cpp:4`).
-    let _ = &spec;
+    if rope_theta.is_some() {
+        check_rope_scaling(file, &arch)?;
+    }
+    let sliding = if arch == modern_bert::ARCH {
+        modern_bert::read_sliding(file, n_layer)?
+    } else {
+        None
+    };
     let alibi_slopes = (arch == "jina-bert-v2")
         .then(|| frink_core::alibi::slopes(n_head, JINA_V2_ALIBI_MAX_BIAS))
         .flatten();
@@ -314,10 +315,34 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
         n_ctx_train,
         n_token_types,
         layer_norm_eps,
+        sliding,
+        expert_layers,
         pooling,
-        cls_id,
-        sep_id,
+        specials: TextSpecials::from_gguf(file),
     })
+}
+
+/// Refuses a file whose positions are stretched, which this rotation does
+/// not do (`llama-model.cpp:1750-1766`: no type is linear, and a factor of
+/// 0 or none is 1).
+fn check_rope_scaling(file: &impl TensorSource, arch: &str) -> Result<(), LoadError> {
+    let kind = file
+        .metadata_str(&format!("{arch}.rope.scaling.type"))
+        .unwrap_or("linear");
+    let factor = [
+        format!("{arch}.rope.scaling.factor"),
+        format!("{arch}.rope.scale_linear"),
+    ]
+    .iter()
+    .find_map(|key| file.metadata_f32(key))
+    .unwrap_or(1.0);
+    match kind {
+        "none" => Ok(()),
+        "linear" if factor == 1.0 || factor == 0.0 => Ok(()),
+        _ => Err(refuse(&format!(
+            "{arch}.rope.scaling of type {kind} by {factor}: this encoder's rotation is not scaled"
+        ))),
+    }
 }
 
 /// Loads a `bert` GGUF into a runnable encoder.
@@ -403,22 +428,28 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
     };
 
     // The post-norm shape norms the embeddings before layer 0
-    // (`bert.cpp:96`); the pre-norm one feeds them in raw
-    // (`neo-bert.cpp:52`, `eurobert.cpp:48`) and norms once at the end
-    // instead.
+    // (`bert.cpp:96`); the pre-norm ones norm once at the end, and feed
+    // them in raw (`neo-bert.cpp:52`, `eurobert.cpp:48`) but for
+    // `modern-bert.cpp:128`.
     let (tok_norm_w, tok_norm_b, final_norm) = match hp.topology {
         BertTopology::PostNormLayerNorm => (
             Some(load_f32_vec(file, "token_embd_norm.weight")?),
             Some(load_f32_vec(file, "token_embd_norm.bias")?),
             None,
         ),
-        BertTopology::PreNormRms => {
+        BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => {
             let name = ENCODER_ARCHS
                 .iter()
                 .find(|(a, _)| *a == hp.arch)
                 .map(|(_, s)| s.final_norm_name)
                 .expect("a loaded architecture is in the table");
-            (None, None, Some(load_f32_vec(file, name)?))
+            let on_embeddings = match hp.topology {
+                BertTopology::PreNormLayerNorm => {
+                    Some(load_f32_vec(file, "token_embd_norm.weight")?)
+                }
+                _ => None,
+            };
+            (on_embeddings, None, Some(load_f32_vec(file, name)?))
         }
     };
 
@@ -431,6 +462,8 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
         // because their graphs read the three.
         let fused_qkv = match hp.topology {
             BertTopology::PreNormRms => file.find_tensor(&format!("{b}.attn_qkv.weight")).is_some(),
+            // The only spelling `modern-bert.cpp:76` creates.
+            BertTopology::PreNormLayerNorm => true,
             BertTopology::PostNormLayerNorm => {
                 reject_tensor(
                     file,
@@ -440,7 +473,7 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                 false
             }
         };
-        let split = if fused_qkv {
+        let (wq, wk, wv) = if fused_qkv {
             let fused = load_weight_matrix(file, &format!("{b}.attn_qkv.weight"))?;
             let q_rows = hp.n_head * hp.head_dim();
             let kv_rows = hp.n_head_kv * hp.head_dim();
@@ -452,12 +485,13 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                     q_rows + 2 * kv_rows
                 )));
             }
-            Some(crate::qkv_fused::split_fused_weight(
+            crate::qkv_fused::split_fused_weight(
                 &fused,
                 crate::qkv_fused::FusedQkvRows::from_widths(q_rows, kv_rows),
-            )?)
+            )?
         } else {
-            None
+            let split = |x: &str| load_weight_matrix(file, &format!("{b}.attn_{x}.weight"));
+            (split("q")?, split("k")?, split("v")?)
         };
         if hp.arch != "jina-bert-v2" {
             reject_tensor(
@@ -488,27 +522,24 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                  GELU MLP (bert.cpp:179-187)",
             )?;
         }
-        reject_tensor(
-            file,
-            &format!("{b}.ffn_up_exps.weight"),
-            "MoE expert tensors (nomic-bert-moe), not implemented",
-        )?;
+        let experts = hp.expert_layers.filter(|e| e.has(l));
+        if experts.is_none() {
+            reject_tensor(
+                file,
+                &format!("{b}.ffn_up_exps.weight"),
+                "expert tensors in a layer whose graph is dense",
+            )?;
+        }
+        // `modern-bert.cpp:67-73`: layer 0 may have none, and then its
+        // attention reads the normed embeddings as they are.
+        let attn_norm = format!("{b}.attn_norm.weight");
 
         layers.push(BertLayer {
-            wq: match split.as_ref() {
-                Some((q, _, _)) => clone_matrix(q),
-                None => load_weight_matrix(file, &format!("{b}.attn_q.weight"))?,
-            },
+            wq,
             bq: load_f32_vec_optional(file, &format!("{b}.attn_q.bias"))?,
-            wk: match split.as_ref() {
-                Some((_, k, _)) => clone_matrix(k),
-                None => load_weight_matrix(file, &format!("{b}.attn_k.weight"))?,
-            },
+            wk,
             bk: load_f32_vec_optional(file, &format!("{b}.attn_k.bias"))?,
-            wv: match split.as_ref() {
-                Some((_, _, v)) => clone_matrix(v),
-                None => load_weight_matrix(file, &format!("{b}.attn_v.weight"))?,
-            },
+            wv,
             bv: load_f32_vec_optional(file, &format!("{b}.attn_v.bias"))?,
             wo: load_weight_matrix(file, &format!("{b}.attn_output.weight"))?,
             bo: load_f32_vec_optional(file, &format!("{b}.attn_output.bias"))?,
@@ -518,13 +549,16 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
             // `attn_norm`, a pre-norm layer the other way round.
             pre_attn_norm: match hp.topology {
                 BertTopology::PostNormLayerNorm => None,
-                BertTopology::PreNormRms => {
-                    Some(load_f32_vec(file, &format!("{b}.attn_norm.weight"))?)
+                BertTopology::PreNormLayerNorm if l == 0 => {
+                    load_f32_vec_optional(file, &attn_norm)?
+                }
+                BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => {
+                    Some(load_f32_vec(file, &attn_norm)?)
                 }
             },
             pre_ffn_norm: match hp.topology {
                 BertTopology::PostNormLayerNorm => None,
-                BertTopology::PreNormRms => {
+                BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => {
                     Some(load_f32_vec(file, &format!("{b}.ffn_norm.weight"))?)
                 }
             },
@@ -532,13 +566,13 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                 BertTopology::PostNormLayerNorm => {
                     Some(load_f32_vec(file, &format!("{b}.attn_output_norm.weight"))?)
                 }
-                BertTopology::PreNormRms => None,
+                BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => None,
             },
             attn_out_norm_b: match hp.topology {
                 BertTopology::PostNormLayerNorm => {
                     Some(load_f32_vec(file, &format!("{b}.attn_output_norm.bias"))?)
                 }
-                BertTopology::PreNormRms => None,
+                BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => None,
             },
             qk_norm: match load_f32_vec_optional(file, &format!("{b}.attn_q_norm.weight"))? {
                 None => None,
@@ -553,51 +587,52 @@ pub fn load_bert_encoder(file: &ShardedGguf) -> Result<BertEncoder, LoadError> {
                 None => None,
                 Some(w) => Some((w, load_f32_vec(file, &format!("{b}.attn_norm_2.bias"))?)),
             },
-            ffn_up: load_weight_matrix(file, &format!("{b}.ffn_up.weight"))?,
-            ffn_up_b: load_f32_vec_optional(file, &format!("{b}.ffn_up.bias"))?,
-            ffn_gate: match hp.ffn {
-                BertFfn::GeluSeq | BertFfn::GegluFusedUp | BertFfn::SwigluFusedUp => None,
-                BertFfn::SwigluPar | BertFfn::GegluPar => {
-                    Some(load_weight_matrix(file, &format!("{b}.ffn_gate.weight"))?)
-                }
+            ffn: match experts {
+                Some(e) => LayerFfn::Experts(ExpertFfn::load(file, l, &e, (hp.n_embd, hp.n_ff))?),
+                None => LayerFfn::Dense(DenseFfn {
+                    up: load_weight_matrix(file, &format!("{b}.ffn_up.weight"))?,
+                    up_b: load_f32_vec_optional(file, &format!("{b}.ffn_up.bias"))?,
+                    gate: match hp.ffn.has_gate() {
+                        true => Some(load_weight_matrix(file, &format!("{b}.ffn_gate.weight"))?),
+                        false => None,
+                    },
+                    down: load_weight_matrix(file, &format!("{b}.ffn_down.weight"))?,
+                    down_b: load_f32_vec_optional(file, &format!("{b}.ffn_down.bias"))?,
+                }),
             },
-            ffn_down: load_weight_matrix(file, &format!("{b}.ffn_down.weight"))?,
-            ffn_down_b: load_f32_vec_optional(file, &format!("{b}.ffn_down.bias"))?,
             layer_out_norm_w: match hp.topology {
                 BertTopology::PostNormLayerNorm => Some(load_f32_vec(
                     file,
                     &format!("{b}.layer_output_norm.weight"),
                 )?),
-                BertTopology::PreNormRms => None,
+                BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => None,
             },
             layer_out_norm_b: match hp.topology {
                 BertTopology::PostNormLayerNorm => {
                     Some(load_f32_vec(file, &format!("{b}.layer_output_norm.bias"))?)
                 }
-                BertTopology::PreNormRms => None,
+                BertTopology::PreNormRms | BertTopology::PreNormLayerNorm => None,
             },
         });
     }
 
     let kv_dim = hp.n_head_kv * hp.head_dim();
+    // Twice as wide where the first half of every row is the gate
+    // (`bert.cpp:189`).
+    let up_rows = hp.n_ff * if hp.ffn.gate_is_in_up() { 2 } else { 1 };
     for (l, layer) in layers.iter().enumerate() {
-        for (name, m, rows) in [
+        let mut shapes = vec![
             ("attn_q", &layer.wq, hp.n_embd),
             ("attn_k", &layer.wk, kv_dim),
             ("attn_v", &layer.wv, kv_dim),
             ("attn_output", &layer.wo, hp.n_embd),
-            // Twice as wide for the fused GEGLU spelling, where the
-            // first half of every row is the gate (`bert.cpp:189`).
-            (
-                "ffn_up",
-                &layer.ffn_up,
-                match hp.ffn {
-                    BertFfn::GegluFusedUp | BertFfn::SwigluFusedUp => 2 * hp.n_ff,
-                    _ => hp.n_ff,
-                },
-            ),
-            ("ffn_down", &layer.ffn_down, hp.n_embd),
-        ] {
+        ];
+        // An expert layer checks its own.
+        if let LayerFfn::Dense(ffn) = &layer.ffn {
+            shapes.push(("ffn_up", &ffn.up, up_rows));
+            shapes.push(("ffn_down", &ffn.down, hp.n_embd));
+        }
+        for (name, m, rows) in shapes {
             if m.rows() != rows {
                 return Err(refuse(&format!(
                     "blk.{l}.{name}.weight has {} output rows, expected {rows}",
@@ -630,7 +665,7 @@ mod tests {
     /// a way that would load clean and embed wrong.
     #[test]
     fn an_architecture_outside_the_table_is_refused_by_name() {
-        for arch in ["nomic-bert-moe", "modern-bert", "t5encoder", "llama"] {
+        for arch in ["t5encoder", "gemma-embedding", "llama"] {
             assert!(
                 !ENCODER_ARCHS.iter().any(|(a, _)| *a == arch),
                 "`{arch}` is in the table; the refusal below would be wrong"
@@ -642,5 +677,30 @@ mod tests {
             );
         }
         assert!(check_arch(BERT_ARCH).is_ok());
+    }
+
+    /// llama.cpp would scale the rotation. A factor of one does nothing.
+    #[test]
+    fn a_scaled_rotation_is_refused() {
+        use crate::test_source::StubSource;
+        use frink_gguf::GgufValue;
+        let file = |kind: &str, factor: f32| {
+            StubSource::default()
+                .with_key(
+                    "nomic-bert.rope.scaling.type",
+                    GgufValue::String(kind.into()),
+                )
+                .with_key("nomic-bert.rope.scaling.factor", GgufValue::F32(factor))
+        };
+        for (kind, factor, ok) in [
+            ("none", 4.0, true),
+            ("linear", 1.0, true),
+            ("linear", 4.0, false),
+            ("yarn", 4.0, false),
+        ] {
+            let got = check_rope_scaling(&file(kind, factor), "nomic-bert");
+            assert_eq!(got.is_ok(), ok, "{kind} {factor}");
+        }
+        assert!(check_rope_scaling(&StubSource::default(), "nomic-bert").is_ok());
     }
 }

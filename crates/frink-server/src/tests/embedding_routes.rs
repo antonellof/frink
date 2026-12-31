@@ -7,7 +7,7 @@ use super::*;
 use frink_api::routes;
 use frink_models::pooling::{l2_normalize, pool, PoolingType};
 
-fn fixture(name: &str) -> String {
+pub(super) fn fixture(name: &str) -> String {
     format!(
         "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
         env!("CARGO_MANIFEST_DIR")
@@ -16,7 +16,7 @@ fn fixture(name: &str) -> String {
 
 /// A server whose loaded model is the fixture `name`, through the
 /// `FRINK_MODEL_PATH` loader.
-fn app(name: &str) -> Router {
+pub(super) fn app(name: &str) -> Router {
     let loaded = model::load_from_path(&fixture(name)).expect("loads").model;
     let (loaded, batcher, ceiling) = activate_loaded_model(loaded, true, None, None, None, None);
     let state = test_state(
@@ -35,11 +35,11 @@ fn app(name: &str) -> Router {
     test_app_with_state(Arc::new(state))
 }
 
-fn vector(body: &serde_json::Value, i: usize) -> Vec<f32> {
+pub(super) fn vector(body: &serde_json::Value, i: usize) -> Vec<f32> {
     serde_json::from_value(body["data"][i]["embedding"].clone()).expect("a vector")
 }
 
-fn far(a: &[f32], b: &[f32]) -> f32 {
+pub(super) fn far(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len());
     a.iter()
         .zip(b)
