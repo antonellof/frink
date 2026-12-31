@@ -15,7 +15,7 @@ This puts `frink` and `frink-server` in `~/.local/bin`. It has builds for:
 
 | Variable | Effect |
 |---|---|
-| `FRINK_VERSION` | The release to install, such as `v0.95.0`. The latest when unset |
+| `FRINK_VERSION` | The release to install, such as `v0.96.0`. The latest when unset |
 | `FRINK_INSTALL_DIR` | Another folder |
 
 Set them on `bash`, not on `curl`:
