@@ -504,7 +504,8 @@ impl VisionSession {
     /// `w x` for `n` rows of `x` (each `cols` wide): `n` rows of `rows`,
     /// then `bias` added to each. ggml-metal's `kernel_mul_mm` staging
     /// for every weight type: both sides rounded to the tile's type, half
-    /// but for BF16, and f32 accumulation.
+    /// but for BF16, and f32 accumulation. On tensor units `x` is read in
+    /// f32 ([`crate::few_row::gemm_rounds_activations`]).
     ///
     /// - F32: `kernel_mul_mm_f32_f32`. F16: `kernel_mul_mm_f16_f32`, the
     ///   half rows resident as the file holds them.
@@ -572,7 +573,8 @@ impl VisionSession {
                 K_BLOCK * elem,
             ),
         };
-        let x_rows = self.gemm_rows(x, n, cols, padded, !bf16)?;
+        let half = !bf16 && crate::few_row::gemm_rounds_activations();
+        let x_rows = self.gemm_rows(x, n, cols, padded, half)?;
         let launch = MulMmSgLaunch {
             weights: w.bytes(),
             rows,
@@ -583,10 +585,10 @@ impl VisionSession {
             scale: None,
         };
         let (enc, device) = self.encoder()?;
-        let encode = if bf16 {
-            encode_gemm_tiles
-        } else {
+        let encode = if half {
             encode_mul_mm_sg_f16
+        } else {
+            encode_gemm_tiles
         };
         encode(&enc, &device, &launch, &resident, &x_rows, &out.buf, n)?;
         if let Some(b) = bias {

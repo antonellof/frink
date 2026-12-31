@@ -58,13 +58,20 @@ pub fn takes_batch(rows: usize) -> bool {
     rows >= 2
 }
 
+/// Whether the GEMM of a plain matrix rounds its activations to `half`: on
+/// simdgroups it does, in its tile. The tensor units' reads them in place, in
+/// f32 (`kernel_mul_mm_tensor`). The routed experts' GEMM is another kernel,
+/// which rounds on both (`kernel_mul_mm_id`'s two arms).
+pub(crate) fn gemm_rounds_activations() -> bool {
+    !crate::gpu::f32_tiles::on() && !crate::tensor_mm::has_tensor()
+}
+
 /// Whether a batch of `rows` can be staged as `half`: only where every
-/// matmul over it is the GEMM, whose half tile rounds it in any case. The
-/// tensor units' GEMM has no such tile: `kernel_mul_mm`'s tensor arm reads
-/// the activations in place, in f32 (#1192). A GEMM with bfloat tiles has
-/// no entry for half ([`crate::act_plane::ActPlane::new`]).
+/// matmul over it is the GEMM and it rounds them in any case
+/// ([`gemm_rounds_activations`]). A GEMM with bfloat tiles has no entry for
+/// half ([`crate::act_plane::ActElem::of_batch`]).
 pub(crate) fn stages_half(rows: usize) -> bool {
-    rows > ROWS_MAX && !crate::gpu::f32_tiles::on() && !crate::gemm_on_tensor_units()
+    rows > ROWS_MAX && gemm_rounds_activations()
 }
 
 /// The kernel a batch of activation rows takes.
