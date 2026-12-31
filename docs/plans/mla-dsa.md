@@ -1,13 +1,14 @@
-# Latent attention with an indexer (`mla_dsa`)
+# Latent attention, with an indexer or without (`mla_dsa`)
 
-Tracked in [#1152](https://github.com/antonellof/frink/issues/1152). Read
+Tracked in [#1152](https://github.com/antonellof/frink/issues/1152) and, for Kimi's
+models, [#1159](https://github.com/antonellof/frink/issues/1159). Read
 against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
-`src/models/glm5-next.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
-highest. `frink_models::mla_dsa` has it once. Six models use it:
+highest. `frink_models::mla_dsa` has it once. These models use it:
 
 | Model | What is its own | State |
 |---|---|---|
@@ -17,6 +18,7 @@ highest. `frink_models::mla_dsa` has it once. Six models use it:
 | dots3-note (`dots3note`, text) | layers that read a sliding window beside layers with an indexer, each kind with heads, widths and a rope base of its own; a norm of a row's rotated channels before the rotation; a sigmoid a head on its answer (`models/dots3note.rs`) | CPU and Metal |
 | Mistral Large 4 (`mistral-large4`) | queries made without a latent of their own; a gain a head on them, and on the indexer's, that grows with the logarithm of the position; a norm of the indexer's input; layers that rotate nothing; layers that read an earlier layer's rows; learned divisors of the rotation, times YaRN's; a cap on the logits (`models/mistral_large4.rs`) | CPU and Metal |
 | GLM-5.4 (`glm-loop`) | GLM-5.2 with a range of layers that runs twice ([below](#layers-that-run-twice); `looped.rs`, `models/glm_loop.rs`) | CPU and Metal |
+| Kimi Linear (`kimi-linear`) | no indexer and no rotation; queries made without a latent of their own; delta attention on most layers ([below](#kimi-linear); `mixer.rs`, `models/kimi_linear.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -48,6 +50,21 @@ drops those the window has left: the same answer for more memory. `q8_0` and K a
 the row's widths are whole blocks of 32, which real widths are (512 and 512 +
 64), and refuses two types. frink has no `q8_0` store for these rows. This was
 read, not run.
+
+## Kimi Linear
+
+A layer whose `attention.head_count_kv` is 0 is delta attention
+(`frink_models::delta_attn`, shared with GLM-5.3-Flash;
+`frink_metal::delta_attn`). Its state is a convolution's last inputs and a matrix a
+head, as large after a thousand tokens as after one. Two things differ from
+GLM-5.3-Flash's: the decay has no lower bound, and Q and K are brought to unit length
+with the header's `attention.layer_norm_rms_epsilon` where the other has 1e-6.
+
+The other layers are latent attention that reads every position. The last
+`rope.dimension_count` channels of a head and of a row are cached beside the latent as
+the rotated ones are elsewhere, but nothing rotates them. The experts' weights are
+normed whatever `expert_weights_norm` says, as in llama.cpp's graph, and the
+`rope.scaling` keys are not read.
 
 ## Layers that run twice
 
@@ -122,7 +139,12 @@ resident, and a run with it set says so.
   `exp_probs_b`; and each part of the loop taken out, which moves the answer by 6
   logits or more. On Metal `tests/mla_dsa_metal.rs` holds it, with the attention and
   the indexer on the GPU in libllama too.
-- `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`,
+- `tests/kimi_linear_graphs.rs`: the same of three files, with a latent layer first, a
+  softmax router and no experts among them; a prompt cut in three ways; and each form of
+  its own taken out, which moves the answer by 1.5 logits or more.
+  `kimi_linear_int_dot.rs` is a Q8_0 file on the integer kernels, equal to libllama's
+  answer to the last printed digit, and `kimi_linear_metal.rs` is Metal.
+- `models/kimi_linear.rs`, `models/glm_dsa.rs`, `models/deepseek32.rs`, `models/dots3note.rs`,
   `models/mistral_large4.rs`, `models/glm_loop.rs`: the headers' refusals.
 - `tests/device_flags.rs` of the CLI: the cache types, the offload and the two
   notes.
@@ -171,6 +193,26 @@ resident, and a run with it set says so.
 | 230 tokens, 32 steps | f32, no flash attention | 6.2e-6 | |
 | 6 tokens, 32 steps | f16, flash attention | 2.7e-5 | 3.4e-4 |
 | 230 tokens, 32 steps | f16, flash attention | 2.7e-4 | 6.2e-4 |
+
+| Golden | Cache | CPU | Metal |
+|---|---|---|---|
+| `kimi_linear`, 6 and 230 tokens | f32, no flash attention | 2.4e-5, 2.9e-5 | |
+| `kimi_linear_open`, 6 and 230 tokens | f32, no flash attention | 2.1e-5, 3.3e-5 | |
+| `kimi_linear`, 6 and 230 tokens | f16, flash attention | 3.6e-4, 3.8e-4 | 5.2e-4, 6.7e-4 |
+| `kimi_linear_open`, 6 and 230 tokens | f16, flash attention | 4.7e-4, 4.3e-4 | 6.4e-4, 7.7e-4 |
+| `kimi_linear`, 20 tokens in one batch | f16, flash attention | | 5.8e-3 with tensor units, 4.6e-3 without |
+| `kimi_linear_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.2e-3 |
+
+Kimi Linear's files have rows and heads that ggml-metal has kernels for, so in libllama's
+Metal build all of a layer ran on the GPU.
+libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) when the last bit
+of every weight does, which is where the tests' limits come from.
+
+**Prompts for these files' Metal goldens** are chosen by libllama alone
+(`tools/oracle/prompt_margin.py`): one is taken when batches of 1 to 8, the GPU's tensor
+units, the last bit of every weight and, for an F32 file, libllama's CPU all leave its
+answer alone. On others two experts or positions are so close that another GPU may choose
+the other one. The first two checks alone passed prompts that the last one failed.
 
 The Metal column is against libllama's Metal build, the CPU column against its CPU.
 **In that Metal build the attention and the indexer of these files ran on the CPU**,
@@ -243,6 +285,10 @@ and frink each keep others
 - YaRN on GLM-5.2, which llama.cpp runs and no golden holds here yet. On
   DeepSeek-V3.2, YaRN without its original context, or with an extrapolation
   factor of 0.
+- Kimi Linear with `attn_qkv` (Q, K and V of a delta layer in one tensor), with
+  `attn_kv_b` (older files, for a cache of whole keys and values) or with a query latent,
+  which llama.cpp's loader takes and its graph never reads; a row that is not
+  `attention.key_length` wide; and layers all of one kind, on which llama.cpp aborts.
 - GLM-5.4 where llama.cpp calls the loop invalid (`glm-dsa.cpp:79-82`): a count
   other than 2, a range that is empty or has no layer after it, a window outside
   1 to the context length, more than 512 layers with those that run twice counted

@@ -14,90 +14,26 @@
 //! command buffer is committed. Nothing else crosses but the logits.
 //!
 //! The matrix products are the crate's GEMMs, few-row and per-row kernels
-//! by the batch's width (`crate::few_row`). The delta rule is
-//! `crate::gdn_chunk`'s with a decay a channel, and the sparse latent
-//! attention `crate::latent_attn`. The streams are `crate::streams`. What
-//! only this graph has is in [`kernels`].
+//! by the batch's width (`crate::few_row`). The delta attention is
+//! `crate::delta_attn`, the sparse latent attention `crate::latent_attn`,
+//! and the streams are `crate::streams`.
 
-mod kernels;
 mod run;
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
 
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_metal::MTLBuffer;
-
-use crate::gdn::{DeltaShape, HeadMapKind};
+use crate::delta_attn::KdaStore;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use crate::latent_attn::LatentStore;
 use crate::streams::{Streams, STREAMS};
 
+pub use crate::delta_attn::KdaMetal;
 pub use crate::latent_attn::{HeadsMetal, IndexerMetal, LatentMetal, PoolMetal};
 pub use crate::streams::SiteMetal;
 pub use run::Glm5NextRun;
-
-type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
-
-/// Kimi's delta attention. `d_inner` is `n_head * head_dim`.
-pub struct KdaMetal<'a> {
-    pub n_head: usize,
-    pub head_dim: usize,
-    pub d_conv: usize,
-    pub qkv: [MulMmSgLaunch<'a>; 3],
-    /// `ssm_conv1d_{q,k,v}`, `[d_inner][d_conv]` each.
-    pub taps: [&'a Arc<[f32]>; 3],
-    /// `ssm_f_a` then `ssm_f_b`.
-    pub decay: [MulMmSgLaunch<'a>; 2],
-    /// `[d_inner]`.
-    pub decay_bias: &'a Arc<[f32]>,
-    /// `[n_head]`.
-    pub a: &'a Arc<[f32]>,
-    /// `kda.gate_lower_bound`.
-    pub lower_bound: Option<f32>,
-    pub beta: MulMmSgLaunch<'a>,
-    /// `ssm_g_a` then `ssm_g_b`.
-    pub gate: [MulMmSgLaunch<'a>; 2],
-    /// `[head_dim]`.
-    pub norm: &'a Arc<[f32]>,
-    pub wo: MulMmSgLaunch<'a>,
-}
-
-impl KdaMetal<'_> {
-    fn d_inner(&self) -> usize {
-        self.n_head * self.head_dim
-    }
-
-    fn shape(&self) -> DeltaShape {
-        DeltaShape {
-            n_k_heads: self.n_head,
-            n_v_heads: self.n_head,
-            head_dim: self.head_dim,
-            map: HeadMapKind::Tiled,
-        }
-    }
-
-    fn fits(&self, d: usize) -> bool {
-        let inner = self.d_inner();
-        let two = |[a, b]: &[MulMmSgLaunch<'_>; 2]| {
-            cols_of(a) == d && cols_of(b) == a.rows && b.rows == inner
-        };
-        self.qkv.iter().all(|m| m.rows == inner && cols_of(m) == d)
-            && self.taps.iter().all(|t| t.len() == inner * self.d_conv)
-            && two(&self.decay)
-            && two(&self.gate)
-            && self.decay_bias.len() == inner
-            && self.a.len() == self.n_head
-            && self.beta.rows == self.n_head
-            && cols_of(&self.beta) == d
-            && self.norm.len() == self.head_dim
-            && self.wo.rows == d
-            && cols_of(&self.wo) == inner
-    }
-}
 
 /// A layer's token mixer.
 // One per layer and batch, borrowed: boxing the larger form would
@@ -144,6 +80,13 @@ impl Glm5NextMetal<'_> {
         }
     }
 
+    fn linear_layers(&self) -> impl Iterator<Item = &KdaMetal<'_>> {
+        self.layers.iter().filter_map(|l| match &l.mixer {
+            MixerMetal::Linear(k) => Some(k),
+            MixerMetal::Latent(_) => None,
+        })
+    }
+
     fn latent_layers(&self) -> impl Iterator<Item = &LatentMetal<'_>> {
         self.layers.iter().filter_map(|l| match &l.mixer {
             MixerMetal::Latent(a) => Some(a),
@@ -167,18 +110,7 @@ impl Glm5NextMetal<'_> {
                 "the hyper-connections' widths",
             )?;
             match &l.mixer {
-                MixerMetal::Linear(k) => {
-                    ok(
-                        k.head_dim.is_power_of_two()
-                            && (4..=crate::gdn_chunk::MAX_HEAD_DIM).contains(&k.head_dim),
-                        "kda.head_dim is not a power of two from 4 to 128",
-                    )?;
-                    ok(
-                        (2..=8).contains(&k.d_conv),
-                        "ssm.conv_kernel is not 2 to 8 taps",
-                    )?;
-                    ok(k.fits(d), "the delta attention's shape")?;
-                }
+                MixerMetal::Linear(k) => k.check(d)?,
                 // Below, with every other of its kind.
                 MixerMetal::Latent(_) => (),
             }
@@ -194,12 +126,7 @@ impl Glm5NextMetal<'_> {
 
 /// One layer's history.
 enum LayerDevice {
-    /// The delta state, and the last inputs of Q's, K's and V's
-    /// convolution.
-    Linear {
-        ssm: Buf,
-        conv: [Buf; 3],
-    },
+    Linear(KdaStore),
     Latent(LatentStore),
 }
 
@@ -221,16 +148,9 @@ impl Glm5NextDevice {
     /// [`Glm5NextMetal::check`].
     pub fn new(model: &Glm5NextMetal<'_>) -> Result<Self, MetalError> {
         let device = &shared_metal()?.device;
-        let zeros = |n: usize| crate::attn::upload_f32(device, &vec![0.0; n]);
         let layers = model.layers.iter().map(|l| {
             Ok(match &l.mixer {
-                MixerMetal::Linear(k) => {
-                    let history = || zeros((k.d_conv - 1) * k.d_inner());
-                    LayerDevice::Linear {
-                        ssm: zeros(k.n_head * k.head_dim * k.head_dim)?,
-                        conv: [history()?, history()?, history()?],
-                    }
-                }
+                MixerMetal::Linear(k) => LayerDevice::Linear(KdaStore::new(device, k)?),
                 MixerMetal::Latent(a) => LayerDevice::Latent(LatentStore::new(device, a)?),
             })
         });

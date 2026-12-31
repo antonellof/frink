@@ -141,13 +141,14 @@ fn an_offload_of_deepseek4_is_done_or_refused() {
 ///
 /// Sabotage: drop the notes from `run_mla_dsa_infer`, or `engine_kv_dtype`.
 #[test]
-fn an_offload_of_indexed_latent_attention_is_done_or_explained() {
+fn an_offload_of_latent_attention_is_done_or_explained() {
     for fixture in [
         "glm_dsa_topk_tiny",
         "deepseek32_tiny",
         "dots3note_tiny",
         "mistral_large4_tiny",
         "glm_loop_tiny",
+        "kimi_linear_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }

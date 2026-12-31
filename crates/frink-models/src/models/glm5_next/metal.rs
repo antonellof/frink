@@ -18,15 +18,14 @@ use std::sync::Arc;
 
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
-use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
-use frink_metal::glm5_next::{
-    Glm5NextDevice, Glm5NextMetal, Glm5NextRun, KdaMetal, LayerMetal, MixerMetal,
-};
+use frink_core::weight_matrix::metal_dense_enabled;
+use frink_metal::glm5_next::{Glm5NextDevice, Glm5NextMetal, Glm5NextRun, LayerMetal, MixerMetal};
 use frink_metal::gpu::MetalError;
 use frink_metal::routed_log::RoutedLog;
 
-use super::{kda::Kda, Glm5NextEngine, Mixer};
-use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
+use super::{Glm5NextEngine, Mixer};
+use crate::delta_attn::KdaPlan;
+use crate::device_plan::{glu, unsupported, Refused, RoutedPlan};
 use crate::metal_launch::gemm;
 use crate::mla_dsa::metal::{latent, LatentPlan};
 use crate::models::deepseek4::graph::{walk, BatchExec};
@@ -48,20 +47,14 @@ struct LayerPlan {
 }
 
 enum MixerPlan {
-    /// `ssm_conv1d_{q,k,v}` apart: each projection has its convolution.
-    Linear([Arc<[f32]>; 3]),
+    Linear(KdaPlan),
     Latent(LatentPlan),
 }
 
 impl MixerPlan {
     fn new(m: &Mixer) -> Result<Self, Refused> {
         Ok(match m {
-            Mixer::Linear(k) => {
-                let each = k.taps.len() / 3;
-                Self::Linear(std::array::from_fn(|i| {
-                    k.taps[i * each..(i + 1) * each].into()
-                }))
-            }
+            Mixer::Linear(k) => Self::Linear(KdaPlan::new(k)),
             Mixer::Latent(a) => Self::Latent(LatentPlan::new(a)?),
         })
     }
@@ -86,27 +79,6 @@ impl Glm5NextEngine {
         built.as_ref().map_err(|e| *e)
     }
 
-    fn delta<'a>(&'a self, k: &'a Kda, taps: &'a [Arc<[f32]>; 3]) -> Result<KdaMetal<'a>, Refused> {
-        let m =
-            |m: &'a WeightMatrix| launch(m, "the delta attention's weights have no Metal kernel");
-        let [q, key, v] = &k.qkv;
-        Ok(KdaMetal {
-            n_head: self.hp.n_head,
-            head_dim: k.dims.head_dim,
-            d_conv: k.d_conv,
-            qkv: [m(q)?, m(key)?, m(v)?],
-            taps: taps.each_ref(),
-            decay: [m(&k.decay[0])?, m(&k.decay[1])?],
-            decay_bias: &k.decay_bias,
-            a: &k.a,
-            lower_bound: self.hp.kda.gate_lower_bound,
-            beta: m(&k.beta)?,
-            gate: [m(&k.gate[0])?, m(&k.gate[1])?],
-            norm: &k.norm,
-            wo: m(&k.wo)?,
-        })
-    }
-
     /// With `chosen`, a watched layer's routing goes there, under the
     /// layer's index.
     fn describe<'a>(
@@ -120,8 +92,8 @@ impl Glm5NextEngine {
             Ok(LayerMetal {
                 hc_attn: site(&l.hc_attn, &l.attn_norm)?,
                 mixer: match (&l.mixer, &plan.mixer) {
-                    (Mixer::Linear(k), MixerPlan::Linear(taps)) => {
-                        MixerMetal::Linear(self.delta(k, taps)?)
+                    (Mixer::Linear(k), MixerPlan::Linear(plan)) => {
+                        MixerMetal::Linear(k.on_metal(plan)?)
                     }
                     (Mixer::Latent(a), MixerPlan::Latent(plan)) => {
                         MixerMetal::Latent(latent(a, plan)?)
@@ -233,6 +205,7 @@ impl BatchExec for Glm5NextRun<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delta_attn::Kda;
     use crate::models::deepseek4::moe::Moe;
     use crate::{load_glm5_next_engine_from_path, ServedEngine};
     use frink_moe::WeightNorm;
@@ -259,7 +232,7 @@ mod tests {
         let edits: [(&str, Edit); 7] = [
             ("", |_| ()),
             ("not f16", |e| e.kv_dtype = KvDtype::Q8_0),
-            ("not 2 to 8 taps", |e| delta(e).d_conv = 9),
+            ("not 2 to 8 taps", |e| delta(e).hp.d_conv = 9),
             ("the delta attention's shape", |e| {
                 delta(e).a = vec![1.0; 3].into();
             }),

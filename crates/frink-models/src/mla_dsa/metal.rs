@@ -22,7 +22,7 @@ use frink_metal::latent_attn::{
     RowMakerMetal, TurnMetal,
 };
 use frink_metal::mla_dsa::{
-    LayerMetal, LoopGateMetal, LoopMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun,
+    LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice, MlaDsaMetal, MlaDsaRun,
 };
 use frink_metal::routed_log::RoutedLog;
 
@@ -31,8 +31,10 @@ use super::engine::{MlaDsaEngine, MlaDsaWeights};
 use super::gain::{log_position, HeadGain};
 use super::index::Indexer;
 use super::looped::{Looped, Visit, GATE_EPS};
+use super::mixer::Mixer;
 use super::HeadRope;
 use crate::config::RopeLayout;
+use crate::delta_attn::KdaPlan;
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
 use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
@@ -170,6 +172,7 @@ pub(crate) fn latent<'a>(
         v_b: heads(&plan.v_b, n_head),
         wo: m(&a.wo)?,
         turn: a.shape.rope.as_ref().map(|r| turn(r, factors)),
+        unturned: a.shape.unturned,
         gate: a.gate.as_ref().map(m).transpose()?,
         window: a.shape.window,
         indexer: a
@@ -195,16 +198,26 @@ fn looped(l: &Looped) -> Result<LoopMetal<'_>, Refused> {
     })
 }
 
+enum MixerPlan {
+    Latent(LatentPlan),
+    Delta(KdaPlan),
+}
+
 /// What the run reads beside the engine's own tensors, a layer each: the
-/// packed heads, and a routed layer's experts.
-pub(super) struct DevicePlan(Vec<(LatentPlan, Option<RoutedPlan>)>);
+/// packed heads or a delta layer's convolutions, and a routed layer's
+/// experts.
+pub(super) struct DevicePlan(Vec<(MixerPlan, Option<RoutedPlan>)>);
 
 impl MlaDsaEngine {
     fn plan(&self) -> Result<&DevicePlan, Refused> {
         let built = self.device_plan.get_or_init(|| {
             let layers = self.weights.layers.iter().map(|l| {
                 let routed = l.ffn.routed().map(RoutedPlan::new).transpose()?;
-                Ok((LatentPlan::new(&l.attn)?, routed))
+                let mixer = match &l.mixer {
+                    Mixer::Latent(a) => MixerPlan::Latent(LatentPlan::new(a)?),
+                    Mixer::Delta(k) => MixerPlan::Delta(KdaPlan::new(k)),
+                };
+                Ok((mixer, routed))
             });
             let plan = DevicePlan(layers.collect::<Result<_, Refused>>()?);
             self.describe(&plan, None)?.check().map_err(unsupported)?;
@@ -222,10 +235,18 @@ impl MlaDsaEngine {
     ) -> Result<MlaDsaMetal<'a>, Refused> {
         let w = &self.weights;
         let layers = w.layers.iter().zip(&plan.0).enumerate();
-        let layers = layers.map(|(il, (l, (heads, experts)))| {
+        let layers = layers.map(|(il, (l, (mixer, experts)))| {
             Ok(LayerMetal {
                 attn_norm: &l.attn_norm,
-                attn: latent(&l.attn, heads)?,
+                mixer: match (&l.mixer, mixer) {
+                    (Mixer::Latent(a), MixerPlan::Latent(plan)) => {
+                        MixerMetal::Latent(Box::new(latent(a, plan)?))
+                    }
+                    (Mixer::Delta(k), MixerPlan::Delta(plan)) => {
+                        MixerMetal::Delta(Box::new(k.on_metal(plan)?))
+                    }
+                    _ => return Err("a layer with another kind's plan"),
+                },
                 ffn_norm: &l.ffn_norm,
                 ffn: match (&l.ffn, experts) {
                     (Ffn::Dense(w, act), _) => glu(w, *act)?,

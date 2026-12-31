@@ -85,7 +85,7 @@ fn every_form_of_its_own_is_visible() {
     type Edit = fn(&mut MlaDsaEngine);
     fn factors(e: &mut MlaDsaEngine, edit: fn(&mut Vec<f32>)) {
         for l in &mut e.weights.layers {
-            if let Some(rope) = &mut l.attn.shape.rope {
+            if let Some(rope) = &mut l.mixer.latent_mut().unwrap().shape.rope {
                 let mut scaling = (**rope.scaling.as_ref().unwrap()).clone();
                 edit(&mut scaling.freq_factors);
                 rope.scaling = Some(scaling.into());
@@ -94,21 +94,24 @@ fn every_form_of_its_own_is_visible() {
     }
     let forms: [(&str, Edit); 8] = [
         ("a head's gain", |e| {
-            e.weights.layers.iter_mut().for_each(|l| l.attn.gain = None)
+            e.weights
+                .layers
+                .iter_mut()
+                .for_each(|l| l.mixer.latent_mut().unwrap().gain = None)
         }),
         ("the indexer's gain", |e| {
             let layers = e.weights.layers.iter_mut();
-            let indexers = layers.filter_map(|l| l.attn.indexer.as_mut());
+            let indexers = layers.filter_map(|l| l.mixer.latent_mut()?.indexer.as_mut());
             indexers.for_each(|ix| ix.gain = None)
         }),
         ("the indexer's norm of its input", |e| {
             let layers = e.weights.layers.iter_mut();
-            let indexers = layers.filter_map(|l| l.attn.indexer.as_mut());
+            let indexers = layers.filter_map(|l| l.mixer.latent_mut()?.indexer.as_mut());
             indexers.for_each(|ix| ix.q_norm = None)
         }),
         ("the norms' epsilon", |e| {
             let layers = e.weights.layers.iter_mut();
-            let indexers = layers.filter_map(|l| l.attn.indexer.as_mut());
+            let indexers = layers.filter_map(|l| l.mixer.latent_mut()?.indexer.as_mut());
             indexers.for_each(|ix| ix.k_norm_eps = 1e-6)
         }),
         ("the learned divisors", |e| {
@@ -119,10 +122,20 @@ fn every_form_of_its_own_is_visible() {
         }),
         ("the layer whose rows are read", |e| {
             // Layer 5's shape is layer 1's, and so are layer 3's rows.
-            e.weights.layers[3].attn.shape.rows_from = Some(0)
+            e.weights.layers[3]
+                .mixer
+                .latent_mut()
+                .unwrap()
+                .shape
+                .rows_from = Some(0)
         }),
         ("a rotation on the indexer", |e| {
-            let ix = e.weights.layers[3].attn.indexer.as_mut();
+            let ix = e.weights.layers[3]
+                .mixer
+                .latent_mut()
+                .unwrap()
+                .indexer
+                .as_mut();
             ix.unwrap().rope = None
         }),
         ("the cap", |e| e.hp.logit_cap = None),

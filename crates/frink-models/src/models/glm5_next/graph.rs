@@ -97,7 +97,7 @@ impl BatchExec for Host<'_> {
         let (engine, n) = (self.engine, self.tokens.len());
         let layer = &engine.weights.layers[il];
         let mix = |x: &[f32]| match (&layer.mixer, &mut self.layers[il]) {
-            (Mixer::Linear(k), LayerState::Linear(s)) => k.forward(&engine.hp, s, x, n),
+            (Mixer::Linear(k), LayerState::Linear(s)) => k.forward(s, x, n),
             (Mixer::Latent(a), LayerState::Latent(c)) => {
                 let batch = Batch {
                     x,

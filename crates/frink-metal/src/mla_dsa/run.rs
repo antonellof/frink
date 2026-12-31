@@ -14,14 +14,17 @@ use objc2_metal::{
 };
 
 use super::looped::{self, encode_loop_gate};
-use super::{MlaDsaDevice, MlaDsaMetal};
+use super::{LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
+use crate::delta_attn::KdaPass;
 use crate::elem::{encode_softcap, encode_vec_add};
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::{LatentPass, LayerRun, Twice};
 use crate::scratch_pool::Scratch;
+
+const OTHER: MetalError = MetalError::Unsupported("a state made for another model");
 
 /// One batch in flight. See the module docs.
 pub struct MlaDsaRun<'d, 'a> {
@@ -38,6 +41,7 @@ pub struct MlaDsaRun<'d, 'a> {
     pass: Option<Scratch>,
     n: usize,
     latents: LatentPass,
+    deltas: KdaPass,
     want_logits: bool,
     err: Option<MetalError>,
 }
@@ -76,6 +80,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let (batch, twice) = ((n, dev.n_past), model.second_pass());
         let layers = model.latent_layers();
         let latents = LatentPass::begin(&device, layers, batch, model.rms_eps, twice)?;
+        let deltas = KdaPass::begin(&device, model.delta_layers(), n)?;
         let cmd = shared
             .queue
             .commandBuffer()
@@ -99,6 +104,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             pass,
             n,
             latents,
+            deltas,
             want_logits,
             err: None,
         })
@@ -195,7 +201,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         });
     }
 
-    /// Layer `il`'s attention, `again` its place among the layers that run
+    /// Layer `il`'s attention of either kind, `again` its place among the layers that run
     /// twice when this is its second.
     pub fn mixer(&mut self, il: usize, again: Option<usize>) {
         let layer = &self.model.layers[il];
@@ -203,11 +209,25 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             run.norm(layer.attn_norm, 0, run.n)?;
             let (range, count) = (run.model.second_pass(), run.model.layers.len());
             let window = run.model.looped.as_ref().map_or(0, |l| l.window);
-            let from = layer.attn.rows_from.unwrap_or(il);
+            let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
+            let (enc, dev) = (&mut run.enc, &run.device);
             let own = again.map_or(il, |place| count + place);
+            let attn = match (&layer.mixer, &run.dev.layers[own]) {
+                (MixerMetal::Latent(a), _) => a,
+                (MixerMetal::Delta(k), LayerDevice::Delta(state)) => {
+                    run.deltas.encode(enc, dev, k, state, x, out)?;
+                    return run.add();
+                }
+                _ => return Err(OTHER),
+            };
+            let from = attn.rows_from.unwrap_or(il);
+            let stores = [own, from].map(|i| &run.dev.layers[i]);
+            let [LayerDevice::Latent(own), LayerDevice::Latent(source)] = stores else {
+                return Err(OTHER);
+            };
             let runs = LayerRun {
-                own: &run.dev.layers[own],
-                source: &run.dev.layers[from],
+                own,
+                source,
                 twice: match again {
                     Some(place) => Some(Twice::Again { place, window }),
                     None => range.contains(&il).then(|| Twice::First {
@@ -215,9 +235,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                     }),
                 },
             };
-            let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
-            let (enc, dev) = (&mut run.enc, &run.device);
-            run.latents.encode(enc, dev, &layer.attn, runs, x, out)?;
+            run.latents.encode(enc, dev, attn, runs, x, out)?;
             run.add()
         });
     }

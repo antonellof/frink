@@ -28,6 +28,9 @@ pub const DOTS3NOTE: Family = Family {
     source: "dots3note.cpp",
     index_pairs: Pairing::Neox,
     k_norm_eps: Some(1e-6),
+    indexed: true,
+    rotates: true,
+    weights_normed: false,
     query_latent: true,
     learned_freqs: false,
     yarn: Err(
@@ -100,6 +103,7 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
     Ok(Layers {
         attn: attn.collect(),
         own_indexer,
+        delta: None,
     })
 }
 

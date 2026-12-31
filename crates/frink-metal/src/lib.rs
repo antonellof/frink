@@ -274,6 +274,10 @@ pub mod inkling;
 #[cfg(feature = "metal")]
 pub mod qwen4exp;
 
+/// Kimi's delta attention, one layer of a batch at a time.
+#[cfg(feature = "metal")]
+pub mod delta_attn;
+
 /// GLM-5.3-Flash whole on the device: the residual streams, the delta
 /// attention and the latent attention over chosen blocks in one command
 /// buffer and one wait a batch (#1100).

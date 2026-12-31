@@ -30,7 +30,6 @@ const OVER_THE_LIMIT: &[&str] = &[
     "crates/frink-models/src/decoder/forward_token.rs",
     "crates/frink-models/src/decoder/gdn_prefill.rs",
     "crates/frink-models/src/gdn.rs",
-    "crates/frink-models/src/kimi_gguf_loader.rs",
     "crates/frink-models/src/kimi_loader.rs",
     "crates/frink-models/src/kv_budget.rs",
     "crates/frink-models/src/layer_shapes.rs",

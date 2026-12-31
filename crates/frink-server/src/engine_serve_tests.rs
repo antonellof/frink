@@ -272,19 +272,20 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
 /// Sabotage: drop the `SelectedEngineKind::MlaDsa` branch in
 /// `model::load_gguf_file`.
 #[tokio::test]
-async fn a_gguf_of_indexed_latent_attention_is_served_with_the_engines_own_tokens() {
+async fn a_gguf_of_latent_attention_is_served_with_the_engines_own_tokens() {
     for (name, family) in [
         ("glm_dsa_topk", "GLM-5.2"),
         ("deepseek32", "DeepSeek-V3.2"),
         ("dots3note", "dots3-note"),
         ("mistral_large4", "Mistral Large 4"),
         ("glm_loop", "GLM-5.4"),
+        ("kimi_linear", "Kimi Linear"),
     ] {
-        serves_indexed_latent_attention(name, family).await;
+        serves_latent_attention(name, family).await;
     }
 }
 
-async fn serves_indexed_latent_attention(name: &str, family: &str) {
+async fn serves_latent_attention(name: &str, family: &str) {
     const N: usize = 6;
     let load = |path: &str, file: &_, _| model::load_mla_dsa_checkpoint(path, file);
     let path = fixture(name);

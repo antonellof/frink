@@ -314,11 +314,19 @@ fn every_glm_dsa_fixture_matches_llama_cpp() {
 fn the_layer_kinds_come_from_the_keys() {
     let indexers = |e: &MlaDsaEngine| -> Vec<bool> {
         let layers = e.weights.layers.iter();
-        layers.map(|l| l.attn.indexer.is_some()).collect()
+        layers
+            .map(|l| l.mixer.latent().unwrap().indexer.is_some())
+            .collect()
     };
     let plain = load(PLAIN).expect("loads");
     assert_eq!(indexers(&plain), [true, false, true]);
-    let first = plain.weights.layers[0].attn.indexer.as_ref().unwrap();
+    let first = plain.weights.layers[0]
+        .mixer
+        .latent()
+        .unwrap()
+        .indexer
+        .as_ref()
+        .unwrap();
     assert_eq!((first.kept, first.k_norm_eps), (64, 0.0));
     let routed = |l: &MlaDsaLayer| l.ffn.routed().is_some();
     let layers = &plain.weights.layers;

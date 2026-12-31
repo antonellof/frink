@@ -414,6 +414,24 @@ fixtures/decode_steps/glm_loop_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1
 fixtures/decode_steps/glm_loop_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/glm_loop_tiny.gguf @GRAPH
 fixtures/decode_steps/glm_loop_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/glm_loop_tiny.gguf @APERIODIC
 fixtures/decode_steps/glm_loop_tied.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/glm_loop_tied_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_linear_open.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_open_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_open_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_open_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_linear_dense.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_dense_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_dense_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_dense_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_linear_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_linear_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/kimi_linear_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_linear_open_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_open_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_open_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_open_tiny.gguf @APERIODIC
+fixtures/decode_steps/kimi_linear_open_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_open_tiny.gguf @GRAPH
+fixtures/decode_steps/kimi_linear_open_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/kimi_linear_open_tiny.gguf @APERIODIC_2
+fixtures/decode_steps/kimi_linear_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_tiny.gguf 30 4 10 12 22 18 35 24 18 43 31 34 36 18 43 3 16 10 3 47
+fixtures/decode_steps/kimi_linear_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/kimi_linear_tiny.gguf 30 4 10 12 22 18 35 24 18 43 31 34 36 18 43 3 16 10 3 47
+fixtures/decode_steps/kimi_linear_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_q8_tiny.gguf 24 26 36 45 4 9
+fixtures/decode_steps/kimi_linear_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/kimi_linear_q8_tiny.gguf 24 26 36 45 4 9
 fixtures/decode_steps/deepseek41.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek41_tiny.gguf @GRAPH
 fixtures/decode_steps/deepseek41_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG
 fixtures/decode_steps/deepseek41_long_by_one.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @LONG

@@ -1,10 +1,11 @@
-//! A model that is latent attention with an indexer under plain pre-norm
-//! residual blocks (`glm-dsa`), whole on the device: every layer of a
+//! A model that is latent attention, and on some layers delta attention,
+//! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), whole on
+//! the device: every layer of a
 //! batch, a prompt's ubatch or one decode token, in ONE command buffer
 //! with one wait. The host's body is `frink_models::mla_dsa::engine`.
 //!
-//! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers and
-//!   the crate's own feed-forward block ([`PrefillFfnBlock`]).
+//! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers,
+//!   `crate::delta_attn`'s and the crate's own feed-forward block ([`PrefillFfnBlock`]).
 //! - [`MlaDsaDevice`] is one sequence's state.
 //! - [`MlaDsaRun`] is one batch. The order of its calls is the engine's
 //!   walk, the same one the host takes (ADR 0004).
@@ -18,6 +19,7 @@ mod run;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::delta_attn::{KdaMetal, KdaStore};
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use crate::latent_attn::{LatentMetal, LatentStore};
@@ -25,9 +27,31 @@ use crate::latent_attn::{LatentMetal, LatentStore};
 pub use looped::{LoopGateMetal, LoopMetal};
 pub use run::MlaDsaRun;
 
+/// What a layer mixes its tokens with.
+pub enum MixerMetal<'a> {
+    Latent(Box<LatentMetal<'a>>),
+    Delta(Box<KdaMetal<'a>>),
+}
+
+impl<'a> MixerMetal<'a> {
+    fn latent(&self) -> Option<&LatentMetal<'a>> {
+        match self {
+            Self::Latent(a) => Some(a),
+            Self::Delta(_) => None,
+        }
+    }
+
+    fn delta(&self) -> Option<&KdaMetal<'a>> {
+        match self {
+            Self::Latent(_) => None,
+            Self::Delta(k) => Some(k),
+        }
+    }
+}
+
 pub struct LayerMetal<'a> {
     pub attn_norm: &'a Arc<[f32]>,
-    pub attn: LatentMetal<'a>,
+    pub mixer: MixerMetal<'a>,
     pub ffn_norm: &'a Arc<[f32]>,
     pub ffn: PrefillFfnBlock<'a>,
 }
@@ -47,7 +71,11 @@ pub struct MlaDsaMetal<'a> {
 
 impl MlaDsaMetal<'_> {
     fn latent_layers(&self) -> impl Iterator<Item = &LatentMetal<'_>> {
-        self.layers.iter().map(|l| &l.attn)
+        self.layers.iter().filter_map(|l| l.mixer.latent())
+    }
+
+    fn delta_layers(&self) -> impl Iterator<Item = &KdaMetal<'_>> {
+        self.layers.iter().filter_map(|l| l.mixer.delta())
     }
 
     /// The layers of the second pass.
@@ -61,6 +89,7 @@ impl MlaDsaMetal<'_> {
     pub fn check(&self) -> Result<(), MetalError> {
         let d = self.n_embd;
         crate::latent_attn::check(self.latent_layers(), d)?;
+        self.delta_layers().try_for_each(|k| k.check(d))?;
         let ok = |ok: bool, why: &'static str| match ok {
             true => Ok(()),
             false => Err(MetalError::Unsupported(why)),
@@ -72,7 +101,8 @@ impl MlaDsaMetal<'_> {
         }
         if let Some(l) = &self.looped {
             let range = !l.layers.is_empty() && l.layers.end <= self.layers.len();
-            let rows = self.latent_layers().all(LatentMetal::fits_a_loop);
+            let mut mixers = self.layers.iter().map(|l| l.mixer.latent());
+            let rows = mixers.all(|a| a.is_some_and(LatentMetal::fits_a_loop));
             ok(range && rows && l.fits(d), "the layers that run twice")?;
         }
         ok(
@@ -82,11 +112,17 @@ impl MlaDsaMetal<'_> {
     }
 }
 
+/// One layer's history on the device.
+enum LayerDevice {
+    Latent(LatentStore),
+    Delta(KdaStore),
+}
+
 /// One sequence's state on the device.
 pub struct MlaDsaDevice {
     n_past: usize,
     /// A layer each, then one for each second pass.
-    layers: Vec<LatentStore>,
+    layers: Vec<LayerDevice>,
 }
 
 // SAFETY: the buffers are shared-storage `MTLBuffer`s, which any thread
@@ -101,12 +137,19 @@ impl MlaDsaDevice {
     /// [`MlaDsaMetal::check`].
     pub fn new(model: &MlaDsaMetal<'_>) -> Result<Self, MetalError> {
         let device = &shared_metal()?.device;
-        let first = model.latent_layers().map(|a| LatentStore::new(device, a));
+        let first = model.layers.iter().map(|l| {
+            Ok(match &l.mixer {
+                MixerMetal::Latent(a) => LayerDevice::Latent(LatentStore::new(device, a)?),
+                MixerMetal::Delta(k) => LayerDevice::Delta(KdaStore::new(device, k)?),
+            })
+        });
         let again = model.layers[model.second_pass()].iter();
-        let layers = first.chain(again.map(|l| LatentStore::rows_only(device, &l.attn)));
+        let again = again.filter_map(|l| l.mixer.latent());
+        let layers =
+            first.chain(again.map(|a| Ok(LayerDevice::Latent(LatentStore::rows_only(device, a)?))));
         Ok(Self {
             n_past: 0,
-            layers: layers.collect::<Result<_, _>>()?,
+            layers: layers.collect::<Result<_, MetalError>>()?,
         })
     }
 
@@ -115,6 +158,10 @@ impl MlaDsaDevice {
         let device = &shared_metal()?.device;
         let (held, total) = (self.n_past, self.n_past + n);
         let mut layers = self.layers.iter_mut();
-        layers.try_for_each(|l| l.reserve(device, total, held))
+        layers.try_for_each(|l| match l {
+            LayerDevice::Latent(rows) => rows.reserve(device, total, held),
+            // A state is as wide after a thousand tokens as after one.
+            LayerDevice::Delta(_) => Ok(()),
+        })
     }
 }

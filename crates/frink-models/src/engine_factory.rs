@@ -67,8 +67,9 @@ pub enum SelectedEngineKind {
     /// attention over indexed blocks, on DeepSeek-V4's residual streams;
     /// host or Metal.
     Glm5Next,
-    /// Latent attention with a lightning indexer under plain residual
-    /// blocks (`glm-dsa`); host, or whole on Metal.
+    /// Latent attention under plain residual blocks, with a lightning
+    /// indexer (`glm-dsa`) or beside delta attention (`kimi-linear`); host,
+    /// or whole on Metal.
     MlaDsa,
 }
 
@@ -227,7 +228,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not MLA",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not MLA",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not MLA",
-                    SelectedEngineKind::MlaDsa => "indexed latent attention, not plain MLA",
+                    SelectedEngineKind::MlaDsa => "the latent attention engine, not plain MLA",
                     SelectedEngineKind::Mla => unreachable!(),
                 },
             ));
@@ -303,7 +304,7 @@ fn is_gemma4_arch(arch: &str) -> bool {
     crate::gemma4_engine::GEMMA4_ARCHES.contains(&arch)
 }
 
-/// Open a GGUF of latent attention with an indexer
+/// Open a GGUF of latent attention under plain residual blocks
 /// ([`crate::mla_dsa::SERVED`]) and build
 /// [`ServedEngine::MlaDsa`]. Its experts are resident.
 pub fn load_mla_dsa_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
@@ -351,7 +352,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not Gemma4",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not Gemma4",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not Gemma4",
-                    SelectedEngineKind::MlaDsa => "indexed latent attention, not Gemma4",
+                    SelectedEngineKind::MlaDsa => "the latent attention engine, not Gemma4",
                     SelectedEngineKind::Gemma4 => unreachable!(),
                 },
             ));

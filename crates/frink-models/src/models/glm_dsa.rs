@@ -24,6 +24,9 @@ pub const GLM_DSA: Family = Family {
     source: "glm-dsa.cpp",
     index_pairs: Pairing::Norm,
     k_norm_eps: Some(0.0),
+    indexed: true,
+    rotates: true,
+    weights_normed: false,
     query_latent: true,
     learned_freqs: false,
     yarn: Err(
@@ -119,7 +122,8 @@ mod tests {
             (h.attn[0].k_head - n_rot, n_rot, h.attn[0].v_head),
             (8, 4, 8)
         );
-        assert_eq!((h.index.head_dim, h.index.kept), (64, 64));
+        let index = h.index.as_ref().unwrap();
+        assert_eq!((index.head_dim, index.kept), (64, 64));
         assert_eq!(h.own_indexer, [true, false, true]);
         assert_eq!(h.n_dense, 1);
     }
@@ -191,7 +195,7 @@ mod tests {
             ("attention.indexer_n_heads", Some(U32(9))),
             ("attention.indexer.head_count", Some(U32(3))),
         ]);
-        assert_eq!(h.expect("loads").index.heads, 3);
+        assert_eq!(h.expect("loads").index.unwrap().heads, 3);
     }
 
     /// It defaulted an absent used count to 8, and routed a file top-8 that

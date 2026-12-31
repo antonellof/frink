@@ -376,8 +376,8 @@ impl ZeroKvLayer {
             // by its own spelling (`crate::plamo2_ssm`).
             "plamo2" => ZeroKvLayer::Plamo2,
             "kimi-linear" => ZeroKvLayer::Unserved(
-                "a KDA block (kimi-linear.cpp:18), served by `crate::kimi_decoder` and not \
-                 the generic path",
+                "a KDA block (kimi-linear.cpp:18), served by `crate::models::kimi_linear` and \
+                 not the generic path",
             ),
             _ => ZeroKvLayer::Linear,
         }

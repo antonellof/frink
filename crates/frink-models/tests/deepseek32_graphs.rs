@@ -90,7 +90,7 @@ fn every_form_of_its_own_is_visible() {
         }),
         ("the attention's pairs", |e| {
             for l in &mut e.weights.layers {
-                let rope = &mut l.attn.shape.rope;
+                let rope = &mut l.mixer.latent_mut().unwrap().shape.rope;
                 *rope = rope.as_ref().map(|r| r.paired(Pairing::Neox));
             }
         }),
@@ -104,7 +104,7 @@ fn every_form_of_its_own_is_visible() {
         }),
         ("YaRN in the attention's scale", |e| {
             for l in &mut e.weights.layers {
-                l.attn.shape.kq_scale = 1.0 / 16f32.sqrt();
+                l.mixer.latent_mut().unwrap().shape.kq_scale = 1.0 / 16f32.sqrt();
             }
         }),
     ];
@@ -123,5 +123,5 @@ fn indexers(
     e: &mut MlaDsaEngine,
 ) -> impl Iterator<Item = &mut frink_models::mla_dsa::index::Indexer> {
     let layers = e.weights.layers.iter_mut();
-    layers.filter_map(|l| l.attn.indexer.as_mut())
+    layers.filter_map(|l| l.mixer.latent_mut()?.indexer.as_mut())
 }
