@@ -11,7 +11,7 @@ use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
-use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, MIX, STREAMS};
+use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, HcForm, MIX, STREAMS};
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -29,7 +29,9 @@ fn as_half(v: &[f32]) -> Vec<f32> {
 /// `gates` of `frink_models::models::deepseek4::hc`.
 fn gates(mix: &[f32], base: &[f32], p: GateParams) -> Vec<f32> {
     let at = |i: usize, s: usize| mix[i] * p.scale[s] + base[i];
-    let mut out: Vec<f32> = (0..4).map(|i| sigmoid(at(i, 0)) + p.eps).collect();
+    let xing = p.form == HcForm::Xing;
+    let pre_eps = if xing { 0.0 } else { p.eps };
+    let mut out: Vec<f32> = (0..4).map(|i| sigmoid(at(i, 0)) + pre_eps).collect();
     out.extend((4..8).map(|i| sigmoid(at(i, 1)) * 2.0));
     let mut comb: Vec<f32> = (8..MIX).map(|i| at(i, 2)).collect();
     for row in comb.as_chunks_mut::<STREAMS>().0 {
@@ -50,7 +52,7 @@ fn gates(mix: &[f32], base: &[f32], p: GateParams) -> Vec<f32> {
             (0..STREAMS).for_each(|src| comb[dst + STREAMS * src] *= 1.0 / (p.eps + sum));
         }
     }
-    out.extend(comb);
+    out.extend((0..16).map(|i| comb[if xing { i / 4 + 4 * (i % 4) } else { i }]));
     out
 }
 
@@ -60,8 +62,10 @@ fn gates(mix: &[f32], base: &[f32], p: GateParams) -> Vec<f32> {
 fn the_gates_and_the_mix_are_the_hosts() {
     let n = 5;
     let (mixes, base) = (noise(n * MIX, 1, 4.0), noise(MIX, 2, 2.0));
-    for iters in [1, 4] {
+    let forms = [HcForm::DeepSeek, HcForm::Xing];
+    for (form, iters) in forms.into_iter().flat_map(|f| [(f, 1), (f, 4)]) {
         let p = GateParams {
+            form,
             iters,
             eps: 1e-3,
             scale: [0.5, 1.5, 2.0],

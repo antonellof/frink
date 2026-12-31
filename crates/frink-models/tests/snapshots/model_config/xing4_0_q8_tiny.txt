@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/xing4_0_q8_tiny.gguf
+config: REFUSED: architecture 'xing4_0' cannot use the generic Decoder: runs on frink_models::mla_dsa (DeepSeek-V3's latent attention over four residual streams), not on the generic GQA Decoder

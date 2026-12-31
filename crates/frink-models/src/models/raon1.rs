@@ -24,7 +24,7 @@ use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, Layers, Trunk};
 use crate::mla_dsa::hybrid;
 use crate::mla_dsa::load::GateWidth;
-use crate::mla_dsa::streams::StreamDims;
+use crate::mla_dsa::streams::{ChartDims, StreamDims};
 
 /// The architecture this file reads.
 pub const RAON1_ARCH: &str = "raon1";
@@ -39,7 +39,7 @@ pub const RAON1: Family = Family {
     learned_freqs: false,
     yarn: Err("nothing is rotated"),
     weights_normed: false,
-    gating_optional: false,
+    gating_default: None,
     bias_optional: false,
     shared_optional: true,
 };
@@ -111,13 +111,7 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
         }
         Some(_) => {}
     }
-    // Upstream every layer has the first one's (`n_ff_exp()`).
-    if header.n_ff_exp.iter().any(|&w| w != header.n_ff_exp[0]) {
-        return Err(f.no(
-            "`expert_feed_forward_length` differs between layers, and raon1-mini.cpp gives \
-             every layer the first one's",
-        ));
-    }
+    f.one_expert_width(&header)?;
     let normed = f.key("expert_weights_norm");
     let normed = file
         .metadata_bool(&normed)
@@ -133,11 +127,11 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
             linear_beta: positive(file, "activation.situ_linear_beta")?,
         }; 2],
     );
-    header.streams = Some(StreamDims {
+    header.streams = Some(StreamDims::Chart(ChartDims {
         count: one_of(file, "hyper_connection.count", &[2, 3, 4, 5, 6, 7, 8])?,
         eps: positive(file, "hyper_connection.epsilon")?,
         magnitude: positive(file, "hyper_connection.magnitude")?,
-    });
+    }));
     Ok(header)
 }
 
@@ -187,8 +181,12 @@ mod tests {
             linear_beta: 0.75,
         };
         assert_eq!(h.acts, [[situ; 2]; 5]);
-        let s = h.streams.expect("several streams");
-        assert_eq!((s.count, s.eps, s.magnitude), (4, 0.05, 1.5));
+        let chart = ChartDims {
+            count: 4,
+            eps: 0.05,
+            magnitude: 1.5,
+        };
+        assert_eq!(h.streams, Some(StreamDims::Chart(chart)));
     }
 
     #[test]
@@ -199,7 +197,8 @@ mod tests {
             (delta.hp.gate_lower_bound, delta.hp.rate_inside),
             (None, true)
         );
-        assert_eq!((h.n_ff_shexp[0], h.streams.unwrap().count), (0, 3));
+        assert!(matches!(h.streams, Some(StreamDims::Chart(c)) if c.count == 3));
+        assert_eq!(h.n_ff_shexp[0], 0);
         assert_eq!(h.routing.weight_norm, WeightNorm::Off);
         let open = ("kda.gate_lower_bound", Some(F32(f32::NEG_INFINITY)));
         assert_eq!(

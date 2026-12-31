@@ -38,7 +38,7 @@ pub const KIMI_K3: Family = Family {
     learned_freqs: false,
     yarn: Err("nothing is rotated"),
     weights_normed: false,
-    gating_optional: false,
+    gating_default: None,
     bias_optional: false,
     shared_optional: false,
 };

@@ -37,7 +37,7 @@ pub const DEEPSEEK32: Family = Family {
     yarn: Ok(YarnLogMul::Read {
         deepseek2_mscale_rule: false,
     }),
-    gating_optional: false,
+    gating_default: None,
     bias_optional: true,
     shared_optional: false,
 };

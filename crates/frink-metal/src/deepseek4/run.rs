@@ -30,8 +30,8 @@ use crate::rope::{encode_rope_batch, EncodedPositions, MetalRope, MetalRopeLayou
 use crate::row_store::store_rows;
 use crate::scratch_pool::Scratch;
 use crate::streams::{
-    encode_gates, encode_reduce, encode_site_read, encode_site_write, GateParams, SiteMetal,
-    StreamBufs, MIX, STREAMS,
+    encode_gates, encode_reduce, encode_site_read, encode_site_write, GateParams, HcForm,
+    SiteMetal, StreamBufs, MIX, STREAMS,
 };
 
 /// The run's own scratch, beside the feed-forward's (`gdn_prefill::slot`).
@@ -494,6 +494,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
         )?;
         encode_gemm(encoder, dev, &m.hc_head.fun, normed, buf(own::MIXES), 1)?;
         let params = GateParams {
+            form: HcForm::DeepSeek,
             iters: 0,
             eps: m.hc_eps,
             scale: [m.hc_head.scale; 3],

@@ -12,7 +12,7 @@
 //! [`attn`] is the attention, [`index`] the indexer and [`load`] their
 //! tensors; [`engine`] is the model that is this and, on the hybrids, delta
 //! attention ([`mixer`]), [`residual`] what a block reads of it in
-//! Kimi K3 and [`streams`] in Raon-1 mini, [`header`] its keys and [`SERVED`] the architectures on it. What differs is in
+//! Kimi K3 and [`streams`] in Raon-1 mini and Xing 4.0, [`header`] its keys and [`SERVED`] the architectures on it. What differs is in
 //! their shapes: whether anything is rotated and how, whether a key stands
 //! for a position or for a pooled block, and whether the index keys are
 //! cached under a Hadamard rotation.
@@ -51,7 +51,7 @@ pub struct Served {
 
 /// Every architecture on [`engine`]. What selects one, names it and lists
 /// it reads this.
-pub const SERVED: [Served; 10] = [
+pub const SERVED: [Served; 11] = [
     Served {
         family: &crate::models::glm_dsa::GLM_DSA,
         load: crate::models::glm_dsa::load_glm_dsa_engine,
@@ -91,6 +91,10 @@ pub const SERVED: [Served; 10] = [
     Served {
         family: &crate::models::raon1::RAON1,
         load: crate::models::raon1::load_raon1_engine,
+    },
+    Served {
+        family: &crate::models::xing4_0::XING4_0,
+        load: crate::models::xing4_0::load_xing4_0_engine,
     },
 ];
 

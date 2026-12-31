@@ -38,7 +38,7 @@ pub const BAILINGMOE3: Family = Family {
     learned_freqs: false,
     yarn: Err("no answer of llama.cpp holds a scaled rotation here yet"),
     weights_normed: false,
-    gating_optional: false,
+    gating_default: None,
     bias_optional: false,
     shared_optional: false,
 };

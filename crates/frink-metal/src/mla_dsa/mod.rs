@@ -1,7 +1,7 @@
 //! A model that is latent attention, and on some layers delta attention,
 //! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), under
 //! attention over the residual (`kimi-k3`) or with several residual streams
-//! (`raon1`), whole on the device: every layer of a batch, a prompt's ubatch
+//! (`raon1`, `xing4_0`), whole on the device: every layer of a batch, a prompt's ubatch
 //! or one decode token, in ONE command buffer with one wait. The host's body is `frink_models::mla_dsa::engine`.
 //!
 //! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers,
@@ -30,7 +30,7 @@ use crate::latent_attn::{LatentMetal, LatentStore};
 pub use looped::{LoopGateMetal, LoopMetal};
 pub use residual::ResidualMetal;
 pub use run::MlaDsaRun;
-pub use streams::{StreamSite, StreamsMetal};
+pub use streams::{ChartMetal, SinkhornMetal, Sites, StreamSite, StreamsMetal};
 
 /// What a layer mixes its tokens with.
 pub enum MixerMetal<'a> {

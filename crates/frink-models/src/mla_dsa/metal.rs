@@ -22,8 +22,8 @@ use frink_metal::latent_attn::{
     RowMakerMetal, TurnMetal,
 };
 use frink_metal::mla_dsa::{
-    FfnMetal, LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice, MlaDsaMetal,
-    MlaDsaRun, ResidualMetal, StreamSite, StreamsMetal,
+    ChartMetal, FfnMetal, LayerMetal, LoopGateMetal, LoopMetal, MixerMetal, MlaDsaDevice,
+    MlaDsaMetal, MlaDsaRun, ResidualMetal, SinkhornMetal, Sites, StreamSite, StreamsMetal,
 };
 use frink_metal::routed_log::RoutedLog;
 
@@ -34,7 +34,7 @@ use super::index::Indexer;
 use super::looped::{Looped, Visit, GATE_EPS};
 use super::mixer::Mixer;
 use super::residual::Residual;
-use super::streams::{Site, Streams};
+use super::streams::Streams;
 use super::HeadRope;
 use crate::config::RopeLayout;
 use crate::delta_attn::KdaPlan;
@@ -209,25 +209,37 @@ fn residual(r: &Residual) -> ResidualMetal<'_> {
     }
 }
 
-fn site(s: &Site) -> Result<StreamSite<'_>, Refused> {
-    Ok(StreamSite {
-        fun: launch(&s.fun, "a hyper-connection's weights have no Metal kernel")?,
-        base: &s.base,
-        scale: s.scale,
-    })
+/// The sites of either kind of streams, `parts` its `fn`, base and scales.
+fn sites<S, const SCALES: usize>(
+    of: &[[S; 2]],
+    parts: impl Fn(&S) -> (&WeightMatrix, &Arc<[f32]>, [f32; SCALES]),
+) -> Result<Sites<'_, SCALES>, Refused> {
+    let site = |s| -> Result<StreamSite<'_, SCALES>, Refused> {
+        let (fun, base, scale) = parts(s);
+        let fun = launch(fun, "a hyper-connection's weights have no Metal kernel")?;
+        Ok(StreamSite { fun, base, scale })
+    };
+    let layers = of.iter().map(|[attn, ffn]| Ok([site(attn)?, site(ffn)?]));
+    layers.collect()
 }
 
-fn streams(s: &Streams) -> Result<StreamsMetal<'_>, Refused> {
-    let layers = s
-        .sites
-        .iter()
-        .map(|[attn, ffn]| Ok([site(attn)?, site(ffn)?]));
-    Ok(StreamsMetal {
-        count: s.dims.count,
-        eps: s.dims.eps,
-        magnitude: s.dims.magnitude,
-        sites: layers.collect::<Result<_, Refused>>()?,
-        helmert: &s.helmert,
+/// `ones`: [`DevicePlan::stream_ones`].
+fn streams<'a>(s: &'a Streams, ones: &'a Arc<[f32]>) -> Result<StreamsMetal<'a>, Refused> {
+    Ok(match s {
+        Streams::Chart(c) => StreamsMetal::Chart(ChartMetal {
+            count: c.dims.count,
+            eps: c.dims.eps,
+            magnitude: c.dims.magnitude,
+            sites: sites(&c.sites, |s| (&s.fun, &s.base, s.scale))?,
+            helmert: &c.helmert,
+        }),
+        Streams::Sinkhorn(k) => StreamsMetal::Sinkhorn(SinkhornMetal {
+            iters: k.params.sinkhorn_iters,
+            eps: k.params.eps,
+            rms_eps: k.params.rms_eps,
+            sites: sites(&k.sites, |s| (&s.fun, &s.base, s.scale))?,
+            ones,
+        }),
     })
 }
 
@@ -239,7 +251,12 @@ enum MixerPlan {
 /// What the run reads beside the engine's own tensors, a layer each: the
 /// packed heads or a delta layer's convolutions, and a routed layer's
 /// experts.
-pub(super) struct DevicePlan(Vec<(MixerPlan, Option<RoutedPlan>)>);
+pub(super) struct DevicePlan {
+    layers: Vec<(MixerPlan, Option<RoutedPlan>)>,
+    /// A weight for the norm of all streams of a token, which has none.
+    /// Empty where the residual is one stream.
+    stream_ones: Arc<[f32]>,
+}
 
 impl MlaDsaEngine {
     fn plan(&self) -> Result<&DevicePlan, Refused> {
@@ -252,7 +269,11 @@ impl MlaDsaEngine {
                 };
                 Ok((mixer, routed))
             });
-            let plan = DevicePlan(layers.collect::<Result<_, Refused>>()?);
+            let streams = self.weights.streams.as_ref().map_or(0, Streams::count);
+            let plan = DevicePlan {
+                layers: layers.collect::<Result<_, Refused>>()?,
+                stream_ones: vec![1.0; streams * self.hp.n_embd].into(),
+            };
             self.describe(&plan, None)?.check().map_err(unsupported)?;
             Ok(plan)
         });
@@ -267,7 +288,7 @@ impl MlaDsaEngine {
         chosen: Option<&'a RoutedLog>,
     ) -> Result<MlaDsaMetal<'a>, Refused> {
         let w = &self.weights;
-        let layers = w.layers.iter().zip(&plan.0).enumerate();
+        let layers = w.layers.iter().zip(&plan.layers).enumerate();
         let layers = layers.map(|(il, (l, (mixer, plan)))| {
             Ok(LayerMetal {
                 attn_norm: &l.attn_norm,
@@ -304,7 +325,10 @@ impl MlaDsaEngine {
             logit_cap: self.hp.logit_cap,
             looped: w.looped.as_ref().map(looped).transpose()?,
             residual: w.residual.as_ref().map(residual),
-            streams: w.streams.as_ref().map(streams).transpose()?,
+            streams: match &w.streams {
+                Some(s) => Some(streams(s, &plan.stream_ones)?),
+                None => None,
+            },
         })
     }
 

@@ -60,8 +60,9 @@ pub struct Family {
     /// Whether the graph normalises the experts' weights whatever
     /// `expert_weights_norm` says.
     pub weights_normed: bool,
-    /// Whether `expert_gating_func` may be left out, for a sigmoid.
-    pub gating_optional: bool,
+    /// What a file without `expert_gating_func` has, or with 0. `None`
+    /// refuses it.
+    pub gating_default: Option<GatingFunction>,
     /// Whether a router may have no `exp_probs_b`.
     pub bias_optional: bool,
     /// Whether `expert_shared_count` may be 0.
@@ -124,16 +125,17 @@ impl Family {
     /// `expert_gating_func` (`llama-hparams.h:17-21`).
     fn gating(&self, file: &impl TensorSource) -> Result<GatingFunction, LoadError> {
         let name = self.key("expert_gating_func");
-        match file.metadata_u64(&name) {
-            None if !self.gating_optional => Err(LoadError::MissingHparam(name)),
-            Some(0) if !self.gating_optional => Err(self.no(format!(
+        match (file.metadata_u64(&name), self.gating_default) {
+            (None | Some(0), Some(default)) => Ok(default),
+            (None, None) => Err(LoadError::MissingHparam(name)),
+            (Some(0), None) => Err(self.no(format!(
                 "`{name}` = 0 names no gating function, and {} has no default for it",
                 self.source
             ))),
-            None | Some(0) | Some(2) => Ok(GatingFunction::Sigmoid),
-            Some(1) => Ok(GatingFunction::Softmax),
-            Some(4) => Ok(GatingFunction::SqrtSoftplus),
-            Some(other) => Err(self.no(format!(
+            (Some(2), _) => Ok(GatingFunction::Sigmoid),
+            (Some(1), _) => Ok(GatingFunction::Softmax),
+            (Some(4), _) => Ok(GatingFunction::SqrtSoftplus),
+            (Some(other), _) => Err(self.no(format!(
                 "`{name}` = {other}: softmax (1), sigmoid (2) and sqrt-softplus (4) are served; \
                  3 is SOFTMAX_WEIGHT (llama-hparams.h:20), which this router does not implement"
             ))),
@@ -327,6 +329,19 @@ impl Family {
         match index.unrotatable() {
             Some(why) => Err(self.no(why)),
             None => Ok(index),
+        }
+    }
+
+    /// Of a graph that gives every layer the first one's experts
+    /// (`n_ff_exp()`).
+    pub fn one_expert_width(&self, header: &Header) -> Result<(), LoadError> {
+        match header.n_ff_exp.iter().any(|&w| w != header.n_ff_exp[0]) {
+            true => Err(self.no(format!(
+                "`expert_feed_forward_length` differs between layers, and {} gives every layer \
+                 the first one's",
+                self.source
+            ))),
+            false => Ok(()),
         }
     }
 

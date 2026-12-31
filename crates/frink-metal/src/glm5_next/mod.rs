@@ -28,7 +28,7 @@ use crate::delta_attn::KdaStore;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use crate::latent_attn::LatentStore;
-use crate::streams::{Streams, STREAMS};
+use crate::streams::{HcForm, Streams, STREAMS};
 
 pub use crate::delta_attn::KdaMetal;
 pub use crate::latent_attn::{HeadsMetal, IndexerMetal, LatentMetal, PoolMetal};
@@ -72,6 +72,7 @@ impl Glm5NextMetal<'_> {
 
     fn streams(&self) -> Streams<'_> {
         Streams {
+            form: HcForm::DeepSeek,
             n_embd: self.n_embd,
             rms_eps: self.rms_eps,
             sinkhorn_iters: self.sinkhorn_iters,

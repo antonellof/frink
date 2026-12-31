@@ -40,7 +40,7 @@ pub const DOTS3NOTE: Family = Family {
         "dots3note.cpp:248 leaves YaRN's magnitude out of the attention's scale, and its \
          converter writes no scaling, so there is no run to hold it to",
     ),
-    gating_optional: false,
+    gating_default: None,
     bias_optional: false,
     shared_optional: false,
 };

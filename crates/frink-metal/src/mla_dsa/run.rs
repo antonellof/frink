@@ -156,13 +156,14 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         };
         if let (Some(streams), Some(sc)) = (&model.streams, &self.streams) {
             let encoder = self.enc.span("mla_streams_read")?;
-            let (dev, out) = (&self.device, At::of(self.sc.buf(slot::OUT)));
+            let (dev, out, d) = (&self.device, self.sc.buf(slot::OUT), model.n_embd);
             match place {
                 Place::Block(il, at) => {
-                    let (site, shape) = (&streams.sites[il][at], (rows, model.n_embd));
-                    streams.encode_read(encoder, dev, site, sc, out, shape)?;
+                    streams.encode_read(encoder, dev, (il, at), sc, out, (rows, d))?;
                 }
-                Place::Output => streams.encode_end(encoder, dev, sc, first, out, model.n_embd)?,
+                Place::Output => {
+                    streams.encode_end(encoder, dev, sc, first, At::of(out), d)?;
+                }
             }
             return self.norm_from(slot::OUT, gamma, rows);
         }

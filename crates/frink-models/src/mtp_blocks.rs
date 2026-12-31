@@ -50,6 +50,8 @@
 //! block with no expert width (`:157-160`), which a dense file has.
 //! `deepseek4` (`deepseek4.cpp:12-18`) resets the count to zero when
 //! its first `nextn.eh_proj` is absent (`crate::models::deepseek4`).
+//! `xing4_0`, which the census left out while frink refused the
+//! architecture, creates them too (`xing4-0.cpp:120`).
 //!
 //! **Array lengths.** `get_key_or_arr` arrays that `load_arch_hparams`
 //! sizes with `hparams.n_layer_all` (`mimo2.cpp:8`, `step35.cpp:12,28`,
@@ -92,6 +94,7 @@ pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("mistral4", "src/models/models.h:1624 (deepseek2.cpp:88)"),
     ("nemochonk", "src/models/nemochonk.cpp:102"),
     ("qwen4exp", "src/models/qwen4exp.cpp:376"),
+    ("xing4_0", "src/models/xing4-0.cpp:120"),
 ];
 
 /// Does `arch`'s graph subtract `nextn_predict_layers` from its layer
