@@ -111,7 +111,9 @@ farther from libllama's than its own last bits move them. The tokens agree.
 
 On the fourth prompt, where some tokens differed before, the worst logit is 1.7 off without tensor units and 8.8e-2 with them,
 where libllama's last bits move it by 1.6e-2. Why is not known
-([#1177](https://github.com/antonellof/frink/issues/1177)). 230 tokens in one batch
+([#1177](https://github.com/antonellof/frink/issues/1177)); the same prompt eight tokens at
+a time, all in f32, is within 9.7e-3 (`a_quantized_prompt_in_eights_is_llama_cpps_own_metal`),
+so it is in the wide batch. 230 tokens in one batch
 without tensor units gave other tokens before #1160; now the first token matches and the
 worst of 8 steps is 8.8e-3 in KL, but in 19 of 24 trials the last bit of the weights alone
 changes libllama's own answer to that prompt.

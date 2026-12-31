@@ -645,7 +645,7 @@ On the M5 Max, against libllama and libmtmd built there at the pin:
 | `qwen2vl_small` | 2.1e-6 | 5.2e-13 | MATCH |
 | `qwen2vl_large` | 2.4e-6 | 8.9e-13 | MATCH |
 | `qwen2vl_sections` | 3.0e-6 | 5.0e-13 | MATCH |
-| `qwen25vl_wide` | 4.6e-6 | 2.7e-12 | MATCH |
+| `qwen25vl_wide` (the prompt of #1160; 5.1e-4 from the committed golden, CI's x86 answer) | 0 | 0 | MATCH |
 | `qwen3vl_small` | 3.0e-6 | 9.7e-13 | MATCH |
 | `qwen3vl_large` | 2.6e-6 | 8.1e-13 | MATCH |
 | `qwen3vl_large_b5` | 4.5e-6 | 1.2e-12 | MATCH |
