@@ -61,6 +61,7 @@ pub fn watch(d: &Decoder) -> Watching {
 }
 
 pub fn load(still: &StillStream, budget: Option<u64>) -> Arc<Decoder> {
+    super::backend();
     let cfg = config(&still.path);
     let d = Decoder::from_gguf_with_expert_cache(&still.path, cfg, budget);
     Arc::new(d.expect("the fixture loads"))
@@ -114,6 +115,7 @@ pub fn argmax(row: &[f32]) -> usize {
 /// Greedy runs of the ordinary fixture at `path`, watched and not: the same
 /// bits, and the policy's own counts and scores the same.
 pub fn assert_watching_changes_nothing(path: &std::path::PathBuf, budget: Option<u64>) {
+    super::backend();
     let load =
         || Decoder::from_gguf_with_expert_cache(path, config(path), budget).expect("the fixture");
     let policy = |d: &Decoder| -> Vec<(Vec<u64>, Vec<u64>)> {

@@ -132,3 +132,63 @@ fn a_suite_that_forgets_is_caught() {
     assert!(!loads_past_the_helper("// ModelConfig::from_gguf(&file)"));
     assert!(!loads_past_the_helper("common::golden_config(&file)"));
 }
+
+/// The functions of `source` that build an engine and do not pin the
+/// process's backend. A test of the same binary that pins the CPU while
+/// such a load's engine runs moves it from Metal's sum to the CPU's
+/// between two answers: `t5_graphs` did so on a Mac without i8mm.
+fn builders_without_a_pin(source: &str) -> Vec<String> {
+    let mut functions: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        // A comment names loaders without calling them.
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        let head = line.strip_prefix("pub ").unwrap_or(line);
+        if let Some(rest) = head.strip_prefix("fn ") {
+            let name = rest.split(['(', '<']).next().unwrap();
+            functions.push((name.to_string(), String::new()));
+        }
+        if let Some((_, body)) = functions.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    let builds = |b: &str| b.contains("_engine_from_path(") || b.contains("Decoder::from_gguf");
+    let pins = |b: &str| {
+        ["backend();", "pin_backend(", "golden_config("]
+            .iter()
+            .any(|p| b.contains(p))
+    };
+    functions
+        .into_iter()
+        .filter(|(_, body)| builds(body) && !pins(body))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn every_shared_loader_pins_the_backend() {
+    let common = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common");
+    let mut wrong = Vec::new();
+    for entry in std::fs::read_dir(&common).expect("tests/common is readable") {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        for name in builders_without_a_pin(&source) {
+            wrong.push(format!("{}: {name}", path.display()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "call common::backend() before the load in:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_loader_that_forgets_the_pin_is_caught() {
+    let source = "pub fn pinned() {\n    super::backend();\n    \
+                  load_t5_engine_from_path(p);\n}\nfn forgets() {\n    // backend();\n    \
+                  load_t5_engine_from_path(p);\n}\n";
+    assert_eq!(builders_without_a_pin(source), ["forgets"]);
+}
