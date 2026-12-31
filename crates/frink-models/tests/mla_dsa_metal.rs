@@ -2,6 +2,9 @@
 //! (`frink_metal::mla_dsa`), held to libllama's own Metal build at the pin over
 //! the same files: `-ngl 99`, its f16 cache and flash attention
 //! (`fixtures/decode_steps/*_metal*.txt`, `tools/oracle/goldens.tsv`).
+//! There the attention and the indexer ran on the CPU: ggml-metal has no
+//! kernel for rows and keys as narrow as these files'. Frink's run on the
+//! GPU, so this holds them to ggml's CPU ones (`docs/plans/mla-dsa.md`).
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
 //! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,

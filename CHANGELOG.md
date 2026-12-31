@@ -52,8 +52,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
   run (#1152).
 - GLM-5.2 (`glm-dsa`) runs whole on Metal with `-ngl all`: a prompt batch or a token in
-  one command buffer. Held to libllama's own Metal build on synthetic files; no real
-  checkpoint has been run. What cannot run whole keeps its earlier split, larger matrix
+  one command buffer. Held to libllama's own Metal build on synthetic files, whose
+  narrow attention that build runs on the CPU; no real checkpoint has been run. What cannot run whole keeps its earlier split, larger matrix
   products on the device, and says why on stderr (#1152).
 
 ### Changed

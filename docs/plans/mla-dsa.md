@@ -136,7 +136,12 @@ resident, and a run with it set says so.
 | 6 tokens, 32 steps | f16, flash attention | 8.2e-6 | 1.6e-5 |
 | 230 tokens, 32 steps | f16, flash attention | 1.0e-4 | 5.2e-4 |
 
-The Metal column is against libllama's Metal, the CPU column against its CPU. In
+The Metal column is against libllama's Metal build, the CPU column against its CPU.
+**In that Metal build the attention and the indexer of these files ran on the CPU**
+(`GGML_SCHED_DEBUG=2` shows it): ggml-metal has flash attention for rows of 32, 40,
+48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
+narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
+GPU attention to ggml's CPU attention, and no golden here covers ggml-metal's. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
@@ -146,15 +151,41 @@ Metal choose other positions than its CPU on this fixture.
 32. Against libllama's Metal, over prompts of 30, 60, 120, 230 and 460 tokens,
 the worst step is 6.7e-5, 1.1e-3, 1.7e-5, 3.6e-4 and 2.9e-4 off and the median
 one 2e-6 to 3e-5, with the same tokens. How the prompt is cut (1, 2, 4, 5, 7 or 8)
-changes nothing, on either side. libllama's CPU parts from its own Metal by
-1.1e-3 and 3.6e-4 at the same steps of the 60 and the 230 token prompts, and with
+changes nothing, on either side. libllama's CPU parts from its own Metal build
+(the attention on the CPU in both) by 1.1e-3 and 3.6e-4 at the same steps of the 60 and the 230 token prompts, and with
 f32 rows and no flash attention by at most 1.5e-5 at any of the five. A tolerance of 1e-3
 would therefore not hold at every length.
 
 **Mistral Large 4's fixture was chosen by its seed.** With four positions kept
 and f16 rows, rounding alone changes the choice on most seeds: libllama then
 parts from itself by up to 4e-2 when only the prompt's cut changes. On the seed
-taken, its cuts and its Metal stay within 1.2e-4 of each other.
+taken, its cuts and its Metal build stay within 1.2e-4 of each other.
+
+**Where Mistral Large 4's 5.2e-4 comes from**: rounding, in two places. Every stage of
+every layer was compared with libllama's at all 262 positions. The position's
+logarithm is the same to the bit. The first difference is in the rotated channels of
+layer 0: Metal's RoPE kernel computes `pos * (1 / pow(base, i / n))` and ggml-metal
+`pos * pow(base, -i / n)`, each then divided by the learned factor. With ggml's order
+the worst step falls from 5.2e-4 to 2.9e-4. The kernel is every model's, so it is not
+changed here. The rest appears in layer 0's attention, which is the GPU's here and the
+CPU's in libllama; it was not traced to one operation. The 1.2e-4 between libllama's
+two builds has no attention on two devices in it and is no measure for this.
+
+**Known gap: at the widths real files have, frink's Metal attention follows ggml's CPU
+and not ggml-metal.** ggml-metal's flash attention rounds the query to half
+(`FA_TYPES`), and frink's Metal kernel keeps it in f32. Measured on 12 files made for it
+(rows of 96 with values of 64, keys of 128, every position kept, 230 tokens and 32
+steps, all of it on the GPU in both engines):
+
+| Pair | Worst logit |
+|---|---|
+| libllama's Metal and its CPU | other tokens on 5 files, 4.9e-2 to 2.0e-1 on 7 |
+| frink's Metal and libllama's CPU | 2.4e-3 to 1.7e-2 on 9 files, 4.2e-2 to 4.0e-1 on 3 |
+| frink's Metal and libllama's Metal | 4.7e-2 to 2.4 |
+| the same with frink's query rounded to half | 7.2e-3 to 2.0e-2 on 9 files, 1.0e-1 to 2.2e-1 on 3 |
+
+With four positions kept, libllama's Metal chose other tokens than its CPU on 30 of 40
+such files. The files are not checked in.
 
 The GPU's tensor units, which an M5 has and CI's Mac has not, make no
 difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit

@@ -61,7 +61,8 @@ def main(out_path: str, plain: bool) -> None:
     # A seed on which the choice of positions is clear-cut: with four kept and
     # f16 rows, most others let rounding alone choose another one, and
     # libllama then parts from itself when only the prompt's cut changes. On
-    # this one its cuts and its Metal stay within 1.2e-4 of each other.
+    # this one its cuts and its Metal build stay within 1.2e-4 of each other
+    # (which runs the attention of rows this narrow on the CPU).
     rng = np.random.default_rng(0x314ce)
 
     def rnd(*shape: int) -> np.ndarray:
