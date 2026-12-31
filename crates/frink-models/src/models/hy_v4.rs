@@ -20,7 +20,7 @@ use crate::loader::required::req_f32;
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk, Turned};
-use crate::mla_dsa::load::{GateWidth, INDEXER_TENSORS};
+use crate::mla_dsa::load::GateWidth;
 use crate::mla_dsa::streams::{GateDims, StreamDims};
 use crate::mla_dsa::Pairing;
 
@@ -68,18 +68,8 @@ fn own_indexers(file: &impl TensorSource, n_layer: usize) -> Result<Vec<bool>, L
             own
         }
     };
-    // llama.cpp creates no tensor for them, and refuses a file with tensors
-    // it did not create.
-    for il in (0..n_layer).filter(|&il| !own[il]) {
-        let names = INDEXER_TENSORS.map(|t| format!("blk.{il}.{t}"));
-        if let Some(name) = names.iter().find(|n| file.find_tensor(n).is_some()) {
-            return Err(f.no(format!(
-                "`{name}`: layer {il} has no indexer of its own by `{}` and \
-                 `attention.indexer.top_k`",
-                f.key(TYPES)
-            )));
-        }
-    }
+    let by = format!("`{}` and `attention.indexer.top_k`", f.key(TYPES));
+    f.no_stray_indexer(file, &own, &by)?;
     Ok(own)
 }
 
@@ -92,21 +82,36 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
     Ok(layers)
 }
 
-/// `load_arch_hparams` (`:23-68`).
-pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
-    let f = HY_V4;
-    let mut header = f.read(file, |trunk| layers(file, trunk))?;
-    f.one_expert_width(&header)?;
+/// `hyper_connection.*`, all three required.
+pub(super) fn streams(f: Family, file: &impl TensorSource) -> Result<StreamDims, LoadError> {
+    Ok(StreamDims::Apart(GateDims {
+        count: f.count(file, "hyper_connection.count")?,
+        eps: req_f32(file, &f.key("hyper_connection.epsilon"))?,
+        magnitude: req_f32(file, &f.key("hyper_connection.magnitude"))?,
+    }))
+}
+
+/// The routed experts' clamp, where `swiglu_clamp_exp` has one.
+pub(super) fn clamp_experts(
+    f: Family,
+    file: &impl TensorSource,
+    header: &mut Header,
+) -> Result<(), LoadError> {
     if let Some(clamps) = read_swiglu_clamps(file, f.arch, &header.trunk)? {
         for (il, acts) in header.acts.iter_mut().enumerate() {
             *acts = [clamps.routed(il), GluAct::Swiglu];
         }
     }
-    header.streams = Some(StreamDims::Apart(GateDims {
-        count: f.count(file, "hyper_connection.count")?,
-        eps: req_f32(file, &f.key("hyper_connection.epsilon"))?,
-        magnitude: req_f32(file, &f.key("hyper_connection.magnitude"))?,
-    }));
+    Ok(())
+}
+
+/// `load_arch_hparams` (`:23-68`).
+pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
+    let f = HY_V4;
+    let mut header = f.read(file, |trunk| layers(file, trunk))?;
+    f.one_expert_width(&header)?;
+    clamp_experts(f, file, &mut header)?;
+    header.streams = Some(streams(f, file)?);
     Ok(header)
 }
 

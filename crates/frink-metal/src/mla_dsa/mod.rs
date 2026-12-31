@@ -1,7 +1,7 @@
 //! A model that is latent attention, and on some layers delta attention,
 //! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), under
 //! attention over the residual (`kimi-k3`) or with several residual streams
-//! (`raon1`, `xing4_0`, `hy_v4`), whole on the device: every layer of a batch, a prompt's ubatch
+//! (`raon1`, `xing4_0`, `hy_v4`, `hy_v4_flash`), whole on the device: every layer of a batch, a prompt's ubatch
 //! or one decode token, in ONE command buffer with one wait. The host's body is `frink_models::mla_dsa::engine`.
 //!
 //! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers,
@@ -83,6 +83,8 @@ pub struct LayerMetal<'a> {
     pub mixer: MixerMetal<'a>,
     pub ffn_norm: &'a Arc<[f32]>,
     pub ffn: FfnMetal<'a>,
+    /// RMS norms of the two answers, before the residual takes them.
+    pub post: Option<[&'a Arc<[f32]>; 2]>,
 }
 
 /// The model as the run takes it.
@@ -130,7 +132,8 @@ impl MlaDsaMetal<'_> {
             false => Err(MetalError::Unsupported(why)),
         };
         for l in &self.layers {
-            let normed = l.attn_norm.len() == d && l.ffn_norm.len() == d;
+            let post = l.post.iter().flatten().all(|w| w.len() == d);
+            let normed = l.attn_norm.len() == d && l.ffn_norm.len() == d && post;
             ok(normed, "a layer's norms")?;
             ok(l.ffn.fits(d), "the feed-forward's shape")?;
         }

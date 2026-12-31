@@ -158,6 +158,7 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         // on this prompt: libllama ends the answer with token 41 on the CPU
         // and with 10 on Metal, and so does Frink.
         "hy_v4_full_tiny",
+        "hy_v4_flash_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }

@@ -155,7 +155,7 @@ mod tests {
         let ix = indexer(&[good, good, [0.0, 1.0], [0.0, 1.0], good, good, good]);
         let identity: Vec<f32> = (0..49).map(|i| f32::from(i % 8 == 0)).collect();
         let whole = {
-            let mut cache = PooledIndex::new(KvDtype::F32);
+            let mut cache = PooledIndex::new(KvDtype::F32, KvDtype::F32);
             ix.select(&hp, &mut cache, &identity, &text(0, 7))
         };
         let want: [&[usize]; 7] = [
@@ -170,13 +170,13 @@ mod tests {
         ];
         assert_eq!(whole, want);
         // Batches that end inside a block give the same.
-        let mut cache = PooledIndex::new(KvDtype::F32);
+        let mut cache = PooledIndex::new(KvDtype::F32, KvDtype::F32);
         let mut cut = ix.select(&hp, &mut cache, &identity[..21], &text(0, 3));
         cut.extend(ix.select(&hp, &mut cache, &identity[21..], &text(3, 4)));
         assert_eq!(cut, want);
         // And so does one cut back into a block it had finished, whose key
         // then comes from other positions.
-        let mut cache = PooledIndex::new(KvDtype::F32);
+        let mut cache = PooledIndex::new(KvDtype::F32, KvDtype::F32);
         let other = [&identity[..21], &identity[..14]].concat();
         ix.select(&hp, &mut cache, &other, &text(0, 5));
         ix.truncate(&mut cache, 3);

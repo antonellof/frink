@@ -21,10 +21,12 @@ pub(crate) struct PooledIndex {
 }
 
 impl PooledIndex {
-    pub fn new(dtype: KvDtype) -> Self {
+    /// `rows` is the cache's type. `blocks` is the same where upstream
+    /// caches the pooled keys too, and f32 where its graph makes them anew.
+    pub fn new(rows: KvDtype, blocks: KvDtype) -> Self {
         Self {
-            raw: KvBuf::new(dtype),
-            blocks: KvBuf::new(dtype),
+            raw: KvBuf::new(rows),
+            blocks: KvBuf::new(blocks),
         }
     }
 

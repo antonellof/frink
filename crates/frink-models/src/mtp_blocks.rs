@@ -52,7 +52,7 @@
 //! its first `nextn.eh_proj` is absent (`crate::models::deepseek4`).
 //! `xing4_0`, which the census left out while frink refused the
 //! architecture, creates them too (`xing4-0.cpp:120`). So does
-//! `hy_v4_flash` (`hy-v4-flash.cpp:240`), which is still refused.
+//! `hy_v4_flash` (`hy-v4-flash.cpp:241`), left out for the same reason.
 //!
 //! **Array lengths.** `get_key_or_arr` arrays that `load_arch_hparams`
 //! sizes with `hparams.n_layer_all` (`mimo2.cpp:8`, `step35.cpp:12,28`,
@@ -92,6 +92,7 @@ pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("gemma4-assistant", "src/models/gemma4-assistant.cpp:47"),
     ("glm-dsa", "src/models/glm-dsa.cpp:109"),
     ("glm5-next", "src/models/glm5-next.cpp:76"),
+    ("hy_v4_flash", "src/models/hy-v4-flash.cpp:241"),
     ("mistral4", "src/models/models.h:1624 (deepseek2.cpp:88)"),
     ("nemochonk", "src/models/nemochonk.cpp:102"),
     ("qwen4exp", "src/models/qwen4exp.cpp:376"),

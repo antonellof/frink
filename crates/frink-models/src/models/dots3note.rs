@@ -10,15 +10,14 @@
 //! before `attn_output` (`:403-416`). `exp_probs_b` is required (`:126`),
 //! and no YaRN magnitude reaches the scores (`:248`).
 
-use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
+use frink_gguf::{ShardedGguf, TensorSource};
 
-use crate::loader::required::{req_f32, req_u64};
+use crate::loader::required::req_u64;
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, IndexKind, KeyEps, Layers, Trunk, Turned};
 use crate::mla_dsa::load::GateWidth;
-use crate::mla_dsa::{HeadRope, Pairing};
-use crate::swa_layers::get_arr_layer_flags;
+use crate::mla_dsa::Pairing;
 
 /// The architecture this file reads.
 pub const DOTS3NOTE_ARCH: &str = "dots3note";
@@ -47,35 +46,11 @@ pub const DOTS3NOTE: Family = Family {
     shared_optional: false,
 };
 
-/// An array of a flag a layer, which has to be there.
-fn flags(file: &impl TensorSource, name: &str, n_layer: usize) -> Result<Vec<bool>, LoadError> {
-    let name = DOTS3NOTE.key(name);
-    match file.metadata(&name) {
-        None => Err(LoadError::MissingHparam(name)),
-        Some(GgufValue::Array(items)) => {
-            Ok(get_arr_layer_flags(DOTS3NOTE_ARCH, &name, items, n_layer, false)?.to_vec())
-        }
-        Some(other) => Err(DOTS3NOTE.no(format!(
-            "`{name}` is {other:?}: llama.cpp reads an array, a flag a layer"
-        ))),
-    }
-}
-
 /// The two kinds of layer (`:28-41`).
 fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> {
     let f = DOTS3NOTE;
-    let slides = flags(file, "attention.sliding_window_pattern", trunk.n_layer)?;
-    let own_indexer = flags(file, "attention.indexer.types", trunk.n_layer)?;
-    if let Some(il) = (0..trunk.n_layer).find(|&il| slides[il] == own_indexer[il]) {
-        return Err(f.no(format!(
-            "layer {il} {}: the graph gives an indexer to the layers without a window and to no \
-             other (dots3note.cpp:264)",
-            match slides[il] {
-                true => "has a window and an indexer",
-                false => "has neither a window nor an indexer",
-            }
-        )));
-    }
+    let slides = f.flag_array(file, "attention.sliding_window_pattern", trunk.n_layer)?;
+    let own_indexer = f.flag_array(file, "attention.indexer.types", trunk.n_layer)?;
     let of_full = trunk.attn.shape.rope.as_ref();
     let n_rot = of_full.map_or(0, |r| r.n_rot);
     let mut full = trunk.attn.clone();
@@ -86,32 +61,8 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
     windowed.k_head = f.count(file, "attention.key_length_mla_swa")?;
     windowed.v_head = f.count(file, "attention.value_length_mla_swa")?;
     f.check_head("attention.key_length_mla_swa", windowed.k_head, n_rot)?;
-    let theta = req_f32(file, &f.key("rope.freq_base_swa"))?;
-    windowed.shape.kq_scale = 1.0 / (windowed.k_head as f32).sqrt();
-    windowed.shape.rope = Some(HeadRope::new(n_rot, theta, Pairing::Norm, None));
-    windowed.shape.window = Some(f.count(file, "attention.sliding_window")?);
-    // The cache's row is as wide as these say (`llama-hparams.cpp:144`).
-    for (name, width) in [
-        ("rope.dimension_count_swa", n_rot),
-        ("attention.key_length_swa", windowed.kv_lora + n_rot),
-    ] {
-        let name = f.key(name);
-        if let Some(said) = file.metadata_u64(&name).filter(|&s| s != width as u64) {
-            return Err(f.no(format!(
-                "`{name}` = {said}, where the tensors of a layer with a window have {width}"
-            )));
-        }
-    }
-    let attn = slides.iter().zip(&trunk.heads).map(|(&slides, &n_head)| {
-        let mut of = if slides { &windowed } else { &full }.clone();
-        of.shape.n_head = n_head;
-        of
-    });
-    Ok(Layers {
-        attn: attn.collect(),
-        own_indexer,
-        delta: None,
-    })
+    let windowed = f.windowed(file, windowed)?;
+    Layers::windowed_or_indexed(f, trunk, [full, windowed], &slides, own_indexer)
 }
 
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
@@ -128,7 +79,7 @@ pub fn load_dots3note_engine(file: &ShardedGguf) -> Result<MlaDsaEngine, LoadErr
 mod tests {
     use super::*;
     use crate::loader::required::testing::Edited;
-    use frink_gguf::GgufValue::{Array, Bool, F32, U32};
+    use frink_gguf::GgufValue::{self, Array, Bool, F32, U32};
 
     fn read(edits: &[(&str, Option<GgufValue>)]) -> Result<Header, LoadError> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");

@@ -27,6 +27,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Hy4 (`hy_v4`) runs, on the CPU and whole on Metal: latent attention with an indexer and
   attention sinks, on residual streams that never mix. Held to libllama on synthetic files;
   no real checkpoint has been run (#1159).
+- Hy4 Flash (`hy_v4_flash`) runs, on the CPU and whole on Metal: Hy4 with layers that read a
+  sliding window beside layers that choose blocks of positions. Held to libllama on synthetic
+  files; no real checkpoint has been run. Files with the Engram memory and images are refused
+  by name (#1159).
 
 ### Fixed
 

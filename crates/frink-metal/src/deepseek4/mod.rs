@@ -122,6 +122,7 @@ impl IndexerMetal<'_> {
             kept: self.kept,
             heads: self.proj.rows,
             dim: self.keys.norm.len(),
+            own_read: false,
         }
     }
 

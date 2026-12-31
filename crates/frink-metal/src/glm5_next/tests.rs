@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::HeadsMetal;
 use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
-use crate::block_index::{encode_select_weighted, Blocks, HeadWeights};
+use crate::block_index::{encode_select_weighted, BlockKeys, Blocks, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
 use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, HcForm, MIX, STREAMS};
 
@@ -171,15 +171,23 @@ fn a_blocks_key_is_its_members_weighed_by_a_softmax() {
 
 /// Blocks ranked by heads that count for and against: scores of both
 /// signs, zeros of both, ties to the lower block, and more blocks than the
-/// kernel has threads.
+/// kernel has threads. With and without the block a token finishes, over
+/// keys of either type.
 #[test]
 #[ignore = "needs Metal"]
 fn a_head_may_count_against_a_block() {
+    for own_read in [false, true] {
+        choices_are_the_hosts(own_read);
+    }
+}
+
+fn choices_are_the_hosts(own_read: bool) {
     let ix = Blocks {
         block: 4,
         kept: 5,
         heads: 3,
         dim: 8,
+        own_read,
     };
     let whole = |v: Vec<f32>| v.into_iter().map(f32::round).collect::<Vec<_>>();
     for (start, n) in [(30usize, 6usize), (1400, 11)] {
@@ -192,12 +200,34 @@ fn a_head_may_count_against_a_block() {
         let stride = total.next_power_of_two();
         let mut got = Vec::new();
         run(|enc, dev| {
-            let (qb, wb, kb) = (buf(dev, &q), buf(dev, &w), half_buf(dev, &keys));
+            let (qb, wb) = (buf(dev, &q), buf(dev, &w));
+            let kb = if own_read {
+                buf(dev, &keys)
+            } else {
+                half_buf(dev, &keys)
+            };
             let scores = buf(dev, &vec![f32::NAN; n * stride]);
             let ids = buf(dev, &vec![0.0; n * ix.kept]);
             let [q, k, s, i] = [&qb, &kb, &scores, &ids].map(|b| At::of(b));
             let w = HeadWeights::PerToken(At::of(&wb));
-            encode_select_weighted(enc, dev, q, k, s, i, stride, n, start, ix, w).unwrap();
+            encode_select_weighted(
+                enc,
+                dev,
+                q,
+                if own_read {
+                    BlockKeys::F32(k)
+                } else {
+                    BlockKeys::Half(k)
+                },
+                s,
+                i,
+                stride,
+                n,
+                start,
+                ix,
+                w,
+            )
+            .unwrap();
             got = vec![ids];
         });
         let got: Vec<u32> = crate::host_copy::read(&got[0], n * ix.kept);
@@ -212,7 +242,7 @@ fn a_head_may_count_against_a_block() {
                     })
                     .sum()
             };
-            let finished = (start + t + 1) / ix.block;
+            let finished = (start + t + usize::from(!own_read)) / ix.block;
             let mut ids: Vec<usize> = (0..finished).collect();
             let order = |a: f32, b: f32| b.partial_cmp(&a).unwrap();
             ids.sort_by(|&a, &b| order(score(a), score(b)).then(a.cmp(&b)));
