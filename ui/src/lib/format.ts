@@ -71,3 +71,15 @@ export function fmtClock(unixMs: unknown): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+
+const AGO = new Intl.RelativeTimeFormat("en");
+
+/** `3 hours ago`, for a time in seconds against a clock in ms; after a month, the date. */
+export function fmtAgo(atSeconds: number, now: number): string {
+  const past = Math.max(0, now / 1000 - atSeconds);
+  if (past < 60) return "just now";
+  if (past < 3600) return AGO.format(-Math.floor(past / 60), "minute");
+  if (past < 86_400) return AGO.format(-Math.floor(past / 3600), "hour");
+  if (past < 30 * 86_400) return AGO.format(-Math.floor(past / 86_400), "day");
+  return new Date(atSeconds * 1000).toLocaleDateString([], { dateStyle: "medium" });
+}

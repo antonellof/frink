@@ -31,6 +31,14 @@ Answers show their speed, and your message how fast it was read; a long prompt s
 far it has been read. Conversations are kept by the server. The logo opens the list of them, and the icon at its
 top right closes it.
 
+**Search**, or Cmd/Ctrl+K, opens a window over the page. It finds chats by name and by
+what was said in them, the models on the server, settings and pages; a setting opens at
+its place. The arrows and Enter are enough to use it, and Cmd/Ctrl+Enter opens a chat in
+a tab. Before you type, it lists the newest chats.
+
+What cannot be undone asks first, in a window of its own: deleting a chat, several or
+all, deleting a message with what follows it, or leaving an edit you changed.
+
 A second chat can be open in a **tab**: "Open in a new tab" in a chat's menu, or the
 middle button or Cmd/Ctrl and a click on it. The tabs show over the chat once there are
 two, and New chat then opens beside them. An answer goes on while another tab is shown,
@@ -120,8 +128,8 @@ saved with the chat.
 ![The Models screen](../assets/studio-models.webp)
 
 **Your models** are the ones in the server's folder. Load one, or unload it to give
-the memory back. Press its name for what is known of it, and to delete its files, which
-takes a second press. A model that is loaded cannot be deleted.
+the memory back. Press its name for what is known of it, and to delete its files.
+A model that is loaded cannot be deleted.
 
 **Explore** searches Hugging Face, or takes a link to a model there. Each model shows
 its size, whether it fits in the server's memory, and the best build for it. *Est.
@@ -157,7 +165,7 @@ page; the card counts the time.
 
 **Stop** ends the turn. A second press, or one between turns, ends the agent's program.
 A message starts it again in the same conversation, also after the server was restarted.
-Sessions stay in the list until you delete them, which takes a second press.
+Sessions stay in the list until you delete them.
 
 [Agent sessions](../reference/agent-sessions.md) says what this protects from and what it
 does not.
