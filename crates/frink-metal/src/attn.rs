@@ -59,9 +59,7 @@ pub use crate::decode_dense::{
     EmbdGatherMetal, LayerKv, ShortConvMixer, TokenMixer,
 };
 pub(crate) use crate::dispatch::dispatch_counted;
-use crate::elem::{
-    encode_silu_mul, encode_vec_add, encode_vec_add_rows, warm_prefill_elem_pipelines,
-};
+use crate::elem::{encode_vec_add, encode_vec_add_rows, warm_prefill_elem_pipelines};
 use crate::embd::{encode_get_rows, RowIds};
 use crate::fa_vec_decode::{encode_gqa_fa_vec, gqa_fa_vec_supported};
 use crate::gpu::{

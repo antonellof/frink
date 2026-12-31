@@ -44,6 +44,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   on most layers and latent attention on the others. Held to libllama on synthetic
   files, all of whose layers ran on the GPU in libllama's Metal build; no real
   checkpoint has been run (#1159).
+- Kimi K3 (`kimi-k3`) runs from a GGUF, on the CPU and whole on Metal: Kimi Linear's
+  layers with attention over the residual, routed experts in a latent of their own and
+  SiTU activations, and the MXFP4 and BF16 its converter writes. Held to libllama on
+  synthetic files; no real checkpoint has been run. A Hugging Face directory still goes
+  to `frink run-kimi`'s older loader (#1159).
+- Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
+  file ran on the CPU with single products on the device (#1159).
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
   run twice. Held to libllama on synthetic files, on the CPU only so far; no real
   checkpoint has been run (#1152).

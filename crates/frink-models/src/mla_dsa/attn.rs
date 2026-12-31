@@ -85,8 +85,8 @@ pub struct LatentAttn {
     /// `attn_v_b`, a matrix a head from a latent to its value.
     pub v_b: Vec<WeightMatrix>,
     pub wo: WeightMatrix,
-    /// `attn_gate`: a sigmoid a head, of the layer's input, on what the
-    /// head answers.
+    /// `attn_gate`: a sigmoid of the layer's input on what the heads answer,
+    /// one a head or one a channel.
     pub gate: Option<WeightMatrix>,
     /// `None` reads what the last layer with one kept, or all there is.
     pub indexer: Option<Indexer>,
@@ -432,10 +432,10 @@ impl LatentAttn {
         let packed = graph != AttnGraph::Flash;
         let mut v = by_head(&self.v_b, &out, n, packed);
         if let Some(gate) = &self.gate {
-            let heads = v.chunks_exact_mut(self.v_b[0].rows());
-            for (head, g) in heads.zip(mul_mat(gate, x, n)) {
+            let gated = v.chunks_exact_mut(self.wo.cols() / gate.rows());
+            for (channels, g) in gated.zip(mul_mat(gate, x, n)) {
                 let open = sigmoid(g);
-                head.iter_mut().for_each(|v| *v *= open);
+                channels.iter_mut().for_each(|v| *v *= open);
             }
         }
         mul_mat(&self.wo, &v, n)

@@ -146,10 +146,11 @@ impl Qwen4expEngine {
         }
         let moe = PrefillMoeMetal {
             router_w: plan.router(&m.routed)?,
+            router_cols: m.routed.router.cols(),
             top_k: self.hp.n_expert_used,
             renormalize: true,
             gate: Default::default(),
-            clamp: None,
+            act: frink_metal::glu::GluMetal::Swiglu,
             packed: plan.planes(&m.routed)?,
             oai: None,
             experts_at: ExpertsAt::Index,
@@ -162,6 +163,7 @@ impl Qwen4expEngine {
             routed: Some(PrefillRouted {
                 moe,
                 shared_gate: Some(&m.shared_gate.row),
+                latent: None,
             }),
             ..glu(&m.shared, GluAct::Swiglu)?
         })

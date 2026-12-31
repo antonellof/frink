@@ -82,7 +82,7 @@ comparison against real `libllama`, or a fixture. The list is derived
 from the `crate::models` definitions that state that evidence. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
-Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note, Mistral Large 4, the MLA rows and the encoders run on engines of their own and are
+Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), DeepSeek-V3.2, dots3-note, Mistral Large 4, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
@@ -90,7 +90,7 @@ counted separately. `frink archs` is the authoritative list.
 | | |
 |---|---|
 | MiniMax-M3 | Needs MiniMax Sparse Attention |
-| Kimi K3 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
+| Kimi K3 (`kimi-k3`) | A GGUF runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. It is Kimi Linear with attention over the residual, routed experts in a latent of their own and SiTU activations. F32 files, and one with the MXFP4 and BF16 the converter writes, match libllama on the first token and a 32-step greedy decode. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md#kimi-k3)). A Hugging Face directory goes another way: `frink run-kimi` and the server read it with an older loader that is not held to llama.cpp ([#1159](https://github.com/antonellof/frink/issues/1159)) |
 | DeepSeek-V3.2 (`deepseek32`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (685B). The engine is GLM-5.2's, with YaRN and an indexer on every layer. It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the indexer's top-k. The MTP block is skipped. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | dots3-note (`dots3note`) | Text only: llama.cpp also runs its images and audio, and Frink does not yet ([#1152](https://github.com/antonellof/frink/issues/1152)). On the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint (288B). The engine is GLM-5.2's, with layers that read a sliding window beside those with an indexer. It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the window and the indexer's top-k. The MTP block is skipped. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
 | Mistral Large 4 (`mistral-large4`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. The engine is GLM-5.2's, with layers that rotate nothing or read an earlier layer's rows, a gain a head that grows with the position, and learned rotation divisors. It matches libllama on converter-shaped synthetic files, a first token and a 32-step decode on both, with prompts far past the indexer's top-k. Its DSpark draft is refused. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md)) |
@@ -417,7 +417,7 @@ row for row, and fails on a catalog name without a row.
 | `gemma-embedding2` | REQUIRED | `gemma-embedding2.cpp:41`, flag `0` | an embedding model; refuses a file without it, by name |
 | `glm5-next` | REQUIRED | `glm5-next.cpp:74`, flag `0` | required by its own engine |
 | `hy_v4` | REQUIRED | `hy-v4.cpp:87`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `kimi-k3` | REQUIRED | `kimi-k3.cpp:61`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `kimi-k3` | REQUIRED | `kimi-k3.cpp:61`, flag `0` | required by its own engine |
 | `kimi-linear` | REQUIRED | `kimi-linear.cpp:41`, flag `0` | required by its own engine |
 | `llada-moe` | REQUIRED | `llada-moe.cpp:23`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `minimax-m3` | REQUIRED | `minimax-m3.cpp:50`, flag `0` | refused for another reason; the row is stated for the day it runs |

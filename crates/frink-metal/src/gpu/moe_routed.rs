@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::bind::At;
+use crate::glu::GluMetal;
 
 /// A batch's choice: `[n_tokens, top_k]` experts, and their weights.
 #[derive(Clone, Copy)]
@@ -73,7 +74,7 @@ pub(crate) fn encode_route(
         router_w,
         x,
         logits,
-        moe.packed.hidden_rows as u32,
+        moe.router_cols as u32,
         n_router as u32,
         n_tokens as u32,
     )?;
@@ -131,8 +132,8 @@ pub(crate) struct Products<'a> {
     pub(crate) packed: &'a MoePackedQ4<'a>,
     /// Entries a token.
     pub(crate) top_k: usize,
-    /// [`PrefillMoeMetal::clamp`].
-    pub(crate) clamp: Option<f32>,
+    /// [`PrefillMoeMetal::act`].
+    pub(crate) act: GluMetal,
     /// The batch they are part of, which decides the kernels.
     pub(crate) op: crate::few_row::IdOp,
 }
@@ -143,7 +144,7 @@ impl<'a> Products<'a> {
         Self {
             packed: &moe.packed,
             top_k: moe.top_k,
-            clamp: moe.clamp,
+            act: moe.act,
             op: crate::few_row::IdOp {
                 tokens: n_tokens,
                 experts: moe.n_router_experts(),
@@ -280,7 +281,7 @@ pub(crate) fn encode_routed_products(
         None => {
             mrs.begin_op(enc, &[gate_buf, up_buf], &[act]);
             let n = (n_slots * ffn) as u32;
-            crate::elem::encode_swiglu(enc, device, gate_buf, up_buf, act, n, of.clamp, half)?;
+            crate::glu::encode_glu_act(enc, device, gate_buf, up_buf, act, n, of.act, half)?;
             mrs.end_op(&[gate_buf, up_buf], &[act]);
         }
     }
@@ -349,8 +350,9 @@ pub(crate) fn encode_routed_sum(
 /// device, so a MoE layer costs the same *zero* extra command buffers a
 /// dense layer does (llama.cpp `build_moe_ffn` shape).
 ///
-/// `x_f32` is the FFN-normed activation `[T, H]` (router input, kept f32
-/// because top-k is tie-sensitive, and what the expert matvecs read);
+/// `x_router` is the FFN-normed activation the router reads, kept f32
+/// because top-k is tie-sensitive; `x_f32`, `[T, H]`, is what the experts
+/// read, the same buffer but where they have a latent of their own;
 /// `x_half` is scratch of `[T, H]` halves. `out` receives `[T, H]`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_moe_prefill_ffn(
@@ -363,6 +365,7 @@ pub(crate) fn encode_moe_prefill_ffn(
     bound: &MoePackedResident,
     router_w: &ResidentWeightBuffer,
     oai: Option<&crate::moe_oai::MoeOaiResident>,
+    x_router: &ProtocolObject<dyn MTLBuffer>,
     x_f32: &ProtocolObject<dyn MTLBuffer>,
     x_half: &ProtocolObject<dyn MTLBuffer>,
     out: &ProtocolObject<dyn MTLBuffer>,
@@ -418,7 +421,7 @@ pub(crate) fn encode_moe_prefill_ffn(
     };
     let logits = scratch.router_logits.as_ref();
     encode_route(
-        &mut pass, moe, router_w, oai, x_f32, logits, routes, n_tokens,
+        &mut pass, moe, router_w, oai, x_router, logits, routes, n_tokens,
     )?;
     // The ids the id GEMMs bucket by: the router's own, or (streamed)
     // the slots those experts sit in. `route_ids` keeps the experts.
@@ -452,7 +455,7 @@ pub fn launch_routed_rows(
     x: &[f32],
     ids: &[i32],
     packed: &MoePackedQ4<'_>,
-    clamp: Option<f32>,
+    act: GluMetal,
     op: crate::few_row::IdOp,
 ) -> Result<Vec<f32>, MetalError> {
     let (n, hidden) = (ids.len(), packed.hidden_rows);
@@ -464,7 +467,7 @@ pub fn launch_routed_rows(
     let of = Products {
         packed,
         top_k: 1,
-        clamp,
+        act,
         op,
     };
     moe_prefill_scratch(device, n, n, packed.ffn_rows, hidden, packed.n_experts)?;
@@ -583,7 +586,7 @@ mod tests {
             };
             assert_eq!(IdPaths::of(&packed(true), op).down, path);
             let run = |ids: &[i32], large| {
-                launch_routed_rows(&x, ids, &packed(large), Some(10.0), op).unwrap()
+                launch_routed_rows(&x, ids, &packed(large), GluMetal::Clamped(10.0), op).unwrap()
             };
             let (got, want) = (run(&far, true), run(&near, false));
             assert!(

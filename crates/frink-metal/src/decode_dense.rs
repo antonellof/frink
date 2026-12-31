@@ -13,8 +13,9 @@ use crate::attn::{
     encode_gqa_with_kv, encode_kv_store_append, encode_rope, resident_attn_extras, LayerRope,
     MetalKvBuffers, MetalRope, RopeTarget, ScratchCaps,
 };
-use crate::elem::{encode_gelu_mul, encode_scale, encode_silu_mul, encode_vec_add};
+use crate::elem::{encode_gelu_mul, encode_scale, encode_vec_add};
 use crate::embd::{encode_get_rows, EmbdKind, RowIds};
+use crate::glu::encode_silu_mul;
 use crate::gpu::{
     compute_encoder_concurrent, encode_matvec, resident_f32_shared, resident_weight_buffer,
     shared_metal, MatvecLaunch, MetalError,

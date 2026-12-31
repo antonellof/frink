@@ -13,14 +13,11 @@
 
 use frink_gguf::{ShardedGguf, TensorSource};
 
-use crate::delta_attn::KdaHparams;
-use crate::layer_shapes::read_u64_trunk_layers;
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, Layers, Trunk};
-use crate::mla_dsa::mixer::DeltaLayers;
+use crate::mla_dsa::hybrid;
 use crate::mla_dsa::Pairing;
-use crate::mtp_blocks::trunk_layers;
 
 /// The architecture this file reads.
 pub const KIMI_LINEAR_ARCH: &str = "kimi-linear";
@@ -41,85 +38,23 @@ pub const KIMI_LINEAR: Family = Family {
     bias_optional: false,
 };
 
-/// Which layers are delta attention (`:16-19`).
-fn delta_layers(file: &impl TensorSource, n_layer: usize) -> Result<Vec<bool>, LoadError> {
-    let f = KIMI_LINEAR;
-    let name = f.key("attention.head_count_kv");
-    let kv = read_u64_trunk_layers(file, &name, &trunk_layers(file, f.arch, n_layer)?)?
-        .ok_or_else(|| LoadError::MissingHparam(name.clone()))?;
-    if let Some(n) = kv.iter().find(|&&n| n > 1) {
-        return Err(f.no(format!(
-            "`{name}` holds {n}: a layer is delta attention (0) or caches one row a position (1)"
-        )));
-    }
-    if !(kv.contains(&0) && kv.contains(&1)) {
-        return Err(f.no(format!(
-            "`{name}` gives every layer the same kind: llama.cpp aborts on it, building the \
-             inputs of a history that no layer has"
-        )));
-    }
-    Ok(kv.iter().map(|&n| n == 0).collect())
-}
-
-/// Tensors llama.cpp's loader takes and this engine does not.
-fn refuse_other_layouts(file: &impl TensorSource, n_layer: usize) -> Result<(), LoadError> {
-    let others = [
-        (
-            "attn_qkv",
-            "a delta attention layer's Q, K and V in one tensor; only separate `attn_q`, \
-             `attn_k` and `attn_v` are served",
-        ),
-        (
-            "attn_kv_b",
-            "the layout of files older than the cache of latents, in which `attn_k_b` and \
-             `attn_v_b` are one tensor",
-        ),
-        (
-            "attn_q_a_norm",
-            "a query latent, which the loader takes and the graph never reads \
-             (kimi-linear.cpp:120-124, :403)",
-        ),
-    ];
-    for (il, (name, why)) in (0..n_layer).flat_map(|il| others.map(|o| (il, o))) {
-        let name = format!("blk.{il}.{name}.weight");
-        if file.find_tensor(&name).is_some() {
-            return Err(KIMI_LINEAR.no(format!("`{name}`: {why}")));
-        }
-    }
-    Ok(())
-}
+/// The tensors llama.cpp's loader takes and this engine does not, by name.
+const OTHER_LAYOUTS: [(&str, &str); 3] = [
+    hybrid::JOINT_QKV,
+    hybrid::JOINT_KV_B,
+    (
+        "attn_q_a_norm",
+        "a query latent, which the loader takes and the graph never reads \
+         (kimi-linear.cpp:120-124, :403)",
+    ),
+];
 
 fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> {
     let f = KIMI_LINEAR;
-    refuse_other_layouts(file, trunk.n_layer)?;
-    let shape = &trunk.attn.shape;
-    let row = trunk.attn.kv_lora + shape.tail();
-    let cached = f.count(file, "attention.key_length")?;
-    if cached != row {
-        return Err(f.no(format!(
-            "`attention.key_length` = {cached} is not {row}, `attention.kv_lora_rank` and \
-             `rope.dimension_count` together, the width of a cached row"
-        )));
-    }
-    let hp = KdaHparams {
-        d_conv: f.count(file, "ssm.conv_kernel")?,
-        head_dim: f.count(file, "kda.head_dim")?,
-        gate_lower_bound: None,
-        rms_eps: shape.rms_eps,
-        // Of `f_norm_rms_eps` too (`:345`).
-        l2_eps: shape.rms_eps,
-    };
-    if hp.d_conv < 2 {
-        return Err(f.no("`ssm.conv_kernel` = 1 leaves the convolution no history"));
-    }
-    Ok(Layers {
-        delta: Some(DeltaLayers {
-            hp,
-            a_dims: vec![1, shape.n_head],
-            at: delta_layers(file, trunk.n_layer)?,
-        }),
-        ..Layers::alike(f, trunk, vec![false; trunk.n_layer])?
-    })
+    hybrid::refuse_tensors(&f, file, trunk.n_layer, &OTHER_LAYOUTS)?;
+    // `ssm_a` is `[1, n_head]` here, and no key bounds the decay.
+    let a_dims = vec![1, trunk.attn.shape.n_head];
+    hybrid::layers(f, file, trunk, a_dims, |hp| hp)
 }
 
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {

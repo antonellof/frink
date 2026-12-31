@@ -267,7 +267,7 @@ fn encode_ffn_tail<'b>(
     }
     encode_matvec(encoder, device, f.gate, &gate_w, normed, gate_buf)?;
     encode_matvec(encoder, device, f.up, &up_w, normed, up_buf)?;
-    crate::elem::encode_silu_mul(
+    crate::glu::encode_silu_mul(
         encoder,
         device,
         gate_buf,

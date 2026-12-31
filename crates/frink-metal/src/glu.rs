@@ -1,0 +1,212 @@
+//! The activation of a gated linear unit over its gate and up products:
+//! SwiGLU, plain or clamped, and SiTU.
+
+use std::ptr::NonNull;
+
+use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder};
+
+use crate::bind::{elementwise, Dev, Enc};
+use crate::gpu::{ensure_pipeline, MetalError};
+
+type Buffer = objc2::runtime::ProtocolObject<dyn MTLBuffer>;
+
+/// What a gated linear unit makes of its gate and up products.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum GluMetal {
+    /// `silu(gate) * up`.
+    #[default]
+    Swiglu,
+    /// `silu(min(gate, limit)) * clamp(up, -limit, limit)`
+    /// (`ggml_swiglu_clamp`).
+    Clamped(f32),
+    /// `beta tanh(gate / beta) sigmoid(gate) * lb tanh(up / lb)`, `up` as it
+    /// is where `lb`, the linear beta, is not above 0 (`LLM_FFN_SITU`).
+    Situ { beta: f32, linear_beta: f32 },
+}
+
+/// `(1/beta, beta, 1/lb, lb)`, as `situ` in the kernels reads them.
+pub(crate) fn situ_betas(beta: f32, linear_beta: f32) -> [f32; 4] {
+    let inverse = match linear_beta > 0.0 {
+        true => 1.0 / linear_beta,
+        false => 0.0,
+    };
+    [1.0 / beta, beta, inverse, linear_beta]
+}
+
+/// The head of a kernel source that takes a SiTU: each scale multiplies by
+/// the reciprocal, as `ggml_scale` applies it.
+macro_rules! situ_msl {
+    () => {
+        r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// betas: (1/beta, beta, 1/lb, lb)
+static inline float situ(float g, float u, float4 betas) {
+    const float a = (precise::tanh(g * betas.x) * betas.y) * (1.0f / (1.0f + exp(-g)));
+    return a * (betas.w > 0.0f ? precise::tanh(u * betas.z) * betas.w : u);
+}
+"#
+    };
+}
+pub(crate) use situ_msl;
+
+const GLU_KERNEL_SRC: &str = concat!(
+    situ_msl!(),
+    r#"
+static inline float silu_mul(float g, float u) {
+    return (g / (1.0f + exp(-g))) * u;
+}
+
+// `ggml_swiglu_clamp`: the gate's bound is in front of the SiLU.
+static inline float silu_mul_clamped(float g, float u, float limit) {
+    return silu_mul(min(g, limit), clamp(u, -limit, limit));
+}
+
+kernel void silu_mul_f32(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = silu_mul(gate[i], up[i]);
+    }
+}
+
+kernel void silu_mul_clamped_f32(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float& limit [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = silu_mul_clamped(gate[i], up[i], limit);
+    }
+}
+
+kernel void silu_mul_clamped_f32_to_f16(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float& limit [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = half(silu_mul_clamped(gate[i], up[i], limit));
+    }
+}
+
+// Same activation, half store — folds the f32→f16 staging convert that
+// used to sit between SwiGLU and the down `mul_mm_sg_f16`. The product is
+// still formed in f32 and rounded once, exactly as the two-dispatch pair
+// did, so this is bit-identical to silu_mul_f32 + f32_to_f16.
+kernel void silu_mul_f32_to_f16(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = half(silu_mul(gate[i], up[i]));
+    }
+}
+
+kernel void situ_mul_f32(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float4& betas [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = situ(gate[i], up[i], betas);
+    }
+}
+
+kernel void situ_mul_f32_to_f16(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float4& betas [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = half(situ(gate[i], up[i], betas));
+    }
+}
+"#
+);
+
+/// The pipelines of a prefill's first batch.
+pub(crate) fn warm(device: &Dev) -> Result<(), MetalError> {
+    for name in ["silu_mul_f32", "silu_mul_f32_to_f16"] {
+        ensure_pipeline(device, GLU_KERNEL_SRC, name)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_silu_mul(
+    encoder: &Enc,
+    device: &Dev,
+    gate: &Buffer,
+    up: &Buffer,
+    out: &Buffer,
+    n: u32,
+) -> Result<(), MetalError> {
+    encode_glu_act(encoder, device, gate, up, out, n, GluMetal::Swiglu, false)
+}
+
+/// `out = act(gate, up)`, stored as half with `half`. `out` may be `gate`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_glu_act(
+    encoder: &Enc,
+    device: &Dev,
+    gate: &Buffer,
+    up: &Buffer,
+    out: &Buffer,
+    n: u32,
+    act: GluMetal,
+    half: bool,
+) -> Result<(), MetalError> {
+    let name = match (act, half) {
+        (GluMetal::Swiglu, false) => "silu_mul_f32",
+        (GluMetal::Swiglu, true) => "silu_mul_f32_to_f16",
+        (GluMetal::Clamped(_), false) => "silu_mul_clamped_f32",
+        (GluMetal::Clamped(_), true) => "silu_mul_clamped_f32_to_f16",
+        (GluMetal::Situ { .. }, false) => "situ_mul_f32",
+        (GluMetal::Situ { .. }, true) => "situ_mul_f32_to_f16",
+    };
+    let pipe = ensure_pipeline(device, GLU_KERNEL_SRC, name)?;
+    encoder.setComputePipelineState(&pipe.0);
+    let betas;
+    let consts: &[f32] = match act {
+        GluMetal::Swiglu => &[],
+        GluMetal::Clamped(ref limit) => std::slice::from_ref(limit),
+        GluMetal::Situ { beta, linear_beta } => {
+            betas = situ_betas(beta, linear_beta);
+            &betas
+        }
+    };
+    // SAFETY: arguments bound as `crate::host_copy` says; `n` and `consts`
+    // are live locals `setBytes` copies before returning.
+    unsafe {
+        encoder.setBuffer_offset_atIndex(Some(gate), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(up), 0, 1);
+        encoder.setBuffer_offset_atIndex(Some(out), 0, 2);
+        encoder.setBytes_length_atIndex(NonNull::from(&n).cast(), 4, 3);
+        if let Some(first) = consts.first() {
+            let bytes = std::mem::size_of_val(consts);
+            encoder.setBytes_length_atIndex(NonNull::from(first).cast(), bytes, 4);
+        }
+    }
+    elementwise(encoder, n as usize);
+    Ok(())
+}

@@ -146,7 +146,8 @@ fn expert_scales(experts: &[ExpertWeights]) -> Option<[Option<Vec<f32>>; 3]> {
     (fits || scales.iter().all(Option::is_none)).then_some(scales)
 }
 
-/// F32 matrices of one shape copied side by side: their bytes, the rows of
+/// F32 matrices of one shape, or BF16 ones as they are held, copied side by
+/// side: their bytes, the rows of
 /// one, and the bytes from one to the next.
 #[cfg(feature = "metal")]
 fn f32_plane<'a>(
@@ -154,9 +155,7 @@ fn f32_plane<'a>(
 ) -> Option<(WeightBytes, usize, usize)> {
     let (mut bytes, mut shape, mut n) = (Vec::new(), None, 0);
     for m in experts {
-        let WeightMatrix::F32(t) = m.scale_parts().0 else {
-            return None;
-        };
+        let t = m.scale_parts().0.f32_rows()?;
         if *shape.get_or_insert((t.shape[0], t.shape[1])) != (t.shape[0], t.shape[1]) {
             return None;
         }

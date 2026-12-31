@@ -27,6 +27,7 @@
 //! where the small ops run, and those are pinned against the host body
 //! by `frink_models`' prefill test.
 
+use crate::glu::GluMetal;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
@@ -201,8 +202,7 @@ pub struct PrefillFfnBlock<'a> {
     pub down: MulMmSgLaunch<'a>,
     pub fold_x: Option<FoldPlan<'a>>,
     pub fold_act: Option<FoldPlan<'a>>,
-    /// [`crate::elem::encode_swiglu`]'s limit.
-    pub clamp: Option<f32>,
+    pub act: GluMetal,
     /// A routed layer's experts, when `gate`, `up` and `down` are its
     /// one SHARED expert (`crate::gdn_moe` is the decode twin).
     pub routed: Option<PrefillRouted<'a>>,
@@ -216,6 +216,25 @@ pub struct PrefillRouted<'a> {
     pub moe: crate::gpu::PrefillMoeMetal<'a>,
     /// `blk.N.ffn_gate_inp_shexp.weight`, `[hidden]`.
     pub shared_gate: Option<&'a Arc<[f32]>>,
+    pub latent: Option<ExpertLatent<'a>>,
+}
+
+/// The matrices between the model's width and one of the experts' own, and
+/// the norm of the experts' sum in it, with its epsilon.
+pub struct ExpertLatent<'a> {
+    pub down: MulMmSgLaunch<'a>,
+    pub norm: Option<(&'a Arc<[f32]>, f32)>,
+    pub up: MulMmSgLaunch<'a>,
+}
+
+impl ExpertLatent<'_> {
+    fn fits(&self, hidden: usize, width: usize) -> bool {
+        self.down.rows == width
+            && cols_of(&self.down) == hidden
+            && self.norm.is_none_or(|(w, _)| w.len() == width)
+            && self.up.rows == hidden
+            && cols_of(&self.up) == width
+    }
 }
 
 impl PrefillFfn<'_> {
@@ -239,7 +258,11 @@ impl PrefillFfnBlock<'_> {
             && self.routed.as_ref().is_none_or(|r| {
                 r.moe.oai.is_none()
                     && r.moe.is_supported()
-                    && r.moe.packed.hidden_rows == hidden
+                    && r.moe.router_cols == hidden
+                    && match &r.latent {
+                        None => r.moe.packed.hidden_rows == hidden,
+                        Some(l) => l.fits(hidden, r.moe.packed.hidden_rows),
+                    }
                     && r.shared_gate.is_none_or(|g| g.len() == hidden)
                     && self.fold_x.is_none()
                     && self.fold_act.is_none()
@@ -251,10 +274,15 @@ impl PrefillFfnBlock<'_> {
     pub(crate) fn raise_lens(&self, lens: &mut [usize], rows: usize) {
         raise(lens, slot::GATE, rows * self.gate.rows);
         raise(lens, slot::UP, rows * self.gate.rows);
-        if self.routed.is_some() {
+        if let Some(r) = &self.routed {
             // Half the floats would hold the f16 copy; a whole width
             // keeps the pool's sizes few.
-            raise(lens, slot::XN16, rows * self.down.rows);
+            raise(lens, slot::XN16, rows * r.moe.packed.hidden_rows);
+            if r.latent.is_some() {
+                let width = r.moe.packed.hidden_rows;
+                raise(lens, slot::LATENT, rows * width);
+                raise(lens, slot::LATENT_SUM, rows * width);
+            }
             raise(lens, slot::MOE_OUT, rows * self.down.rows);
         }
     }
@@ -396,7 +424,10 @@ pub(crate) mod slot {
     // (`crate::prefill_run::PrefillOutputHead`).
     pub const HEAD_X: usize = 31;
     pub const LOGITS: usize = 32;
-    pub const COUNT: usize = 33;
+    // The routed experts' input and sum in a latent of their own.
+    pub const LATENT: usize = 33;
+    pub const LATENT_SUM: usize = 34;
+    pub const COUNT: usize = 35;
 }
 
 fn signs_buffer(
@@ -772,14 +803,14 @@ pub(crate) fn encode_glu(
     encode_gemm(encoder, device, &f.up, b(slot::XN), b(slot::UP), rows)?;
     let encoder = enc.span("pf_glu")?;
     // In place: elementwise, each element read before it is written.
-    crate::elem::encode_swiglu(
+    crate::glu::encode_glu_act(
         encoder,
         device,
         b(slot::GATE),
         b(slot::UP),
         b(slot::GATE),
         (rows * f.gate.rows) as u32,
-        f.clamp,
+        f.act,
         false,
     )?;
     let encoder = enc.span("pf_fold_act")?;
@@ -815,6 +846,14 @@ pub(crate) fn encode_ffn_block(
     let Some(r) = &f.routed else {
         return Ok(());
     };
+    let (x, sum) = match &r.latent {
+        None => (b(slot::XN), b(slot::MOE_OUT)),
+        Some(l) => {
+            let encoder = enc.span("pf_latent_down")?;
+            encode_gemm(encoder, device, &l.down, b(slot::XN), b(slot::LATENT), rows)?;
+            (b(slot::LATENT), b(slot::LATENT_SUM))
+        }
+    };
     let bound = crate::gpu::moe_packed_resident(device, &r.moe.packed)?;
     let router_w = crate::gpu::resident_f32_matrix(device, r.moe.router_w)?;
     // Opens its own spans, one per part (`moe_router`, ...); the run's
@@ -831,10 +870,36 @@ pub(crate) fn encode_ffn_block(
         &router_w,
         None,
         b(slot::XN),
+        x,
         b(slot::XN16),
-        b(slot::MOE_OUT),
+        sum,
         rows,
-    )
+    )?;
+    let Some(l) = &r.latent else {
+        return Ok(());
+    };
+    let encoder = enc.span("pf_latent_up")?;
+    let normed = match l.norm {
+        None => sum,
+        Some((weight, eps)) => {
+            let weight = resident_f32_shared(device, weight)?;
+            // The experts' input has been read.
+            let (out, width) = (b(slot::LATENT), l.down.rows as u32);
+            let n = rows as u32;
+            crate::norm::encode_rms_norm_batch(
+                encoder,
+                device,
+                sum,
+                &weight.buffer,
+                out,
+                width,
+                n,
+                eps,
+            )?;
+            out
+        }
+    };
+    encode_gemm(encoder, device, &l.up, normed, b(slot::MOE_OUT), rows)
 }
 
 /// `buf[..n] *= residual_scale`, when the run has one.

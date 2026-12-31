@@ -180,22 +180,10 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "runs on frink_models::mla_dsa (latent attention, and delta attention on most layers), \
          not on the generic GQA Decoder",
     ),
-    // `kimi-k3`, with a HYPHEN. This row spelled it `kimi_k3` until
-    // 2026-09-19, and `src/llama-arch.cpp:155` writes
-    // `{ LLM_ARCH_KIMI_K3, "kimi-k3" }` -- so the refusal could not
-    // fire on any real file, and a Kimi-K3 export fell through to
-    // the unknown-architecture message instead of the one naming
-    // its loader. frink's own preset (`frink-cli/src/main.rs:509`)
-    // had the hyphen all along, which is the disagreement this
-    // repo keeps paying for: two spellings of one name with
-    // nothing comparing them.
     ArchProfile::dedicated(
         "kimi-k3",
-        "use frink_models::kimi_decoder / kimi_loader, not the generic GQA Decoder. \
-         Upstream's own graph (src/models/kimi-k3.cpp:3-12, new since the 2026-08-04 \
-         pin) is kimi-linear's KDA + MLA hybrid plus five things it lists itself: \
-         cross-layer residual attention, a latent MoE, a `situ` activation in place of \
-         SwiGLU everywhere, a sigmoid gate on the MLA output, and a full-rank KDA gate",
+        "runs on frink_models::mla_dsa (Kimi Linear's layers, with attention over the residual \
+         and experts in a latent), not on the generic GQA Decoder",
     ),
     // Landed upstream after the pin, each needing an attention this
     // engine does not have; `dedicated` rather than a triaged

@@ -7,14 +7,13 @@
 //! latent projection take the shortcut, the streams as they were before
 //! this layer's mixer wrote.
 
-use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::{route_top_k_biased, GatingFunction, RoutingDecision};
 
 use super::{NemochonkHparams, ACT};
 use crate::decoder::MoeWeights;
 use crate::models::deepseek4::graph::mul_mat;
-use crate::routed_batch;
+use crate::routed_batch::Latent;
 
 /// An ungated FFN: `build_ffn` with no gate.
 pub struct UpDown {
@@ -40,20 +39,14 @@ pub struct LatentMoe {
     pub routed: MoeWeights,
     /// `expert_used_count` of this layer.
     pub used: usize,
-    pub latent_down: WeightMatrix,
-    pub latent_up: WeightMatrix,
-    /// On the experts' weighted sum, before `latent_up`.
-    pub routed_norm: Vec<f32>,
+    pub latent: Latent,
     pub shared: UpDown,
 }
 
 impl LatentMoe {
     pub fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
-        let mut m = vec![
-            (&self.routed.router, "ffn_gate_inp"),
-            (&self.latent_down, "ffn_latent_down"),
-            (&self.latent_up, "ffn_latent_up"),
-        ];
+        let mut m = vec![(&self.routed.router, "ffn_gate_inp")];
+        m.extend(self.latent.matrices());
         m.extend(self.shared.matrices());
         m
     }
@@ -80,16 +73,9 @@ impl LatentMoe {
                 )
             })
             .collect();
-        let latent = mul_mat(&self.latent_down, shortcut, n);
-        let sum = routed_batch::run(&self.routed, ACT, &routes, &latent, hp.latent);
-        let normed: Vec<f32> = sum
-            .chunks_exact(hp.latent)
-            .flat_map(|row| rms_norm(row, &self.routed_norm, hp.rms_eps))
-            .collect();
+        let sum = self.latent.run(&self.routed, ACT, &routes, shortcut);
         let mut out = self.shared.forward(x, n);
-        for (o, r) in out.iter_mut().zip(mul_mat(&self.latent_up, &normed, n)) {
-            *o += r;
-        }
+        out.iter_mut().zip(&sum).for_each(|(o, r)| *o += r);
         out
     }
 }

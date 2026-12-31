@@ -14,6 +14,7 @@ use objc2_metal::{
 };
 
 use super::looped::{self, encode_loop_gate};
+use super::residual::{encode_mix, States};
 use super::{LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
@@ -39,6 +40,12 @@ pub struct MlaDsaRun<'d, 'a> {
     out: Scratch,
     /// A pass over the layers that run twice, by `looped::slot`.
     pass: Option<Scratch>,
+    /// The residual's stored states of this batch, `[n][n_embd]` each, and
+    /// how many there are.
+    stored: Option<Scratch>,
+    held: usize,
+    /// Whether the residual starts again from the next answer.
+    fresh: bool,
     n: usize,
     latents: LatentPass,
     deltas: KdaPass,
@@ -77,6 +84,9 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         sc.write(slot::H, rows).ok_or(MetalError::CommandFailed)?;
         let pass = model.looped.as_ref().map(|_| take(&[n, n * d]));
         let pass = pass.transpose()?;
+        let states = model.residual.as_ref();
+        let states = states.map(|r| take(&[r.states(model.layers.len()) * n * d]));
+        let stored = states.transpose()?;
         let (batch, twice) = ((n, dev.n_past), model.second_pass());
         let layers = model.latent_layers();
         let latents = LatentPass::begin(&device, layers, batch, model.rms_eps, twice)?;
@@ -102,6 +112,9 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             sc,
             out,
             pass,
+            stored,
+            held: 0,
+            fresh: false,
             n,
             latents,
             deltas,
@@ -117,44 +130,93 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         }
     }
 
-    /// `rows` rows of the residual from row `first` on, normed by `gamma`
-    /// into `slot::XN`.
-    fn norm(&mut self, gamma: &Arc<[f32]>, first: usize, rows: usize) -> Result<(), MetalError> {
-        self.norm_by((gamma, self.model.rms_eps), first, rows)
+    /// What a block reads of `rows` rows of the residual from row `first`
+    /// on, them or the mix that `score` makes of the stored states and them,
+    /// normed by `gamma` into `slot::XN`.
+    fn read(
+        &mut self,
+        score: Option<&Arc<[f32]>>,
+        gamma: &Arc<[f32]>,
+        first: usize,
+        rows: usize,
+    ) -> Result<(), MetalError> {
+        let gamma = (gamma, self.model.rms_eps);
+        let (Some(score), Some(stored), 1..) = (score, &self.stored, self.held) else {
+            return self.norm_by(gamma, first, rows);
+        };
+        let weight = resident_f32_shared(&self.device, score)?;
+        let score = (At::of(&weight.buffer), self.model.n_embd);
+        let states = States {
+            stored: At::of(stored.buf(0)),
+            held: self.held,
+            now: At::of(self.sc.buf(slot::H)),
+            n: self.n,
+        };
+        let encoder = self.enc.span("mla_residual_mix")?;
+        let (dev, out) = (&self.device, At::of(self.sc.buf(slot::OUT)));
+        encode_mix(encoder, dev, states, score, out, (first, rows), gamma.1)?;
+        self.norm_from(slot::OUT, gamma, rows)
+    }
+
+    /// Stores the residual, which starts again from the next answer.
+    fn store(&mut self) -> Result<(), MetalError> {
+        let Some(stored) = &self.stored else {
+            return Ok(());
+        };
+        let (n, d) = (self.n, self.model.n_embd);
+        let from = (At::of(self.sc.buf(slot::H)), d);
+        let to = (At::row(stored.buf(0), self.held * n, d), d);
+        let encoder = self.enc.span("mla_residual_store")?;
+        encode_copy_cols(encoder, &self.device, from, to, d, n)?;
+        self.held += 1;
+        self.fresh = true;
+        Ok(())
     }
 
     fn norm_by(
         &mut self,
-        (gamma, eps): (&Arc<[f32]>, f32),
+        gamma: (&Arc<[f32]>, f32),
         first: usize,
         rows: usize,
     ) -> Result<(), MetalError> {
-        let weight = resident_f32_shared(&self.device, gamma)?;
         let d = self.model.n_embd;
-        let encoder = self.enc.span("mla_norm")?;
-        let (h, xn) = (self.sc.buf(slot::H), self.sc.buf(slot::XN));
         // The kernel reads from a buffer's start, so another row goes to
         // the output's slot first.
-        let from = match first {
-            0 => h,
-            _ => {
-                let out = self.sc.buf(slot::OUT);
-                let bands = ((At::row(h, first, d), d), (At::of(out), d));
-                encode_copy_cols(encoder, &self.device, bands.0, bands.1, d, rows)?;
-                out
-            }
-        };
-        let (d, rows) = (d as u32, rows as u32);
+        if first == 0 {
+            return self.norm_from(slot::H, gamma, rows);
+        }
+        let encoder = self.enc.span("mla_norm")?;
+        let (h, out) = (self.sc.buf(slot::H), self.sc.buf(slot::OUT));
+        let bands = ((At::row(h, first, d), d), (At::of(out), d));
+        encode_copy_cols(encoder, &self.device, bands.0, bands.1, d, rows)?;
+        self.norm_from(slot::OUT, gamma, rows)
+    }
+
+    /// The first `rows` rows of slot `from`, normed into `slot::XN`.
+    fn norm_from(
+        &mut self,
+        from: usize,
+        (gamma, eps): (&Arc<[f32]>, f32),
+        rows: usize,
+    ) -> Result<(), MetalError> {
+        let weight = resident_f32_shared(&self.device, gamma)?;
+        let encoder = self.enc.span("mla_norm")?;
+        let (from, xn) = (self.sc.buf(from), self.sc.buf(slot::XN));
+        let (d, rows) = (self.model.n_embd as u32, rows as u32);
         let dev = &self.device;
         crate::norm::encode_rms_norm_batch(encoder, dev, from, &weight.buffer, xn, d, rows, eps)
     }
 
-    /// `slot::OUT` added to the residual.
+    /// `slot::OUT` added to the residual, or the residual's new start.
     fn add(&mut self) -> Result<(), MetalError> {
         let encoder = self.enc.span("mla_add")?;
         let (h, out) = (self.sc.buf(slot::H), self.sc.buf(slot::OUT));
-        let elems = (self.n * self.model.n_embd) as u32;
-        encode_vec_add(encoder, &self.device, h, out, elems)
+        let (n, d) = (self.n, self.model.n_embd);
+        if std::mem::take(&mut self.fresh) {
+            let (from, to) = ((At::of(out), d), (At::of(h), d));
+            return encode_copy_cols(encoder, &self.device, from, to, d, n);
+        }
+        encode_vec_add(encoder, &self.device, h, out, (n * d) as u32)
     }
 
     /// The start of pass `i` over the layers that run twice: its gate, and
@@ -206,7 +268,11 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     pub fn mixer(&mut self, il: usize, again: Option<usize>) {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
-            run.norm(layer.attn_norm, 0, run.n)?;
+            let residual = run.model.residual.as_ref();
+            run.read(residual.map(|r| r.scores[il][0]), layer.attn_norm, 0, run.n)?;
+            if residual.is_some_and(|r| il.is_multiple_of(r.block)) {
+                run.store()?;
+            }
             let (range, count) = (run.model.second_pass(), run.model.layers.len());
             let window = run.model.looped.as_ref().map_or(0, |l| l.window);
             let (x, out) = (run.sc.buf(slot::XN), run.sc.buf(slot::OUT));
@@ -244,7 +310,8 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     pub fn ffn(&mut self, il: usize) {
         let layer = &self.model.layers[il];
         self.guarded(|run| {
-            run.norm(layer.ffn_norm, 0, run.n)?;
+            let score = run.model.residual.as_ref().map(|r| r.scores[il][1]);
+            run.read(score, layer.ffn_norm, 0, run.n)?;
             let (n, d) = (run.n, run.model.n_embd);
             encode_ffn_block(&mut run.enc, &run.device, &layer.ffn, &run.sc, n, d)?;
             if layer.ffn.routed.is_some() {
@@ -258,7 +325,8 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
 
     /// The last token's residual, normed, through `output`.
     fn head(&mut self) -> Result<(), MetalError> {
-        self.norm(self.model.output_norm, self.n - 1, 1)?;
+        let score = self.model.residual.as_ref().map(|r| r.output);
+        self.read(score, self.model.output_norm, self.n - 1, 1)?;
         let encoder = self.enc.span("mla_output")?;
         let (x, logits) = (self.sc.buf(slot::XN), self.out.buf(0));
         encode_gemm(encoder, &self.device, &self.model.output, x, logits, 1)?;
