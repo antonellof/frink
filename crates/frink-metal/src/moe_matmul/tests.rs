@@ -303,22 +303,20 @@ fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_ggml_metals() {
             cols,
             scales: None,
         };
-        // What each side holds of a value: weights, then activations.
-        let half = |v: &[f32]| -> Vec<f32> {
-            v.iter().map(|v| half::f16::from_f32(*v).to_f32()).collect()
+        // What the tile holds of either side.
+        type Held = fn(&[f32]) -> Vec<f32>;
+        let half: Held = |v| v.iter().map(|v| half::f16::from_f32(*v).to_f32()).collect();
+        let (path, held): (IdPath, Held) = match (has_bfloat(), name) {
+            (true, _) => (IdPath::Gemm, bf16),
+            (false, "BF16") => (IdPath::PerSlot, <[f32]>::to_vec),
+            (false, _) => (IdPath::Gemm, half),
         };
-        let (path, w_held, x_held): (_, &dyn Fn(&[f32]) -> Vec<f32>, &dyn Fn(&[f32]) -> Vec<f32>) =
-            match (has_bfloat(), name) {
-                (true, _) => (IdPath::Gemm, &bf16, &bf16),
-                (false, "BF16") => (IdPath::PerSlot, &<[f32]>::to_vec, &<[f32]>::to_vec),
-                (false, _) => (IdPath::Gemm, &half, &half),
-            };
         let op = IdOp {
             tokens: n_tokens,
             experts: n_experts,
         };
         assert_eq!(id_path(name, cols, op), path, "{name}");
-        let w = w_held(&dequant(&layer.weights).unwrap());
+        let w = held(&dequant(&layer.weights).unwrap());
         let ids: Vec<i32> = (0..n_tokens * top_k)
             .map(|s| ((s / top_k + 3 * (s % top_k)) % n_experts) as i32)
             .collect();
@@ -327,7 +325,7 @@ fn bf16_mxfp4_and_nvfp4_experts_are_staged_as_ggml_metals() {
             let n_x = if per_slot { ids.len() } else { n_tokens };
             let x = activations(78, n_x * cols);
             let got = run(&layer, plane, path, &x, &ids, top_k);
-            let x = x_held(&x);
+            let x = held(&x);
             let mut worst = 0f64;
             for (s, got) in got.chunks_exact(rows).enumerate() {
                 let e = ids[s] as usize * rows * cols;
