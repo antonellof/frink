@@ -174,9 +174,11 @@ fn rel_err(want: &[f32], got: &[f32]) -> f32 {
 
 /// The device answers from f16 KV and f32 activations where the host
 /// quantizes activations to Q8 for its dot products: agreement is
-/// close, not bitwise. A wrong slot, scale or width moves logits by
+/// close, not bitwise. The prefill past the window is the furthest off:
+/// 1.8e-2 on an M5 without tensor units, 2.0e-2 on GitHub's virtual M1, and
+/// the limit is twice that. A wrong slot, scale or width moves logits by
 /// tens of percent on this fixture.
-const TOL: f32 = 2e-2;
+const TOL: f32 = 4e-2;
 
 fn assert_close(what: &str, want: &[f32], got: &[f32]) {
     let e = rel_err(want, got);
