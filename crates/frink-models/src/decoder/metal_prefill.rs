@@ -337,7 +337,7 @@ impl Decoder {
             positions,
             self.config.rms_norm_eps,
             gelu,
-            self.config.attn_logit_softcap,
+            self.metal_score(),
             None,
         )
         .ok()?;

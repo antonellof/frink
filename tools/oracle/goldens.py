@@ -52,10 +52,10 @@ def long_prompt():
     return " ".join(str(3 + (i * 7919 + 13) % 45) for i in range(230))
 
 
-def aperiodic_prompt():
+def aperiodic_prompt(seed=1):
     # `aperiodic_prompt()` in tests/common/engine_golden.rs. `long_prompt`
     # repeats after 45 tokens.
-    out, x = [], 1
+    out, x = [], seed
     for _ in range(230):
         x = (x * 1103515245 + 12345) % 2**31
         out.append(str(3 + (x >> 16) % 45))
@@ -67,6 +67,11 @@ MACROS = {
     "@LLAMA4_LONG": llama4_long_prompt,
     "@LONG": long_prompt,
     "@APERIODIC": aperiodic_prompt,
+    # For deepseek4_mxfp4; goldens.tsv says why, beside the row,
+    # and for the Metal goldens on which `prompt_margin.py` finds a tie.
+    "@APERIODIC_2": lambda: aperiodic_prompt(2),
+    "@APERIODIC_3": lambda: aperiodic_prompt(3),
+    "@APERIODIC_9": lambda: aperiodic_prompt(9),
 }
 
 

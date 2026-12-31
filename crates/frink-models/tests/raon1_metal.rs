@@ -1,22 +1,17 @@
 //! Raon-1 mini whole on Metal (`frink_metal::mla_dsa`), held to libllama's
 //! own Metal build at the pin over the same files: `-ngl 99` with its f16
-//! cache (`fixtures/decode_steps/raon1*_metal*.txt`,
-//! `tools/oracle/goldens.tsv`).
+//! cache and flash attention (`fixtures/decode_steps/raon1*_metal*.txt`,
+//! `tools/oracle/goldens.tsv`). The prompts are chosen as
+//! `kimi_linear_metal.rs` says.
 //!
 //! With the four streams of `raon1` every layer ran on the GPU there too.
 //! ggml-metal's `DSV4_HC_POST` takes four streams and no other number, so
 //! with the three of `raon1_open` libllama wrote the answers back to the
 //! streams on its CPU and did the rest on the GPU.
 //!
-//! Those runs are without flash attention, whose kernels round the queries
-//! to half in ggml-metal and not here (#1157), as `kimi_linear_metal.rs`
-//! says.
-//!
 //! Up to 8 rows every product is f32 on both sides. A wider batch takes the
 //! GEMM, which rounds both operands to half, on tensor units otherwise than
-//! without them, so a prompt in one batch has a golden of each. Both are
-//! chosen (ADR 0009): of 200 tried, libllama answers 107 on the first file
-//! and 151 on the second alike on both kinds of GPU and row by row.
+//! without them, so a prompt in one batch has a golden of each.
 //! `raon1_metal_f32_tiles.rs` holds the wide batch to the narrow ones'
 //! bound.
 //!
@@ -50,29 +45,29 @@ fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
-/// libllama's Metal moves by up to 3.7e-3 on the first file and 1.2e-2 on
-/// the second when the last bit of every weight does (8 seeds).
+/// libllama's Metal moves by up to 5.6e-3 on the first file and 1.2e-2 on
+/// the second when the last bit of every weight does (12 seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    for name in ["raon1", "raon1_open"] {
+    for (name, tol) in [("raon1", 1e-2), ("raon1_open", 2e-2)] {
         let engine = load(name);
-        check(&engine, &format!("{name}_metal"), 6, 1e-2);
+        check(&engine, &format!("{name}_metal"), 6, tol);
         for rows in [1, 7, 8] {
-            check(&engine, &format!("{name}_metal_long"), rows, 1e-2);
+            check(&engine, &format!("{name}_metal_long"), rows, tol);
         }
     }
 }
 
-/// Q8_0 projections and experts; libllama's own move is 8.3e-3 (16 seeds).
+/// Q8_0 projections and experts; libllama's own move is 3.3e-2 (12 seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
-    check(&load("raon1_q8"), "raon1_q8_metal", 6, 1e-2);
+    check(&load("raon1_q8"), "raon1_q8_metal", 6, 3e-2);
 }
 
-/// Here libllama's answers on the two kinds of GPU are up to 6.2e-2 apart
-/// on the first file and 4.1e-2 on the second.
+/// Here libllama's own answers are up to 6.4e-2 apart on the first file and
+/// 4.8e-2 on the second.
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {

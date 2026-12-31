@@ -52,6 +52,8 @@ pub use eog::eog_token_ids;
 pub use fim::FimTokens;
 pub use plamo2::GgufPlamo2Tokenizer;
 use scored_vocab::ScoredVocab;
+
+use crate::sampling::logit_bias_arg::BiasEntry;
 pub use special::{HiddenTokens, SpecialTokens};
 pub(crate) use special::{SpecialKind, SpecialTokenTable, TextOrSpecial};
 pub use suppress::SuppressedTokens;
@@ -221,6 +223,14 @@ impl StopTokens {
         let mut ids: Vec<usize> = self.ids.iter().map(|&id| id as usize).collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// What `--ignore-eos` adds to the sampler's bias: each id at `-inf`.
+    pub fn bans(&self) -> impl Iterator<Item = BiasEntry> {
+        self.sorted_ids().into_iter().map(|id| BiasEntry {
+            token: id as i32,
+            bias: f32::NEG_INFINITY,
+        })
     }
 
     pub fn is_empty(&self) -> bool {

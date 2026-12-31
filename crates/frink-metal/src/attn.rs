@@ -159,6 +159,7 @@ mod moe_decode;
 mod moe_layer;
 mod prefill_src;
 mod prefill_stack;
+pub(crate) mod score;
 mod scratch;
 pub use dense_layer::*;
 pub use encode::*;
@@ -171,6 +172,7 @@ pub use moe_decode::*;
 pub use moe_layer::*;
 use prefill_src::*;
 pub use prefill_stack::*;
+pub use score::Score;
 pub use scratch::*;
 
 mod moe_decode_step;

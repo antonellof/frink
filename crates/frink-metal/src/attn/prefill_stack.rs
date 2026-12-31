@@ -204,7 +204,7 @@ fn encode_prefill_dense_layer(
     positions: EncodedPositions<'_>,
     rms_eps: f32,
     gelu_ffn: bool,
-    attn_softcap: Option<f32>,
+    score: Score,
     ple: Option<(
         &PleInputMetal<'_, PrefillMatMetal<'_>>,
         &crate::ple::PleScratch,
@@ -340,7 +340,7 @@ fn encode_prefill_dense_layer(
         n_heads as u32,
         n_kv_heads as u32,
         head_dim as u32,
-        attn_softcap,
+        score,
         AttnMask {
             sinks: resident.extras.sinks(),
             window: window_u32(layer.window),
@@ -587,7 +587,7 @@ pub(super) struct StackRun<'a> {
     pub(super) rope_layout: MetalRope,
     pub(super) rms_eps: f32,
     pub(super) gelu_ffn: bool,
-    pub(super) attn_softcap: Option<f32>,
+    pub(super) score: Score,
     pub(super) ple: Option<&'a PleInputMetal<'a, PrefillMatMetal<'a>>>,
 }
 
@@ -784,7 +784,7 @@ impl StackRun<'_> {
                 positions.encoded(),
                 self.rms_eps,
                 self.gelu_ffn,
-                self.attn_softcap,
+                self.score,
                 self.ple.zip(ple_scratch),
             )?;
         }
@@ -814,7 +814,7 @@ pub fn launch_prefill_dense_stack(
     positions: RopePositions<'_>,
     rms_eps: f32,
     gelu_ffn: bool,
-    attn_softcap: Option<f32>,
+    score: Score,
     ple: Option<&PleInputMetal<'_, PrefillMatMetal<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
     let run = StackRun {
@@ -824,7 +824,7 @@ pub fn launch_prefill_dense_stack(
         rope_layout,
         rms_eps,
         gelu_ffn,
-        attn_softcap,
+        score,
         ple,
     };
     let caps = run.check(lanes, &positions)?;
@@ -935,7 +935,7 @@ pub fn launch_prefill_dense_layer(
     positions: RopePositions<'_>,
     rms_eps: f32,
     gelu_ffn: bool,
-    attn_softcap: Option<f32>,
+    score: Score,
 ) -> Result<Vec<f32>, MetalError> {
     launch_prefill_dense_stack(
         hidden,
@@ -950,7 +950,7 @@ pub fn launch_prefill_dense_layer(
         positions,
         rms_eps,
         gelu_ffn,
-        attn_softcap,
+        score,
         None,
     )
 }

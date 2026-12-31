@@ -440,7 +440,7 @@ impl Decoder {
                                         rows.metal_positions(),
                                         self.config.rms_norm_eps,
                                         gelu,
-                                        self.config.attn_logit_softcap,
+                                        self.metal_score(),
                                     )
                                     .ok()
                                 });
@@ -659,7 +659,7 @@ impl Decoder {
                                         self.metal_rope().attn_factor_applied_by_caller(),
                                         layer_rope,
                                         rows.metal_positions(),
-                                        self.config.attn_logit_softcap,
+                                        self.metal_score(),
                                         window,
                                         attention,
                                         false,

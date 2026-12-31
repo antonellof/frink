@@ -41,9 +41,9 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
 
 /// 48 tokens in one batch against the same in sevens, for 40 prompts: the
 /// farthest of them and the middle one. On these prompts in sevens libllama
-/// itself moves by up to 4.4e-3, 6.8e-1 (an expert's choice flips) and
-/// 1.3e-2, and in the middle by 7.6e-4, 2.1e-3 and 2.2e-3, when the last bit
-/// of every F32 weight does (6 seeds).
+/// itself moves by up to 9.6e-3, 1.2e-2 and 1.5e-2, and in the middle by
+/// 9.9e-4, 3.2e-3 and 3.3e-3, when the last bit of every F32 weight does (6
+/// seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
@@ -60,6 +60,6 @@ fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
             .collect();
         off.sort_by(f32::total_cmp);
         eprintln!("{name}: median {:e}, worst {:e}", off[20], off[39]);
-        assert!(off[39] < tol && off[20] < 3e-3, "{name}: {off:?}");
+        assert!(off[39] < tol && off[20] < 5e-3, "{name}: {off:?}");
     }
 }

@@ -648,7 +648,8 @@ pub struct InferArgs {
     #[arg(long = "no-escape", action = clap::ArgAction::SetTrue)]
     pub no_escape: bool,
 
-    /// Ignore EOS and always emit up to `-n` tokens.
+    /// Never sample an end-of-generation token, so that the answer has all
+    /// its `-n` tokens. As in llama.cpp, not with a grammar or JSON schema.
     #[arg(long = "ignore-eos", default_value_t = false)]
     pub ignore_eos: bool,
 
@@ -890,6 +891,11 @@ impl InferArgs {
                  exclusive; pass exactly one"
             );
         }
+        // `common/arg.cpp:965`: a finished grammar allows nothing but the
+        // tokens that the other flag bans.
+        if given == 1 && self.ignore_eos {
+            anyhow::bail!("--ignore-eos is not supported with a grammar or a JSON schema");
+        }
         if let Some(path) = &self.json_schema_file {
             let schema = std::fs::read_to_string(path)
                 .map_err(|e| anyhow::anyhow!("--json-schema-file {}: {e}", path.display()))?;
@@ -960,13 +966,20 @@ impl InferArgs {
     /// must refuse `--dry-multiplier` rather than run DRY with no
     /// breakers. `vocab` is `None` for exactly those checkpoints, and
     /// `ctx_size` is what `--dry-penalty-last-n -1` resolves to.
-    /// `suppressed` is the checkpoint's own list of tokens never to sample.
+    /// `suppressed` is the checkpoint's own list of tokens never to sample,
+    /// and `end_of_generation` what `--ignore-eos` bans beside it, as
+    /// `common_init_from_params` does (`common/common.cpp:1967`).
     pub fn sampling(
         &self,
         vocab: Option<&dyn frink_models::dry::DryVocab>,
         ctx_size: usize,
         suppressed: &frink_models::tokenizer::SuppressedTokens,
+        end_of_generation: &frink_models::tokenizer::StopTokens,
     ) -> anyhow::Result<SamplingParams> {
+        let mut logit_bias = self.logit_bias.clone();
+        if self.ignore_eos {
+            logit_bias.extend(end_of_generation.bans());
+        }
         Ok(SamplingParams {
             temperature: self.temperature,
             dynatemp_range: self.dynatemp_range,
@@ -984,7 +997,7 @@ impl InferArgs {
             presence_penalty: self.presence_penalty,
             frequency_penalty: self.frequency_penalty,
             sampler_order: self.sampler_seq.unwrap_or(self.samplers),
-            logit_bias: suppressed.after(self.logit_bias.clone()),
+            logit_bias: suppressed.after(logit_bias),
         })
     }
 }

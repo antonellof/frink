@@ -250,6 +250,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             layout: MetalRopeLayout::Norm,
             rot_dim: Some(rope.n_rot),
             attn_factor: rope.mscale,
+            yarn: None,
         };
         encode_rope_batch(
             encoder,
@@ -337,7 +338,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             hd as u32,
             n as u32,
             (start - raw.first) as u32,
-            None,
+            crate::attn::Score::per_head_width(None),
             mask,
             PrefillAttnKernel::Auto,
             false,

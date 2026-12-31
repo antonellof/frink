@@ -341,14 +341,15 @@ pub(super) const ROWS: &[ArchProfile] = &[
         MemoryKind::None,
         Neox,
         ArchPath::DedicatedOnly {
-            reason: "T5 encoder-decoder engine not yet on the serve path",
+            reason: "use load_t5_engine_from_path / ServedEngine::T5 (frink_models::models::t5)",
         },
         WholeVector,
     ),
     ArchProfile::deferred(
         "t5encoder",
         DeferredEncoderEmbedding,
-        "encoder-only; deferred from text-generation parity",
+        "T5's encoder; no output head, so never a decoder -- served by \
+             frink_models::EmbeddingModel on /v1/embeddings",
     ),
     // Deferred from the *decoder* path, and that is still
     // right: a `bert` GGUF has no output head, so

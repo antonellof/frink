@@ -1,17 +1,14 @@
 //! Ling 3.0 whole on Metal (`frink_metal::mla_dsa`), held to libllama's own
 //! Metal build at the pin over the same files: `-ngl 99` with its f16 cache
-//! (`fixtures/decode_steps/bailingmoe3*_metal*.txt`,
-//! `tools/oracle/goldens.tsv`). Every layer ran on the GPU there too.
-//!
-//! Those runs are without flash attention, whose kernels round the queries
-//! to half in ggml-metal and not here (#1157), as `kimi_linear_metal.rs`
-//! says.
+//! and flash attention (`fixtures/decode_steps/bailingmoe3*_metal*.txt`,
+//! `tools/oracle/goldens.tsv`). Every layer ran on the GPU there too. The
+//! prompts are chosen as `kimi_linear_metal.rs` says.
 //!
 //! Up to 8 rows every product is f32 on both sides. A wider batch takes the
 //! GEMM, which rounds both operands to half, on tensor units otherwise than
-//! without them, so a prompt in one batch has a golden of each. The first
-//! file's is chosen (ADR 0009): of 200 tried, libllama answers 127 alike on
-//! both kinds of GPU and row by row. `bailingmoe3_metal_f32_tiles.rs` holds
+//! without them, so a prompt in one batch has a golden of each. The second
+//! file has none: on none of 40 prompts of 20 tokens does libllama's answer
+//! in one batch stay within 1e-1 of itself. `bailingmoe3_metal_f32_tiles.rs` holds
 //! the wide batch to the narrow ones' bound.
 //!
 //! A binary of its own: a process computes on one backend.
@@ -44,8 +41,9 @@ fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
-/// libllama's Metal moves by up to 5.4e-3 on the first file and 3.7e-3 on
-/// the second when the last bit of every weight does (16 seeds).
+/// libllama's Metal moves by up to 5.6e-3 on the first file and 7.7e-3 on
+/// the second when the last bit of every weight does (12 seeds). The second
+/// one's long prompt has 30 tokens: on longer ones its CPU and its Metal part.
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
@@ -58,15 +56,14 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     }
 }
 
-/// Q8_0 projections and experts; libllama's own move is 6.1e-3 (16 seeds).
+/// Q8_0 projections and experts; libllama's own move is 1.6e-2 (12 seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
-    check(&load("bailingmoe3_q8"), "bailingmoe3_q8_metal", 6, 1e-2);
+    check(&load("bailingmoe3_q8"), "bailingmoe3_q8_metal", 6, 2e-2);
 }
 
-/// Here libllama's answers on the two kinds of GPU are up to 6.2e-2 apart
-/// on the first file and 1.5e-1 on the second.
+/// Here libllama's own answers are up to 8.5e-2 apart.
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
@@ -74,9 +71,12 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
         true => "metal_wide",
         false => "metal_wide_simd",
     };
-    for (name, rows) in [("bailingmoe3", 20), ("bailingmoe3_open", 230)] {
-        check(&load(name), &format!("{name}_{kind}"), rows, 1e-1);
-    }
+    check(
+        &load("bailingmoe3"),
+        &format!("bailingmoe3_{kind}"),
+        20,
+        1e-1,
+    );
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

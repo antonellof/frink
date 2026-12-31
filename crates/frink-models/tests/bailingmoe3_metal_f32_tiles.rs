@@ -28,7 +28,8 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
     for name in ["bailingmoe3", "bailingmoe3_open"] {
         let engine = load(name);
         let g = read_golden(&format!("{name}_metal_long"));
-        for batches in [&[230][..], &[227, 3]] {
+        let n = g.prompt.len();
+        for batches in [&[n][..], &[n - 3, 3]] {
             let rows = greedy(&engine, &g.prompt, batches, STEPS);
             let worst = worst_rows(&rows, &g.logits);
             eprintln!("{name} in {batches:?}: worst |delta logit| {worst:e}");

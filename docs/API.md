@@ -754,7 +754,7 @@ Two things can answer `POST /v1/embeddings`:
 
 | Source | How it is loaded | Default pooling | Normalized |
 |---|---|---|---|
-| An embedding model (BERT family, `llama-embed`, `gemma-embedding`, `gemma-embedding2`) | `FRINK_MODEL_PATH` at an encoder GGUF, `/admin/models/load`, or `FRINK_EMBEDDING_MODEL_PATH` beside a generative model | the checkpoint's own `pooling_type` (`CLS` for every BGE) | yes (L2) |
+| An embedding model (BERT family, `llama-embed`, `gemma-embedding`, `gemma-embedding2`, `t5encoder`) | `FRINK_MODEL_PATH` at an encoder GGUF, `/admin/models/load`, or `FRINK_EMBEDDING_MODEL_PATH` beside a generative model | the checkpoint's own `pooling_type` (`CLS` for every BGE) | yes (L2) |
 | A decoder's hidden states | whatever generative model is loaded | `mean` | no |
 
 The decoder path is best effort: that model was not trained for
@@ -801,12 +801,18 @@ them. So do `gemma-embedding` (EmbeddingGemma) and `gemma-embedding2`, whose
 tokens always see the text both ways. The dense layers a `gemma-embedding`
 file may have run after whichever pooling is used.
 
+`t5encoder`, T5's encoder alone, loads too. A token does not see the ones
+after it unless the file sets `t5encoder.attention.causal` to false, as in
+llama-server. A whole T5 (`t5`) is refused: llama-server never runs its
+encoder over a text prompt, so its answer would not depend on it. `frink -m`
+runs one.
+
 A file with no `pooling_type`, or NONE, has a vector for every token and
 none for the text. `/v1/embeddings` answers `400` until the request names
 an `embedding_type`, and `/v1/score` answers `400`.
 
 The other embedding architectures upstream
-builds (`t5encoder` and the decision-head scorers) refuse by name;
+builds, the decision-head scorers, refuse by name;
 `frink_models::embedding_model::NOT_YET` is that list.
 
 ## Reranking

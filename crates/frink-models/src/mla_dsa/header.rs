@@ -182,11 +182,15 @@ impl Family {
         let learned = load_f32_vec(file, NAME)?;
         let mut scaling = yarn.unwrap_or_else(|| PeScaling {
             freq_factors: vec![1.0; learned.len()],
+            mixed: None,
             pe_magnitude: 1.0,
             kq_scale: kq_scale(None, k_head),
         });
-        for (factor, learned) in scaling.freq_factors.iter_mut().zip(learned) {
+        for (factor, learned) in scaling.freq_factors.iter_mut().zip(&learned) {
             *factor *= learned;
+        }
+        if let Some(mixed) = &mut scaling.mixed {
+            mixed.divisors = learned;
         }
         Ok(scaling)
     }

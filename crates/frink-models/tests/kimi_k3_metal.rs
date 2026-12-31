@@ -1,15 +1,15 @@
 //! Kimi K3 whole on Metal (`frink_metal::mla_dsa`), held to libllama's
 //! own Metal build at the pin over the same files: `-ngl 99` with its f16
-//! cache (`fixtures/decode_steps/kimi_k3*_metal*.txt`,
-//! `tools/oracle/goldens.tsv`). All of a layer ran on the GPU there too.
-//!
-//! Those runs are without flash attention, whose kernels round the queries
-//! to half in ggml-metal and not here (#1157), as `kimi_linear_metal.rs`
-//! says.
+//! cache and flash attention (`fixtures/decode_steps/kimi_k3*_metal*.txt`,
+//! `tools/oracle/goldens.tsv`). All of a layer ran on the GPU there too. The
+//! prompts are chosen as `kimi_linear_metal.rs` says.
 //!
 //! Up to 8 rows every product is f32 on both sides. A wider batch takes the
 //! GEMM, which rounds both operands to half, on tensor units otherwise than
-//! without them, so the whole prompt in one batch has a golden of each. The
+//! without them, so a prompt in one batch has a golden of each. This model
+//! amplifies the rounding: libllama's answer in one batch stays within 1e-1
+//! of itself on 2 of 80 prompts of 12 tokens, on none of 40 of 20 and on
+//! none of 9 of 230. `kimi_k3_metal_f32_tiles.rs` holds the longer ones. The
 //! file with the converter's types has none: without tensor units
 //! ggml-metal rounds BF16 matrices and MXFP4 experts to bfloat there, and
 //! frink to half (#1160).
@@ -44,12 +44,17 @@ fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
-/// libllama's Metal moves by up to 1.5e-2 on the first file and 8.5e-3 on
-/// the second when the last bit of every weight does (8 seeds).
+/// libllama's Metal moves by up to 1.2e-2 on the first file and 5.8e-3 on the
+/// third, and its answers on the second are up to 3.5e-2 apart
+/// (`prompt_margin.py`, 12 seeds).
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    for (name, tol) in [("kimi_k3", 2e-2), ("kimi_k3_open", 2e-2)] {
+    for (name, tol) in [
+        ("kimi_k3", 2e-2),
+        ("kimi_k3_open", 3e-2),
+        ("kimi_k3_flat", 1e-2),
+    ] {
         let engine = load(name);
         check(&engine, &format!("{name}_metal"), 6, tol);
         for rows in [1, 7, 8] {
@@ -58,26 +63,22 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     }
 }
 
-/// The converter's types, MXFP4 and BF16; libllama's own move is 1.9e-2.
+/// The converter's types, MXFP4 and BF16; libllama's own move is 1.1e-2.
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
     check(&load("kimi_k3_mxfp4"), "kimi_k3_mxfp4_metal", 6, 2e-2);
 }
 
-/// Here the last bits of the weights move libllama by up to 3.9e-1 on the
-/// first file and 4.3e-2 on the second, where the other kind of GPU's
-/// golden is 1.0 away.
+/// Here libllama's own answers are up to 7.0e-2 apart.
 #[test]
 #[ignore = "needs Metal"]
-fn a_whole_prompt_is_llama_cpps_own_metal() {
-    let kind = match frink_metal::gemm_on_tensor_units() {
-        true => "metal_wide",
-        false => "metal_wide_simd",
+fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
+    let golden = match frink_metal::gemm_on_tensor_units() {
+        true => "kimi_k3_metal_wide",
+        false => "kimi_k3_metal_wide_simd",
     };
-    for (name, tol) in [("kimi_k3", 4e-1), ("kimi_k3_flat", 5e-2)] {
-        check(&load(name), &format!("{name}_{kind}"), 230, tol);
-    }
+    check(&load("kimi_k3"), golden, 12, 1e-1);
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being

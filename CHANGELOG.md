@@ -21,25 +21,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
-- Coding-agent sessions (`--agent-dir`) run Claude Code (2.1.358) as well as pi. It asks
-  this server before every tool, and the same calls wait for the page's answer. Neither
-  your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
-  memory files are loaded, and commands get the listed variables only. It needs a
-  context of more than 24,000 tokens (#1113).
-- A coding-agent session with `codex` is refused with the reason: Codex types into an open
-  terminal without asking first. `frink start codex` runs it in a terminal (#1113).
-- EmbeddingGemma (`gemma-embedding`) and EmbeddingGemma 2 (`gemma-embedding2`, text)
-  are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
-  and its dense layers. On Metal the second one's attention stays on the CPU. Held to
-  libllama on synthetic files; no real checkpoint has been run (#1144).
-- `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
-  (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
-  `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load
-  with them (#1144).
-- The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
-  `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
-  built from the file's flags as llama-server does it (#1144).
-
 - Kimi Linear (`kimi-linear`) runs, on the CPU and whole on Metal: Kimi's delta attention
   on most layers and latent attention on the others. Held to libllama on synthetic
   files, all of whose layers ran on the GPU in libllama's Metal build; no real
@@ -61,8 +42,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
-  run twice. Held to libllama on synthetic files, on the CPU only so far; no real
-  checkpoint has been run (#1152).
+  run twice. Held to libllama on synthetic files; no real checkpoint has been run
+  (#1152).
 - Mistral Large 4 (`mistral-large4`) runs, on the CPU and whole on Metal. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
 - A router that is a softmax now runs on Metal in the models that run whole there
@@ -71,13 +52,67 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - dots3-note (`dots3note`) runs as a text model, on the CPU and whole on Metal. Its
   images and audio, which llama.cpp runs, are still refused. Held to
   libllama on synthetic files; no real checkpoint has been run (#1152).
+
+### Fixed
+
+- A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
+  `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
+  `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
+- The server refuses a Hugging Face directory it cannot read by the name of its
+  architecture, as the command line does. It handed every such directory to the Kimi K3
+  loader, whose error was about a missing Kimi file (#1159).
+- Attention on Metal rounds the query to half where ggml-metal does, before the score's
+  scale and after a scale the graph puts on the query, and computes RoPE's angle in
+  ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
+  f32, as ggml's CPU does. The kernels used to read it in f32 always, which on small
+  DeepSeek-V4 files gave logits up to 1.6 from llama.cpp's on Metal. On four real files
+  the distance from llama.cpp's Metal is what it was.
+- The lightning indexer on Metal rounds its query to half where the index keys are 128
+  wide, as ggml-metal's does (#1157). On a small DeepSeek-V4 file with such keys it kept
+  another block on 4 of 24 prompts, and the logits were 5.9e-2 to 1.6 from llama.cpp's.
+  It changes DeepSeek V3.2 and V4, dots3-note, GLM-5.2, GLM-5.3-Flash, Mistral Large 4
+  and Qwen4-Exp on Metal, for files with such keys.
+- GLM-5.2, DeepSeek V3.2, dots3-note and Mistral Large 4 on Metal rotate the index queries
+  and keys by the matrix product llama.cpp uses there, whose rounding above 16 index heads
+  chose other positions, and mix YaRN into the angle as ggml-metal does (#1164). On 29
+  small files at real widths, 13 were more than 1e-2 from llama.cpp's Metal, and 6 are now.
+
+## [0.94.0] - 2026-12-31
+
+### Added
+
+- Coding-agent sessions (`--agent-dir`) run Claude Code (2.1.358) as well as pi. It asks
+  this server before every tool, and the same calls wait for the page's answer. Neither
+  your own nor the project's Claude Code settings, hooks, MCP servers, plug-ins or
+  memory files are loaded, and commands get the listed variables only. It needs a
+  context of more than 24,000 tokens (#1113).
+- A coding-agent session with `codex` is refused with the reason: Codex types into an open
+  terminal without asking first. `frink start codex` runs it in a terminal (#1113).
+- EmbeddingGemma (`gemma-embedding`) and EmbeddingGemma 2 (`gemma-embedding2`, text)
+  are served on `/v1/embeddings`, on the CPU and Metal, with the pooling the file names
+  and its dense layers. On Metal the second one's attention stays on the CPU. Held to
+  libllama on synthetic files; no real checkpoint has been run (#1144).
+- T5 and Flan-T5 (`t5`) run with `frink -m`: the prompt goes through the encoder and the
+  answer starts from the file's start token, as in llama-completion. The server refuses
+  them by name, because llama-server never runs the encoder over text. Held to libllama
+  on synthetic files; no published file has run (#1144).
+- `t5encoder` files on `/v1/embeddings`. As in llama.cpp, a token does not see the ones
+  after it unless the file says so, which the converter does not write (#1144).
+- `modern-bert` (ModernBERT, mmBERT) and `nomic-bert-moe`
+  (nomic-embed-text-v2-moe) on `/v1/embeddings`, and `modern-bert` files with a head on
+  `/v1/rerank`. The vocabularies of mmBERT and of Granite's 311m embedding model load
+  with them (#1144).
+- The BERT family takes any tokenizer frink has and not only WordPiece, so `bert` and
+  `jina-bert-v3` files over XLM-RoBERTa's vocabulary load. A rerank pair is then
+  built from the file's flags as llama-server does it (#1144).
 - DeepSeek-V3.2 (`deepseek32`) runs, on the CPU and whole on Metal, with its sparse
   attention and YaRN. Held to libllama on synthetic files; no real checkpoint has been
   run (#1152).
 - GLM-5.2 (`glm-dsa`) runs whole on Metal with `-ngl all`: a prompt batch or a token in
-  one command buffer. Held to libllama's own Metal build on synthetic files, whose
-  narrow attention that build runs on the CPU; no real checkpoint has been run. What cannot run whole keeps its earlier split, larger matrix
-  products on the device, and says why on stderr (#1152).
+  one command buffer. Held to libllama on synthetic files, whose narrow attention
+  libllama's Metal build runs on the CPU; no real checkpoint has been run. What cannot
+  run whole keeps its earlier split, larger matrix products on the device, and says why
+  on stderr (#1152).
 
 ### Changed
 
@@ -92,15 +127,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
-- Metal scores a lightning indexer's keys of 128 with the queries rounded to half, as
-  ggml-metal does. DeepSeek-V4, GLM-5.3-Flash and the latent attention engine could keep
-  other positions than llama.cpp's Metal there (#1159).
-- A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
-  `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
-  `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
-- The server refuses a Hugging Face directory it cannot read by the name of its
-  architecture, as the command line does. It handed every such directory to the Kimi K3
-  loader, whose error was about a missing Kimi file (#1159).
+- **Another answer than llama.cpp's** from `frink run --ignore-eos`, for every model: once
+  the model wanted to stop, its end token was hidden and still fed back. It is now banned
+  and the next best token taken, as in llama.cpp and in frink's server. The flag is
+  refused beside a grammar or a JSON schema, as there (#1144).
 - A question's card on Studio's Coding agents page keeps its buttons in reach in a low
   window. Yes locks again when folded lines are opened or the width changes, until the
   new end has been in view (#1145).
