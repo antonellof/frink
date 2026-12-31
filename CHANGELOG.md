@@ -41,6 +41,25 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   (#1159).
 - Latent attention whose `attn_k_b` and `attn_v_b` are BF16 runs whole on Metal. Such a
   file ran on the CPU with single products on the device (#1159).
+
+### Removed
+
+- `frink_models::kimi_gguf_loader`, an unfinished loader of Kimi K3's GGUF tensors that
+  no command or route used. Breaking for code that imported it (#1159).
+
+### Fixed
+
+- A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
+  `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
+  `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
+- The server refuses a Hugging Face directory it cannot read by the name of its
+  architecture, as the command line does. It handed every such directory to the Kimi K3
+  loader, whose error was about a missing Kimi file (#1159).
+
+## [0.95.0] - 2026-12-31
+
+### Added
+
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
   run twice. Held to libllama on synthetic files; no real checkpoint has been run
   (#1152).
@@ -55,12 +74,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
-- A Kimi K3 directory (`frink run-kimi`, and on the server) also stops at the
-  `eos_token_id` of `config.json`, the end of a turn, as llama.cpp's converter has it.
-  `run-kimi` stopped at `[EOS]` only and wrote on past its answer (#1159).
-- The server refuses a Hugging Face directory it cannot read by the name of its
-  architecture, as the command line does. It handed every such directory to the Kimi K3
-  loader, whose error was about a missing Kimi file (#1159).
 - Attention on Metal rounds the query to half where ggml-metal does, before the score's
   scale and after a scale the graph puts on the query, and computes RoPE's angle in
   ggml-metal's order (#1157). Head widths ggml-metal has no kernel for keep the query in
