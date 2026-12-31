@@ -75,7 +75,7 @@ fn every_path_reads_one_q8_0_store_and_it_is_not_the_f16_one() {
     let caches = graph_caches(&d);
     assert!(caches.iter().all(|c| c.types() == KvDtype::Q8_0.into()));
     // llama.cpp's widths for 128-wide heads (`n_rot_k`, `n_rot_v`).
-    assert_eq!((caches[0].k.rotation(), caches[0].v.rotation()), (128, 64));
+    assert_eq!(caches[0].rotations(), (128, 64));
 
     let paths = every_path(&d);
     let (_, reference) = &paths[1];
@@ -147,11 +147,7 @@ fn every_path_reads_a_mixed_pair_and_it_is_neither_uniform_store() {
         d.config.set_run_attention(types, Default::default());
         let caches = graph_caches(&d);
         assert!(caches.iter().all(|c| c.types() == types), "{types:?}");
-        assert_eq!(
-            (caches[0].k.rotation(), caches[0].v.rotation()),
-            rot,
-            "{types:?}"
-        );
+        assert_eq!(caches[0].rotations(), rot, "{types:?}");
         let paths = every_path(&d);
         let (_, reference) = &paths[1];
         for (path, got) in &paths {

@@ -27,11 +27,16 @@
 //! where the small ops run, and those are pinned against the host body
 //! by `frink_models`' prefill test.
 
+mod routed;
+
+use crate::glu::GluMetal;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
 use std::ptr::NonNull;
 use std::sync::Arc;
+
+pub use routed::{ExpertLatent, PrefillRouted};
 
 use crate::gdn::{buffer_no_copy, encode_gated_norm, DeltaShape, GateAct};
 use crate::gdn_chunk::{encode_delta_chunk, ChunkInputs, Decay};
@@ -201,21 +206,10 @@ pub struct PrefillFfnBlock<'a> {
     pub down: MulMmSgLaunch<'a>,
     pub fold_x: Option<FoldPlan<'a>>,
     pub fold_act: Option<FoldPlan<'a>>,
-    /// [`crate::elem::encode_swiglu`]'s limit.
-    pub clamp: Option<f32>,
+    pub act: GluMetal,
     /// A routed layer's experts, when `gate`, `up` and `down` are its
     /// one SHARED expert (`crate::gdn_moe` is the decode twin).
     pub routed: Option<PrefillRouted<'a>>,
-}
-
-/// The routed half of a prefill FFN: the experts through the id
-/// kernels as the dense prefill stack runs them
-/// (`crate::gpu::encode_moe_prefill_ffn`), and the shared expert's
-/// sigmoid gate.
-pub struct PrefillRouted<'a> {
-    pub moe: crate::gpu::PrefillMoeMetal<'a>,
-    /// `blk.N.ffn_gate_inp_shexp.weight`, `[hidden]`.
-    pub shared_gate: Option<&'a Arc<[f32]>>,
 }
 
 impl PrefillFfn<'_> {
@@ -236,14 +230,10 @@ impl PrefillFfnBlock<'_> {
             && cols_of(&self.down) == self.gate.rows
             && fold_ok(self.fold_x.as_ref(), hidden)
             && fold_ok(self.fold_act.as_ref(), self.gate.rows)
-            && self.routed.as_ref().is_none_or(|r| {
-                r.moe.oai.is_none()
-                    && r.moe.is_supported()
-                    && r.moe.packed.hidden_rows == hidden
-                    && r.shared_gate.is_none_or(|g| g.len() == hidden)
-                    && self.fold_x.is_none()
-                    && self.fold_act.is_none()
-            })
+            && self
+                .routed
+                .as_ref()
+                .is_none_or(|r| r.fits(hidden) && self.fold_x.is_none() && self.fold_act.is_none())
     }
 
     /// Raises `lens` to what `rows` rows of this block need, over the
@@ -251,11 +241,8 @@ impl PrefillFfnBlock<'_> {
     pub(crate) fn raise_lens(&self, lens: &mut [usize], rows: usize) {
         raise(lens, slot::GATE, rows * self.gate.rows);
         raise(lens, slot::UP, rows * self.gate.rows);
-        if self.routed.is_some() {
-            // Half the floats would hold the f16 copy; a whole width
-            // keeps the pool's sizes few.
-            raise(lens, slot::XN16, rows * self.down.rows);
-            raise(lens, slot::MOE_OUT, rows * self.down.rows);
+        if let Some(r) = &self.routed {
+            r.raise_lens(lens, rows, self.down.rows);
         }
     }
 }
@@ -396,7 +383,10 @@ pub(crate) mod slot {
     // (`crate::prefill_run::PrefillOutputHead`).
     pub const HEAD_X: usize = 31;
     pub const LOGITS: usize = 32;
-    pub const COUNT: usize = 33;
+    // The routed experts' input and sum in a latent of their own.
+    pub const LATENT: usize = 33;
+    pub const LATENT_SUM: usize = 34;
+    pub const COUNT: usize = 35;
 }
 
 fn signs_buffer(
@@ -772,14 +762,14 @@ pub(crate) fn encode_glu(
     encode_gemm(encoder, device, &f.up, b(slot::XN), b(slot::UP), rows)?;
     let encoder = enc.span("pf_glu")?;
     // In place: elementwise, each element read before it is written.
-    crate::elem::encode_swiglu(
+    crate::glu::encode_glu_act(
         encoder,
         device,
         b(slot::GATE),
         b(slot::UP),
         b(slot::GATE),
         (rows * f.gate.rows) as u32,
-        f.clamp,
+        f.act,
         false,
     )?;
     let encoder = enc.span("pf_fold_act")?;
@@ -811,30 +801,10 @@ pub(crate) fn encode_ffn_block(
     hidden: usize,
 ) -> Result<(), MetalError> {
     encode_glu(enc, device, f, sc, rows, hidden)?;
-    let b = |i: usize| sc.buf(i);
-    let Some(r) = &f.routed else {
-        return Ok(());
-    };
-    let bound = crate::gpu::moe_packed_resident(device, &r.moe.packed)?;
-    let router_w = crate::gpu::resident_f32_matrix(device, r.moe.router_w)?;
-    // Opens its own spans, one per part (`moe_router`, ...); the run's
-    // encoder is serial, so the hazard tracker only adds barriers it
-    // would not need.
-    crate::gpu::encode_moe_prefill_ffn(
-        &mut enc.encoder,
-        &mut enc.spans,
-        &enc.cmd,
-        &mut crate::mem_ranges::MemRanges::new(),
-        device,
-        &r.moe,
-        &bound,
-        &router_w,
-        None,
-        b(slot::XN),
-        b(slot::XN16),
-        b(slot::MOE_OUT),
-        rows,
-    )
+    match &f.routed {
+        Some(r) => routed::encode(enc, device, r, sc, rows),
+        None => Ok(()),
+    }
 }
 
 /// `buf[..n] *= residual_scale`, when the run has one.

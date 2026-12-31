@@ -106,7 +106,7 @@ impl<'a> ActPlane<'a> {
         } else if gelu {
             crate::elem::encode_gelu_mul(enc, device, gate, up, self.buf, n)
         } else {
-            crate::elem::encode_silu_mul(enc, device, gate, up, self.buf, n)
+            crate::glu::encode_silu_mul(enc, device, gate, up, self.buf, n)
         }
     }
 

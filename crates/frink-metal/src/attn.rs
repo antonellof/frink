@@ -30,7 +30,7 @@
 //! - Prefill dense stack supports QKV bias + QK-norm via [`AttnExtras`]
 //!   (same order as CPU: bias → norm → RoPE)
 //!
-//! Enable with `FRINK_METAL_ATTN=1` (also requires dense Metal / `FRINK_METAL`).
+//! On with dense Metal (`FRINK_METAL`); `FRINK_METAL_ATTN=0` turns it off.
 //! Sampled decode downloads the hidden vector and runs lm_head on the host:
 //! folding the full vocab projection into the stack instead measured ~2x
 //! slower on Llama-3.1-8B Q4_K_M.
@@ -59,9 +59,7 @@ pub use crate::decode_dense::{
     EmbdGatherMetal, LayerKv, ShortConvMixer, TokenMixer,
 };
 pub(crate) use crate::dispatch::dispatch_counted;
-use crate::elem::{
-    encode_silu_mul, encode_vec_add, encode_vec_add_rows, warm_prefill_elem_pipelines,
-};
+use crate::elem::{encode_vec_add, encode_vec_add_rows, warm_prefill_elem_pipelines};
 use crate::embd::{encode_get_rows, RowIds};
 use crate::fa_vec_decode::{encode_gqa_fa_vec, gqa_fa_vec_supported};
 use crate::gpu::{
@@ -100,16 +98,17 @@ use std::collections::HashSet;
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
 
-/// Whether the fused Metal attention block should run (in addition to
-/// dense Metal matvecs). Default off until measured; `1|true|on` enables.
+/// Whether the fused Metal attention block may run where dense Metal
+/// does: on unless `FRINK_METAL_ATTN` turns it off. The default is here,
+/// where the switch is read, so no command can forget to set it, as
+/// `frink parity` did (#1163).
 pub fn metal_attn_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        matches!(
-            std::env::var("FRINK_METAL_ATTN").ok().as_deref(),
-            Some("1") | Some("true") | Some("on") | Some("attn")
-        )
-    })
+    *ENABLED.get_or_init(|| attn_setting(std::env::var("FRINK_METAL_ATTN").ok().as_deref()))
+}
+
+fn attn_setting(value: Option<&str>) -> bool {
+    matches!(value, None | Some("1" | "true" | "on" | "attn"))
 }
 
 // The greedy GPU argmax fold's setting lives in `crate::greedy_fold`,

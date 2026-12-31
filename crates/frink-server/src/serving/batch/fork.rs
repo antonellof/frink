@@ -86,7 +86,7 @@ pub(super) fn seat(
                 lifetime_blocks: first.lifetime_blocks,
                 drafter: first
                     .drafter
-                    .as_ref()
+                    .as_mut()
                     .and_then(|d| d.another(draft, decoder)),
                 pending: None,
             }

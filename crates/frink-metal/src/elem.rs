@@ -4,6 +4,7 @@
 //! stay on-GPU between attention and FFN.
 
 use crate::dispatch::dispatch_counted;
+use crate::glu::{encode_glu_act, GluMetal};
 use crate::gpu::{ensure_pipeline, MetalError};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -67,74 +68,6 @@ kernel void sigmoid_mul_f32(
 ) {
     if (i < n) {
         x[i] *= 1.0f / (1.0f + exp(-g[i]));
-    }
-}
-"#;
-
-const SILU_MUL_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
-static inline float silu_mul(float g, float u) {
-    return (g / (1.0f + exp(-g))) * u;
-}
-
-// `ggml_swiglu_clamp`: the gate's bound is in front of the SiLU.
-static inline float silu_mul_clamped(float g, float u, float limit) {
-    return silu_mul(min(g, limit), clamp(u, -limit, limit));
-}
-
-kernel void silu_mul_f32(
-    device const float* gate [[buffer(0)]],
-    device const float* up [[buffer(1)]],
-    device float* out [[buffer(2)]],
-    constant uint& n [[buffer(3)]],
-    uint i [[thread_position_in_grid]]
-) {
-    if (i < n) {
-        out[i] = silu_mul(gate[i], up[i]);
-    }
-}
-
-kernel void silu_mul_clamped_f32(
-    device const float* gate [[buffer(0)]],
-    device const float* up [[buffer(1)]],
-    device float* out [[buffer(2)]],
-    constant uint& n [[buffer(3)]],
-    constant float& limit [[buffer(4)]],
-    uint i [[thread_position_in_grid]]
-) {
-    if (i < n) {
-        out[i] = silu_mul_clamped(gate[i], up[i], limit);
-    }
-}
-
-kernel void silu_mul_clamped_f32_to_f16(
-    device const float* gate [[buffer(0)]],
-    device const float* up [[buffer(1)]],
-    device half* out [[buffer(2)]],
-    constant uint& n [[buffer(3)]],
-    constant float& limit [[buffer(4)]],
-    uint i [[thread_position_in_grid]]
-) {
-    if (i < n) {
-        out[i] = half(silu_mul_clamped(gate[i], up[i], limit));
-    }
-}
-
-// Same activation, half store — folds the f32→f16 staging convert that
-// used to sit between SwiGLU and the down `mul_mm_sg_f16`. The product is
-// still formed in f32 and rounded once, exactly as the two-dispatch pair
-// did, so this is bit-identical to silu_mul_f32 + f32_to_f16.
-kernel void silu_mul_f32_to_f16(
-    device const float* gate [[buffer(0)]],
-    device const float* up [[buffer(1)]],
-    device half* out [[buffer(2)]],
-    constant uint& n [[buffer(3)]],
-    uint i [[thread_position_in_grid]]
-) {
-    if (i < n) {
-        out[i] = half(silu_mul(gate[i], up[i]));
     }
 }
 "#;
@@ -342,75 +275,6 @@ fn encode_vec_add_period(
                 NonNull::new(&mut v as *mut u32 as *mut _).unwrap(),
                 4,
                 idx,
-            );
-        }
-    }
-    let tg = 256usize;
-    let n_tg = (n as usize).div_ceil(tg);
-    dispatch_counted(
-        encoder,
-        MTLSize {
-            width: n_tg,
-            height: 1,
-            depth: 1,
-        },
-        MTLSize {
-            width: tg,
-            height: 1,
-            depth: 1,
-        },
-    );
-    Ok(())
-}
-
-pub(crate) fn encode_silu_mul(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    gate: &ProtocolObject<dyn MTLBuffer>,
-    up: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
-    n: u32,
-) -> Result<(), MetalError> {
-    encode_swiglu(encoder, device, gate, up, out, n, None, false)
-}
-
-/// `out = silu(gate) * up`, stored as half with `half`. With a `limit`,
-/// `silu(min(gate, limit)) * clamp(up, -limit, limit)`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_swiglu(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    gate: &ProtocolObject<dyn MTLBuffer>,
-    up: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
-    n: u32,
-    limit: Option<f32>,
-    half: bool,
-) -> Result<(), MetalError> {
-    let name = match (limit, half) {
-        (None, false) => "silu_mul_f32",
-        (None, true) => "silu_mul_f32_to_f16",
-        (Some(_), false) => "silu_mul_clamped_f32",
-        (Some(_), true) => "silu_mul_clamped_f32_to_f16",
-    };
-    let pipe = ensure_pipeline(device, SILU_MUL_KERNEL_SRC, name)?;
-    encoder.setComputePipelineState(&pipe.0);
-    // SAFETY: arguments bound as `crate::host_copy` says.
-    unsafe {
-        encoder.setBuffer_offset_atIndex(Some(gate), 0, 0);
-        encoder.setBuffer_offset_atIndex(Some(up), 0, 1);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 2);
-        let mut n_u = n;
-        encoder.setBytes_length_atIndex(
-            NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),
-            4,
-            3,
-        );
-        if let Some(mut limit) = limit {
-            encoder.setBytes_length_atIndex(
-                NonNull::new(&mut limit as *mut f32 as *mut _).unwrap(),
-                4,
-                4,
             );
         }
     }
@@ -642,7 +506,7 @@ pub(crate) fn encode_act_mul_f32_to_f16(
     gelu: bool,
 ) -> Result<(), MetalError> {
     if !gelu {
-        return encode_swiglu(encoder, device, gate, up, out, n, None, true);
+        return encode_glu_act(encoder, device, gate, up, out, n, GluMetal::Swiglu, true);
     }
     let pipe = ensure_pipeline(device, GELU_MUL_KERNEL_SRC, "gelu_mul_f32_to_f16")?;
     encoder.setComputePipelineState(&pipe.0);
@@ -728,8 +592,7 @@ pub(crate) fn warm_prefill_elem_pipelines(
         ensure_pipeline(device, GELU_MUL_KERNEL_SRC, "gelu_mul_f32")?;
         ensure_pipeline(device, GELU_MUL_KERNEL_SRC, "gelu_mul_f32_to_f16")?;
     } else {
-        ensure_pipeline(device, SILU_MUL_KERNEL_SRC, "silu_mul_f32")?;
-        ensure_pipeline(device, SILU_MUL_KERNEL_SRC, "silu_mul_f32_to_f16")?;
+        crate::glu::warm(device)?;
     }
     Ok(())
 }
@@ -805,7 +668,7 @@ pub(crate) mod tests {
         let s_buf = alloc(device, n).unwrap();
         let cmd = shared.queue.commandBuffer().unwrap();
         let enc = cmd.computeCommandEncoder().unwrap();
-        encode_silu_mul(&enc, device, &g_buf, &u_buf, &s_buf, n as u32).unwrap();
+        crate::glu::encode_silu_mul(&enc, device, &g_buf, &u_buf, &s_buf, n as u32).unwrap();
         enc.endEncoding();
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);

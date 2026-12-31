@@ -8,8 +8,7 @@ the projector's F32 weights: what a Metal image golden's limit may be set from.
 The image form of `prompt_margin.py`'s `bits`, over the same moved files, with
 tensor units on and off. Frink is not asked here. Each figure is the worst
 difference (max, and mean over the image) of `--seeds` files from the file as
-it is; twice it is what the golden's limit may state. The dumper's own
-variables pass through: `MTMD_EMBD_FLASH=1` for a golden taken with it.
+it is; twice it is what the golden's limit may state.
 
 Needs numpy and the pin's gguf-py on PYTHONPATH.
 """

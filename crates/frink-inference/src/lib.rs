@@ -36,6 +36,18 @@
 //! # Ok::<(), frink_inference::Error>(())
 //! ```
 //!
+//! # Driving the decoder on Metal
+//!
+//! [`Model`] needs no care here. A program that calls
+//! [`models::Decoder`] itself shares the KV cache with the GPU: with the
+//! `metal` feature the rows are on the device and the host's
+//! [`core::cache::KvCache`] only counts them. Roll back with
+//! `Decoder::truncate_kv`, copy a sequence with `Decoder::fork_kv`, and
+//! call `Decoder::sync_metal_attn_kv_to_host` before reading rows.
+//! `KvCache::truncate`, `k_rows`, `v_rows` and a clone's next forward
+//! panic when a row is only on the device. `FRINK_METAL_ATTN=0` keeps the
+//! rows on the host.
+//!
 //! # Features
 //!
 //! - `metal` — Apple Metal kernels. Apple Silicon only.

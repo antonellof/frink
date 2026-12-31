@@ -28,7 +28,7 @@ use frink_metal::deepseek4::{
     AttentionMetal, CompressorMetal, Deepseek4Device, Deepseek4Metal, Deepseek4Run, HeadGates,
     IndexerMetal, LayerMetal, RopeMetal,
 };
-use frink_metal::gdn_prefill::{PrefillFfnBlock, PrefillRouted};
+use frink_metal::gdn_prefill::{ExpertLatent, PrefillFfnBlock, PrefillRouted};
 use frink_metal::glm5_next::{HeadsMetal, SiteMetal};
 use frink_metal::gpu::{PrefillMoeMetal, RouteGate, ScoreFunc};
 use frink_metal::routed_log::RoutedSlot;
@@ -41,9 +41,10 @@ use super::hc::{HcSite, HC_MULT};
 use super::moe::{Moe, Selection};
 use super::streamed::{Batch, DeviceCounts};
 use super::{Deepseek4Engine, DEEPSEEK4_ARCH};
-use crate::device_plan::{glu, launch, swiglu_clamp, unsupported, Refused, RoutedPlan};
+use crate::device_plan::{glu, glu_act, launch, unsupported, Refused, RoutedPlan};
 use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
+use crate::routed_batch::Latent;
 
 /// What the run reads beside the engine's own tensors.
 pub(crate) struct DevicePlan {
@@ -121,6 +122,15 @@ pub(crate) fn heads(p: &HeadPlane, n: usize) -> HeadsMetal<'_> {
     }
 }
 
+fn expert_latent(l: &Latent) -> Result<ExpertLatent<'_>, Refused> {
+    let what = "the matrices of the experts' latent have no Metal kernel";
+    Ok(ExpertLatent {
+        down: launch(&l.down, what)?,
+        norm: l.norm.as_ref().map(|(w, eps)| (w, *eps)),
+        up: launch(&l.up, what)?,
+    })
+}
+
 /// A routed layer and its shared expert, `hashed` the batch's experts where
 /// the token's id names them ([`Selection::ByToken`]). A watched layer's
 /// choices go to `report`; DeepSeek-V4 reads them itself and has none.
@@ -152,6 +162,7 @@ pub(crate) fn routed<'a>(
     };
     let moe = PrefillMoeMetal {
         router_w: plan.router(&m.routed)?,
+        router_cols: m.routed.router.cols(),
         top_k: m.routing.n_expert_used,
         renormalize: least_sum.is_some(),
         gate: RouteGate::Scored {
@@ -164,7 +175,7 @@ pub(crate) fn routed<'a>(
                 scale => scale,
             },
         },
-        clamp: swiglu_clamp(m.expert_act)?,
+        act: glu_act(m.expert_act)?,
         packed: plan.planes(&m.routed)?,
         oai: None,
         experts_at: plan.experts_at(&m.routed),
@@ -177,6 +188,7 @@ pub(crate) fn routed<'a>(
         routed: Some(PrefillRouted {
             moe,
             shared_gate: None,
+            latent: m.latent.as_ref().map(expert_latent).transpose()?,
         }),
         ..glu(shared, m.shared_act)?
     })

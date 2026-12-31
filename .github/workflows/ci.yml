@@ -213,14 +213,14 @@ jobs:
       # The model-level Metal suites: a Metal decode that parts from the
       # CPU (KNOWN_METAL_DIVERGENCES) and the dispatch-path checks. These
       # were never run here, which is how #630 grew to 25 rows.
-      - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test mtp_graphs --test eagle3_graphs --test dflash_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs --test falcon_h1_graphs --test granite_hybrid_graphs --test lfm2_graphs --test mamba_graphs --test gated_attention_graphs --test per_layer_activation_graphs --test dflash_graphs --test speculative_recurrent --test gguf_roundtrip --test qwen4exp_metal --test qwen4exp_metal_f32_tiles --test qwen4exp_mtp_metal --test glm5_next_metal --test mla_dsa_metal --test glm5_next_metal_f32_tiles --test deepseek4_metal --test deepseek4_metal_f32_tiles --test deepseek4_metal_streamed --test minicpm3_metal --test grovemoe_metal --test llama_embed_metal --test gemma_embedding_metal --test gemma_embedding2_metal --test qwen3vlmoe_metal --test encoder_metal --test t5_metal --test kimi_linear_metal -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test mtp_graphs --test eagle3_graphs --test dflash_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs --test falcon_h1_graphs --test granite_hybrid_graphs --test lfm2_graphs --test mamba_graphs --test gated_attention_graphs --test per_layer_activation_graphs --test dflash_graphs --test speculative_recurrent --test gguf_roundtrip --test qwen4exp_metal --test qwen4exp_metal_f32_tiles --test qwen4exp_mtp_metal --test glm5_next_metal --test mla_dsa_metal --test glm5_next_metal_f32_tiles --test deepseek4_metal --test deepseek4_metal_f32_tiles --test deepseek4_metal_streamed --test minicpm3_metal --test grovemoe_metal --test llama_embed_metal --test gemma_embedding_metal --test gemma_embedding2_metal --test qwen3vlmoe_metal --test encoder_metal --test t5_metal --test kimi_linear_metal --test kimi_k3_metal --test kimi_k3_metal_f32_tiles -- --ignored
       # A streamed MoE on Metal (#406): its answers and launches, and by
       # mincore that the streamed experts stay out of core. Side by side,
       # like the next step: one thread hid #875 here.
       - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages --test expert_profile -- --ignored
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
-      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_multi_seq --test metal_greedy_steps --test metal_routing_watch -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences --test metal_kv_rollback --test metal_multi_seq --test metal_greedy_steps --test metal_routing_watch -- --ignored
       # The batch's lanes over a quantized KV store, which is read back
       # through one scratch and picked once per process.
       - run: |
@@ -234,6 +234,7 @@ jobs:
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # Steps launched before the last one's tokens are read (#1083).
       - run: cargo test -p frink-server --features metal --lib batch::tests::ahead -- --ignored
+      - run: cargo test -p frink-server --features metal --lib metal_turns -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
       # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,
@@ -241,6 +242,8 @@ jobs:
       # and for several (step 8; `mtmd_decode_graphs` and
       # `metal_image_stack` above hold the library's multi-image runs).
       - run: cargo test -p frink-cli --features metal --test image_cli --test device_flags --test layer_divergence
+      # `frink parity` attends on the GPU, as `run -ngl 99` does (#1163).
+      - run: cargo test -p frink-cli --features metal --test parity_metal_attention -- --ignored
       - run: cargo test -p frink-server --features metal media::tests::served -- --ignored
       # frink-core's and frink-models' default suites on a device build,
       # where a projection that a test assumes is on the host goes to the

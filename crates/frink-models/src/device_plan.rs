@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::gdn_prefill::PrefillFfnBlock;
+use frink_metal::glu::GluMetal;
 use frink_metal::gpu::{ExpertsAt, MetalError, MoePackedQ4, MulMmSgLaunch};
 use frink_moe::{ClampForm, ExpertWeights, GluAct};
 
@@ -30,14 +31,15 @@ pub(crate) fn unsupported(e: MetalError) -> Refused {
     }
 }
 
-/// The limit of a SwiGLU as the device's kernels take it.
-pub(crate) fn swiglu_clamp(act: GluAct) -> Result<Option<f32>, Refused> {
+/// The activation as the device's kernels take it.
+pub(crate) fn glu_act(act: GluAct) -> Result<GluMetal, Refused> {
     match act {
-        GluAct::Swiglu => Ok(None),
+        GluAct::Swiglu => Ok(GluMetal::Swiglu),
         GluAct::SwigluClamped {
             limit,
             form: ClampForm::BeforeSilu,
-        } => Ok(Some(limit)),
+        } => Ok(GluMetal::Clamped(limit)),
+        GluAct::Situ { beta, linear_beta } => Ok(GluMetal::Situ { beta, linear_beta }),
         _ => Err("the feed-forward's activation has no Metal kernel"),
     }
 }
@@ -51,7 +53,7 @@ pub(crate) fn glu<'a>(w: &'a ExpertWeights, act: GluAct) -> Result<PrefillFfnBlo
         down: launch(&w.down, what)?,
         fold_x: None,
         fold_act: None,
-        clamp: swiglu_clamp(act)?,
+        act: glu_act(act)?,
         routed: None,
     })
 }

@@ -482,10 +482,11 @@ impl<'a> LayerFfnParts<'a> {
                 let router = r.router.f32_rows()?;
                 let moe = frink_metal::gpu::PrefillMoeMetal {
                     router_w: &router.data,
+                    router_cols: r.packed.hidden_rows,
                     top_k: r.routing.top_k,
                     renormalize: r.routing.renormalize,
                     gate: Default::default(),
-                    clamp: None,
+                    act: frink_metal::glu::GluMetal::Swiglu,
                     packed: frink_metal::gpu::MoePackedQ4 { ..r.packed },
                     oai: None,
                     // The hybrid layers' experts are resident.
@@ -499,6 +500,7 @@ impl<'a> LayerFfnParts<'a> {
                 Some(frink_metal::gdn_prefill::PrefillRouted {
                     moe,
                     shared_gate: r.shared_gate,
+                    latent: None,
                 })
             }
         };
@@ -510,7 +512,7 @@ impl<'a> LayerFfnParts<'a> {
                 down,
                 fold_x,
                 fold_act,
-                clamp: None,
+                act: frink_metal::glu::GluMetal::Swiglu,
                 routed,
             },
         })

@@ -508,36 +508,28 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
     );
 }
 
-/// A BF16 tower against libmtmd's own Metal, a golden for each kind of GPU.
-/// bf16 keeps eight bits of an activation and tensor units read eleven, so
-/// libmtmd's Metal is up to 0.24 from its CPU, and its two kinds of GPU are
-/// up to 0.21 apart. The CPU encoder keeps the CPU's golden
-/// (`mmproj_qwen2vl_graphs.rs`).
+/// A BF16 tower against libmtmd's own Metal, a golden for each kind of GPU:
+/// bf16 keeps eight bits of an activation and tensor units read eleven. The
+/// CPU encoder keeps libmtmd's CPU goldens (`mmproj_qwen2vl_graphs.rs`).
 ///
-/// The goldens are taken with flash attention on, the form real towers get
-/// and Frink runs. ggml-metal has no kernel for this fixture's head width, so
-/// libmtmd ran those two ops of the encode on its CPU, and all others on Metal.
+/// The fixture's one head is 64 wide, a width ggml-metal has a flash
+/// attention kernel for, so libmtmd ran every op on Metal.
 ///
-/// The limits are libmtmd's: the last bit of every f32 weight moves its answer
-/// by up to 1.36e-2 on tensor units and 5.33e-2 without them
-/// (`tools/oracle/image_margin.py`, 12 seeds, both images), and a limit is
-/// twice that. Half tiles go past it without tensor units (0.147). With them
-/// they change nothing here, since a BF16 weight is exact in half and the
-/// activation is read in place; `a_bf16_matrix_is_staged_as_bfloat` in
-/// `frink-metal` is what sees them there.
+/// Each limit is twice what the last bit of every f32 weight moves libmtmd's
+/// answer for that image by (`tools/oracle/image_margin.py`, 12 seeds).
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn a_bf16_tower_on_metal_is_libmtmds_own_metal() {
     let Some(mut ops) = metal() else {
         return;
     };
-    let (simd, tol) = match frink_metal::gemm_on_tensor_units() {
-        true => ("", 2.7e-2),
-        false => ("_simd", 1.06e-1),
+    let cases = match frink_metal::gemm_on_tensor_units() {
+        true => [("small", "", 1.07e-2), ("large", "", 3.63e-2)],
+        false => [("small", "_simd", 5.08e-2), ("large", "_simd", 6.29e-2)],
     };
     // Both are measured before either is judged.
-    let far = ["small", "large"].map(|image| {
-        let golden = fixture(&format!("mtmd_metal/qwen2vl_bf16_{image}{simd}.txt"));
+    let far = cases.map(|(image, simd, spread)| {
+        let golden = fixture(&format!("mtmd_metal/qwen2vl_bf16_head64_{image}{simd}.txt"));
         let golden: Vec<f32> = std::fs::read_to_string(golden)
             .unwrap()
             .split_whitespace()
@@ -545,14 +537,14 @@ fn a_bf16_tower_on_metal_is_libmtmds_own_metal() {
             .collect();
         let got = encode(
             &mut ops,
-            "qwen2vl_mmproj_bf16_tiny.gguf",
+            "qwen2vl_mmproj_bf16_head64_tiny.gguf",
             &format!("{image}.ppm"),
         );
         let (max, mean) = (worst(&got, &golden), mean_abs(&got, &golden));
         eprintln!("bf16 {image}{simd}: |metal - libmtmd's metal| max {max:.3e} mean {mean:.3e}");
-        max
+        (image, max, 2.0 * spread)
     });
-    assert!(far.iter().all(|d| *d <= tol), "{far:?} over {tol:e}");
+    assert!(far.iter().all(|(_, d, tol)| d <= tol), "{far:?}");
 }
 
 /// The Q8_0 tower on Metal is ggml-metal's: `kernel_mul_mm_q8_0_f32`

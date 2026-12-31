@@ -524,9 +524,13 @@ pub fn generate<'p>(
                 ngram: draft.filter(|_| draft_max > 0).and_then(|d| d.ngram()),
                 drafter: (draft_max > 0)
                     .then(|| match draft {
-                        Some(_) if tapped_base.is_some() => tapped_base
-                            .as_ref()
-                            .map(|base| ServerDrafter::Tapped(Box::new(base.clone()))),
+                        // The last choice takes the one that saw the prompt.
+                        Some(_) if tapped_base.is_some() => if choice + 1 == n {
+                            tapped_base.take()
+                        } else {
+                            tapped_base.as_mut().map(|base| base.fork())
+                        }
+                        .map(|d| ServerDrafter::Tapped(Box::new(d))),
                         Some(d) => d
                             .model
                             .as_ref()

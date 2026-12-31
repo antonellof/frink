@@ -235,6 +235,7 @@ mod tests {
             &router,
             None,
             &x_buf,
+            &x_buf,
             &xh_buf,
             &out_buf,
             n_tokens,
@@ -317,10 +318,11 @@ mod tests {
         let want = prefill_ffn(
             &crate::gpu::PrefillMoeMetal {
                 router_w: &router_w,
+                router_cols: hidden,
                 top_k,
                 renormalize: false,
                 gate: Default::default(),
-                clamp: None,
+                act: crate::glu::GluMetal::Swiglu,
                 packed: packed(
                     leak(gate.clone()),
                     leak(up.clone()),
@@ -350,10 +352,11 @@ mod tests {
         let got = prefill_ffn(
             &crate::gpu::PrefillMoeMetal {
                 router_w: &router_w,
+                router_cols: hidden,
                 top_k,
                 renormalize: false,
                 gate: Default::default(),
-                clamp: None,
+                act: crate::glu::GluMetal::Swiglu,
                 packed: packed(
                     leak(scatter(&gate, gate_stride, 11)),
                     leak(scatter(&up, gate_stride, 12)),

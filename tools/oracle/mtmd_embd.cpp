@@ -23,8 +23,8 @@
 // runs on the CPU splits a reduction by thread. `MTMD_EMBD_GPU=1` puts
 // the encoder on the GPU instead, for the `metal` goldens of a libmtmd
 // built with Metal; `GGML_SCHED_DEBUG=2` then prints where each op ran.
-// `MTMD_EMBD_FLASH=1` asks for flash attention outright: AUTO turns it off
-// for a head width ggml-metal has no kernel for, as a small fixture's is.
+// Flash attention needs a head width ggml-metal has a kernel for (64, 72 and
+// 80 among them): AUTO turns it off for another.
 //
 // The image is a binary PPM (P6, maxval 255, `ppm.h`) so this needs no
 // decoder: decoding PNG/JPEG is step 5 of the plan.
@@ -114,9 +114,6 @@ int main(int argc, char ** argv) {
     mtmd_context_params cp = mtmd_context_params_default();
     cp.use_gpu = std::getenv("MTMD_EMBD_GPU") != nullptr;
     cp.print_timings = false;
-    if (std::getenv("MTMD_EMBD_FLASH")) {
-        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    }
     tensor_tap want;
     want.name = std::getenv("MTMD_EMBD_TENSOR");
     if (want.name) {

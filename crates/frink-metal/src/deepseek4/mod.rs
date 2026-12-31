@@ -284,7 +284,9 @@ impl Deepseek4Metal<'_> {
                 l.attn.fits(d),
                 "the attention's shape, or attn_output_a's kind",
             )?;
-            ok(l.ffn.fits(d), "the feed-forward's shape")?;
+            let wide = |r: &crate::gdn_prefill::PrefillRouted| r.latent.is_none();
+            let wide = l.ffn.routed.as_ref().is_none_or(wide);
+            ok(l.ffn.fits(d) && wide, "the feed-forward's shape")?;
         }
         let h = &self.hc_head;
         ok(

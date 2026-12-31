@@ -61,7 +61,7 @@ default.
 | Variable | Purpose |
 |---|---|
 | `FRINK_METAL` | `1` / `0` / `auto`, Metal offload |
-| `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. `-dev` / `-ngl` set it to `1` on Metal unless already set (so `FRINK_METAL_ATTN=0 -ngl 99` is the unfused Metal path); `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
+| `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. On wherever Metal is, in every command, unless set to `0`: the unfused Metal path, where Gemma 4 and layers with a sliding window attend on the host in decode steps and the other layers still attend on the GPU, one launch each. A program that drives `Decoder` itself rolls back with `Decoder::truncate_kv` and copies a sequence with `Decoder::fork_kv`: `KvCache::truncate` and a clone refuse rows that are only on the device; `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
 | `FRINK_CTK` | K cache type, what `-ctk` / `--ctk` sets (`--ctk` wins), `f16` when unset. K only, as llama.cpp's `-ctk`: it used to set V too, and V is now `FRINK_CTV`. Values per backend under [`--ctk` and `--ctv` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench`, `frink-server` and the reference dumper (`tools/llama_logits.c`) read it too |
 | `FRINK_ROPE_SCALING`, `FRINK_ROPE_FREQ_BASE`, `FRINK_ROPE_FREQ_SCALE`, `FRINK_YARN_ORIG_CTX`, `FRINK_YARN_EXT_FACTOR`, `FRINK_YARN_ATTN_FACTOR`, `FRINK_YARN_BETA_SLOW`, `FRINK_YARN_BETA_FAST` | `frink run`'s `--rope-scaling`, `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx` and `--yarn-*` for `frink parity`, read by its logits comparison and by the reference dumper (`tools/llama_logits.c`) so both sides run one context ([`frink parity`](CLI.md#the-logit-half)). `frink run` reads the flags, not these |
 | `FRINK_CTV` | V cache type, what `-ctv` / `--ctv` sets (`--ctv` wins), `f16` when unset, read by the same programs as `FRINK_CTK`. On `frink-server`, `LLAMA_ARG_CACHE_TYPE_V` is `--ctv` as `LLAMA_ARG_CACHE_TYPE_K` is `--ctk` |
@@ -102,7 +102,7 @@ default.
 
 | Variable | Purpose |
 |---|---|
-| `FRINK_CONTINUOUS_BATCHING` | `1` turns on the batched decode worker, `0` keeps the private decode loop; unset is off. `-cb` / `--cont-batching` and `--parallel N` set `1`, `--no-cont-batching` `0`. Beside a KV pool or `FRINK_PREFIX_CACHE_ENTRIES` (without paged KV), or on a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2), the server refuses to start, naming the conflict; paged KV composes with it |
+| `FRINK_CONTINUOUS_BATCHING` | `1` turns on the batched decode worker, `0` keeps the private decode loop; unset is off. `-cb` / `--cont-batching` and `--parallel N` set `1`, `--no-cont-batching` `0`. Beside a KV pool or `FRINK_PREFIX_CACHE_ENTRIES` (without paged KV), or on a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2), the server refuses to start, naming the conflict; paged KV composes with it |
 | `FRINK_CB_MAX_SEQS` | Cap on in-flight sequences (`-np N` / `--parallel N`). Each of a request's `n` (or `best_of`) answers is one, and a request for more of them than this is a `400`. Default unlimited. Reported as `frink_scheduler_max_seqs` on `/metrics` |
 | `FRINK_CB_PREFILL_CHUNK`, `FRINK_CHUNKED_PREFILL` | Prompt tokens per forward pass, on the batch scheduler and the private loop respectively. On the scheduler it is the granularity at which a long prompt yields to decodes; an image whose rows attend to each other (Gemma 3) runs whole, in steps of `-b`. `-b` / `-ub` set both (the smaller of the two). Defaults: 128 on the scheduler, unchunked on the private loop |
 | `FRINK_CB_MAX_QUEUE` | Requests allowed to wait for admission, one whose images are still being encoded included (default `512`); past it, `503` + `Retry-After` |
@@ -132,7 +132,7 @@ default.
 | `FRINK_PAGED_KV_BLOCKS` | Blocks per layer of paged KV: shared pages read through a block table. `frink-server` only. Exclusive with `FRINK_KV_POOL_BLOCKS`/`FRINK_KV_BYTE_BUDGET` and `FRINK_PREFIX_CACHE_ENTRIES` (the server stops naming both). Turns on [prefix sharing](#sharing-pages-between-prompts) |
 | `FRINK_PAGED_KV_BLOCK_SIZE` | Positions per paged-KV block. Required with `FRINK_PAGED_KV_BLOCKS`. A request that could not fit the whole store (blocks times this) is a 400, not a 503 to retry |
 | `FRINK_PAGED_KV_SLIDE_INTERVAL` | Decode steps between window slides on a paged store (default 128). Applies only when *every* layer slides by the same window |
-| `FRINK_PREFIX_CACHE_ENTRIES` | Prefix-cache capacity for the private decode loop: whole KV snapshots in an LRU, reported under `GET /cache/stats`. Each entry is a full copy (Qwen3-8B: about 1 GiB per 7k tokens), so a single agent client wants 1 or 2. A follow-up turn reuses the last one, greedy Metal requests included, and does not encode the images in it again; unset, an image chat encodes every image each turn (#940). An entry serves only the model and LoRA scales that computed it, and a model swap empties the cache. Keeps the private loop and is refused beside paged KV. On a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2), which builds its own state per request, it and `FRINK_KV_POOL_BLOCKS` are refused at startup |
+| `FRINK_PREFIX_CACHE_ENTRIES` | Prefix-cache capacity for the private decode loop: whole KV snapshots in an LRU, reported under `GET /cache/stats`. Each entry is a full copy (Qwen3-8B: about 1 GiB per 7k tokens), so a single agent client wants 1 or 2. A follow-up turn reuses the last one, greedy Metal requests included, and does not encode the images in it again; unset, an image chat encodes every image each turn (#940). An entry serves only the model and LoRA scales that computed it, and a model swap empties the cache. Keeps the private loop and is refused beside paged KV. On a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2), which builds its own state per request, it and `FRINK_KV_POOL_BLOCKS` are refused at startup |
 | `FRINK_EXPERT_CACHE_BYTES` | MoE expert-streaming cache budget; see [Expert streaming](#expert-streaming) |
 | `FRINK_SSD_STREAMING` | `1`, stream MoE experts from disk; `0`, never. Unset decides at load; see [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_READERS` | Threads that read streamed MoE experts from disk, 1 to 64 (default `8`). Any other value stops the load. See [Expert streaming](#expert-streaming) |
@@ -170,7 +170,7 @@ that does not parse stops the load. A host whose available memory is
 unknown resolves to resident. A model with no quantized routed experts
 has nothing to stream: it loads from the mapped file with a warning, as
 llama.cpp loads it. So does a Kimi safetensors checkpoint, whose experts
-are not counted. GLM-5.2, GLM-5.4, Kimi Linear, DeepSeek-V3.2, dots3-note and Mistral Large 4 always keep their experts resident, and say that
+are not counted. GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), DeepSeek-V3.2, dots3-note and Mistral Large 4 always keep their experts resident, and say that
 `FRINK_EXPERT_CACHE_BYTES` has no effect.
 
 The budget buys whole slots of the largest expert's size. Before
@@ -441,7 +441,7 @@ How state that moves backwards is handled:
 - **Context shift** is refused before any of this matters.
 
 It turns itself off under `FRINK_METAL_ATTN` (on by default on Metal;
-`FRINK_METAL_ATTN=0` attends on the host and evicts as the CPU does),
+`FRINK_METAL_ATTN=0` attends for a windowed layer on the host and evicts as the CPU does),
 and on a draft model's decoder.
 
 The KV pool (`FRINK_KV_POOL_BLOCKS`) holds the same evicting caches,

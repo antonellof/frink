@@ -63,7 +63,7 @@ pub(crate) fn encode_q4_0_moe_id(
             n_slots,
             false,
         )?,
-        None => crate::elem::encode_silu_mul(
+        None => crate::glu::encode_silu_mul(
             encoder,
             device,
             gate_buf,
@@ -347,7 +347,7 @@ pub fn launch_moe_prefill_q4_0(
                 )?;
             }
             memory_barrier_resources(&encoder, &[gate_buf, up_buf]);
-            crate::elem::encode_silu_mul(
+            crate::glu::encode_silu_mul(
                 &encoder,
                 device,
                 gate_buf,

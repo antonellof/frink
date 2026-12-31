@@ -105,8 +105,8 @@ fn probe_one(c: &KvCache) -> CacheProbe {
         } else {
             c.rows()
         },
-        k_len: c.k.len(),
-        v_len: c.v.len(),
+        k_len: c.stored_elems().0,
+        v_len: c.stored_elems().1,
     }
 }
 

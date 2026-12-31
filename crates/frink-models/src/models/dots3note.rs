@@ -16,6 +16,7 @@ use crate::loader::required::{req_f32, req_u64};
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
 use crate::mla_dsa::header::{Family, Layers, Trunk};
+use crate::mla_dsa::load::GateWidth;
 use crate::mla_dsa::{HeadRope, Pairing};
 use crate::swa_layers::get_arr_layer_flags;
 
@@ -73,7 +74,8 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
     let of_full = trunk.attn.shape.rope.as_ref();
     let n_rot = of_full.map_or(0, |r| r.n_rot);
     let mut full = trunk.attn.clone();
-    full.normed_and_gated = true;
+    full.tail_normed = true;
+    full.gate = Some(GateWidth::Head);
     let mut windowed = full.clone();
     windowed.kv_lora = f.count(file, "attention.kv_lora_rank_swa")?;
     windowed.k_head = f.count(file, "attention.key_length_mla_swa")?;

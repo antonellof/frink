@@ -129,12 +129,7 @@ impl Decoder {
         // device and the host's count behind (`forward_token`). The host
         // counts them here, or it would look like the authority for rows
         // it has never seen.
-        for (m, c) in arena.iter().flatten().zip(caches.iter_mut()) {
-            if Self::arena_mirrors(m, c) && m.seq_len > c.rows() {
-                c.advance_len(m.seq_len - c.rows())
-                    .expect("unbounded/planned KvCache growth is infallible");
-            }
-        }
+        Self::count_device_rows(&arena, caches, |_, _| true);
         let need = ArenaNeed {
             layers: self.layers.len(),
             n_kv_heads: self.config.n_kv_heads,

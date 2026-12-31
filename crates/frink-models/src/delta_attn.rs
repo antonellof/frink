@@ -1,11 +1,11 @@
-//! Kimi's delta attention, as `glm5-next.cpp` (`build_kda_layer`) and
-//! `kimi-linear.cpp` have it: Q, K and V through a causal depthwise
+//! Kimi's delta attention, as `glm5-next.cpp` (`build_kda_layer`),
+//! `kimi-linear.cpp` and `kimi-k3.cpp` have it: Q, K and V through a causal depthwise
 //! convolution each, and the gated delta rule ([`frink_core::gdn`]) with a
 //! decay for every key channel of a head. The output is normed head by head
 //! and gated by a sigmoid.
 //!
-//! Kimi K3's engine has the same recurrence token by token from its own
-//! tensors ([`crate::kda`]); this one follows ggml's op, a ubatch at a time.
+//! The engine of Kimi K3 directories has the same recurrence token by token
+//! from its own tensors ([`crate::kda`]); this one follows ggml's op, a ubatch at a time.
 
 use std::sync::Arc;
 
@@ -35,6 +35,9 @@ pub struct KdaHparams {
     pub rms_eps: f32,
     /// `build_gdn_l2_norm`'s epsilon, on Q and K.
     pub l2_eps: f32,
+    /// Whether the output gate is one matrix, `ssm_g`, and not two of low
+    /// rank.
+    pub full_gate: bool,
 }
 
 /// One layer's tensors. `d_inner` is `n_head * head_dim`.
@@ -54,8 +57,8 @@ pub struct Kda {
     pub a: Arc<[f32]>,
     /// `ssm_beta`, `[n_head, n_embd]`.
     pub beta: WeightMatrix,
-    /// `ssm_g_a` then `ssm_g_b`: the output gate, at low rank.
-    pub gate: [WeightMatrix; 2],
+    /// The output gate: `ssm_g`, or `ssm_g_a` then `ssm_g_b`.
+    pub gate: Vec<WeightMatrix>,
     /// `ssm_norm`, `[head_dim]`.
     pub norm: Arc<[f32]>,
     pub wo: WeightMatrix,
@@ -85,7 +88,7 @@ impl Kda {
     ) -> Result<frink_metal::delta_attn::KdaMetal<'a>, crate::device_plan::Refused> {
         let why = "the delta attention's weights have no Metal kernel";
         let m = |m| crate::device_plan::launch(m, why);
-        let ([q, k, v], [f_a, f_b], [g_a, g_b]) = (&self.qkv, &self.decay, &self.gate);
+        let ([q, k, v], [f_a, f_b]) = (&self.qkv, &self.decay);
         Ok(frink_metal::delta_attn::KdaMetal {
             n_head: self.dims.n_k_heads,
             head_dim: self.dims.head_dim,
@@ -97,13 +100,22 @@ impl Kda {
             a: &self.a,
             lower_bound: self.hp.gate_lower_bound,
             beta: m(&self.beta)?,
-            gate: [m(g_a)?, m(g_b)?],
+            gate: self.gate.iter().map(m).collect::<Result<_, _>>()?,
             norm: &self.norm,
             rms_eps: self.hp.rms_eps,
             l2_eps: self.hp.l2_eps,
             wo: m(&self.wo)?,
         })
     }
+}
+
+/// `x` through one matrix after the other.
+fn in_turn(matrices: &[WeightMatrix], x: &[f32], n: usize) -> Vec<f32> {
+    let [first, rest @ ..] = matrices else {
+        unreachable!("a gate without a matrix");
+    };
+    rest.iter()
+        .fold(mul_mat(first, x, n), |x, m| mul_mat(m, &x, n))
 }
 
 /// The log decay of one key channel from its gate's value and its head's
@@ -150,7 +162,10 @@ impl Kda {
             decay_bias: r.named("ssm_dt.bias", &[d_inner])?.into(),
             a: r.named("ssm_a", a_dims)?.into(),
             beta: r.mat("ssm_beta", &[d, n_head])?,
-            gate: two("ssm_g")?,
+            gate: match hp.full_gate {
+                true => vec![r.mat("ssm_g", &[d, d_inner])?],
+                false => two("ssm_g")?.into(),
+            },
             norm: r.vec("ssm_norm", &[hp.head_dim])?.into(),
             wo: r.mat("attn_output", &[d_inner, d])?,
         })
@@ -158,17 +173,17 @@ impl Kda {
 
     pub fn matrices(&self) -> Vec<(&WeightMatrix, &'static str)> {
         let [q, k, v] = &self.qkv;
-        vec![
+        let mut m = vec![
             (q, "attn_q"),
             (k, "attn_k"),
             (v, "attn_v"),
             (&self.decay[0], "ssm_f_a"),
             (&self.decay[1], "ssm_f_b"),
             (&self.beta, "ssm_beta"),
-            (&self.gate[0], "ssm_g_a"),
-            (&self.gate[1], "ssm_g_b"),
             (&self.wo, "attn_output"),
-        ]
+        ];
+        m.extend(self.gate.iter().map(|g| (g, "ssm_g")));
+        m
     }
 
     pub fn zero_state(&self) -> RecurrentState {
@@ -181,9 +196,8 @@ impl Kda {
     /// `n` tokens, `x` their normed inputs.
     pub fn forward(&self, state: &mut RecurrentState, x: &[f32], n: usize) -> Vec<f32> {
         let (hp, hd, d_inner) = (&self.hp, self.dims.head_dim, self.wo.cols());
-        let two = |[a, b]: &[WeightMatrix; 2]| mul_mat(b, &mul_mat(a, x, n), n);
         let projected = self.qkv.each_ref().map(|w| mul_mat(w, x, n));
-        let mut decay = two(&self.decay);
+        let mut decay = in_turn(&self.decay, x, n);
         for row in decay.chunks_exact_mut(d_inner) {
             for (c, (g, bias)) in row.iter_mut().zip(self.decay_bias.iter()).enumerate() {
                 *g = log_decay(*g + bias, self.a[c / hd], hp.gate_lower_bound);
@@ -216,7 +230,7 @@ impl Kda {
                 out,
             );
         }
-        let gate = two(&self.gate);
+        let gate = in_turn(&self.gate, x, n);
         for (out, gate) in out.chunks_exact_mut(hd).zip(gate.chunks_exact(hd)) {
             let normed = rms_norm(out, &self.norm, hp.rms_eps);
             for ((o, x), g) in out.iter_mut().zip(normed).zip(gate) {

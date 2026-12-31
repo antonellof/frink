@@ -1,5 +1,5 @@
 //! A model that is latent attention, and on some layers delta attention,
-//! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), whole on
+//! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), or under attention over the residual (`kimi-k3`), whole on
 //! the device: every layer of a
 //! batch, a prompt's ubatch or one decode token, in ONE command buffer
 //! with one wait. The host's body is `frink_models::mla_dsa::engine`.
@@ -14,6 +14,7 @@
 //! command buffer is committed. Nothing else crosses but the logits.
 
 mod looped;
+mod residual;
 mod run;
 
 use std::ops::Range;
@@ -25,6 +26,7 @@ use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 use crate::latent_attn::{LatentMetal, LatentStore};
 
 pub use looped::{LoopGateMetal, LoopMetal};
+pub use residual::ResidualMetal;
 pub use run::MlaDsaRun;
 
 /// What a layer mixes its tokens with.
@@ -67,6 +69,8 @@ pub struct MlaDsaMetal<'a> {
     pub logit_cap: Option<f32>,
     /// The layers that run twice, where some do.
     pub looped: Option<LoopMetal<'a>>,
+    /// Where the residual is attended over.
+    pub residual: Option<ResidualMetal<'a>>,
 }
 
 impl MlaDsaMetal<'_> {
@@ -104,6 +108,10 @@ impl MlaDsaMetal<'_> {
             let mut mixers = self.layers.iter().map(|l| l.mixer.latent());
             let rows = mixers.all(|a| a.is_some_and(LatentMetal::fits_a_loop));
             ok(range && rows && l.fits(d), "the layers that run twice")?;
+        }
+        if let Some(r) = &self.residual {
+            let fits = r.fits(d, self.layers.len()) && self.looped.is_none();
+            ok(fits, "the attention over the residual")?;
         }
         ok(
             self.output_norm.len() == d && cols_of(&self.output) == d,

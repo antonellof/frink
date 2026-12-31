@@ -443,14 +443,11 @@ pub(crate) async fn run(
                 "Metal dense matvec enabled for WeightMatrix::apply \
                  (FRINK_METAL=0|cpu forces CPU; weight buffers stay resident after first upload)"
             );
-            match std::env::var("FRINK_METAL_ATTN").ok().as_deref() {
-                Some("1") | Some("true") | Some("on") | Some("attn") => {
-                    tracing::info!(
-                        "Metal fused attention requested (FRINK_METAL_ATTN): \
-                         QKV→RoPE→GQA→O on-GPU for Norm/NeoX decode without QKV bias/QK-norm"
-                    );
-                }
-                _ => {}
+            if frink_metal::attn::metal_attn_enabled() {
+                tracing::info!(
+                    "Metal fused attention enabled where a model's layers allow it \
+                     (FRINK_METAL_ATTN=0 is the unfused path)"
+                );
             }
             tracing::info!(
                 "Metal greedy GPU argmax: temperature<=0 folds \

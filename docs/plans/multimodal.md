@@ -1134,27 +1134,27 @@ caught.
   scalar twin bit for bit over 1 to 9 blocks, the cell rounds apart
   from both one-column orders, and the batch width picks the cell.
 - Metal, on the M5 Max (2026-12-19):
-  - `a_bf16_tower_on_metal_is_libmtmds_own_metal` holds the BF16 tower
-    to libmtmd's Metal, a golden for each kind of GPU (#1160). It was
-    held to libmtmd's CPU before, within 0.16, but libmtmd's own Metal is
-    0.24 from that on tensor units. The new goldens are taken with flash
-    attention on, the form Frink runs and real towers get; ggml-metal has
-    no kernel for the fixture's head width, so libmtmd ran those two ops
-    on its CPU. The limits are twice what the last bit of the f32 weights
-    moves libmtmd by (`tools/oracle/image_margin.py`), and max is over the
-    image:
+  - `a_bf16_tower_on_metal_is_libmtmds_own_metal` holds a BF16 tower
+    to libmtmd's Metal, a golden for each image and kind of GPU (#1160).
+    The BF16 tower was held to libmtmd's CPU before, within 0.16, but
+    libmtmd's own Metal is 0.24 from that on tensor units. The fixture
+    (`--bf16 --head64`) has one head of 64, a width ggml-metal has a flash
+    attention kernel for, so every op of the reference ran on Metal. Each
+    limit is twice what the last bit of the f32 weights moves libmtmd by
+    (`tools/oracle/image_margin.py`). Max over the image:
 
-    | image | tensor units | libmtmd's last bits | Frink, before #1160 | Frink |
+    | image | tensor units | libmtmd's last bits | limit | Frink |
     |---|---|---|---|---|
-    | small | on | 1.22e-2 | 1.17e-1 | 1.29e-2 |
-    | large | on | 1.36e-2 | 1.62e-1 | 7.2e-3 |
-    | small | off | 9.3e-3 | 4.41e-2 | 4.41e-2 |
-    | large | off | 5.33e-2 | 3.93e-2 | 3.93e-2 |
+    | small | on | 1.07e-2 | 2.14e-2 | 1.22e-2 |
+    | large | on | 3.63e-2 | 7.26e-2 | 6.8e-3 |
+    | small | off | 5.08e-2 | 1.02e-1 | 5.22e-2 |
+    | large | off | 6.29e-2 | 1.26e-1 | 4.98e-2 |
 
-    The small image without tensor units is past twice its own figure and
-    under the mode's limit, which is the larger image's; why is not known.
-    Half tiles go past the limit without tensor units and change nothing
-    with them, where only `frink-metal`'s kernel test sees them.
+    Sabotaged: half tiles go past the limit without tensor units (0.28 on
+    the large image) and change nothing with them, since a BF16 weight is
+    exact in half and the activation is read in place; there
+    `frink-metal`'s `a_bf16_matrix_is_staged_as_bfloat` sees them. The
+    patch kernel not cut goes past it with them (2.98e-2 on the small one).
   - `a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`: libmtmd's
     Q8_0 goldens are the CPU's, whose activation quantization ggml-metal
     does not do, and they are 0.24 to 0.57 (max), 0.06 to 0.08 (mean)

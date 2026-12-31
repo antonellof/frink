@@ -30,10 +30,11 @@
 //! publicly documented tiktoken algorithm description, not copied from
 //! any source file.
 
-use crate::tokenizer::{SpecialKind, SpecialTokenTable, SpecialTokens, TextOrSpecial};
+use crate::tokenizer::{SpecialKind, SpecialTokenTable, SpecialTokens, StopTokens, TextOrSpecial};
 use base64::Engine;
 use fancy_regex::Regex;
 use std::collections::HashMap;
+use std::path::Path;
 use thiserror::Error;
 
 /// The real split pattern from Kimi K3's `tokenization_kimi.py`, with
@@ -66,6 +67,8 @@ pub enum KimiTokenizerError {
     Regex(#[from] fancy_regex::Error),
     #[error("failed to parse tokenizer_config.json: {0}")]
     TokenizerConfigJson(#[from] serde_json::Error),
+    #[error("{0}")]
+    ModelConfig(String),
 }
 
 /// Parses the real `added_tokens_decoder` block of Kimi K3's
@@ -89,6 +92,35 @@ pub fn parse_special_tokens(json_text: &str) -> Result<HashMap<String, u32>, Kim
         .into_iter()
         .filter_map(|(id_str, tok)| id_str.parse::<u32>().ok().map(|id| (tok.content, id)))
         .collect())
+}
+
+/// The ids a turn or the text ends at: those `special_tokens` names, and
+/// the `eos_token_id` of `dir`'s `config.json`, which the pin's converter
+/// writes over the tokenizer's `[EOS]` (`conversion/kimi_k3.py`,
+/// `set_vocab`). A `text_config` overrides the keys around it, as there.
+pub fn stop_tokens(
+    dir: &Path,
+    special_tokens: &HashMap<String, u32>,
+) -> Result<StopTokens, KimiTokenizerError> {
+    let named = special_tokens.iter().map(|(name, id)| (name.as_str(), *id));
+    let stops = StopTokens::from_special_tokens(named);
+    let path = dir.join("config.json");
+    if !path.exists() {
+        return Ok(stops);
+    }
+    let no = |why: String| KimiTokenizerError::ModelConfig(format!("{}: {why}", path.display()));
+    let text = std::fs::read_to_string(&path).map_err(|e| no(e.to_string()))?;
+    let config: serde_json::Value = serde_json::from_str(&text).map_err(|e| no(e.to_string()))?;
+    let nested = config
+        .get("text_config")
+        .and_then(|c| c.get("eos_token_id"));
+    match nested.or_else(|| config.get("eos_token_id")) {
+        None | Some(serde_json::Value::Null) => Ok(stops),
+        Some(eos) => match eos.as_u64().and_then(|id| u32::try_from(id).ok()) {
+            Some(id) => Ok(stops.with_id(Some(id as usize))),
+            None => Err(no(format!("`eos_token_id` is {eos}, not a token's id"))),
+        },
+    }
 }
 
 /// Parses a real `.tiktoken`-format vocab file: one `<base64-bytes>
@@ -302,6 +334,33 @@ mod tests {
         add(b"hell", &mut ranks, &mut next); // "hel"+"l" -> "hell" (uses "ll"? either path, lowest rank wins)
         add(b"hello", &mut ranks, &mut next); // "hell"+"o" -> "hello"
         ranks
+    }
+
+    #[test]
+    fn a_turn_ends_at_the_configs_eos_too() {
+        let dir = std::env::temp_dir().join(format!("frink_kimi_stops_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named: HashMap<String, u32> = [("[EOS]", 7), ("<|end_of_msg|>", 9)]
+            .map(|(n, id)| (n.to_string(), id))
+            .into();
+        let stops = |config: Option<&str>| {
+            let path = dir.join("config.json");
+            let _ = std::fs::remove_file(&path);
+            if let Some(config) = config {
+                std::fs::write(&path, config).unwrap();
+            }
+            stop_tokens(&dir, &named)
+        };
+        let plain = stops(None).unwrap();
+        assert!(plain.contains(7) && !plain.contains(9));
+        let one = stops(Some(r#"{"eos_token_id": 9}"#)).unwrap();
+        assert!(one.contains(7) && one.contains(9));
+        let nested = r#"{"eos_token_id": 3, "text_config": {"eos_token_id": 9}}"#;
+        let nested = stops(Some(nested)).unwrap();
+        assert!(nested.contains(9) && !nested.contains(3));
+        let err = stops(Some(r#"{"eos_token_id": "x"}"#)).unwrap_err();
+        assert!(err.to_string().contains("eos_token_id"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

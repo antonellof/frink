@@ -24,6 +24,14 @@ const INDEXER_TENSORS: [&str; 7] = [
     "indexer_compressor_ape.weight",
 ];
 
+/// What an `attn_gate` has a value for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GateWidth {
+    Head,
+    /// Every channel of a head's answer.
+    Channel,
+}
+
 /// The widths a header gives a layer's attention.
 #[derive(Debug, Clone)]
 pub struct AttnDims {
@@ -38,8 +46,10 @@ pub struct AttnDims {
     pub k_head: usize,
     /// `attention.value_length_mla`.
     pub v_head: usize,
-    /// Whether there is an `attn_k_norm` and an `attn_gate`.
-    pub normed_and_gated: bool,
+    /// Whether there is an `attn_k_norm`, on the rotated channels of a row.
+    pub tail_normed: bool,
+    /// The `attn_gate`, where there is one.
+    pub gate: Option<GateWidth>,
     /// Whether there is an `attn_ssmax`, and on a layer with an indexer an
     /// `indexer.ssmax` and an `indexer.q_norm`.
     pub ssmax: bool,
@@ -91,7 +101,8 @@ pub fn load_attn(
         kv_lora,
         k_head,
         v_head,
-        normed_and_gated,
+        tail_normed,
+        gate,
         ssmax,
         ref shape,
     } = *dims;
@@ -112,7 +123,7 @@ pub fn load_attn(
         Ok(RowMaker {
             kv_a: r.mat("attn_kv_a_mqa", &[d, kv_lora + tail])?,
             kv_a_norm: r.vec("attn_kv_a_norm", &[kv_lora])?.into(),
-            rope_norm: normed_and_gated
+            rope_norm: tail_normed
                 .then(|| r.vec("attn_k_norm", &[tail]))
                 .transpose()?
                 .map(Into::into),
@@ -138,9 +149,11 @@ pub fn load_attn(
         k_b: by_head("attn_k_b", [k_head - tail, kv_lora, nh])?,
         v_b: by_head("attn_v_b", [kv_lora, v_head, nh])?,
         wo: r.mat("attn_output", &[nh * v_head, d])?,
-        gate: normed_and_gated
-            .then(|| r.mat("attn_gate", &[d, nh]))
-            .transpose()?,
+        gate: match gate {
+            None => None,
+            Some(GateWidth::Head) => Some(r.mat("attn_gate", &[d, nh])?),
+            Some(GateWidth::Channel) => Some(r.mat("attn_gate", &[d, nh * v_head])?),
+        },
         indexer: index.map(|ix| load_indexer(&r, dims, ix)).transpose()?,
     })
 }

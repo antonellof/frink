@@ -318,13 +318,15 @@ mod bind;
 #[cfg(feature = "metal")]
 pub use dispatch::{
     metal_encode_stats, metal_encode_stats_reset, metal_waits, metal_waits_on_this_thread,
-    EncodeStats,
+    take_attention_ran, EncodeStats,
 };
 
 #[cfg(feature = "metal")]
 mod copy_cols;
 #[cfg(feature = "metal")]
 pub mod elem;
+#[cfg(feature = "metal")]
+pub mod glu;
 #[cfg(feature = "metal")]
 mod head_gain;
 #[cfg(feature = "metal")]
