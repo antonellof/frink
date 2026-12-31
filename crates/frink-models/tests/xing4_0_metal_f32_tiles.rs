@@ -11,10 +11,6 @@ use common::engine_golden::{aperiodic_prompt_of, cut, greedy, read_golden, worst
 use common::{argmax, pin_backend, Backend};
 use frink_models::{Engine, MlaDsaEngine};
 
-/// Under twice what the last bit of every F32 weight moves libllama by
-/// (1.1e-2 and 1.9e-2, as in `xing4_0_metal.rs`).
-const TOL: f32 = 2e-2;
-
 fn load(name: &str) -> MlaDsaEngine {
     pin_backend(Backend::Metal);
     frink_metal::tiles_as_f32();
@@ -23,11 +19,12 @@ fn load(name: &str) -> MlaDsaEngine {
     engine
 }
 
-/// libllama's tokens and logits, which it made in sevens.
+/// libllama's tokens and logits, which it made in sevens. The limits are
+/// `xing4_0_metal.rs`'s for the same goldens.
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_as_close_as_a_narrow_one() {
-    for name in ["xing4_0", "xing4_0_tied"] {
+    for (name, tol) in [("xing4_0", 2.2e-2), ("xing4_0_tied", 3.8e-2)] {
         let engine = load(name);
         let g = read_golden(&format!("{name}_metal_long"));
         for batches in [&[230][..], &[227, 3]] {
@@ -36,7 +33,7 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
             eprintln!("{name} in {batches:?}: worst |delta logit| {worst:e}");
             let tokens: Vec<usize> = rows.iter().map(|r| argmax(r)).collect();
             assert_eq!(tokens, g.tokens, "{name} in {batches:?}");
-            assert!(worst < TOL, "{name} in {batches:?}: {worst:e}");
+            assert!(worst < tol, "{name} in {batches:?}: {worst:e}");
         }
     }
 }
@@ -55,8 +52,8 @@ fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
         .map(|_| stream.by_ref().take(48).collect())
         .collect();
     for (name, tol) in [
-        ("xing4_0", TOL),
-        ("xing4_0_tied", TOL),
+        ("xing4_0", 2e-2),
+        ("xing4_0_tied", 2e-2),
         ("xing4_0_q8", 2e-2),
     ] {
         let engine = load(name);
