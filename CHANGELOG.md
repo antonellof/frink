@@ -19,6 +19,19 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- On Metal an F32, F16 or BF16 matrix in a layer that no fused stack takes multiplies on
+  the GPU in batches of 9 tokens or more, on half tiles (bfloat for BF16), as ggml-metal
+  does (#1181). Frink multiplied it on the host in f32. This moves the logits of a prompt
+  in 112 architectures whose files hold such matrices, and it was a silent wrong answer:
+  small Bloom, Clover MoE, GroveMoE, Nemotron, Spark 2.5 and T5 files gave other tokens
+  than llama.cpp's Metal. Quantized matrices ran on the GPU already. With Metal on, a
+  BF16 matrix no longer has its activations rounded to bf16 in short batches, which only
+  ggml's CPU does. Runs without Metal are unchanged.
+- `frink parity` names the assert or the load error of a reference that fails, where it
+  printed the last line of a backtrace (#1181).
+
 ## [0.96.0] - 2026-12-31
 
 ### Added
@@ -75,16 +88,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
-- On Metal an F32, F16 or BF16 matrix in a layer that no fused stack takes multiplies on
-  the GPU in batches of 9 tokens or more, on half tiles (bfloat for BF16), as ggml-metal
-  does (#1181). Frink multiplied it on the host in f32. This moves the logits of a prompt
-  in 112 architectures whose files hold such matrices, and it was a silent wrong answer:
-  small Bloom, Clover MoE, GroveMoE, Nemotron, Spark 2.5 and T5 files gave other tokens
-  than llama.cpp's Metal. Quantized matrices ran on the GPU already. With Metal on, a
-  BF16 matrix no longer has its activations rounded to bf16 in short batches, which only
-  ggml's CPU does. Runs without Metal are unchanged.
-- `frink parity` names the assert or the load error of a reference that fails, where it
-  printed the last line of a backtrace (#1181).
 - On Metal a batch of 4 tokens or more over BF16 matrices, and one of 32 or more over
   BF16, MXFP4 or NVFP4 experts, multiplies on bfloat tiles as ggml-metal does (#1160).
   Frink used half ones. On two small Kimi Linear files its logits are up to 3.2e-2 from
