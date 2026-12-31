@@ -278,7 +278,7 @@ and frink each keep others
 - Kimi Linear with `attn_qkv` (Q, K and V of a delta layer in one tensor), with
   `attn_kv_b` (older files, for a cache of whole keys and values) or with a query latent,
   which llama.cpp's loader takes and its graph never reads; a row that is not
-  `attention.key_length` wide.
+  `attention.key_length` wide; and layers all of one kind, on which llama.cpp aborts.
 - GLM-5.4 where llama.cpp calls the loop invalid (`glm-dsa.cpp:79-82`): a count
   other than 2, a range that is empty or has no layer after it, a window outside
   1 to the context length, more than 512 layers with those that run twice counted

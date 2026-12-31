@@ -17,7 +17,7 @@
 
 mod common;
 
-use common::engine_golden::{cut, greedy, read_golden, worst_rows, STEPS};
+use common::engine_golden::{cut, greedy_of, read_golden, worst_rows, STEPS};
 use common::{argmax, pin_backend, Backend};
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::{Engine, MlaDsaEngine};
@@ -33,7 +33,7 @@ fn load(name: &str) -> MlaDsaEngine {
 /// llama.cpp's tokens and, within `tol`, its logits.
 fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     let g = read_golden(golden);
-    let got = greedy(engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
+    let got = greedy_of(golden, engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
     let worst = worst_rows(&got, &g.logits);
     let what = format!("{golden} by {rows}");
     eprintln!("{what}: worst |delta logit| {worst:e}");

@@ -52,6 +52,12 @@ fn delta_layers(file: &impl TensorSource, n_layer: usize) -> Result<Vec<bool>, L
             "`{name}` holds {n}: a layer is delta attention (0) or caches one row a position (1)"
         )));
     }
+    if !(kv.contains(&0) && kv.contains(&1)) {
+        return Err(f.no(format!(
+            "`{name}` gives every layer the same kind: llama.cpp aborts on it, building the \
+             inputs of a history that no layer has"
+        )));
+    }
     Ok(kv.iter().map(|&n| n == 0).collect())
 }
 
@@ -130,6 +136,7 @@ mod tests {
     use super::*;
     use crate::loader::required::testing::Edited;
     use frink_gguf::GgufValue::{self, Array, Bool, String as Str, F32, U32};
+    use frink_gguf::{GgufError, MmapHandle, TensorInfo};
 
     fn fixture() -> ShardedGguf {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -202,5 +209,48 @@ mod tests {
         let four = Array([0, 0, 4, 0, 4].map(U32).to_vec());
         let err = refusal("attention.head_count_kv", four);
         assert!(err.contains("holds 4"), "{err}");
+        for all in [0, 1] {
+            let err = refusal("attention.head_count_kv", U32(all));
+            assert!(err.contains("the same kind"), "{err}");
+        }
+    }
+
+    /// The file, with one tensor more.
+    struct With<'a>(&'a ShardedGguf, &'a str);
+
+    impl TensorSource for With<'_> {
+        fn metadata(&self, key: &str) -> Option<&GgufValue> {
+            TensorSource::metadata(self.0, key)
+        }
+        fn find_tensor(&self, name: &str) -> Option<&TensorInfo> {
+            let name = if name == self.1 {
+                "output.weight"
+            } else {
+                name
+            };
+            TensorSource::find_tensor(self.0, name)
+        }
+        fn tensor_bytes(&self, name: &str) -> Result<&[u8], GgufError> {
+            TensorSource::tensor_bytes(self.0, name)
+        }
+        fn tensor_mapped_range(
+            &self,
+            name: &str,
+        ) -> Result<(std::sync::Arc<MmapHandle>, std::ops::Range<usize>), GgufError> {
+            TensorSource::tensor_mapped_range(self.0, name)
+        }
+    }
+
+    #[test]
+    fn a_layout_that_is_not_served_is_refused_by_its_tensor() {
+        for (name, why) in [
+            ("blk.1.attn_qkv.weight", "Q, K and V in one tensor"),
+            ("blk.2.attn_kv_b.weight", "older than the cache of latents"),
+            ("blk.4.attn_q_a_norm.weight", "the graph never reads"),
+        ] {
+            let err = read_hparams(&With(&fixture(), name)).expect_err(name);
+            let err = err.to_string();
+            assert!(err.contains(name) && err.contains(why), "{err}");
+        }
     }
 }
