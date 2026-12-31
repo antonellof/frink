@@ -6,7 +6,7 @@
 //!
 //! The kernel goes by the heads of one token (`ne11`): a key is one row
 //! and takes the matvec, and more than 16 query heads take the GEMM, whose
-//! rounding chooses other positions than the butterfly (#1164).
+//! rounding can choose other positions than the butterfly's (#1164).
 
 use std::sync::Mutex;
 
@@ -62,7 +62,30 @@ pub(crate) fn encode_index_rotation(
 
 #[cfg(test)]
 mod tests {
-    use super::matrix;
+    use super::{encode_index_rotation, matrix};
+    use crate::bind::testing::{buf, read, run};
+
+    /// `1 + 2^-12` is 1 in half, and the first channel is eight times it.
+    /// Only the GEMM rounds, which ggml-metal takes above 16 heads of one
+    /// token, however many tokens there are.
+    #[test]
+    #[ignore = "needs Metal"]
+    fn a_query_is_rounded_above_16_heads_of_one_token() {
+        let (x, dim) = (1.0 + 1.0 / 4096.0, 64);
+        for (heads, n, each) in [(1, 40, x), (10, 4, x), (16, 2, x), (20, 2, 1.0)] {
+            let mut got = Vec::new();
+            run(|enc, dev| {
+                let rows = heads * n * dim;
+                let (q, out) = (buf(dev, &vec![x; rows]), buf(dev, &vec![0.0; rows]));
+                encode_index_rotation(enc, dev, [&q, &out], dim, heads, n).unwrap();
+                got = vec![out];
+            });
+            let got = read(&got[0], heads * n * dim);
+            for row in got.chunks_exact(dim) {
+                assert_eq!(row[0], 8.0 * each, "{heads} heads, {n} tokens");
+            }
+        }
+    }
 
     /// Against the recursion `ggml_gen_hadamard` fills it by.
     #[test]

@@ -33,6 +33,8 @@
 //! this is the behavioural half, and it names each function so a
 //! regression says which one.
 
+mod common;
+
 use frink_core::cache::KvCache;
 use frink_core::par;
 use frink_models::config::ModelConfig;
@@ -44,6 +46,7 @@ use frink_models::decoder::Decoder;
 const FIXTURE: &str = "tests/fixtures/frink_real_test.gguf";
 
 fn load() -> Decoder {
+    common::pin_backend(common::Backend::Cpu);
     let file = frink_gguf::GgufFile::open(FIXTURE).expect("fixture opens");
     let config = ModelConfig::from_gguf(&file).expect("fixture config parses");
     Decoder::from_gguf(FIXTURE, config).expect("fixture loads")

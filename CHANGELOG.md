@@ -75,7 +75,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - GLM-5.2, DeepSeek V3.2, dots3-note and Mistral Large 4 on Metal rotate the index queries
   and keys by the matrix product llama.cpp uses there, whose rounding above 16 index heads
   chose other positions, and mix YaRN into the angle as ggml-metal does (#1164). On 29
-  small files at real widths, 13 were more than 1e-2 from llama.cpp's Metal, and 6 are now.
+  small files at real widths, 13 were more than 1e-2 from llama.cpp's Metal. 6 are now, all
+  of them files on which one last bit of the weights changes llama.cpp's own tokens.
 
 ## [0.94.0] - 2026-12-31
 
