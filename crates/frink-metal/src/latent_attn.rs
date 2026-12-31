@@ -884,6 +884,15 @@ impl LatentPass {
             b,
             HeadWeights::PerToken(At::of(weights)),
         )?;
+        let shape = crate::choice_trace::Shape {
+            stride: score_stride(finished),
+            n,
+            start,
+            block: b.block,
+            kept: b.kept,
+        };
+        let made = [slot::SCORES, to].map(|i| At::of(buf(i)));
+        crate::choice_trace::note(encoder, dev, made, shape)?;
         Ok(true)
     }
 }

@@ -226,11 +226,11 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "hy_v4_flash",
-        "`hy_v4`'s independent hyper-connections (src/models/hy-v4-flash.cpp:543-626, \
-         residual streams that are never mixed with each other) plus a gated MLA with sinks (`:813-912`), a pooled \
-         lightning indexer (`:715-811`), a latent MoE (`:914-955`) and `deepseek41`'s \
-         Engram n-gram memory with norms and biases of its own (`:337-391,508-563`). \
-         `crate::mla_dsa` has none of these but the gate and the latent MoE",
+        "Hy4's streams, gates and sinks run here (`crate::mla_dsa`, `hy_v4`), and so do a \
+         sliding window and a latent MoE. Missing: an indexer over pooled positions with \
+         projections and a norm of its own (src/models/hy-v4-flash.cpp:766-862), a norm after \
+         each sublayer (`:959,1099`), and the Engram n-gram memory some files carry \
+         (`:348-391,508-563`)",
     ),
     ArchProfile::dedicated(
         "kimi-k31",

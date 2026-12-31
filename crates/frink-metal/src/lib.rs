@@ -26,6 +26,8 @@ pub mod hadamard;
 /// The blocks of positions a sparse attention keeps, scored and chosen.
 #[cfg(feature = "metal")]
 mod block_index;
+#[cfg(feature = "metal")]
+mod choice_trace;
 
 /// A block's key, pooled from its positions' rows.
 #[cfg(feature = "metal")]
@@ -300,6 +302,9 @@ pub mod mla_dsa;
 #[cfg(feature = "metal")]
 pub mod deepseek4;
 
+#[cfg(feature = "metal")]
+#[doc(hidden)]
+pub use choice_trace::{traced, Choice};
 #[cfg(feature = "metal")]
 #[doc(hidden)]
 pub use gpu::f32_tiles::tiles_as_f32;
