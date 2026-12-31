@@ -307,10 +307,10 @@ resident, and a run with it set says so.
 | `kimi_k31_shared`, 6 and 230 tokens | f16, flash attention | 7.7e-3, 2.2e-3 | 5.5e-3, 5.6e-3 |
 | `kimi_k31` and `_shared`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 4.2e-3, 4.9e-3 |
 | `kimi_k31_mxfp4`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 1.9e-2 |
-| `bailingmoe3`, 6 and 230 tokens | f32, no flash attention | 9.3e-5, 1.1e-4 | |
-| `bailingmoe3_open`, 6 and 230 tokens | f32, no flash attention | 2.7e-5, 6.2e-5 | |
-| `bailingmoe3`, 6 and 230 tokens | f16, flash attention | 5.0e-3, 5.9e-3 | 4.2e-3, 1.7e-3 |
-| `bailingmoe3_open`, 6 and 230 tokens on the CPU, 6 and 30 on Metal | f16, flash attention | 1.2e-3, 6.8e-4 | 4.7e-4, 6.7e-3 |
+| `bailingmoe3`, 6 and 230 tokens | f32, no flash attention | 9.9e-5, 1.1e-4 | |
+| `bailingmoe3_open`, 6 and 230 tokens | f32, no flash attention | 5.5e-5, 8.7e-5 | |
+| `bailingmoe3`, 6 and 230 tokens | f16, flash attention | 2.0e-4, 5.8e-3 | 4.2e-3, 1.7e-3 |
+| `bailingmoe3_open`, 6 and 230 tokens on the CPU, 6 and 30 on Metal | f16, flash attention | 2.6e-4, 1.0e-3 | 4.7e-4, 6.7e-3 |
 | `bailingmoe3`, 20 tokens in one batch | f16, flash attention | | 2.0e-2 with tensor units, 1.4e-2 without |
 | `bailingmoe3` and `_open`, 230 and 30 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.7e-3, 6.9e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 7.8e-3 |
