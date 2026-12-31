@@ -95,13 +95,15 @@ there are two is a temporary exception to
 [ADR 0004](../adr/0004-one-path-per-layer.md), open in
 [#1159](https://github.com/antonellof/frink/issues/1159).
 
-**Gap: a prompt batch of a BF16 or MXFP4 matrix on a GPU without tensor units.**
-ggml-metal's GEMM rounds both sides of these kinds to bfloat, and frink's to half, for
-every model. On `kimi_k3_mxfp4_tiny`, 230 tokens in one batch, frink with the tensor units
-off gives other tokens than libllama with them off; with them on, on both sides, the
-tokens are the same and the worst logit is 1.0e-1 off, where libllama's own last bits
-move it by up to 2.7e-1. The F32 file agrees either way. Batches of up to 8 tokens take
-no GEMM.
+**Gap: a prompt batch of BF16 matrices or MXFP4 experts on a GPU without tensor units**
+([#1160](https://github.com/antonellof/frink/issues/1160)). There ggml-metal's GEMM of a
+BF16 matrix (`kernel_mul_mm_bf16_f32`) and of MXFP4 experts (`kernel_mul_mm_id_mxfp4_f32`)
+rounds both sides to bfloat, and frink's shared GEMM to half. For a plain MXFP4 matrix
+ggml-metal uses half too, unless the graph asks for another precision. On
+`kimi_k3_mxfp4_tiny`, 230 tokens in one batch, frink with the tensor units off gives other
+tokens than libllama with them off; with them on, on both sides, the tokens are the same
+and the worst logit is 1.0e-1 off, where libllama's own last bits move it by up to 2.7e-1.
+The F32 file agrees either way. Batches of up to 8 tokens take no GEMM.
 
 ## Layers that run twice
 

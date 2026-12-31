@@ -10,9 +10,9 @@
 //! Up to 8 rows every product is f32 on both sides. A wider batch takes the
 //! GEMM, which rounds both operands to half, on tensor units otherwise than
 //! without them, so the whole prompt in one batch has a golden of each. The
-//! file with the converter's types has none: ggml-metal's GEMM rounds BF16
-//! and MXFP4 to bfloat and this one to half
-//! (`docs/plans/mla-dsa.md`, "Kimi K3").
+//! file with the converter's types has none: without tensor units
+//! ggml-metal rounds BF16 matrices and MXFP4 experts to bfloat there, and
+//! frink to half (#1160).
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
