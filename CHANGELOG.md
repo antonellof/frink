@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-31
+
 ### Added
 
 - GLM-5.4 (`glm-loop`) runs, on the CPU and whole on Metal, with its range of layers
