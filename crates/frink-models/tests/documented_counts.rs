@@ -13,7 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
-use frink_models::{architecture_catalog, select_engine_kind, SelectedEngineKind};
+use frink_models::{
+    architecture_catalog, ensure_generic_decoder, select_engine_kind, EngineSelectError,
+    SelectedEngineKind,
+};
 
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR is `<root>/crates/frink-models`.
@@ -148,7 +151,18 @@ fn runs_on_its_own_engine(kind: SelectedEngineKind) -> bool {
 /// `/v1/embeddings` are not text generation and not in it.
 #[test]
 fn the_docs_state_the_count_of_architectures_with_an_engine_of_their_own() {
-    let own = |arch: &&str| select_engine_kind(arch).is_ok_and(runs_on_its_own_engine);
+    let own = |arch: &&str| {
+        let flagged = select_engine_kind(arch).is_ok_and(runs_on_its_own_engine);
+        // The generic loader sends each of them to its engine by name, so a
+        // kind that got an engine and kept its `false` above shows here.
+        let sent = matches!(ensure_generic_decoder(arch),
+            Err(EngineSelectError::DedicatedUnavailable(_, to)) if to.contains("ServedEngine::"));
+        assert_eq!(
+            flagged, sent,
+            "{arch}: `runs_on_its_own_engine` and its loader"
+        );
+        flagged
+    };
     let names = architecture_catalog().iter().map(|p| p.gguf_name);
     let held: Vec<_> = names.filter(own).collect();
     let claims = claimed_counts(
