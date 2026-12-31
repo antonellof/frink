@@ -149,7 +149,7 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         "mistral_large4_tiny",
         "glm_loop_tiny",
         "kimi_linear_tiny",
-        "kimi_k3_mxfp4_tiny",
+        "kimi_k3_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }
