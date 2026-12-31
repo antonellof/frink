@@ -1157,7 +1157,21 @@ caught.
     | small | off | 5.08e-2 | 1.02e-1 | 5.22e-2 |
     | large | off | 6.29e-2 | 1.26e-1 | 4.98e-2 |
 
-    Sabotaged: half tiles go past the limit without tensor units (0.28 on
+    `a_qwen25vl_tower_on_metal_is_libmtmds_own_metal` holds the Qwen2.5-VL
+    tower the same way (`--qwen25vl --head64`, 64 seeds, #1199):
+
+    | image | tensor units | libmtmd's last bits | limit | Frink |
+    |---|---|---|---|---|
+    | wide | on | 8.53e-2 | 1.71e-1 | 2.03e-2 |
+    | grid | on | 4.81e-2 | 9.62e-2 | 1.49e-2 |
+    | wide | off | 1.39e-1 | 2.77e-1 | 7.0e-3 |
+    | grid | off | 7.08e-2 | 1.42e-1 | 1.30e-2 |
+
+    With tensor units it stands in for the 0.12 of step 6b on the tower with
+    heads of 16: libmtmd's Metal is 0.13 from its own CPU there, and
+    computes that tower's attention on the CPU.
+
+    Sabotaged, the BF16 tower: half tiles go past the limit without tensor units (0.28 on
     the large image) and change nothing with them, since a BF16 weight is
     exact in half and the activation is read in place; there
     `frink-metal`'s `a_bf16_matrix_is_staged_as_bfloat` sees them. The

@@ -483,6 +483,7 @@ plamo_tiny                               match                        make_plamo
 plm_decoy_output_tiny                    both-fail                    make_plm_fixture.py OUT --decoy-output  # refusal evidence
 plm_tiny                                 match                        make_plm_fixture.py OUT
 qwen25o_mmproj_refused_tiny              both-fail                    make_qwen2vl_mmproj_fixture.py OUT --projector qwen2.5o  # an mmproj, not a text model (libllama cannot load `clip`); frink's refusal of the projector is tests/mmproj_qwen2vl_graphs.rs
+qwen25vl_mmproj_head64_tiny              both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen25vl --head64  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen25vl_mmproj_tiny                     both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen25vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_bf16_head64_tiny          both-fail                    make_qwen2vl_mmproj_fixture.py OUT --bf16 --head64  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_bf16_tiny                 both-fail                    make_qwen2vl_mmproj_fixture.py OUT --bf16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

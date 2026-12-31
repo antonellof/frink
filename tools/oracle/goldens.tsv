@@ -571,6 +571,10 @@ fixtures/mtmd_metal/qwen2vl_bf16_head64_small.txt metal MTMD_EMBD_GPU=1 mtmd $F/
 fixtures/mtmd_metal/qwen2vl_bf16_head64_small_simd.txt metal MTMD_EMBD_GPU=1 GGML_METAL_TENSOR_DISABLE=1 mtmd $F/qwen2vl_mmproj_bf16_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/small.ppm
 fixtures/mtmd_metal/qwen2vl_bf16_head64_large.txt metal MTMD_EMBD_GPU=1 mtmd $F/qwen2vl_mmproj_bf16_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/large.ppm
 fixtures/mtmd_metal/qwen2vl_bf16_head64_large_simd.txt metal MTMD_EMBD_GPU=1 GGML_METAL_TENSOR_DISABLE=1 mtmd $F/qwen2vl_mmproj_bf16_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/large.ppm
+fixtures/mtmd_metal/qwen25vl_head64_wide.txt metal MTMD_EMBD_GPU=1 mtmd $F/qwen25vl_mmproj_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/wide.ppm
+fixtures/mtmd_metal/qwen25vl_head64_wide_simd.txt metal MTMD_EMBD_GPU=1 GGML_METAL_TENSOR_DISABLE=1 mtmd $F/qwen25vl_mmproj_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/wide.ppm
+fixtures/mtmd_metal/qwen25vl_head64_grid.txt metal MTMD_EMBD_GPU=1 mtmd $F/qwen25vl_mmproj_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/grid.ppm
+fixtures/mtmd_metal/qwen25vl_head64_grid_simd.txt metal MTMD_EMBD_GPU=1 GGML_METAL_TENSOR_DISABLE=1 mtmd $F/qwen25vl_mmproj_head64_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/grid.ppm
 common/mmproj_qwen2vl_goldens.rs:QWEN25VL_WIDE_GOLDEN mtmd $F/qwen25vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/wide.ppm
 common/mmproj_qwen2vl_goldens.rs:QWEN25VL_GRID_GOLDEN mtmd $F/qwen25vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/grid.ppm
 common/mmproj_qwen3vl_goldens.rs:QWEN3VL_SMALL_GOLDEN mtmd $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/small.ppm
