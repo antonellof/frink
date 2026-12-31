@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-31
+
 ### Added
 
 - Kimi Linear (`kimi-linear`) runs, on the CPU and whole on Metal: Kimi's delta attention
