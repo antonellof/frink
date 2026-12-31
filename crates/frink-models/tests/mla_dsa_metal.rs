@@ -76,14 +76,14 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     }
 }
 
-/// Attention and indexer on the GPU in both engines. The index queries are
-/// rotated by ggml-metal's GEMM, whose rounding decides here: by a butterfly
-/// the logits are 2.8 off (#1164).
+/// Attention and indexer on the GPU in both engines, at 20 index heads. The
+/// prompt is one whose choices rounding does not turn; which kernel rotates
+/// the queries is `frink_metal::index_rotation`'s own test (#1164).
 #[test]
 #[ignore = "needs Metal"]
 fn wide_heads_are_ggml_metals() {
-    // Measured at 2.1e-3 in sevens; libllama's own ones and sevens are
-    // 2.4e-3 apart.
+    // Measured at 2.4e-3 in sevens; a last bit of the weights moves
+    // libllama's answer by 3.7e-3.
     const WIDE_TOL: f32 = 5e-3;
     let _alone = alone();
     let engine = load("mistral_large4_wide");

@@ -16,7 +16,7 @@
 mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
-use common::deepseek4::{greedy, long_prompt, read_golden, worst_rows, STEPS};
+use common::deepseek4::{greedy, metal_tol, read_golden, worst_rows, STEPS};
 use common::engine_golden::{aperiodic_prompt, aperiodic_prompt_of, cut, greedy_of};
 use common::{argmax, pin_backend, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
@@ -76,10 +76,11 @@ fn every_layout_is_llama_cpps_on_metal() {
     for name in LAYOUTS {
         let engine = load(name);
         check(&engine, &format!("{name}_metal"), &[6], 1e-2);
-        for (prompt, kind) in [(long_prompt(), "long"), (aperiodic_prompt(), "aperiodic")] {
+        for kind in ["long", "aperiodic"] {
+            let golden = format!("{name}_metal_{kind}");
+            let prompt = read_golden(&golden).prompt;
             for rows in [1, 3, 7, 8] {
-                let batches = cut(&prompt, rows);
-                check(&engine, &format!("{name}_metal_{kind}"), &batches, 1e-2);
+                check(&engine, &golden, &cut(&prompt, rows), metal_tol(&golden));
             }
         }
     }
@@ -87,7 +88,7 @@ fn every_layout_is_llama_cpps_on_metal() {
 
 /// The f32 file's goldens from the CPU and its f32 cache, which CI's oracle
 /// regenerates. An f16 cache alone moves libllama's own CPU answer by up to
-/// 2.0e-2. Only the short prompt: to `long` libllama's CPU and its Metal,
+/// 2.0e-2. Only the short prompt: to `deepseek4_long` libllama's CPU and Metal,
 /// whose attention rounds the query to half, are 1.6 apart.
 #[test]
 #[ignore = "needs Metal"]
