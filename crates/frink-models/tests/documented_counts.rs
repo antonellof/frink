@@ -13,6 +13,11 @@
 
 use std::path::{Path, PathBuf};
 
+use frink_models::{
+    architecture_catalog, ensure_generic_decoder, select_engine_kind, EngineSelectError,
+    SelectedEngineKind,
+};
+
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR is `<root>/crates/frink-models`.
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,15 +53,14 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading {}: {e}", p.display()))
 }
 
-/// Every "<n> architectures run with" claim, with its file and line so
-/// a failure says where to edit.
+/// Every "<n> `phrase`" claim, with its file and line so a failure says
+/// where to edit.
 ///
 /// The number is the one IMMEDIATELY before the phrase, not the last
-/// one on the line: `CLAUDE.md`'s sentence continues ", 4 more have
-/// dedicated engines", and a scan that took the last number on the
-/// line read that 4 as the audited count.
-fn claimed_counts(doc_name: &str, text: &str) -> Vec<(String, usize, usize)> {
-    const PHRASE: &str = "architectures run with";
+/// one on the line: `CLAUDE.md`'s sentence goes on to count the
+/// architectures with dedicated engines, and a scan that took the last
+/// number on the line read that as the audited count.
+fn claimed_counts(doc_name: &str, text: &str, phrase: &str) -> Vec<(String, usize, usize)> {
     // Whitespace-normalised, because markdown wraps: README carries
     // "47 architectures run\n  with a logit comparison", and matching
     // the raw text found nothing there while reporting success. A
@@ -79,7 +83,7 @@ fn claimed_counts(doc_name: &str, text: &str) -> Vec<(String, usize, usize)> {
     };
     let text = flat.as_str();
     let mut out = Vec::new();
-    for (i, _) in text.match_indices(PHRASE) {
+    for (i, _) in text.match_indices(phrase) {
         let before = &text[..i];
         // Walk back over the separator between the number and the noun
         // (a space, a newline, and markdown bold markers).
@@ -106,7 +110,7 @@ fn the_docs_state_the_audited_architecture_count_the_catalog_holds() {
     let actual = frink_models::capability::AUDITED_GENERIC_GQA.len();
     let mut claims = Vec::new();
     for doc in ["README.md", "CLAUDE.md"] {
-        claims.extend(claimed_counts(doc, &read(doc)));
+        claims.extend(claimed_counts(doc, &read(doc), "architectures run with"));
     }
     assert!(
         !claims.is_empty(),
@@ -118,6 +122,61 @@ fn the_docs_state_the_audited_architecture_count_the_catalog_holds() {
             *claimed, actual,
             "{doc} (about word {line}) says {claimed} audited \
              architectures, capability::AUDITED_GENERIC_GQA holds {actual}"
+        );
+    }
+}
+
+/// Whether a file of this kind runs on an engine of its own, which is what
+/// "dedicated engine" means in the count below. A new kind has to be placed
+/// here to compile.
+fn runs_on_its_own_engine(kind: SelectedEngineKind) -> bool {
+    use SelectedEngineKind as K;
+    match kind {
+        K::Mla | K::Gemma4 | K::Inkling2 | K::Deepseek4 => true,
+        K::Nemochonk | K::Qwen4exp | K::Glm5Next | K::MlaDsa => true,
+        K::EncoderDecoder => true,
+        // The audited count's.
+        K::GenericDecoder => false,
+        // Kimi's loader reads safetensors, and nothing has run end to end;
+        // the other rows of this kind are refused by name.
+        K::DedicatedStack => false,
+        // No engine yet.
+        K::RecurrentHybrid => false,
+    }
+}
+
+/// The second number of the same sentence was typed by hand and pinned by
+/// nothing: two branches each wrote 9, git merged them without a conflict,
+/// and the engine table held neither. It counts ARCHITECTURES, as the first
+/// does, so an engine that runs four counts four times. The encoders behind
+/// `/v1/embeddings` are not text generation and not in it.
+#[test]
+fn the_docs_state_the_count_of_architectures_with_an_engine_of_their_own() {
+    let own = |arch: &&str| {
+        let flagged = select_engine_kind(arch).is_ok_and(runs_on_its_own_engine);
+        // The generic loader sends each of them to its engine by name, so a
+        // kind that got an engine and kept its `false` above shows here.
+        let sent = matches!(ensure_generic_decoder(arch),
+            Err(EngineSelectError::DedicatedUnavailable(_, to)) if to.contains("ServedEngine::"));
+        assert_eq!(
+            flagged, sent,
+            "{arch}: `runs_on_its_own_engine` and its loader"
+        );
+        flagged
+    };
+    let names = architecture_catalog().iter().map(|p| p.gguf_name);
+    let held: Vec<_> = names.filter(own).collect();
+    let claims = claimed_counts(
+        "CLAUDE.md",
+        &read("CLAUDE.md"),
+        "more have dedicated engines",
+    );
+    assert!(!claims.is_empty(), "CLAUDE.md no longer states the count");
+    for (doc, word, claimed) in claims {
+        assert_eq!(
+            claimed,
+            held.len(),
+            "{doc} (about word {word}) says {claimed}; the engine table has {held:?}"
         );
     }
 }

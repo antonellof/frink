@@ -12,6 +12,7 @@ use frink_core::weight_matrix::WeightMatrix;
 
 use super::index::{IndexKeys, Indexer};
 use super::HeadRope;
+use crate::gdn::sigmoid;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::inkling2::graph::f32_mul_mat;
 use crate::pooled_index::mask;
@@ -26,6 +27,9 @@ pub struct LatentShape {
     pub rms_eps: f32,
     /// The last channels of a query head and of a row.
     pub rope: Option<HeadRope>,
+    /// The positions a token reads, its own among them, where a window
+    /// chooses them and not an indexer (`LLAMA_SWA_TYPE_STANDARD`).
+    pub window: Option<usize>,
 }
 
 /// One layer's tensors.
@@ -43,6 +47,12 @@ pub struct LatentAttn {
     /// `attn_v_b`, a matrix a head from a latent to its value.
     pub v_b: Vec<WeightMatrix>,
     pub wo: WeightMatrix,
+    /// `attn_k_norm`: an RMS norm of a row's last channels before they are
+    /// rotated.
+    pub rope_norm: Option<Arc<[f32]>>,
+    /// `attn_gate`: a sigmoid a head, of the layer's input, on what the
+    /// head answers.
+    pub gate: Option<WeightMatrix>,
     /// `None` reads what the last layer with one kept.
     pub indexer: Option<Indexer>,
 }
@@ -130,6 +140,7 @@ impl LatentAttn {
             (&self.kv_a, "attn_kv_a_mqa"),
             (&self.wo, "attn_output"),
         ];
+        m.extend(self.gate.iter().map(|w| (w, "attn_gate")));
         m.extend(self.k_b.iter().map(|w| (w, "attn_k_b")));
         m.extend(self.v_b.iter().map(|w| (w, "attn_v_b")));
         m.extend(self.indexer.iter().flat_map(Indexer::matrices));
@@ -182,7 +193,8 @@ impl LatentAttn {
     }
 
     /// `kept` holds the positions each token of the batch reads: written
-    /// here by a layer with an indexer, read by one without.
+    /// here by a layer with an indexer, read by one without, and left alone
+    /// by one with a window.
     pub fn forward(
         &self,
         cache: &mut LayerCache,
@@ -193,6 +205,7 @@ impl LatentAttn {
             kq_scale,
             rms_eps,
             ref rope,
+            window,
             ..
         } = self.shape;
         let qr: Vec<f32> = mul_mat(&self.q_a, x, n)
@@ -210,6 +223,9 @@ impl LatentAttn {
         {
             let (latent, turned) = row.split_at_mut(of.value);
             latent.copy_from_slice(&rms_norm(latent, &self.kv_a_norm, rms_eps));
+            if let Some(gamma) = &self.rope_norm {
+                turned.copy_from_slice(&rms_norm(turned, gamma, rms_eps));
+            }
             if let Some(rope) = rope {
                 rope.turn(turned, start + i);
             }
@@ -223,11 +239,26 @@ impl LatentAttn {
             Some(_) => graph,
         };
         let score = Score::scaled(kq_scale, None);
+        let in_window = window.map(|w| {
+            let tokens = start..start + n;
+            tokens
+                .map(|p| ((p + 1).saturating_sub(w)..=p).collect())
+                .collect::<Vec<_>>()
+        });
+        let kept = in_window.as_ref().unwrap_or(kept);
         let out = attend(&q, &cache.latent, of, score, kept, start, read_with);
         // Flash attention leaves the heads of a token together, the plain
         // graph the tokens of a head.
         let packed = graph != AttnGraph::Flash;
-        mul_mat(&self.wo, &by_head(&self.v_b, &out, n, packed), n)
+        let mut v = by_head(&self.v_b, &out, n, packed);
+        if let Some(gate) = &self.gate {
+            let heads = v.chunks_exact_mut(self.v_b[0].rows());
+            for (head, g) in heads.zip(mul_mat(gate, x, n)) {
+                let open = sigmoid(g);
+                head.iter_mut().for_each(|v| *v *= open);
+            }
+        }
+        mul_mat(&self.wo, &v, n)
     }
 }
 

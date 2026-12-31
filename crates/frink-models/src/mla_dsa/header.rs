@@ -8,12 +8,12 @@ use super::attn::LatentShape;
 use super::engine::{Header, MlaDsaHparams};
 use super::load::{AttnDims, IndexDims};
 use super::{HeadRope, Pairing};
-use crate::layer_shapes::read_u64_per_layer;
+use crate::layer_shapes::{read_u64_per_layer, read_u64_trunk_layers};
 use crate::loader::required::{refuse, req_f32, req_u64};
 use crate::loader::LoadError;
 use crate::mla_yarn::{kq_scale, resolve_mla_yarn, YarnLogMul};
 use crate::models::deepseek4::moe::Routing;
-use crate::mtp_blocks::trunk_layers;
+use crate::mtp_blocks::{trunk_layers, TrunkLayers};
 
 /// What an architecture's header says that another's does not.
 #[derive(Debug, Clone, Copy)]
@@ -33,13 +33,42 @@ pub struct Family {
     pub yarn: Result<YarnLogMul, &'static str>,
     /// Whether `expert_gating_func` may be left out, for a sigmoid.
     pub gating_optional: bool,
+    /// Whether a router may have no `exp_probs_b`.
+    pub bias_optional: bool,
 }
 
-/// What a file says of its layers before which of them have an indexer is
-/// known.
+/// What a file says of its layers before what sets them apart is known.
 pub struct Trunk {
     pub n_layer: usize,
     pub n_ctx_train: u64,
+    /// `attention.head_count`, layer by layer.
+    pub heads: Vec<usize>,
+    /// The attention of a layer that reads the whole history, with the
+    /// first layer's heads.
+    pub attn: AttnDims,
+}
+
+/// What sets the layers apart, one entry a layer.
+pub struct Layers {
+    pub attn: Vec<AttnDims>,
+    pub own_indexer: Vec<bool>,
+}
+
+impl Layers {
+    /// One attention, and an indexer where `own_indexer` says.
+    pub fn alike(of: Family, trunk: &Trunk, own_indexer: Vec<bool>) -> Result<Self, LoadError> {
+        if trunk.heads.iter().any(|&h| h != trunk.heads[0]) {
+            let name = of.key("attention.head_count");
+            return Err(of.no(format!(
+                "`{name}` differs between layers, and {} gives every layer the first one's",
+                of.source
+            )));
+        }
+        Ok(Self {
+            attn: vec![trunk.attn.clone(); trunk.n_layer],
+            own_indexer,
+        })
+    }
 }
 
 impl Family {
@@ -52,7 +81,7 @@ impl Family {
     }
 
     /// A required count that must not be 0.
-    fn count(&self, file: &impl TensorSource, name: &str) -> Result<usize, LoadError> {
+    pub fn count(&self, file: &impl TensorSource, name: &str) -> Result<usize, LoadError> {
         match req_u64(file, &self.key(name))? {
             0 => Err(self.no(format!("`{name}` is 0"))),
             v => Ok(v as usize),
@@ -78,14 +107,42 @@ impl Family {
         }
     }
 
+    /// `attention.head_count` of the trunk's layers, none of them 0.
+    fn heads(
+        &self,
+        file: &impl TensorSource,
+        trunk: &TrunkLayers,
+    ) -> Result<Vec<usize>, LoadError> {
+        let name = self.key("attention.head_count");
+        let heads = read_u64_trunk_layers(file, &name, trunk)?;
+        let heads = heads.ok_or_else(|| LoadError::MissingHparam(name.clone()))?;
+        match heads.is_empty() || heads.contains(&0) {
+            true => Err(self.no(format!("`{name}` is 0"))),
+            false => Ok(heads.into_iter().map(|h| h as usize).collect()),
+        }
+    }
+
+    /// That a head `k_head` wide, as `name` says, has channels beside the
+    /// `n_rot` rotated ones.
+    pub fn check_head(&self, name: &str, k_head: usize, n_rot: usize) -> Result<(), LoadError> {
+        if n_rot < k_head {
+            return Ok(());
+        }
+        Err(self.no(format!(
+            "`{name}` ({k_head}) must exceed the rope width ({n_rot}): the rest of a head is \
+             what `attn_k_b` reads ({})",
+            self.source
+        )))
+    }
+
     /// The attention's widths and its rotation.
     fn attention(
         &self,
         file: &impl TensorSource,
         n_embd: usize,
+        n_head: usize,
         rms_eps: f32,
     ) -> Result<AttnDims, LoadError> {
-        let n_head = self.count(file, "attention.head_count")?;
         // `is_mla()` is both keys, not 0. The plain `key_length` and
         // `value_length` are the cached row's widths, never a head's.
         let mla = |name: &str| file.metadata_u64(&self.key(name)).unwrap_or(0) as usize;
@@ -104,13 +161,7 @@ impl Family {
             .metadata_u64(&self.key("rope.dimension_count"))
             .or_else(|| file.metadata_u64(&self.key("attention.key_length")))
             .unwrap_or((n_embd / n_head) as u64) as usize;
-        if n_rot >= k_head {
-            return Err(self.no(format!(
-                "`attention.key_length_mla` ({k_head}) must exceed the rope width ({n_rot}): the \
-                 rest of a head is what `attn_k_b` reads ({})",
-                self.source
-            )));
-        }
+        self.check_head("attention.key_length_mla", k_head, n_rot)?;
         if n_rot == 0 || !n_rot.is_multiple_of(2) {
             return Err(self.no(format!(
                 "`rope.dimension_count` = {n_rot}: a rotation turns pairs of channels"
@@ -131,21 +182,23 @@ impl Family {
             kv_lora: self.count(file, "attention.kv_lora_rank")?,
             k_head,
             v_head,
+            normed_and_gated: false,
             shape: LatentShape {
                 n_head,
                 kq_scale: kq_scale(yarn.as_ref(), k_head),
                 rms_eps,
                 rope: Some(HeadRope::new(n_rot, theta, Pairing::Norm, yarn)),
+                window: None,
             },
         })
     }
 
     /// `load_arch_hparams` after the common loader's reads of the keys
-    /// these graphs use. `own_indexers` says which layers have one.
+    /// these graphs use. `layers` says what sets the layers apart.
     pub fn read(
         &self,
         file: &impl TensorSource,
-        own_indexers: impl FnOnce(&Trunk) -> Result<Vec<bool>, LoadError>,
+        layers: impl FnOnce(&Trunk) -> Result<Layers, LoadError>,
     ) -> Result<Header, LoadError> {
         let (arch, key) = (self.arch, |name: &str| self.key(name));
         let n_all = req_u64(file, &key("block_count"))? as usize;
@@ -185,7 +238,8 @@ impl Family {
                 experts.n_group_used as usize,
             ),
         };
-        let attn = self.attention(file, n_embd, rms_eps)?;
+        let heads = self.heads(file, &trunk)?;
+        let attn = self.attention(file, n_embd, heads[0], rms_eps)?;
         let rope = attn.shape.rope.as_ref();
         let index = IndexDims {
             heads: self.count(file, "attention.indexer.head_count")?,
@@ -206,9 +260,11 @@ impl Family {
         if let Some(why) = index.unrotatable() {
             return Err(self.no(why));
         }
-        let own_indexer = own_indexers(&Trunk {
+        let Layers { attn, own_indexer } = layers(&Trunk {
             n_layer,
             n_ctx_train,
+            heads,
+            attn,
         })?;
         Ok(Header {
             hp: MlaDsaHparams {
@@ -232,6 +288,7 @@ impl Family {
             n_ff_exp,
             n_expert_shared,
             routing,
+            bias_optional: self.bias_optional,
         })
     }
 }
