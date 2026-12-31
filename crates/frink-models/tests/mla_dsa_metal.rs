@@ -52,6 +52,17 @@ fn check(engine: &MlaDsaEngine, golden: &str, batches: &[usize], tol: f32) {
 
 const TOL: f32 = 1e-3;
 
+/// [`TOL`], but no closer than twice what one last bit of the weights moves
+/// libllama's own answer (`tools/oracle/prompt_margin.py`): 3.4e-3 on this
+/// golden. Frink is 6.2e-4 from it on an M5 Max and 3.4e-3 on GitHub's
+/// virtual M1.
+fn tol_of(golden: &str) -> f32 {
+    match golden {
+        "glm_loop_metal_long" => 6.8e-3,
+        _ => TOL,
+    }
+}
+
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
@@ -71,7 +82,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         let golden = format!("{name}_metal_long");
         let long = read_golden(&golden).prompt;
         for rows in [1, 7, 8] {
-            check(&engine, &golden, &cut(&long, rows), TOL);
+            check(&engine, &golden, &cut(&long, rows), tol_of(&golden));
         }
     }
 }
