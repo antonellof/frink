@@ -176,21 +176,28 @@ changed here. The rest appears in layer 0's attention, which is the GPU's here a
 CPU's in libllama; it was not traced to one operation. The 1.2e-4 between libllama's
 two builds has no attention on two devices in it and is no measure for this.
 
-**Known gap: at the widths real files have, frink's Metal chooses other positions
-than ggml-metal** (#1164). The attention's and the indexer's query are rounded to half as
-ggml-metal's are (#1157), and that is not all of it. Measured on files made for it (rows
-of 96 with values of 64, index keys of 128, 230 tokens and 32 steps, all of it on the GPU
-in both engines), counting a file when some step is more than 1e-2 off:
+**Known gap: at the widths real files have, frink's Metal is not shown to choose the
+positions ggml-metal does** (#1164). The attention's and the indexer's query are rounded
+to half as ggml-metal's are (#1157). Measured on 28 files made for it (rows of 96 with
+values of 64, index keys of 128, 4 positions kept, 230 tokens and 32 steps, all of it on
+the GPU in both engines), counting a file when some step is more than 1e-2 off:
 
-| Pair, 4 positions kept | Files |
+| Pair | Files |
 |---|---|
 | libllama's Metal in ones and in sevens | 6 of 28 |
-| frink's Metal and libllama's, before the indexer rounded its query | 21 of 28 |
+| libllama's Metal in twenties and in sevens | 28 of 28 |
+| frink's Metal and libllama's, both in sevens, before the indexer rounded its query | 21 of 28 |
 | the same now | 16 of 28 |
 
+So one choice changes much in these files, and they cannot say how far frink is off.
+One deviation is known: frink folds YaRN into divisors of the angle, where ggml-metal
+mixes the two angles on the GPU. That puts the turned index query 1.4e-4 off instead of
+1.7e-5; with ggml-metal's form 15 of 28 files miss, so it is not most of it. How the
+index keys are rotated makes no difference at 8 heads; above 16 ggml-metal would take
+its GEMM, which rounds to half, and frink does not.
+
 With every position kept, 10 of 12 files are within 3.5e-2 and 2 choose another expert on
-a margin of 4.9e-3 and 1.9e-3 (1.1e-1, 2.2e-1). What is left has not been traced. The
-files are not checked in.
+a margin of 4.9e-3 and 1.9e-3 (1.1e-1, 2.2e-1). The files are not checked in.
 
 The GPU's tensor units, which an M5 has and CI's Mac has not, make no
 difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit
