@@ -77,6 +77,8 @@ files; the prompt is chosen for each. The Q8_0 file's copies are made from its
 twin with the same values stored as F32, since an F32's last bit is what can
 be moved, and the twin's own answer is compared with the file's. Frink had run
 on the files of seed 0x6E4A4, with 64 positions, before this was written.
+`--wide --no-full-attn-v` (#1198) has its seeds by the same rule, over the same
+file seeds, prompts and lengths, and Frink had not run on any such file.
 
 `--no-rope-freqs` leaves `rope_freqs.weight` out. `:73,101-104` create
 it with flag `0` on the first full-attention layer (layer 2 here), so

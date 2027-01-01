@@ -48,6 +48,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   already was for quantized files: the prompt's K/V stays on the device, where the drafter
   does not reach it. Run without the draft, or on the CPU with `-ngl 0`. No real checkpoint
   has been compared.
+- **A Gemma 4 file without `attn_v` on its full-attention layers runs whole on Metal, its prompt
+  in batches, as in llama.cpp** (#1198). It ran on the host, one token at a time, and was further
+  from llama.cpp's Metal than llama.cpp is from itself; the tokens were right. **Drafting for
+  such a file on Metal (`--spec-type draft-mtp` or the n-gram types) worked before and is refused
+  now**, by name, as for every other Gemma 4 there: run it with `-ngl 0`, or without the draft.
+  No real checkpoint has been compared.
 - In every Gemma 4 on Metal, the layers that reuse another layer's K/V run on the last token
   of a prompt only, as in llama.cpp (#1192). The last bits of a prompt's logits move.
 - **On Macs with tensor units (M5) the logits of prompts of more than 16 tokens change on
