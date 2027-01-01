@@ -24,7 +24,7 @@
 //! the name (`mtp_blocks::trunk_layers`, `kv_head_dims`, `clamp_kqv`,
 //! `swa_geometry::rotary_widths`, the decoder's `load_*` helpers, ...).
 
-use frink_gguf::{GgufValue, TensorSource};
+use frink_gguf::TensorSource;
 use frink_moe::{GatingFunction, SelectionRule};
 
 use crate::capability::{ArchProfile, DecoderFamily, SwaPattern, SwaWindowOverride};
@@ -170,6 +170,9 @@ pub struct SwaFacts {
     pub full_layers_rotate_half: Option<&'static str>,
     /// `swa_geometry::swa_layers_drop_rope_factors`.
     pub layers_drop_rope_factors: Option<&'static str>,
+    /// The line where the graph rotates the sliding layers at a magnitude
+    /// of 1 whatever the model's is (`ModelConfig::rope_attn_factor_swa`).
+    pub layers_drop_rope_magnitude: Option<&'static str>,
     /// `capability::swa_rope_base_follows_model`.
     pub rope_base_follows_model: bool,
     /// `capability::swa_rope_scale_follows_model`.
@@ -214,6 +217,8 @@ pub struct FfnFacts {
     pub gelu_ungated_by_file: bool,
     /// `capability::uses_reglu`.
     pub reglu: bool,
+    /// `LLM_FFN_RELU_SQR` on a real gate (`FfnActivation::RegluSqr`).
+    pub reglu_sqr: bool,
     /// `act_layers::uses_xielu`.
     pub xielu: bool,
     /// `act_layers::reads_swiglu_clamps`.
@@ -306,8 +311,8 @@ pub struct TopologyFacts {
     /// `skip_stream::has_skip_stream`: the normed embedding is added
     /// into every layer's output (`talkie.cpp:50-52,123-126`).
     pub skip_stream: bool,
-    /// `mamba2::parallel_with_attention`.
-    pub parallel_ssm: bool,
+    /// The recurrent block attention layers run beside attention.
+    pub beside_attention: crate::beside_attention::BesideAttention,
     /// `alibi`: how the graph arrives at its ALiBi bias, which positions
     /// the tokens in place of RoPE.
     pub alibi: Option<crate::alibi::MaxAlibiBias>,
@@ -428,6 +433,9 @@ pub struct TensorFacts {
     /// token's row, gated per KV head, into V (`limite.cpp:41,59,104-106,
     /// 166-172`). `None`: neither tensor is read.
     pub value_embd: Option<&'static str>,
+    /// `value_anchor`: the lines where every layer after the first mixes
+    /// layer 0's values into its own (`quark.cpp:66-67,125-151`).
+    pub value_anchor: Option<&'static str>,
     /// `xsa`: the lines where the graph reads `attention.xsa_epsilon` and
     /// the optional per-layer `attn_xsa_alpha`, removing from each head's
     /// output its projection on the token's own normalised V
@@ -477,110 +485,6 @@ pub fn no_config_checks(_: &dyn TensorSource, _: &crate::ModelConfig) -> Option<
 /// [`HparamRules::load_checks`] for an architecture with none.
 pub fn no_load_checks(_: &dyn TensorSource, _: &str, _: usize) -> Option<String> {
     None
-}
-
-/// The `n_expert == 0` / `n_expert_used == 0` throw a MoE graph's
-/// `load_arch_tensors` makes (`line`), for [`HparamRules::load_checks`].
-///
-/// Both counts as `LLAMA_LOAD_LOCALS` sees them: the common loader reads
-/// `expert_count` and `expert_used_count` OPTIONAL into zero-filled slots
-/// (`llama-model.cpp:1413-1415`), so an absent key is 0, and an array
-/// `expert_used_count` is read at layer 0 (`hparams.n_expert_used()`,
-/// `llama-hparams.cpp:82`). With `n_expert > 0` the common loader's own
-/// `GGML_ASSERT(n_expert_used_max > 0)` (`llama-model.cpp:1446`) aborts
-/// first (measured on the `*_noused` fixtures), so the message names both.
-/// Through `ModelConfig::from_gguf` that assert is
-/// `crate::expert_counts` and refuses first there too (#655); this throw
-/// is what is left for a file with no experts at all.
-pub fn zero_expert_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> Option<String> {
-    let count = |suffix: &str| match file.metadata(&format!("{arch}.{suffix}")) {
-        Some(frink_gguf::GgufValue::Array(items)) => items.first().and_then(|v| v.as_u64()),
-        Some(v) => v.as_u64(),
-        None => None,
-    };
-    let n_expert = count("expert_count").unwrap_or(0);
-    let n_expert_used = count("expert_used_count").unwrap_or(0);
-    (n_expert == 0 || n_expert_used == 0).then(|| {
-        format!(
-            "`{arch}.expert_count` is {n_expert} and `{arch}.expert_used_count` is \
-             {n_expert_used} (an absent key is 0); {line} throws unless both are > 0, and \
-             llama-model.cpp:1446 asserts the used count positive wherever there are experts"
-        )
-    })
-}
-
-/// The two softcap files a graph that reads only the FINAL softcap
-/// answers differently from the generic loader, for
-/// [`HparamRules::load_checks`]: an attention softcap, which the loader
-/// would apply (`ScalingFacts::logit_softcap`) and `graph` never reads,
-/// and a negative final cap, which `final_lines` apply (`!= 0.0f`) and
-/// the loader drops (it keeps a positive one only). `beam`, `muse-spark`.
-pub fn softcap_refusal(
-    file: &dyn TensorSource,
-    arch: &str,
-    graph: &str,
-    final_lines: &str,
-) -> Option<String> {
-    let key = |s: &str| format!("{arch}.{s}");
-    for k in ["attention.logit_softcapping", "attn_logit_softcapping"] {
-        if file.metadata(&key(k)).is_some() {
-            return Some(format!(
-                "`{arch}.{k}` is declared; {graph} never reads an attention softcap and frink \
-                 would apply it"
-            ));
-        }
-    }
-    file.metadata_f32(&key("final_logit_softcapping"))
-        .filter(|&c| c < 0.0)
-        .map(|cap| {
-            format!(
-                "final_logit_softcapping is {cap}; {final_lines} applies a negative cap and \
-                 frink applies only a positive one"
-            )
-        })
-}
-
-/// The graph's `GGML_ASSERT(n_embd_head == n_embd_head_v())` and
-/// `GGML_ASSERT(n_embd_head == n_rot)` (`line`: `flint.cpp:91-92`,
-/// `maion-coder.cpp:74-75`), all three at layer 0
-/// (`llama-graph.cpp:1770`, `llama-hparams.h:503-512`), with the
-/// defaults `llama-model.cpp:1741-1778` gives each key. A sliding
-/// layer 0 takes the `_swa` widths.
-pub fn head_width_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> Option<String> {
-    let key = |s: &str| format!("{arch}.{s}");
-    let u = |s: &str| file.metadata_u64(&key(s));
-    let n_embd = u("embedding_length")?;
-    let n_head = match file.metadata(&key("attention.head_count"))? {
-        GgufValue::Array(items) => items.first()?.as_u64()?,
-        v => v.as_u64()?,
-    };
-    if n_head == 0 {
-        return None;
-    }
-    let first_slides = match file.metadata(&key("attention.sliding_window_pattern")) {
-        Some(GgufValue::Array(items)) => items.first().is_some_and(|v| {
-            matches!(v, GgufValue::Bool(true)) || v.as_u64().is_some_and(|x| x != 0)
-        }),
-        _ => false,
-    };
-    let k_full = u("attention.key_length").unwrap_or(n_embd / n_head);
-    let v_full = u("attention.value_length").unwrap_or(n_embd / n_head);
-    let rot_full = u("rope.dimension_count").unwrap_or(k_full);
-    let (k, v, rot) = if first_slides {
-        (
-            u("attention.key_length_swa").unwrap_or(k_full),
-            u("attention.value_length_swa").unwrap_or(v_full),
-            u("rope.dimension_count_swa").unwrap_or(rot_full),
-        )
-    } else {
-        (k_full, v_full, rot_full)
-    };
-    (k != v || v != rot).then(|| {
-        format!(
-            "layer 0's key width {k}, value width {v} and rotary width {rot} differ: \
-             {line} asserts all three equal"
-        )
-    })
 }
 
 impl HparamRules {
@@ -642,6 +546,7 @@ impl ArchFacts {
             layers_unscaled_rope: None,
             full_layers_rotate_half: None,
             layers_drop_rope_factors: None,
+            layers_drop_rope_magnitude: None,
             rope_base_follows_model: false,
             rope_scale_follows_model: false,
             rope_base_key_unread: None,
@@ -657,6 +562,7 @@ impl ArchFacts {
             gelu_ungated: false,
             gelu_ungated_by_file: false,
             reglu: false,
+            reglu_sqr: false,
             xielu: false,
             reads_swiglu_clamps: false,
             clamp_before_silu: false,
@@ -688,7 +594,7 @@ impl ArchFacts {
             pure_recurrent_block: None,
             rope_pattern_read: crate::rope_layers::RopePatternRead::Unread,
             skip_stream: false,
-            parallel_ssm: false,
+            beside_attention: crate::beside_attention::BesideAttention::None,
             alibi: None,
             parallel_residual: None,
             per_layer_shapes: None,
@@ -726,6 +632,7 @@ impl ArchFacts {
             vocab_size_out: None,
             value_residual: None,
             value_embd: None,
+            value_anchor: None,
             xsa: None,
         },
         rules: HparamRules::LEGACY,
@@ -795,6 +702,7 @@ impl ArchFacts {
                 full_layers_rotate_half: None,
                 // No table: `step35` and `lfm3` are in `crate::models`.
                 layers_drop_rope_factors: None,
+                layers_drop_rope_magnitude: None,
                 rope_base_follows_model: crate::capability::swa_rope_base_follows_model_from_table(
                     arch,
                 ),
@@ -819,6 +727,7 @@ impl ArchFacts {
                 gelu_ungated_by_file: false,
                 // No table: `smallthinker` was the only row.
                 reglu: false,
+                reglu_sqr: false,
                 // No table: `apertus` was the only row.
                 xielu: false,
                 // No table: `maple` and `step35` are in `crate::models`.
@@ -874,7 +783,7 @@ impl ArchFacts {
                 // No table: `talkie` was the only row.
                 skip_stream: false,
                 // No table: `falcon-h1` was the only row.
-                parallel_ssm: false,
+                beside_attention: crate::beside_attention::BesideAttention::None,
                 // No table: the five ALiBi graphs are in `crate::models`.
                 alibi: None,
                 // No table: all eight graphs are in `crate::models`.
@@ -948,6 +857,7 @@ impl ArchFacts {
                 value_residual: None,
                 // No table: `limite` is in `crate::models`.
                 value_embd: None,
+                value_anchor: None,
                 xsa: None,
             },
             rules: HparamRules::LEGACY,

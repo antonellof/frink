@@ -177,9 +177,12 @@ impl Decoder {
             o_bias,
             shortconv,
             ssm,
+            // Only beside `ssm`, which is refused below.
+            local_mix: _,
             q_gate_interleaved,
             value_experts,
             value_residual,
+            value_anchor,
             value_embd_gate,
             xsa,
             mudd,
@@ -194,6 +197,8 @@ impl Decoder {
             || value_experts.is_some()
             // V reads the embedding rows too (`crate::value_residual`).
             || value_residual.is_some()
+            // V reads layer 0's (`crate::value_anchor`).
+            || value_anchor.is_some()
             // V adds a gated row of the value embedding, the output loses
             // its projection on its own V, and the input is mixed from
             // earlier layers' (`crate::value_embd`, `crate::xsa`,
@@ -408,9 +413,11 @@ mod tests {
             o_bias: o_bias.then(|| vec![0.25; 8].into()),
             shortconv: None,
             ssm: None,
+            local_mix: None,
             q_gate_interleaved: false,
             value_experts: None,
             value_residual: None,
+            value_anchor: None,
             value_embd_gate: None,
             xsa: None,
             mudd: None,

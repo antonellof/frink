@@ -387,6 +387,10 @@ pub struct ModelConfig {
     ///
     /// `1.0` for every architecture that does not set the key.
     pub rope_attn_factor: f32,
+    /// The sliding layers' own magnitude in place of
+    /// [`Self::rope_attn_factor`], where the graph gives them one:
+    /// `quark.cpp:100` sets it to 1. `None`: they take the model's.
+    pub rope_attn_factor_swa: Option<f32>,
     /// RoPE pairing convention for this architecture -- see
     /// `RopeLayout`. Independently of `rope_freqs`: a Llama checkpoint
     /// needs both `Norm` pairing *and* the per-band frequency factors.
@@ -589,9 +593,10 @@ pub struct ModelConfig {
     /// [`crate::skip_stream`]; the fused Metal launches refuse a model
     /// that has one.
     pub skip_stream: bool,
-    /// Every attention layer ALSO runs a Mamba-2 block on the same
-    /// normed input, the two outputs summed (`falcon-h1.cpp:137-161`;
-    /// `crate::mamba2::parallel_with_attention`). The layer's cache
+    /// Attention layers ALSO run a recurrent block on the same normed
+    /// input (`crate::beside_attention`): Falcon-H1's Mamba-2 on every
+    /// layer, Quark's short convolution on the sliding ones. Such a
+    /// layer's cache
     /// holds the attention rows AND the block's `RecurrentState`, so
     /// [`Self::has_recurrent_layers`] is true and the fused Metal
     /// launches refuse the model.
@@ -636,6 +641,9 @@ pub struct LayerRopeParams<'a> {
     /// This layer's rotary width when narrower than `head_dim`; `None`
     /// rotates the whole head. llama.cpp's `n_rot(il)`.
     pub rot_dim: Option<usize>,
+    /// The magnitude this layer's rotation has (`attn_factor` of
+    /// `ggml_rope_ext`): the model's, or the sliding layers' own.
+    pub attn_factor: f32,
 }
 
 /// The resolved per-band RoPE divisors, for BOTH kinds of layer.
@@ -770,6 +778,9 @@ pub enum FfnActivation {
     /// spells it, so `fused_kernel_gelu_flag` is `None` and every Metal
     /// launch refuses.
     Reglu,
+    /// `relu(gate)^2 * up` on a real gate: `frink_moe::GluAct::RegluSqr`
+    /// (`quark.cpp:229-233`).
+    RegluSqr,
     /// UNGATED xIELU with PER-LAYER parameters: `down(xielu_il(up(x)))`
     /// -- llama.cpp's `ggml_xielu(up, alpha_n[il], alpha_p[il],
     /// beta[il], eps[il])` (`apertus.cpp:132-138`), the four read as
@@ -994,6 +1005,10 @@ impl ModelConfig {
             theta,
             freq_factors: self.rope_freqs.as_ref().map(|f| f.for_layer(sliding)),
             rot_dim,
+            attn_factor: match (sliding, self.rope_attn_factor_swa) {
+                (true, Some(m)) => m,
+                _ => self.rope_attn_factor,
+            },
         })
     }
 
@@ -1157,6 +1172,7 @@ pub fn glm_5_2() -> ModelConfig {
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
+        rope_attn_factor_swa: None,
         rope_dim: None,
         rope_dim_swa: None,
         head_dims_swa: None,
@@ -1275,6 +1291,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
+        rope_attn_factor_swa: None,
         rope_dim: None,
         rope_dim_swa: None,
         head_dims_swa: None,
@@ -1424,6 +1441,7 @@ pub fn kimi_k3() -> ModelConfig {
         }),
         rope_freqs: None,
         rope_attn_factor: 1.0,
+        rope_attn_factor_swa: None,
         rope_dim: None,
         rope_dim_swa: None,
         head_dims_swa: None,
@@ -1521,6 +1539,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
+        rope_attn_factor_swa: None,
         rope_dim: None,
         rope_dim_swa: None,
         head_dims_swa: None,
@@ -1613,6 +1632,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
+        rope_attn_factor_swa: None,
         rope_dim: None,
         rope_dim_swa: None,
         head_dims_swa: None,
@@ -1709,6 +1729,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
+        rope_attn_factor_swa: None,
         rope_dim: None,
         rope_dim_swa: None,
         head_dims_swa: None,

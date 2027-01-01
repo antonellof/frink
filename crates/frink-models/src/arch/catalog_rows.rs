@@ -150,12 +150,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "runs on frink_models::mla_dsa (latent attention with an indexer), not on the generic GQA \
          Decoder",
     ),
-    ArchProfile::dedicated(
-        "quark",
-        "attention whose values mix in the first layer's through a per-head gate \
-         (src/models/quark.cpp:66-67,132-142, `attn_value_res_z` and `attn_value_res_lambda`), and \
-         sliding layers that mix in a short convolution (`:72-78,208-212`)",
-    ),
     // `glm4` -- GLM-4-0414 9B / 32B, GLM-Z1, GLM-OCR -- was HERE,
     // sent to the GLM-5.2 MLA loader for four keys `glm4.cpp:3-9`
     // never read: the `glm4moe` defect a second time. It is plain

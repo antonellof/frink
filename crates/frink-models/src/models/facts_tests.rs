@@ -227,6 +227,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 layers_unscaled_rope: crate::swa_geometry::swa_layers_unscaled_rope(name),
                 full_layers_rotate_half: crate::swa_geometry::full_layers_rotate_half(name),
                 layers_drop_rope_factors: crate::swa_geometry::swa_layers_drop_rope_factors(name),
+                layers_drop_rope_magnitude: def.and_then(|f| f.swa.layers_drop_rope_magnitude),
                 rope_base_follows_model: cap::swa_rope_base_follows_model(name),
                 rope_scale_follows_model: cap::swa_rope_scale_follows_model(name),
                 rope_base_key_unread: def.and_then(|f| f.swa.rope_base_key_unread),
@@ -253,6 +254,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 gelu_ungated: def.is_some_and(|f| f.ffn.gelu_ungated),
                 gelu_ungated_by_file: def.is_some_and(|f| f.ffn.gelu_ungated_by_file),
                 reglu: cap::uses_reglu(name),
+                reglu_sqr: def.is_some_and(|f| f.ffn.reglu_sqr),
                 // No legacy table: `apertus` is in `crate::models`.
                 xielu: def.is_some_and(|f| f.ffn.xielu),
                 reads_swiglu_clamps: crate::act_layers::reads_swiglu_clamps(name),
@@ -325,7 +327,9 @@ fn the_facts_agree_with_every_public_lookup() {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(name),
                 rope_pattern_read: crate::rope_layers::rope_pattern_read(name),
                 skip_stream: crate::skip_stream::has_skip_stream(name),
-                parallel_ssm: crate::mamba2::parallel_with_attention(name),
+                beside_attention: def.map_or(crate::beside_attention::BesideAttention::None, |f| {
+                    f.topology.beside_attention
+                }),
                 // No legacy table: only a definition states it.
                 alibi: def.and_then(|f| f.topology.alibi),
                 rope_gated_on_finetuned: crate::rope_finetuned::unrotated(name, Some(false)),
@@ -398,6 +402,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 value_residual: def.and_then(|f| f.tensors.value_residual),
                 // No legacy table: only a definition states them.
                 value_embd: def.and_then(|f| f.tensors.value_embd),
+                value_anchor: def.and_then(|f| f.tensors.value_anchor),
                 xsa: def.and_then(|f| f.tensors.xsa),
             },
             rules: HparamRules {

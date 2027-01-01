@@ -78,7 +78,9 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.scaling
     },
     topology: super::facts::TopologyFacts {
-        residual_form: crate::residual_form::ResidualForm::DepthScaled,
+        residual_form: crate::residual_form::ResidualForm::DepthScaled(
+            crate::residual_form::ScaleSteps::Double,
+        ),
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
@@ -173,7 +175,8 @@ fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<S
     // `logit_softcap` lets the generic loader apply an attention
     // softcap that `beam.cpp` never reads, and `:247` applies a negative
     // final cap (`!= 0.0f`) the loader here drops.
-    if let Some(reason) = super::facts::softcap_refusal(file, arch, "beam.cpp", "beam.cpp:247-251")
+    if let Some(reason) =
+        super::load_throws::softcap_refusal(file, arch, "beam.cpp", "beam.cpp:247-251")
     {
         return Some(reason);
     }

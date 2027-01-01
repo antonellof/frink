@@ -28,6 +28,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   the blocks of the history that it chooses. Held to libllama on synthetic files; no real checkpoint has been
   run. Without flash attention it reads everything, as in llama.cpp, and says so. Images and a
   file that keeps fewer blocks than it has local ones are refused by name (#1212).
+- Quark (`quark`) runs, text only, on the CPU; with `-ngl` it stays on the host bodies. Held to
+  libllama on synthetic files; no real checkpoint has been run. It gets no prefix-cache reuse,
+  no shared pages and no slots, as every model with a recurrent state (#1212).
 
 ### Removed
 
@@ -35,6 +38,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **With `FRINK_PAGED_KV_BLOCKS`, a second request that shared a prefix with an earlier one took
+  its K and V rows and not its recurrent state** on Falcon-H1, Granite 4 hybrid, Qwen3.5 and the
+  other models that have one. On a small Granite hybrid file it stopped the request with a
+  panic; where it does not, the answer goes on from an empty state. These models now compute
+  the whole prompt (#1212).
+- Saving or restoring a slot of a model with a recurrent state is refused by name. The file
+  never held that state, and a Falcon-H1 slot was written and restored without it (#1212).
 - A `gemma4` file without `attention.layer_norm_rms_epsilon`, or whose layers without K and V
   of their own would read a layer of the other kind, is refused by name. llama.cpp loads
   neither; Frink took 1e-6 for the first and failed on the second while decoding, or answered

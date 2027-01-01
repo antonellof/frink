@@ -249,7 +249,7 @@ impl Decoder {
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
                 }
 
-                // falcon-h1.cpp:156-160: the parallel Mamba-2 block, each
+                // falcon-h1.cpp:156-160, quark.cpp:207-213: the block beside attention, each
                 // row on its own sequence's cache, before the push.
                 let parallel_ssm = layer.attn.ssm.as_ref().map(|_| {
                     let mut out = Vec::with_capacity(batch_size * hidden_dim);
@@ -301,7 +301,7 @@ impl Decoder {
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
-                    vin.view().x0,
+                    vin.view(),
                 );
                 drop(qkv_acts);
                 // `granite-switch.cpp:355-357` (`crate::adapter_switch`).
@@ -391,7 +391,7 @@ impl Decoder {
                     attn_out_batch[b * out_width..(b + 1) * out_width].copy_from_slice(&attn_out);
                 }
 
-                let mut projected_batch = self.attn_out_to_residual_rows(
+                let projected_batch = self.attn_out_to_residual_rows(
                     l,
                     layer,
                     &normed_batch,
@@ -400,8 +400,8 @@ impl Decoder {
                     q_gate.as_deref(),
                     &v_batch,
                     slots,
+                    parallel_ssm.as_deref(),
                 );
-                Self::add_parallel_ssm(&mut projected_batch, parallel_ssm);
                 self.add_attention(l, layer, &mut hidden_batch, projected_batch, &mut inputs);
             } // 'attention
 

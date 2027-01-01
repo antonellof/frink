@@ -80,6 +80,7 @@ const LLAMA_SWA_DEFAULTS: &[(&str, usize, bool, &str)] = &[
     ("ricursive", 5, false, "src/models/ricursive.cpp:33"),
     ("ergo", 4, false, "src/models/ergo.cpp:22"),
     ("limite", 4, false, "src/models/limite.cpp:15"),
+    ("quark", 4, false, "src/models/quark.cpp:11"),
 ];
 
 /// llama.cpp's `llama_hparams::set_swa_pattern` (`src/llama-hparams.cpp:8-22`).

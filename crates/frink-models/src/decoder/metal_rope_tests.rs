@@ -339,7 +339,8 @@ fn the_depth_scaled_residual_keeps_the_model_on_the_host() {
     plain.rope_attn_factor = 1.0;
     assert!(Decoder::metal_can_serve_scaled_layers(&plain, false));
     let mut beam = plain;
-    beam.residual_form = crate::residual_form::ResidualForm::DepthScaled;
+    beam.residual_form =
+        crate::residual_form::ResidualForm::DepthScaled(crate::residual_form::ScaleSteps::Double);
     assert!(!Decoder::metal_can_serve_scaled_layers(&beam, false));
     assert!(!Decoder::metal_can_serve_model(&beam, false));
 }

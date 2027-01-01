@@ -10,10 +10,16 @@
 
 mod common;
 use common::engine_golden::{cut, greedy_of, read_golden, Golden, STEPS};
-use common::{argmax, golden_config, graph_fixture_path, load_decoder, worst_vs};
+use common::{
+    argmax, golden_config, graph_fixture_path, load_decoder, load_graph_fixture,
+    try_load_graph_fixture, worst_vs,
+};
 use frink_core::attention::FlashAttn;
 use frink_core::cache::PagedKvCache;
 use frink_core::kv_store::{KvDtype, KvTypes};
+use frink_models::config::FfnActivation;
+use frink_models::ssm_block::SsmBlock;
+use frink_models::value_anchor::ValueAnchor;
 use frink_models::Decoder;
 
 /// A golden, its file, its cache, and the two limits.
@@ -218,5 +224,53 @@ fn two_sequences_in_one_batch_are_llama_cpps_answer() {
         for (i, rows) in rows.iter().enumerate() {
             hold(c, &g, &rows[..STEPS], ["first", "second"][i]);
         }
+    }
+}
+
+/// Which layer has what, from the file's own pattern: the sliding layers
+/// (0, 2, 3, 5) the convolution, the sinks, a base of their own and a
+/// magnitude of 1, the global ones the factors and the file's magnitude.
+#[test]
+fn each_kind_of_layer_has_its_own_parts() {
+    let d = load_graph_fixture("quark");
+    assert_eq!(d.config.ffn_activation, FfnActivation::RegluSqr);
+    assert!(d.config.has_recurrent_layers());
+    let mut kv = d.config.new_kv_caches();
+    d.forward_token(3, 0, &mut kv);
+    for (il, layer) in d.layers.iter().enumerate() {
+        let slides = [0, 2, 3, 5].contains(&il);
+        let (attn, rope) = (&layer.attn, d.config.layer_rope(il).expect("rotates"));
+        assert_eq!(
+            matches!(attn.ssm, Some(SsmBlock::ShortConv(_))),
+            slides,
+            "{il}"
+        );
+        assert_eq!(attn.local_mix.is_some(), slides, "{il}");
+        assert_eq!(attn.sinks.is_some(), slides, "{il}");
+        assert_eq!(rope.attn_factor, if slides { 1.0 } else { 1.3 }, "{il}");
+        assert_eq!(rope.theta, if slides { 20.0 } else { 500.0 }, "{il}");
+        let divides = rope
+            .freq_factors
+            .is_some_and(|f| f.iter().any(|&f| f != 1.0));
+        assert_eq!(divides, !slides, "{il}");
+        assert_eq!(kv[il].recurrent.is_some(), slides, "{il}");
+        assert_eq!(kv[il].rows(), 1, "{il}: attention counts the positions");
+        match attn.value_anchor.as_ref().expect("every layer has a part") {
+            ValueAnchor::Source => assert_eq!(il, 0),
+            ValueAnchor::Mix(m) => assert_eq!((il > 0, m.n_kv_0), (true, 2)),
+        }
+    }
+}
+
+/// Sinks where the graph has none and none where it has them: libllama
+/// refuses both files (`tools/oracle/fixtures.tsv`).
+#[test]
+fn sinks_on_the_wrong_kind_of_layer_are_refused_by_name() {
+    for (name, layer, line) in [
+        ("quark_global_sinks", "blk.1.attn_sinks", "quark.cpp:70-82"),
+        ("quark_no_sinks", "blk.0.attn_sinks", "quark.cpp:71"),
+    ] {
+        let why = try_load_graph_fixture(name).err().expect(name);
+        assert!(why.contains(layer) && why.contains(line), "{name}: {why}");
     }
 }

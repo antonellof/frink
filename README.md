@@ -28,7 +28,7 @@ routing are written in Rust, with no C or C++ engine underneath.
 Commands and flags are the same as in llama.cpp, the reference it is
 tested against.
 
-- **Models.** 120 architectures run with a logit comparison against the
+- **Models.** 121 architectures run with a logit comparison against the
   reference implementation, dense and mixture-of-experts. Any other is
   refused with an error that names what is missing.
 - **Quantization.** K-quants, the IQ types, MXFP4, F16 and BF16.

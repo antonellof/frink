@@ -141,6 +141,9 @@ pub fn add_gated_rows(
 pub(crate) struct ValueInputRows {
     x0: Option<Vec<f32>>,
     table: Option<Vec<f32>>,
+    /// Layer 0's V rows, which it leaves here for every later layer of the
+    /// step (`crate::value_anchor`). Empty for every other model.
+    anchor: std::sync::OnceLock<Vec<f32>>,
 }
 
 impl ValueInputRows {
@@ -149,6 +152,7 @@ impl ValueInputRows {
         ValueInputs {
             x0: self.x0.as_deref(),
             table: self.table.as_deref(),
+            anchor: Some(&self.anchor),
         }
     }
 }
@@ -161,6 +165,8 @@ pub(crate) struct ValueInputs<'a> {
     pub x0: Option<&'a [f32]>,
     /// The value-embedding rows a gated layer adds to V.
     pub table: Option<&'a [f32]>,
+    /// Where layer 0 leaves its V rows and the other layers read them.
+    pub anchor: Option<&'a std::sync::OnceLock<Vec<f32>>>,
 }
 
 impl crate::decoder::Decoder {
@@ -170,6 +176,7 @@ impl crate::decoder::Decoder {
     pub(crate) fn value_inputs(&self, hidden: &[f32], tokens: &[usize]) -> ValueInputRows {
         ValueInputRows {
             x0: self.value_residual_rows(hidden),
+            anchor: Default::default(),
             table: self
                 .value_embd
                 .as_ref()
