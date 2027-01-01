@@ -6,7 +6,9 @@ use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
+use objc2_metal::{
+    MTLBuffer, MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLSize,
+};
 
 use crate::dispatch::dispatch_counted;
 
@@ -77,6 +79,28 @@ pub(crate) fn elementwise(enc: &Enc, n: usize) {
 /// Threads for a row reduction of `width`: whole simdgroups, at most 1024.
 pub(crate) fn row_threads(width: usize) -> usize {
     width.next_multiple_of(32).clamp(32, 1024)
+}
+
+/// One threadgroup per row of `d`, with the threads `ggml_metal_op_sum_rows`
+/// gives a row: of `d / 4` fours where it has those, simdgroups doubled up to
+/// the row, and no more threads than it has terms. `pipe` is the one set, and
+/// `sum_across_msl!` has its threadgroup memory.
+pub(crate) fn each_summed_row(
+    enc: &Enc,
+    pipe: &ProtocolObject<dyn MTLComputePipelineState>,
+    d: usize,
+    rows: usize,
+) {
+    let terms = if d.is_multiple_of(4) { d / 4 } else { d };
+    let most = pipe.maxTotalThreadsPerThreadgroup();
+    let mut threads = 32;
+    while threads < terms && threads < most {
+        threads *= 2;
+    }
+    // SAFETY: index 0 is the kernels' one threadgroup buffer: a `float4` for
+    // each of the 32 lanes, and for each of at most 32 simdgroups.
+    unsafe { enc.setThreadgroupMemoryLength_atIndex(32 * 16, 0) };
+    dispatch_counted(enc, size(rows, 1), size(threads.min(most).min(terms), 1));
 }
 
 /// What the kernel tests of the model runs share.
