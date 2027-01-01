@@ -31,6 +31,18 @@ pub(super) const ROWS: &[ArchProfile] = &[
         },
         PerHead,
     ),
+    ArchProfile::new(
+        "gemma3n",
+        TextGeneration,
+        GemmaFamily,
+        KvIswa,
+        Neox,
+        ArchPath::DedicatedOnly {
+            reason: "runs on Gemma 4's engine (frink_models::models::gemma3n), not on the generic \
+                     GQA Decoder",
+        },
+        PerHead,
+    ),
     // Phi-4 GGUFs share the phi3 fused-QKV / fused gate+up graph
     // (PhiFamily). Many community checkpoints still tag `phi3`; admit
     // `phi4` the same way so either string can load. Receipts / head-dim
@@ -585,17 +597,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::deferred("clip", EnumOnly, "quantize dummy only"),
     ArchProfile::deferred("gptj", EnumOnly, "enum-only in llama.cpp factory gap"),
     ArchProfile::deferred("(unknown)", EnumOnly, "llama.cpp unknown sentinel"),
-    ArchProfile::new(
-        "gemma3n",
-        TextGeneration,
-        GemmaFamily,
-        KvIswa,
-        Neox,
-        ArchPath::DedicatedOnly {
-            reason: "gemma3n AltUp/Laurel tensors not implemented in the generic decoder",
-        },
-        PerHead,
-    ),
     ArchProfile::new(
         "ferroxtest",
         TextGeneration,
