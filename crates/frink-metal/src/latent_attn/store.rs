@@ -16,7 +16,8 @@ pub(super) struct PoolStore {
     block: usize,
 }
 
-/// An indexer's history: each position's normed key.
+/// An indexer's history: each position's normed key, or what the blocks
+/// make their keys of.
 pub(super) struct IndexStore {
     pub keys: RowStore,
     pub pool: Option<PoolStore>,
@@ -34,10 +35,15 @@ impl LatentStore {
         let half = |width, rows| RowStore::half(device, width, rows);
         let index = a.indexer.as_ref().map(|ix| {
             let b = ix.blocks();
-            let pool = ix.pool.as_ref().map(|_| {
+            let pool = ix.pool.as_ref().map(|p| {
+                let blocks = FIRST_CAPACITY.div_ceil(b.block);
                 Ok(PoolStore {
                     gates: half(b.dim, FIRST_CAPACITY)?,
-                    pooled: half(b.dim, FIRST_CAPACITY.div_ceil(b.block))?,
+                    // Upstream caches one kind of key and makes the other anew.
+                    pooled: match &p.projected {
+                        None => half(b.dim, blocks)?,
+                        Some(_) => RowStore::f32(device, b.dim, blocks)?,
+                    },
                     block: b.block,
                 })
             });

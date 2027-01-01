@@ -83,6 +83,16 @@ pub struct Header {
     pub bias_optional: bool,
     /// The layers that run twice, where some do.
     pub looped: Option<LoopRange>,
+    /// Whether each block's answers are normed before the residual takes
+    /// them ([`PostNorms`]).
+    pub post_norms: bool,
+}
+
+/// `post_attention_norm` and `post_ffw_norm`: RMS norms of a block's two
+/// answers.
+pub struct PostNorms {
+    pub attn: Arc<[f32]>,
+    pub ffn: Arc<[f32]>,
 }
 
 /// One layer's tensors.
@@ -91,6 +101,7 @@ pub struct MlaDsaLayer {
     pub mixer: Mixer,
     pub ffn_norm: Arc<[f32]>,
     pub ffn: Ffn,
+    pub post: Option<PostNorms>,
 }
 
 pub struct MlaDsaWeights {
@@ -353,7 +364,14 @@ impl Host<'_> {
         rows.flat_map(|r| rms_norm(r, norm, eps)).collect()
     }
 
-    fn add(&mut self, out: &[f32]) {
+    /// The residual takes a block's answer, normed where `norm` says.
+    fn add(&mut self, out: &[f32], norm: Option<&Arc<[f32]>>) {
+        let eps = self.engine.hp.rms_eps;
+        let normed = norm.map(|w| -> Vec<f32> {
+            let rows = out.chunks_exact(w.len());
+            rows.flat_map(|r| rms_norm(r, w, eps)).collect()
+        });
+        let out = normed.as_deref().unwrap_or(out);
         match self.engine.weights.streams {
             Some(_) => Streams::write(&mut self.rows, out, &self.back),
             None => self.rows.iter_mut().zip(out).for_each(|(r, o)| *r += o),
@@ -374,6 +392,7 @@ impl BatchExec for Host<'_> {
             self.began = Some(Began::new(looped, pass, &self.rows));
         }
         let layer = &engine.weights.layers[il];
+        let post = layer.post.as_ref().map(|p| &p.attn);
         let x = self.read(Place::Block(il, 0), &layer.attn_norm);
         if weights.residual.as_ref().is_some_and(|r| r.stores(il)) {
             let fresh = vec![0.0; self.rows.len()];
@@ -385,7 +404,7 @@ impl BatchExec for Host<'_> {
             (Mixer::Latent(attn), Held::Rows(cache)) => (attn, cache),
             (Mixer::Delta(kda), Held::State(state)) => {
                 let out = kda.forward(state, &x, n);
-                return self.add(&out);
+                return self.add(&out, post);
             }
             _ => unreachable!("a layer with another kind's history"),
         };
@@ -410,14 +429,15 @@ impl BatchExec for Host<'_> {
         if looped.is_some_and(|l| again.is_none() && l.range.layers.contains(&il)) {
             self.first_kept.push(self.kept.clone());
         }
-        self.add(&out);
+        self.add(&out, post);
     }
 
     fn ffn(&mut self, step: usize) {
         let Visit { il, ends, .. } = self.engine.weights.visit(step);
         let layer = &self.engine.weights.layers[il];
         let x = self.read(Place::Block(il, 1), &layer.ffn_norm);
-        self.add(&layer.ffn.forward(self.tokens, &x));
+        let post = layer.post.as_ref().map(|p| &p.ffn);
+        self.add(&layer.ffn.forward(self.tokens, &x), post);
         if let Some(began) = ends.and_then(|_| self.began.take()) {
             began.end(&mut self.rows);
         }
@@ -556,11 +576,18 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
             let moe = load_moe(&r, il, &shape, scored, routing, acts, &mut routed)?;
             Ffn::Routed(Box::new(moe))
         };
+        let post = || -> Result<_, LoadError> {
+            Ok(PostNorms {
+                attn: r.vec("post_attention_norm", &[d])?.into(),
+                ffn: r.vec("post_ffw_norm", &[d])?.into(),
+            })
+        };
         layers.push(MlaDsaLayer {
             attn_norm: r.vec("attn_norm", &[d])?.into(),
             mixer,
             ffn_norm: r.vec("ffn_norm", &[d])?.into(),
             ffn,
+            post: header.post_norms.then(post).transpose()?,
         });
     }
     let mut moes: Vec<Option<&mut MoeWeights>> =

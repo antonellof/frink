@@ -18,7 +18,7 @@ use super::{
 };
 use crate::attn::{encode_gqa_prefill, AttnMask, MoreRows, PrefillAttnKernel, RowsAt};
 use crate::bind::{At, Dev};
-use crate::block_index::{encode_select_weighted, score_stride, HeadWeights};
+use crate::block_index::{encode_select_weighted, score_stride, BlockKeys, HeadWeights};
 use crate::block_pool::{encode_pool, Pool};
 use crate::by_head::{encode_by_head, HeadSlots};
 use crate::gdn_prefill::{encode_gemm, raise, slot, stream_lens, Enc};
@@ -453,7 +453,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             encoder,
             dev,
             At::of(query),
-            At::of(&keys.buf),
+            BlockKeys::of(keys),
             At::of(buf(own::SCORES)),
             At::of(buf(own::KEPT)),
             score_stride(finished),

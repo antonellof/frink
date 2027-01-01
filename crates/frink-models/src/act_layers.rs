@@ -183,8 +183,8 @@ pub struct SwigluClamps {
 ///
 /// `grep -n 'ggml_swiglu_clamp' src/llama-graph.cpp` is two sites --
 /// the routed experts at `:2228-2229` and the dense/shared FFN at
-/// `:1834-1835` -- and the two lists differ: `maple` and `hy_v4` take
-/// the special form for their ROUTED experts only, `deepseek4` and
+/// `:1834-1835` -- and the two lists differ: `maple`, `hy_v4` and
+/// `hy_v4_flash` take the special form for their ROUTED experts only, `deepseek4` and
 /// `dflash` (with `dsv4_hc_mult > 0`) for both. Only `maple` is on this
 /// engine, and it has no dense or shared FFN at all, so one field
 /// serves it; a row that needed the two sites to disagree would need a
@@ -199,6 +199,10 @@ pub const CLAMP_BEFORE_SILU: &[(&str, &str)] = &[
     (
         "hy_v4",
         "src/llama-graph.cpp:2228 (routed only, own engine)",
+    ),
+    (
+        "hy_v4_flash",
+        "src/llama-graph.cpp:2779 (routed only, own engine)",
     ),
     ("glm5-next", "src/llama-graph.cpp:2348,2779 (own engine)"),
     (
