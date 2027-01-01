@@ -342,6 +342,25 @@ impl ResidualForm {
     }
 }
 
+#[cfg(feature = "metal")]
+impl crate::ModelConfig {
+    /// The factors of layer `l`'s two adds, as [`Self::residual_add`] gives
+    /// them to the host, for the stacks that take one for each side.
+    pub(crate) fn metal_residual(&self, l: usize) -> frink_metal::residual::ResidualScales {
+        let of = |site| {
+            let add = self.residual_add(l, site, None);
+            frink_metal::residual::AddScales {
+                stream: add.stream_scale,
+                branch: add.branch_scale,
+            }
+        };
+        frink_metal::residual::ResidualScales {
+            attn: of(Sublayer::Attention),
+            ffn: of(Sublayer::Ffn),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

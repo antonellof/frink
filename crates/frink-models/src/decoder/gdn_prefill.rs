@@ -500,7 +500,9 @@ impl Decoder {
                 entry.report(slot);
             }
         }
-        let scales: Vec<_> = (start..end).map(|l| self.metal_residual(l)).collect();
+        let scales: Vec<_> = (start..end)
+            .map(|l| self.config.metal_residual(l))
+            .collect();
         // The tail in front of the layers has only what every layer has.
         let residual = match head {
             Some(_) => RunResidual::Every(ResidualScales::branches(self.config.residual_scale)),

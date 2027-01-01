@@ -430,7 +430,7 @@ impl CommittedEarly {
     /// Whether it did all its work, or there is none.
     pub(crate) fn completed(&self) -> bool {
         self.0.as_ref().is_none_or(|c| {
-            c.waitUntilCompleted();
+            crate::dispatch::wait_if_running(c);
             completed(c)
         })
     }
@@ -439,7 +439,7 @@ impl CommittedEarly {
 impl Drop for CommittedEarly {
     fn drop(&mut self) {
         if let Some(c) = &self.0 {
-            c.waitUntilCompleted();
+            crate::dispatch::wait_if_running(c);
         }
     }
 }

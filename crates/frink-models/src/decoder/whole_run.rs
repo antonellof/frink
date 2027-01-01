@@ -1,5 +1,5 @@
 //! Models a device launch takes whole or not at all, and what both of the
-//! recurrent models' launches are told of a layer beside its weights.
+//! recurrent models' launches are told of a model beside its weights.
 //!
 //! Quark's layers mix layer 0's values into their own
 //! (`crate::value_anchor`), and on the device those live as long as the launch
@@ -17,11 +17,9 @@
 use frink_core::WeightMatrix;
 use frink_metal::glu::GluMetal;
 use frink_metal::gpu::MulMmSgLaunch;
-use frink_metal::residual::{AddScales, ResidualScales};
 use frink_moe::GluAct;
 
 use super::Decoder;
-use crate::residual_form::Sublayer;
 use crate::value_anchor::ValueAnchor;
 
 /// The activation as the recurrent models' launches take it, or `None` for
@@ -66,22 +64,6 @@ impl Decoder {
             rows >= frink_core::mamba2::DEVICE_SCAN_MIN_ROWS
         };
         enough && frink_core::weight_matrix::metal_dense_enabled()
-    }
-
-    /// The factors of layer `l`'s two residual adds, as
-    /// [`crate::ModelConfig::residual_add`] gives them to the host.
-    pub(super) fn metal_residual(&self, l: usize) -> ResidualScales {
-        let of = |site| {
-            let add = self.config.residual_add(l, site, None);
-            AddScales {
-                stream: add.stream_scale,
-                branch: add.branch_scale,
-            }
-        };
-        ResidualScales {
-            attn: of(Sublayer::Attention),
-            ffn: of(Sublayer::Ffn),
-        }
     }
 }
 

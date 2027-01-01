@@ -575,7 +575,7 @@ impl Decoder {
                 per_layer: None,
                 out_scale: None,
                 streams: None,
-                residual: self.metal_residual(l),
+                residual: self.config.metal_residual(l),
             });
         }
 

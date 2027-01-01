@@ -157,6 +157,7 @@ pub(crate) struct AnchorBufs<'b> {
 }
 
 /// The layer's step over `rows` rows, between `wv` and the K/V append.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_value_anchor<P: SsmProj>(
     enc: &Enc,
     mrs: &mut MemRanges,
