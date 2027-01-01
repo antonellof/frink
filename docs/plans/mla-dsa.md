@@ -321,7 +321,11 @@ true, with which a token would not read itself; and what Hy4 refuses.
 
 On Metal every number of a file without Engram runs on the device, as in libllama. Engram is
 not in the device run yet (#1159): with `-ngl` the n-gram memory and the layers of such a file
-run on the host, and the larger products on the GPU. The run says so.
+run on the host, and the products of quantized matrices on the GPU. The run says so. On the
+Q8_0 fixture that path gives libllama's tokens, and the median step is 5.9e-3 from its Metal
+answer. The worst step is 2.7e-2, over twice libllama's own spread (2.0e-2). The same path
+without Engram, over an f32 cache, is over its own too: 1.2e-2 for 1.1e-2. Which operation
+does it is not isolated; that it is the mix of CPU and Metal kernels is a guess (#1201).
 
 The chat template is the file's own, as for Hy4.
 
@@ -355,11 +359,12 @@ the rotated channels of the answer are dropped before `attn_v_b`. The choice is
 
 On the host: the tokens' embedding rows and sampling.
 
-A model on `engine.rs` that cannot run whole runs on the host, and its larger
-matrix products go to the device. The run says so once on stderr, with the
-reason:
+A model on `engine.rs` that cannot run whole runs on the host, and its products
+of quantized matrices go to the device; those of F32 and BF16 ones stay on the
+host. The run says so once on stderr, with the reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
+- Engram;
 - experts chosen by group;
 - a weight kind or an expert count without Metal kernels; a row wider than
   4096; a routed layer with other than one shared expert.
@@ -526,6 +531,10 @@ resident, and a run with it set says so.
 | `hy_v4_flash` and `_plain`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.0e-3, 9.3e-3 |
 | `hy_v4_flash`, `_plain` and `_q8`, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 4.7e-3 |
 | `hy_v4_flash_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 2.9e-3 |
+| `hy_v4_flash_engram`, 6 and 230 tokens | f32, no flash attention | 1.0e-5, 2.4e-5 | |
+| `hy_v4_flash_engram`, 6 and 230 tokens | f16, flash attention | 1.6e-3, 1.2e-3 | |
+| `hy_v4_flash_engram_q8`, 6 tokens | f32 without flash attention | 0 | |
+| `hy_v4_flash_engram_q8`, 6 tokens, on the host but for the products of quantized matrices | f16, flash attention | | 2.7e-2, median step 5.9e-3 |
 
 **A matrix a head in a wide batch.** `attn_k_b` and `attn_v_b` go through the routed
 experts' Metal kernel here (`frink_metal::by_head`), and through the plain one in

@@ -204,13 +204,13 @@ impl MlaDsaEngine {
             let Some(why) = self.device_refusal() else {
                 return Placement::whole();
             };
-            let mut products = Placement::products();
+            let mut products = Placement::quantized_products();
             products.on_cpu = products
                 .on_cpu
                 .map(|what| format!("{what}, because the whole model cannot run there: {why}"));
             return products;
         }
-        Placement::products()
+        Placement::quantized_products()
     }
 
     /// What a person should know of this run and could not see: that it

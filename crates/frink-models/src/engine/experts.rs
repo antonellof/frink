@@ -63,13 +63,21 @@ impl Placement {
     /// An engine whose matrix products go to the selected device one at a
     /// time, with everything between them on the CPU.
     pub(crate) fn products() -> Self {
+        Self::products_of("the larger matrix products")
+    }
+
+    /// As [`Self::products`], of an engine that keeps the plain matrices'
+    /// products on the CPU, however large.
+    pub(crate) fn quantized_products() -> Self {
+        Self::products_of("the products of quantized matrices")
+    }
+
+    fn products_of(which: &str) -> Self {
         let device = frink_core::weight_matrix::active_backend();
         Placement {
             device,
             on_cpu: device.is_accelerator().then(|| {
-                "the CPU does everything but the larger matrix products, which go to the device \
-                 one at a time"
-                    .to_string()
+                format!("the CPU does everything but {which}, which go to the device one at a time")
             }),
         }
     }

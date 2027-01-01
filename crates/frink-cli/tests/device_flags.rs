@@ -136,7 +136,7 @@ fn an_offload_of_deepseek4_is_done_or_refused() {
 }
 
 /// The models of `frink_models::mla_dsa` run whole on Metal, or on the host
-/// with their matrix products on the device, and the run says which when it is not the first. A cache it
+/// with their products of quantized matrices on the device, and the run says which when it is not the first. A cache it
 /// does not have is refused, and a setting it does not read is named.
 ///
 /// Sabotage: drop the notes from `run_mla_dsa_infer`, or `engine_kv_dtype`.
@@ -164,8 +164,8 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
     }
 }
 
-/// The device run has no Engram: the host answers, its larger products on
-/// the device, and says why.
+/// The device run has no Engram: the host answers, the products of quantized
+/// matrices on the device, and says why. This file has none.
 ///
 /// Sabotage: drop the refusal from `MlaDsaEngine::plan`.
 #[test]
