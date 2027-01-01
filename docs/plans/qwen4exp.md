@@ -84,7 +84,8 @@ random models carry that far: the delta net's state multiplies it, and the
 indexer turns it into another choice of blocks. libllama's own Metal build at
 the pin moves on them too. There the blocks are scored on its CPU, by default as
 well: ggml-metal's `kernel_lightning_indexer` takes keys 128 wide and no others,
-and these files' are 32. Frink scores them on the GPU. Both were fed the golden's tokens after a prompt of
+and these files' are 32. Frink scores them on the GPU. `qwen4exp_dense_long` has
+no compress ratios, so nothing is scored there. Both were fed the golden's tokens after a prompt of
 230 in one batch, on an M5 Max with an f16 cache. Distance to the CPU golden,
 over the 32 steps, in logits:
 
