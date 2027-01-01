@@ -253,8 +253,8 @@ fn choose(q: &[f32], keys: &[f32], finished: usize, columns: usize, ix: Blocks) 
 /// that equal scores are equal bits. Up to 128 columns ggml-metal sorts
 /// them, here of 64 and of 128; past that a tie keeps the lower.
 ///
-/// Sabotage: `block_top` for every count; `block_top_sorted` taking the
-/// last of equals; each red.
+/// Sabotage: `block_top` for every count; the kept blocks not put in
+/// order; another token's scores; each red.
 #[test]
 #[ignore = "needs Metal"]
 fn the_best_blocks_are_kept_in_order_and_a_tie_as_ggml_metal_keeps_it() {

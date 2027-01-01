@@ -731,10 +731,13 @@ difference to these numbers: with `FRINK_METAL_TENSOR=0` they are the same digit
 for digit, since a batch of up to 8 rows takes no GEMM.
 
 **Ties.** `glm_dsa_tiny` keeps 64 positions, and 3 of its 974 choices from 230
-tokens tie at a score of exactly 0 on the cut. There libllama's CPU, its Metal
-and frink each keep others
-([ADR 0009](../adr/0009-numerics-follow-ggml.md)), so the long decode is held on
-`glm_dsa_topk_tiny`, which has no such tie.
+tokens tie at a score of exactly 0 on the cut. On Metal libllama keeps the lowest of
+them, and so does Frink: the two keep the same positions in all 332 choices of the prompt
+in batches of 7, and `mla_dsa_metal.rs` holds the long decode on this file. (ggml-metal's
+indexer takes no key but one 128 wide, so the scores of this file are made on libllama's
+CPU, but the choice is the GPU's.) libllama's CPU keeps others, by its C++ library's sort
+([ADR 0009](../adr/0009-numerics-follow-ggml.md)), so on the CPU the long decode is held
+on `glm_dsa_topk_tiny`, which has no such tie.
 
 **A choice and a wide batch.** A batch of more than 8 rows rounds to half, which may
 change a kept position and then the tokens. On Kimi K3.1's two F32 files no prompt of 240
