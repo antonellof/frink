@@ -56,7 +56,8 @@ const K_BLOCK: usize = 32;
 mod matmul;
 pub use matmul::VisionWeight;
 
-const VISION_KERNEL_SRC: &str = r#"
+const VISION_KERNEL_SRC: &str = concat!(
+    r#"
 #include <metal_stdlib>
 using namespace metal;
 
@@ -138,17 +139,9 @@ kernel void vision_gelu_f32(
     }
 }
 
-// `erf_approx` (common.h at the pin): Abramowitz and Stegun 7.1.26,
-// within 1.5e-7 of erf.
-inline float erf_approx(float x) {
-    const float s = sign(x);
-    x = fabs(x);
-    const float t = 1.0f / (1.0f + 0.3275911f * x);
-    const float y = 1.0f - (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t
-        - 0.284496736f) * t + 0.254829592f) * t * exp(-x * x);
-    return s * y;
-}
-
+"#,
+    gelu_erf_msl!(),
+    r#"
 // `OP_UNARY_NUM_GELU_ERF` (unary.metal at the pin), in place.
 kernel void vision_gelu_erf_f32(
     device float* x [[buffer(0)]],
@@ -157,7 +150,7 @@ kernel void vision_gelu_erf_f32(
 ) {
     if (i < n) {
         const float v = x[i];
-        x[i] = 0.5f * v * (1.0f + erf_approx(0.70710678118654752440084436210484f * v));
+        x[i] = gelu_erf(v);
     }
 }
 
@@ -209,7 +202,8 @@ template [[host_name("vision_rows_to_f16")]] kernel void vision_rows<half>(
     device const float*, device half*, constant uint&, constant uint&, constant uint&, uint2);
 template [[host_name("vision_rows_to_f32")]] kernel void vision_rows<float>(
     device const float*, device float*, constant uint&, constant uint&, constant uint&, uint2);
-"#;
+"#
+);
 
 /// `build_norm` with `LLM_NORM`: `rows` rows of `width`, each less its mean
 /// over its deviation, times `w`, plus `b`.

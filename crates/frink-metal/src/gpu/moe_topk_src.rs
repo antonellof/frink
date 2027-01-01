@@ -505,6 +505,17 @@ static inline void moe_mm_id_map0_impl(
     }
 }
 
+kernel void moe_mm_id_map0_ne20_1(
+    device const int* src2 [[buffer(0)]],
+    device uint* htpe [[buffer(1)]],
+    device int* hids [[buffer(2)]],
+    constant uint& n_tokens [[buffer(3)]],
+    ushort tpitg [[thread_position_in_threadgroup]],
+    ushort ntg [[threads_per_threadgroup]],
+    threadgroup ushort* shmem [[threadgroup(0)]],
+    threadgroup uint* cnt [[threadgroup(1)]]
+) { moe_mm_id_map0_impl<1>(src2, htpe, hids, n_tokens, tpitg, ntg, shmem, cnt); }
+
 kernel void moe_mm_id_map0_ne20_2(
     device const int* src2 [[buffer(0)]],
     device uint* htpe [[buffer(1)]],
