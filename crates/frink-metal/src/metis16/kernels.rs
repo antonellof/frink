@@ -4,6 +4,10 @@
 //! `447c7e64`). The host twin is `frink_models::models::metis16`'s body,
 //! restated as a scalar reference in `super::tests`.
 //!
+//! A product or a sum that is an operation of its own there is rounded by itself
+//! here (`rounded_msl!`), what one of ggml-metal's kernels does in one
+//! expression is one here, and a row is summed in its order (`row_order_msl!`).
+//!
 //! | kernel          | upstream                                                     |
 //! |-----------------|--------------------------------------------------------------|
 //! | `metis_mean`    | `stream_mean`: the streams' sum by their number              |
@@ -27,17 +31,43 @@ use crate::score_order::{argsort_ties, bind_ties, score_key_msl};
 
 const METIS16_KERNEL_SRC: &str = concat!(
     score_key_msl!(),
+    rounded_msl!(),
+    row_order_msl!(),
     r#"
 static inline float metis_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
-// A product that upstream has in a kernel of its own, so that it is rounded
-// before the sum it goes into: contracted to one rounding, the last bit
-// differs, and the GEMMs' half tiles make 2^-11 of it.
-static inline float metis_rounded(float a, float b) {
-    #pragma METAL fp contract(off)
-    return a * b;
+// `key * (query + bias)` in the order of kernel_mul_mv_f32_f32_short below 32,
+// and then of kernel_mul_mv_f32_f32_4: a lane takes sixteen by fours, and one
+// each of what is past the last 32.
+static inline float metis_asked(
+    device const float* key,
+    device const float* query,
+    device const float* bias,
+    uint m,
+    uint lane
+) {
+    float sum = 0.0f;
+    if (m < 32u) {
+        for (uint c = 0u; c < m; ++c) sum += key[c] * added(query[c], bias[c]);
+        return sum;
+    }
+    const uint whole = m % 4u == 0u ? m / 32u * 32u : 0u;
+    for (uint at = lane * 16u; at < whole; at += 512u) {
+        float part = 0.0f;
+        for (uint i = at; i < at + 16u; i += 4u) {
+            float4 x, y;
+            for (uint j = 0u; j < 4u; ++j) {
+                x[j] = key[i + j];
+                y[j] = added(query[i + j], bias[i + j]);
+            }
+            part += dot(x, y);
+        }
+        sum += part;
+    }
+    for (uint c = whole + lane; c < m; c += 32u) sum += key[c] * added(query[c], bias[c]);
+    return simd_sum(sum);
 }
 
 // The mean over the streams: `x` is `[n][s][d]`, `out` `[n][d]`.
@@ -75,7 +105,7 @@ kernel void metis_write(
     for (uint dst = 0u; dst < s; ++dst) {
         float mixed = 0.0f;
         for (uint src = 0u; src < s; ++src) mixed += table[(2u + src) * s + dst] * was[src];
-        at[dst * d] = mixed + metis_rounded(table[s + dst], out[i]);
+        at[dst * d] = added(mixed, rounded(table[s + dst], out[i]));
     }
 }
 
@@ -110,7 +140,7 @@ kernel void metis_qkv(
     if (i >= n * width) return;
     const size_t t = i / width;
     const uint c = i % width;
-    const float x = fused[i] + metis_rounded(low[i], gate);
+    const float x = added(fused[i], rounded(low[i], gate));
     if (c < nq) {
         q[t * nq + c] = x;
     } else if (c < nq + nk) {
@@ -142,31 +172,27 @@ kernel void metis_find(
     float most = -INFINITY;
     for (uint e = 0u; e < held; ++e) {
         device const float* key = keys + bank + (size_t)e * m;
-        float dot = 0.0f;
-        for (uint c = lane; c < m; c += 32u) dot += key[c] * (query[c] + bias[c]);
-        dot = simd_sum(dot) * scale;
-        most = max(most, dot);
-        if (lane == 0u) share[e] = dot;
+        const float score = metis_asked(key, query, bias, m, lane);
+        most = max(most, score * scale);
+        if (lane == 0u) share[e] = score;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float all = 0.0f;
-    for (uint e = lane; e < held; e += 32u) {
-        share[e] = exp(share[e] - most);
-        all += share[e];
-    }
-    const float part = 1.0f / simd_sum(all);
+    const float part = 1.0f / softmax_sum(share, held, scale, most, lane);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = lane; e < held; e += 32u) share[e] = rounded(softmax_term(share[e], scale, most, held), part);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint c = lane; c < m; c += 32u) {
         float sum = 0.0f;
         for (uint e = 0u; e < held; ++e) {
-            sum += values[bank + (size_t)e * m + c] * (share[e] * part);
+            sum += values[bank + (size_t)e * m + c] * share[e];
         }
         out[(size_t)row * m + c] = sum;
     }
 }
 
 // One threadgroup a (token, stream): `found += bias`, and
-// `x += found * sigmoid(sum(x * gate) + gate_b)`.
+// `x += found * sigmoid(sum(x * gate) + gate_b)`, the sum by fours as
+// kernel_sum_rows_f32_f32_4 has it, or by one where `d` is no multiple.
 kernel void metis_blend(
     device float* x [[buffer(0)]],
     device float* found [[buffer(1)]],
@@ -182,22 +208,27 @@ kernel void metis_blend(
     uint sg [[simdgroup_index_in_threadgroup]],
     uint n_sg [[simdgroups_per_threadgroup]]
 ) {
-    threadgroup float part[32];
+    threadgroup float4 part[32];
     const uint stream = row % s;
     device float* at = x + (size_t)row * d;
     device float* add = found + (size_t)row * d;
     device const float* w = gate + (size_t)stream * d;
-    float sum = 0.0f;
-    for (uint c = tid; c < d; c += tg) sum += metis_rounded(at[c], w[c]);
+    const uint wide = d % 4u == 0u ? 4u : 1u;
+    float4 sum = 0.0f;
+    for (uint i = tid; i < d / wide; i += tg) {
+        float4 x = 0.0f;
+        for (uint j = 0u; j < wide; ++j) x[j] = rounded(at[i * wide + j], w[i * wide + j]);
+        sum += x;
+    }
     sum = simd_sum(sum);
     if (lane == 0u) part[sg] = sum;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    sum = simd_sum(lane < n_sg ? part[lane] : 0.0f);
-    const float open = metis_sigmoid(sum + gate_b[stream]);
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    sum = simd_sum(lane < n_sg ? part[lane] : float4(0.0f));
+    const float open = metis_sigmoid(added(sum[0] + sum[1] + sum[2] + sum[3], gate_b[stream]));
     for (uint c = tid; c < d; c += tg) {
-        const float v = add[c] + bias[c];
+        const float v = added(add[c], bias[c]);
         add[c] = v;
-        at[c] += metis_rounded(v, open);
+        at[c] = added(at[c], rounded(v, open));
     }
 }
 
@@ -219,12 +250,12 @@ kernel void metis_join(
 ) {
     if (i >= n * w) return;
     float x = a[i];
-    if ((has & 2u) != 0u) x += b[i];
-    if ((has & 4u) != 0u) x += c[i];
-    if ((has & 8u) != 0u) x += d[i];
-    x += bias[i % w];
+    if ((has & 2u) != 0u) x = added(x, b[i]);
+    if ((has & 4u) != 0u) x = added(x, c[i]);
+    if ((has & 8u) != 0u) x = added(x, d[i]);
+    x = added(x, bias[i % w]);
     if (act == 1u) x = precise::tanh(x);
-    if (act == 2u) x = x * metis_sigmoid(x);
+    if (act == 2u) x = x / (1.0f + exp(-x));
     out[(size_t)(i / w) * stride + i % w] = x;
 }
 
@@ -264,13 +295,15 @@ kernel void metis_pick(
     threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
     float most = -INFINITY;
-    for (uint i = lane; i < used; i += 32u) most = max(most, row[id[i]]);
+    for (uint i = lane; i < used; i += 32u) {
+        scores[i] = row[id[i]];
+        most = max(most, scores[i]);
+    }
     most = simd_max(most);
-    float all = 0.0f;
-    for (uint i = lane; i < used; i += 32u) all += exp(row[id[i]] - most);
-    const float share = 1.0f / simd_sum(all);
-    for (uint i = lane; i < used; i += 32u) weight[i] = exp(row[id[i]] - most) * share;
-    threadgroup_barrier(mem_flags::mem_device);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float share = 1.0f / softmax_sum(scores, used, 1.0f, most, lane);
+    for (uint i = lane; i < used; i += 32u) weight[i] = rounded(exp(scores[i] - most), share);
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
     for (uint c = lane; c < route; c += 32u) {
         float sum = 0.0f;
         for (uint i = 0u; i < used; ++i) {
@@ -279,17 +312,15 @@ kernel void metis_pick(
         left[c] = sum;
     }
 
-    all = 0.0f;
-    for (uint i = lane; i < experts; i += 32u) all += exp(row[i] - top);
-    const float part = 1.0f / simd_sum(all);
-    float entropy = 0.0f;
+    const float part = 1.0f / softmax_sum(row, experts, 1.0f, top, lane);
     float best = 0.0f;
     for (uint i = lane; i < experts; i += 32u) {
-        const float p = exp(row[i] - top) * part;
-        entropy += metis_rounded(p, log(clamp(p, 1.0e-9f, 1.0f)));
+        const float p = rounded(exp(row[i] - top), part);
+        scores[i] = rounded(p, log(clamp(p, 1.0e-9f, 1.0f)));
         best = max(best, p);
     }
-    entropy = simd_sum(entropy);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float entropy = row_sum(scores, experts, lane);
     best = simd_max(best);
     if (lane == 0u) {
         left[route] = -entropy;
@@ -322,7 +353,7 @@ kernel void metis_diff(
     if (i < len) out[i] = now[i] - before[i];
 }
 
-// One threadgroup a token.
+// One threadgroup a token. The squares are summed as `metis_blend` sums.
 kernel void metis_cont(
     device const float* logit [[buffer(0)]],
     device const float* bias [[buffer(1)]],
@@ -338,20 +369,26 @@ kernel void metis_cont(
     uint sg [[simdgroup_index_in_threadgroup]],
     uint n_sg [[simdgroups_per_threadgroup]]
 ) {
-    threadgroup float2 part[32];
-    float2 sum = 0.0f;
-    for (uint c = tid; c < d; c += tg) {
-        const float2 x = float2(state[(size_t)t * d + c], diff[(size_t)t * d + c]);
-        sum += float2(metis_rounded(x.x, x.x), metis_rounded(x.y, x.y));
+    threadgroup float4 part[2][32];
+    const uint wide = d % 4u == 0u ? 4u : 1u;
+    float rms[2];
+    for (uint of = 0u; of < 2u; ++of) {
+        device const float* row = (of == 0u ? state : diff) + (size_t)t * d;
+        float4 sum = 0.0f;
+        for (uint i = tid; i < d / wide; i += tg) {
+            float4 x = 0.0f;
+            for (uint j = 0u; j < wide; ++j) x[j] = rounded(row[i * wide + j], row[i * wide + j]);
+            sum += x;
+        }
+        sum = simd_sum(sum);
+        if (lane == 0u) part[of][sg] = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        sum = simd_sum(lane < n_sg ? part[of][lane] : float4(0.0f));
+        rms[of] = sqrt((sum[0] + sum[1] + sum[2] + sum[3]) / float(d));
     }
-    sum = simd_sum(sum);
-    if (lane == 0u) part[sg] = sum;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    sum = simd_sum(lane < n_sg ? part[lane] : float2(0.0f));
     if (tid != 0u) return;
-    const float2 rms = sqrt(sum / float(d));
-    const float moved = precise::tanh(rms.y / max(rms.x, 1.0e-6f));
-    const float x = (logit[t] + bias[0]) + (moved - 0.5f);
+    const float moved = precise::tanh(rms[1] / max(rms[0], 1.0e-6f));
+    const float x = added(added(logit[t], bias[0]), added(moved, -0.5f));
     out[t] = metis_sigmoid(clamp(x, -limit, limit));
 }
 "#

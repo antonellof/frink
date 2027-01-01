@@ -199,8 +199,68 @@ fn a_sum_has_the_terms_there_are() {
     }
 }
 
+/// The terms of a sum go in one by one, in upstream's order: fast math is free
+/// to take `a + (b + c)` for `(a + b) + c` and the other way.
+#[test]
+#[ignore = "needs Metal"]
+fn sums_are_taken_in_upstreams_order() {
+    let apart = |got: &[f32], want: Vec<(f32, f32)>, what: &str| {
+        let (ours, other): (Vec<f32>, Vec<f32>) = want.into_iter().unzip();
+        assert_ne!(ours, other, "{what}: cannot tell the orders apart");
+        assert_eq!(got, ours, "{what}");
+    };
+    let (n, s, d) = (2usize, 2usize, 40usize);
+    let parts = [1, 2, 3, 4].map(|seed| noise(n * d, seed, 1.5));
+    let bias = noise(d, 5, 1.0);
+    let (x, found) = (noise(n * s * d, 6, 1.0), noise(n * s * d, 7, 1.0));
+    // `sigmoid(100)` is 1. The continuation's two first terms all but cancel,
+    // and a pass that moved nothing leaves `tanh(0) - 0.5`.
+    let (logit, near) = (1024.25f32, [-1023.8f32, -1023.93, -1023.71]);
+    let mut got: Vec<Buf> = Vec::new();
+    let mut conts: Vec<[Buf; 2]> = Vec::new();
+    run(|enc, dev| {
+        let bufs = parts.each_ref().map(|p| buf(dev, p));
+        let by = buf(dev, &bias);
+        got.push(buf(dev, &vec![9.0; n * d]));
+        let to = (At::of(&got[0]), d);
+        let terms = bufs.each_ref().map(|b| Some(At::of(b)));
+        kernels::encode_join(enc, dev, terms, At::of(&by), to, n, d, Act::None).unwrap();
+        got.extend([buf(dev, &x), buf(dev, &found)]);
+        let rows = [At::of(&got[1]), At::of(&got[2])];
+        let gate = [&vec![0.0; s * d], &vec![100.0; s]].map(|x| buf(dev, x));
+        let with = [At::of(&by), At::of(&gate[0]), At::of(&gate[1])];
+        kernels::encode_blend(enc, dev, rows, with, n, (s, d)).unwrap();
+        let (state, still) = (buf(dev, &vec![1.0; d]), buf(dev, &vec![0.0; d]));
+        for b in near {
+            conts.push([(logit, b), (logit + b, 0.0)].map(|(logit, b)| {
+                let (logit, b, out) = (buf(dev, &[logit]), buf(dev, &[b]), buf(dev, &[9.0]));
+                let from = [&logit, &b, &state, &still, &out].map(|b| At::of(b));
+                kernels::encode_cont(enc, dev, from, 1, d, 8.0).unwrap();
+                out
+            }));
+        }
+    });
+    let [a, b, c, e] = &parts;
+    let joined = (0..n * d).map(|i| {
+        let bias = bias[i % d];
+        let other = a[i] + (b[i] + (c[i] + (e[i] + bias)));
+        (a[i] + b[i] + c[i] + e[i] + bias, other)
+    });
+    apart(&read(&got[0], n * d), joined.collect(), "the join");
+    let blended = (0..n * s * d).map(|i| {
+        let bias = bias[i % d];
+        (x[i] + (found[i] + bias), x[i] + found[i] + bias)
+    });
+    apart(&read(&got[1], n * s * d), blended.collect(), "the blend");
+    assert!(near.iter().any(|b| logit + b - 0.5 != logit + (b - 0.5)));
+    for (b, [three, two]) in near.iter().zip(&conts) {
+        assert_eq!(read(three, 1), read(two, 1), "a bias of {b}");
+    }
+}
+
 /// Every stream asks its own token's entries and none that is not written
-/// yet: those hold NaN.
+/// yet: those have a share, and values no other has. (Fast math may drop a
+/// NaN.)
 #[test]
 #[ignore = "needs Metal"]
 fn a_stream_finds_its_tokens_entries() {
@@ -208,14 +268,14 @@ fn a_stream_finds_its_tokens_entries() {
     for (m, held) in [(12usize, 1usize), (12, 4), (40, 37)] {
         let q = noise(n * s * m, 1, 2.0);
         let bias = noise(m, 2, 1.0);
-        let entries = |seed| {
+        let entries = |seed, unwritten| {
             let mut x = noise(n * room * m, seed, 2.0);
             for bank in x.chunks_exact_mut(room * m) {
-                bank[held * m..].fill(f32::NAN);
+                bank[held * m..].fill(unwritten);
             }
             x
         };
-        let (keys, values) = (entries(3), entries(4));
+        let (keys, values) = (entries(3, 0.0), entries(4, 1e9));
         let mut got = None;
         run(|enc, dev| {
             let bufs = [&q, &bias, &keys, &values].map(|x| buf(dev, x));
@@ -372,7 +432,8 @@ fn the_experts_are_picked_with_the_bias_and_weighed_without() {
 }
 
 /// The continuation, its logit held on either side and free between, and a
-/// state of nothing divided by what upstream allows at the least.
+/// state of nothing divided by what upstream allows at the least, which a
+/// small difference can tell from none.
 #[test]
 #[ignore = "needs Metal"]
 fn the_continuation_reads_how_far_a_pass_moved() {
@@ -380,8 +441,9 @@ fn the_continuation_reads_how_far_a_pass_moved() {
     let (logit, bias) = ([-4.0f32, -0.3, 0.1, 0.4, 4.0], 0.05f32);
     for d in [20usize, 64, 1500] {
         let mut state = noise(n * d, 1, 1.0);
-        state[..d].fill(0.0);
-        let diff = noise(n * d, 2, 0.7);
+        state[2 * d..3 * d].fill(0.0);
+        let mut diff = noise(n * d, 2, 0.7);
+        diff[2 * d..3 * d].iter_mut().for_each(|x| *x *= 1e-6);
         let mut got = None;
         run(|enc, dev| {
             let from = [&logit[..], &[bias], &state, &diff].map(|x| buf(dev, x));
