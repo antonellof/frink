@@ -504,7 +504,7 @@ impl Gemma4Engine {
         false
     }
 
-    /// Whether this is Gemma 3n, whose layers the Metal stacks have not.
+    /// Whether this is Gemma 3n.
     pub(crate) fn has_streams(&self) -> bool {
         self.weights.streams.is_some()
     }

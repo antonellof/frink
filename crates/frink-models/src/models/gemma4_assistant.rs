@@ -183,12 +183,12 @@ impl Gemma4Assistant {
         target: &Gemma4Engine,
     ) -> Result<Option<Self>, String> {
         if target.batched_prefill_here() {
-            return Err(
-                "a Gemma 4 on Metal is not drafted for yet: its K/V and its hidden rows stay on \
+            return Err(format!(
+                "a {} on Metal is not drafted for yet: its K/V and its hidden rows stay on \
                  the device, where neither the drafter nor a rejection reaches them. Run it with \
-                 -ngl 0, or without the draft"
-                    .into(),
-            );
+                 -ngl 0, or without the draft",
+                target.hp.family()
+            ));
         }
         let named = match draft_path {
             Some(path) => {
