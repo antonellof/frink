@@ -360,6 +360,28 @@ mod tests {
         }
     }
 
+    /// On the CPU as on Metal: `llama4` ranks its logits, which differ where
+    /// their sigmoids are both 1, and `grovemoe` a sigmoid, which is equal
+    /// where its softmax is not (`llama-graph.cpp:2592-2600`).
+    ///
+    /// Sabotage: rank `probs` under either rule; red.
+    #[test]
+    fn two_graphs_rank_something_other_than_they_weigh_by() {
+        let logits = [30.0, 40.0, 1.0];
+        let pick = |rule, gating| {
+            let on = RankedOn::Host;
+            route_top_k_biased(&logits, None, rule, 1, gating, false, 1.0, on).expert_ids
+        };
+        assert_eq!(sigmoid(30.0), sigmoid(40.0));
+        assert_eq!(pick(SelectionRule::Logits, GatingFunction::Sigmoid), [1]);
+        assert_eq!(pick(BiasAfterGating, GatingFunction::Sigmoid), [0]);
+        assert_eq!(
+            pick(SelectionRule::SecondSigmoid, GatingFunction::Softmax),
+            [0]
+        );
+        assert_eq!(pick(BiasAfterGating, GatingFunction::Softmax), [1]);
+    }
+
     /// Five saturated sigmoids of six: what each route takes of equal scores.
     ///
     /// Sabotage: hand any of the routes the other order; red.

@@ -590,7 +590,8 @@ pub fn route_top_k_sigmoid(
 /// `sigmoid(logit)` -- getting this backwards (biasing the weight
 /// itself, not just the selection) would silently skew routed-expert
 /// contribution away from what the router actually learned. Weights are
-/// renormalized to sum to 1 (if `k>1`) then multiplied by
+/// divided by their sum, clamped as `build_moe_ffn` clamps it
+/// ([`WeightNorm::ClampedSum`]), then multiplied by
 /// `scaling_factor` (Kimi K3's `routed_scaling_factor`, 1.0 in its real
 /// config, i.e. a no-op there, but a real multiplier for any other
 /// model using this same convention with a different value).
@@ -602,31 +603,16 @@ pub fn route_top_k_sigmoid_with_bias(
     scaling_factor: f32,
     on: RankedOn,
 ) -> RoutingDecision {
-    assert_eq!(logits.len(), bias.len());
-    let scores: Vec<f32> = logits.iter().map(|&l| sigmoid(l)).collect();
-    let scores_for_choice: Vec<f32> = scores.iter().zip(bias.iter()).map(|(s, b)| s + b).collect();
-
-    let ranked = Ranked::Gated {
-        gating: GatingFunction::Sigmoid,
-        biased: true,
-    };
-    let top = on.ties(ranked, scores.len()).top_k(&scores_for_choice, k);
-
-    let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
-    if k > 1 && renormalize {
-        let sum: f32 = weights.iter().sum::<f32>() + 1e-20;
-        for w in weights.iter_mut() {
-            *w /= sum;
-        }
-    }
-    for w in weights.iter_mut() {
-        *w *= scaling_factor;
-    }
-
-    RoutingDecision {
-        expert_ids: top.to_vec(),
-        weights,
-    }
+    route_top_k_biased(
+        logits,
+        Some(bias),
+        SelectionRule::BiasAfterGating,
+        k,
+        GatingFunction::Sigmoid,
+        renormalize,
+        scaling_factor,
+        on,
+    )
 }
 
 /// A CPU/GPU placement plan for a layer's experts.
@@ -1210,18 +1196,23 @@ pub fn combine_expert_outputs(
     out
 }
 
-/// A router without a bias clamps the sum too: these scores are 4.5e-5 and
-/// 2.3e-5, 3.1e-7 and 1.1e-7 (`ffn_moe_weights_sum_clamped`).
+/// The plain sigmoid router and Kimi's clamp the sum too: these scores are
+/// 4.5e-5 and 2.3e-5, 3.1e-7 and 1.1e-7. `llama-graph.cpp:2672` clamps at
+/// 6.103515625e-5 for every architecture that sets no epsilon.
 ///
-/// Sabotage: divide by the plain sum in `route_top_k_sigmoid`; red.
+/// Sabotage: divide by the plain sum in `route_top_k_sigmoid`, and in
+/// `route_top_k_sigmoid_with_bias` by the sum plus 1e-20; each red.
 #[test]
 fn a_sigmoid_routers_tiny_sum_is_clamped() {
     for logits in [[-10.0f32, -10.7, -30.0], [-15.0, -16.0, -30.0]] {
-        let d = route_top_k(&logits, 2, GatingFunction::Sigmoid, true, RankedOn::Host);
+        let plain = route_top_k(&logits, 2, GatingFunction::Sigmoid, true, RankedOn::Host);
+        let kimi = route_top_k_sigmoid_with_bias(&logits, &[0.0; 3], 2, true, 1.0, RankedOn::Host);
         let p = [sigmoid(logits[0]), sigmoid(logits[1])];
         let by = (p[0] + p[1]).max(6.103_515_6e-5);
-        assert_eq!(d.expert_ids, [0, 1]);
-        assert_eq!(d.weights, [p[0] / by, p[1] / by]);
+        for d in [plain, kimi] {
+            assert_eq!(d.expert_ids, [0, 1]);
+            assert_eq!(d.weights, [p[0] / by, p[1] / by]);
+        }
     }
 }
 
@@ -1479,11 +1470,12 @@ mod tests {
         // barely-selected expert dominate the combine.
         let logits = vec![0.1, 2.0];
         let bias = vec![10.0, 0.0];
-        let decision = route_top_k_sigmoid_with_bias(&logits, &bias, 1, true, 1.0, RankedOn::Host);
+        let decision = route_top_k_sigmoid_with_bias(&logits, &bias, 1, false, 1.0, RankedOn::Host);
         assert_eq!(decision.expert_ids, vec![0]);
-        // k=1 -> renormalization is a no-op (single weight / itself = 1,
-        // scaled by 1.0), so the weight is just sigmoid(0.1), not 1.0.
-        assert!((decision.weights[0] - sigmoid(0.1)).abs() < 1e-5);
+        assert_eq!(decision.weights, vec![sigmoid(0.1)]);
+        // Divided by itself, as llama.cpp divides any number of them.
+        let one = route_top_k_sigmoid_with_bias(&logits, &bias, 1, true, 1.0, RankedOn::Host);
+        assert_eq!(one.weights, vec![1.0]);
     }
 
     #[test]

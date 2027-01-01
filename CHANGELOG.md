@@ -30,6 +30,23 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   lengths and larger at others, so this is not what separates the two there. Other GPUs are
   as they were. A step that halved the size of the activations is gone on an M5; what that
   does to its speed has not been measured.
+- **On Metal the experts of some mixture-of-experts models, and so their tokens, may change where
+  two router scores are equal** (#1193). Frink always took the lower expert; ggml-metal does so
+  only where it fuses the router, and elsewhere its sort picks another. Frink now follows it.
+  This can change SmallThinker, Cohere 2 MoE, ERNIE 4.5 MoE, gpt-oss, Llama 4, GroveMoE,
+  K2-Horizon, NemoChonk, BienenElfe 1, Kolibri 1, DeepSeek-V2 and other files with expert
+  groups; files of DeepSeek-V3.2 and GLM-Loop without a selection bias; and softmax routers
+  with one: Ling 3, GLM-DSA, Hy3, Kimi K3, Kimi Linear, MiniCPM5 MoE, Muse Spark and Raon 1.
+  No real file was checked for such equal scores.
+- gpt-oss on Metal ranks its router's logits, as llama.cpp does, and not their softmax, where
+  two logits that differ can round to one number (#1193).
+- **Llama 4 and GroveMoE may pick other experts, on the CPU as on Metal**, where two router
+  scores round to one number (#1193). llama.cpp ranks Llama 4's logits and a sigmoid for
+  GroveMoE; Frink ranked the sigmoid and the softmax.
+- **A sigmoid router's weights change, on the CPU as on Metal, where the chosen scores add up to
+  less than 6.1e-5** (#1193). llama.cpp divides by no less than that, and Frink divided by the
+  sum itself, so the experts counted for too much. This was so for routers without a selection
+  bias, such as SmallThinker's, and for Kimi K3 read from safetensors.
 
 ## [0.97.0] - 2027-01-01
 
