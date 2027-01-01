@@ -31,6 +31,11 @@ fn load(name: &str) -> Gemma4Engine {
 /// the 32 rows and the median one: twice how far libllama's 64 copies with the
 /// last bit of every F32 weight moved are from its answer. Fixed before Frink
 /// ran on the goldens.
+///
+/// They hold on every GPU as they are: twice the spread is what
+/// `engine_golden::metal_limit` gives GitHub's virtual Mac too. A prompt fed a
+/// token at a time can be within them; [`a_batch_is_one_submission`] catches
+/// that.
 struct Case {
     file: &'static str,
     tokens: usize,
