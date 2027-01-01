@@ -73,8 +73,8 @@ fn a_quantized_decode_is_llama_cpps_own_metal() {
 
 /// Here the same change moves libllama by 3.2e-2 with tensor units and
 /// 1.4e-2 without on the first file, by 1.6e-2 and 1.9e-2 on the second, and
-/// by 3.8e-2 and 3.5e-2 on the third.
-/// The limits are twice the lesser of each.
+/// by 3.8e-2 and 3.5e-2 on the third, where the median copy is at 2.5e-2 and
+/// 2.0e-2. The limits are twice the lesser of each.
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
@@ -92,12 +92,11 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being
-/// two.
+/// two. With Engram: `hy_v4_flash_engram_metal.rs`.
 #[test]
 #[ignore = "needs Metal"]
 fn a_batch_is_one_submission() {
-    // Engram's step is in the batch's command buffer with the rest.
-    let engine = load("hy_v4_flash_engram");
+    let engine = load("hy_v4_flash");
     let mut state = engine.new_state();
     let prompt: Vec<usize> = (0..600).map(|i| 3 + (i * 7919 + 13) % 45).collect();
     let waits = |f: &mut (dyn FnMut() + Send)| {

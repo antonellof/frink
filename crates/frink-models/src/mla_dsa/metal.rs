@@ -244,7 +244,7 @@ fn sites<S, const SCALES: usize>(
     layers.collect()
 }
 
-/// `ones`: [`DevicePlan::stream_ones`].
+/// Engram's weights, in Hy4 Flash's form.
 fn engram(e: &Engram) -> Result<EngramMetal<'_>, Refused> {
     let sites = e.sites.iter().map(|site| {
         let Delta::Scaled(s) = &site.delta else {
@@ -267,6 +267,7 @@ fn engram(e: &Engram) -> Result<EngramMetal<'_>, Refused> {
     })
 }
 
+/// `ones`: [`DevicePlan::stream_ones`].
 fn streams<'a>(s: &'a Streams, ones: &'a Arc<[f32]>) -> Result<StreamsMetal<'a>, Refused> {
     Ok(match s {
         Streams::Chart(c) => StreamsMetal::Chart(ChartMetal {

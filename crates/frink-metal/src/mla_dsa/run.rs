@@ -70,7 +70,8 @@ pub struct MlaDsaRun<'d, 'a> {
 
 impl<'d, 'a> MlaDsaRun<'d, 'a> {
     /// Starts a batch after what `dev` holds, from the tokens' embedding
-    /// `[n][n_embd]` and what the n-gram table holds for them. `model` is the one `dev` was made for.
+    /// `[n][n_embd]` and what the n-gram table holds for them. `model` is the
+    /// one `dev` was made for.
     pub fn begin(
         dev: &'d mut MlaDsaDevice,
         model: &'d MlaDsaMetal<'a>,
