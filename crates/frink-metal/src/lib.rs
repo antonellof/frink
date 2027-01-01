@@ -333,6 +333,14 @@ pub fn gemm_on_tensor_units() -> bool {
     tensor_mm::has_tensor()
 }
 
+/// For tests that hold Frink to libllama's own Metal: whether ggml-metal
+/// multiplies on this GPU at all.
+#[cfg(feature = "metal")]
+#[doc(hidden)]
+pub fn ggml_multiplies_here() -> bool {
+    tensor_mm::ggml_multiplies_here()
+}
+
 #[cfg(feature = "metal")]
 pub use tensor_mm::has_bfloat;
 
