@@ -15,21 +15,13 @@ mod common;
 
 use common::engine_golden::metal_limit;
 use common::metal_cases::{hold_to_libllamas_metal, MetalCase};
-use common::{load_graph_fixture, pin_backend, Backend};
+use common::{alone, load_graph_fixture, pin_backend, Backend};
 use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_core::weight_matrix::lora::{LoraDelta, LoraScale};
 use frink_core::WeightMatrix;
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::ssm_block::SsmBlock;
 use frink_models::Decoder;
-
-/// Held by every test: one counts the waits of its own thread, and a worker
-/// that waits in rayon may run a step of another test meanwhile.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// The file with the f16 cache libllama's answers were taken with, and
 /// without which the prefill run leaves a prompt to the host.

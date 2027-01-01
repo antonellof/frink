@@ -7,20 +7,12 @@
 #![cfg(feature = "metal")]
 
 use std::io::Write;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 mod common;
 use common::engine_golden::{aperiodic_prompt_of, cut, greedy, read_golden, worst_rows, STEPS};
 use common::index_choice::near_tie;
-use common::{argmax, pin_backend, Backend};
+use common::{alone, argmax, pin_backend, Backend};
 use frink_models::{Engine, MlaDsaEngine};
-
-/// One test at a time: a trace holds every batch of the process.
-static TURN: Mutex<()> = Mutex::new(());
-
-fn turn() -> MutexGuard<'static, ()> {
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn load(name: &str) -> MlaDsaEngine {
     pin_backend(Backend::Metal);
@@ -35,7 +27,8 @@ fn load(name: &str) -> MlaDsaEngine {
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_as_close_as_a_narrow_one() {
-    let _turn = turn();
+    // A trace holds every batch of the process.
+    let _alone = alone();
     for (name, tol) in [
         ("hy_v4_flash", 1.7e-2),
         ("hy_v4_flash_plain", 2.4e-2),
@@ -66,7 +59,8 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
-    let _turn = turn();
+    // A trace holds every batch of the process.
+    let _alone = alone();
     let mut stream = aperiodic_prompt_of(40 * 48).into_iter();
     let prompts: Vec<Vec<usize>> = (0..40)
         .map(|_| stream.by_ref().take(48).collect())

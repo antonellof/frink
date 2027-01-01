@@ -17,7 +17,9 @@ mod streamed_moe;
 
 use std::sync::Arc;
 
-use common::{graph_fixture_names, pin_backend, try_load_graph_fixture, Backend, GRAPH_PROMPT};
+use common::{
+    alone, graph_fixture_names, pin_backend, try_load_graph_fixture, Backend, GRAPH_PROMPT,
+};
 use frink_models::routing_watch::Watching;
 use frink_models::{Decoder, Engine};
 use routing_paths::{
@@ -25,15 +27,12 @@ use routing_paths::{
 };
 use streamed_moe::StillStream;
 
-/// Held by every test: one counts the process's encoders and waits.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn metal() -> Option<std::sync::MutexGuard<'static, ()>> {
     if frink_metal::gpu::probe().is_none() {
         eprintln!("skip: no Metal GPU detected");
         return None;
     }
-    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let guard = alone();
     pin_backend(Backend::Metal);
     Some(guard)
 }
