@@ -191,9 +191,6 @@ pub(super) fn forward(
     rows: &[f32],
     want_logits: bool,
 ) -> Result<Vec<f32>, String> {
-    if engine.batch_fails() {
-        return Err("a test said so".into());
-    }
     let model = engine.describe(engine.plan()?)?;
     run_batch(device, &model, rows, want_logits).map_err(|e| e.to_string())
 }

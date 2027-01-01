@@ -15,9 +15,7 @@
 #[cfg(feature = "metal")]
 mod metal;
 
-use std::sync::atomic::AtomicUsize;
-#[cfg(feature = "metal")]
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 use frink_core::ggml_f32::{silu_row, WKV_STEP};
@@ -270,6 +268,9 @@ fn forward(
     state: &mut RwkvState,
     want_logits: bool,
 ) -> Vec<f32> {
+    if state.failed.is_none() && engine.batch_fails() {
+        state.failed = Some(StepFailed::Device("a test said so".to_string()));
+    }
     if state.failed.is_some() {
         return Vec::new();
     }
@@ -380,7 +381,6 @@ impl RwkvEngine {
     }
 
     /// Counts a batch towards `fail_batch`, and whether this is the one.
-    #[cfg(feature = "metal")]
     fn batch_fails(&self) -> bool {
         self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
     }
