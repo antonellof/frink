@@ -574,10 +574,10 @@ resident, and a run with it set says so.
 | `hy_v4_flash_engram`, 20 tokens in one batch | f16, flash attention | | 8.1e-3 with tensor units, 4.5e-3 without |
 | `hy_v4_flash_engram`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.1e-3 |
 | `hy_v4_flash_engram_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.4e-3 |
-| `minimax_m3`, 6 and 230 tokens | f32, no flash attention | 5.5e-6, 5.7e-6 | |
-| `minimax_m3`, 6 and 230 tokens | f32, flash attention | 5.2e-6, 1.3e-5 | |
-| `minimax_m3`, 6 and 230 tokens | f16, flash attention | 6.3e-4, 2.7e-3 | |
-| `minimax_m3`, 230 tokens in batches of 100, 1, 40 and 89 | f32 and f16, flash attention | 1.4e-5, 2.7e-3 | |
+| `minimax_m3`, 6 and 230 tokens | f32, no flash attention | 7.6e-6, 8.2e-6 | |
+| `minimax_m3`, 6 and 230 tokens | f32, flash attention | 1.8e-4, 2.6e-5 | |
+| `minimax_m3`, 6 and 230 tokens | f16, flash attention | 1.4e-3, 7.8e-4 | |
+| `minimax_m3`, 230 tokens in batches of 100, 1, 40 and 89 | f32 and f16, flash attention | 2.6e-5, 7.7e-4 | |
 | `minimax_m3_q8`, 20 tokens | f16, flash attention | 0 | |
 
 **A matrix a head in a wide batch.** `attn_k_b` and `attn_v_b` go through the routed

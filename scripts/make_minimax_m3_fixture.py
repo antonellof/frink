@@ -32,8 +32,9 @@ file and 0x4200, 0x4201, ... for the Q8_0 file, before frink reads one:
     and an F16 cache, where the indexer chooses;
   * the Q8_0 file has the first seed with four prompts of `prompts()` that
     pass #1212's sieve over an F16 cache with flash attention: 64 copies moved
-    by up to two last bits, and a build with ggml's generic kernels. The first four, in order, go to CI's oracle,
-    and the golden is the first on which x86 and arm64 agree to 1e-5.
+    by up to two last bits, and a build with ggml's generic kernels. CI's
+    oracle answered the first four, in order, and the golden is the first on
+    which x86 and arm64 agree to 1e-5: the first of all.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\

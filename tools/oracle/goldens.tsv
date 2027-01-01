@@ -189,9 +189,6 @@ fixtures/decode_steps/minimax_m3_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN
 fixtures/decode_steps/minimax_m3_flash_batches.txt decode REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/minimax_m3_tiny.gguf @APERIODIC
 fixtures/decode_steps/minimax_m3_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/minimax_m3_tiny.gguf @APERIODIC
 fixtures/decode_steps/minimax_m3_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_q8_tiny.gguf 10 5 29 26 16 19 44 13 43 45 21 29 9 15 30 4 38 9 28 3
-fixtures/decode_steps/minimax_m3_q8_b.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_q8_tiny.gguf 24 43 24 25 4 31 33 25 8 17 4 28 12 8 25 35 16 20 3 23
-fixtures/decode_steps/minimax_m3_q8_c.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_q8_tiny.gguf 37 34 8 25 28 17 5 5 23 35 9 41 8 18 42 14 15 36 5 21
-fixtures/decode_steps/minimax_m3_q8_d.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_q8_tiny.gguf 19 9 22 6 3 11 3 46 14 20 20 19 42 33 47 11 13 22 39 45
 moe_routing_bias.rs:GOLDEN_LOGITS logits $F/dots1_tiny.gguf @GRAPH
 muse_glimmer_graphs.rs:MUSE_GOLDEN logits $F/muse_glimmer_tiny.gguf @GRAPH
 muse_glimmer_graphs.rs:MUSE_MODEL_ROPE_GOLDEN logits $F/muse_glimmer_model_rope_tiny.gguf @GRAPH
