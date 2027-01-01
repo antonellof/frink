@@ -39,7 +39,7 @@ struct Case {
     median_row: [f32; 2],
 }
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 10] = [
     Case {
         file: "gemma3n_wide",
         tokens: 12,
@@ -69,6 +69,13 @@ const CASES: [Case; 8] = [
         median_row: [2.3e-4, 1.9e-4],
     },
     Case {
+        file: "gemma3n_wide",
+        tokens: 600,
+        prompt_row: [4.0e-3, 4.3e-3],
+        worst_row: [4.0e-3, 4.3e-3],
+        median_row: [1.4e-4, 1.6e-4],
+    },
+    Case {
         file: "gemma3n_wide_q8",
         tokens: 12,
         prompt_row: [3.6e-3, 3.6e-3],
@@ -96,10 +103,18 @@ const CASES: [Case; 8] = [
         worst_row: [1.2e-2, 1.3e-2],
         median_row: [3.1e-3, 2.8e-3],
     },
+    Case {
+        file: "gemma3n_wide_q8",
+        tokens: 600,
+        prompt_row: [1.8e-2, 2.2e-2],
+        worst_row: [1.8e-2, 2.2e-2],
+        median_row: [1.8e-3, 1.9e-3],
+    },
 ];
 
 /// llama.cpp's tokens, and its logits within its own spread. 40 tokens are
 /// also fed as two batches of 20, which is the same answer in libllama.
+/// 600 are past one batch of 512, in both.
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
