@@ -63,8 +63,9 @@ seeds are 0x742D, 0x7522 and 0x770C.
 a latent of 64, experts of 64 and a memory and routing features of 32, the
 widths from which ggml-metal takes its batched products. Weights are scaled
 down by the root of what their input grew by. The first is in F16, has the
-layers, the streams and the experts of the first file and runs them twice; the
-second is in Q8_0, stores an attention and a Mamba-2 layer and runs them three
+layers and the streams of the first file and runs them twice, with four experts
+of six, as ggml-metal has no batched product for three (`kernel_mul_mm_id_map0`);
+the second is in Q8_0, stores an attention and a Mamba-2 layer and runs them three
 times, over three streams, with two groups of B and C, two experts of five and
 a head of its own. What `--q8` has in F32 is F32 in both: the converter would
 write `stream_embd` in F16, which ggml's CPU cannot add.
@@ -133,7 +134,7 @@ def main(out_path: str, flag: str) -> None:
         n_latent, n_ff, n_ff_shexp = 32, 64, 32
     elif gpu:
         n_pass, n_embd, head_dim, d_inner = 2, 128, 64, 128
-        n_latent, n_ff, n_ff_shexp, n_mem, n_route = 64, 64, 64, 32, 32
+        n_latent, n_ff, n_ff_shexp, n_mem, n_route, n_used = 64, 64, 64, 32, 32, 4
         if flag == "--gpu-q8":
             layout, n_pass, n_stream, n_group = [True, False], 3, 3, 2
             n_expert, n_used = 5, 2
