@@ -22,8 +22,8 @@ type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 
 /// What a batch's activations are stored as between two products. The plane's
 /// bytes ([`Self::bytes`]), the steps that write it and the kernel that reads
-/// it ([`ActPlane::matmul`]) all come from this one value: a size worked out
-/// apart from it is a plane the kernels write past.
+/// it ([`ActPlane::matmul`]) all come from this one value, so that they
+/// cannot disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActElem {
     F32,
