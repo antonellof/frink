@@ -4,12 +4,14 @@
 //!
 //! A finished block has one key: channel by channel, the sum of its
 //! positions' index keys weighted by a softmax over the block of a learned
-//! gate plus a bias for the place in the block.
+//! gate plus a bias for the place in the block. Or of what a matrix makes of
+//! those keys, and the sum is normed ([`Projected`], `hy-v4-flash.cpp`'s
+//! `build_pool_select`).
 
 use std::sync::Arc;
 
 use frink_core::kv_store::{KvBuf, KvDtype};
-use frink_core::matmul::layer_norm;
+use frink_core::matmul::{layer_norm, rms_norm};
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -18,16 +20,38 @@ use super::HeadRope;
 use crate::models::deepseek4::compress::gated_sum;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::inkling2::graph::f32_mul_mat;
-use crate::pooled_index::{Choice, PooledIndex};
+use crate::pooled_index::{Choice, Own, PooledIndex};
 
 /// What makes one key of the positions of a block.
 pub struct BlockPool {
     /// `indexer.kpool`: the positions of a block.
     pub block: usize,
-    /// `indexer_compressor_gate`, `[dim, n_embd]`.
+    /// `indexer_compressor_gate`, `[dim, n_embd]` of the layer's input, or
+    /// `[dim, dim]` of the normed keys.
     pub gate: WeightMatrix,
     /// `indexer_compressor_ape`, `[kpool][dim]`.
     pub ape: Arc<[f32]>,
+    /// `None`: the values are the index keys, turned position by position.
+    pub projected: Option<Projected>,
+}
+
+/// A pool of a projection of its members' keys. The key it makes is normed,
+/// then turned at the block's first position; it is not cached, so it stays
+/// f32 whatever the cache's type; and a token never scores its own block.
+pub struct Projected {
+    /// `indexer_compressor_value`, `[dim, dim]`.
+    pub value: WeightMatrix,
+    /// `indexer_compressor_norm`, an RMS norm's weight.
+    pub norm: Arc<[f32]>,
+}
+
+impl BlockPool {
+    fn own(&self) -> Own {
+        match self.projected {
+            None => Own::Scored,
+            Some(_) => Own::Read,
+        }
+    }
 }
 
 /// A LayerNorm's weight and bias.
@@ -36,7 +60,7 @@ pub type ScaleAndBias = (Arc<[f32]>, Arc<[f32]>);
 /// One layer's `indexer.*` and `indexer_compressor_*`.
 pub struct Indexer {
     pub heads: usize,
-    /// How many keys a token keeps.
+    /// How many of the keys it scores a token keeps.
     pub kept: usize,
     /// `indexer.attn_q_b`, `[heads * dim, q_lora]`, or of the layer's input.
     pub q_b: WeightMatrix,
@@ -47,10 +71,11 @@ pub struct Indexer {
     pub gain: Option<HeadGain>,
     /// `indexer.attn_k`, `[dim, n_embd]`.
     pub k: WeightMatrix,
-    /// `indexer.k_norm`: a LayerNorm's weight and bias.
+    /// `indexer.k_norm`: a LayerNorm's weight and bias, or without a bias
+    /// an RMS norm's weight.
     pub k_norm: Arc<[f32]>,
-    pub k_norm_bias: Arc<[f32]>,
-    /// `f_norm_eps`, of `q_norm` too.
+    pub k_norm_bias: Option<Arc<[f32]>>,
+    /// `f_norm_eps`, of `q_norm` too, and of [`Projected::norm`].
     pub k_norm_eps: f32,
     /// `indexer.proj`, `[heads, n_embd]`: a token's weight of each head.
     pub proj: WeightMatrix,
@@ -84,7 +109,7 @@ pub fn hadamard(n: usize) -> WeightMatrix {
 }
 
 /// The key of one block from its members' `[key | gate]` rows
-/// (`glm5-next.cpp:907-931`).
+/// (`glm5-next.cpp:907-931`), or their `[value | gate]` ones.
 fn pooled(members: &[f32], ape: &[f32], dim: usize) -> Vec<f32> {
     let gates = members.chunks_exact(dim).skip(1).step_by(2);
     let scores: Vec<f32> = gates.flatten().zip(ape).map(|(g, a)| g + a).collect();
@@ -112,15 +137,19 @@ impl Indexer {
         ];
         m.extend(self.rotation.iter().map(|h| (h, "indexer rotation")));
         let pool = self.pool.iter();
-        m.extend(pool.map(|p| (&p.gate, "indexer_compressor_gate")));
+        m.extend(pool.clone().map(|p| (&p.gate, "indexer_compressor_gate")));
+        let projected = pool.filter_map(|p| p.projected.as_ref());
+        m.extend(projected.map(|p| (&p.value, "indexer_compressor_value")));
         m
     }
 
     pub(crate) fn new_keys(&self, dtype: KvDtype) -> IndexKeys {
-        match self.pool {
-            None => IndexKeys::Positions(KvBuf::new(dtype)),
-            Some(_) => IndexKeys::Blocks(PooledIndex::new(dtype)),
-        }
+        let blocks = match &self.pool {
+            None => return IndexKeys::Positions(KvBuf::new(dtype)),
+            Some(pool) if pool.projected.is_some() => KvDtype::F32,
+            Some(_) => dtype,
+        };
+        IndexKeys::Blocks(PooledIndex::new(dtype, blocks))
     }
 
     /// The rows `x`, `each` a token from `start` on, as the scores read
@@ -145,22 +174,32 @@ impl Indexer {
     /// input to the layer.
     fn push(&self, cache: &mut IndexKeys, x: &[f32], n: usize, start: usize) {
         let dim = self.dim();
-        let keys = mul_mat(&self.k, x, n)
-            .chunks_exact(dim)
-            .flat_map(|key| layer_norm(key, &self.k_norm, &self.k_norm_bias, self.k_norm_eps))
-            .collect();
-        let keys = self.turned(keys, 1, start);
+        let normed = |key| match &self.k_norm_bias {
+            Some(bias) => layer_norm(key, &self.k_norm, bias, self.k_norm_eps),
+            None => rms_norm(key, &self.k_norm, self.k_norm_eps),
+        };
+        let keys = mul_mat(&self.k, x, n);
+        let keys: Vec<f32> = keys.chunks_exact(dim).flat_map(normed).collect();
         match (cache, &self.pool) {
-            (IndexKeys::Positions(rows), None) => rows.extend_from_f32(&keys),
+            (IndexKeys::Positions(rows), None) => {
+                rows.extend_from_f32(&self.turned(keys, 1, start));
+            }
             (IndexKeys::Blocks(blocks), Some(pool)) => {
-                let gates = mul_mat(&pool.gate, x, n);
-                let rows: Vec<f32> = keys
+                let (values, gates) = match &pool.projected {
+                    None => (self.turned(keys, 1, start), mul_mat(&pool.gate, x, n)),
+                    Some(p) => (mul_mat(&p.value, &keys, n), mul_mat(&pool.gate, &keys, n)),
+                };
+                let rows: Vec<f32> = values
                     .chunks_exact(dim)
                     .zip(gates.chunks_exact(dim))
-                    .flat_map(|(key, gate)| [key, gate].concat())
+                    .flat_map(|(value, gate)| [value, gate].concat())
                     .collect();
-                blocks.push(pool.block, &rows, 2 * dim, start, |members, _| {
-                    pooled(members, &pool.ape, dim)
+                blocks.push(pool.block, &rows, 2 * dim, start, |members, first| {
+                    let key = pooled(members, &pool.ape, dim);
+                    match &pool.projected {
+                        None => key,
+                        Some(p) => self.turned(rms_norm(&key, &p.norm, self.k_norm_eps), 1, first),
+                    }
                 });
             }
             _ => unreachable!("new_keys builds each indexer's own kind"),
@@ -180,13 +219,13 @@ impl Indexer {
         start: usize,
     ) -> Vec<Vec<usize>> {
         self.push(cache, x, n, start);
-        let (block, keys) = match (&*cache, &self.pool) {
-            (IndexKeys::Blocks(blocks), Some(pool)) => (pool.block, blocks.keys()),
-            (IndexKeys::Positions(rows), _) => (1, rows),
+        let (block, own, keys) = match (&*cache, &self.pool) {
+            (IndexKeys::Blocks(blocks), Some(pool)) => (pool.block, pool.own(), blocks.keys()),
+            (IndexKeys::Positions(rows), _) => (1, Own::Scored, rows),
             _ => unreachable!("new_keys builds each indexer's own kind"),
         };
         let kept = self.kept;
-        let choice = Choice { block, kept };
+        let choice = Choice { block, kept, own };
         let width = self.heads * self.dim();
         let queries = choice.is_cut(start + n).then(|| {
             let scale = 1.0 / (width as f32).sqrt();

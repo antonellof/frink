@@ -27,6 +27,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Hy4 (`hy_v4`) runs, on the CPU and whole on Metal: latent attention with an indexer and
   attention sinks, on residual streams that never mix. Held to libllama on synthetic files;
   no real checkpoint has been run (#1159).
+- Hy4 Flash (`hy_v4_flash`) runs, on the CPU and whole on Metal: Hy4 with layers that read a
+  sliding window beside layers that choose blocks of positions. Held to libllama on synthetic
+  files; no real checkpoint has been run. Files with the Engram memory and images are refused
+  by name (#1159).
 
 ### Fixed
 
@@ -47,6 +51,23 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   than llama.cpp's Metal. Quantized matrices ran on the GPU already. With Metal on, a
   BF16 matrix no longer has its activations rounded to bf16 in short batches, which only
   ggml's CPU does. Runs without Metal are unchanged.
+- MiniMax-Text-01 (`minimax-01`) gives llama.cpp's tokens on Metal (#1184). Its lightning
+  layers multiplied a prompt one token at a time, in f32, where ggml-metal multiplies the
+  batch on half tiles: a silent wrong answer on small files. The products inside the
+  attention follow the same rule, which the real model's 128 wide heads reach at 17
+  tokens. The CPU multiplies the batch too, with the answers it had. No real checkpoint
+  has been run.
+- On a Mac whose CPU has no i8mm (an M1), with Metal on, a short batch of an F32, F16 or
+  BF16 matrix multiplied on the host gives each token the answer it has alone, as
+  ggml-metal's kernels do (#1184). From 4 tokens on it was summed in another order, that
+  of ggml's CPU. Only the last bits move, in every architecture with such matrices.
+- Inkling 2 (`inkling2`, `inkling2_loop`) runs a prompt on Metal in batches of up to 512
+  tokens, with the kernels ggml-metal uses for a batch, the attention's included (#1191).
+  It ran the prompt one token at a time, in f32 throughout, and could give other tokens
+  than llama.cpp's Metal: a silent wrong answer. A batch from 17 tokens on needs more
+  memory while it runs, in step with the keys in use. A file that routes a number of
+  experts per token other than 2, 4, 6, 8 or 10 runs on the CPU, and says so. No real
+  checkpoint has been run in batches.
 - On Metal with tensor units (M5) the matrices a head has to itself (`attn_k_b`, `attn_v_b`,
   DeepSeek-V4's `attn_output_a`) multiply in batches of 9 tokens or more as ggml-metal's
   plain product does: activations in f32, relaxed precision. Frink rounded the activations
@@ -55,6 +76,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   MXFP4 and NVFP4 matrices, whose tiles are half there.
 - `frink parity` names the assert or the load error of a reference that fails, where it
   printed the last line of a backtrace (#1181).
+- `frink parity` says which side answered NaN or infinity, and at which position, where it
+  panicked. For Nemochonk and DeepSeek-V4.1, which have no Metal path, it no longer says
+  that Frink ran on Metal (#1184).
 
 ## [0.96.0] - 2026-12-31
 

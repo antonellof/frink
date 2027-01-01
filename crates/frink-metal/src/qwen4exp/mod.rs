@@ -80,6 +80,7 @@ impl IndexerMetal<'_> {
             kept: self.kept,
             heads: self.wq.rows / dim,
             dim,
+            own_read: false,
         }
     }
 }

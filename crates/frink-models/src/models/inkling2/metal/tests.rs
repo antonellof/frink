@@ -157,3 +157,39 @@ fn a_request_handed_to_the_host_continues_from_the_device_state() {
     }
     assert_eq!(host_kv_rows(&moved), host_kv_rows(&host));
 }
+
+/// A batch whose last layer does not encode commits nothing: the request
+/// goes to the host with the cache and conv histories the batches before it
+/// left, and the whole batch runs there.
+///
+/// Sabotage: in `forward`, drop the device state without `to_host`; red.
+#[test]
+#[ignore = "needs Metal"]
+fn a_batch_that_does_not_encode_runs_whole_on_the_host() {
+    let mut engine = load();
+    let prompt: Vec<usize> = (0..32).map(|i| PROMPT[i % PROMPT.len()] + i % 3).collect();
+    let (before, batch) = prompt.split_at(20);
+    let [mut state, mut moved] = [(); 2].map(|()| {
+        let mut state = engine.new_state();
+        engine.prefill(before, 0, &mut state);
+        assert!(state.on_device());
+        state
+    });
+    to_host(&mut moved);
+
+    // Only the device reads the plan.
+    let plan = engine.device_plan.get_mut().unwrap().as_mut().unwrap();
+    plan.experts.last_mut().unwrap().1.stride += 1;
+
+    let got = engine.prefill(batch, before.len(), &mut state);
+    let want = engine.prefill(batch, before.len(), &mut moved);
+    assert!(!state.on_device() && engine.failure(&state).is_none());
+    assert_eq!((state.n_past, got.len()), (32, engine.vocab_size()));
+    assert_eq!(got, want);
+    assert_eq!(host_kv_rows(&state), host_kv_rows(&moved));
+    let next = argmax(&want);
+    assert_eq!(
+        engine.forward_token(next, 32, &mut state),
+        engine.forward_token(next, 32, &mut moved)
+    );
+}

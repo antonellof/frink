@@ -19,6 +19,7 @@
 //! the latent and then those, and the attention kernel, which has one width
 //! for K and V, reads the row as both. What it answers for them is dropped.
 
+mod index;
 mod store;
 
 use std::ops::Range;
@@ -31,8 +32,7 @@ use crate::attn::{
     encode_gqa_prefill, AttnMask, KeptBlocks, MoreRows, PrefillAttnKernel, RowsAt, Score,
 };
 use crate::bind::{At, Dev};
-use crate::block_index::{encode_select_weighted, score_stride, Blocks, HeadWeights};
-use crate::block_pool::{encode_pool, Pool};
+use crate::block_index::Blocks;
 use crate::by_head::{encode_by_head, HeadSlots};
 use crate::copy_cols::encode_copy_cols;
 use crate::gdn_prefill::{cols_of, encode_gemm, raise, Enc};
@@ -41,17 +41,15 @@ use crate::gpu::{
 };
 use crate::head_gain::encode_head_gain;
 use crate::head_gate::encode_head_gate;
-use crate::index_rotation::encode_index_rotation;
 use crate::rope::{encode_rope_batch, MetalRope};
 use crate::rope_positions::EncodedPositions;
 use crate::row_store::store_rows;
 use crate::scratch_pool::Scratch;
 
-use store::IndexStore;
-
 pub use crate::by_head::HeadsMetal;
 pub use crate::head_gain::GainMetal;
 pub use crate::rope::{MetalRopeLayout, MetalYarn};
+pub use index::{IndexerMetal, PoolMetal, ProjectedMetal, ScaleAndBias};
 pub(crate) use store::LatentStore;
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
@@ -73,82 +71,6 @@ pub struct TurnMetal<'a> {
 impl TurnMetal<'_> {
     fn fits(&self) -> bool {
         self.scaling.is_none_or(|(f, _)| f.len() == self.n_rot / 2)
-    }
-}
-
-/// Keys that stand for blocks of positions (`indexer_compressor_*`).
-pub struct PoolMetal<'a> {
-    /// Positions a block holds.
-    pub block: usize,
-    pub gate: MulMmSgLaunch<'a>,
-    /// `[block][dim]`.
-    pub ape: &'a Arc<[f32]>,
-}
-
-/// A LayerNorm's weight and bias.
-pub type ScaleAndBias<'a> = (&'a Arc<[f32]>, &'a Arc<[f32]>);
-
-/// `indexer.*`.
-pub struct IndexerMetal<'a> {
-    /// Keys a token keeps.
-    pub kept: usize,
-    pub heads: usize,
-    /// Reads the attention's query latent, or the layer's input.
-    pub q_b: MulMmSgLaunch<'a>,
-    /// `indexer.q_norm`, `[n_embd]` each: a LayerNorm of the layer's input,
-    /// which `q_b` then reads.
-    pub q_norm: Option<ScaleAndBias<'a>>,
-    /// `indexer.ssmax`, on the queries.
-    pub gain: Option<GainMetal<'a>>,
-    pub k: MulMmSgLaunch<'a>,
-    /// `[dim]` each.
-    pub k_norm: &'a Arc<[f32]>,
-    pub k_norm_bias: &'a Arc<[f32]>,
-    pub k_norm_eps: f32,
-    pub proj: MulMmSgLaunch<'a>,
-    pub turn: Option<TurnMetal<'a>>,
-    /// The first channel that `turn` rotates.
-    pub turn_from: usize,
-    /// Whether the keys are stored under the Walsh-Hadamard rotation, and
-    /// the queries brought under it.
-    pub rotated: bool,
-    /// `None` keeps a key a position.
-    pub pool: Option<PoolMetal<'a>>,
-}
-
-impl IndexerMetal<'_> {
-    fn blocks(&self) -> Blocks {
-        Blocks {
-            block: self.pool.as_ref().map_or(1, |p| p.block),
-            kept: self.kept,
-            heads: self.heads,
-            dim: self.k_norm.len(),
-        }
-    }
-
-    fn fits(&self, d: usize, q_lora: usize) -> bool {
-        let b = self.blocks();
-        let of = |m: &MulMmSgLaunch<'_>, rows: usize| m.rows == rows && cols_of(m) == d;
-        b.block > 0
-            && b.kept > 0
-            && b.dim > 0
-            && (!self.rotated || b.dim.is_power_of_two())
-            && self.q_b.rows == b.heads * b.dim
-            && cols_of(&self.q_b) == if self.q_norm.is_some() { d } else { q_lora }
-            && self
-                .q_norm
-                .is_none_or(|(w, b)| w.len() == d && b.len() == d)
-            && self.gain.is_none_or(|g| g.fits(b.heads))
-            && of(&self.proj, b.heads)
-            && of(&self.k, b.dim)
-            && self.k_norm_bias.len() == b.dim
-            && self
-                .turn
-                .is_none_or(|t| self.turn_from + t.n_rot <= b.dim && t.fits())
-            && self
-                .pool
-                .as_ref()
-                .is_none_or(|p| of(&p.gate, b.dim) && p.ape.len() == b.block * b.dim)
     }
 }
 
@@ -376,7 +298,10 @@ mod slot {
     pub const LOG_POS: usize = 30;
     /// A key or the queries under the indexer's rotation.
     pub const ROTATED: usize = 31;
-    pub const COUNT: usize = 32;
+    /// What a projected pool sums, and its block's key once normed.
+    pub const POOL_VALUE: usize = 32;
+    pub const POOLED_KEY: usize = 33;
+    pub const COUNT: usize = 34;
 }
 
 /// The latent layers of one batch: `n` tokens after `start`.
@@ -459,6 +384,19 @@ impl LatentPass {
         [x, out]: [usize; 2],
         gamma: &Arc<[f32]>,
     ) -> Result<(), MetalError> {
+        self.norm_rows(enc, dev, [x, out], gamma, self.n, self.rms_eps)
+    }
+
+    /// `rows` rows of slot `x` normed by `gamma` into `out`.
+    fn norm_rows(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        [x, out]: [usize; 2],
+        gamma: &Arc<[f32]>,
+        rows: usize,
+        eps: f32,
+    ) -> Result<(), MetalError> {
         let weight = resident_f32_shared(dev, gamma)?;
         crate::norm::encode_rms_norm_batch(
             enc.span("mla_norm")?,
@@ -467,8 +405,8 @@ impl LatentPass {
             &weight.buffer,
             self.buf(out),
             gamma.len() as u32,
-            self.n as u32,
-            self.rms_eps,
+            rows as u32,
+            eps,
         )
     }
 
@@ -498,7 +436,22 @@ impl LatentPass {
         dev: &Dev,
         t: TurnMetal<'_>,
         x: usize,
+        shape: (usize, usize, usize),
+    ) -> Result<(), MetalError> {
+        let at = EncodedPositions::Run(self.start as u32);
+        self.turn_at(enc, dev, t, x, shape, (at, self.n))
+    }
+
+    /// [`Self::turn`] for `rows` rows, each at the position that `at` gives
+    /// it.
+    fn turn_at(
+        &self,
+        enc: &mut Enc,
+        dev: &Dev,
+        t: TurnMetal<'_>,
+        x: usize,
         (each, dim, from): (usize, usize, usize),
+        (at, rows): (EncodedPositions<'_>, usize),
     ) -> Result<(), MetalError> {
         let kernel = MetalRope {
             layout: t.layout,
@@ -516,8 +469,8 @@ impl LatentPass {
             each as u32,
             dim as u32,
             t.freq_base,
-            EncodedPositions::Run(self.start as u32),
-            self.n as u32,
+            at,
+            rows as u32,
             factors.as_ref().map(|f| &*f.buffer),
         )
     }
@@ -717,6 +670,7 @@ impl LatentPass {
                         ids: self.buf(at),
                         kept: b.kept as u32,
                         block: b.block as u32,
+                        own_read: b.own_read,
                     }),
                     ..AttnMask::default()
                 };
@@ -760,141 +714,6 @@ impl LatentPass {
         }
         encode_gemm(enc.span("mla_project")?, dev, &a.wo, v, out, n)
     }
-
-    /// `each` indexer heads a token in slot `x`, turned and rotated as the
-    /// scores read them, and the slot they are then in.
-    fn as_scored(
-        &self,
-        enc: &mut Enc,
-        dev: &Dev,
-        ix: &IndexerMetal<'_>,
-        x: usize,
-        each: usize,
-    ) -> Result<usize, MetalError> {
-        let dim = ix.k_norm.len();
-        if let Some(t) = ix.turn {
-            self.turn(enc, dev, t, x, (each, dim, ix.turn_from))?;
-        }
-        if !ix.rotated {
-            return Ok(x);
-        }
-        let bufs = [self.buf(x), self.buf(slot::ROTATED)];
-        encode_index_rotation(enc.span("mla_index_rotate")?, dev, bufs, dim, each, self.n)?;
-        Ok(slot::ROTATED)
-    }
-
-    /// Stores the tokens' keys, and with a pool their gates and the keys of
-    /// the blocks they finish. `true` when a token has more finished keys
-    /// than it keeps, and slot `to` then holds its choice.
-    fn index(
-        &self,
-        enc: &mut Enc,
-        dev: &Dev,
-        ix: &IndexerMetal<'_>,
-        (store, to): (&IndexStore, usize),
-        x: &Buffer,
-        has_latent: bool,
-    ) -> Result<bool, MetalError> {
-        let (n, start, b) = (self.n, self.start, ix.blocks());
-        let buf = |i: usize| self.buf(i);
-        let raw = buf(slot::RAW_KEY);
-        encode_gemm(enc.span("mla_project")?, dev, &ix.k, x, raw, n)?;
-        let w = resident_f32_shared(dev, ix.k_norm)?;
-        let bias = resident_f32_shared(dev, ix.k_norm_bias)?;
-        crate::vision::encode_layer_norm_rows(
-            enc.span("mla_index_keys")?,
-            dev,
-            raw,
-            buf(slot::KEY),
-            Some(&*w.buffer),
-            Some(&*bias.buffer),
-            b.dim,
-            n,
-            ix.k_norm_eps,
-        )?;
-        let key = buf(self.as_scored(enc, dev, ix, slot::KEY, 1)?);
-        let encoder = enc.span("mla_index_keys")?;
-        store_rows(encoder, dev, key, &store.keys, start, n)?;
-        let (had, finished) = (start / b.block, (start + n) / b.block);
-        let scored = match (&ix.pool, &store.pool) {
-            (None, None) => &store.keys,
-            (Some(p), Some(held)) => {
-                let gates = buf(slot::POOL_GATE);
-                encode_gemm(encoder, dev, &p.gate, x, gates, n)?;
-                store_rows(encoder, dev, gates, &held.gates, start, n)?;
-                if finished > had {
-                    let ape = resident_f32_shared(dev, p.ape)?;
-                    let from = [&*store.keys.buf, &*held.gates.buf, &*ape.buffer].map(At::of);
-                    let (pooled, new) = (buf(slot::POOLED), finished - had);
-                    let pool = Pool {
-                        first: had,
-                        blocks: new,
-                        block: b.block,
-                        dim: b.dim,
-                        overlap: false,
-                        base: 0,
-                        half: true,
-                    };
-                    encode_pool(encoder, dev, from, At::of(pooled), pool)?;
-                    store_rows(encoder, dev, pooled, &held.pooled, had, new)?;
-                }
-                &held.pooled
-            }
-            _ => return Err(MetalError::Unsupported("a state made for another model")),
-        };
-        if finished <= b.kept {
-            return Ok(false);
-        }
-        let (query, weights) = (buf(slot::QUERY), buf(slot::WEIGHTS));
-        let from = match ix.q_norm {
-            Some((w, bias)) => {
-                let normed = buf(slot::INDEX_IN);
-                let d = w.len();
-                let (w, bias) = (
-                    resident_f32_shared(dev, w)?,
-                    resident_f32_shared(dev, bias)?,
-                );
-                let (w, bias) = (Some(&*w.buffer), Some(&*bias.buffer));
-                let eps = ix.k_norm_eps;
-                crate::vision::encode_layer_norm_rows(encoder, dev, x, normed, w, bias, d, n, eps)?;
-                normed
-            }
-            None if has_latent => buf(slot::QR),
-            None => x,
-        };
-        encode_gemm(encoder, dev, &ix.q_b, from, query, n)?;
-        if let Some(gain) = ix.gain {
-            self.gain(enc, dev, gain, slot::QUERY, b.dim)?;
-        }
-        let query = buf(self.as_scored(enc, dev, ix, slot::QUERY, b.heads)?);
-        let encoder = enc.span("mla_index")?;
-        encode_gemm(encoder, dev, &ix.proj, x, weights, n)?;
-        let scale = 1.0 / ((b.heads * b.dim) as f32).sqrt();
-        crate::elem::encode_scale(encoder, dev, weights, scale, (n * b.heads) as u32)?;
-        encode_select_weighted(
-            encoder,
-            dev,
-            At::of(query),
-            At::of(&scored.buf),
-            At::of(buf(slot::SCORES)),
-            At::of(buf(to)),
-            score_stride(finished),
-            n,
-            start,
-            b,
-            HeadWeights::PerToken(At::of(weights)),
-        )?;
-        let shape = crate::choice_trace::Shape {
-            stride: score_stride(finished),
-            n,
-            start,
-            block: b.block,
-            kept: b.kept,
-        };
-        let made = [slot::SCORES, to].map(|i| At::of(buf(i)));
-        crate::choice_trace::note(encoder, dev, made, shape)?;
-        Ok(true)
-    }
 }
 
 /// Raises the scratch to what `a` takes for `n` tokens after `start`, its
@@ -933,26 +752,7 @@ fn raise_lens(
         rows(&[slot::GATE], g.rows);
     }
     raise(lens, tiles, mm_id_tpe_words(n * heads, heads));
-    let Some(ix) = &a.indexer else { return };
-    let b = ix.blocks();
-    let finished = (start + n) / b.block;
-    raise(lens, slot::RAW_KEY, n * b.dim);
-    raise(lens, slot::KEY, n * b.dim);
-    if ix.rotated {
-        let rows = if finished > b.kept { b.heads } else { 1 };
-        raise(lens, slot::ROTATED, n * rows * b.dim);
-    }
-    if ix.pool.is_some() {
-        raise(lens, slot::POOL_GATE, n * b.dim);
-        raise(lens, slot::POOLED, n.div_ceil(b.block) * b.dim);
-    }
-    if finished > b.kept {
-        raise(lens, slot::QUERY, n * b.heads * b.dim);
-        if let Some((w, _)) = ix.q_norm {
-            raise(lens, slot::INDEX_IN, n * w.len());
-        }
-        raise(lens, slot::WEIGHTS, n * b.heads);
-        raise(lens, slot::SCORES, n * score_stride(finished));
-        raise(lens, kept, n * b.kept);
+    if let Some(ix) = &a.indexer {
+        index::raise_lens(lens, ix, kept, n, start);
     }
 }

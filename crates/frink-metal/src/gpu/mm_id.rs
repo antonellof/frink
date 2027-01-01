@@ -87,6 +87,12 @@ pub(super) fn moe_mm_id_map0_fn(top_k: usize) -> Option<&'static str> {
     }
 }
 
+/// Whether [`encode_moe_mm_id_map0`] lists the slots of `top_k` experts a
+/// token.
+pub(crate) fn routed_gemm_lists(top_k: usize) -> bool {
+    moe_mm_id_map0_fn(top_k).is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_moe_mm_id_map0(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,

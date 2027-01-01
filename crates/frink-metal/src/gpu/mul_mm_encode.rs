@@ -1,6 +1,7 @@
 //! Choosing a `mul_mm_sg` pipeline and encoding its tiles.
 
 use super::*;
+use crate::attn::RowsAt;
 
 /// llama's `bc_out`, as a pipeline choice.
 ///
@@ -183,14 +184,28 @@ pub(crate) fn encode_gemm_tiles(
     out_buf: &ProtocolObject<dyn MTLBuffer>,
     batch_size: usize,
 ) -> Result<(), MetalError> {
+    encode_gemm_tiles_at(enc, device, l, w, x_buf.into(), out_buf.into(), batch_size)
+}
+
+/// [`encode_gemm_tiles`] over rows that start inside their buffers: one
+/// head's of a buffer that holds every head's.
+pub(crate) fn encode_gemm_tiles_at(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    l: &MulMmSgLaunch<'_>,
+    w: &ResidentWeightBuffer,
+    x: RowsAt<'_>,
+    out: RowsAt<'_>,
+    batch_size: usize,
+) -> Result<(), MetalError> {
     let (fn_pick, smem) = mul_mm_sg_variant(l.fn_name, l.rows, batch_size);
     let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_pick)?;
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
         enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);
-        enc.setBuffer_offset_atIndex(Some(x_buf), 0, 1);
-        enc.setBuffer_offset_atIndex(Some(out_buf), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(x.buf), x.bytes, 1);
+        enc.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 2);
         for (idx, mut v) in [
             (3usize, l.rows as u32),
             (4, l.cols() as u32),
@@ -218,7 +233,14 @@ pub(crate) fn encode_gemm_tiles(
             },
         );
     }
-    encode_product_scale(enc, device, l.scale, out_buf, 0, l.rows * batch_size)
+    encode_product_scale(
+        enc,
+        device,
+        l.scale,
+        out.buf,
+        out.bytes,
+        l.rows * batch_size,
+    )
 }
 
 /// Whole dense FFN for a batch of positions in **one** command buffer:

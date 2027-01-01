@@ -51,7 +51,7 @@ impl LayerCache {
         Self {
             k: KvBuf::new(dtype),
             v: KvBuf::new(dtype),
-            index: PooledIndex::new(dtype),
+            index: PooledIndex::new(dtype, dtype),
         }
     }
 }

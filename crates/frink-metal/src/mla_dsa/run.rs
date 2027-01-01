@@ -237,9 +237,17 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         crate::norm::encode_rms_norm_batch(encoder, dev, from, &weight.buffer, xn, d, rows, eps)
     }
 
-    /// The answer in `slot` `from` added to the residual, given to its
-    /// streams, or the residual's new start.
-    fn add(&mut self, from: usize) -> Result<(), MetalError> {
+    /// The answer in `slot` `from`, normed where `post` says, added to the
+    /// residual, given to its streams, or the residual's new start.
+    fn add(&mut self, from: usize, post: Option<&Arc<[f32]>>) -> Result<(), MetalError> {
+        let from = match post {
+            None => from,
+            Some(gamma) => {
+                // The answer's input, which nothing reads any more.
+                self.norm_from(from, (gamma, self.model.rms_eps), self.n)?;
+                slot::XN
+            }
+        };
         let encoder = self.enc.span("mla_add")?;
         let (h, out) = (self.sc.buf(slot::H), self.sc.buf(from));
         let (n, d) = (self.n, self.model.n_embd);
@@ -301,6 +309,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     /// twice when this is its second.
     pub fn mixer(&mut self, il: usize, again: Option<usize>) {
         let layer = &self.model.layers[il];
+        let post = layer.post.map(|[attn, _]| attn);
         self.guarded(|run| {
             let residual = run.model.residual.as_ref();
             run.read(Place::Block(il, 0), layer.attn_norm)?;
@@ -316,7 +325,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 (MixerMetal::Latent(a), _) => a,
                 (MixerMetal::Delta(k), LayerDevice::Delta(state)) => {
                     run.deltas.encode(enc, dev, k, state, x, out)?;
-                    return run.add(slot::OUT);
+                    return run.add(slot::OUT, post);
                 }
                 _ => return Err(OTHER),
             };
@@ -336,13 +345,14 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 },
             };
             run.latents.encode(enc, dev, attn, runs, x, out)?;
-            run.add(slot::OUT)
+            run.add(slot::OUT, post)
         });
     }
 
     /// Layer `il`'s feed-forward.
     pub fn ffn(&mut self, il: usize) {
         let layer = &self.model.layers[il];
+        let post = layer.post.map(|[_, ffn]| ffn);
         self.guarded(|run| {
             run.read(Place::Block(il, 1), layer.ffn_norm)?;
             let (n, d) = (run.n, run.model.n_embd);
@@ -350,7 +360,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 FfnMetal::Block(block) => block,
                 FfnMetal::Experts(r) => {
                     routed::encode(&mut run.enc, &run.device, r, &run.sc, n)?;
-                    return run.add(slot::MOE_OUT);
+                    return run.add(slot::MOE_OUT, post);
                 }
             };
             encode_ffn_block(&mut run.enc, &run.device, block, &run.sc, n, d)?;
@@ -359,7 +369,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 let (out, experts) = (run.sc.buf(slot::OUT), run.sc.buf(slot::MOE_OUT));
                 encode_vec_add(encoder, &run.device, out, experts, (n * d) as u32)?;
             }
-            run.add(slot::OUT)
+            run.add(slot::OUT, post)
         });
     }
 

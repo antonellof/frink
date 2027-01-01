@@ -18,8 +18,8 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
 use frink_metal::gpu::MetalError;
 use frink_metal::latent_attn::{
-    GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, MetalYarn, PoolMetal, QueryLatentMetal,
-    RowMakerMetal, TurnMetal,
+    GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, MetalYarn, PoolMetal, ProjectedMetal,
+    QueryLatentMetal, RowMakerMetal, TurnMetal,
 };
 use frink_metal::mla_dsa::{
     ApartMetal, ChartMetal, FfnMetal, LayerMetal, LoopGateMetal, LoopMetal, MixerMetal,
@@ -117,6 +117,13 @@ fn indexer<'a>(
             block: p.block,
             gate: m(&p.gate)?,
             ape: &p.ape,
+            projected: match &p.projected {
+                None => None,
+                Some(of) => Some(ProjectedMetal {
+                    value: m(&of.value)?,
+                    norm: &of.norm,
+                }),
+            },
         }),
     };
     Ok(IndexerMetal {
@@ -127,7 +134,7 @@ fn indexer<'a>(
         gain: ix.gain.as_ref().map(gain),
         k: m(&ix.k)?,
         k_norm: &ix.k_norm,
-        k_norm_bias: &ix.k_norm_bias,
+        k_norm_bias: ix.k_norm_bias.as_ref(),
         k_norm_eps: ix.k_norm_eps,
         proj: m(&ix.proj)?,
         turn: ix.rope.as_ref().map(|r| turn(r, factors)),
@@ -334,6 +341,7 @@ impl MlaDsaEngine {
                     }
                     (Ffn::Routed(_), None) => return Err("a routed layer without its experts"),
                 },
+                post: l.post.as_ref().map(|p| [&p.attn, &p.ffn]),
             })
         });
         Ok(MlaDsaMetal {

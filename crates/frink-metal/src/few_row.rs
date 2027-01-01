@@ -160,7 +160,9 @@ fn rows_min(name: &str) -> Option<usize> {
         "F32" => Some(6),
         "TQ2_0" => Some(5),
         "BF16" => Some(4),
-        "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => Some(3),
+        "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" | "F16" => {
+            Some(3)
+        }
         "Q4_0" | "Q4_1" | "Q8_0" | "Q5_K" | "Q6_K" | "Q3_K" | "IQ2_XXS" | "IQ2_XS" | "IQ2_S"
         | "IQ3_XXS" | "IQ3_S" | "IQ1_S" | "IQ1_M" | "IQ4_XS" | "Q1_0" => Some(2),
         _ => None,

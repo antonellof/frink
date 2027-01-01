@@ -50,6 +50,12 @@ mod on_metal {
     use super::*;
     use crate::weight_matrix::metal_dense_enabled;
 
+    /// In place of ggml-metal's f32 kernels.
+    fn f32_for_metal(t: &Tensor, x: &[f32], batch: usize) -> Vec<f32> {
+        let xt = Tensor::new(x.to_vec(), vec![batch, t.cols()]);
+        crate::matmul::matmul_f32_for_metal(&xt, t).data
+    }
+
     fn worst(a: &[f32], b: &[f32]) -> f32 {
         a.iter().zip(b).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
     }
@@ -63,7 +69,7 @@ mod on_metal {
         assert!(metal_dense_enabled());
         for (cols, batch) in [(32, 9), (32, 12), (48, 17), (64, 17), (33, 40)] {
             let (t, x) = matrix_and_batch(cols, batch);
-            let exact = f32_on_host(&t, &x, batch);
+            let exact = f32_for_metal(&t, &x, batch);
             for bf16 in [false, true] {
                 let gemm =
                     frink_metal::gpu::launch_plain_gemm(&t.data, ROWS, cols, bf16, &x, batch);
@@ -97,13 +103,18 @@ mod on_metal {
         assert!(metal_dense_enabled());
         for (cols, batch) in [(32, 1), (32, 2), (32, 8), (64, 16), (31, 12)] {
             let (t, x) = matrix_and_batch(cols, batch);
-            let want = f32_on_host(&t, &x, batch);
+            let want = f32_for_metal(&t, &x, batch);
             for m in [WeightMatrix::F32(t.clone()), WeightMatrix::Bf16(t)] {
                 assert_eq!(m.apply_batch(&x, batch), want, "{cols} by {batch}");
             }
         }
+        // Every row is what it is alone, on every host.
+        let (t, x) = matrix_and_batch(32, 8);
+        let m = WeightMatrix::F32(t);
+        let alone: Vec<f32> = x.chunks(32).flat_map(|x| m.apply_batch(x, 1)).collect();
+        assert_eq!(m.apply_batch(&x, 8), alone);
         let (t, x) = matrix_and_batch(32, 1);
-        let want = f32_on_host(&t, &x, 1);
+        let want = f32_for_metal(&t, &x, 1);
         let one = WeightMatrix::Bf16(t).apply(&x);
         assert!(worst(&one, &want) < 1e-5, "one row of a BF16 matrix");
     }
@@ -117,7 +128,7 @@ mod on_metal {
         for batch in [1, 2, 8] {
             let (t, x) = matrix_and_batch(32, batch);
             let m = WeightMatrix::Bf16(t.clone());
-            assert_eq!(m.apply_batch(&x, batch), f32_on_host(&t, &x, batch));
+            assert_eq!(m.apply_batch(&x, batch), f32_for_metal(&t, &x, batch));
             let _host = HostScope::new();
             assert_eq!(m.apply_batch(&x, batch), bf16_on_ggmls_cpu(&t, &x, batch));
         }

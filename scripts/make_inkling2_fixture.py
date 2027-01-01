@@ -51,6 +51,13 @@ holds the device run to the host body on it. Against libllama it is KL
 0 with the default f16 cache and in the oracle's configuration (f32
 cache, flash attention off), on Apple silicon and x86 (#759).
 
+`--wide` writes the `--metal` file with every product as wide as
+ggml-metal's GEMM needs it, so a prompt of 20 or more tokens rounds in
+all of them (#1191): `n_embd` and the expert width 64, controllers of
+rank 32, and twelve heads over a relative table 32 wide on the full core
+layer, which rounds the table for a single token too. The window is 24
+and the table's extent 40, both inside a prompt of 40.
+
 `--chat` writes `inkling2_chat`: the same weights, with the first
 entries after `</s>` spelling Inkling's block markers
 (`<|message_model|>`, `<|content_thinking|>`, `<|content_text|>`,
@@ -62,7 +69,7 @@ byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16 | --metal] [--chat]
+        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16 | --metal | --wide] [--chat]
 """
 
 import sys
@@ -93,6 +100,12 @@ LOG_ALPHA = 0.3
 BLOCK = 2
 RMS_EPS = 1e-5
 LOOP = (2, 4, 3, 4)  # start, end, count, gate rank
+SEED = 0x1B2
+# The first of 0x201 to 0x204 for which libllama's Metal keeps its tokens
+# when the last bit of every F32 weight moves
+# (`crates/frink-models/tests/inkling2_metal.rs`).
+WIDE_SEED = 0x201
+WIDE = False
 
 # What the converter writes as Q8_0 in a Q8_0 export (the real
 # Inkling-2-Mini-Q8_0.gguf): the projections, the experts, the embedding
@@ -118,9 +131,13 @@ CHAT_MARKERS = [
 def main(out_path: str, looped: bool, q8: bool, bf16: bool = False, chat: bool = False) -> None:
     arch = "inkling2_loop" if looped else "inkling2"
     n_layer = len(N_HEAD)
-    rng = np.random.default_rng(0x1B2 + (1 if looped else 0))
+    rng = np.random.default_rng(SEED + (1 if looped else 0))
 
     def rnd(*shape: int, s: float = 0.25) -> np.ndarray:
+        if WIDE and shape[-1] >= 32:
+            # The narrow files' gain at this width, halved: at full gain the
+            # last bit of a weight changes the tokens.
+            s *= 0.5 * (32 / shape[-1]) ** 0.5
         return (rng.standard_normal(shape) * s).astype(np.float32)
 
     def near_one(*shape: int) -> np.ndarray:
@@ -256,7 +273,10 @@ def main(out_path: str, looped: bool, q8: bool, bf16: bool = False, chat: bool =
         w.add_tensor(p + "ffn_res_query.weight", rnd(N_EMBD, s=1.0))
         w.add_tensor(p + "ffn_norm.weight", near_one(N_EMBD))
         w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD, s=0.6))
-        w.add_tensor(p + "exp_probs_b.bias", rnd(N_EXPERT, s=0.3))
+        # Further apart than two probabilities can be: which experts run is
+        # the layer's, not a rounding's.
+        bias = (rng.permutation(N_EXPERT) * 1.2).astype(np.float32) if WIDE else rnd(N_EXPERT, s=0.3)
+        w.add_tensor(p + "exp_probs_b.bias", bias)
         w.add_tensor(p + "ffn_gate_up_exps.weight", rnd(N_EXPERT, 2 * N_FF_EXP, N_EMBD, s=0.8))
         w.add_tensor(p + "ffn_down_exps.weight", rnd(N_EXPERT, N_EMBD, N_FF_EXP))
 
@@ -285,6 +305,16 @@ if __name__ == "__main__":
         HEAD_DIM = 128
         N_FF_EXP = 32
         looped = q8 = True
+    if "--wide" in args:
+        HEAD_DIM = 128
+        N_EMBD = N_FF_EXP = 64
+        N_HEAD = [2, 2, 2, 12, 2, 2]
+        N_KV = [2, 1, 1, 4, 1, 1]
+        WINDOW, N_REL, REL_EXTENT = 24, 32, 40
+        LOOP = (2, 4, 3, 32)
+        CTX = 2048
+        looped = q8 = True
+        SEED, WIDE = WIDE_SEED, True
     chat = "--chat" in args
     paths = [a for a in args if not a.startswith("--")]
     if len(paths) != 1 or (q8 and bf16):

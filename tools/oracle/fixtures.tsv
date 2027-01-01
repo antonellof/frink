@@ -236,6 +236,10 @@ hy_v3_noqnorm_tiny                       both-fail                    make_hy_v3
 hy_v3_softmax_tiny                       match                        make_hy_v3_fixture.py OUT --softmax
 hy_v3_suffixed_bias_tiny                 both-fail                    make_hy_v3_fixture.py OUT --suffixed-bias  # refusal evidence: hy-v3.cpp:59 creates blk.N.exp_probs_b with no suffix, so the .bias one is a tensor too many
 hy_v3_tiny                               match                        make_hy_v3_fixture.py OUT
+hy_v4_flash_plain_tiny                   match                        make_hy_v4_flash_fixture.py OUT --plain
+hy_v4_flash_q8_tiny                      match                        make_hy_v4_flash_fixture.py OUT --q8
+hy_v4_flash_tiny                         match                        make_hy_v4_flash_fixture.py OUT
+hy_v4_flash_vl_tiny                      match                        make_hy_v4_flash_fixture.py OUT --vl
 hy_v4_full_tiny                          match                        make_hy_v4_fixture.py OUT --full
 hy_v4_q8_tiny                            match                        make_hy_v4_fixture.py OUT --q8
 hy_v4_tiny                               match                        make_hy_v4_fixture.py OUT
@@ -247,6 +251,7 @@ inkling2_bf16_tiny                       match                        make_inkli
 inkling2_loop_metal_tiny                 match                        make_inkling2_fixture.py OUT --metal
 inkling2_chat_tiny                       match                        make_inkling2_fixture.py OUT --chat  # inkling2 with the block markers in its vocabulary, for the served reasoning count (#753)
 inkling2_loop_tiny                       match                        make_inkling2_fixture.py OUT --loop
+inkling2_loop_wide_tiny                  match                        make_inkling2_fixture.py OUT --wide
 inkling2_q8_tiny                         match                        make_inkling2_fixture.py OUT --q8
 inkling2_tiny                            match                        make_inkling2_fixture.py OUT
 deepseek32_mtp_tiny                      match                        make_glm_dsa_fixture.py OUT --deepseek32 --mtp
@@ -418,6 +423,7 @@ minimax_01_fused_qkv_tiny                match                        make_minim
 minimax_01_output_tiny                   match                        make_minimax_01_fixture.py OUT --output
 minimax_01_tiny                          match                        make_minimax_01_fixture.py OUT
 minimax_01_unit_scale_tiny               match                        make_minimax_01_fixture.py OUT --unit-scale
+minimax_01_wide_tiny                     match                        make_minimax_01_fixture.py OUT --wide
 minimax_m2_tiny                          match                        make_minimax_fixture.py OUT
 mistral3_longrope_freqs_tiny             both-fail                    make_mistral3_fixture.py OUT --longrope-freqs  # refusal evidence: mistral3.cpp:65-67 create only the LongRoPE pair under rope.scaling.type longrope; libllama fails its tensor count, frink rotated by rope_freqs (#669)
 mistral3_longrope_pair_tiny              both-fail                    make_mistral3_fixture.py OUT --longrope-pair  # refusal evidence: mistral3.cpp:69-71 create only rope_freqs without rope.scaling.type longrope; libllama fails its tensor count, frink loaded the file (#669)

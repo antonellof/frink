@@ -1,4 +1,4 @@
-//! The token's walk over the cache slots, ONE body for wherever its
+//! A batch's walk over the cache slots, ONE body for wherever its
 //! layers run (ADR 0004): the host body ([`HostExec`], `graph`) or the
 //! device run (`super::metal`, #746).
 //!
@@ -13,13 +13,14 @@
 use super::graph::{embed, layer, mix, output, Step};
 use super::{Inkling2Engine, SlotState};
 
-/// Where a token's layers run.
-pub(crate) trait TokenExec {
-    /// One `[n_embd]` activation.
+/// Where a batch's layers run: one token on the host, as many as the
+/// caller has on the device.
+pub(crate) trait BatchExec {
+    /// One activation, `[n_embd]` of every token of the batch.
     type Act: Clone;
-    /// What the walk hands back: the logits, or the device's error.
+    /// What the walk hands back: the last token's logits, or the device's error.
     type Out;
-    fn embed(&mut self, token: usize) -> Self::Act;
+    fn embed(&mut self, tokens: &[usize]) -> Self::Act;
     /// Cache slot `slot` runs physical layer `ip` on `cur`. `looped` is
     /// the core layer's index (`ip - loop.start`) on a pass after the
     /// first, whose messages the last [`Self::messages`] computed.
@@ -37,14 +38,14 @@ pub(crate) trait TokenExec {
     fn output(self, cur: Self::Act, blocks: &[Self::Act]) -> Self::Out;
 }
 
-/// The token through `exec`: the embedding, every slot in the walk's
+/// `tokens` through `exec`: the embedding, every slot in the walk's
 /// order, the output.
-pub(crate) fn run_token<E: TokenExec>(
+pub(crate) fn run_batch<E: BatchExec>(
     engine: &Inkling2Engine,
     mut exec: E,
-    token: usize,
+    tokens: &[usize],
 ) -> E::Out {
-    let cur = exec.embed(token);
+    let cur = exec.embed(tokens);
     let mut blocks = Vec::new();
     let cur = match &engine.core {
         None => {
@@ -93,15 +94,18 @@ pub(crate) struct HostExec<'a> {
     pub(crate) engine: &'a Inkling2Engine,
     pub(crate) slots: &'a mut [SlotState],
     pub(crate) step: Step,
-    /// The last [`TokenExec::messages`], `[4, n_embd]`.
+    /// The last [`BatchExec::messages`], `[4, n_embd]`.
     pub(crate) msgs: Vec<f32>,
 }
 
-impl TokenExec for HostExec<'_> {
+impl BatchExec for HostExec<'_> {
     type Act = Vec<f32>;
     type Out = Vec<f32>;
 
-    fn embed(&mut self, token: usize) -> Vec<f32> {
+    fn embed(&mut self, tokens: &[usize]) -> Vec<f32> {
+        let [token] = *tokens else {
+            unreachable!("the host body walks one token at a time");
+        };
         embed(self.engine, token)
     }
 
