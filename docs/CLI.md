@@ -247,7 +247,7 @@ one type). A `q8_0` half whose heads are not a whole number of
 32-element blocks is refused at load, in llama.cpp's words and naming
 the flag; the dedicated engines (Gemma-4, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note, Mistral Large 4) refuse `q8_0` and
-a pair that differs by name (llama.cpp runs `q8_0` for the last six:
+a pair that differs by name (llama.cpp runs `q8_0` for GLM-5.2 and those named after it:
 [a gap](plans/mla-dsa.md#the-attention)), the MLA engine refuses a pair that differs
 as llama.cpp does, and slot files refuse a `q8_0` cache and a pair that
 differs. `q4_0` exists only in the Metal device store; on the CPU it
@@ -870,6 +870,12 @@ and says where frink's attention was computed, as the kernels noted it:
 a model with layers the Metal stacks refuse. There is one line for the
 prompt and one for the decode half. `FRINK_METAL_ATTN=0` gives the
 unfused path ([`CONFIG.md`](CONFIG.md)).
+For an engine without a Metal path, which `run -ngl 99` refuses, the
+backend it names is the CPU.
+
+An answer with a NaN or an infinity has no distribution. `parity` then
+stops with an error that names the side, the position and the first such
+token, instead of a verdict.
 
 On `qwen35_q8_tiny` (#714) the two llama.cpp backends are KL 7.2e-2
 apart on the oracle's 6-token prompt, and frink's Metal path is

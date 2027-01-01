@@ -33,8 +33,9 @@ impl WeightMatrix {
     }
 }
 
-/// The product in f32 on the host, nothing rounded.
+/// The product in f32 on the host, nothing rounded, each row the same in
+/// every batch.
 pub(super) fn f32_product(t: &Tensor, x_batch: &[f32], batch: usize) -> Vec<f32> {
     let xt = Tensor::new(x_batch.to_vec(), vec![batch, t.cols()]);
-    crate::matmul::matmul_f32(&xt, t).data
+    crate::matmul::matmul_f32_for_metal(&xt, t).data
 }

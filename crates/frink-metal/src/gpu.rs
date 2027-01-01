@@ -74,6 +74,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod computed_mm;
 pub(crate) mod f32_tiles;
 mod gemm_src;
 mod matvec_encode;
@@ -92,6 +93,7 @@ mod mul_mm_sg_src;
 mod plane_bytes;
 mod q4_src;
 mod resident;
+pub use computed_mm::*;
 pub use gemm_src::*;
 pub use matvec_encode::*;
 pub use matvec_fused::*;
