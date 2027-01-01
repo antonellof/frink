@@ -38,7 +38,8 @@ copies, every F32 tensor moved by one last bit, do not part: the same 32
 tokens, KL at most 1e-5. The conditions are GRAPH_PROMPT and @APERIODIC (230
 tokens) over an F32 cache without flash attention and over an F16 cache with
 it, and @APERIODIC over the F16 cache in batches of 100, 1, 40 and 89. `--q8`
-is asked over the F16 cache only.
+is asked over the F16 cache only. Those are 0x6102, 0x6200, 0x6300 and 0x6413:
+on every seed before them a copy moved the answer further.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -53,7 +54,7 @@ import numpy as np
 import gguf
 
 ARCH = "quark"
-SEED = {"": 0x6100, "--global-first": 0x6200, "--plain": 0x6300, "--q8": 0x6400}
+SEED = {"": 0x6102, "--global-first": 0x6200, "--plain": 0x6300, "--q8": 0x6413}
 
 N_HEAD = 4
 HEAD_DIM = 8
