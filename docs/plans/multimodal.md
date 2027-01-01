@@ -1174,6 +1174,41 @@ caught.
     attention for a head of 16, so libmtmd turns it off for the tower and
     runs two plain products and a softmax, on the GPU.
 
+    **Which golden judges an image with tensor units** (#1199). Decided
+    before libmtmd was run with a flash kernel for these heads; the tests do not
+    follow it yet. It holds for every image, at the embedding and at the
+    logits:
+
+    1. Without tensor units nothing changes: libmtmd's CPU golden, 0.12 on an
+       embedding and 0.03 on a logit.
+    2. A tower whose head widths ggml-metal all has a flash kernel for is held
+       to libmtmd's own Metal, in both modes. Each image's limit is twice what
+       the last bit of the F32 weights moves libmtmd by, over 64 copies.
+    3. A tower with another head width is held to libmtmd's CPU golden, with
+       one limit for all embeddings and one for all logits: the farthest that
+       libmtmd's Metal is from those goldens over every such image and 64
+       copies of each, run with ggml-metal's flash kernel made for heads of 8
+       and 16 as well, which is the form Frink runs (ADR 0009). No factor on
+       it. Qwen4's images, the BF16 tower and the Q8_0 one keep the tests of
+       their own.
+    4. If a limit of 3 is not under the smallest miss of the sabotages with
+       tensor units, it cannot tell a fault: the distances are then printed and
+       only the towers of 2 judge.
+    5. The tokens, chunks, positions and the rows on the device are exact for
+       every image, as now. An image over its limit is a finding, not a reason
+       to change the limit.
+
+    Two towers are enough for 2. The attention differs between the families in
+    whether it is cut in windows and whether the queries are the keys' own
+    rows, and the products in the type of the weights. `--qwen25vl --head64`
+    has windows, whole layers and F32 weights. MiniCPM-V's `--v40 --head72`
+    has a resampler, whose 64 queries read another number of keys, F16
+    weights, and the width of SigLIP's heads, which takes another of Frink's
+    kernels than 64 does (`gqa_prefill`, as 80 does). With one head neither has
+    the work for the tensor units' attention kernel (`fa_tensor::selected`),
+    which the text models' tests hold. A Q8_0 tower is its F32 twin to the bit,
+    and a rotation, a norm or a pool does not touch what #1199 changed.
+
     Sabotaged, the BF16 tower: half tiles go past the limit without tensor units (0.28 on
     the large image) and change nothing with them, since a BF16 weight is
     exact in half and the activation is read in place; there
