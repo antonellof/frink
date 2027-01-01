@@ -109,7 +109,7 @@ fn a_product_of_any_width_is_ggml_metals_sum() {
     for (rows, cols, n) in [
         (70usize, 108usize, 37usize),
         (64, 588, 33),
-        (24, 128, 5),
+        (24, 128, 17),
         (48, 32, 70),
     ] {
         let w = values(rows * cols, rows as u32, 0.8);
@@ -184,7 +184,7 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
         return;
     };
     let bf16 = |v: f32| f32::from_bits(v.to_bits() & 0xffff_0000);
-    for (rows, cols, n) in [(70usize, 128usize, 37usize), (64, 588, 33), (24, 96, 1)] {
+    for (rows, cols, n) in [(70usize, 128usize, 37usize), (64, 588, 33), (24, 96, 9)] {
         let w = values(rows * cols, rows as u32 + 3, 0.8);
         let x = values(n * cols, cols as u32 + 5, 6.0);
         let xb = s.upload(&x).unwrap();
@@ -248,23 +248,22 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
 
 /// `ggml_conv_2d`'s product with the kernel as `src1`: cut to 11 bits on a
 /// tensor unit, rounded to half elsewhere, against patches in half. The
-/// widths are padded (588) and whole (96).
+/// widths are padded (588) and whole (96). Twelve patches are not the rows
+/// ggml's rule counts: 192 wide, they would be a few-row kernel's.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn a_patch_kernel_is_ggmls_second_operand() {
     let Some(mut s) = session() else { return };
     let cut = |v: f32| f64::from(f32::from_bits(v.to_bits() & !0x1fff));
-    for cols in [588usize, 96] {
-        let (rows, n) = (70, 45);
+    for (cols, n) in [(588usize, 45usize), (96, 45), (192, 12)] {
+        let rows = 70;
         let w = values(rows * cols, 5, 1.0);
         let x: Vec<f32> = values(n * cols, 6, 2.0)
             .iter()
             .map(|v| f16::from_f32(*v).to_f32())
             .collect();
         let xb = s.upload(&x).unwrap();
-        let out = s
-            .matmul(VisionWeight::PatchKernel(&w), rows, cols, None, &xb, n)
-            .unwrap();
+        let out = s.conv(VisionWeight::F32(&w), rows, cols, &xb, n).unwrap();
         let got = s.read(&out).unwrap();
         let sum = |stage: &dyn Fn(f32) -> f64| -> Vec<f64> {
             let dot = |t: usize, r: usize| {
@@ -581,7 +580,7 @@ fn a_tower_product_is_the_plain_product() {
             crate::gpu::resident_weight_buffer(dev, crate::host_copy::bytes_of(&w)).unwrap();
         let out = crate::bind::testing::buf(dev, &vec![f32::NAN; n * rows]);
         let x = crate::bind::testing::buf(dev, &x);
-        encode_gemm_tiles(enc, dev, &l, &bound, &x, &out, n).unwrap();
+        crate::gpu::encode_gemm_tiles(enc, dev, &l, &bound, &x, &out, n).unwrap();
         plain = Some(out);
     });
     let plain = crate::bind::testing::read(&plain.unwrap(), n * rows);
@@ -589,4 +588,83 @@ fn a_tower_product_is_the_plain_product() {
         .iter()
         .zip(&plain)
         .all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+/// The products ggml-metal does not give its GEMM keep both sides in f32, for
+/// every weight type a tower has: up to eight rows, up to sixteen where the
+/// width is whole steps of the few-row kernels, and any batch over a matrix
+/// narrower than 32. The next row count or width up is the GEMM's, which
+/// rounds and lies farther off.
+///
+/// Sabotage: send [`VisionSession::matmul`] to the GEMM whatever the rule
+/// says; every case but the GEMM's own goes red.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn a_product_the_gemm_does_not_take_rounds_nothing() {
+    let Some(mut s) = session() else {
+        return;
+    };
+    let rows = 70;
+    for (cols, n, gemm) in [
+        (128usize, 1usize, false),
+        (128, 2, false),
+        (128, 6, false),
+        (128, 9, false),
+        (128, 16, false),
+        (128, 17, true),
+        (96, 8, false),
+        (96, 9, true),
+        (16, 9, false),
+        (24, 66, false),
+        (32, 66, true),
+    ] {
+        let w = values(rows * cols, 3, 0.8);
+        let x = values(n * cols, 4, 6.0);
+        let bias = values(rows, 7, 1.0);
+        let xb = s.upload(&x).unwrap();
+        let half: Vec<f16> = w.iter().map(|v| f16::from_f32(*v)).collect();
+        let bf16: Vec<f32> = w
+            .iter()
+            .map(|v| f32::from_bits(v.to_bits() & 0xffff_0000))
+            .collect();
+        let mut kinds = vec![
+            (VisionWeight::F32(&w), w.clone()),
+            (
+                VisionWeight::F16(&half),
+                half.iter().map(|v| v.to_f32()).collect(),
+            ),
+        ];
+        if crate::tensor_mm::has_bfloat() {
+            kinds.push((VisionWeight::Bf16(&bf16), bf16.clone()));
+        }
+        let (q8, q4) = (frink_quant::quantize_q8_0(&w), q4_1(&w));
+        if cols.is_multiple_of(32) {
+            kinds.push((
+                VisionWeight::Q8_0(&q8),
+                frink_quant::dequant_q8_0(&q8).unwrap(),
+            ));
+            kinds.push((
+                VisionWeight::Q4_1(&q4),
+                frink_quant::dequant_q4_1(&q4).unwrap(),
+            ));
+        }
+        for (i, (kind, held)) in kinds.into_iter().enumerate() {
+            let got = s.matmul(kind, rows, cols, Some(&bias), &xb, n).unwrap();
+            let got = s.read(&got).unwrap();
+            let dot = |t: usize, r: usize| -> f64 {
+                let (w, x) = (&held[r * cols..][..cols], &x[t * cols..][..cols]);
+                let sum: f64 = w
+                    .iter()
+                    .zip(x)
+                    .map(|(w, x)| f64::from(*w) * f64::from(*x))
+                    .sum();
+                sum + f64::from(bias[r])
+            };
+            let want: Vec<f64> = (0..n * rows).map(|i| dot(i / rows, i % rows)).collect();
+            let d = max_diff(&got, &want);
+            eprintln!("kind {i} {cols} wide by {n}: {d:.1e}");
+            assert!(got.iter().all(|v| v.is_finite()));
+            assert!((d > 1e-4) == gemm, "kind {i} {cols} wide by {n}: {d:e}");
+        }
+    }
 }
