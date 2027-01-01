@@ -14,9 +14,9 @@ fn every_text_is_cut_as_llama_cpp_cuts_it() {
     let file = frink_gguf::ShardedGguf::open(format!("{DIR}/rwkv7_tiny.gguf")).unwrap();
     let tokenizer = GgufTokenizer::from_gguf(&file).unwrap();
     assert_eq!(tokenizer.kind(), "gguf-rwkv");
-    let read = |name: &str| std::fs::read_to_string(format!("{DIR}/tokenizer/{name}")).unwrap();
+    let read = |name: &str| std::fs::read_to_string(format!("{DIR}/{name}")).unwrap();
     let texts: Vec<String> = serde_json::from_str(&read("rwkv_cases.json")).unwrap();
-    let golden = read("rwkv.txt");
+    let golden = read("tokenizer/rwkv.txt");
     let lines: Vec<&str> = golden.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(lines.len(), texts.len());
     for (text, line) in texts.iter().zip(lines) {

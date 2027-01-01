@@ -1022,4 +1022,4 @@ fixtures/decode_steps/arwkv7_wide_batches.txt decode REF_DECODE_STEPS=32 REF_LAS
 fixtures/decode_steps/arwkv7_wide_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_wide_tiny.gguf @APERIODIC1_600
 fixtures/decode_steps/rwkv7_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv7_q8_tiny.gguf @GRAPH
 fixtures/decode_steps/arwkv7_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/arwkv7_q8_tiny.gguf @GRAPH
-fixtures/tokenizer/rwkv.txt tokenize $F/rwkv7_tiny.gguf $F/tokenizer/rwkv_cases.json
+fixtures/tokenizer/rwkv.txt tokenize $F/rwkv7_tiny.gguf $F/rwkv_cases.json
