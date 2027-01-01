@@ -258,7 +258,8 @@ pub(crate) async fn run(
             m.tokenizer.kind()
         ),
         model::LoadedModel::Gemma4(m) => tracing::info!(
-            "loaded Gemma4 GGUF '{}' (tokenizer={})",
+            "loaded {} GGUF '{}' (tokenizer={})",
+            m.engine.hp.family(),
             m.name,
             m.tokenizer.kind()
         ),

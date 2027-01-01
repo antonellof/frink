@@ -46,7 +46,7 @@ that:
 - A lookup keyed by name answers through `ArchFacts::of`. A new
   `ModelConfig` field does not compile until the Metal eligibility test
   decides what it means there.
-- `gemma3n` and `dflash` stay in the legacy tables until they are audited,
+- `dflash` stays in the legacy tables until it is audited,
   so a row written ahead cannot be served. An embedding architecture
   (`gemma-embedding`) stays there as well: it has no `ModelDef`.
 

@@ -32,9 +32,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   files; no real checkpoint has been run. Images are refused by name (#1159).
 - Hy4 Flash files with the Engram n-gram memory run, on the CPU and whole on Metal. The table
   stays on disk and is read row by row, as DeepSeek-V4.1's is (#1159).
+- Gemma 3n (`gemma3n`) runs, text only, on the CPU: Gemma 4's layers between four residual
+  streams. Held to libllama on synthetic files; no real checkpoint has been run. Images and
+  audio are refused by name (#1212).
 
 ### Fixed
 
+- A `gemma4` file without `attention.layer_norm_rms_epsilon`, or whose layers without K and V
+  of their own would read a layer of the other kind, is refused by name. llama.cpp loads
+  neither; Frink took 1e-6 for the first and failed on the second while decoding, or answered
+  from the wrong layer (#1212).
 - A model whose numbers leave their range (a NaN or +infinity among its scores, or none
   finite) ends the request with an error that names the position, the token and the backend
   (#1205). `frink run` printed text drawn from such scores and exited with 0, and the

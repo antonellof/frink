@@ -96,7 +96,7 @@ fn build_gguf(
     buf
 }
 
-const HP_SWA: [bool; 5] = [true, true, true, true, false];
+const HP_SWA: [bool; 5] = [true, true, false, true, false];
 
 /// `read_gemma4_hparams` on a tiny file with a 16-wide full head and
 /// an 8-wide sliding one, plus `rope` keys (`dimension_count` and

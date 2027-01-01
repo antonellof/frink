@@ -199,6 +199,10 @@ impl Gemma4Assistant {
         };
         match (named, draft_path) {
             (None, _) => Ok(None),
+            (Some(_), _) if target.has_streams() => Err(format!(
+                "llama.cpp has no drafter for a {}; draft for it with the ngram types",
+                target.hp.family()
+            )),
             (Some(DraftModelType::Mtp), Some(path)) => Self::load(path, target)
                 .map(Some)
                 .map_err(|e| format!("{path}: {e}")),

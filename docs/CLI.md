@@ -174,11 +174,11 @@ frink's own:
 | `--no-cnv` | Raw prompt, no chat template (llama-completion's spelling). Refused together with `--system`, which only the template can place |
 | `--ctk fp8`, `--ctv fp8` | The Q8_0 wire under another name |
 
-The dedicated engines (MLA, Gemma-4, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2,
+The dedicated engines (MLA, Gemma-4, Gemma 3n, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note, Mistral Large 4, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft`,
 `--spec-type` and the RoPE overrides by name. Two of them draft: Qwen4 with its MTP head (`--mtp`, or
 `-md` with a file that holds one), and Gemma-4, off Metal, with its assistant (`-md` and
-`--spec-type draft-mtp`). Both take the n-gram types; the other drafts are refused by name.
+`--spec-type draft-mtp`). Both take the n-gram types, and so does Gemma 3n; the other drafts are refused by name.
 DeepSeek-V4.1 and Mistral 5 run on the CPU only: `-ngl` above 0 and `-dev` naming
 a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSeek-V4 run on the CPU or
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
@@ -245,7 +245,7 @@ attention with each half read at its own type, at every batch width, as
 llama.cpp's CPU does (its tiled and split-KV paths take only K and V of
 one type). A `q8_0` half whose heads are not a whole number of
 32-element blocks is refused at load, in llama.cpp's words and naming
-the flag; the dedicated engines (Gemma-4, Inkling 2,
+the flag; the dedicated engines (Gemma-4, Gemma 3n, Inkling 2,
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note, Mistral Large 4) refuse `q8_0` and
 a pair that differs by name (llama.cpp runs `q8_0` for GLM-5.2 and those named after it:
 [a gap](plans/mla-dsa.md#the-attention)), the MLA engine refuses a pair that differs

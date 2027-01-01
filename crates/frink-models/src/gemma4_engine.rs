@@ -66,6 +66,14 @@ pub struct Gemma4Hparams {
 }
 
 impl Gemma4Hparams {
+    /// The family of the model, for what a user reads.
+    pub fn family(&self) -> &'static str {
+        match self.arch.as_str() {
+            gemma3n::GEMMA3N_ARCH => "Gemma 3n",
+            _ => "Gemma-4",
+        }
+    }
+
     pub fn is_swa_layer(&self, il: usize) -> bool {
         self.is_swa.get(il).copied().unwrap_or(false)
     }

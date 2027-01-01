@@ -131,6 +131,7 @@ fn the_gemma4_engine_refuses_a_scaling_declaration_by_name() {
         ("gemma4.feed_forward_length", V::U32(32)),
         ("gemma4.attention.head_count", V::U32(2)),
         ("gemma4.attention.key_length", V::U32(8)),
+        ("gemma4.attention.layer_norm_rms_epsilon", V::F32(1e-6)),
         ("gemma4.attention.sliding_window", V::U32(4)),
         (
             "gemma4.attention.sliding_window_pattern",

@@ -4,8 +4,11 @@
 //! the same order, so the parts are checked in one test.
 
 use super::*;
+use crate::gemma4_gguf_loader::read_gemma4_hparams;
+use crate::test_source::StubSource;
 use frink_core::ggml_f32::takes_sgemm;
 use frink_core::tensor::Tensor;
+use frink_gguf::GgufValue as V;
 
 const D: usize = 32;
 const EPS: f32 = 1e-5;
@@ -111,4 +114,77 @@ fn every_part_of_its_own_is_ggmls() {
     sparsify(&mut gate);
     assert_eq!(gate.iter().filter(|v| **v > 0.0).count(), 3);
     check("sparse", &gate);
+}
+
+/// A header of `slides.len()` layers, without the key `absent`.
+fn header(slides: &[bool], absent: &str) -> Result<Gemma4Hparams, LoadError> {
+    let n_layer = slides.len() as u32;
+    let slides = slides.iter().map(|s| V::Bool(*s)).collect();
+    let keys = [
+        ("block_count", V::U32(n_layer)),
+        ("embedding_length", V::U32(32)),
+        ("feed_forward_length", V::U32(64)),
+        ("attention.head_count", V::U32(2)),
+        ("attention.head_count_kv", V::U32(1)),
+        ("attention.key_length", V::U32(32)),
+        ("attention.layer_norm_rms_epsilon", V::F32(1e-5)),
+        ("attention.sliding_window", V::U32(4)),
+        ("attention.sliding_window_pattern", V::Array(slides)),
+        // What the graph fixes, said otherwise.
+        ("attention.shared_kv_layers", V::U32(5)),
+        ("embedding_length_per_layer_input", V::U32(8)),
+        ("final_logit_softcapping", V::F32(20.0)),
+    ];
+    let file = StubSource::with_tensors(&[])
+        .with_key("general.architecture", V::String(GEMMA3N_ARCH.into()));
+    let file = (keys.into_iter().filter(|(k, _)| *k != absent)).fold(file, |f, (k, v)| {
+        f.with_key(&format!("{GEMMA3N_ARCH}.{k}"), v)
+    });
+    read_gemma4_hparams(&file)
+}
+
+/// Every fifth layer full, as a file without the array has it.
+fn period_of_5(n_layer: usize) -> Vec<bool> {
+    (0..n_layer).map(|il| il % 5 != 4).collect()
+}
+
+#[test]
+fn what_the_graph_fixes_no_key_changes() {
+    let hp = header(&period_of_5(30), "").expect("the header of an E2B");
+    assert_eq!(hp.n_layer_kv_from_start, 20);
+    assert_eq!(hp.embd_per_layer, 256);
+    assert_eq!(hp.final_logit_softcap, Some(30.0));
+    assert_eq!(hp.family(), "Gemma 3n");
+    // A sliding layer reads the cache of the last sliding one of the 20, a
+    // full layer that of the last full one.
+    assert_eq!((hp.kv_slot(23), hp.kv_slot(24)), (18, 19));
+
+    // No more layers than have K and V of their own.
+    let hp = header(&period_of_5(10), "").expect("loads");
+    assert_eq!(hp.n_layer_kv_from_start, 10);
+
+    // Without the array the period is 5 (`gemma3n.cpp:4`).
+    let hp = header(&period_of_5(30), "attention.sliding_window_pattern").expect("loads");
+    assert_eq!(hp.is_swa, period_of_5(30));
+}
+
+/// llama.cpp aborts on the first two, and its loader throws for the keys.
+#[test]
+fn what_llama_cpp_does_not_load_is_refused_by_name() {
+    let mut slides = period_of_5(30);
+    slides[19] = true;
+    let err = header(&slides, "").expect_err("19 slides").to_string();
+    assert!(err.contains("layer 24 has no K and V of its own"), "{err}");
+    let mut slides = period_of_5(30);
+    slides[18] = false;
+    let err = header(&slides, "").expect_err("18 is full").to_string();
+    assert!(err.contains("layer 20 has no K and V of its own"), "{err}");
+
+    for key in [
+        "attention.sliding_window",
+        "attention.layer_norm_rms_epsilon",
+    ] {
+        let err = header(&period_of_5(30), key).expect_err(key).to_string();
+        assert!(err.contains(key), "{err}");
+    }
 }

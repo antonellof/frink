@@ -85,6 +85,20 @@ fn a_gemma4_drafts_with_its_assistant() {
 }
 
 #[test]
+fn a_gemma3n_drafts_with_the_ngram_types_alone() {
+    assert_drafted_is_plain("gemma3n", &[(&NGRAM, false)]);
+    let assistant = fixture("gemma4_assistant");
+    let why = "llama.cpp has no drafter for a Gemma 3n";
+    for draft in [
+        &["-md", &assistant, "--spec-type", "draft-mtp"][..],
+        &["--mtp"],
+    ] {
+        let (text, stderr) = run("gemma3n", draft, "hi");
+        assert!(text.is_err() && stderr.contains(why), "{stderr}");
+    }
+}
+
+#[test]
 fn what_does_not_draft_for_a_gemma4_is_refused_by_name() {
     let [assistant, plain, head] = ["gemma4_assistant", "gemma4", "qwen35_mtp"].map(fixture);
     for (draft, why) in [

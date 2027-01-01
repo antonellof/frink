@@ -75,6 +75,7 @@ mod tests {
             "llama",
             "qwen35",
             "gemma4",
+            "gemma3n",
             "deepseek2",
             "glm-dsa",
             "glm-loop",

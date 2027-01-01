@@ -177,7 +177,10 @@ pub(crate) fn read_layer_hparams(
     let final_logit_softcap = file
         .metadata_f32(&p("final_logit_softcapping"))
         .filter(|&v| v > 0.0);
-    let rms_norm_eps = meta_f32(file, &p("attention.layer_norm_rms_epsilon"), 1e-6);
+    let eps_key = p("attention.layer_norm_rms_epsilon");
+    let rms_norm_eps = file
+        .metadata_f32(&eps_key)
+        .ok_or(LoadError::MissingHparam(eps_key))?;
     let (rot_dim_full, rot_dim_swa) =
         read_rot_dims(file, &arch, &is_swa, head_dim_full, head_dim_swa)?;
     // `gemma4.cpp:306,339` rotate through `build_rope`, which applies
