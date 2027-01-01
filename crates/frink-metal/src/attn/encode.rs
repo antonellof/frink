@@ -640,8 +640,8 @@ fn encode_gqa_prefill_fa_vec(
         );
     }
     // llama flash_attn_ext (MMA Q·Kᵀ + P·V, QN=8/C=64) for d=64, d=128 and
-    // d=256 prefill; every other width, and every batch under QN=8, stays on
-    // FA-vec.
+    // d=256 prefill; every other width stays on FA-vec. `Auto` comes here with
+    // 20 queries or more: fewer are `fa_batch`'s.
     if kernel != PrefillAttnKernel::FaVec && matches!(head_dim, 64 | 128 | 256) && n_q >= 8 {
         return encode_gqa_prefill_fa_ext(
             encoder,

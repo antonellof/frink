@@ -44,8 +44,9 @@
 //!
 //! `FRINK_METAL_FA_VEC=0` disables llama-style FA-vec decode **and** prefill
 //! (default **on** for `head_dim` in {64,96,128,256,512}). Other head dims keep
-//! legacy online-softmax GQA. Prefill at `head_dim` 64/128/256 with `n_q >= 8`
-//! goes further and takes the simdgroup-MMA `flash_attn_ext` kernel, or on
+//! legacy online-softmax GQA. Prefill of fewer than 20 rows takes `fa_batch`,
+//! ggml-metal's vector kernel (32 wide too); at `head_dim` 64/128/256 with more
+//! it takes the simdgroup-MMA `flash_attn_ext` kernel, or on
 //! an M5 (64/128/256/512) the tensor-API one (`crate::fa_tensor`) where llama
 //! picks it; the
 //! parity tests reach a specific one through [`PrefillAttnKernel`], not an

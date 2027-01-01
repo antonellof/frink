@@ -404,7 +404,7 @@ pub fn launch_gqa_prefill_host_ex(
 /// The dispatch picks the fastest kernel for the shape and there is no way
 /// to ask it for a different one, which is correct for production and
 /// useless for a parity test: `Auto` would silently send every d=64 case
-/// with `n_q >= 8` to `fa_ext` and leave FA-vec unchecked at that width.
+/// with `n_q >= 20` to `fa_ext` and leave FA-vec unchecked at that width.
 /// Naming the kernel here is how the tests reach both, without a switch
 /// that shipped builds would also honour.
 #[allow(clippy::too_many_arguments)]
