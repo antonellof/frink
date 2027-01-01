@@ -131,7 +131,12 @@ impl Cca {
         let first: Vec<Vec<f32>> = rows
             .windows(2)
             .map(|pair| {
-                let taps = self.depthwise.chunks_exact(2).zip(&self.depthwise_b);
+                let taps = self
+                    .depthwise
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(&self.depthwise_b);
                 taps.enumerate()
                     .map(|(c, (w, b))| scalar_loop_dot(&[pair[0][c], pair[1][c]], w) + b)
                     .collect()
