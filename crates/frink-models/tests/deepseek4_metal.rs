@@ -18,17 +18,10 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use common::deepseek4::{greedy, metal_tol, read_golden, worst_rows, STEPS};
 use common::engine_golden::{aperiodic_prompt, aperiodic_prompt_of, cut, greedy_of};
-use common::{argmax, pin_backend, Backend, GRAPH_PROMPT};
+use common::{alone, argmax, pin_backend, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Deepseek4Engine, Engine};
-
-/// Held by every test: one counts the process's dispatches.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// F32, Q8_0, and MXFP4 experts with BF16 hyper-connections.
 const LAYOUTS: [&str; 3] = ["deepseek4", "deepseek4_q8", "deepseek4_mxfp4"];

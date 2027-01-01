@@ -115,6 +115,7 @@ const CASES: [MetalCase; 10] = [
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
+    let _alone = common::alone();
     hold_to_libllamas_metal(&CASES, load, |spread| spread, whole_and_40_by_20);
 }
 
@@ -123,6 +124,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
 #[test]
 #[ignore = "needs Metal"]
 fn a_batch_is_one_submission() {
+    let _alone = common::alone();
     for (file, head) in [("gemma3n_wide", 0), ("gemma3n_wide_q8", 1), ("gemma3n", 0)] {
         let engine = load(file);
         let prompt = common::engine_golden::aperiodic_prompt_of(601);

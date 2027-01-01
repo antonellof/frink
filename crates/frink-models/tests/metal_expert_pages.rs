@@ -13,7 +13,7 @@
 
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 
 use frink_core::cache::KvCache;
 use frink_core::weight_matrix::{WeightBytes, WeightMatrix};
@@ -21,6 +21,7 @@ use frink_gguf::{MmapHandle, ShardedGguf};
 use frink_metal::weight_mmap::{limit_weight_buffer_length, weight_mmap_stats, WeightMmapStats};
 use frink_models::decoder::Decoder;
 
+mod common;
 #[path = "../../frink-core/src/expert_store/range_file/tests/page_cache.rs"]
 mod page_cache;
 #[path = "common/streamed_moe.rs"]
@@ -35,8 +36,7 @@ const WIDE_FF: usize = 8192;
 /// Turns Metal on and keeps this binary's tests apart: one caps the
 /// buffer length for the whole process.
 fn metal_on() -> MutexGuard<'static, ()> {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let guard = common::alone();
     // SAFETY: every test here takes the lock and sets these before it
     // loads anything, and always to the same values.
     unsafe {

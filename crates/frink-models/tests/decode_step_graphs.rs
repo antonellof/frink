@@ -811,14 +811,6 @@ mod metal {
     /// `lfm3_no_post_norm`) and the loop norm (`nanbeige`).
     pub const KNOWN_METAL_DIVERGENCES: &[&str] = &[];
 
-    /// The Metal tests read process-wide counters (dispatches, resident
-    /// plane uploads), so one runs at a time.
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    pub fn alone() -> std::sync::MutexGuard<'static, ()> {
-        ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
     /// [`prefill_then_row`], with the resident f32 cache's `(hits,
     /// uploads)` during each row token: `counts[i]` is the token that
     /// produced row `i + 1`.
@@ -853,7 +845,7 @@ mod metal {
     }
 
     pub fn run() {
-        let _alone = alone();
+        let _alone = crate::common::alone();
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
             return;

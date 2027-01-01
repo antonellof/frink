@@ -32,6 +32,7 @@ const PER_LAYER: u64 = 39;
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn both_banks_on_metal_match_llama_cpps_metal() {
+    let _alone = common::alone();
     pin_backend(Backend::Metal);
     let d = load_graph_fixture("grovemoe_q8");
     let want = read_golden("grovemoe_q8_metal");
@@ -104,6 +105,7 @@ const LONGER: [MetalCase; 3] = [
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn a_longer_prompt_is_llama_cpps_own_metal() {
+    let _alone = common::alone();
     pin_backend(Backend::Metal);
     hold_to_libllamas_metal(&LONGER, load_graph_fixture, metal_limit, whole);
 }

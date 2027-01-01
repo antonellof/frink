@@ -172,6 +172,7 @@ fn prints_cpu_rows_for_the_parent() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
 fn metal_decode_of_q2_k_and_q3_k_matches_cpu() {
+    let _alone = common::alone();
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
@@ -181,6 +182,7 @@ fn metal_decode_of_q2_k_and_q3_k_matches_cpu() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
 fn metal_decode_of_the_iq_kinds_matches_cpu() {
+    let _alone = common::alone();
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
@@ -190,6 +192,7 @@ fn metal_decode_of_the_iq_kinds_matches_cpu() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
 fn metal_decode_of_q4_1_q5_1_and_tq1_0_matches_cpu() {
+    let _alone = common::alone();
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
@@ -199,6 +202,7 @@ fn metal_decode_of_q4_1_q5_1_and_tq1_0_matches_cpu() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
 fn metal_decode_of_q1_0_q2_0_and_tq2_0_matches_cpu() {
+    let _alone = common::alone();
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
@@ -208,6 +212,7 @@ fn metal_decode_of_q1_0_q2_0_and_tq2_0_matches_cpu() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run with --features metal -- --ignored on Apple Silicon"]
 fn metal_decode_of_scaled_nvfp4_matches_cpu() {
+    let _alone = common::alone();
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
