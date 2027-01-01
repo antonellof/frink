@@ -1,7 +1,8 @@
-//! Each RWKV-7 kernel against its scalar twin: the engine's host body
-//! (`frink_models::models::rwkv7_base`), restated here in `f64` with the error
-//! single precision may add ([`V`]). Hardware tests, `#[ignore]`d:
-//! `cargo test -p frink-metal --features metal -- --ignored rwkv7`.
+//! Each RWKV kernel against its scalar twin: the engine's host body
+//! (`frink_models::models::rwkv7_base`, and `rwkv6_base` in `tests6.rs`),
+//! restated here in `f64` with the error single precision may add ([`V`]).
+//! Hardware tests, `#[ignore]`d:
+//! `cargo test -p frink-metal --features metal -- --ignored rwkv`.
 
 use std::sync::Arc;
 
@@ -13,14 +14,14 @@ use crate::error_bound::{apply, close, mul, sum, v, V};
 use crate::gpu::f32_mul_mm_sg_launch;
 use crate::timing::FAIL_NEXT;
 
-const HEADS: usize = 3;
-const D: usize = HEADS * HEAD_SIZE;
+pub(super) const HEADS: usize = 3;
+pub(super) const D: usize = HEADS * HEAD_SIZE;
 
-fn less(a: V, b: V) -> V {
+pub(super) fn less(a: V, b: V) -> V {
     sum(&[a, V(-b.0, b.1)])
 }
 
-fn vs(x: &[f32]) -> Vec<V> {
+pub(super) fn vs(x: &[f32]) -> Vec<V> {
     x.iter().copied().map(v).collect()
 }
 
@@ -31,7 +32,7 @@ fn sigmoid(x: V) -> V {
 }
 
 /// Runs `f` over `ins` and one `out` of each length, and reads those.
-fn launched(
+pub(super) fn launched(
     ins: &[&[f32]],
     outs: &[usize],
     f: impl FnOnce(&crate::bind::Enc, &Dev, &[At<'_>], &[At<'_>]),
@@ -78,7 +79,8 @@ fn a_layer_norm_is_centred_scaled_and_moved() {
         });
         let want: Vec<V> = want.collect();
         let got = launched(&[&x, &w, &b], &[n * d], |enc, dev, i, o| {
-            kernels::encode_norm(enc, dev, [i[0], o[0]], [i[1], i[2]], (n, d), eps).unwrap();
+            kernels::encode_norm(enc, dev, [i[0], o[0]], [i[1], i[2]], (n, d), (eps, true))
+                .unwrap();
         });
         close(&got[0], &want, "normed");
     }
@@ -312,8 +314,7 @@ fn what_follows_the_recurrence_is_normed_joined_and_gated() {
             let at = |i: usize| At::of(&ins[i]);
             let join = Join {
                 x: At::of(&out),
-                v: at(0),
-                own: at(1),
+                own: Some([at(0), at(1)]),
                 norm: norm.then(|| ([at(2), at(3)], GROUP_EPS)),
                 gate: gated.then(|| at(4)),
             };
@@ -345,12 +346,19 @@ fn what_follows_the_recurrence_is_normed_joined_and_gated() {
     }
 }
 
-/// A small model of two layers, of either feed-forward.
+/// The four models there are: whether the feed-forward is gated, and whether
+/// the time mix is RWKV-6's.
+const MODELS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+/// A small model of two layers, of any of [`MODELS`].
 struct Small {
     square: Vec<f32>,
     ones: Arc<[f32]>,
     small: Arc<[f32]>,
     lerp: Arc<[f32]>,
+    lerp6: Arc<[f32]>,
+    mix_up: Arc<[f32]>,
+    head: Arc<[f32]>,
 }
 
 const RANK: usize = 32;
@@ -367,6 +375,9 @@ impl Small {
             ones: vec![1.0; D].into(),
             small: noise(D, 41, 0.3).into(),
             lerp: noise(6 * D, 42, 0.5).into(),
+            lerp6: noise(5 * D, 43, 0.5).into(),
+            mix_up: noise(5 * D * RANK, 44, 0.1).into(),
+            head: noise(HEAD_SIZE, 45, 0.3).into(),
         }
     }
 
@@ -378,28 +389,70 @@ impl Small {
         }
     }
 
-    fn model(&self, gated: bool) -> Rwkv7Metal<'_> {
+    /// RWKV-6's, and with one head of keys and values where it is `linear`.
+    fn time6(&self, linear: bool) -> TimeMix6Metal<'_> {
         let w = |from: usize| launch(&self.square[from..], D, D);
+        let projected = |from: usize| LinearMetal {
+            weight: match linear {
+                true => launch(&self.square[from..], HEAD_SIZE, D),
+                false => w(from),
+            },
+            bias: linear.then_some(&self.head),
+        };
+        TimeMix6Metal {
+            lerp_x: &self.small,
+            mix_down: launch(&self.square[6..], 5 * RANK, D),
+            mix_up: &self.mix_up,
+            lerp: &self.lerp6,
+            decay: self.low_rank(10, true),
+            key: projected(2),
+            value: projected(3),
+            receptance: LinearMetal {
+                weight: w(1),
+                bias: linear.then_some(&self.small),
+            },
+            gate: w(5),
+            output: w(4),
+            recurrence: match linear {
+                true => Recurrence::GatedLinear,
+                false => Recurrence::Wkv6 {
+                    first: &self.small,
+                    group_norm: [&self.ones, &self.small],
+                },
+            },
+        }
+    }
+
+    fn time7(&self, il: usize) -> TimeMixMetal<'_> {
+        let w = |from: usize| launch(&self.square[from..], D, D);
+        TimeMixMetal {
+            lerp: &self.lerp,
+            receptance: w(1),
+            key: w(2),
+            value: w(3),
+            output: w(4),
+            decay: self.low_rank(10, true),
+            learning_rate: self.low_rank(20, true),
+            first_value: (il > 0).then(|| self.low_rank(30, true)),
+            gate: Some(self.low_rank(40, false)),
+            k_k: &self.small,
+            k_a: &self.small,
+            r_k: &self.small,
+            group_norm: Some([&self.ones, &self.small]),
+        }
+    }
+
+    fn model(&self, (gated, six): (bool, bool)) -> RwkvMetal<'_> {
         let norm = NormMetal {
             weight: &self.ones,
             bias: (!gated).then_some(&self.small),
+            centred: !gated,
         };
         let layer = |il: usize| LayerMetal {
             time_norm: norm,
-            time: TimeMixMetal {
-                lerp: &self.lerp,
-                receptance: w(1),
-                key: w(2),
-                value: w(3),
-                output: w(4),
-                decay: self.low_rank(10, true),
-                learning_rate: self.low_rank(20, true),
-                first_value: (il > 0).then(|| self.low_rank(30, true)),
-                gate: Some(self.low_rank(40, false)),
-                k_k: &self.small,
-                k_a: &self.small,
-                r_k: &self.small,
-                group_norm: Some([&self.ones, &self.small]),
+            time: match six {
+                true => TimeMetal::Rwkv6(self.time6(gated)),
+                false => TimeMetal::Rwkv7(self.time7(il)),
             },
             ffn_norm: norm,
             ffn: match gated {
@@ -407,6 +460,7 @@ impl Small {
                     lerp: &self.small,
                     key: launch(&self.square[50..], FF, D),
                     value: launch(&self.square[60..], D, FF),
+                    receptance: six.then(|| (&self.small, launch(&self.square[65..], D, D))),
                 },
                 true => FfnMetal::Gated {
                     gate: launch(&self.square[50..], FF, D),
@@ -415,10 +469,11 @@ impl Small {
                 },
             },
         };
-        Rwkv7Metal {
+        RwkvMetal {
             n_embd: D,
             head_size: HEAD_SIZE,
             eps: 1e-5,
+            rescale_every: usize::from(six && !gated),
             tok_norm: (!gated).then_some(norm),
             layers: (0..2).map(layer).collect(),
             output_norm: norm,
@@ -436,12 +491,12 @@ impl Small {
 #[ignore = "needs Metal"]
 fn a_batch_the_device_gave_up_on_leaves_the_sequence() {
     let small = Small::new();
-    for gated in [false, true] {
-        let model = small.model(gated);
+    for kind in MODELS {
+        let model = small.model(kind);
         model.check().expect("the kernels serve it");
         let batches = [(5, 50), (12, 51), (1, 52)].map(|(n, seed)| noise(n * D, seed, 1.0));
         let run = |fail: bool, all_logits: bool| -> Vec<Vec<f32>> {
-            let mut dev = Rwkv7Device::new(&model).expect("a state");
+            let mut dev = RwkvDevice::new(&model).expect("a state");
             let mut out = Vec::new();
             for (i, rows) in batches.iter().enumerate() {
                 let want = all_logits || i + 1 == batches.len();
@@ -462,7 +517,7 @@ fn a_batch_the_device_gave_up_on_leaves_the_sequence() {
         let clean = run(false, true);
         assert!(clean.iter().flatten().all(|x| x.is_finite()));
         assert_ne!(clean[0], clean[1]);
-        assert_eq!(clean, run(true, true), "gated {gated}");
-        assert_eq!(clean[2], run(false, false)[2], "gated {gated}");
+        assert_eq!(clean, run(true, true), "{kind:?}");
+        assert_eq!(clean[2], run(false, false)[2], "{kind:?}");
     }
 }

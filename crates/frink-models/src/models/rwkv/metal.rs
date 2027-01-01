@@ -1,5 +1,5 @@
-//! RWKV-7 on the device run (#1242): the engine's weights described to
-//! `frink_metal::rwkv7`.
+//! RWKV on the device run (#1242): the engine's weights described to
+//! `frink_metal::rwkv`.
 //!
 //! A sequence whose state is on the device ([`new_device`]) runs every batch
 //! as one command buffer with one wait. The host dequantizes the tokens'
@@ -17,27 +17,58 @@ use std::sync::Arc;
 use frink_core::kernel_registry as reg;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
 use frink_metal::gpu::MulMmSgLaunch;
-use frink_metal::rwkv7::{
-    run_batch, FfnMetal, LayerMetal, LowRankMetal, NormMetal, Rwkv7Device, Rwkv7Metal, TimeMixMetal,
+use frink_metal::rwkv::{
+    run_batch, FfnMetal, LayerMetal, LinearMetal, LowRankMetal, NormMetal, Recurrence as Metal6,
+    RwkvDevice, RwkvMetal, TimeMetal, TimeMix6Metal, TimeMixMetal,
 };
 
+use super::super::rwkv6_base::{self, Linear, Recurrence};
 use super::super::rwkv7_base::{LowRank, TimeMix};
 use super::{Ffn, RwkvEngine, Time};
 use crate::device_plan::{launch, unsupported, Refused};
 use crate::norm::NormOp;
 
 /// What the device run reads beside the engine's own tensors: the norms'
-/// vectors, each shared with the buffer made of it.
+/// vectors and RWKV-6's `time_mix_w2`, each shared with the buffer made of it.
 pub(super) struct DevicePlan {
     tok_norm: Option<NormPlan>,
-    /// A layer's before its time mix and before its feed-forward.
-    layers: Vec<[NormPlan; 2]>,
+    layers: Vec<LayerPlan>,
     output_norm: NormPlan,
+}
+
+struct LayerPlan {
+    time_norm: NormPlan,
+    ffn_norm: NormPlan,
+    /// The five matrices that the host multiplies by one at a time.
+    mix_up: Option<Arc<[f32]>>,
+}
+
+impl LayerPlan {
+    fn new(l: &super::Layer) -> Result<Self, Refused> {
+        Ok(Self {
+            time_norm: NormPlan::new(&l.time_norm)?,
+            ffn_norm: NormPlan::new(&l.ffn_norm)?,
+            mix_up: match &l.time {
+                Time::Rwkv6(t) => Some(joined(&t.mix_up)?),
+                Time::Rwkv7(_) => None,
+            },
+        })
+    }
+}
+
+fn joined(terms: &[WeightMatrix; 5]) -> Result<Arc<[f32]>, Refused> {
+    let one = |m: &_| match m {
+        WeightMatrix::F32(t) => Ok(t.data.to_vec()),
+        _ => Err("`time_mix_w2` is not in F32"),
+    };
+    let terms: Result<Vec<_>, Refused> = terms.iter().map(one).collect();
+    Ok(terms?.concat().into())
 }
 
 struct NormPlan {
     weight: Arc<[f32]>,
     bias: Option<Arc<[f32]>>,
+    centred: bool,
 }
 
 impl NormPlan {
@@ -46,10 +77,12 @@ impl NormPlan {
             NormOp::Rms(weight) => Ok(Self {
                 weight: weight.clone(),
                 bias: None,
+                centred: false,
             }),
-            NormOp::LayerNormBias { weight, bias } => Ok(Self {
+            NormOp::LayerNormBias { weight, bias } | NormOp::RmsBias { weight, bias } => Ok(Self {
                 weight: weight[..].into(),
                 bias: Some(bias[..].into()),
+                centred: matches!(norm, NormOp::LayerNormBias { .. }),
             }),
             _ => Err("a norm of another kind"),
         }
@@ -59,6 +92,7 @@ impl NormPlan {
         NormMetal {
             weight: &self.weight,
             bias: self.bias.as_ref(),
+            centred: self.centred,
         }
     }
 }
@@ -75,13 +109,47 @@ fn low_rank(l: &LowRank) -> Result<LowRankMetal<'_>, Refused> {
     })
 }
 
-const NO_RWKV6: Refused = "RWKV-6's time mix has no Metal kernel (#1242)";
+fn linear(l: &Linear) -> Result<LinearMetal<'_>, Refused> {
+    Ok(LinearMetal {
+        weight: matrix(&l.weight)?,
+        bias: l.bias.as_ref(),
+    })
+}
 
-fn time_mix(t: &Time) -> Result<TimeMixMetal<'_>, Refused> {
-    let t: &TimeMix = match t {
-        Time::Rwkv7(t) => t,
-        Time::Rwkv6(_) => return Err(NO_RWKV6),
-    };
+fn time_mix<'a>(t: &'a Time, plan: &'a LayerPlan) -> Result<TimeMetal<'a>, Refused> {
+    Ok(match (t, &plan.mix_up) {
+        (Time::Rwkv7(t), _) => TimeMetal::Rwkv7(time_mix7(t)?),
+        (Time::Rwkv6(t), Some(mix_up)) => TimeMetal::Rwkv6(time_mix6(t, mix_up)?),
+        (Time::Rwkv6(_), None) => return Err("a time mix without its `time_mix_w2`"),
+    })
+}
+
+fn time_mix6<'a>(
+    t: &'a rwkv6_base::TimeMix,
+    mix_up: &'a Arc<[f32]>,
+) -> Result<TimeMix6Metal<'a>, Refused> {
+    Ok(TimeMix6Metal {
+        lerp_x: &t.lerp_x,
+        mix_down: matrix(&t.mix_down)?,
+        mix_up,
+        lerp: &t.lerp,
+        decay: low_rank(&t.decay)?,
+        key: linear(&t.key)?,
+        value: linear(&t.value)?,
+        receptance: linear(&t.receptance)?,
+        gate: matrix(&t.gate)?,
+        output: matrix(&t.output)?,
+        recurrence: match &t.recurrence {
+            Recurrence::Wkv6 { first, group_norm } => Metal6::Wkv6 {
+                first,
+                group_norm: group_norm.each_ref(),
+            },
+            Recurrence::GatedLinear => Metal6::GatedLinear,
+        },
+    })
+}
+
+fn time_mix7(t: &TimeMix) -> Result<TimeMixMetal<'_>, Refused> {
     Ok(TimeMixMetal {
         lerp: &t.lerp,
         receptance: matrix(&t.receptance)?,
@@ -102,18 +170,18 @@ fn time_mix(t: &Time) -> Result<TimeMixMetal<'_>, Refused> {
 fn feed_forward(ffn: &Ffn) -> Result<FfnMetal<'_>, Refused> {
     Ok(match ffn {
         Ffn::ChannelMix {
-            receptance: Some(_),
-            ..
-        } => return Err(NO_RWKV6),
-        Ffn::ChannelMix {
             lerp,
             key,
             value,
-            receptance: None,
+            receptance,
         } => FfnMetal::ChannelMix {
             lerp,
             key: matrix(key)?,
             value: matrix(value)?,
+            receptance: match receptance {
+                Some((lerp, receptance)) => Some((lerp, matrix(receptance)?)),
+                None => None,
+            },
         },
         Ffn::Gated { gate, up, down } => FfnMetal::Gated {
             gate: matrix(gate)?,
@@ -126,12 +194,13 @@ fn feed_forward(ffn: &Ffn) -> Result<FfnMetal<'_>, Refused> {
 impl RwkvEngine {
     fn plan(&self) -> Result<&DevicePlan, Refused> {
         let built = self.device_plan.get_or_init(|| {
-            let pair = |l: &super::Layer| -> Result<_, Refused> {
-                Ok([NormPlan::new(&l.time_norm)?, NormPlan::new(&l.ffn_norm)?])
-            };
             let plan = DevicePlan {
                 tok_norm: self.tok_norm.as_ref().map(NormPlan::new).transpose()?,
-                layers: self.layers.iter().map(pair).collect::<Result<_, _>>()?,
+                layers: self
+                    .layers
+                    .iter()
+                    .map(LayerPlan::new)
+                    .collect::<Result<_, _>>()?,
                 output_norm: NormPlan::new(&self.output_norm)?,
             };
             self.describe(&plan)?.check().map_err(unsupported)?;
@@ -140,20 +209,21 @@ impl RwkvEngine {
         built.as_ref().map_err(|e| *e)
     }
 
-    fn describe<'a>(&'a self, plan: &'a DevicePlan) -> Result<Rwkv7Metal<'a>, Refused> {
+    fn describe<'a>(&'a self, plan: &'a DevicePlan) -> Result<RwkvMetal<'a>, Refused> {
         let layers = self.layers.iter().zip(&plan.layers);
-        let layers = layers.map(|(l, [time_norm, ffn_norm])| {
+        let layers = layers.map(|(l, plan)| {
             Ok(LayerMetal {
-                time_norm: time_norm.view(),
-                time: time_mix(&l.time)?,
-                ffn_norm: ffn_norm.view(),
+                time_norm: plan.time_norm.view(),
+                time: time_mix(&l.time, plan)?,
+                ffn_norm: plan.ffn_norm.view(),
                 ffn: feed_forward(&l.ffn)?,
             })
         });
-        Ok(Rwkv7Metal {
+        Ok(RwkvMetal {
             n_embd: self.hp.n_embd,
             head_size: self.hp.head_size,
             eps: self.hp.eps,
+            rescale_every: self.hp.rescale_every,
             tok_norm: plan.tok_norm.as_ref().map(NormPlan::view),
             layers: layers.collect::<Result<_, Refused>>()?,
             output_norm: plan.output_norm.view(),
@@ -176,8 +246,8 @@ impl RwkvEngine {
             None => reg::Outcome::Hit,
             Some(_) => reg::Outcome::slow_path("the host body"),
         };
-        let run = reg::Lookup::new(reg::Backend::Metal, "rwkv7.device_run", None);
-        reg::record_build(run.with_role("rwkv7"), outcome);
+        let run = reg::Lookup::new(reg::Backend::Metal, "rwkv.device_run", None);
+        reg::record_build(run.with_role("rwkv"), outcome);
     }
 }
 
@@ -185,7 +255,7 @@ impl RwkvEngine {
 /// why it could not be allocated. Refused, it runs on the host, which is said
 /// on stderr: a front end that was asked for the device has refused before
 /// this.
-pub(super) fn new_device(engine: &RwkvEngine) -> Result<Option<Rwkv7Device>, String> {
+pub(super) fn new_device(engine: &RwkvEngine) -> Result<Option<RwkvDevice>, String> {
     if !metal_dense_enabled() {
         return Ok(None);
     }
@@ -194,7 +264,7 @@ pub(super) fn new_device(engine: &RwkvEngine) -> Result<Option<Rwkv7Device>, Str
         return Ok(None);
     }
     let model = engine.describe(engine.plan()?)?;
-    let device = Rwkv7Device::new(&model);
+    let device = RwkvDevice::new(&model);
     let device = device.map_err(|e| format!("RWKV's state was not allocated on Metal: {e}"))?;
     Ok(Some(device))
 }
@@ -202,7 +272,7 @@ pub(super) fn new_device(engine: &RwkvEngine) -> Result<Option<Rwkv7Device>, Str
 /// One batch on the device, from its tokens' embedding rows.
 pub(super) fn forward(
     engine: &RwkvEngine,
-    device: &mut Rwkv7Device,
+    device: &mut RwkvDevice,
     rows: &[f32],
     want_logits: bool,
 ) -> Result<Vec<f32>, String> {
@@ -232,34 +302,53 @@ mod tests {
         fn last(e: &mut RwkvEngine) -> &mut super::super::Layer {
             e.layers.last_mut().expect("a layer")
         }
-        fn time(e: &mut RwkvEngine) -> &mut TimeMix {
+        fn time7(e: &mut RwkvEngine) -> &mut TimeMix {
             match &mut last(e).time {
                 Time::Rwkv7(time) => time,
                 Time::Rwkv6(_) => panic!("an RWKV-7 file"),
             }
         }
-        let edits: [(&str, Edit); 6] = [
+        fn time6(e: &mut RwkvEngine) -> &mut rwkv6_base::TimeMix {
+            match &mut last(e).time {
+                Time::Rwkv6(time) => time,
+                Time::Rwkv7(_) => panic!("an RWKV-6 file"),
+            }
+        }
+        let every: [(&str, Edit); 4] = [
             ("", |_| ()),
             ("is not 64", |e| e.hp.head_size = 128),
             ("norms' widths", |e| {
                 last(e).ffn_norm = NormOp::Rms(vec![1.0; 3].into())
             }),
             ("another kind", |e| last(e).time_norm = NormOp::None),
-            ("time mix's shape", |e| time(e).r_k = vec![1.0; 3].into()),
-            ("wrong layer", |e| time(e).first_value = None),
         ];
-        for file in [
-            "rwkv7_gpu_tiny",
-            "rwkv7_gpu_q8_tiny",
-            "arwkv7_gpu_tiny",
-            "arwkv7_gpu_q8_tiny",
+        let seven: [(&str, Edit); 2] = [
+            ("time mix's shape", |e| time7(e).r_k = vec![1.0; 3].into()),
+            ("wrong layer", |e| time7(e).first_value = None),
+        ];
+        let six: [(&str, Edit); 2] = [
+            ("time mix's shape", |e| time6(e).lerp = vec![1.0; 3].into()),
+            ("`time_mix_w2` is not in F32", |e| {
+                let time = time6(e);
+                std::mem::swap(&mut time.mix_up[4], &mut time.gate);
+            }),
+        ];
+        for (file, own) in [
+            ("rwkv7_gpu_tiny", &seven),
+            ("rwkv7_gpu_q8_tiny", &seven),
+            ("arwkv7_gpu_tiny", &seven),
+            ("arwkv7_gpu_q8_tiny", &seven),
+            ("rwkv6_gpu_tiny", &six),
+            ("rwkv6_gpu_q8_tiny", &six),
+            ("rwkv6qwen2_gpu_tiny", &six),
+            ("rwkv6qwen2_gpu_q8_tiny", &six),
         ] {
-            for (why, edit) in edits {
+            for (why, edit) in every.iter().chain(own) {
                 let mut engine = load(file);
                 engine.device_plan = Default::default();
                 edit(&mut engine);
                 match engine.device_refusal() {
-                    None => assert_eq!(why, "", "{file}: not refused"),
+                    None => assert_eq!(*why, "", "{file}: not refused"),
                     Some(got) => {
                         assert!(!why.is_empty() && got.contains(why), "{file}: {why}: {got}")
                     }
@@ -268,13 +357,21 @@ mod tests {
         }
     }
 
-    /// Sabotage: describe a channel mix without its receptance.
+    /// The head sizes each recurrence is refused over are told apart: one is
+    /// ggml-metal's limit and one is Frink's.
+    ///
+    /// Sabotage: swap the two in `RwkvMetal::check`.
     #[test]
-    fn rwkv_6_is_refused_by_name() {
-        for file in ["rwkv6_tiny", "rwkv6qwen2_tiny"] {
-            assert_eq!(load(file).device_refusal(), Some(NO_RWKV6), "{file}");
+    fn a_head_size_is_refused_over_the_kernel_that_has_it() {
+        for (file, whose) in [
+            ("rwkv6_gpu_tiny", "ggml-metal's recurrence"),
+            ("rwkv6qwen2_gpu_tiny", "Frink's gated linear attention"),
+        ] {
+            let mut engine = load(file);
+            engine.device_plan = Default::default();
+            engine.hp.head_size = 128;
+            let why = engine.device_refusal().expect("refused");
+            assert!(why.contains(whose), "{file}: {why}");
         }
-        let mix = &load("rwkv6_tiny").layers[0].ffn;
-        assert_eq!(feed_forward(mix).err(), Some(NO_RWKV6));
     }
 }

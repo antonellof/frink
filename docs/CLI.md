@@ -179,10 +179,10 @@ DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, ZAYA1, Metis 1.6, RWKV-6 
 `--spec-type` and the RoPE overrides by name. Two of them draft: Qwen4 with its MTP head (`--mtp`, or
 `-md` with a file that holds one), and Gemma-4, off Metal, with its assistant (`-md` and
 `--spec-type draft-mtp`). Both take the n-gram types, and so does Gemma 3n (neither Gemma on Metal); the other drafts are refused by name.
-DeepSeek-V4.1, Mistral 5 and RWKV-6 run on the CPU only: `-ngl` above 0 and `-dev` naming
-a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash, ZAYA1, Metis 1.6, RWKV-7 and DeepSeek-V4 run on the CPU or
-whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash, ZAYA1, Metis 1.6, RWKV-7 and DeepSeek-V4 also refuse `-ngl` above 0 when the
-run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. RWKV-7 has no
+DeepSeek-V4.1 and Mistral 5 run on the CPU only: `-ngl` above 0 and `-dev` naming
+a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash, ZAYA1, Metis 1.6, RWKV-6, RWKV-7 and DeepSeek-V4 run on the CPU or
+whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash, ZAYA1, Metis 1.6, RWKV-6, RWKV-7 and DeepSeek-V4 also refuse `-ngl` above 0 when the
+run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. RWKV has no
 cache for that flag to choose; its case is a head size other than 64. For Qwen4, ZAYA1, Metis 1.6 and
 GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
 GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax-M3, DeepSeek-V3.2, dots3-note and Mistral Large 4 run whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with the

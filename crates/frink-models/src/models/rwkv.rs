@@ -1,8 +1,8 @@
 //! RWKV's engine: `rwkv7` ([`super::rwkv7`]) and `arwkv7` ([`super::arwkv7`])
-//! over the time mix they share ([`super::rwkv7_base`]), on the host CPU or
-//! whole on Metal (`rwkv/metal.rs`); `rwkv6` ([`super::rwkv6`]) and
-//! `rwkv6qwen2` ([`super::rwkv6qwen2`]) over theirs ([`super::rwkv6_base`]), on
-//! the host alone (#1242).
+//! over the time mix they share ([`super::rwkv7_base`]), `rwkv6`
+//! ([`super::rwkv6`]) and `rwkv6qwen2` ([`super::rwkv6qwen2`]) over theirs
+//! ([`super::rwkv6_base`]), each on the host CPU or whole on Metal
+//! (`rwkv/metal.rs`).
 //!
 //! No attention and no K/V rows. What a sequence carries is, for every layer,
 //! the last token's normed rows that the next one is mixed with
@@ -151,7 +151,7 @@ pub struct RwkvState {
     n_past: usize,
     layers: Vec<RecurrentState>,
     #[cfg(feature = "metal")]
-    device: Option<frink_metal::rwkv7::Rwkv7Device>,
+    device: Option<frink_metal::rwkv::RwkvDevice>,
     /// Set by the batch the device did not finish, and by a device with no
     /// room for the sequence. No batch runs after it, here or on the host.
     failed: Option<StepFailed>,
