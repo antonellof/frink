@@ -226,6 +226,17 @@ fixtures/decode_steps/quark_plain_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 R
 fixtures/decode_steps/quark_plain_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/quark_plain_tiny.gguf @APERIODIC
 fixtures/decode_steps/quark_plain_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/quark_plain_tiny.gguf @APERIODIC
 fixtures/decode_steps/quark_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/quark_q8_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/zaya1_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_wide.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_wide_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_wide_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_wide_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_wide_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_q8_tiny.gguf @GRAPH
 fixtures/decode_steps/minimax_m3.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_tiny.gguf @GRAPH
 fixtures/decode_steps/minimax_m3_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/minimax_m3_tiny.gguf @APERIODIC
 fixtures/decode_steps/minimax_m3_flash.txt decode REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_tiny.gguf @GRAPH
@@ -408,6 +419,12 @@ grovemoe_graphs.rs:GROVEMOE_PLAIN_GOLDEN logits $F/grovemoe_plain_tiny.gguf @GRA
 grovemoe_graphs.rs:GROVEMOE_ROUNDING_GOLDEN logits $F/grovemoe_rounding_tiny.gguf @GRAPH
 fixtures/decode_steps/grovemoe.txt decode REF_DECODE_STEPS=32 $F/grovemoe_tiny.gguf @GRAPH
 fixtures/decode_steps/grovemoe_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 $F/grovemoe_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/grovemoe_q8_metal_12.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/grovemoe_q8_tiny.gguf 11 5 27 47 10 8 9 13 10 44 43 24
+fixtures/decode_steps/grovemoe_q8_metal_12_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/grovemoe_q8_tiny.gguf 11 5 27 47 10 8 9 13 10 44 43 24
+fixtures/decode_steps/grovemoe_q8_metal_20.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/grovemoe_q8_tiny.gguf 20 4 9 24 20 44 26 29 45 36 9 29 10 25 16 30 16 8 7 46
+fixtures/decode_steps/grovemoe_q8_metal_20_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/grovemoe_q8_tiny.gguf 20 4 9 24 20 44 26 29 45 36 9 29 10 25 16 30 16 8 7 46
+fixtures/decode_steps/grovemoe_q8_metal_31.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/grovemoe_q8_tiny.gguf 37 44 26 42 44 38 42 23 23 26 11 31 23 47 32 10 13 32 28 38 30 20 42 6 19 47 7 6 17 38 26
+fixtures/decode_steps/grovemoe_q8_metal_31_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/grovemoe_q8_tiny.gguf 37 44 26 42 44 38 42 23 23 26 11 31 23 47 32 10 13 32 28 38 30 20 42 6 19 47 7 6 17 38 26
 fixtures/decode_steps/minicpm3.txt decode REF_DECODE_STEPS=32 $F/minicpm3_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm3_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/minicpm3_tiny.gguf @GRAPH
 fixtures/decode_steps/minicpm3_plain.txt decode REF_DECODE_STEPS=32 $F/minicpm3_plain_tiny.gguf @GRAPH
@@ -770,6 +787,12 @@ qwen3vlmoe_graphs.rs:QWEN3VLMOE_SECTIONS_GOLDEN logits $F/qwen3vlmoe_sections_ti
 fixtures/decode_steps/qwen3vlmoe_text.txt decode REF_DECODE_STEPS=32 $F/qwen3vlmoe_text_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen3vlmoe_sections.txt decode REF_DECODE_STEPS=32 $F/qwen3vlmoe_sections_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen3vlmoe_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 $F/qwen3vlmoe_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/qwen3vlmoe_q8_metal_12.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/qwen3vlmoe_q8_tiny.gguf 28 45 44 20 26 47 17 45 40 33 45 17
+fixtures/decode_steps/qwen3vlmoe_q8_metal_12_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/qwen3vlmoe_q8_tiny.gguf 28 45 44 20 26 47 17 45 40 33 45 17
+fixtures/decode_steps/qwen3vlmoe_q8_metal_20.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/qwen3vlmoe_q8_tiny.gguf 28 45 44 20 26 47 17 45 40 33 45 17 14 32 39 23 35 43 31 31
+fixtures/decode_steps/qwen3vlmoe_q8_metal_20_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/qwen3vlmoe_q8_tiny.gguf 28 45 44 20 26 47 17 45 40 33 45 17 14 32 39 23 35 43 31 31
+fixtures/decode_steps/qwen3vlmoe_q8_metal_40.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/qwen3vlmoe_q8_tiny.gguf 28 45 44 20 26 47 17 45 40 33 45 17 14 32 39 23 35 43 31 31 12 11 6 37 25 28 43 19 4 37 8 33 11 34 14 38 34 10 8 6
+fixtures/decode_steps/qwen3vlmoe_q8_metal_40_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=128 $F/qwen3vlmoe_q8_tiny.gguf 28 45 44 20 26 47 17 45 40 33 45 17 14 32 39 23 35 43 31 31 12 11 6 37 25 28 43 19 4 37 8 33 11 34 14 38 34 10 8 6
 fixtures/mtmd_decode/qwen2vl_small.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/small.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
 fixtures/mtmd_decode/qwen2vl_large.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
 fixtures/mtmd_decode/qwen2vl_sections.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_sections_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'

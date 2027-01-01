@@ -281,10 +281,10 @@ pub(super) const ROWS: &[ArchProfile] = &[
         rope: RopeLayout::Neox,
         ..ArchProfile::dedicated(
             "zaya1",
-            "a convolutional attention block with a delayed-value KV head and a recurrent \
-         conv state (src/models/zaya1.cpp:130-238), an MLP router with a recurrent router \
-         state and a skip class (`:240-283`), and learned residual scales; no attention \
-         or MoE body here has any of the three",
+            "use load_zaya1_engine_from_path / ServedEngine::Zaya1 (frink_models::models::zaya1): \
+             queries and keys through two causal convolutions, a value head of the token before, \
+             and a router with a state from layer to layer and a class that skips the experts, \
+             which the generic GQA Decoder has no form of",
         )
     },
     ArchProfile::new(

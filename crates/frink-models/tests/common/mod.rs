@@ -20,6 +20,8 @@ pub mod glm5_next;
 #[cfg(feature = "metal")]
 pub mod index_choice;
 pub mod iq_encode;
+#[cfg(feature = "metal")]
+pub mod metal_cases;
 pub mod mla;
 pub mod mla_dsa;
 pub mod mmproj;
@@ -31,6 +33,7 @@ pub mod qwen4exp;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;
 pub mod t5;
+pub mod zaya1;
 #[allow(unused_imports)]
 pub use backend::{assert_kl, backend, pin_backend, tolerance, Backend, METAL_GOLDEN_TOL};
 

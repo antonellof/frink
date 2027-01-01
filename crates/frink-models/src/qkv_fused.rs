@@ -114,8 +114,8 @@ impl FusedQkvRows {
         }
     }
 
-    /// The spans directly, for a caller with no `ModelConfig`: the
-    /// BERT-family encoder, whose `neo-bert` row carries the fused
+    /// The spans directly, for a caller with no `ModelConfig`: ZAYA1's
+    /// engine, and the BERT-family encoder, whose `neo-bert` row carries the fused
     /// spelling and whose K and V are always the same width
     /// (`neo-bert.cpp:29`).
     pub(crate) fn from_widths(q: usize, kv: usize) -> Self {

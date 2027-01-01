@@ -186,7 +186,7 @@ use frink_models::tokenizer::{SpecialTokens, StopTokens, SuppressedTokens};
 use frink_models::{stop_strings as stop, utf8_stream};
 use frink_models::{
     Decoder, Deepseek4Engine, Gemma4Engine, Glm5NextEngine, Inkling2Engine, KimiEngine, MlaEngine,
-    NemochonkEngine, PrefixCache, Qwen4expEngine, Scope,
+    NemochonkEngine, PrefixCache, Qwen4expEngine, Scope, Zaya1Engine,
 };
 #[cfg(test)]
 use generate::FinishReason;

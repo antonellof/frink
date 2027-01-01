@@ -284,6 +284,16 @@ pub(crate) async fn run(
                 "resident"
             }
         ),
+        model::LoadedModel::Zaya1(m) => tracing::info!(
+            "loaded ZAYA1 GGUF '{}' (tokenizer={}, experts {})",
+            m.name,
+            m.tokenizer.kind(),
+            if m.engine.expert_store().is_some() {
+                "streamed"
+            } else {
+                "resident"
+            }
+        ),
         model::LoadedModel::Nemochonk(m) => tracing::info!(
             "loaded NemoChonk GGUF '{}' (tokenizer={}, experts {})",
             m.name,
@@ -386,6 +396,11 @@ pub(crate) async fn run(
                  engine, which runs whole on Metal (-ngl all, #1110) or whole on the CPU (-ngl 0) \
                  and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
                  experts' host memory on the CPU."
+            ),
+            model::LoadedModel::Zaya1(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the ZAYA1 \
+                 engine, which runs on the host CPU only (#1212). Unset it; \
+                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
             ),
             model::LoadedModel::Nemochonk(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \
@@ -523,6 +538,7 @@ pub(crate) async fn run(
                 | model::LoadedModel::Inkling2(_)
                 | model::LoadedModel::Deepseek4(_)
                 | model::LoadedModel::Nemochonk(_)
+                | model::LoadedModel::Zaya1(_)
                 | model::LoadedModel::Qwen4exp(_)
                 | model::LoadedModel::Glm5Next(_)
                 | model::LoadedModel::Encoder(_) => {

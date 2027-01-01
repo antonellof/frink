@@ -16,7 +16,6 @@ pub(super) fn small_decoder() -> Decoder {
     Decoder::new_random_small(test_dense_fixture(), 2, 256)
 }
 
-/// `p` under a grammar that binds from the first token.
 /// A fixture of `frink-models` by its name, over an F32 cache.
 fn fixture_decoder(name: &str) -> Decoder {
     let path = format!(
@@ -29,6 +28,7 @@ fn fixture_decoder(name: &str) -> Decoder {
     Decoder::from_gguf(&path, cfg).expect("fixture loads")
 }
 
+/// `p` under a grammar that binds from the first token.
 fn with_test_grammar(mut p: GenerationParams, src: &str) -> GenerationParams {
     p.grammar = Some(std::sync::Arc::new(
         frink_models::grammar::Grammar::from_str_with_root(src, "root").expect("parses"),
