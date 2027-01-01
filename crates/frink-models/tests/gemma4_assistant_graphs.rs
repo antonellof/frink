@@ -10,6 +10,7 @@ mod common;
 #[path = "common/draft_rounds.rs"]
 mod draft_rounds;
 
+use frink_models::sampling::usable_row::UnusableRow;
 use std::sync::Arc;
 
 use common::{graph_fixture_path, GRAPH_PROMPT};
@@ -85,13 +86,18 @@ struct Told {
 }
 
 impl Drafter for Told {
-    fn propose(&mut self, history: &[usize], _: &[f32], max: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _: &[f32],
+        max: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let done = history.len() - self.prompt;
         let ahead = self.answer.iter().skip(done).take(N_MAX.min(max));
         let block = ahead.enumerate();
-        block
+        Ok(block
             .map(|(i, &t)| if i < self.right { t } else { (t + 1) % 48 })
-            .collect()
+            .collect())
     }
 }
 

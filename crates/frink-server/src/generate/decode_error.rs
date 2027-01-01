@@ -1,12 +1,31 @@
 //! Why a generation could not run.
 
 use frink_models::mmproj::target::EvalError;
+use frink_models::sampling::constrained::DrawError;
+use frink_models::sampling::usable_row::UnusableRow;
 
 impl From<EvalError> for DecodeError {
     fn from(why: EvalError) -> Self {
         match why {
             EvalError::Refused(why) => DecodeError::Unsupported(why),
             EvalError::Failed(why) => why.into(),
+        }
+    }
+}
+
+impl From<UnusableRow> for DecodeError {
+    fn from(why: UnusableRow) -> Self {
+        frink_models::StepFailed::from(why).into()
+    }
+}
+
+impl From<DrawError> for DecodeError {
+    fn from(why: DrawError) -> Self {
+        match why {
+            DrawError::Row(why) => why.into(),
+            DrawError::Constraint(why) => DecodeError::GrammarConstraint {
+                detail: why.to_string(),
+            },
         }
     }
 }
@@ -94,7 +113,8 @@ pub enum DecodeError {
     #[error("reasoning budget could not be enforced: {detail}")]
     ReasoningBudget { detail: String },
     /// The device did not finish a batch of this request, and its rows are
-    /// lost. The model is not: the next request starts its own.
+    /// lost, or a row it gave cannot be read (#1205). The model is not lost:
+    /// the next request starts its own.
     #[error(transparent)]
     DeviceFailed(#[from] frink_models::StepFailed),
 }
@@ -113,7 +133,8 @@ impl DecodeError {
             // same way on every retry.
             DecodeError::GrammarConstraint { .. } => None,
             DecodeError::ReasoningBudget { .. } => None,
-            // Out of memory stays so; nothing says when it would not.
+            // Out of memory stays so; nothing says when it would not. And
+            // the same prompt leaves its range again.
             DecodeError::DeviceFailed(_) => None,
             // Retrying an over-budget request changes nothing: the
             // ceiling it hit is the whole server, not the current load.

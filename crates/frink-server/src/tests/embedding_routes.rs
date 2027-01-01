@@ -17,8 +17,14 @@ pub(super) fn fixture(name: &str) -> String {
 /// A server whose loaded model is the fixture `name`, through the
 /// `FRINK_MODEL_PATH` loader.
 pub(super) fn app(name: &str) -> Router {
-    let loaded = model::load_from_path(&fixture(name)).expect("loads").model;
-    let (loaded, batcher, ceiling) = activate_loaded_model(loaded, true, None, None, None, None);
+    app_over(&fixture(name), true)
+}
+
+/// [`app`] over the file at `path`, with continuous batching or without.
+pub(super) fn app_over(path: &str, batching: bool) -> Router {
+    let loaded = model::load_from_path(path).expect("loads").model;
+    let (loaded, batcher, ceiling) =
+        activate_loaded_model(loaded, batching, None, None, None, None);
     let state = test_state(
         test_model_full_byte_vocab(),
         ResponseCache::new(1000, Duration::from_secs(3600)),

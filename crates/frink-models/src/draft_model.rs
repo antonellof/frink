@@ -48,6 +48,7 @@
 //!
 //! **The vocabularies must match.** See [`VocabMismatch`].
 
+use crate::sampling::usable_row::UnusableRow;
 use std::sync::Arc;
 
 use crate::config::ModelConfig;
@@ -289,15 +290,21 @@ impl Drafter for DraftModelSpeculator {
     /// The draft's likeliest tokens, as llama.cpp drafts: whatever the
     /// target samples with, its likeliest token is the one most often
     /// drawn, and only a draft equal to the draw is kept.
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let budget = max_len.min(self.max_draft);
         if budget == 0 || history.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut logits = self.sync(history);
         let mut tokens = Vec::with_capacity(budget);
         for _ in 0..budget {
+            UnusableRow::check(&logits, self.synced - 1, true)?;
             let mut candidates = Candidates::new(&logits);
             candidates.top_k(DRAFT_TOP_K);
             if candidates.top_probability() < self.min_prob {
@@ -312,7 +319,7 @@ impl Drafter for DraftModelSpeculator {
             logits = self.decoder.forward_token(token, pos, &mut self.kv_caches);
             self.synced += 1;
         }
-        tokens
+        Ok(tokens)
     }
 }
 
@@ -363,6 +370,18 @@ mod tests {
         assert!(msg.contains("same family and tokenizer"), "{msg}");
     }
 
+    /// Sabotage: drop the check from `propose`; red.
+    #[test]
+    fn a_draft_models_unusable_row_is_named_as_the_drafters() {
+        let mut weights = Decoder::new_random_small(test_dense_fixture(), 2, 32);
+        weights.poison_token(3);
+        let mut target = test_dense_fixture();
+        target.vocab_size = 32;
+        let mut d = DraftModelSpeculator::new(weights, &target, 4, 0.0).unwrap();
+        let why = d.propose(&[1, 2, 3], &[], 4).unwrap_err();
+        assert!(why.drafter && why.position == 2, "{why}");
+    }
+
     /// The block is the draft's greedy continuation, and it ends where
     /// the draft's confidence over its ten best falls under `min_prob`.
     ///
@@ -383,10 +402,13 @@ mod tests {
             confidence.push(1.0 / mass);
             row = plain.forward_token(best[0], pos, &mut kv);
         }
-        assert_eq!(drafter(32, 4, 0.0).propose(&prompt, &[], 4), greedy);
+        assert_eq!(
+            drafter(32, 4, 0.0).propose(&prompt, &[], 4).unwrap(),
+            greedy
+        );
         for floor in confidence.iter().flat_map(|c| [c * 0.999, c * 1.001]) {
             let sure = confidence.iter().take_while(|c| **c >= floor).count();
-            let block = drafter(32, 4, floor).propose(&prompt, &[], 4);
+            let block = drafter(32, 4, floor).propose(&prompt, &[], 4).unwrap();
             assert_eq!(block, greedy[..sure], "floor {floor} of {confidence:?}");
         }
     }
@@ -406,7 +428,7 @@ mod tests {
     fn the_draft_cache_rolls_back_the_positions_the_target_did_not_accept() {
         let mut d = drafter(32, 4, 0.0);
 
-        let block = d.propose(&[1, 2, 3], &[], 4);
+        let block = d.propose(&[1, 2, 3], &[], 4).unwrap();
         assert_eq!(block.len(), 4);
         assert_eq!(
             d.synced, 7,
@@ -415,7 +437,7 @@ mod tests {
 
         // The target accepted exactly one of them, so the caller's
         // history grew by one, not by four.
-        d.propose(&[1, 2, 3, block[0]], &[], 4);
+        d.propose(&[1, 2, 3, block[0]], &[], 4).unwrap();
 
         assert_eq!(
             d.kv_caches[0].positions(),
@@ -433,10 +455,10 @@ mod tests {
     #[test]
     fn a_history_shorter_than_the_cache_truncates_rather_than_underflowing() {
         let mut d = drafter(32, 4, 0.0);
-        d.propose(&[1, 2, 3, 4, 5], &[], 4);
+        d.propose(&[1, 2, 3, 4, 5], &[], 4).unwrap();
         assert_eq!(d.synced, 9);
 
-        d.propose(&[1, 2], &[], 1);
+        d.propose(&[1, 2], &[], 1).unwrap();
         assert_eq!(d.synced, 3, "2 of history plus 1 drafted");
         assert_eq!(d.kv_caches[0].positions(), 3);
     }
@@ -452,7 +474,7 @@ mod tests {
     #[test]
     fn a_drafter_below_the_probability_floor_proposes_nothing() {
         let mut d = drafter(32, 4, 1.01);
-        let block = d.propose(&[1, 2, 3], &[], 4);
+        let block = d.propose(&[1, 2, 3], &[], 4).unwrap();
         assert!(block.is_empty(), "nothing clears a floor above 1.0");
         assert_eq!(
             d.synced, 3,
@@ -464,7 +486,7 @@ mod tests {
     #[test]
     fn the_configured_maximum_bounds_the_callers_budget() {
         let mut d = drafter(32, 2, 0.0);
-        assert_eq!(d.propose(&[1, 2, 3], &[], 8).len(), 2);
+        assert_eq!(d.propose(&[1, 2, 3], &[], 8).unwrap().len(), 2);
     }
 
     /// An empty history has nothing to condition on, and a zero budget
@@ -472,8 +494,8 @@ mod tests {
     #[test]
     fn an_empty_history_or_a_zero_budget_proposes_nothing() {
         let mut d = drafter(32, 4, 0.0);
-        assert!(d.propose(&[], &[], 4).is_empty());
-        assert!(d.propose(&[1, 2], &[], 0).is_empty());
+        assert!(d.propose(&[], &[], 4).unwrap().is_empty());
+        assert!(d.propose(&[1, 2], &[], 0).unwrap().is_empty());
     }
 
     /// **The property the whole feature exists to preserve.**
@@ -511,7 +533,8 @@ mod tests {
         let mut drafter = DraftModelSpeculator::new(draft, &target.config, 4, 0.0)
             .expect("matching vocabularies");
 
-        let result = speculative_decode(&target, &prompt, max_new, &mut caches, &mut drafter);
+        let result =
+            speculative_decode(&target, &prompt, max_new, &mut caches, &mut drafter).unwrap();
 
         // The same target, decoded the ordinary way.
         let plain = Decoder::new_random_small(cfg, 4, vocab);

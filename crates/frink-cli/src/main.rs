@@ -1064,7 +1064,7 @@ fn main() -> anyhow::Result<()> {
                 max_new_tokens,
                 &mut caches,
                 &mut speculator,
-            );
+            )?;
 
             println!("Tokens generated : {}", result.tokens_generated);
             println!("forward_batch calls: {}", result.forward_calls);
@@ -1201,7 +1201,7 @@ fn main() -> anyhow::Result<()> {
                 &sampling,
                 &stops,
                 seed,
-            );
+            )?;
             println!("Generated {} tokens.", ids.len());
             println!("---");
             println!("{text}");

@@ -19,6 +19,7 @@
 //! (ADR 0009, #905).
 
 use frink_models::mmproj::cursor::CacheRows;
+use frink_models::sampling::usable_row::UnusableRow;
 use std::sync::Arc;
 
 use frink_models::ngram_draft::NgramDrafter;
@@ -127,30 +128,30 @@ impl RowDrafter {
         generated: &[usize],
         anchor_pos: usize,
         max: usize,
-    ) -> Vec<usize> {
+    ) -> Result<Vec<usize>, UnusableRow> {
         let sequence = || [prompt, generated].concat();
         if let Some(ngram) = &mut self.ngram {
             let block = ngram.propose_tokens(&sequence(), max);
             if !block.is_empty() {
-                return block;
+                return Ok(block);
             }
         }
         let Some(other) = &mut self.other else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let max = max.min(other.max_len());
         let mut block = match other {
             Other::Tapped(d) => match generated.last() {
-                Some(&anchor) => d.draft_after(anchor, anchor_pos, max),
+                Some(&anchor) => d.draft_after(anchor, anchor_pos, max)?,
                 None => Vec::new(),
             },
             Other::Lookup(d) => d.propose_tokens(generated),
             // The draft model continues the whole sequence and rolls its
             // own KV back to it each round.
-            Other::Model(d, _) => d.propose(&sequence(), &[], max),
+            Other::Model(d, _) => d.propose(&sequence(), &[], max)?,
         };
         block.truncate(max);
-        block
+        Ok(block)
     }
 }
 
@@ -175,9 +176,13 @@ impl Other {
 /// recurrent target. And no
 /// longer than the row holds KV for: `capacity` positions, of which
 /// the newest token takes one (`super::growth`).
-pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -> Vec<usize> {
+pub(super) fn draft_block(
+    slot: &mut Slot,
+    decoder: &Decoder,
+    capacity: usize,
+) -> Result<Vec<usize>, UnusableRow> {
     let Some(drafter) = slot.drafter.as_mut() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let room = slot
         .max_tokens
@@ -190,7 +195,7 @@ pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -
     let held = capacity.saturating_sub(slot.at.rows.0 + 1);
     let max = drafter.max_len().min(room).min(undoable).min(held);
     if max == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     drafter.propose(
         slot.prompt.ids(),

@@ -15,6 +15,7 @@ mod streams;
 mod thinking;
 mod token_fields;
 mod tool_calls;
+mod unusable_rows;
 
 fn test_model() -> Model {
     // Tiny vocab (32): raw byte ids ≥32 (e.g. ASCII "hello") are OOV.

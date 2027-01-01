@@ -90,6 +90,10 @@ fn a_greedy_run_reports_each_step_as_it_is_waited_for() {
         for step in 0..6 {
             assert!(run.launch_next());
             let next = run.wait_oldest().expect("the device finished");
+            let next: Vec<usize> = next
+                .into_iter()
+                .map(|id| id.expect("finite scores"))
+                .collect();
             let after = known(&d);
             if watched {
                 let delta: Vec<Vec<u64>> = after

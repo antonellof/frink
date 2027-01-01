@@ -28,6 +28,7 @@ mod hashed;
 mod map;
 mod simple;
 
+use crate::sampling::usable_row::UnusableRow;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -270,16 +271,21 @@ pub struct NgramFirst<'d> {
 }
 
 impl Drafter for NgramFirst<'_> {
-    fn propose(&mut self, history: &[usize], target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         if let Some(ngram) = &mut self.ngram {
             let draft = ngram.propose_tokens(history, max_len);
             if !draft.is_empty() {
-                return draft;
+                return Ok(draft);
             }
         }
         match &mut self.model {
             Some(model) => model.propose(history, target_hidden, max_len),
-            None => Vec::new(),
+            None => Ok(Vec::new()),
         }
     }
     fn target_layers(&self) -> &[usize] {

@@ -116,7 +116,7 @@ fn assert_a_fork_drafts_the_same() {
             d.observe_target(0, &prompt, &seen.unwrap().features);
             d
         };
-        let draft = |d: &mut MtpDrafter| d.draft_after(prompt[0], prompt.len(), N_MAX);
+        let draft = |d: &mut MtpDrafter| d.draft_after(prompt[0], prompt.len(), N_MAX).unwrap();
         let want = draft(&mut shown());
         assert_eq!(want.len(), N_MAX, "{name}");
         let mut first = shown();
@@ -183,7 +183,10 @@ fn a_position_shown_again_replaces_the_one_before() {
         let mut once = drafter(name, &target);
         once.observe_target(0, &GRAPH_PROMPT, &features);
         let pos = GRAPH_PROMPT.len();
-        let (again, once) = (again.draft_after(5, pos, 3), once.draft_after(5, pos, 3));
+        let (again, once) = (
+            again.draft_after(5, pos, 3).unwrap(),
+            once.draft_after(5, pos, 3).unwrap(),
+        );
         assert_eq!(once.len(), 3, "{name}");
         // Seven rows in one batch and three in another: a CPU's kernels
         // round by the batch's shape, so the scores may part by an ulp.
@@ -211,7 +214,12 @@ fn a_head_in_a_file_of_its_own_drafts_the_same() {
         drafter.observe_target(0, &GRAPH_PROMPT, &seen.features);
     }
     let anchor = argmax(seen.logits.last().unwrap());
-    let want = own.draft_after(anchor, GRAPH_PROMPT.len(), N_MAX);
+    let want = own.draft_after(anchor, GRAPH_PROMPT.len(), N_MAX).unwrap();
     assert_eq!(want.len(), N_MAX);
-    assert_eq!(alone.draft_after(anchor, GRAPH_PROMPT.len(), N_MAX), want);
+    assert_eq!(
+        alone
+            .draft_after(anchor, GRAPH_PROMPT.len(), N_MAX)
+            .unwrap(),
+        want
+    );
 }

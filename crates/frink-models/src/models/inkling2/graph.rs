@@ -9,6 +9,7 @@ use frink_core::attention::AttnGraph;
 use frink_core::matmul::{rms_norm, rms_scale, situ_and_mul, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_core::{ggml_bf16, ggml_f32};
+use frink_moe::selection::descending;
 
 use super::{AttnInputs, Inkling2Engine, Inkling2Layer, Inkling2State, SlotState};
 use crate::engine::Engine;
@@ -177,6 +178,14 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 /// The routed experts (`:415-428`, `build_moe_ffn`): sigmoid gating,
+/// The experts of the `k` largest scores, a tie to the lower one.
+fn chosen(selection: &[f32], k: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..selection.len()).collect();
+    order.sort_by(|&a, &b| descending(selection[a], selection[b]));
+    order.truncate(k);
+    order
+}
+
 /// top-k on the gate plus `exp_probs_b`, weights normalised with an eps
 /// of `1e-20` (`:57`) and scaled, experts summed in selection order.
 fn moe(
@@ -193,9 +202,7 @@ fn moe(
         Some(b) => probs.iter().zip(b).map(|(p, b)| p + b).collect(),
         None => probs.clone(),
     };
-    let mut order: Vec<usize> = (0..probs.len()).collect();
-    order.sort_by(|&a, &b| selection[b].total_cmp(&selection[a]));
-    order.truncate(hp.n_expert_used[il]);
+    let order = chosen(&selection, hp.n_expert_used[il]);
     layer.routed.observe_if_watched(&order);
     let mut weights: Vec<f32> = order.iter().map(|&e| probs[e]).collect();
     let sum = ggml_f32::vec_sum(&weights) + 1e-20;
@@ -507,6 +514,17 @@ pub(crate) fn forward_ubatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A NaN of either sign is taken, so that it reaches the logits
+    /// (#1205).
+    ///
+    /// Sabotage: rank by `total_cmp`; red.
+    #[test]
+    fn a_nan_among_the_scores_is_chosen() {
+        for nan in [f32::NAN, -f32::NAN] {
+            assert_eq!(chosen(&[0.5, 0.9, nan, 0.9], 3), [2, 1, 3]);
+        }
+    }
 
     /// `clip` shrinks a row longer than the threshold to it exactly and
     /// leaves a shorter one alone: `x * t / max(|x|, t)`.

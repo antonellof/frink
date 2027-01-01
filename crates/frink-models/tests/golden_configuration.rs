@@ -58,6 +58,10 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("smollm2_metal_paris", "a real checkpoint on Metal"),
     ("streaming_bytes", "streamed experts against resident ones"),
     ("swa_pattern", "reads a header only"),
+    (
+        "unusable_rows_metal",
+        "scores that leave their range, held to no golden",
+    ),
 ];
 
 /// What loads a model whose attention follows `-fa`.

@@ -61,11 +61,13 @@ fn alone(decoder: &Decoder, chunks: &[Chunk]) -> Vec<usize> {
     let mut sampler = Sampler::new(0);
     let mut out = Vec::new();
     while out.len() < MAX_TOKENS {
-        let next = sampler.sample(
-            &logits,
-            &SamplingParams::default(),
-            frink_models::PenaltyWindow::new(&[], &out),
-        );
+        let next = sampler
+            .sample(
+                &logits,
+                &SamplingParams::default(),
+                frink_models::PenaltyWindow::new(&[], &out),
+            )
+            .unwrap();
         out.push(next);
         logits = decoder.forward_token(next, pos, &mut caches);
         pos += 1;

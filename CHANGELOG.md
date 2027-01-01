@@ -35,6 +35,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- A model whose numbers leave their range (a NaN or +infinity among its scores, or none
+  finite) ends the request with an error that names the position, the token and the backend
+  (#1205). `frink run` printed text drawn from such scores and exited with 0, and the
+  server answered 200. In a batch only that request ends, and what was already sent stays
+  sent. The same error names a draft model whose own scores are unusable. llama.cpp goes on.
+- A NaN that reaches the router of a mixture of experts no longer panics on the CPU,
+  which under continuous batching ended every request. On Metal it no longer picks one
+  expert several times for a token (#1205).
+- `/v1/embeddings`, `/v1/rerank` and `/v1/score` answer 500 where a vector or a score is
+  not finite (#1205). They answered 200 with `null` in its place.
 - On Metal an F32, F16 or BF16 matrix in a layer that no fused stack takes multiplies on
   the GPU in batches of 9 tokens or more, on half tiles (bfloat for BF16), as ggml-metal
   does (#1181). Frink multiplied it on the host in f32. This moves the logits of a prompt

@@ -270,16 +270,21 @@ impl DecodeEngine for Drafted<'_> {
         Ok(self.run(&[token], pos)?.remove(0))
     }
 
-    fn draft(&mut self, prompt: &[usize], history: &[usize], max: usize) -> Vec<usize> {
+    fn draft(
+        &mut self,
+        prompt: &[usize],
+        history: &[usize],
+        max: usize,
+    ) -> Result<Vec<usize>, DecodeError> {
         let proposal = ngram_draft(&mut self.ngram, prompt, history, max);
         if !proposal.is_empty() {
-            return proposal;
+            return Ok(proposal);
         }
         let (Some(head), Some((anchor, at))) = (&mut self.head, anchor(prompt, history)) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let draft = head.draft_after(anchor, at, max);
-        draft.into_iter().map(|(token, _)| token).collect()
+        let draft = head.draft_after(anchor, at, max)?;
+        Ok(draft.into_iter().map(|(token, _)| token).collect())
     }
 
     /// `None` when the device failed the batch. The sequence is then over

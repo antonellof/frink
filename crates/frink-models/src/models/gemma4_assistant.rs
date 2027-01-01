@@ -32,6 +32,7 @@
 //!
 //! Evidence: `tests/gemma4_assistant_graphs.rs`, against libllama.
 
+use crate::sampling::usable_row::UnusableRow;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -368,14 +369,14 @@ impl<'e> Gemma4AssistantDrafter<'e> {
         anchor: usize,
         anchor_pos: usize,
         max_len: usize,
-    ) -> Vec<(usize, f32)> {
+    ) -> Result<Vec<(usize, f32)>, UnusableRow> {
         let budget = self.n_max.min(max_len);
         // Rows shown at or past the anchor, none of them read.
         let ahead = self.len.checked_sub(anchor_pos);
         let before = ahead.and_then(|ahead| self.rows.iter().rev().nth(ahead));
         let mut draft = Vec::new();
         let (Some(before), false) = (before, self.lost) else {
-            return draft;
+            return Ok(draft);
         };
         let (mut token, mut h) = (anchor, before.clone());
         while draft.len() < budget {
@@ -384,23 +385,29 @@ impl<'e> Gemma4AssistantDrafter<'e> {
                 self.head
                     .forward(self.target, &self.kv, token, &h, anchor_pos)
             });
-            let Some(next) = likeliest(&logits, self.p_min) else {
+            let position = anchor_pos + draft.len();
+            let Some(next) = likeliest(&logits, self.p_min, position)? else {
                 break;
             };
             token = next.0;
             draft.push(next);
         }
-        draft
+        Ok(draft)
     }
 }
 
 impl Drafter for Gemma4AssistantDrafter<'_> {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let Some(&anchor) = history.last() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let draft = self.draft_after(anchor, self.len, max_len);
-        draft.into_iter().map(|(token, _)| token).collect()
+        let draft = self.draft_after(anchor, self.len, max_len)?;
+        Ok(draft.into_iter().map(|(token, _)| token).collect())
     }
 
     fn target_layers(&self) -> &[usize] {
