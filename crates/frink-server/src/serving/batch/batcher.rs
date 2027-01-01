@@ -154,6 +154,10 @@ impl ContinuousBatcher {
         let _join = thread::Builder::new()
             .name("frink-continuous-batch".into())
             .spawn(move || {
+                #[cfg(test)]
+                let _host = config
+                    .on_host
+                    .then(frink_core::weight_matrix::HostScope::new);
                 worker_loop(
                     decoder,
                     decode,

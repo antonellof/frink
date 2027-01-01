@@ -482,7 +482,10 @@ mod served {
         let path = fixture(&format!("{}_tiny.gguf", case.text));
         let loaded = crate::model::load_from_path(&path).expect(case.text).model;
         let tower = VisionTower::open(fixture(&format!("{}_tiny.gguf", case.mmproj))).unwrap();
-        let encoder = crate::media::ImageEncoder::new(tower, PathBuf::new());
+        let mut encoder = crate::media::ImageEncoder::new(tower, PathBuf::new());
+        if matches!(loaded, crate::model::LoadedModel::Qwen4exp(_)) {
+            encoder.device = frink_models::mmproj::decode::EncoderDevice::Cpu;
+        }
         let mmproj = Some(Arc::new(encoder));
         let chat_template = chat_template::PromptTemplate::from_source(Some(template), None, None);
         let (_, tokens, _) = golden(case);
