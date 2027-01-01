@@ -8,6 +8,7 @@ use frink_models::{load_mla_dsa_engine_from_path, LoadError, MlaDsaEngine, Serve
 
 /// As a run without a flag: f16 rows, flash attention.
 pub fn load(name: &str) -> Result<MlaDsaEngine, LoadError> {
+    super::backend();
     let path = graph_fixture_path(name);
     let mut engine = match load_mla_dsa_engine_from_path(path.as_ref())? {
         ServedEngine::MlaDsa(engine) => *engine,
