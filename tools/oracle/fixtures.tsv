@@ -416,6 +416,7 @@ minicpm_declared_tiny                    match                        make_minic
 minicpm_tiny                             match                        make_minicpm_fixture.py OUT
 minicpmv25_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT --v25  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 minicpmv26_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+minicpmv40_mmproj_head72_tiny            both-fail                    make_minicpmv_mmproj_fixture.py OUT --v40 --head72  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 minicpmv40_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT --v40  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 minicpmv_text_tiny                       match                        make_minicpmv_mmproj_fixture.py OUT --text
 minicpmv_text_qwen2_tiny                 match                        make_minicpmv_mmproj_fixture.py OUT --text-qwen2

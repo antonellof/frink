@@ -71,18 +71,14 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// and nearer its Metal (0.13 before, 0.06 after), which is itself 0.13 from
 /// that CPU (#1178). Without tensor units the table holds. Activations handed
 /// over in f32, which the tensor units cut to 11 bits, took 45 of the 54 images
-/// nearer libmtmd's Metal and 7 farther. Every tower but
-/// [`NO_FLASH_KERNEL`] stays under the bound.
+/// nearer libmtmd's Metal and 7 farther.
+///
+/// With tensor units none of this judges: every tower here has heads ggml-metal
+/// has no flash kernel for, and with such a kernel added libmtmd's own Metal is
+/// 0.141 (max) and 0.0138 (mean) from these goldens, past GELU without its
+/// cubic term (0.027 and 0.0070). The distances are printed, and two towers with
+/// a head that has the kernel judge ([`held_to_libmtmds_metal`]).
 const METAL_TOL: f32 = 0.12;
-
-/// The tower whose distance to libmtmd's CPU is not judged with tensor units,
-/// only printed. libmtmd's own Metal is 0.13 from that CPU there, over
-/// [`METAL_TOL`]. Its attention there is not the one Frink runs: ggml-metal has
-/// no flash attention for a head of 16, so libmtmd turns it off for the tower
-/// and runs two plain products and a softmax, on the GPU. The same tower with a
-/// head of 64, which has the flash kernel in both, is held instead
-/// ([`a_qwen25vl_tower_on_metal_is_libmtmds_own_metal`]).
-const NO_FLASH_KERNEL: &str = "qwen25vl_mmproj_tiny.gguf";
 
 /// The mean |Metal - libmtmd| over an image's values: rounding noise
 /// averages down, a changed op shifts every value. See [`METAL_TOL`].
@@ -468,9 +464,9 @@ fn metal() -> Option<MetalOps> {
 /// Every golden through the Metal encoder: within [`METAL_TOL`] of
 /// libmtmd, and of the CPU encoder, which is itself within [`TOL`] of
 /// libmtmd (bit for bit on Apple silicon). A BF16 tower has goldens of
-/// its own ([`a_bf16_tower_on_metal_is_libmtmds_own_metal`]), and one is
-/// not judged with tensor units ([`NO_FLASH_KERNEL`]). A tower with a
-/// BF16 tensor is the CPU encoder's on a GPU without bfloat, and held as that.
+/// its own ([`a_bf16_tower_on_metal_is_libmtmds_own_metal`]). With tensor
+/// units the distances are only printed ([`METAL_TOL`]). A tower with a BF16
+/// tensor is the CPU encoder's on a GPU without bfloat, and held as that.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn every_golden_on_metal_is_libmtmds_within_rounding() {
@@ -514,7 +510,7 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
             worst(&cpu, golden) <= cpu_tol,
             "{name}: the CPU encoder left libmtmd"
         );
-        let judged = mmproj != NO_FLASH_KERNEL || !frink_metal::gemm_on_tensor_units();
+        let judged = !frink_metal::gemm_on_tensor_units();
         for (what, d, tol) in [
             ("max |metal - libmtmd|", vs_golden, max_tol),
             ("max |metal - cpu|", vs_cpu, max_tol),
@@ -578,9 +574,9 @@ fn a_bf16_tower_on_metal_is_libmtmds_own_metal() {
 }
 
 /// The Qwen2.5-VL tower with one head of 64 against libmtmd's own Metal, in
-/// both modes. With tensor units it takes the place of [`METAL_TOL`] for the
-/// tower with heads of 16 ([`NO_FLASH_KERNEL`]); that half runs only on
-/// an M5 or later, which CI has not.
+/// both modes: windows, whole layers and F32 weights. With tensor units this
+/// and the next test take the place of [`METAL_TOL`]; that half runs only on an
+/// M5 or later, which CI has not.
 ///
 /// The spreads are over 64 seeds, measured before Frink ran on the file.
 ///
@@ -599,6 +595,30 @@ fn a_qwen25vl_tower_on_metal_is_libmtmds_own_metal() {
         match frink_metal::gemm_on_tensor_units() {
             true => [("wide", 8.53e-2), ("grid", 4.81e-2)],
             false => [("wide", 1.386e-1), ("grid", 7.08e-2)],
+        },
+    );
+}
+
+/// The MiniCPM-V tower with one head of 72 and its resampler, whose 64 queries
+/// read another number of keys, against libmtmd's own Metal, in both modes: F16
+/// weights and learned positions.
+///
+/// The spreads are over 64 seeds on a twin with the same values stored as F32,
+/// whose answer is this file's to the bit: only an F32 tensor's last bit is
+/// moved. They were measured before Frink ran on the file.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_minicpmv_tower_on_metal_is_libmtmds_own_metal() {
+    let Some(mut ops) = metal() else {
+        return;
+    };
+    held_to_libmtmds_metal(
+        &mut ops,
+        "minicpmv40_mmproj_head72_tiny.gguf",
+        "minicpmv40_head72",
+        match frink_metal::gemm_on_tensor_units() {
+            true => [("tall", 9.45e-3), ("small", 7.99e-3)],
+            false => [("tall", 3.45e-3), ("small", 3.16e-3)],
         },
     );
 }
