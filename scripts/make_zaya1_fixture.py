@@ -45,11 +45,12 @@ Those are 0x7100, 0x7200 and 0x7302, the first two at once.
 
 `--metal` and `--metal-q8` are for Metal: 3 layers at widths ggml-metal has its
 kernels for, a stream of 128 channels, 4 heads of 64 of which half rotates, 4
-experts of 128 and a router of 64. The matrices are F16 in the one and Q8_0 in
+experts of 128 and a router of 64, its weights halved so that its softmax stays
+soft. The matrices are F16 in the one and Q8_0 in
 the other; what the converter and `llama-quantize` leave in F32 (both
 convolutions, the router, every vector) is F32 in both.
 
-libllama's Metal alone chooses their seeds, in the order 0x7400, 0x7401, ...
+libllama's Metal alone chooses their seeds, in the order 0x7500, 0x7501, ...
 for each file, and for each seed a prompt (`aperiodic_prompt`, seeds 1 to 4),
 before frink reads one: the first pair where
 
@@ -82,8 +83,8 @@ SEED = {
     "": 0x7100,
     "--wide": 0x7200,
     "--q8": 0x7302,
-    "--metal": 0x7400,
-    "--metal-q8": 0x7400,
+    "--metal": 0x7500,
+    "--metal-q8": 0x7500,
 }
 
 N_VOCAB = 48
@@ -104,6 +105,7 @@ def main(out_path: str, flag: str) -> None:
         n_layer, n_embd, n_ff, head_dim, n_expert, n_router = 3, 128, 128, 64, 4, 64
         rope_dim = head_dim // 2
     n_qk = (n_head + N_KV) * head_dim
+    soft = (16 / n_router) ** 0.5
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * scale).astype(np.float32)
@@ -190,11 +192,11 @@ def main(out_path: str, flag: str) -> None:
         if il > 0 or flag == "--wide":
             w.add_tensor(p + "ffn_router_eda.weight", around(n_router, 0.8))
         w.add_tensor(p + "ffn_router_norm.weight", around(n_router))
-        w.add_tensor(p + "ffn_router_fc1.weight", rnd(n_router, n_router, scale=0.4))
+        w.add_tensor(p + "ffn_router_fc1.weight", rnd(n_router, n_router, scale=0.4 * soft))
         w.add_tensor(p + "ffn_router_fc1.bias", rnd(n_router))
-        w.add_tensor(p + "ffn_router_fc2.weight", rnd(n_router, n_router, scale=0.5))
+        w.add_tensor(p + "ffn_router_fc2.weight", rnd(n_router, n_router, scale=0.5 * soft))
         w.add_tensor(p + "ffn_router_fc2.bias", rnd(n_router))
-        w.add_tensor(p + "ffn_router_out.weight", rnd(n_expert + 1, n_router, scale=0.6))
+        w.add_tensor(p + "ffn_router_out.weight", rnd(n_expert + 1, n_router, scale=0.6 * soft))
         bias = rnd(n_expert + 1, scale=0.08)
         bias[n_expert] += 0.08
         w.add_tensor(p + "exp_probs_b.bias", bias)

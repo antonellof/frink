@@ -1,7 +1,9 @@
 // What libllama ranks and keeps in every layer that chooses: a router's
 // experts (ggml_argsort) and an indexer's positions or blocks (ggml_top_k).
 // A ggml_step is a choice too, between its argument and 0: ZAYA1's, whether a
-// token skips its expert. It is printed as two scores, the argument and 0.
+// token skips its expert. It is printed as two scores, the argument and 0. The
+// step is written over its argument, which is therefore kept when the ggml_sub
+// before it has run.
 // choice_margin.py runs it and judges a prompt by it.
 //
 //   ./choice_gaps MODEL PROMPT_TOKENS "3 7 11 ..." EXPERTS_A_TOKEN
@@ -34,12 +36,20 @@
 static int end_pos = 0;
 static int n_experts = 0;
 static std::map<std::string, int> seen;
+static std::map<const ggml_tensor *, std::vector<float>> differences;
 
 static bool on_node(ggml_tensor * t, bool ask, void *) {
     const bool top = t->op == GGML_OP_TOP_K;
     const bool step = t->op == GGML_OP_UNARY && ggml_get_unary_op(t) == GGML_UNARY_OP_STEP;
+    const bool sub = t->op == GGML_OP_SUB && t->type == GGML_TYPE_F32 && t->ne[0] == 1;
     if (ask) {
-        return top || step || t->op == GGML_OP_ARGSORT;
+        return top || step || sub || t->op == GGML_OP_ARGSORT;
+    }
+    if (sub) {
+        auto & kept = differences[t];
+        kept.resize(ggml_nelements(t));
+        ggml_backend_tensor_get(t, kept.data(), 0, ggml_nbytes(t));
+        return true;
     }
     ggml_tensor * ranked = t->src[0];
     if (ranked->type != GGML_TYPE_F32 || !ggml_is_contiguous(ranked)) {
@@ -47,8 +57,12 @@ static bool on_node(ggml_tensor * t, bool ask, void *) {
         return true;
     }
     if (step) {
-        std::vector<float> by(ggml_nelements(ranked));
-        ggml_backend_tensor_get(ranked, by.data(), 0, ggml_nbytes(ranked));
+        const auto found = differences.find(ranked);
+        if (found == differences.end()) {
+            fprintf(stderr, "%s is not read: no difference\n", ranked->name);
+            return true;
+        }
+        const std::vector<float> & by = found->second;
         const int nth = seen["step"]++;
         for (size_t i = 0; i < by.size(); i++) {
             printf("step %d %d | %d | %.9g 0\n", nth, (int) (end_pos - by.size() + i),
@@ -127,6 +141,7 @@ int main(int argc, char ** argv) {
         batch.n_tokens = n;
         end_pos = (int) at + n;
         seen.clear();
+        differences.clear();
         for (int i = 0; i < n; i++) {
             batch.token[i] = tokens[at + i];
             batch.pos[i] = (int) at + i;
