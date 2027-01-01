@@ -1116,3 +1116,27 @@ fixtures/decode_steps/rwkv6qwen2_wide_batches.txt decode REF_DECODE_STEPS=32 REF
 fixtures/decode_steps/rwkv6qwen2_wide_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_wide_tiny.gguf @APERIODIC1_600
 fixtures/decode_steps/rwkv6qwen2_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_q8_tiny.gguf @GRAPH
 fixtures/decode_steps/rwkv6qwen2_norm_bias.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_norm_bias_tiny.gguf @GRAPH
+fixtures/decode_steps/paddleocr.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/paddleocr_tiny.gguf @GRAPH
+fixtures/decode_steps/paddleocr_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/paddleocr_tiny.gguf @APERIODIC
+fixtures/decode_steps/paddleocr_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/paddleocr_tiny.gguf @APERIODIC
+fixtures/decode_steps/paddleocr_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/paddleocr_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/paddleocr_plain.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/paddleocr_plain_tiny.gguf @GRAPH
+fixtures/decode_steps/paddleocr_plain_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/paddleocr_plain_tiny.gguf @APERIODIC
+fixtures/decode_steps/paddleocr_plain_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/paddleocr_plain_tiny.gguf @APERIODIC
+fixtures/decode_steps/paddleocr_plain_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/paddleocr_plain_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/deepseek2_ocr.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek2_ocr_tiny.gguf @GRAPH
+fixtures/decode_steps/deepseek2_ocr_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/deepseek2_ocr_tiny.gguf @APERIODIC
+fixtures/decode_steps/deepseek2_ocr_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/deepseek2_ocr_tiny.gguf @APERIODIC
+fixtures/decode_steps/deepseek2_ocr_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/deepseek2_ocr_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/deepseek2_ocr_plain.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek2_ocr_plain_tiny.gguf @GRAPH
+fixtures/decode_steps/deepseek2_ocr_plain_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/deepseek2_ocr_plain_tiny.gguf @APERIODIC
+fixtures/decode_steps/deepseek2_ocr_plain_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/deepseek2_ocr_plain_tiny.gguf @APERIODIC
+fixtures/decode_steps/deepseek2_ocr_plain_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/deepseek2_ocr_plain_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/cogvlm.txt decode REF_DECODE_STEPS=32 $F/cogvlm_tiny.gguf @GRAPH
+fixtures/decode_steps/cogvlm_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=633 REF_N_UBATCH=512 $F/cogvlm_tiny.gguf @APERIODIC
+fixtures/decode_steps/cogvlm_batches.txt decode REF_DECODE_STEPS=32 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/cogvlm_tiny.gguf @APERIODIC
+fixtures/decode_steps/cogvlm_600.txt decode REF_DECODE_STEPS=32 REF_N_CTX=633 REF_N_UBATCH=512 $F/cogvlm_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/cogvlm_plain.txt decode REF_DECODE_STEPS=32 $F/cogvlm_plain_tiny.gguf @GRAPH
+fixtures/decode_steps/cogvlm_plain_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=633 REF_N_UBATCH=512 $F/cogvlm_plain_tiny.gguf @APERIODIC
+fixtures/decode_steps/cogvlm_plain_batches.txt decode REF_DECODE_STEPS=32 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/cogvlm_plain_tiny.gguf @APERIODIC
+fixtures/decode_steps/cogvlm_plain_600.txt decode REF_DECODE_STEPS=32 REF_N_CTX=633 REF_N_UBATCH=512 $F/cogvlm_plain_tiny.gguf @APERIODIC1_600
