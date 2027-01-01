@@ -31,6 +31,7 @@ use engines::{
 };
 use frink_models::text_loop::{TextLoop, TextOut};
 use frink_models::tokenizer::StopTokens;
+pub(crate) use prompt::check_vocab;
 use prompt::*;
 
 /// The tokens that end this run: none under `--ignore-eos`.
@@ -725,9 +726,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     // advance the position by less.
     let prompt_rows = with_images.as_ref().map_or(tokens.len(), |t| t.rows);
     let vocab_size = decoder.config.vocab_size;
-    if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
-        anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
-    }
+    check_vocab(&tokens, vocab_size)?;
     prompt::check_fits(prompt_rows, ctx_size)?;
 
     let room = ctx_size - prompt_rows;
