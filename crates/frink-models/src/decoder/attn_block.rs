@@ -127,16 +127,15 @@ impl Decoder {
     /// A layer with switched LoRA banks adds its row's slot's deltas to
     /// all three (`crate::adapter_switch`).
     ///
-    /// `x0` is the row's embedding, which a value-residual layer mixes
-    /// into V's input (`crate::value_residual`).
+    /// `vin` is what V reads besides `normed` (`crate::value_embd`).
     fn project_qkv(
         layer: &LayerWeights,
         moe: &frink_moe::MoeLayerConfig,
         normed: &[f32],
         slots: AdapterSlots<'_>,
-        x0: Option<&[f32]>,
+        vin: ValueInputs<'_>,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let (mut q, mut k, mut v) = Self::project_qkv_base(layer, moe, normed, x0);
+        let (mut q, mut k, mut v) = Self::project_qkv_base(layer, moe, normed, vin);
         Self::add_switched_qkv(layer, normed, slots, 1, &mut q, &mut k, &mut v);
         (q, k, v)
     }
@@ -145,13 +144,13 @@ impl Decoder {
         layer: &LayerWeights,
         moe: &frink_moe::MoeLayerConfig,
         normed: &[f32],
-        x0: Option<&[f32]>,
+        vin: ValueInputs<'_>,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        if layer.attn.value_experts.is_some() || layer.attn.value_residual.is_some() {
+        if layer.attn.value_experts.is_some() || layer.attn.v_reads_more_than_its_input() {
             return (
                 layer.attn.q_proj.apply(normed),
                 layer.attn.k_proj.apply(normed),
-                crate::value_experts::project_v_rows(&layer.attn, moe, normed, 1, None, x0),
+                crate::value_experts::project_v_rows(&layer.attn, moe, normed, 1, None, vin),
             );
         }
         #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
@@ -281,11 +280,11 @@ impl Decoder {
             // Already projected, at the end of the recurrent run that
             // wrote the residual this layer norms
             // (`GdnRun::attn_head`): one wait covered both. Not for a
-            // value-residual layer, whose V that run could not mix
-            // (`crate::value_residual`); the fused view refuses one, so
-            // this arm is the belt to that brace.
-            Some(qkv) if layer.attn.value_residual.is_none() => qkv,
-            _ => Self::project_qkv(layer, &self.config.moe, normed, slots, vin.x0),
+            // layer whose V that run could not mix
+            // (`crate::value_residual`, `crate::value_anchor`); the fused
+            // view refuses one, so this arm is the belt to that brace.
+            Some(qkv) if !layer.attn.v_reads_more_than_its_input() => qkv,
+            _ => Self::project_qkv(layer, &self.config.moe, normed, slots, vin),
         };
         // qwen35.cpp:191-199: the gate rides in `wq`; split it off
         // before anything reads a Q width.
@@ -319,8 +318,8 @@ impl Decoder {
         self.apply_attention_scale(&mut q, layer_idx);
         self.apply_attn_temperature(layer_idx, &mut q, q_width, |_| pos);
 
-        // falcon-h1.cpp:156-160: the parallel Mamba-2 block on the same
-        // normed row, summed into the attention branch.
+        // falcon-h1.cpp:156-160, quark.cpp:207-213: the block beside
+        // attention on the same normed row, joined after `wo`.
         let ssm = self.parallel_ssm_rows(layer_idx, layer, normed, 1, kv.recurrent_slot());
         // The whole layer on the device, when the sequence's KV mirror
         // can carry it: attention, gate, `wo`, residual, norm, FFN,
@@ -372,9 +371,7 @@ impl Decoder {
             *slot = Some(branch);
             return None;
         }
-        let mut projected = self.project_attn_rows(layer, &branch, 1, slots);
-        Self::add_parallel_ssm(&mut projected, ssm);
-        Some(projected)
+        Some(self.project_attn_rows(layer, &branch, 1, slots, ssm.as_deref()))
     }
 
     /// Everything between the softmax-weighted V sum and the residual
@@ -405,9 +402,10 @@ impl Decoder {
         q_gate: Option<&[f32]>,
         v: &[f32],
         slots: AdapterSlots<'_>,
+        beside: Option<&[f32]>,
     ) -> Vec<f32> {
         let branch = self.attn_branch_rows(layer_idx, layer, normed, attn_out, rows, q_gate, v);
-        self.project_attn_rows(layer, &branch, rows, slots)
+        self.project_attn_rows(layer, &branch, rows, slots, beside)
     }
 
     /// Everything the attention tail does BEFORE `wo`: the interleaved
@@ -470,13 +468,16 @@ impl Decoder {
     }
 
     /// `wo` and everything after it: the switched delta, the `{1}` scale
-    /// companion, the bias, the value scale, the post-attention norm.
+    /// companion, the bias, the value scale, the join with the block beside
+    /// attention (`beside`, its output over the same rows), and the
+    /// post-attention norm, which reads the two joined (`quark.cpp:211-220`).
     pub(crate) fn project_attn_rows(
         &self,
         layer: &LayerWeights,
         attn_out: &[f32],
         rows: usize,
         slots: AdapterSlots<'_>,
+        beside: Option<&[f32]>,
     ) -> Vec<f32> {
         let mut projected = if rows == 1 {
             layer.attn.o_proj.apply(attn_out)
@@ -503,6 +504,9 @@ impl Decoder {
             for x in projected.iter_mut() {
                 *x *= scale;
             }
+        }
+        if let Some(beside) = beside {
+            crate::beside_attention::join(&mut projected, beside, layer.attn.local_mix.as_deref());
         }
         // The post-attention norm in the row's form (`crate::post_norm`).
         self.config.block_norms.post_attn.apply(

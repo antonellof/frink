@@ -516,8 +516,8 @@ impl Decoder {
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
                 }
 
-                // falcon-h1.cpp:156-160: the parallel Mamba-2 block over the
-                // same normed rows, on this layer's cache, before the push.
+                // falcon-h1.cpp:156-160, quark.cpp:207-213: the block beside
+                // attention over the same normed rows, before the push.
                 let parallel_ssm = self.parallel_ssm_rows(
                     l,
                     layer,
@@ -558,7 +558,7 @@ impl Decoder {
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
-                    vin.view().x0,
+                    vin.view(),
                 );
                 drop(qkv_acts);
                 // `granite-switch.cpp:355-357`: each row's slot's deltas on
@@ -1003,8 +1003,13 @@ impl Decoder {
                         continue 'layers;
                     }
                 }
-                let mut projected_batch = self.project_attn_rows(layer, &branch, batch_size, slots);
-                Self::add_parallel_ssm(&mut projected_batch, parallel_ssm);
+                let projected_batch = self.project_attn_rows(
+                    layer,
+                    &branch,
+                    batch_size,
+                    slots,
+                    parallel_ssm.as_deref(),
+                );
                 if let Some(d) = dump {
                     d.write("attn_out", Some(l), 1, hidden_dim, &projected_batch);
                 }

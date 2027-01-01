@@ -194,6 +194,58 @@ fn validate_filename(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a slot file, one geometry for every layer and K and V rows alone,
+/// does not hold what `config`'s model keeps, or `None` when it does.
+fn layout_refusal(config: &frink_models::ModelConfig) -> Option<String> {
+    // Mamba's, a delta net's or a short convolution's state beside the
+    // rows: a request that went on from the rows alone would answer as if
+    // that state had seen nothing (`frink_core::recurrent_state`).
+    if config.has_recurrent_layers() {
+        return Some(
+            "slots are implemented for models whose whole state is K and V rows; this model \
+             also keeps a recurrent state, which the slot file does not hold"
+                .to_string(),
+        );
+    }
+    // The slot file header carries ONE `n_kv_heads` and ONE `head_dim`
+    // for every layer (`file::encode` writes the first layer's), so a
+    // model whose layers cache different widths
+    // (`frink_models::layer_shapes`, deci / openelm; or
+    // `frink_models::swa_head_dims`, domynedge's sliding layers) has no
+    // faithful encoding in this format. Refuse rather than write a
+    // header that describes only layer 0.
+    if !config.cache_geometry_uniform() {
+        return Some(
+            "slots are implemented for models whose layers all cache the same KV width; this \
+             model's layers differ (per-layer head counts or head widths), and the slot file \
+             header holds one geometry"
+                .to_string(),
+        );
+    }
+    // An adapter switch's router layer is one more cache, one head wide
+    // (`frink_models::adapter_switch`): the header's one geometry and
+    // its layer count describe neither it nor the layers beside it.
+    if config.adapter_switch.is_some() {
+        return Some(
+            "slots are implemented for models whose layers all cache the same KV width; this \
+             model's adapter router layer caches one head past its last block, and the slot \
+             file header holds one geometry"
+                .to_string(),
+        );
+    }
+    // The same header holds ONE `head_dim` for K and V; a model whose V
+    // head width differs (MiMo-V2, `frink_models::kv_head_dims`) has no
+    // faithful encoding either.
+    config.kv_head_dims_split().then(|| {
+        format!(
+            "slots are implemented for models whose K and V heads share one width; this \
+             model's are {} and {}, and the slot file header holds one head_dim",
+            config.head_dim,
+            config.v_head_dim()
+        )
+    })
+}
+
 /// What this server is serving, as a slot identity, or a refusal
 /// naming what is missing. Asked under the lease the KV is computed or
 /// stored under, so its adapters are the ones that KV belongs to.
@@ -218,48 +270,10 @@ fn serving_identity(
             "unsupported_feature",
         ));
     };
-    // The slot file header carries ONE `n_kv_heads` and ONE `head_dim`
-    // for every layer (`file::encode` writes the first layer's), so a
-    // model whose layers cache different widths
-    // (`frink_models::layer_shapes`, deci / openelm; or
-    // `frink_models::swa_head_dims`, domynedge's sliding layers) has no
-    // faithful encoding in this format. Refuse rather than write a
-    // header that describes only layer 0.
-    if !decoder.config.cache_geometry_uniform() {
+    if let Some(why) = layout_refusal(&decoder.config) {
         return Err(error(
             StatusCode::NOT_IMPLEMENTED,
-            "slots are implemented for models whose layers all cache the same KV width; this \
-             model's layers differ (per-layer head counts or head widths), and the slot file \
-             header holds one geometry"
-                .to_string(),
-            "unsupported_feature",
-        ));
-    }
-    // An adapter switch's router layer is one more cache, one head wide
-    // (`frink_models::adapter_switch`): the header's one geometry and
-    // its layer count describe neither it nor the layers beside it.
-    if decoder.config.adapter_switch.is_some() {
-        return Err(error(
-            StatusCode::NOT_IMPLEMENTED,
-            "slots are implemented for models whose layers all cache the same KV width; this \
-             model's adapter router layer caches one head past its last block, and the slot \
-             file header holds one geometry"
-                .to_string(),
-            "unsupported_feature",
-        ));
-    }
-    // The same header holds ONE `head_dim` for K and V; a model whose V
-    // head width differs (MiMo-V2, `frink_models::kv_head_dims`) has no
-    // faithful encoding either.
-    if decoder.config.kv_head_dims_split() {
-        return Err(error(
-            StatusCode::NOT_IMPLEMENTED,
-            format!(
-                "slots are implemented for models whose K and V heads share one width; this \
-                 model's are {} and {}, and the slot file header holds one head_dim",
-                decoder.config.head_dim,
-                decoder.config.v_head_dim()
-            ),
+            why,
             "unsupported_feature",
         ));
     }
@@ -688,6 +702,27 @@ mod tests {
         assert!(message.contains("prompt.multimodal_data"), "{message}");
         let plain = parse_body(r#"{"filename":"a","prompt":"x"}"#).ok().unwrap();
         assert_eq!(plain.prompt.as_deref(), Some("x"));
+    }
+
+    /// Falcon-H1's layers are all alike, so its rows fitted the header and
+    /// its Mamba-2 states were dropped without a word.
+    ///
+    /// Sabotage: drop the recurrent arm of `layout_refusal`; red.
+    #[test]
+    fn a_recurrent_model_has_no_slots_and_is_told_why() {
+        let refusal = |name: &str| {
+            let path = format!(
+                "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let file = frink_gguf::GgufFile::open(path).unwrap();
+            layout_refusal(&frink_models::ModelConfig::from_gguf(&file).unwrap())
+        };
+        for name in ["falcon_h1", "qwen35", "quark", "quark_global_first"] {
+            let why = refusal(name).unwrap_or_else(|| panic!("{name} has slots"));
+            assert!(why.contains("recurrent state"), "{name}: {why}");
+        }
+        assert_eq!(refusal("glm4"), None);
     }
 
     /// A model with one adapter in its KV at scale 1, its

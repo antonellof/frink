@@ -68,10 +68,13 @@ Limits that affect model choice:
   32 tokens runs `mul_mv_id`, in f32 too (`frink_metal::few_row`, #902,
   #909).
 - A recurrent model gets no prefix-cache reuse, since its state cannot
-  be truncated mid-sequence. It can be a speculation target (state
-  checkpointed before each verify, replayed after a rejection) on the
-  CLI, the server's private loop and, when a drafter was named, in the
-  continuous batch, but not on the paged store, and it cannot be a draft.
+  be truncated mid-sequence: no stored prefix, no shared pages of a
+  paged store and no slot files, which hold K and V rows only. LFM2's
+  convolution keeps its inputs as rows, so its pages are shared. A
+  recurrent model can be a speculation target (state checkpointed before
+  each verify, replayed after a rejection) on the CLI, the server's
+  private loop and, when a drafter was named, in the continuous batch,
+  but not on the paged store, and it cannot be a draft.
 
 ## Backends
 

@@ -95,6 +95,8 @@ impl Decoder {
             theta,
             freq_factors,
             rot_dim,
+            // `apply_rope_attn_factor`'s.
+            attn_factor: _,
         }) = self.config.layer_spec(layer_idx).rope
         else {
             return;
@@ -119,6 +121,8 @@ impl Decoder {
             theta,
             freq_factors,
             rot_dim,
+            // `apply_rope_attn_factor`'s.
+            attn_factor: _,
         }) = self.config.layer_spec(layer_idx).rope
         else {
             return;
@@ -164,10 +168,10 @@ impl Decoder {
     /// `ModelConfig::layer_rope` already answers.
     #[inline]
     pub(crate) fn apply_rope_attn_factor(&self, q: &mut [f32], k: &mut [f32], layer_idx: usize) {
-        let m = self.config.rope_attn_factor;
         let Some(rope) = self.config.layer_spec(layer_idx).rope else {
             return;
         };
+        let m = rope.attn_factor;
         if m == 1.0 {
             return;
         }

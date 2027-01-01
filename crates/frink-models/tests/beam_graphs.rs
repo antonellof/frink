@@ -56,7 +56,7 @@ use common::{
 use frink_models::attn_temperature::{TemperatureForm, BEAM as BEAM_TEMPERATURE};
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::{RopeFreqs, RopeLayout};
-use frink_models::residual_form::ResidualForm;
+use frink_models::residual_form::{ResidualForm, ScaleSteps};
 use frink_models::rope_layers::RopeLayers;
 use frink_models::{Decoder, LoadError};
 use frink_moe::GatingFunction;
@@ -223,7 +223,10 @@ fn the_loaded_decoder_is_the_graph() {
     let c = &d.config;
     assert_eq!(c.qk_norm_style, QkNormStyle::PerHead);
     assert_eq!(c.n_layers, 4);
-    assert_eq!(c.residual_form, ResidualForm::DepthScaled);
+    assert_eq!(
+        c.residual_form,
+        ResidualForm::DepthScaled(ScaleSteps::Double)
+    );
     assert_eq!(c.rope_layers, RopeLayers::SlidingOnly);
     for (il, slides) in IS_SWA.into_iter().enumerate() {
         assert_eq!(c.layer_sliding_window(il), slides.then_some(3), "blk.{il}");

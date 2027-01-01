@@ -61,6 +61,11 @@ fn greedy(target: &Decoder, n: usize) -> Vec<usize> {
 }
 
 fn assert_speculation_is_greedy(name: &str) {
+    assert_blocks_are_greedy(name, &[0, 2]);
+}
+
+/// With blocks of each of `rights` right tokens and a wrong one.
+fn assert_blocks_are_greedy(name: &str, rights: &[usize]) {
     let target = load_graph_fixture(name);
     assert!(
         target.config.has_recurrent_layers(),
@@ -68,7 +73,7 @@ fn assert_speculation_is_greedy(name: &str) {
     );
     let n = 24;
     let plain = greedy(&target, n);
-    for right in [0, 2] {
+    for &right in rights {
         let mut answer = GRAPH_PROMPT.to_vec();
         answer.extend_from_slice(&plain);
         let mut drafter = Scripted {
@@ -128,6 +133,16 @@ fn speculation_on_a_lightning_attention_target_is_greedy_decoding() {
 #[test]
 fn speculation_on_a_plamo2_target_is_greedy_decoding() {
     assert_speculation_is_greedy("plamo2");
+}
+
+/// A short convolution beside attention over a window: what a rejection
+/// takes back is rows and a state at once. The window leaves room for
+/// blocks of two.
+#[test]
+fn speculation_on_a_convolution_beside_attention_is_greedy_decoding() {
+    for name in ["quark", "quark_global_first"] {
+        assert_blocks_are_greedy(name, &[0, 1]);
+    }
 }
 
 /// The same on Metal, where a GDN or Mamba kernel reads and writes the

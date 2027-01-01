@@ -90,6 +90,7 @@ pub mod limite;
 pub mod llama;
 pub mod llama4;
 pub mod llama_embed;
+pub mod load_throws;
 pub mod maincoder;
 pub mod maion_coder;
 pub mod mamba;
@@ -127,6 +128,7 @@ pub mod phimoe;
 pub mod plamo;
 pub mod plamo2;
 pub mod plamo3;
+pub mod quark;
 pub mod qwen;
 pub mod qwen2;
 pub mod qwen2moe;
@@ -256,6 +258,7 @@ pub const REGISTRY: &[ModelDef] = &[
     step35::DEF,
     mimo2::DEF,
     lfm3::DEF,
+    quark::DEF,
     hunyuan_dense::DEF,
     hunyuan_moe::DEF,
     maincoder::DEF,

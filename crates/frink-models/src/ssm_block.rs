@@ -14,6 +14,7 @@ use crate::lightning::Lightning;
 use crate::mamba1::Mamba1;
 use crate::mamba2::Mamba2;
 use crate::plamo2_ssm::Plamo2Ssm;
+use crate::shortconv::ShortConv;
 
 pub enum SsmBlock {
     /// `build_mamba_layer` (`mamba-base.cpp:4-148`).
@@ -32,6 +33,11 @@ pub enum SsmBlock {
     /// where `:296-299` allocate the conv rows only because the
     /// recurrent memory has no way to say a block does not want them.
     Lightning(Lightning),
+    /// The short convolution beside Quark's sliding attention
+    /// (`lfm-base.cpp`'s `build_lfm_shortconv`, `quark.cpp:208`). LFM2's, in
+    /// attention's place, keeps its inputs as the layer's K rows
+    /// (`AttnWeights::shortconv`); this layer's rows are attention's.
+    ShortConv(ShortConv),
 }
 
 impl SsmBlock {
@@ -43,6 +49,7 @@ impl SsmBlock {
             SsmBlock::Gdn(m) => m.zero_state(),
             SsmBlock::Plamo2(m) => m.zero_state(),
             SsmBlock::Lightning(m) => m.zero_state(),
+            SsmBlock::ShortConv(m) => m.zero_state(),
         }
     }
 
@@ -61,6 +68,7 @@ impl SsmBlock {
             SsmBlock::Gdn(m) => m.forward_rows(normed, rows, state, rms_eps),
             SsmBlock::Plamo2(m) => m.forward_rows(normed, rows, state, rms_eps),
             SsmBlock::Lightning(m) => m.forward_rows(normed, rows, state, rms_eps),
+            SsmBlock::ShortConv(m) => m.forward_state_rows(normed, rows, state),
         }
     }
 

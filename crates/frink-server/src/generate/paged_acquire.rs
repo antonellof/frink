@@ -115,7 +115,7 @@ pub(crate) fn acquire_paged_choices(
     // node, so re-matching per attempt would take a second lock on the
     // same node and the unlock on drop would balance only one of them,
     // leaving the prefix pinned forever.
-    let adopted = match config.radix.as_ref().filter(|_| intent.adopt) {
+    let adopted = match config.tree_for(decoder).filter(|_| intent.adopt) {
         Some(radix) => {
             let rows = Rows::from(&prompt);
             let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
@@ -195,7 +195,7 @@ pub(crate) fn acquire_paged_choices(
                 spare: Vec::new(),
                 for_forks,
                 adopted: node.map(|n| (cached_len / block_size, n)),
-                radix: config.radix.clone(),
+                radix: config.tree_for(decoder).cloned(),
                 scope,
                 window: make_window(),
             });
@@ -250,7 +250,7 @@ pub(crate) fn acquire_paged_choices(
                 spare: Vec::new(),
                 for_forks: Vec::new(),
                 adopted: node.map(|n| (cached_len / block_size, n)),
-                radix: config.radix.clone(),
+                radix: config.tree_for(decoder).cloned(),
                 scope,
                 window: make_window(),
             });

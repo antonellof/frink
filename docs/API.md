@@ -1285,6 +1285,9 @@ Differences from llama.cpp:
   integer) and echoed.
 - `save` takes a `prompt` to prefill (tokenized with BOS as a completion
   would be), instead of saving what the slot last served.
+- A model with a recurrent state (Mamba's, a delta net's, a short
+  convolution's beside attention) is refused as `unsupported_feature`: the
+  file holds K and V rows only.
 - A prompt with images (`multimodal_data`) is a `400`: a slot file holds
   text tokens only. llama-server writes its media chunks to the file.
 - The file names the LoRA adapters it was computed under, in order, by

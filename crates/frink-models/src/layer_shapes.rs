@@ -116,6 +116,11 @@ pub const LFM3_SHAPES: &str =
     "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm3.cpp:8-10,61,165); the \
          attention layers' per-layer widths at :105-107";
 
+/// `quark`'s reach note, stated by `crate::models::quark`.
+pub const QUARK_SHAPES: &str =
+    "generic. quark.cpp:54,59 (loader) and :184 (graph): the K/V head count per layer, the \
+         query heads and the FFN width one for the model";
+
 /// `deci`'s reach note, stated by `crate::models::deci` (#403 step 9g).
 pub const DECI_SHAPES: &str =
     "generic. deci.cpp:30-34 (loader) and :103-105 (graph): all three per layer, with \
@@ -906,9 +911,11 @@ pub(crate) fn load_non_gqa_attention(
         o_bias: None,
         shortconv,
         ssm,
+        local_mix: None,
         q_gate_interleaved: false,
         value_experts: None,
         value_residual: None,
+        value_anchor: None,
         value_embd_gate: None,
         xsa: None,
         mudd: None,
@@ -1491,9 +1498,11 @@ mod tests {
             o_bias: None,
             shortconv: None,
             ssm: None,
+            local_mix: None,
             q_gate_interleaved: false,
             value_experts: None,
             value_residual: None,
+            value_anchor: None,
             value_embd_gate: None,
             xsa: None,
             mudd: None,
@@ -1515,7 +1524,7 @@ mod tests {
     }
 
     /// Every row of the reach table cites a llama.cpp line, and the
-    /// five that this seam serves are the ones on the generic path.
+    /// ones that this seam serves are the ones on the generic path.
     #[test]
     fn the_reach_table_cites_its_lines_and_names_what_each_row_still_needs() {
         for (arch, note) in per_layer_shape_rows() {
@@ -1539,6 +1548,7 @@ mod tests {
             "granitehybrid",
             "granite-hybrid",
             "domynedge",
+            "quark",
         ];
         want.sort_unstable();
         assert_eq!(generic, want);

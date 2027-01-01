@@ -538,6 +538,7 @@ fn gemma3_linear_scaling_reaches_the_full_layers_and_not_the_sliding_ones() {
             theta: 10_000.0,
             freq_factors: Some(&std::sync::Arc::from([1.0f32; 128])),
             rot_dim: None,
+            attn_factor: 1.0,
         })
     );
     assert_eq!(
@@ -546,6 +547,7 @@ fn gemma3_linear_scaling_reaches_the_full_layers_and_not_the_sliding_ones() {
             theta: 1_000_000.0,
             freq_factors: Some(&std::sync::Arc::from([8.0f32; 128])),
             rot_dim: None,
+            attn_factor: 1.0,
         })
     );
     assert!(

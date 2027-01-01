@@ -180,6 +180,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("phi3", RopeLayout::Neox),
     ("phimoe", RopeLayout::Neox),
     ("plamo", RopeLayout::Neox),
+    ("quark", RopeLayout::Neox),
     ("plamo2", RopeLayout::Neox),
     ("plamo3", RopeLayout::Neox),
     ("plm", RopeLayout::Norm),

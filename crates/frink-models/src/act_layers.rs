@@ -435,6 +435,7 @@ impl ModelConfig {
             // Gated on disk and in the body: a real gate. See
             // `FfnActivation::Reglu`.
             FfnActivation::Reglu => LayerFfnActs::same(GluAct::Reglu),
+            FfnActivation::RegluSqr => LayerFfnActs::same(GluAct::RegluSqr),
             FfnActivation::Xielu(layers) => LayerFfnActs::same(GluAct::Xielu(layers.layer(il))),
             FfnActivation::SwigluClamped(clamps) => LayerFfnActs {
                 routed: clamps.routed(il),
@@ -463,7 +464,8 @@ impl ModelConfig {
             | FfnActivation::ReluSqr
             | FfnActivation::GeluUngated
             | FfnActivation::GeluErfUngated
-            | FfnActivation::Reglu => Some(self.layer_ffn_acts(0).dense),
+            | FfnActivation::Reglu
+            | FfnActivation::RegluSqr => Some(self.layer_ffn_acts(0).dense),
         }
     }
 
@@ -484,7 +486,8 @@ impl ModelConfig {
             | FfnActivation::SwigluClamped(_)
             | FfnActivation::Gelu
             | FfnActivation::GeluErf
-            | FfnActivation::Reglu => false,
+            | FfnActivation::Reglu
+            | FfnActivation::RegluSqr => false,
         }
     }
 }
@@ -573,6 +576,7 @@ mod tests {
             // NOT aliased: the gate is a real tensor, and the body is
             // the one that reads it.
             (FfnActivation::Reglu, GluAct::Reglu, false),
+            (FfnActivation::RegluSqr, GluAct::RegluSqr, false),
         ] {
             let mut cfg = base_config();
             cfg.ffn_activation = kind.clone();

@@ -41,7 +41,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.scaling
     },
     topology: TopologyFacts {
-        parallel_ssm: true,
+        beside_attention: crate::beside_attention::BesideAttention::Mamba2,
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {

@@ -54,6 +54,7 @@
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::ShardedGguf;
 use frink_models::decoder::{AttnWeights, ExpertBacking, LayerWeights, MoeWeights};
+use frink_models::value_anchor::ValueAnchor;
 use frink_models::{Decoder, ModelConfig, NormOp};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -218,9 +219,11 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         o_bias,
         shortconv,
         ssm,
+        local_mix,
         q_gate_interleaved,
         value_experts,
         value_residual,
+        value_anchor,
         value_embd_gate,
         xsa,
         mudd,
@@ -258,6 +261,7 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         Some(frink_models::ssm_block::SsmBlock::Gdn(_)) => "Gdn",
         Some(frink_models::ssm_block::SsmBlock::Plamo2(_)) => "Plamo2",
         Some(frink_models::ssm_block::SsmBlock::Lightning(_)) => "Lightning",
+        Some(frink_models::ssm_block::SsmBlock::ShortConv(_)) => "ShortConv",
         None => "None",
     };
     let _ = writeln!(out, "{p}.ssm: {ssm}");
@@ -279,6 +283,25 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
     };
     let _ = writeln!(out, "{p}.value_experts: {ve}");
     let _ = writeln!(out, "{p}.value_residual: {value_residual:?}");
+    // One graph has each of the two: a line where a file has it.
+    if let Some(mix) = local_mix {
+        let _ = writeln!(out, "{p}.local_mix: {}", vec_digest(mix));
+    }
+    match value_anchor {
+        None => {}
+        Some(ValueAnchor::Source) => {
+            let _ = writeln!(out, "{p}.value_anchor: Source");
+        }
+        Some(ValueAnchor::Mix(m)) => {
+            let _ = writeln!(
+                out,
+                "{p}.value_anchor: z {} lambda {} of {} heads",
+                wm(&m.z),
+                vec_digest(&m.lambda),
+                m.n_kv_0
+            );
+        }
+    }
     let _ = writeln!(
         out,
         "{p}.value_embd_gate: {}",

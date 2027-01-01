@@ -957,6 +957,7 @@ impl ModelConfig {
             // The GATED ReLU (`ggml_reglu_split`), a real gate tensor:
             // NOT the row above, which aliases gate to up.
             _ if facts.ffn.reglu => crate::config::FfnActivation::Reglu,
+            _ if facts.ffn.reglu_sqr => crate::config::FfnActivation::RegluSqr,
             // The four per-layer arrays travel IN the variant, read as
             // `apertus.cpp:6-9` reads them (`crate::act_layers`).
             _ if facts.ffn.xielu => crate::config::FfnActivation::Xielu(
@@ -1463,7 +1464,8 @@ impl ModelConfig {
             n_mtp_blocks: trunk.n_mtp_blocks,
             layer_loops,
             skip_stream: facts.topology.skip_stream,
-            parallel_ssm: facts.topology.parallel_ssm,
+            parallel_ssm: facts.topology.beside_attention
+                != crate::beside_attention::BesideAttention::None,
             swa_chunked,
             weightless_qk_norm: (facts.rules.weightless_qk_norm)(&arch, n_experts),
             hidden_dim,
@@ -1570,6 +1572,7 @@ impl ModelConfig {
             attention_scale,
             scales_query: facts.scaling.scales_query.is_some(),
             rope_attn_factor,
+            rope_attn_factor_swa: facts.swa.layers_drop_rope_magnitude.map(|_| 1.0),
             rope_dim,
             rope_dim_swa,
             rope_freqs_long,

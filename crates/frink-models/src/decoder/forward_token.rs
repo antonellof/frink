@@ -1262,7 +1262,7 @@ impl Decoder {
                     if let Some(g) = gate {
                         crate::attn_gate::apply_interleaved_gate(&mut attn_out, g);
                     }
-                    let projected = self.project_attn_rows(layer, &attn_out, 1, slots);
+                    let projected = self.project_attn_rows(layer, &attn_out, 1, slots, None);
                     self.add_attention(l, layer, &mut hidden, projected, &mut inputs);
                     self.ffn_block_row(
                         l,
@@ -1303,7 +1303,7 @@ impl Decoder {
                     // The launch refused after the predicate said yes,
                     // which only a device error does: finish the layer
                     // on the host from the branch it handed back.
-                    let p = self.project_attn_rows(layer, &branch, 1, slots);
+                    let p = self.project_attn_rows(layer, &branch, 1, slots, None);
                     self.add_attention(l, layer, &mut hidden, p, &mut inputs);
                 }
                 if let Some(projected) = projected {

@@ -473,7 +473,12 @@ impl Decoder {
             theta,
             freq_factors,
             rot_dim,
+            attn_factor,
         } = self.config.layer_spec(layer_idx).rope?;
+        assert_eq!(
+            attn_factor, self.config.rope_attn_factor,
+            "layer {layer_idx} rotates at a magnitude of its own"
+        );
         assert_eq!(
             rot_dim,
             self.config.rope_dim.filter(|w| *w < self.config.head_dim),
@@ -854,6 +859,9 @@ mod tests {
             // (`crate::swa_head_dims`).
             head_dims_swa: _,
             rope_attn_factor: _,
+            // Quark's, whose residual form every fused stack refuses;
+            // `Self::metal_layer_rope` checks it.
+            rope_attn_factor_swa: _,
             rope_layout: _,
             qk_norm_style: _,
             swa_layers: _,
