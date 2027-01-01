@@ -172,16 +172,17 @@ pub(crate) fn load_engram(
                     "engram_kv",
                     &[hash.columns() * width, (streams + 1) * n_embd],
                 )?,
-                gate: r.vec("engram_gate", &[n_embd, streams])?,
+                gate: r.vec("engram_gate", &[n_embd, streams])?.into(),
                 delta: match kind.scaled {
                     false => Delta::Value,
                     true => {
                         let norm = r.vec("engram_lookup_norm", &[width, hash.columns()])?;
                         Delta::Scaled(Box::new(Scaled {
-                            lookup_norm: norm.chunks_exact(width).map(<[f32]>::to_vec).collect(),
-                            bias: r.vec("engram_kv_b", &[n_embd, streams + 1])?,
-                            gamma: r.vec("engram_pre_gamma", &[n_embd])?,
-                            scale: r.vec("engram_hc_scale", &[n_embd, streams])?,
+                            width,
+                            lookup_norm: norm.into(),
+                            bias: r.vec("engram_kv_b", &[n_embd, streams + 1])?.into(),
+                            gamma: r.vec("engram_pre_gamma", &[n_embd])?.into(),
+                            scale: r.vec("engram_hc_scale", &[n_embd, streams])?.into(),
                         }))
                     }
                 },

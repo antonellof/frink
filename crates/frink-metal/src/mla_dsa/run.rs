@@ -15,11 +15,12 @@ use objc2_metal::{
 
 use super::looped::{self, encode_loop_gate};
 use super::residual::{encode_mix, States};
-use super::{FfnMetal, LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal};
+use super::{FfnMetal, LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal, StreamsMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
 use crate::delta_attn::KdaPass;
 use crate::elem::{encode_softcap, encode_vec_add};
+use crate::engram::EngramRows;
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, routed, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::{LatentPass, LayerRun, Twice};
@@ -55,6 +56,8 @@ pub struct MlaDsaRun<'d, 'a> {
     stored: Option<Scratch>,
     /// The residual's streams and their gates, where it has several.
     streams: Option<Scratch>,
+    /// What the n-gram table holds for the batch.
+    found: Option<Scratch>,
     held: usize,
     /// Whether the residual starts again from the next answer.
     fresh: bool,
@@ -67,11 +70,12 @@ pub struct MlaDsaRun<'d, 'a> {
 
 impl<'d, 'a> MlaDsaRun<'d, 'a> {
     /// Starts a batch after what `dev` holds, from the tokens' embedding
-    /// `[n][n_embd]`. `model` is the one `dev` was made for.
+    /// `[n][n_embd]` and what the n-gram table holds for them. `model` is the one `dev` was made for.
     pub fn begin(
         dev: &'d mut MlaDsaDevice,
         model: &'d MlaDsaMetal<'a>,
         rows: &[f32],
+        found: Option<EngramRows<'_>>,
         want_logits: bool,
     ) -> Result<Self, MetalError> {
         let d = model.n_embd;
@@ -101,6 +105,11 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let stored = states.transpose()?;
         let streams = model.streams.as_ref().map(|s| s.begin(&device, rows, d));
         let streams = streams.transpose()?;
+        let found = match (&model.engram, found) {
+            (None, None) => None,
+            (Some(e), Some(found)) if found.dead.len() == n => Some(e.begin(&device, found)?),
+            _ => return Err(MetalError::Unsupported("a batch's n-gram rows")),
+        };
         let (batch, twice) = ((n, dev.n_past), model.second_pass());
         let layers = model.latent_layers();
         let latents = LatentPass::begin(&device, layers, batch, model.latent_eps, twice)?;
@@ -128,6 +137,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             pass,
             stored,
             streams,
+            found,
             held: 0,
             fresh: false,
             n,
@@ -186,6 +196,21 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let (dev, out) = (&self.device, At::of(self.sc.buf(slot::OUT)));
         encode_mix(encoder, dev, states, score, out, (first, rows), gamma.1)?;
         self.norm_from(slot::OUT, gamma, rows)
+    }
+
+    /// What the n-gram table holds, added to the streams, if `il` is an
+    /// Engram layer.
+    fn engram(&mut self, il: usize) -> Result<(), MetalError> {
+        let (Some(e), Some(found)) = (&self.model.engram, &self.found) else {
+            return Ok(());
+        };
+        let (Some(streams), Some(sc)) = (&self.model.streams, &self.streams) else {
+            return Err(OTHER);
+        };
+        let shape = (self.n, streams.count(), self.model.n_embd);
+        let encoder = self.enc.span("mla_engram")?;
+        let rows = StreamsMetal::rows(sc);
+        e.encode(encoder, &self.device, il, found, rows, shape)
     }
 
     /// Stores the residual, which starts again from the next answer.
@@ -312,6 +337,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let post = layer.post.map(|[attn, _]| attn);
         self.guarded(|run| {
             let residual = run.model.residual.as_ref();
+            run.engram(il)?;
             run.read(Place::Block(il, 0), layer.attn_norm)?;
             if residual.is_some_and(|r| il.is_multiple_of(r.block)) {
                 run.store()?;

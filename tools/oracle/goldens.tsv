@@ -800,5 +800,7 @@ fixtures/decode_steps/hy_v4_flash_engram_f16.txt decode REF_KV_F16=1 REF_FLASH_A
 fixtures/decode_steps/hy_v4_flash_engram_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/hy_v4_flash_engram_tiny.gguf @APERIODIC
 fixtures/decode_steps/hy_v4_flash_engram_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_tiny.gguf @GRAPH
 fixtures/decode_steps/hy_v4_flash_engram_metal_long.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,6 REF_N_CTX=512 $F/hy_v4_flash_engram_tiny.gguf @APERIODIC
+fixtures/decode_steps/hy_v4_flash_engram_metal_wide.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_tiny.gguf 6 34 15 29 11 32 41 8 38 16 41 27 28 39 14 23 9 14 25 37
+fixtures/decode_steps/hy_v4_flash_engram_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_tiny.gguf 6 34 15 29 11 32 41 8 38 16 41 27 28 39 14 23 9 14 25 37
 fixtures/decode_steps/hy_v4_flash_engram_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_q8_tiny.gguf 17 39 11 24 9 32
 fixtures/decode_steps/hy_v4_flash_engram_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_q8_tiny.gguf 17 39 11 24 9 32

@@ -286,9 +286,12 @@ impl MlaDsaEngine {
             rows.extend_from_slice(&self.weights.tok_embd.dequant_row(t));
         }
         state.n_past += tokens.len();
+        // Once a batch, whichever path it takes: the tokens join the history.
+        let engram = self.weights.engram.as_ref();
+        let engram = engram.map(|e| (e, e.lookup(&mut state.recent, tokens)));
         #[cfg(feature = "metal")]
         if let Some(device) = &mut state.device {
-            let logits = super::metal::forward(self, device, &rows, want_logits);
+            let logits = super::metal::forward(self, device, &rows, engram.as_ref(), want_logits);
             return logits.unwrap_or_else(|why| {
                 state.failed = Some(StepFailed::Device(why));
                 Vec::new()
@@ -297,10 +300,9 @@ impl MlaDsaEngine {
         if let Some(streams) = &self.weights.streams {
             rows = streams.start(&rows, hp.n_embd);
         }
-        let engram = self.weights.engram.as_ref();
         let host = Host {
             engine: self,
-            engram: engram.map(|e| (e, e.lookup(&mut state.recent, tokens))),
+            engram,
             layers: &mut state.layers,
             tokens,
             start: start_pos,

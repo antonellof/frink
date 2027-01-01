@@ -319,13 +319,9 @@ what would serve a prefix cache or drafts has to restore them (`engram::History`
 Refused by name: an image, whose encoder Frink does not have; `kpool_select_tail` other than
 true, with which a token would not read itself; and what Hy4 refuses.
 
-On Metal every number of a file without Engram runs on the device, as in libllama. Engram is
-not in the device run yet (#1159): with `-ngl` the n-gram memory and the layers of such a file
-run on the host, and the products of quantized matrices on the GPU. The run says so. On the
-Q8_0 fixture that path gives libllama's tokens, and the median step is 5.9e-3 from its Metal
-answer. The worst step is 2.7e-2, over twice libllama's own spread (2.0e-2). The same path
-without Engram, over an f32 cache, is over its own too: 1.2e-2 for 1.1e-2. Which operation
-does it is not isolated; that it is the mix of CPU and Metal kernels is a guess (#1201).
+On Metal every number runs on the device, as in libllama. Of Engram the host hashes the tokens
+and reads the table's rows, and uploads them; the rest is in the batch's command buffer
+(`frink_metal::engram`).
 
 The chat template is the file's own, as for Hy4.
 
@@ -364,7 +360,6 @@ of quantized matrices go to the device; those of F32 and BF16 ones stay on the
 host. The run says so once on stderr, with the reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
-- Engram;
 - experts chosen by group;
 - a weight kind or an expert count without Metal kernels; a row wider than
   4096; a routed layer with other than one shared expert.

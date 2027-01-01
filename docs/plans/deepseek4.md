@@ -352,6 +352,15 @@ What `deepseek4` refuses, except equal head widths (libllama's loop is
   a pad token outside the map, arrays of the wrong length;
 - images: text only.
 
+### What a device run lacks
+
+`deepseek41` runs on the CPU only; `Deepseek4Engine::plan` refuses its graph. Missing on
+Metal, against `deepseek4`'s run: the compressors without overlap and those of ratio 1, rows
+shared between layers, the candidate runs, gates taken from the sublayer before, the experts'
+weights over `sum + 1e-20`, and the cut at the last layers. Engram's step is there for
+[Hy4 Flash](mla-dsa.md#hy4-flash) (`frink_metal::engram`) and needs V4.1's form: no bias, no
+norm of the rows or of the value, and one gate a stream.
+
 ### A real file
 
 Nobody has run one. By arithmetic from the released config (40 layers, 384

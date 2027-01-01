@@ -15,6 +15,7 @@
 pub(crate) mod load;
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use frink_core::ggml_f32::vec_sum;
 use frink_core::matmul::rms_scale;
@@ -133,9 +134,9 @@ pub struct History(Vec<usize>);
 /// What a batch's hashes found.
 pub struct Found {
     /// The table's rows, a site each.
-    rows: Vec<Vec<f32>>,
+    pub(crate) rows: Vec<Vec<f32>>,
     /// Token by token, whether it is without an id itself.
-    dead: Vec<bool>,
+    pub(crate) dead: Vec<bool>,
 }
 
 /// What a site adds to a stream.
@@ -157,15 +158,17 @@ pub enum Delta {
 /// `const bool dead = c == HY_V4_FLASH_ENGRAM_DEAD;` and
 /// `valid[i*n_cols + col] = dead ? 0.0f : 1.0f;`. The code is followed.
 pub struct Scaled {
+    /// Values of one row of the table.
+    pub width: usize,
     /// `engram_lookup_norm`, `[column][width]`: a weight for each channel of
     /// a normed row.
-    pub lookup_norm: Vec<Vec<f32>>,
+    pub lookup_norm: Arc<[f32]>,
     /// `engram_kv_b`, `[streams + 1, n_embd]`.
-    pub bias: Vec<f32>,
+    pub bias: Arc<[f32]>,
     /// `engram_pre_gamma`, `[n_embd]`.
-    pub gamma: Vec<f32>,
+    pub gamma: Arc<[f32]>,
     /// `engram_hc_scale`, `[streams, n_embd]`: added to the gate.
-    pub scale: Vec<f32>,
+    pub scale: Arc<[f32]>,
 }
 
 /// One Engram layer's weights.
@@ -174,7 +177,7 @@ pub struct Site {
     /// `engram_kv`: the rows to one key per stream, then one value.
     pub kv: WeightMatrix,
     /// `engram_gate`, `[streams, n_embd]`.
-    pub gate: Vec<f32>,
+    pub gate: Arc<[f32]>,
     pub delta: Delta,
 }
 
@@ -188,8 +191,8 @@ fn gate(dot: f32) -> f32 {
 impl Scaled {
     /// A token's rows of the table, normed.
     fn normed(&self, rows: &[f32], eps: f32) -> Vec<f32> {
-        let width = self.lookup_norm[0].len();
-        let rows = rows.chunks_exact(width).zip(&self.lookup_norm);
+        let weights = self.lookup_norm.chunks_exact(self.width);
+        let rows = rows.chunks_exact(self.width).zip(weights);
         rows.flat_map(|(row, weight)| {
             let scale = rms_scale(row, eps);
             row.iter().zip(weight).map(move |(x, w)| x * scale * w)
@@ -221,12 +224,12 @@ impl Site {
             match &self.delta {
                 Delta::Value => {}
                 Delta::Scaled(_) if dead => continue,
-                Delta::Scaled(s) => kv.iter_mut().zip(&s.bias).for_each(|(x, b)| *x += b),
+                Delta::Scaled(s) => kv.iter_mut().zip(&*s.bias).for_each(|(x, b)| *x += b),
             }
             let (keys, value) = kv.split_at_mut(all);
             if let Delta::Scaled(s) = &self.delta {
                 let scale = rms_scale(value, eps);
-                let by = value.iter_mut().zip(&s.gamma);
+                let by = value.iter_mut().zip(&*s.gamma);
                 by.for_each(|(v, gamma)| *v = *v * scale * gamma);
             }
             for (i, ((x, key), weight)) in streams
@@ -408,12 +411,13 @@ mod tests {
         let site = Site {
             layer: 0,
             kv: WeightMatrix::F32(frink_core::tensor::Tensor::new(kv, vec![4, 2])),
-            gate: vec![2.0, 1.0],
+            gate: vec![2.0, 1.0].into(),
             delta: Delta::Scaled(Box::new(Scaled {
-                lookup_norm: vec![vec![1.0, 2.0]],
-                bias: vec![0.0, 0.0, 3.0, 4.0],
-                gamma: vec![0.5, 2.0],
-                scale: vec![0.25, -1.0],
+                width: 2,
+                lookup_norm: vec![1.0, 2.0].into(),
+                bias: vec![0.0, 0.0, 3.0, 4.0].into(),
+                gamma: vec![0.5, 2.0].into(),
+                scale: vec![0.25, -1.0].into(),
             })),
         };
         let rms = |x: [f64; 2]| ((x[0] * x[0] + x[1] * x[1]) / 2.0).sqrt();

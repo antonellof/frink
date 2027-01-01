@@ -270,15 +270,19 @@ fn every_rule_of_engram_is_visible() {
             dead.for_each(|id| *id = pad);
         }),
         ("the rows' weights", |e| {
-            scaled(e, |s| s.lookup_norm.iter_mut().for_each(|w| w.fill(1.0)));
+            scaled(e, |s| same(&mut s.lookup_norm, 1.0));
         }),
-        ("the projection's bias", |e| scaled(e, |s| s.bias.fill(0.0))),
-        ("the value's weights", |e| scaled(e, |s| s.gamma.fill(1.0))),
+        ("the projection's bias", |e| {
+            scaled(e, |s| same(&mut s.bias, 0.0))
+        }),
+        ("the value's weights", |e| {
+            scaled(e, |s| same(&mut s.gamma, 1.0))
+        }),
         ("the channels' own gates", |e| {
-            scaled(e, |s| s.scale.fill(0.0))
+            scaled(e, |s| same(&mut s.scale, 0.0))
         }),
         ("the streams' gates", |e| {
-            e.sites.iter_mut().for_each(|s| s.gate.fill(0.0));
+            e.sites.iter_mut().for_each(|s| same(&mut s.gate, 0.0));
         }),
     ];
     let (name, tol, _) = FILES[2];

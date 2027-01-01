@@ -16,6 +16,21 @@
 
 pub mod capability;
 
+/// The gate of a residual stream by how well an n-gram's key matches it:
+/// the sigmoid of the match's signed root. `at_zero` is the sign of a match
+/// of exactly 0, which `qwen4exp.cpp` has as 0 and Engram as 1.
+#[cfg(feature = "metal")]
+macro_rules! signed_root_gate_msl {
+    () => {
+        r#"
+static inline float signed_root_gate(float s, float at_zero) {
+    const float sign = s > 0.0f ? 1.0f : s < 0.0f ? -1.0f : at_zero;
+    return 1.0f / (1.0f + exp(-(sign * sqrt(max(fabs(s), 1e-6f)))));
+}
+"#
+    };
+}
+
 #[cfg(feature = "metal")]
 pub mod gpu;
 
@@ -333,6 +348,9 @@ pub use dispatch::{
 mod copy_cols;
 #[cfg(feature = "metal")]
 pub mod elem;
+/// The n-gram memory of Hy4 Flash.
+#[cfg(feature = "metal")]
+pub mod engram;
 #[cfg(feature = "metal")]
 pub mod glu;
 #[cfg(feature = "metal")]

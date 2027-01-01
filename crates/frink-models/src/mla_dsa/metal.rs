@@ -16,6 +16,7 @@ use std::sync::Arc;
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
+use frink_metal::engram::{EngramMetal, EngramRows, EngramSite};
 use frink_metal::gpu::MetalError;
 use frink_metal::latent_attn::{
     GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, MetalYarn, PoolMetal, ProjectedMetal,
@@ -40,6 +41,7 @@ use super::HeadRope;
 use crate::config::RopeLayout;
 use crate::delta_attn::KdaPlan;
 use crate::device_plan::{glu, launch, unsupported, Refused, RoutedPlan};
+use crate::engram::{Delta, Engram, Found};
 use crate::loader::{pack_heads, HeadPlane};
 use crate::metal_launch::gemm;
 use crate::mla_yarn::PeScaling;
@@ -243,6 +245,28 @@ fn sites<S, const SCALES: usize>(
 }
 
 /// `ones`: [`DevicePlan::stream_ones`].
+fn engram(e: &Engram) -> Result<EngramMetal<'_>, Refused> {
+    let sites = e.sites.iter().map(|site| {
+        let Delta::Scaled(s) = &site.delta else {
+            return Err("DeepSeek-V4.1's Engram is not in the device run");
+        };
+        Ok(EngramSite {
+            layer: site.layer,
+            kv: gemm(&site.kv).ok_or("engram_kv's weights have no Metal kernel")?,
+            lookup_norm: &s.lookup_norm,
+            bias: &s.bias,
+            gate: &site.gate,
+            gamma: &s.gamma,
+            scale: &s.scale,
+        })
+    });
+    Ok(EngramMetal {
+        width: e.table.width,
+        eps: e.eps,
+        sites: sites.collect::<Result<_, _>>()?,
+    })
+}
+
 fn streams<'a>(s: &'a Streams, ones: &'a Arc<[f32]>) -> Result<StreamsMetal<'a>, Refused> {
     Ok(match s {
         Streams::Chart(c) => StreamsMetal::Chart(ChartMetal {
@@ -289,9 +313,6 @@ pub(super) struct DevicePlan {
 impl MlaDsaEngine {
     fn plan(&self) -> Result<&DevicePlan, Refused> {
         let built = self.device_plan.get_or_init(|| {
-            if self.weights.engram.is_some() {
-                return Err("Engram is not in the device run");
-            }
             let layers = self.weights.layers.iter().map(|l| {
                 let routed = l.ffn.routed().map(RoutedPlan::new).transpose()?;
                 let mixer = match &l.mixer {
@@ -361,6 +382,7 @@ impl MlaDsaEngine {
                 Some(s) => Some(streams(s, &plan.stream_ones)?),
                 None => None,
             },
+            engram: w.engram.as_ref().map(engram).transpose()?,
         })
     }
 
@@ -402,16 +424,22 @@ pub(super) fn new_device(engine: &MlaDsaEngine) -> Result<Option<MlaDsaDevice>, 
     Ok(Some(device))
 }
 
-/// One batch on the device, from its tokens' embedding rows.
+/// One batch on the device, from its tokens' embedding rows and what
+/// Engram's table holds for them.
 pub(super) fn forward(
     engine: &MlaDsaEngine,
     device: &mut MlaDsaDevice,
     rows: &[f32],
+    found: Option<&(&Engram, Found)>,
     want_logits: bool,
 ) -> Result<Vec<f32>, String> {
     let chosen = RoutedLog::new();
     let model = engine.describe(engine.plan()?, Some(&chosen))?;
-    let run = MlaDsaRun::begin(device, &model, rows, want_logits);
+    let found = found.map(|(_, found)| EngramRows {
+        rows: &found.rows,
+        dead: &found.dead,
+    });
+    let run = MlaDsaRun::begin(device, &model, rows, found, want_logits);
     let run = run.map_err(|e| e.to_string())?;
     let weights = &engine.weights;
     let on_device = OnDevice { weights, run };

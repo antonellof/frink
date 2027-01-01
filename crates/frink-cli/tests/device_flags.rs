@@ -159,28 +159,9 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         // and with 10 on Metal, and so does Frink.
         "hy_v4_full_tiny",
         "hy_v4_flash_tiny",
+        "hy_v4_flash_engram_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
-    }
-}
-
-/// The device run has no Engram: the host answers, the products of quantized
-/// matrices on the device, and says why. This file has none.
-///
-/// Sabotage: drop the refusal from `MlaDsaEngine::plan`.
-#[test]
-fn an_offload_with_engram_is_explained() {
-    let fixture = "hy_v4_flash_engram_tiny";
-    let said = |flags: &[&str]| {
-        let err = decode(fixture, flags).stderr;
-        let err = String::from_utf8_lossy(&err).into_owned();
-        err.matches("Engram is not in the device run").count()
-    };
-    let host = answers(fixture, &["-ngl", "0"]);
-    assert_eq!(said(&["-ngl", "0"]), 0);
-    if cfg!(feature = "metal") {
-        assert_eq!(answers(fixture, &["-ngl", "all"]), host);
-        assert_eq!(said(&["-ngl", "all"]), 1);
     }
 }
 
