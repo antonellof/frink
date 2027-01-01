@@ -6,6 +6,8 @@
 //! the in-context learning rate and the gate. The recurrence over a matrix a
 //! head is `frink_core::ggml_f32::wkv7`.
 
+use std::sync::Arc;
+
 use frink_core::gdn::l2_normalize;
 use frink_core::ggml_f32::{vec_sum, wkv7, WkvRows};
 use frink_core::matmul::layer_norm;
@@ -27,7 +29,7 @@ const GROUP_EPS: f32 = 64e-5;
 pub struct LowRank {
     pub down: WeightMatrix,
     pub up: WeightMatrix,
-    pub bias: Option<Vec<f32>>,
+    pub bias: Option<Arc<[f32]>>,
 }
 
 impl LowRank {
@@ -37,7 +39,7 @@ impl LowRank {
         let mut out = mul_mat(&self.up, &inner, n);
         if let Some(bias) = &self.bias {
             for row in out.chunks_exact_mut(bias.len()) {
-                row.iter_mut().zip(bias).for_each(|(v, b)| *v += b);
+                row.iter_mut().zip(&**bias).for_each(|(v, b)| *v += b);
             }
         }
         out
@@ -48,22 +50,22 @@ impl LowRank {
 pub struct TimeMix {
     /// `time_mix_lerp_fused`: a row each for the receptance, the decay, the
     /// key, the value, the learning rate and, where there is one, the gate.
-    lerp: Vec<f32>,
-    receptance: WeightMatrix,
-    key: WeightMatrix,
-    value: WeightMatrix,
-    decay: LowRank,
-    learning_rate: LowRank,
+    pub(super) lerp: Arc<[f32]>,
+    pub(super) receptance: WeightMatrix,
+    pub(super) key: WeightMatrix,
+    pub(super) value: WeightMatrix,
+    pub(super) decay: LowRank,
+    pub(super) learning_rate: LowRank,
     /// How much of the first layer's value a later one takes; `None` in the
     /// first.
-    first_value: Option<LowRank>,
-    gate: Option<LowRank>,
-    k_k: Vec<f32>,
-    k_a: Vec<f32>,
-    r_k: Vec<f32>,
+    pub(super) first_value: Option<LowRank>,
+    pub(super) gate: Option<LowRank>,
+    pub(super) k_k: Arc<[f32]>,
+    pub(super) k_a: Arc<[f32]>,
+    pub(super) r_k: Arc<[f32]>,
     /// `time_mix_ln`, the weight and the bias of a norm over each head.
-    group_norm: Option<(Vec<f32>, Vec<f32>)>,
-    output: WeightMatrix,
+    pub(super) group_norm: Option<[Arc<[f32]>; 2]>,
+    pub(super) output: WeightMatrix,
 }
 
 /// `(before - x) * lerp + x`.
@@ -90,7 +92,7 @@ fn low_rank(
         down: r.mat(&format!("time_mix_{letter}1"), &[d, rank])?,
         up: r.mat(&format!("time_mix_{letter}2"), &[rank, d])?,
         bias: match bias {
-            true => Some(r.vec(&format!("time_mix_{letter}0"), &[d])?),
+            true => Some(r.vec(&format!("time_mix_{letter}0"), &[d])?.into()),
             false => None,
         },
     })
@@ -136,15 +138,15 @@ impl TimeMix {
         };
         let normed = every_part || r.has("time_mix_ln");
         let group_norm = match normed {
-            true => Some((
-                r.vec("time_mix_ln", &[d])?,
-                r.named("time_mix_ln.bias", &[d])?,
-            )),
+            true => Some([
+                r.vec("time_mix_ln", &[d])?.into(),
+                r.named("time_mix_ln.bias", &[d])?.into(),
+            ]),
             false => None,
         };
         let square = |name: &str| r.mat(name, &[d, d]);
         Ok(Self {
-            lerp,
+            lerp: lerp.into(),
             receptance: square("time_mix_receptance")?,
             key: square("time_mix_key")?,
             value: square("time_mix_value")?,
@@ -155,9 +157,9 @@ impl TimeMix {
                 true => Some(low_rank(r, 'g', hp.gate, false, d)?),
                 false => None,
             },
-            k_k: r.vec("time_mix_k_k", &[d])?,
-            k_a: r.vec("time_mix_k_a", &[d])?,
-            r_k: r.vec("time_mix_r_k", &[d])?,
+            k_k: r.vec("time_mix_k_k", &[d])?.into(),
+            k_a: r.vec("time_mix_k_a", &[d])?.into(),
+            r_k: r.vec("time_mix_r_k", &[d])?.into(),
             group_norm,
             output: square("time_mix_output")?,
         })
@@ -249,7 +251,7 @@ impl TimeMix {
             b: &times_a,
         };
         wkv7(head_size, rows, state, &mut out);
-        if let Some((weight, bias)) = &self.group_norm {
+        if let Some([weight, bias]) = &self.group_norm {
             for row in out.chunks_exact_mut(d) {
                 let heads = row.chunks_exact_mut(head_size);
                 let params = weight
