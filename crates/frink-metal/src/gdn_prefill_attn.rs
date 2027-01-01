@@ -346,7 +346,6 @@ pub(crate) fn encode_attn_block(
         encode_value_anchor(encoder, mrs, device, anchor, &bufs, n_kv, hd, rows)?;
     }
     if w.extras.encodes_anything() {
-        let resident = crate::attn::resident_attn_extras(device, &w.extras)?;
         let encoder = enc.span("pf_attn_extras")?;
         crate::attn::encode_attn_extras_batch(
             encoder,

@@ -111,7 +111,8 @@ fn fill(seed: u64, n: usize, scale: f32) -> Vec<f32> {
 
 /// The tower: `qwen3vl_text_tiny`'s metadata and vocabulary
 /// (`qwen3vlmoe_text_tiny`'s for a routed one), at the shape above.
-fn write_fixture(moe: bool) -> PathBuf {
+fn write_fixture(layout: &Layout) -> PathBuf {
+    let moe = layout.moe;
     let arch = if moe { "qwen3vlmoe" } else { "qwen3vl" };
     let src = GgufFile::open(common::graph_fixture_path(&format!("{arch}_text"))).unwrap();
     let mut md: BTreeMap<String, GgufValue> = src
@@ -223,7 +224,9 @@ fn write_fixture(moe: bool) -> PathBuf {
         .collect();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{arch}_wide_q8-{}.gguf", std::process::id()));
+    // A file a test: each removes its own when it is done, and two of them
+    // have the same tower.
+    let path = dir.join(format!("{}-{}.gguf", layout.test, std::process::id()));
     let mut w = GgufWriter::create(std::fs::File::create(&path).unwrap(), &md, plan).unwrap();
     for (name, _, _, bytes) in &tensors {
         w.write_tensor(name, bytes).unwrap();
@@ -359,7 +362,7 @@ fn metal_image_rows_through_routed_layers_match_the_host() {
 }
 
 fn against_the_host(layout: &Layout) {
-    let path = write_fixture(layout.moe);
+    let path = write_fixture(layout);
     if std::env::var(CHILD).is_ok() {
         common::pin_backend(common::Backend::Cpu);
         let (rows, _) = decode(&load(&path), layout, 16);

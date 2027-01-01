@@ -43,6 +43,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- `frink parity --tokens` with an id outside the model's vocabulary names the id and the
+  vocabulary's size, as `frink` does. It panicked (#1231).
 - **With `FRINK_PAGED_KV_BLOCKS`, a second request that shared a prefix with an earlier one took
   its K and V rows and not its recurrent state** on Falcon-H1, Granite 4 hybrid, Qwen3.5 and the
   other models that have one. On a small Granite hybrid file it stopped the request with a

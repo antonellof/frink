@@ -18,7 +18,8 @@ mod common;
 
 use frink_core::cache::KvCache;
 use frink_models::config::test_dense_fixture;
-use frink_models::Decoder;
+use frink_models::speculative::Drafter;
+use frink_models::{Decoder, DraftModelSpeculator};
 
 const PROMPT: usize = 16;
 
@@ -167,5 +168,37 @@ fn a_cut_of_real_host_rows_lets_the_device_copy_go() {
     assert_eq!(
         d.forward_batch_last(&long, PROMPT, &mut kv),
         d.forward_batch_last(&long, PROMPT, &mut prefilled(0))
+    );
+}
+
+/// An autoregressive drafter whose rows are on the device drafts after a
+/// rejected block what a fresh one drafts from the same history (#1203).
+///
+/// The CLI and the server refuse such a drafter (`keeps_host_kv`). The host
+/// counts none of its rows, so it cuts to 0 and feeds the whole history
+/// again, which is slow. This holds that it is not also wrong.
+#[test]
+#[ignore = "needs an Apple Metal GPU"]
+fn a_drafter_on_the_device_drafts_after_a_rejection_as_a_fresh_one() {
+    let target = decoder().config;
+    let drafter = || DraftModelSpeculator::new(decoder(), &target, 4, 0.0).unwrap();
+    let mut history = prompt();
+    let mut used = drafter();
+    for round in 0..4 {
+        let block = used.propose(&history, &[], 4).unwrap();
+        assert_eq!(block.len(), 4);
+        assert!(!used.keeps_host_kv(), "its rows are on the host");
+        assert_eq!(used.synced_len(), history.len() + 4);
+        let fresh = drafter().propose(&history, &[], 4).unwrap();
+        assert_eq!(block, fresh, "round {round}");
+        // The target takes the first and then writes something else.
+        history.push(block[0]);
+        history.push((block[1] + 1) % 256);
+    }
+    // A history shorter than what the cache holds.
+    let short = &prompt()[..5];
+    assert_eq!(
+        used.propose(short, &[], 4).unwrap(),
+        drafter().propose(short, &[], 4).unwrap()
     );
 }

@@ -481,6 +481,7 @@ fn forced_logits(
     config.kv_types = types;
     config.flash_attn = flash_attn;
     let decoder = Decoder::from_gguf(path, config)?;
+    crate::run::check_vocab(prompt, decoder.config.vocab_size)?;
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
     let mut rows = vec![decoder.forward_batch_last(prompt, 0, &mut caches)];
     for (pos, &tok) in (prompt.len()..).zip(forced) {
@@ -500,6 +501,7 @@ fn engine_rows<E: Engine + ?Sized>(
     prompt: &[usize],
     forced: &[usize],
 ) -> anyhow::Result<Vec<Vec<f32>>> {
+    crate::run::check_vocab(prompt, engine.vocab_size())?;
     let mut state = engine.new_state();
     let mut rows = Vec::with_capacity(forced.len() + 1);
     let decoder_start = engine.encode_prompt(prompt, &mut state)?;

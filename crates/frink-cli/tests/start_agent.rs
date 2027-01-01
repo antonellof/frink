@@ -110,6 +110,8 @@ impl World {
         for switch in frink_models::offload::SWITCHES {
             command.env_remove(switch);
         }
+        // The caller's own: `frink` gives the agent none of its making.
+        command.env_remove("RAYON_NUM_THREADS");
         command
             .args(["start", "claude", "--port", &self.port.to_string()])
             .args(words)
@@ -279,6 +281,8 @@ fn a_session_has_its_own_server_and_the_agents_exit_code() {
         serde_json::from_str(&read(&session.file("settings"))).unwrap();
     assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "local");
 
+    // The whole environment, the caller's secrets with it: a failure names
+    // the variable and never prints this.
     let env = read(&session.file("env"));
     let base = format!("ANTHROPIC_BASE_URL=http://127.0.0.1:{}", world.port);
     for line in [
@@ -286,13 +290,28 @@ fn a_session_has_its_own_server_and_the_agents_exit_code() {
         "ANTHROPIC_MODEL=local",
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536",
     ] {
-        assert!(env.lines().any(|l| l == line), "{line} in {env}");
+        assert!(
+            env.lines().any(|l| l == line),
+            "the agent's environment has no {line}"
+        );
     }
+    let cloud: Vec<&str> = env
+        .lines()
+        .filter(|l| l.contains(CLOUD_KEY))
+        .filter_map(|l| l.split('=').next())
+        .collect();
     assert!(
-        !env.contains(CLOUD_KEY) && !env.contains("RAYON_NUM_THREADS"),
-        "{env}"
+        cloud.is_empty(),
+        "the agent was given the cloud key: {cloud:?}"
     );
-    assert!(env.contains("NO_PROXY=127.0.0.1,localhost"));
+    assert!(
+        !env.contains("RAYON_NUM_THREADS="),
+        "the agent was given RAYON_NUM_THREADS"
+    );
+    assert!(
+        env.contains("NO_PROXY=127.0.0.1,localhost"),
+        "the agent's NO_PROXY leaves out this machine"
+    );
 
     let config = PathBuf::from(args[1]);
     assert_eq!(

@@ -5,6 +5,7 @@ use super::*;
 use crate::config::glm_5_2;
 use frink_core::cache::PagedKvStore;
 use frink_core::cache::{KvCache, PagedKvCache, SharedPagedKv};
+use frink_core::weight_matrix::HostScope;
 use frink_moe::{route_top_k, run_expert, ExpertWeights};
 
 mod batch;
@@ -20,10 +21,18 @@ mod token;
 /// ulp, a feature changes the output). Without the pin a `--features
 /// metal` build routed them to the GPU, whose GEMM accumulates in its
 /// own order, and six failed under a name that said nothing about
-/// Metal. `pin_host_backend` holds for the whole process whatever ran
-/// first, so the test order cannot change it.
-fn host_decoder(config: ModelConfig, n_layers: usize, vocab_size: usize) -> Decoder {
-    frink_core::weight_matrix::pin_host_backend();
+/// Metal.
+///
+/// The guard holds the caller's thread and nobody else's, so a test
+/// beside this one keeps its device (#1203). It is asked for here, and
+/// not made here, because it has to outlive the computation. It cannot
+/// cross to another thread, so one that computes makes its own.
+fn host_decoder(
+    _host: &HostScope,
+    config: ModelConfig,
+    n_layers: usize,
+    vocab_size: usize,
+) -> Decoder {
     Decoder::new_random_small(config, n_layers, vocab_size)
 }
 

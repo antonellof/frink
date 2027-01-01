@@ -853,6 +853,8 @@ mod tests {
     /// all.
     #[test]
     fn prefix_cached_continuation_matches_from_scratch_decode_exactly() {
+        // It reads the K/V rows at the end, which Metal keeps to itself.
+        let _host = frink_core::weight_matrix::HostScope::new();
         use crate::config::glm_5_2;
         use crate::decoder::Decoder;
         use frink_core::cache::KvCache as RealKvCache;

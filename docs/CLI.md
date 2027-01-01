@@ -974,6 +974,7 @@ host.
 
 `--tokens 3,7,11` compares on those ids and skips the tokenizer half,
 for synthetic fixtures whose vocabularies libllama cannot load.
+An id outside the model's vocabulary is refused by name, as `frink` does.
 
 ### The oracle over every fixture
 

@@ -104,12 +104,13 @@ fn the_metal_qk_norm_length_rule_is_the_one_the_loader_derives_the_style_from() 
 /// three features on its own must make it say no.
 #[test]
 fn the_gpu_router_predicate_admits_only_routing_it_reproduces() {
+    let host = HostScope::new();
     // `tiny_test_config` is GLM-shaped and so gates with sigmoid;
     // the GPU router implements softmax, so start from the case the
     // predicate is supposed to ADMIT.
     let mut base = tiny_test_config();
     base.moe.gating = frink_moe::GatingFunction::Softmax;
-    let decoder = host_decoder(base.clone(), 2, 8);
+    let decoder = host_decoder(&host, base.clone(), 2, 8);
     let plain_layer = &decoder.layers[0];
     let n_experts = base.moe.n_experts;
     // Chosen so each feature really bites: the top two experts sit
@@ -146,7 +147,7 @@ fn the_gpu_router_predicate_admits_only_routing_it_reproduces() {
     assert!(agrees(plain_layer, &base));
 
     // A per-expert router bias.
-    let mut biased_decoder = host_decoder(base.clone(), 2, 8);
+    let mut biased_decoder = host_decoder(&host, base.clone(), 2, 8);
     biased_decoder.layers[0].moe.exp_probs_bias =
         Some((0..n_experts).map(|e| 0.9 - 0.4 * e as f32).collect());
     let biased_layer = &biased_decoder.layers[0];
@@ -167,7 +168,7 @@ fn the_gpu_router_predicate_admits_only_routing_it_reproduces() {
         !Decoder::gpu_router_matches_host_routing(plain_layer, &before),
         "an input-side routing weight must keep the layer off the GPU router's launches"
     );
-    let mut no_shared = host_decoder(base.clone(), 2, 8);
+    let mut no_shared = host_decoder(&host, base.clone(), 2, 8);
     no_shared.layers[0].moe.shared_experts.clear();
     let topk = |cfg| {
         Decoder::topk_launch_matches_host(&no_shared.layers[0].moe, cfg, frink_moe::GluAct::Swiglu)
