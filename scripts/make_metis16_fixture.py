@@ -88,7 +88,8 @@ before frink reads one: the first pair where
 
 From 0x7800 the F16 file had the embedding for its head and wrote one token
 over and over; frink had read none of its files. The cache is F16 and flash
-attention is on auto.
+attention is on auto. Those are 0x7903 with prompt 3 and, for Q8_0, 0x7900
+with prompt 2.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -107,7 +108,7 @@ SEED = {
     "": 0x742D,
     "--wide": 0x7522,
     "--q8": 0x770C,
-    "--gpu": 0x7900,
+    "--gpu": 0x7903,
     "--gpu-q8": 0x7900,
 }
 
