@@ -249,7 +249,7 @@ fn predict_by(coefs: &[f32], streams: &[f32]) -> Vec<f32> {
     let dot = mul_mat_dot(d, N_STREAMS, N_STREAMS);
     let mut out = streams.to_vec();
     for (e, channel) in (0..d).map(|e| (e, [0, 1, 2, 3].map(|s| streams[s * d + e]))) {
-        for (s, row) in coefs.chunks_exact(N_STREAMS).enumerate() {
+        for (s, row) in coefs.as_chunks::<N_STREAMS>().0.iter().enumerate() {
             out[s * d + e] += dot(&channel, row);
         }
     }
