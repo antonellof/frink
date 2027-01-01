@@ -21,9 +21,9 @@
 //! `load_arch_hparams` does not read (`llama-hparams.h:158,343-347`,
 //! `models.h:995-996`, `gemma3n.cpp:3-26`).
 //!
-//! The host only: the Metal stacks have no streams yet, so there each matrix
-//! product is a submission of its own. Images and audio (`gemma3nv`,
-//! `gemma3na`) are refused with their projector.
+//! On Metal the layers run on Gemma 4's fused stacks, which take the streams
+//! from [`Streams::on_metal`] and [`LayerStreams::on_metal`]. Images and audio
+//! (`gemma3nv`, `gemma3na`) are refused with their projector.
 
 use std::sync::Arc;
 
@@ -187,6 +187,52 @@ impl Streams {
             *v = *v * length / own;
         }
         x
+    }
+}
+
+#[cfg(feature = "metal")]
+const _: () = assert!(N_STREAMS == frink_metal::altup::STREAMS);
+
+#[cfg(feature = "metal")]
+impl Streams {
+    /// What the Metal stacks are told, or `None` for a file they do not take.
+    pub(crate) fn on_metal<'a, L>(
+        &'a self,
+        launch: impl Fn(&'a WeightMatrix) -> Option<L>,
+    ) -> Option<frink_metal::attn::AltupMetal<L>> {
+        let all = |m: &'a [WeightMatrix]| m.iter().map(&launch).collect::<Option<Vec<_>>>();
+        frink_metal::altup::sums_by_fours(self.enter[0].rows()).then_some(())?;
+        Some(frink_metal::attn::AltupMetal {
+            enter: all(&self.enter)?,
+            leave: all(&self.leave)?,
+        })
+    }
+}
+
+#[cfg(feature = "metal")]
+impl LayerStreams {
+    /// As [`Streams::on_metal`], for a layer whose gate is `ffn` wide.
+    pub(crate) fn on_metal<'a, L>(
+        &'a self,
+        ffn: usize,
+        launch: impl Fn(&'a WeightMatrix) -> Option<L>,
+    ) -> Option<frink_metal::attn::LayerAltupMetal<'a, L>> {
+        let coefs =
+            |m: &'a WeightMatrix| frink_metal::altup::Coefs::new(&m.f32_rows()?.data, m.rows());
+        if self.sparse.is_some() && !frink_metal::altup::sums_by_fours(ffn) {
+            return None;
+        }
+        Some(frink_metal::attn::LayerAltupMetal {
+            router: launch(&self.router)?,
+            router_norm: &self.router_norm,
+            predict: coefs(&self.predict)?,
+            correct: coefs(&self.correct)?,
+            correct_scale: &self.correct_scale,
+            laurel_l: launch(&self.laurel_l)?,
+            laurel_r: launch(&self.laurel_r)?,
+            laurel_norm: &self.laurel_norm,
+            sparse: self.sparse,
+        })
     }
 }
 

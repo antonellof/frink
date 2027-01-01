@@ -53,6 +53,7 @@
 //!
 //! `FRINK_CTK` selects KV dtype ([`MetalKvDtype`]); see [`is_implemented`].
 use crate::act_plane::{ActElem, ActPlane};
+pub use crate::altup::{AltupMetal, LayerAltupMetal};
 use crate::argmax::encode_argmax;
 pub use crate::decode_dense::{
     launch_decode_dense_stack, AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal,

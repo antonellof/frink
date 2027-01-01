@@ -1,6 +1,7 @@
 //! Dense layers over a prompt batch.
 
 use super::*;
+use crate::altup::{AltupGuard, Planes, Step};
 
 /// Per-layer `mul_mm_sg` launches for [`launch_prefill_dense_layer`] /
 /// [`launch_prefill_dense_stack`].
@@ -36,6 +37,8 @@ pub struct PrefillDenseLayerMetal<'a> {
     pub per_layer: Option<PerLayerGateMetal<'a, MulMmSgLaunch<'a>>>,
     /// Gemma-4's `layer_output_scale`.
     pub out_scale: Option<f32>,
+    /// Gemma 3n's streams; see [`DenseLayerMetal::streams`].
+    pub streams: Option<LayerAltupMetal<'a, MulMmSgLaunch<'a>>>,
 }
 
 /// FFN half of a fused-prefill-stack layer.
@@ -191,6 +194,7 @@ fn encode_prefill_dense_layer(
         &PleInputMetal<'_, MulMmSgLaunch<'_>>,
         &crate::ple::PleScratch,
     )>,
+    planes: Option<Planes<'_>>,
 ) -> Result<(), MetalError> {
     // One geometry for every lane: `check_lanes`.
     let kv = lanes[0].kv;
@@ -208,6 +212,22 @@ fn encode_prefill_dense_layer(
     let up_buf = &*scratch.up;
     let down_buf = &*scratch.down;
     let act_buf = &*scratch.act;
+    let streams = planes.zip(layer.streams.as_ref());
+    // What a step of the streams encodes with, wherever the encoder is now.
+    macro_rules! step {
+        () => {
+            &mut Step {
+                enc: encoder,
+                mrs,
+                device,
+                eps: rms_eps,
+            }
+        };
+    }
+    if let Some((p, l)) = streams {
+        spans.span(cmd_buf, encoder, "pf_streams_predict")?;
+        p.predict(step!(), l, h_buf, scratch.free())?;
+    }
 
     // attn_norm: h → the activation plane, as half where only the GEMM
     // reads it.
@@ -384,9 +404,15 @@ fn encode_prefill_dense_layer(
             )?;
             mrs.end_op(&[h_buf, o_buf], &[h_buf, x2_buf]);
         } else {
-            mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf]);
-            encode_vec_add(encoder, device, h_buf, o_buf, (batch * hidden_dim) as u32)?;
-            mrs.end_op(&[h_buf, o_buf], &[h_buf]);
+            if let Some((p, l)) = streams {
+                // The plane still holds the normed rows, in f32 (`twins`).
+                p.laurel(step!(), l, act_buf, gate_buf, down_buf)?;
+                p.join(step!(), h_buf, o_buf, down_buf)?;
+            } else {
+                mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf]);
+                encode_vec_add(encoder, device, h_buf, o_buf, (batch * hidden_dim) as u32)?;
+                mrs.end_op(&[h_buf, o_buf], &[h_buf]);
+            }
             if ffn_is_moe {
                 mrs.begin_op(encoder, &[h_buf], &[x2_buf]);
                 encode_rms_norm_batch(
@@ -424,6 +450,10 @@ fn encode_prefill_dense_layer(
             act.matmul(encoder, device, gate, gate_w, act_buf, gate_buf)?;
             act.matmul(encoder, device, up, up_w, act_buf, up_buf)?;
             mrs.end_op(&[act_buf], &[gate_buf, up_buf]);
+            if let Some((p, by)) = streams.and_then(|(p, l)| Some((p, l.sparse?))) {
+                spans.span(cmd_buf, encoder, "pf_streams_sparsify")?;
+                p.sparsify(step!(), by, gate_buf, gate.rows)?;
+            }
 
             // SwiGLU/GeGLU straight into the plane `down` reads.
             let ffn_elems = (batch * gate.rows) as u32;
@@ -493,6 +523,10 @@ fn encode_prefill_dense_layer(
     )?;
     mrs.end_op(&[h_buf, down_buf], &[h_buf]);
 
+    if let Some((p, l)) = streams {
+        spans.span(cmd_buf, encoder, "pf_streams_correct")?;
+        p.correct(step!(), l, h_buf, scratch.free())?;
+    }
     if let Some(gate) = layer.per_layer.as_ref() {
         let (p, sc) = ple.expect("a per-layer gate with no PLE plane");
         spans.span(cmd_buf, encoder, "pf_per_layer_gate")?;
@@ -508,6 +542,7 @@ fn encode_prefill_dense_layer(
                 act: up_buf,
                 out: down_buf,
                 half: Some(act),
+                streams: planes,
             },
             hidden_dim,
             batch,
@@ -536,6 +571,7 @@ pub(super) struct StackRun<'a> {
     pub(super) gelu_ffn: bool,
     pub(super) score: Score,
     pub(super) ple: Option<&'a PleInputMetal<'a, MulMmSgLaunch<'a>>>,
+    pub(super) streams: Option<&'a AltupMetal<MulMmSgLaunch<'a>>>,
 }
 
 impl StackRun<'_> {
@@ -572,6 +608,9 @@ impl StackRun<'_> {
             assert_eq!(p.model_proj.cols(), hidden_dim);
             p.check(batch, p.model_proj.rows);
         }
+        if let Some(ends) = self.streams {
+            crate::altup::check_ends(ends, hidden_dim);
+        }
         for layer in layers.iter() {
             let kv = &kvs[layer.kv.slot()];
             let (head_dim, n_kv_heads) = (kv.head_dim, kv.n_kv_heads);
@@ -584,6 +623,11 @@ impl StackRun<'_> {
             }
             if layer.per_layer.is_some() {
                 assert!(ple.is_some(), "a per-layer gate with no PLE plane");
+            }
+            assert_eq!(layer.streams.is_some(), self.streams.is_some());
+            if let Some(l) = &layer.streams {
+                assert!(layer.ffn.dense().is_some() && layer.post_attn_norm.is_some());
+                crate::altup::check_layer(l, hidden_dim, layer.ffn.ffn_rows());
             }
             assert_eq!(layer.o.rows, hidden_dim);
             assert_eq!(layer.ffn.hidden_out_rows(), hidden_dim);
@@ -607,6 +651,7 @@ impl StackRun<'_> {
                 l.ffn
                     .ffn_rows()
                     .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows))
+                    .max(l.streams.as_ref().map_or(0, crate::altup::wide))
             })
             .max()
             .unwrap();
@@ -626,13 +671,16 @@ impl StackRun<'_> {
 
     /// Whether every product the run's activation plane feeds is a GEMM that
     /// reads half once the batch is past the few-row kernels. A matrix too
-    /// narrow for the GEMM reads f32 a row at a time in any batch.
+    /// narrow for the GEMM reads f32 a row at a time in any batch. A layer
+    /// with streams adds the normed rows to what it makes of them (Laurel),
+    /// so its plane stays f32, and each product rounds for itself.
     fn twins(&self) -> bool {
         let one = |l: &MulMmSgLaunch<'_>| {
             l.cols() >= crate::few_row::GEMM_COLS_MIN
                 && crate::gpu::mul_mm_sg_f16_fn(l.fn_name).is_some()
         };
-        self.ple.is_none_or(|p| one(&p.model_proj))
+        self.streams.is_none()
+            && self.ple.is_none_or(|p| one(&p.model_proj))
             && self.layers.iter().all(|l| {
                 one(&l.q)
                     && one(&l.o)
@@ -718,6 +766,7 @@ impl StackRun<'_> {
         lanes: &[StackLane<'_>],
         positions: &ResidentPositions,
         ple_scratch: Option<&crate::ple::PleScratch>,
+        planes: Option<Planes<'_>>,
     ) -> Result<(), MetalError> {
         let hidden_dim = self.hidden_dim();
         for layer in self.layers {
@@ -765,6 +814,7 @@ impl StackRun<'_> {
                 self.gelu_ffn,
                 self.score,
                 self.ple.zip(ple_scratch),
+                planes,
             )?;
         }
         Ok(())
@@ -782,7 +832,8 @@ impl StackRun<'_> {
 /// process [`MetalGraph`].
 ///
 /// `outputs` names the rows the caller reads, and those come back. The
-/// layers past the last that writes K/V run on them alone.
+/// layers past the last that writes K/V run on them alone, unless the run has
+/// `streams`: `gemma3n.cpp` leaves rows out only after its last layer.
 ///
 /// Timing: `FRINK_METAL_MM_TIMING=1` logs setup/gpu/readback totals.
 #[allow(clippy::too_many_arguments)]
@@ -798,6 +849,7 @@ pub fn launch_prefill_dense_stack(
     gelu_ffn: bool,
     score: Score,
     ple: Option<&PleInputMetal<'_, MulMmSgLaunch<'_>>>,
+    streams: Option<&AltupMetal<MulMmSgLaunch<'_>>>,
     outputs: OutputRows,
 ) -> Result<Vec<f32>, MetalError> {
     let run = StackRun {
@@ -810,6 +862,7 @@ pub fn launch_prefill_dense_stack(
         gelu_ffn,
         score,
         ple,
+        streams,
     };
     let caps = run.check(lanes, &positions)?;
     let hidden_dim = run.hidden_dim();
@@ -836,7 +889,15 @@ pub fn launch_prefill_dense_stack(
     if let (Some(p), Some(sc)) = (ple, ple_scratch) {
         p.upload_tok(sc);
     }
-    let whole = outputs.whole_batch_layers(layers, lanes.len(), &positions);
+    let streams_guard = match streams {
+        Some(_) => Some(AltupGuard::borrow(device, hidden_dim, batch)?),
+        None => None,
+    };
+    let planes = (streams_guard.as_ref()).map(|g| g.planes(hidden_dim, batch));
+    let whole = match streams {
+        Some(_) => layers.len(),
+        None => outputs.whole_batch_layers(layers, lanes.len(), &positions),
+    };
     // The layers past `whole` run on the last row, at its own position.
     let last_row = match positions {
         RopePositions::Run(start) if outputs == OutputRows::Last && whole < layers.len() => {
@@ -856,7 +917,7 @@ pub fn launch_prefill_dense_stack(
     // One tracker for the whole stack: layer N+1's first dispatch only
     // barriers when it actually touches something layer N left dirty.
     let mut mrs = MemRanges::new();
-    let mut spans = crate::kernel_timing::SpanClock::begin(device, 24 * layers.len() + 3);
+    let mut spans = crate::kernel_timing::SpanClock::begin(device, 27 * layers.len() + 5);
     spans.span(&cmd_buf, &mut encoder, "(empty encoder)")?;
 
     if let (Some(p), Some(sc)) = (ple, ple_scratch) {
@@ -871,6 +932,16 @@ pub fn launch_prefill_dense_stack(
             batch,
             rms_eps,
         )?;
+    }
+    if let (Some(p), Some(ends)) = (planes, streams) {
+        spans.span(&cmd_buf, &mut encoder, "pf_streams_open")?;
+        let step = &mut Step {
+            enc: &encoder,
+            mrs: &mut mrs,
+            device,
+            eps: rms_eps,
+        };
+        p.open(step, ends, &scratch.h, scratch.free())?;
     }
     let (head, tail) = layers.split_at(whole);
     let on_the_batch = StackRun {
@@ -887,6 +958,7 @@ pub fn launch_prefill_dense_stack(
         lanes,
         &positions,
         ple_scratch,
+        planes,
     )?;
     if let Some(at) = &last_row {
         spans.span(&cmd_buf, &mut encoder, "pf_output_row")?;
@@ -912,7 +984,19 @@ pub fn launch_prefill_dense_stack(
             lanes,
             at,
             ple_scratch,
+            None,
         )?;
+    }
+    // Nobody reads the mean of a chunk with more of the prompt behind it.
+    if let (Some(p), Some(ends), true) = (planes, streams, outputs != OutputRows::None) {
+        spans.span(&cmd_buf, &mut encoder, "pf_streams_close")?;
+        let step = &mut Step {
+            enc: &encoder,
+            mrs: &mut mrs,
+            device,
+            eps: rms_eps,
+        };
+        p.close(step, ends, &scratch.h, scratch.free())?;
     }
 
     encoder.endEncoding();
@@ -923,7 +1007,7 @@ pub fn launch_prefill_dense_stack(
     for lane in lanes.iter_mut() {
         lane.advance();
     }
-    drop(ple_guard);
+    drop((ple_guard, streams_guard));
 
     let t_read = std::time::Instant::now();
     let mut out = match outputs {
@@ -984,6 +1068,7 @@ pub fn launch_prefill_dense_layer(
         rms_eps,
         gelu_ffn,
         score,
+        None,
         None,
         OutputRows::All,
     )

@@ -499,7 +499,7 @@ impl Gemma4Engine {
         if frink_core::weight_matrix::active_backend()
             == frink_core::kernel_registry::Backend::Metal
         {
-            return !self.has_streams() && self.metal_stacks_cover();
+            return self.metal_stacks_cover();
         }
         false
     }
@@ -711,10 +711,8 @@ impl Engine for Gemma4Engine {
         state: &mut Self::State,
     ) -> Vec<f32> {
         #[cfg(feature = "metal")]
-        if !self.has_streams() {
-            if let Some(logits) = self.forward_token_metal(token_id, pos, state) {
-                return logits;
-            }
+        if let Some(logits) = self.forward_token_metal(token_id, pos, state) {
+            return logits;
         }
         self.forward_token_host(token_id, pos, state)
     }
@@ -723,11 +721,7 @@ impl Engine for Gemma4Engine {
     /// everywhere else.
     fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
         #[cfg(feature = "metal")]
-        let (done, mut last) = if self.has_streams() {
-            (0, Vec::new())
-        } else {
-            self.prefill_metal(tokens, start_pos, state)
-        };
+        let (done, mut last) = self.prefill_metal(tokens, start_pos, state);
         #[cfg(not(feature = "metal"))]
         let (done, mut last) = (0usize, Vec::new());
         for (i, &tok) in tokens.iter().enumerate().skip(done) {

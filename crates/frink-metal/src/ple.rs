@@ -66,6 +66,8 @@ pub struct PleInputMetal<'a, L> {
 /// g  = gelu(gate · h) * pl[slot]
 /// h += rms_norm(proj · g) * post_norm
 /// ```
+///
+/// Gemma 3n adds to its other streams instead ([`crate::altup`]).
 pub struct PerLayerGateMetal<'a, L> {
     pub gate: L,
     pub proj: L,
@@ -408,6 +410,9 @@ pub(crate) struct GateScratch<'a> {
     pub(crate) out: &'a ProtocolObject<dyn MTLBuffer>,
     /// Room for `max(hidden, n_embd)` a row; prefill only.
     pub(crate) half: Option<ActPlane<'a>>,
+    /// The streams whose others than the first take the result, in place of
+    /// `h` (Gemma 3n).
+    pub(crate) streams: Option<crate::altup::Planes<'a>>,
 }
 
 impl<L> PerLayerGateMetal<'_, L> {
@@ -437,6 +442,9 @@ impl<L> PerLayerGateMetal<'_, L> {
             rms_eps,
         )?;
         mrs.end_op(&[s.out], &[s.out]);
+        if let Some(streams) = &s.streams {
+            return streams.add_to_rest(enc, mrs, device, s.out);
+        }
         mrs.begin_op(enc, &[s.h, s.out], &[s.h]);
         crate::elem::encode_vec_add(enc, device, s.h, s.out, (batch * hidden_dim) as u32)?;
         mrs.end_op(&[s.h, s.out], &[s.h]);
