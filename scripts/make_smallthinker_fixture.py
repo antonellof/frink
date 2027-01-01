@@ -74,7 +74,8 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_smallthinker_fixture.py OUT.gguf \\
-            [--no-window] [--swa-period N] [--declared-window W]
+            [--no-window] [--swa-period N] [--declared-window W] \\
+            [--wide] [--seed S]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -106,10 +107,18 @@ ROPE_BASE = 10000.0
 # on a six-token prompt with an 8-wide head.
 ROPE_BASE_SWA = 100.0
 RMS_EPS = 1e-5
+SEED = 0x5A11
 
 
-def main(out_path: str, no_window: bool, swa_period: int | None, declared_window: int) -> None:
-    rng = np.random.default_rng(0x5A11)
+def main(out_path: str,
+    no_window: bool,
+    swa_period: int | None,
+    declared_window: int,
+    wide: bool,
+    seed: int,
+) -> None:
+    n_embd, head_dim, n_ff_exp = (64, 32, 32) if wide else (N_EMBD, HEAD_DIM, N_FF_EXP)
+    rng = np.random.default_rng(seed)
     n_layer = N_LAYER_NO_WINDOW if no_window else N_LAYER
 
     def rnd(*shape: int) -> np.ndarray:
@@ -122,18 +131,18 @@ def main(out_path: str, no_window: bool, swa_period: int | None, declared_window
     w.add_name("frink-smallthinker-fixture")
     w.add_block_count(n_layer)
     w.add_context_length(CTX)
-    w.add_embedding_length(N_EMBD)
+    w.add_embedding_length(n_embd)
     # conversion/smallthinker.py:23-25 writes BOTH lengths from
     # `moe_ffn_hidden_size`; there is no dense FFN anywhere.
-    w.add_feed_forward_length(N_FF_EXP)
-    w.add_expert_feed_forward_length(N_FF_EXP)
+    w.add_feed_forward_length(n_ff_exp)
+    w.add_expert_feed_forward_length(n_ff_exp)
     w.add_head_count(N_HEAD)
     w.add_head_count_kv(N_HEAD_KV)
-    w.add_key_length(HEAD_DIM)
-    w.add_value_length(HEAD_DIM)
+    w.add_key_length(head_dim)
+    w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(RMS_EPS)
     w.add_rope_freq_base(ROPE_BASE)
-    w.add_rope_dimension_count(HEAD_DIM)
+    w.add_rope_dimension_count(head_dim)
     w.add_expert_count(N_EXPERT)
     w.add_expert_used_count(N_EXPERT_USED)
     if no_window:
@@ -162,43 +171,43 @@ def main(out_path: str, no_window: bool, swa_period: int | None, declared_window
     w.add_add_eos_token(False)
 
     # ne = [n_embd, n_vocab] -> numpy [n_vocab, n_embd]
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
+    w.add_tensor("token_embd.weight", rnd(N_VOCAB, n_embd))
 
-    n_embd_q = N_HEAD * HEAD_DIM
-    n_embd_kv = N_HEAD_KV * HEAD_DIM
+    n_embd_q = N_HEAD * head_dim
+    n_embd_kv = N_HEAD_KV * head_dim
 
     for il in range(n_layer):
         p = f"blk.{il}."
-        w.add_tensor(p + "attn_norm.weight", rnd(N_EMBD))
+        w.add_tensor(p + "attn_norm.weight", rnd(n_embd))
 
         # Drawn wider than the rest of the file so the softmax over a
         # six-token prompt is not near-uniform: a near-uniform attention
         # cannot see whether a layer rotated.
-        w.add_tensor(p + "attn_q.weight", rnd(n_embd_q, N_EMBD) * 4.0)
-        w.add_tensor(p + "attn_k.weight", rnd(n_embd_kv, N_EMBD) * 4.0)
-        w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD) * 4.0)
+        w.add_tensor(p + "attn_q.weight", rnd(n_embd_q, n_embd) * 4.0)
+        w.add_tensor(p + "attn_k.weight", rnd(n_embd_kv, n_embd) * 4.0)
+        w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, n_embd) * 4.0)
         # Wide, so the attention branch moves the residual by enough that
         # `inpL` and `ffn_norm(inpL + attn)` are not near-parallel: that
         # is what makes the two routing operands pick different experts.
-        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, n_embd_q) * 4.0)
+        w.add_tensor(p + "attn_output.weight", rnd(n_embd, n_embd_q) * 4.0)
 
-        w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD))
+        w.add_tensor(p + "ffn_norm.weight", rnd(n_embd))
 
         # smallthinker.cpp:61: `{n_embd, n_expert}`, REQUIRED. Wide, so
         # the sigmoid scores are spread and the top-2 is decisive.
-        w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD) * 4.0)
+        w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, n_embd) * 4.0)
         # gate/up: ne = [n_embd, n_ff_exp, n_expert]
-        w.add_tensor(p + "ffn_gate_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
-        w.add_tensor(p + "ffn_up_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
+        w.add_tensor(p + "ffn_gate_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd))
+        w.add_tensor(p + "ffn_up_exps.weight", rnd(N_EXPERT, n_ff_exp, n_embd))
         # down: ne = [n_ff_exp, n_embd, n_expert]. Drawn wider so the
         # FFN branch is a real share of the residual: at the file's
         # default scale the whole branch moved the logits by 6e-3, and a
         # sabotage of the activation has to clear the tolerance by
         # orders of magnitude, not by a factor.
-        w.add_tensor(p + "ffn_down_exps.weight", rnd(N_EXPERT, N_EMBD, N_FF_EXP) * 4.0)
+        w.add_tensor(p + "ffn_down_exps.weight", rnd(N_EXPERT, n_embd, n_ff_exp) * 4.0)
 
-    w.add_tensor("output_norm.weight", rnd(N_EMBD))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    w.add_tensor("output_norm.weight", rnd(n_embd))
+    w.add_tensor("output.weight", rnd(N_VOCAB, n_embd))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -218,5 +227,12 @@ if __name__ == "__main__":
         default=SWA_WINDOW_DECLARED,
         help="the value written to attention.sliding_window (llama.cpp ignores it)",
     )
+    ap.add_argument(
+        "--wide",
+        action="store_true",
+        help="heads of 32, for which ggml-metal has a flash attention kernel, and products "
+        "wide enough for its GEMM",
+    )
+    ap.add_argument("--seed", type=lambda v: int(v, 0), default=SEED)
     args = ap.parse_args()
-    main(args.out, args.no_window, args.swa_period, args.declared_window)
+    main(args.out, args.no_window, args.swa_period, args.declared_window, args.wide, args.seed)
