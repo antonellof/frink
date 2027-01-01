@@ -28,7 +28,7 @@ use crate::moe_ids::IdsBinding;
 use crate::rope::EncodedPositions;
 use crate::scratch_pool::Scratch;
 use crate::ssm_decode::{encode_mamba2_on, Mamba2Bufs, Mamba2Weights};
-use crate::streams::encode_reduce;
+use crate::streams::{encode_reduce, Steps};
 
 /// The run's own scratch, beside the blocks' (`gdn_prefill::slot`).
 mod own {
@@ -293,6 +293,7 @@ impl<'d> Batch<'d> {
             self.n,
             shape,
             0,
+            Steps::Fused,
         )?;
         crate::norm::encode_rms_norm_batch(
             encoder,

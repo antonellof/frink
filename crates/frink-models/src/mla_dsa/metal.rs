@@ -318,6 +318,7 @@ fn streams<'a>(s: &'a Streams, ones: &'a Arc<[f32]>) -> Result<StreamsMetal<'a>,
         }),
         Streams::Apart(a) => StreamsMetal::Apart(ApartMetal {
             count: a.dims.count,
+            fused: a.fused,
             eps: a.dims.eps,
             magnitude: a.dims.magnitude,
             rms_eps: a.rms_eps,

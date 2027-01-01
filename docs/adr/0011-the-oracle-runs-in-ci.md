@@ -70,6 +70,14 @@ changed under us.
   has other last bits than on a real one. With six experts that tie, libllama
   on that runner takes the CPU's order and not ggml-metal's. So a golden is
   neither made nor questioned by a libllama on that runner.
+- The same rule gives a limit to Frink's batch of 48 against its batches of 7
+  (`deepseek4_metal_f32_tiles.rs`, `xing4_0_metal_f32_tiles.rs`), prompt by
+  prompt: `tools/oracle/sevens_limits.py` runs libllama's Metal in sevens over
+  the file and 64 copies and writes twice the farthest move. Where one copy alone
+  turns a near tie, it is left out of that prompt's limit; where more do, the
+  limit keeps them and is weak, and the test names the prompt. These limits
+  replaced a flat one after Frink had missed it on two prompts (#1245), so the
+  rule was written before libllama's runs but not before Frink's.
 
 ## Consequences
 
