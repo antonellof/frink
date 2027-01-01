@@ -12,8 +12,13 @@ use std::ptr::NonNull;
 /// router that is never fused: gpt-oss's, which ranks its logits.
 pub(crate) fn argsort_ties(device: &Retained<ProtocolObject<dyn MTLDevice>>) -> TieOrder {
     TieOrder::MetalSort {
-        threads: device.maxThreadsPerThreadgroup().width,
+        threads: argsort_threads(device),
     }
+}
+
+/// The threads its argsort may have.
+pub(crate) fn argsort_threads(device: &ProtocolObject<dyn MTLDevice>) -> usize {
+    device.maxThreadsPerThreadgroup().width
 }
 
 /// Binds the order of `n` scores for a kernel that reads

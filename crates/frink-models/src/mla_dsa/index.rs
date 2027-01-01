@@ -21,6 +21,7 @@ use crate::models::deepseek4::compress::gated_sum;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::models::inkling2::graph::f32_mul_mat;
 use crate::pooled_index::{Choice, Own, PooledIndex};
+use frink_quant::tie_order::Columns;
 
 /// What makes one key of the positions of a block.
 pub struct BlockPool {
@@ -50,6 +51,15 @@ impl BlockPool {
         match self.projected {
             None => Own::Scored,
             Some(_) => Own::Read,
+        }
+    }
+
+    /// `glm5-next` counts the finished blocks, `hy_v4_flash`, whose pools
+    /// are projected, those its cache has room for.
+    pub(super) fn columns(&self) -> Columns {
+        match self.projected {
+            None => Columns::Pools,
+            Some(_) => Columns::CellPools,
         }
     }
 }
@@ -225,7 +235,13 @@ impl Indexer {
             _ => unreachable!("new_keys builds each indexer's own kind"),
         };
         let kept = self.kept;
-        let choice = Choice { block, kept, own };
+        let columns = self.pool.as_ref().map_or(Columns::Cells, |p| p.columns());
+        let choice = Choice {
+            block,
+            kept,
+            own,
+            columns,
+        };
         let width = self.heads * self.dim();
         let queries = choice.is_cut(start + n).then(|| {
             let scale = 1.0 / (width as f32).sqrt();
@@ -244,7 +260,7 @@ impl Indexer {
         });
         (0..n)
             .map(|i| {
-                choice.positions(keys, start + i + 1, || {
+                choice.positions(keys, start + i + 1, start + n, || {
                     let (q, w) = queries.as_ref().expect("scored whenever a choice is cut");
                     let heads = i * self.heads..(i + 1) * self.heads;
                     (&q[i * width..(i + 1) * width], &w[heads])

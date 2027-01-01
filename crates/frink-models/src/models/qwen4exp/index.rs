@@ -71,6 +71,7 @@ impl Indexer {
             block: self.block,
             kept: hp.index_blocks,
             own: Own::Scored,
+            columns: frink_quant::tie_order::Columns::Pools,
         };
         let raw = mul_mat(&self.wk, x, n);
         cache.push(self.block, &raw, dim, start, |members, first| {
@@ -92,7 +93,7 @@ impl Indexer {
         let weights = vec![1.0 / (dim as f32).sqrt(); hp.index_heads];
         (0..n)
             .map(|i| {
-                choice.positions(cache.keys(), start + i + 1, || {
+                choice.positions(cache.keys(), start + i + 1, start + n, || {
                     let q = queries.as_ref().expect("scored whenever a choice is cut");
                     (&q[i * width..(i + 1) * width], &weights)
                 })

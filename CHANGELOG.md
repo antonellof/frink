@@ -74,6 +74,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   groups; files of DeepSeek-V3.2 and GLM-Loop without a selection bias; and softmax routers
   with one: Ling 3, GLM-DSA, Hy3, Kimi K3, Kimi Linear, MiniCPM5 MoE, Muse Spark and Raon 1.
   No real file was checked for such equal scores.
+- **On Metal the blocks that Qwen4, GLM-5.3-Flash, Hy4 Flash and DeepSeek-V4.1 read, and so their
+  tokens, may change where two blocks score the same** (#1220). Up to 128 blocks ggml-metal sorts
+  them, and its sort does not keep the earlier of two equal ones, as Frink did; Frink now follows
+  it. More than 128 are ranked as before. No run has shown such a tie in a model.
 - gpt-oss on Metal ranks its router's logits, as llama.cpp does, and not their softmax, where
   two logits that differ can round to one number (#1193).
 - **Llama 4 and GroveMoE may pick other experts, on the CPU as on Metal**, where two router

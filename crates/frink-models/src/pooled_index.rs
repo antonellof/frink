@@ -10,6 +10,8 @@
 use frink_core::kv_store::{KvBuf, KvDtype};
 
 use crate::sparse_index;
+use frink_moe::RankedOn;
+use frink_quant::tie_order::Columns;
 
 /// One layer's index keys.
 pub(crate) struct PooledIndex {
@@ -83,6 +85,8 @@ pub(crate) struct Choice {
     pub block: usize,
     pub kept: usize,
     pub own: Own,
+    /// What ggml ranks for it.
+    pub columns: Columns,
 }
 
 impl Choice {
@@ -101,13 +105,14 @@ impl Choice {
     }
 
     /// The positions that token reads, ascending, by a key a finished
-    /// block. `query` gives its query
+    /// block, in a batch that ends at `held` positions. `query` gives its query
     /// heads and a weight a head ([`sparse_index::scores`]), and is asked
     /// only when the choice is cut.
     pub fn positions<'a>(
         self,
         keys: &KvBuf,
         seen: usize,
+        held: usize,
         query: impl FnOnce() -> (&'a [f32], &'a [f32]),
     ) -> Vec<usize> {
         if !self.is_cut(seen) {
@@ -116,7 +121,8 @@ impl Choice {
         let (q, weights) = query();
         let scored = self.scored(seen);
         let scores = sparse_index::scores(q, weights, keys, scored);
-        sparse_index::top(&scores, self.kept)
+        let columns = self.columns.count(held, self.block);
+        sparse_index::top(&scores, self.kept, columns, RankedOn::this_run())
             .into_iter()
             .flat_map(|b| b * self.block..(b + 1) * self.block)
             .chain(scored * self.block..seen)
@@ -144,7 +150,14 @@ mod tests {
         keys.extend_from_f32(&[1.0, 3.0, 0.5]);
         let read = |own, seen| {
             let (block, kept) = (2, 1);
-            Choice { block, kept, own }.positions(&keys, seen, || (&[1.0], &[1.0]))
+            let columns = Columns::Pools;
+            Choice {
+                block,
+                kept,
+                own,
+                columns,
+            }
+            .positions(&keys, seen, seen, || (&[1.0], &[1.0]))
         };
         assert_eq!(read(Own::Scored, 6), [2, 3]);
         assert_eq!(read(Own::Read, 6), [2, 3, 4, 5]);

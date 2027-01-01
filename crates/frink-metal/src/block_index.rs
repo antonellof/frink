@@ -6,17 +6,20 @@
 //! |---------------|------------------------------------------------------------|
 //! | `block_score` | `ggml_lightning_indexer` over the block keys               |
 //! | `block_top`   | `ggml_top_k` over each token's finished blocks             |
+//! | `block_top_sorted` | the same up to 128 columns, which ggml-metal sorts   |
 //! | `block_take`  | `ggml_get_rows`: rows kept or dropped, `crop_before_nextn` |
 
 use crate::bind::{bind, elementwise, f, size, u, At, Dev, Enc};
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
 use crate::row_store::RowStore;
+use crate::score_order::{argsort_threads, bind_ties};
+use frink_quant::tie_order::{Columns, TieOrder};
 use objc2_metal::MTLComputeCommandEncoder;
 
-const BLOCK_INDEX_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
+const BLOCK_INDEX_SRC: &str = concat!(
+    crate::score_order::score_key_msl!(),
+    r#"
 
 // Each token's score of each of its first `(seen + t) / block` blocks: the sum over
 // the heads of `max(q . k, 0)` times the head's weight, one for all of them
@@ -149,6 +152,41 @@ kernel void block_top(
     }
 }
 
+// `block_top` where ggml-metal sorts the row, which settles what a tie at
+// the cut keeps: `moe_sorted_top` by `sorted` at once. The blocks a token
+// does not see are masked there, which changes nothing in the sort
+// (`frink_quant::tie_order::Columns`). One simdgroup a threadgroup.
+kernel void block_top_sorted(
+    device const uint* scores [[buffer(0)]],
+    device uint* ids [[buffer(1)]],
+    constant uint& stride [[buffer(2)]],
+    constant uint& seen [[buffer(3)]],
+    constant uint& block [[buffer(4)]],
+    constant uint& kept [[buffer(5)]],
+    constant uint& lists [[buffer(6)]],
+    constant uint& sorted [[buffer(7)]],
+    threadgroup float* row [[threadgroup(0)]],
+    threadgroup uint* order [[threadgroup(1)]],
+    uint t [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint finished = (seen + t / lists) / block;
+    if (finished <= kept) return;
+    device const uint* s = scores + (size_t)t * stride;
+    device uint* out = ids + (size_t)t * kept;
+    threadgroup uint* bits = (threadgroup uint*)row;
+    for (uint b = lane; b < finished; b += 32u) bits[b] = s[b];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    moe_sorted_top(row, order, finished, kept, sorted, lane, (device int*)out);
+    if (lane != 0u) return;
+    uint in[4] = {0u, 0u, 0u, 0u};
+    for (uint i = 0u; i < kept; ++i) in[out[i] / 32u] |= 1u << (out[i] % 32u);
+    uint at = 0u;
+    for (uint b = 0u; b < finished; ++b) {
+        if ((in[b / 32u] >> (b % 32u) & 1u) != 0u) out[at++] = b;
+    }
+}
+
 // `to[i] = from[i]`, the two ranges apart, whatever the 4 bytes are.
 kernel void block_take(
     const device uint* from [[buffer(0)]],
@@ -158,10 +196,14 @@ kernel void block_take(
 ) {
     if (i < n) to[i] = from[i];
 }
-"#;
+"#
+);
 
 /// Threads of `block_top`: its arrays hold one entry each.
 const TOP_THREADS: usize = 256;
+
+/// What `block_top_sorted` has room to mark as kept.
+const SORTED_COLUMNS: usize = 128;
 
 fn pipe(enc: &Enc, dev: &Dev, name: &'static str) -> Result<(), MetalError> {
     let p = ensure_pipeline(dev, BLOCK_INDEX_SRC, name)?;
@@ -258,7 +300,7 @@ pub(crate) fn score_stride(finished: usize) -> usize {
 }
 
 /// [`encode_select_weighted`] with every head's score weighed
-/// `1 / sqrt(dim)`, Qwen4's.
+/// `1 / sqrt(dim)` and its blocks counted as [`Columns::Pools`], Qwen4's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_select(
     enc: &Enc,
@@ -274,7 +316,19 @@ pub(crate) fn encode_select(
 ) -> Result<(), MetalError> {
     let one = HeadWeights::One(1.0 / (ix.dim as f32).sqrt());
     let keys = BlockKeys::Half(keys);
-    encode_select_weighted(enc, dev, q, keys, scores, ids, stride, n, start, ix, one)
+    encode_select_weighted(
+        enc,
+        dev,
+        q,
+        keys,
+        scores,
+        ids,
+        stride,
+        n,
+        start,
+        (ix, Columns::Pools),
+        one,
+    )
 }
 
 /// `block_score` and `block_top` for the `n` tokens from position `start` on:
@@ -290,7 +344,7 @@ pub(crate) fn encode_select_weighted(
     stride: usize,
     n: usize,
     start: usize,
-    ix: Blocks,
+    (ix, columns): (Blocks, Columns),
     weights: HeadWeights<'_>,
 ) -> Result<(), MetalError> {
     let scored = ix.scored(start + n);
@@ -321,11 +375,15 @@ pub(crate) fn encode_select_weighted(
         ],
     );
     dispatch_counted(enc, size(scored.div_ceil(64), n), size(64, 1));
-    encode_top(enc, dev, [scores, ids], stride, (n, start), (ix, 1))
+    let columns = columns.count(start + n, ix.block);
+    let ties = TieOrder::of_metal_top_k(columns, argsort_threads(dev));
+    let (at, rule) = ((n, start), (ix, 1));
+    encode_top(enc, dev, [scores, ids], stride, at, rule, ties)
 }
 
 /// `block_top` alone, over scores that are there: `ids` gets
-/// `[n][lists][kept]` of `scores`, `[n][lists][stride]`.
+/// `[n][lists][kept]` of `scores`, `[n][lists][stride]`, of equal ones what `ties`
+/// has first.
 pub(crate) fn encode_top(
     enc: &Enc,
     dev: &Dev,
@@ -333,12 +391,33 @@ pub(crate) fn encode_top(
     stride: usize,
     (n, start): (usize, usize),
     (ix, lists): (Blocks, usize),
+    ties: TieOrder,
 ) -> Result<(), MetalError> {
     let seen = ix.own.of(start + 1, ix.block);
-    pipe(enc, dev, "block_top")?;
     let consts = [stride, seen, ix.block, ix.kept, lists].map(u);
-    bind(enc, &bufs, &consts);
-    dispatch_counted(enc, size(n * lists, 1), size(TOP_THREADS, 1));
+    let threads = match ties {
+        TieOrder::LowestIndex => {
+            pipe(enc, dev, "block_top")?;
+            bind(enc, &bufs, &consts);
+            TOP_THREADS
+        }
+        TieOrder::MetalSort { .. } => {
+            let scored = ix.scored(start + n);
+            if scored > SORTED_COLUMNS {
+                return Err(MetalError::Unsupported("a sort of more blocks than ggml's"));
+            }
+            pipe(enc, dev, "block_top_sorted")?;
+            bind(enc, &bufs, &consts);
+            bind_ties(enc, ties, scored, 7)?;
+            // SAFETY: a float for each block the last token scores, and no
+            // token of the batch scores more.
+            unsafe {
+                enc.setThreadgroupMemoryLength_atIndex((scored * 4).next_multiple_of(16), 0);
+            }
+            32
+        }
+    };
+    dispatch_counted(enc, size(n * lists, 1), size(threads, 1));
     Ok(())
 }
 
@@ -400,7 +479,8 @@ mod tests {
                     None => BlockKeys::Half(k),
                     Some(_) => BlockKeys::F32(k),
                 };
-                encode_select_weighted(enc, dev, q, k, s, i, 2, 1, 1, ix, w).unwrap();
+                encode_select_weighted(enc, dev, q, k, s, i, 2, 1, 1, (ix, Columns::Cells), w)
+                    .unwrap();
                 got = vec![scores];
             });
             let want = dim as f32 * each;
