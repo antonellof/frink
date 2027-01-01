@@ -141,7 +141,7 @@ fn the_second_value_is_the_token_befores() {
     let (raw, state) = (noise(n * N_KV * HD, 6, 1.0), noise(HD, 7, 1.0));
     let mut want = Vec::new();
     let mut before = &state[..];
-    for v in raw.chunks_exact(N_KV * HD) {
+    for v in raw.as_chunks::<{ N_KV * HD }>().0 {
         want.extend_from_slice(&v[..HD]);
         want.extend_from_slice(before);
         before = &v[HD..];
@@ -349,7 +349,9 @@ fn the_best_expert_weighs_its_probability() {
     let mut logits = noise(n * (experts + 1), 16, 4.0);
     // Every other token ranks five equal logits.
     for row in logits.chunks_exact_mut(experts + 1).step_by(2) {
-        [3, 11, 17, 30, 38].map(|e| row[e] = 6.0);
+        for e in [3, 11, 17, 30, 38] {
+            row[e] = 6.0;
+        }
     }
     // And every third has a good class after the experts.
     for row in logits.chunks_exact_mut(experts + 1).step_by(3) {
@@ -357,7 +359,9 @@ fn the_best_expert_weighs_its_probability() {
     }
     // One bias for the five, which are so still equal.
     let mut bias = noise(experts + 1, 17, 0.2);
-    [3, 11, 17, 30, 38].map(|e| bias[e] = 0.1);
+    for e in [3, 11, 17, 30, 38] {
+        bias[e] = 0.1;
+    }
     let (ids, weights, ran) = pick(&logits, &bias);
     let ties = crate::score_order::argsort_ties(&shared_metal().unwrap().device);
     let (mut skipped, mut moved) = (0, 0);

@@ -280,7 +280,7 @@ fn the_devices_choices_reach_an_onlooker() {
     assert!(chosen > 0 && chosen < 3 * 50, "{chosen}: some tokens skip");
     eprintln!(
         "from the host: {:e}",
-        worst_rows(&[row.clone()], &[host_row])
+        worst_rows(std::slice::from_ref(&row), &[host_row])
     );
     let (_, partial, unwatched) = run(&load("zaya1_gpu"), false);
     assert!(partial, "nobody watched");
