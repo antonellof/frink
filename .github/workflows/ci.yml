@@ -256,8 +256,9 @@ jobs:
       # `metal_image_stack` above hold the library's multi-image runs).
       - run: cargo test --no-fail-fast -p frink-cli --features metal --test image_cli --test device_flags --test layer_divergence
         if: ${{ !cancelled() }}
-      # `frink parity` attends on the GPU, as `run -ngl 99` does (#1163).
-      - run: cargo test --no-fail-fast -p frink-cli --features metal --test parity_metal_attention -- --ignored
+      # `frink parity` attends on the GPU, as `run -ngl 99` does (#1163). A Gemma 4
+      # there is not drafted for (#1192).
+      - run: cargo test --no-fail-fast -p frink-cli --features metal --test parity_metal_attention --test engine_drafts -- --ignored
         if: ${{ !cancelled() }}
       - run: cargo test --no-fail-fast -p frink-server --features metal media::tests::served -- --ignored
         if: ${{ !cancelled() }}

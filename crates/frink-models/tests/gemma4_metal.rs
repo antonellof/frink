@@ -145,12 +145,13 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// One command buffer and one wait a batch, a prompt past one ubatch being
-/// two: whatever its matrices are stored as, a file's prompt is batched.
+/// One command buffer and one wait a ubatch, whatever the file's matrices are
+/// stored as: a prompt is a batch. A quantized output head is one more, for
+/// the last row.
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_is_one_submission_a_ubatch() {
-    for file in ["gemma4_wide", "gemma4_q8", "gemma4"] {
+    for (file, head) in [("gemma4_wide", 0), ("gemma4_q8", 1), ("gemma4", 0)] {
         let engine = load(file);
         let prompt = common::engine_golden::aperiodic_prompt_of(600);
         let waits = |rows: usize| {
@@ -161,6 +162,6 @@ fn a_prompt_is_one_submission_a_ubatch() {
                 metal_waits_on_this_thread() - before
             })
         };
-        assert_eq!([waits(40), waits(600)], [1, 2], "{file}");
+        assert_eq!([waits(40), waits(600)], [1 + head, 2 + head], "{file}");
     }
 }
