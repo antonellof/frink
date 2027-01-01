@@ -20,6 +20,8 @@ pub mod glm5_next;
 #[cfg(feature = "metal")]
 pub mod index_choice;
 pub mod iq_encode;
+#[cfg(feature = "metal")]
+pub mod metal_cases;
 pub mod mla;
 pub mod mla_dsa;
 pub mod mmproj;

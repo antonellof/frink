@@ -15,8 +15,8 @@
 
 mod common;
 
-use common::engine_golden::{cut, greedy_of, median_row, read_golden, worst_rows, STEPS};
-use common::{argmax, pin_backend, worst_vs, Backend};
+use common::metal_cases::{hold_to_libllamas_metal, whole_and_40_by_20, MetalCase};
+use common::{pin_backend, Backend};
 use frink_core::attention::FlashAttn;
 use frink_core::kv_store::KvDtype;
 use frink_metal::metal_waits_on_this_thread;
@@ -39,79 +39,71 @@ fn load(name: &str) -> MlaDsaEngine {
 /// `engine_golden::metal_limit` gives GitHub's virtual Mac too. A prompt fed a
 /// token at a time can be within them; [`a_batch_is_one_submission`] catches
 /// that.
-struct Case {
-    file: &'static str,
-    tokens: usize,
-    prompt_row: [f32; 2],
-    worst_row: [f32; 2],
-    median_row: [f32; 2],
-}
-
-const CASES: [Case; 10] = [
-    Case {
+const CASES: [MetalCase; 10] = [
+    MetalCase {
         file: "minimax_m3_wide",
         tokens: 12,
         prompt_row: [2.4e-3, 2.4e-3],
         worst_row: [6.3e-3, 6.3e-3],
         median_row: [3.3e-3, 3.3e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide",
         tokens: 20,
         prompt_row: [2.1e-2, 9.7e-3],
         worst_row: [2.1e-2, 9.7e-3],
         median_row: [7.0e-3, 4.2e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide",
         tokens: 40,
         prompt_row: [1.9e-2, 2.8e-2],
         worst_row: [1.9e-2, 2.8e-2],
         median_row: [7.4e-3, 7.5e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide",
         tokens: 230,
         prompt_row: [2.7e-2, 3.7e-2],
         worst_row: [2.7e-2, 3.7e-2],
         median_row: [9.4e-3, 1.0e-2],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide",
         tokens: 600,
         prompt_row: [2.6e-2, 3.2e-2],
         worst_row: [2.7e-2, 3.2e-2],
         median_row: [9.0e-3, 9.5e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide_q8",
         tokens: 12,
         prompt_row: [9.2e-3, 9.2e-3],
         worst_row: [9.2e-3, 9.2e-3],
         median_row: [1.8e-3, 1.8e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide_q8",
         tokens: 20,
         prompt_row: [1.2e-2, 1.8e-2],
         worst_row: [1.2e-2, 2.3e-2],
         median_row: [4.0e-3, 7.3e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide_q8",
         tokens: 40,
         prompt_row: [1.5e-2, 3.1e-2],
         worst_row: [1.5e-2, 3.1e-2],
         median_row: [4.4e-3, 8.5e-3],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide_q8",
         tokens: 230,
         prompt_row: [1.9e-2, 3.1e-2],
         worst_row: [1.9e-2, 3.1e-2],
         median_row: [6.1e-3, 1.1e-2],
     },
-    Case {
+    MetalCase {
         file: "minimax_m3_wide_q8",
         tokens: 600,
         prompt_row: [2.0e-2, 2.5e-2],
@@ -126,39 +118,7 @@ const CASES: [Case; 10] = [
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    let simd = usize::from(!frink_metal::gemm_on_tensor_units());
-    let mut wrong = Vec::new();
-    for case in &CASES {
-        let engine = load(case.file);
-        let name = format!("{}_metal_{}{}", case.file, case.tokens, ["", "_simd"][simd]);
-        let g = read_golden(&name);
-        assert_eq!(g.prompt.len(), case.tokens, "{name}");
-        let limits = [case.prompt_row, case.worst_row, case.median_row].map(|l| l[simd]);
-        let batches: &[usize] = if case.tokens == 40 {
-            &[40, 20]
-        } else {
-            &[case.tokens]
-        };
-        for &rows in batches {
-            let got = greedy_of(&name, &engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
-            let far = [
-                worst_vs(&got[0], &g.logits[0]),
-                worst_rows(&got, &g.logits),
-                median_row(&got, &g.logits, &name),
-            ];
-            let tokens: Vec<usize> = got.iter().map(|r| argmax(r)).collect();
-            let shown = [far, limits].map(|f| f.map(|x| format!("{x:.1e}")).join(" "));
-            let line = format!(
-                "{name} by {rows}: prompt, worst, median row {}",
-                shown.join(" of ")
-            );
-            eprintln!("{line}, tokens {}", tokens == g.tokens);
-            if tokens != g.tokens || far.iter().zip(limits).any(|(f, l)| f.is_nan() || *f >= l) {
-                wrong.push(line);
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    hold_to_libllamas_metal(&CASES, load, |spread| spread, whole_and_40_by_20);
 }
 
 /// An engine set up otherwise than the device runs it is the host's, by name:
