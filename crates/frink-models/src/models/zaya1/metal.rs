@@ -226,7 +226,7 @@ mod tests {
         fn last(e: &mut Zaya1Engine) -> &mut super::super::Zaya1Layer {
             e.weights.layers.last_mut().expect("a layer")
         }
-        let edits: [(&str, Edit); 6] = [
+        let edits: [(&str, Edit); 7] = [
             ("", |_| ()),
             ("not f16", |e| e.kv_dtype = KvDtype::Q8_0),
             ("selection bias", |e| {
@@ -243,7 +243,11 @@ mod tests {
             ("attention's shape", |e| {
                 last(e).attn.temperature = vec![1.0; 3].into()
             }),
-            ("router's shape", |e| last(e).moe.norm = vec![1.0; 3].into()),
+            // A router is as wide as its norm.
+            ("several shapes", |e| last(e).moe.norm = vec![1.0; 3].into()),
+            ("router's shape", |e| {
+                last(e).moe.fc1.b = vec![1.0; 3].into()
+            }),
         ];
         for file in ["zaya1_gpu_tiny", "zaya1_gpu_q8_tiny"] {
             for (why, edit) in edits {
