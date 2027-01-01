@@ -19,20 +19,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
-### Added
-
-- Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
-  residual streams. Held to libllama on synthetic files; no real checkpoint has been run.
-  Drafting with the MTP block of its own file is not there yet (#1159).
-- Hy4 (`hy_v4`) runs, on the CPU and whole on Metal: latent attention with an indexer and
-  attention sinks, on residual streams that never mix. Held to libllama on synthetic files;
-  no real checkpoint has been run (#1159).
-- Hy4 Flash (`hy_v4_flash`) runs, on the CPU and whole on Metal: Hy4 with layers that read a
-  sliding window beside layers that choose blocks of positions. Held to libllama on synthetic
-  files; no real checkpoint has been run. Images are refused by name (#1159).
-- Hy4 Flash files with the Engram n-gram memory run, on the CPU and whole on Metal. The table
-  stays on disk and is read row by row, as DeepSeek-V4.1's is (#1159).
-
 ### Fixed
 
 - **A Gemma 4 file with F32, F16 or BF16 matrices runs its prompt on Metal in batches of up
@@ -55,6 +41,25 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   lengths and larger at others, so this is not what separates the two there. Other GPUs are
   as they were. A step that halved the size of the activations is gone on an M5; what that
   does to its speed has not been measured.
+
+## [0.97.0] - 2027-01-01
+
+### Added
+
+- Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
+  residual streams. Held to libllama on synthetic files; no real checkpoint has been run.
+  Drafting with the MTP block of its own file is not there yet (#1159).
+- Hy4 (`hy_v4`) runs, on the CPU and whole on Metal: latent attention with an indexer and
+  attention sinks, on residual streams that never mix. Held to libllama on synthetic files;
+  no real checkpoint has been run (#1159).
+- Hy4 Flash (`hy_v4_flash`) runs, on the CPU and whole on Metal: Hy4 with layers that read a
+  sliding window beside layers that choose blocks of positions. Held to libllama on synthetic
+  files; no real checkpoint has been run. Images are refused by name (#1159).
+- Hy4 Flash files with the Engram n-gram memory run, on the CPU and whole on Metal. The table
+  stays on disk and is read row by row, as DeepSeek-V4.1's is (#1159).
+
+### Fixed
+
 - A model whose numbers leave their range (a NaN or +infinity among its scores, or none
   finite) ends the request with an error that names the position, the token and the backend
   (#1205). `frink run` printed text drawn from such scores and exited with 0, and the

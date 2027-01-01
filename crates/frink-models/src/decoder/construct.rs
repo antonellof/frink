@@ -126,6 +126,11 @@ impl Decoder {
                 for block in data[token * row..][..row].as_chunks_mut::<34>().0 {
                     block[..2].copy_from_slice(&0x7e00u16.to_le_bytes());
                 }
+                // The Metal weight cache tells a table from another that had
+                // its address by sampled words, the first among them, and
+                // can miss one row. Without this a clean table allocated
+                // here later is served the poisoned upload.
+                data[2] ^= 1;
             }
             _ => panic!("not an embedding `new_random_small` makes"),
         }
