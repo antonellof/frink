@@ -168,8 +168,9 @@ fn the_paged_path_scales_embeddings_and_softcaps_logits_like_the_contiguous_one(
 /// `blocks_needed_for` exists for and the one a `n / block_size`
 /// reservation would get wrong.
 fn paged_prefill_matches_contiguous(config: ModelConfig) {
+    let host = HostScope::new();
     let n_layers = 2;
-    let mut decoder = host_decoder(config, n_layers, 10);
+    let mut decoder = host_decoder(&host, config, n_layers, 10);
     // Evicting, whatever the shell says: the paged prefill gathers into a
     // contiguous scratch copy and scatters it back by offset, so a
     // windowed arm here is what proves the scratch never evicts (#61).
@@ -289,9 +290,10 @@ fn paged_prefill_is_bit_identical_across_every_arm() {
 /// land in another's blocks shows up here and nowhere else.
 #[test]
 fn concurrent_decodes_against_one_shared_store_match_running_them_alone() {
+    let host = HostScope::new();
     use std::sync::Arc;
 
-    let decoder = Arc::new(host_decoder(tiny_test_config(), 2, 10));
+    let decoder = Arc::new(host_decoder(&host, tiny_test_config(), 2, 10));
     let prompts: [&[usize]; 3] = [&[3, 1, 4], &[1, 5, 9], &[2, 6, 5]];
     let continuation = [7usize, 8, 3];
 
@@ -303,7 +305,7 @@ fn concurrent_decodes_against_one_shared_store_match_running_them_alone() {
             let stores =
                 SharedPagedKv::new(2, 4, 32, decoder.config.n_kv_heads, decoder.config.head_dim);
             let mut caches: Vec<PagedKvCache> = (0..2).map(|_| PagedKvCache::new()).collect();
-            run_one(&decoder, prompt, &continuation, &mut caches, &stores)
+            run_one(&host, &decoder, prompt, &continuation, &mut caches, &stores)
         })
         .collect();
 
@@ -326,9 +328,10 @@ fn concurrent_decodes_against_one_shared_store_match_running_them_alone() {
                 let decoder = Arc::clone(&decoder);
                 let shared = Arc::clone(&shared);
                 scope.spawn(move || {
+                    let host = HostScope::new();
                     let mut caches: Vec<PagedKvCache> =
                         (0..2).map(|_| PagedKvCache::new()).collect();
-                    run_one(&decoder, prompt, &continuation, &mut caches, &shared)
+                    run_one(&host, &decoder, prompt, &continuation, &mut caches, &shared)
                 })
             })
             .collect();
@@ -349,8 +352,10 @@ fn concurrent_decodes_against_one_shared_store_match_running_them_alone() {
     }
 }
 
-/// Prefill then decode, returning every step's logits.
+/// Prefill then decode, returning every step's logits. On the host of
+/// the thread that calls it, whose guard it asks for.
 fn run_one(
+    _host: &HostScope,
     decoder: &Decoder,
     prompt: &[usize],
     continuation: &[usize],
@@ -384,7 +389,8 @@ fn run_one(
 /// refuses.
 #[test]
 fn a_decode_step_the_stores_cannot_hold_advances_no_layer() {
-    let decoder = host_decoder(tiny_test_config(), 2, 10);
+    let host = HostScope::new();
+    let decoder = host_decoder(&host, tiny_test_config(), 2, 10);
     let mut caches: Vec<PagedKvCache> = (0..2).map(|_| PagedKvCache::new()).collect();
     // Block size 1 so "one more position" always needs a block.
     // Layer 0 gets two, layer 1 exactly one: the prompt fills layer
@@ -421,7 +427,8 @@ fn a_decode_step_the_stores_cannot_hold_advances_no_layer() {
 
 #[test]
 fn a_prefill_the_stores_cannot_hold_refuses_before_writing_any_layer() {
-    let decoder = host_decoder(tiny_test_config(), 2, 10);
+    let host = HostScope::new();
+    let decoder = host_decoder(&host, tiny_test_config(), 2, 10);
     let prompt = [1usize, 2, 3, 4, 5, 6];
     let mut paged_caches: Vec<PagedKvCache> = (0..2).map(|_| PagedKvCache::new()).collect();
     // Layer 0 fits the prompt with room to spare; layer 1's two
@@ -466,7 +473,8 @@ fn a_prefill_the_stores_cannot_hold_refuses_before_writing_any_layer() {
 /// block of two half full.
 #[test]
 fn two_paged_prefill_chunks_equal_one_call_over_the_whole_prompt() {
-    let decoder = host_decoder(tiny_test_config(), 2, 10);
+    let host = HostScope::new();
+    let decoder = host_decoder(&host, tiny_test_config(), 2, 10);
     let prompt = [3usize, 1, 4, 1, 5, 9, 2, 6, 5];
     let split = 5;
 
@@ -510,8 +518,9 @@ fn paged_matches_contiguous(config: ModelConfig) {
 /// WEIGHTS rather than in the config, and so cannot be switched on
 /// by handing a different `ModelConfig` in.
 fn paged_matches_contiguous_with(config: ModelConfig, prepare: impl FnOnce(&mut Decoder)) {
+    let host = HostScope::new();
     let n_layers = 2;
-    let mut decoder = host_decoder(config, n_layers, 10);
+    let mut decoder = host_decoder(&host, config, n_layers, 10);
     prepare(&mut decoder);
     let decoder = decoder;
 

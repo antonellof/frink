@@ -15,9 +15,10 @@
 //! that could turn one on would be a second spelling of `FRINK_METAL`,
 //! and two spellings of one switch is how this repo loses a flag.
 //!
-//! Never call it from `frink-core`'s own unit tests. Those share one
-//! binary with tests that need the device, so a pin there would turn
-//! Metal off for whichever of them happened to run later. A unit test
+//! Never call it from a crate's own unit tests. Those share one binary
+//! with tests that need the device, so a pin there would turn Metal off
+//! for whichever of them happened to run later. `frink-models`'
+//! `tests/host_pins.rs` holds every crate's source to that. A unit test
 //! that asserts on a host path takes [`HostScope`] instead, which holds
 //! for its own thread and leaves its neighbours on the device.
 //!
