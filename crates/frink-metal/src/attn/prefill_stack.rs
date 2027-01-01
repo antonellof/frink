@@ -28,6 +28,9 @@ fn encode_prefill_dense_layer(
         &crate::ple::PleScratch,
     )>,
     planes: Option<Planes<'_>>,
+    // The plane of one row, where every row but the last ends after the
+    // attention.
+    keep_last: Option<ActPlane<'_>>,
 ) -> Result<(), MetalError> {
     // One geometry for every lane: `check_lanes`.
     let kv = lanes[0].kv;
@@ -194,6 +197,16 @@ fn encode_prefill_dense_layer(
     resident
         .extras
         .encode_o_bias(encoder, mrs, device, o_buf, hidden_dim, batch)?;
+    let (batch, act) = match keep_last {
+        Some(one) => {
+            spans.span(cmd_buf, encoder, "pf_output_row")?;
+            let mut rows = vec![(h_buf, hidden_dim), (o_buf, hidden_dim)];
+            rows.extend(ple.map(|(p, sc)| (&*sc.plane, p.plane_elems(1))));
+            output_rows::encode_keep_last(encoder, mrs, device, &rows, batch)?;
+            (1, one)
+        }
+        None => (batch, act),
+    };
 
     if let Some(pw) = resident.post_attn_w.as_ref() {
         mrs.begin_op(encoder, &[o_buf], &[o_buf]);
@@ -399,6 +412,8 @@ pub(super) struct StackRun<'a> {
     /// Rows of the lane ahead of these that no layer here runs. They are
     /// in its caches ([`OutputRows`]).
     pub(super) skipped: usize,
+    /// The last layer's FFN runs on the last row alone.
+    pub(super) keep_last: bool,
     pub(super) rope_layout: MetalRope,
     pub(super) rms_eps: f32,
     pub(super) gelu_ffn: bool,
@@ -602,7 +617,9 @@ impl StackRun<'_> {
         planes: Option<Planes<'_>>,
     ) -> Result<(), MetalError> {
         let hidden_dim = self.hidden_dim();
-        for layer in self.layers {
+        for (i, layer) in self.layers.iter().enumerate() {
+            let keep_last = (self.keep_last && i + 1 == self.layers.len())
+                .then(|| StackRun { batch: 1, ..*self }.act_plane(scratch));
             let mut first = 0;
             let attn_lanes: Vec<AttnLane<'_>> = lanes
                 .iter()
@@ -648,6 +665,7 @@ impl StackRun<'_> {
                 self.score,
                 self.ple.zip(ple_scratch),
                 planes,
+                keep_last,
             )?;
         }
         Ok(())
@@ -665,8 +683,9 @@ impl StackRun<'_> {
 /// process [`MetalGraph`].
 ///
 /// `outputs` names the rows the caller reads, and those come back. The
-/// layers past the last that writes K/V run on them alone, unless the run has
-/// `streams`: `gemma3n.cpp` leaves rows out only after its last layer.
+/// layers past the last that writes K/V run on them alone, or where that is
+/// the run's last layer, its FFN does; not where the run has `streams`, as
+/// `gemma3n.cpp` leaves rows out only after its last layer.
 ///
 /// Timing: `FRINK_METAL_MM_TIMING=1` logs setup/gpu/readback totals.
 #[allow(clippy::too_many_arguments)]
@@ -690,6 +709,7 @@ pub fn launch_prefill_dense_stack(
         n_heads,
         batch,
         skipped: 0,
+        keep_last: false,
         rope_layout,
         rms_eps,
         gelu_ffn,
@@ -777,8 +797,10 @@ pub fn launch_prefill_dense_stack(
         p.open(step, ends, &scratch.h, scratch.free())?;
     }
     let (head, tail) = layers.split_at(whole);
+    let cut = outputs.ends_in_the_last_layer(whole, layers.len(), batch, streams.is_some());
     let on_the_batch = StackRun {
         layers: head,
+        keep_last: cut,
         ..run
     };
     on_the_batch.encode_layers(
@@ -845,7 +867,7 @@ pub fn launch_prefill_dense_stack(
     let t_read = std::time::Instant::now();
     let mut out = match outputs {
         OutputRows::None => Vec::new(),
-        OutputRows::Last if last_row.is_some() => {
+        OutputRows::Last if cut || last_row.is_some() => {
             crate::host_copy::read::<f32>(&scratch.h, hidden_dim)
         }
         OutputRows::All | OutputRows::Last => {
@@ -886,6 +908,7 @@ pub fn launch_prefill_dense_layer(
     rms_eps: f32,
     gelu_ffn: bool,
     score: Score,
+    outputs: OutputRows,
 ) -> Result<Vec<f32>, MetalError> {
     launch_prefill_dense_stack(
         hidden,
@@ -903,6 +926,6 @@ pub fn launch_prefill_dense_layer(
         score,
         None,
         None,
-        OutputRows::All,
+        outputs,
     )
 }

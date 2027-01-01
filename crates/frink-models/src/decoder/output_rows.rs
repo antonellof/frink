@@ -25,6 +25,16 @@ impl OutputRowTrim {
         Self(last_only && rows_independent)
     }
 
+    /// What a fused Metal run is asked for, which drops the rows itself
+    /// where it `ends_the_stack`.
+    #[cfg(feature = "metal")]
+    pub(super) fn outputs(self, ends_the_stack: bool) -> frink_metal::attn::OutputRows {
+        match self.0 && ends_the_stack {
+            true => frink_metal::attn::OutputRows::Last,
+            false => frink_metal::attn::OutputRows::All,
+        }
+    }
+
     /// The batch size layer `l`'s FFN runs at: `batch_size`, or 1 after
     /// dropping every row of `hidden` but the last when `l` is the last
     /// layer and its FFN reads nothing but the residual.

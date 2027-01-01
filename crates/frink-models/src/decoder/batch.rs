@@ -302,6 +302,7 @@ impl Decoder {
                                 metal_kvs,
                                 kv_caches,
                                 host_kv_authoritative,
+                                trim.outputs(l + run_len == n_layers),
                             ) {
                                 hidden_batch = h_out;
                                 l += run_len;
@@ -448,6 +449,7 @@ impl Decoder {
                                         self.config.rms_norm_eps,
                                         gelu,
                                         self.metal_score(),
+                                        trim.outputs(l + 1 == n_layers),
                                     )
                                     .ok()
                                 });
@@ -722,6 +724,8 @@ impl Decoder {
                         }
                     }
                     if did_metal_prefill {
+                        let batch_size =
+                            trim.apply(l, n_layers, &inputs, &mut hidden_batch, batch_size);
                         self.ffn_block_batch(
                             l,
                             layer,

@@ -4,7 +4,7 @@
 
 use frink_core::cache::KvCache;
 #[cfg(feature = "metal")]
-use frink_metal::attn::{RopePositions, StackLane};
+use frink_metal::attn::{OutputRows, RopePositions, StackLane};
 #[cfg(feature = "metal")]
 use frink_metal::routed_log::RoutedLog;
 use frink_moe::GluAct;
@@ -234,6 +234,7 @@ impl Decoder {
         metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
         kv_caches: &mut [KvCache],
         host_kv_authoritative: bool,
+        outputs: OutputRows,
     ) -> Option<Vec<f32>> {
         // The run-length check saw a uniform window on every layer.
         let windows: Vec<Option<usize>> = (start..start + run_len)
@@ -251,6 +252,7 @@ impl Decoder {
                 kvs: &mut metal_kvs[start..start + run_len],
                 rows: batch_size,
             }],
+            outputs,
         )?;
         let kvs = &mut metal_kvs[start..start + run_len];
         for (mkv, cache) in kvs.iter_mut().zip(&mut kv_caches[start..start + run_len]) {
@@ -265,7 +267,8 @@ impl Decoder {
     }
 
     /// The run of `windows.len()` layers from `start` in one command
-    /// buffer, over one sequence's rows or several's. The lanes' device
+    /// buffer, over one sequence's rows or several's, and the rows of its
+    /// last layer that `outputs` names. The lanes' device
     /// KV has their rows afterwards; the host's is the caller's to bring
     /// in step. `None` when it did not launch.
     #[cfg(feature = "metal")]
@@ -276,6 +279,7 @@ impl Decoder {
         positions: RopePositions<'_>,
         windows: &[Option<usize>],
         lanes: &mut [StackLane<'_>],
+        outputs: OutputRows,
     ) -> Option<Vec<f32>> {
         // `None` for an activation no fused kernel implements: the
         // stack does not launch, rather than running it as GELU.
@@ -298,6 +302,7 @@ impl Decoder {
                 gelu,
                 view,
                 &pins,
+                outputs,
             )
         };
         let h_out = match self.expert_store() {
@@ -322,6 +327,7 @@ impl Decoder {
         gelu: bool,
         view: Option<&frink_core::expert_store::SlabView<'_>>,
         pins: &[Option<LayerPins>],
+        outputs: OutputRows,
     ) -> Option<Vec<f32>> {
         let slabs: Vec<Option<StackSlab<'_>>> = pins
             .iter()
@@ -347,7 +353,7 @@ impl Decoder {
             self.metal_score(),
             None,
             None,
-            frink_metal::attn::OutputRows::All,
+            outputs,
         )
         .ok()?;
         self.observe_routed(chosen.read());
