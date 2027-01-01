@@ -74,8 +74,7 @@ impl<'a> ActPlane<'a> {
         self.elem == ActElem::Half
     }
 
-    /// Panics where `n` activations do not fit in the buffer, ahead of the
-    /// kernel that would write past it.
+    /// Panics where `n` activations do not fit in the buffer.
     pub(crate) fn assert_holds(&self, n: usize) {
         let (need, has) = (self.elem.bytes(n), self.buf.length());
         assert!(need <= has, "{n} activations need {need} bytes of {has}");
