@@ -943,3 +943,6 @@ pub(crate) fn encode_mamba2_on<P: SsmProj>(
     // :278 out = out_proj(y).
     project(encoder, mrs, device, &w.out_proj, b.y, b.out, rows)
 }
+
+#[cfg(test)]
+mod tests;

@@ -29,9 +29,18 @@ use objc2_metal::{
 
 use crate::gpu::{ensure_pipeline, shared_metal, MetalError};
 
-pub const SSM_SCAN_KERNEL_SRC: &str = r#"
+pub const SSM_SCAN_KERNEL_SRC: &str = concat!(
+    r#"
 #include <metal_stdlib>
 using namespace metal;
+"#,
+    rounded_msl!(),
+    r#"
+// `(s0 * dA) + (B * x_dt)` as kernel_ssm_scan_f32 is compiled: the decay's
+// product is the fused one. Left to the compiler it was the other here.
+static inline float ssm_step(float s, float da, float b, float x_dt) {
+    return fma(s, da, rounded(b, x_dt));
+}
 
 // `rows` tokens of the scan. Threadgroup `tg` is state row `tg` of
 // `[n_head][head_dim]` (head `tg / head_dim`); thread `k` is its state
@@ -87,8 +96,9 @@ kernel void ssm_scan_rows(
             }
             // `frink_core::mamba2::softplus`, threshold and all.
             const float dt_sp = dt0 > 20.0f ? dt0 : log(1.0f + exp(dt0));
-            const float x_dt = x[(size_t)r * x_stride + tg] * dt_sp;
-            s = s * exp(dt_sp * av) + bcr[b_at] * x_dt;
+            // Rounded before `B`, as the other arm's goes through memory.
+            const float x_dt = rounded(x[(size_t)r * x_stride + tg], dt_sp);
+            s = ssm_step(s, exp(rounded(dt_sp, av)), bcr[b_at], x_dt);
             const float p = simd_sum(s * bcr[c_at]);
             if (lane == 0u) {
                 y[(size_t)r * n_x + tg] = p;
@@ -117,14 +127,14 @@ kernel void ssm_scan_rows(
                 }
                 const float dt_sp = dt0 > 20.0f ? dt0 : log(1.0f + exp(dt0));
                 dt_sp_s[k] = dt_sp;
-                x_dt_s[k] = x[(size_t)r * x_stride + tg] * dt_sp;
-                da_s[k] = exp(dt_sp * av);
+                x_dt_s[k] = rounded(x[(size_t)r * x_stride + tg], dt_sp);
+                da_s[k] = exp(rounded(dt_sp, av));
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint t = 0; t < batch_rows; ++t) {
                 device const float* bcr = bc + (size_t)(r0 + t) * bc_stride;
                 const float da = per_state ? exp(dt_sp_s[t] * av) : da_s[t];
-                s = s * da + bcr[b_at] * x_dt_s[t];
+                s = ssm_step(s, da, bcr[b_at], x_dt_s[t]);
                 const float p = simd_sum(s * bcr[c_at]);
                 if (lane == 0u) {
                     partial[t * n_sg + sg] = p;
@@ -203,9 +213,9 @@ kernel void ssm_scan_rows_ch(
             }
             const float dt_sp = dt0 > 20.0f ? dt0 : log(1.0f + exp(dt0));
             for (uint c = 0; c < CH; ++c) {
-                x_dt_s[k * CH + c] = x[(size_t)r * x_stride + c0 + c] * dt_sp;
+                x_dt_s[k * CH + c] = rounded(x[(size_t)r * x_stride + c0 + c], dt_sp);
             }
-            da_s[k] = exp(dt_sp * av);
+            da_s[k] = exp(rounded(dt_sp, av));
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint t = 0; t < batch_rows; ++t) {
@@ -214,7 +224,7 @@ kernel void ssm_scan_rows_ch(
             const float cv = bcr[c_at];
             const float da = da_s[t];
             for (uint c = 0; c < CH; ++c) {
-                s[c] = s[c] * da + bv * x_dt_s[t * CH + c];
+                s[c] = ssm_step(s[c], da, bv, x_dt_s[t * CH + c]);
                 const float p = simd_sum(s[c] * cv);
                 if (lane == 0u) {
                     partial[(t * CH + c) * n_sg + sg] = p;
@@ -239,7 +249,8 @@ kernel void ssm_scan_rows_ch(
 
 typedef decltype(ssm_scan_rows_ch<4>) ssm_scan_rows_ch_t;
 template [[host_name("ssm_scan_rows_ch4")]] kernel ssm_scan_rows_ch_t ssm_scan_rows_ch<4>;
-"#;
+"#
+);
 
 /// The scan's geometry (`frink_core::mamba2::ScanDims`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
