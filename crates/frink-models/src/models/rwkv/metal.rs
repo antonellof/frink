@@ -89,7 +89,7 @@ fn time_mix(t: &TimeMix) -> Result<TimeMixMetal<'_>, Refused> {
         k_k: &t.k_k,
         k_a: &t.k_a,
         r_k: &t.r_k,
-        group_norm: t.group_norm.as_ref().map(|(w, b)| [w, b]),
+        group_norm: t.group_norm.as_ref().map(|n| n.each_ref()),
     })
 }
 

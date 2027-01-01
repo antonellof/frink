@@ -248,7 +248,7 @@ fn a_head_carries_its_matrix_from_token_to_token() {
     const S: usize = HEAD_SIZE;
     // `r, w, k, v, a, b` with decays below one, as a model's are.
     let mut x = [19, 20, 21, 22, 23, 24].map(|seed| noise(n * D, seed, 0.2));
-    x[1].iter_mut().for_each(|w| *w = 0.7 + *w);
+    x[1].iter_mut().for_each(|w| *w += 0.7);
     let state = noise(D * S, 25, 0.5);
     let mut held = vs(&state);
     let mut want = vec![V(0.0, 0.0); n * D];

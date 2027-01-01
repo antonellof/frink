@@ -64,7 +64,7 @@ pub struct TimeMix {
     pub(super) k_a: Arc<[f32]>,
     pub(super) r_k: Arc<[f32]>,
     /// `time_mix_ln`, the weight and the bias of a norm over each head.
-    pub(super) group_norm: Option<(Arc<[f32]>, Arc<[f32]>)>,
+    pub(super) group_norm: Option<[Arc<[f32]>; 2]>,
     pub(super) output: WeightMatrix,
 }
 
@@ -138,10 +138,10 @@ impl TimeMix {
         };
         let normed = every_part || r.has("time_mix_ln");
         let group_norm = match normed {
-            true => Some((
+            true => Some([
                 r.vec("time_mix_ln", &[d])?.into(),
                 r.named("time_mix_ln.bias", &[d])?.into(),
-            )),
+            ]),
             false => None,
         };
         let square = |name: &str| r.mat(name, &[d, d]);
@@ -251,7 +251,7 @@ impl TimeMix {
             b: &times_a,
         };
         wkv7(head_size, rows, state, &mut out);
-        if let Some((weight, bias)) = &self.group_norm {
+        if let Some([weight, bias]) = &self.group_norm {
             for row in out.chunks_exact_mut(d) {
                 let heads = row.chunks_exact_mut(head_size);
                 let params = weight
