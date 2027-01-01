@@ -62,11 +62,11 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
 }
 
 /// Q8_0 projections and experts, without and with Engram. libllama's own
-/// move is 5.3e-3 and 9.9e-3 (64 copies), and at most twice that the limit.
+/// move is 5.3e-3 and 7.4e-3 (64 copies), and at most twice that the limit.
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
-    for (name, tol) in [("hy_v4_flash_q8", 1e-2), ("hy_v4_flash_engram_q8", 1.9e-2)] {
+    for (name, tol) in [("hy_v4_flash_q8", 1e-2), ("hy_v4_flash_engram_q8", 1.4e-2)] {
         check(&load(name), &format!("{name}_metal"), 6, tol);
     }
 }
