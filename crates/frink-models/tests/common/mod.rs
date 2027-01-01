@@ -26,6 +26,7 @@ pub mod mmproj;
 pub mod mtmd_golden;
 pub mod mtmd_qwen4exp;
 pub mod nemochonk;
+pub mod zaya1;
 pub mod quant_encode;
 pub mod qwen4exp;
 pub mod synthetic_gptoss;

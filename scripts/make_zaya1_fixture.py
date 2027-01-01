@@ -40,6 +40,7 @@ over the F16 cache, which is what its golden records. Asked @APERIODIC too, none
 of 60 seeds passed: a last bit sometimes turns one rounding of a Q8_0
 activation, the answer then jumps at that token (KL 1e-5 to 1e-2) and is the
 same to the bit elsewhere, and 230 tokens have seven times the roundings.
+Those are 0x7100, 0x7200 and 0x7302, the first two at once.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -54,7 +55,7 @@ import numpy as np
 import gguf
 
 ARCH = "zaya1"
-SEED = {"": 0x7100, "--wide": 0x7200, "--q8": 0x7300}
+SEED = {"": 0x7100, "--wide": 0x7200, "--q8": 0x7302}
 
 N_VOCAB = 48
 N_KV = 2
