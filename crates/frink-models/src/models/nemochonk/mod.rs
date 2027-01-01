@@ -2,7 +2,7 @@
 //! at the pin (`752103e9`), on its own engine, on the host CPU.
 //!
 //! Nothing here is a generic-decoder row: the residual is three streams
-//! mixed by learned constants (`streams`), a layer's mixer is either a
+//! mixed by learned constants ([`learned_streams`]), a layer's mixer is either a
 //! gated delta product (`gdp`) or multi-query attention with no
 //! position encoding, over the positions a sparse indexer keeps
 //! (`attend`), and the routed experts work in a latent width and read
@@ -24,7 +24,6 @@ mod gdp;
 mod graph;
 mod load;
 mod moe;
-mod streams;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
@@ -34,12 +33,16 @@ use frink_moe::{GluAct, SelectionRule};
 
 use crate::decoder::ExpertBacking;
 use crate::engine::{Engine, ExpertMap, Placement};
+use crate::learned_streams;
 use crate::models::deepseek4::graph::N_UBATCH;
 
 pub use load::load_nemochonk_engine;
 
 /// The architecture this engine serves.
 pub const NEMOCHONK_ARCH: &str = "nemochonk";
+
+/// `hyper_connection.count`; the loader refuses any other.
+const N_STREAM: usize = 3;
 
 /// `hparams.relu_clamp` (`:25`), in the experts, the shared expert and
 /// the dense FFN alike.
@@ -100,7 +103,7 @@ pub enum Mixer {
 
 /// A layer's feed-forward and the tensors around it.
 pub struct Ffn {
-    pub site: streams::Site,
+    pub site: learned_streams::Site,
     pub body: FfnBody,
 }
 
@@ -109,14 +112,14 @@ pub enum FfnBody {
     /// With `hc_moe_read` and `ffn_pre_exp_norm`: the read the router
     /// and the latent projection take BEFORE the mixer writes (`:262`).
     Experts {
-        shortcut: streams::Read,
+        shortcut: learned_streams::Read,
         moe: Box<moe::LatentMoe>,
     },
 }
 
 /// One layer's tensors.
 pub struct NemochonkLayer {
-    pub site: streams::Site,
+    pub site: learned_streams::Site,
     pub mixer: Mixer,
     pub ffn: Option<Ffn>,
 }
@@ -125,7 +128,7 @@ pub struct NemochonkWeights {
     pub tok_embd: WeightMatrix,
     pub layers: Vec<NemochonkLayer>,
     /// `hc_head_read` and `output_norm`.
-    pub head: streams::Read,
+    pub head: learned_streams::Read,
     pub output: WeightMatrix,
 }
 

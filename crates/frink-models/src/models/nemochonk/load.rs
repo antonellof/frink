@@ -10,13 +10,13 @@ use frink_moe::SelectionRule;
 use super::attend::{Attention, Indexer, LayerNorm};
 use super::gdp::{channels, Gdp, D_CONV, D_KEY, D_VALUE, UPDATES};
 use super::moe::{LatentMoe, UpDown};
-use super::streams::{Read, Site, Stored, Weights, N_STREAM};
 use super::{
     Ffn, FfnBody, FfnKind, LayerKind, Mixer, NemochonkEngine, NemochonkHparams, NemochonkLayer,
-    NemochonkWeights, NEMOCHONK_ARCH,
+    NemochonkWeights, NEMOCHONK_ARCH, N_STREAM,
 };
 use crate::decoder::MoeWeights;
 use crate::layer_shapes::read_u64_per_layer;
+use crate::learned_streams::{Read, Site, Stored, Weights};
 use crate::loader::required::{check_shape, refuse, req_f32, req_u64};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::{load_f32_vec, load_weight_matrix, LoadError};
@@ -286,21 +286,14 @@ impl Reader<'_> {
 
     /// A matrix over the streams, which `ggml_mul_mat` takes in the type
     /// the file stores.
-    fn over_streams<const R: usize>(
-        &self,
-        name: &str,
-        dims: &[usize],
-    ) -> Result<Weights<R>, LoadError> {
+    fn over_streams(&self, name: &str, dims: &[usize]) -> Result<Weights, LoadError> {
         let types = [GgmlType::F32, GgmlType::BF16];
         let (v, dtype) = self.typed(&format!("{name}.weight"), dims, &types)?;
-        Ok(Weights {
-            rows: std::array::from_fn(|r| std::array::from_fn(|s| v[r * N_STREAM + s])),
-            stored: if dtype == GgmlType::BF16 {
-                Stored::Bf16
-            } else {
-                Stored::F32
-            },
-        })
+        let stored = match dtype {
+            GgmlType::BF16 => Stored::Bf16,
+            _ => Stored::F32,
+        };
+        Ok(Weights::new(v, N_STREAM, stored))
     }
 
     /// `weights` and the RMS norm after the read.

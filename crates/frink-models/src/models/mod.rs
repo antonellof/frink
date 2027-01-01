@@ -97,6 +97,7 @@ pub mod mamba;
 pub mod mamba2;
 pub mod maple;
 pub mod mellum;
+pub mod metis16;
 pub mod mimo2;
 pub mod minicpm;
 pub mod minicpm3;

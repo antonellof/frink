@@ -245,10 +245,10 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "metis16",
-        "a recurrent-depth hybrid (src/models/metis16.cpp:32-35,117-386): Mamba2 and \
-         attention layers run for several passes over shared weights, with multi-stream \
-         hyper-connections, a depth-memory bank, per-pass QKV LoRA deltas, a latent MoE \
-         routed on extra route features, and a continuation head",
+        "use load_metis16_engine_from_path / ServedEngine::Metis16 (frink_models::models::metis16): \
+         Mamba-2 and attention layers run for several passes over the same weights, with several \
+         residual streams, a memory of the token's way through the layers and a router that reads \
+         it, which the generic GQA Decoder has no form of",
     ),
     ArchProfile::dedicated(
         "raon1",

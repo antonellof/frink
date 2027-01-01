@@ -1,8 +1,8 @@
 //! `build_trunk` (`nemochonk.cpp:238-284`): one body for a decode step (a
 //! batch of one) and a prompt's ubatch.
 
-use super::streams::Streams;
-use super::{FfnBody, LayerState, Mixer, NemochonkEngine, NemochonkState};
+use super::{FfnBody, LayerState, Mixer, NemochonkEngine, NemochonkState, N_STREAM};
+use crate::learned_streams::Streams;
 use crate::models::deepseek4::graph::mul_mat;
 
 /// Runs `tokens` as one ubatch after what `state` holds, and returns the
@@ -29,7 +29,7 @@ pub(super) fn forward(
         );
         embedding.extend(w.tok_embd.dequant_row(t));
     }
-    let mut streams = Streams::new(embedding, hp.n_embd);
+    let mut streams = Streams::new(embedding, hp.n_embd, N_STREAM);
     for (layer, cache) in w.layers.iter().zip(&mut state.layers) {
         let cur = streams.read(&layer.site.read, 0, eps);
         // Read before the mixer writes.

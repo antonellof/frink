@@ -10,14 +10,14 @@
 //! v     = [V's first half of t | V's second half of t-1]
 //! ```
 
-use frink_core::attention::ggml_fa::tiled::{causal_gqa_attention_prefill_tiled, takes_tiled};
-use frink_core::attention::{apply_rope, causal_gqa_attention_row, AttnGraph, Score};
+use frink_core::attention::{apply_rope, AttnGraph};
 use frink_core::gdn::l2_normalize;
 use frink_core::ggml_f32::{scalar_loop_dot, vec_dot};
-use frink_core::kv_store::{KvBuf, KvDtype};
+use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::{Zaya1Hparams, N_KV};
+use crate::host_attention::{attend, Heads, Rows};
 use crate::models::deepseek4::graph::mul_mat;
 
 /// `ggml_l2_norm`'s epsilon (`:222-223`).
@@ -42,8 +42,7 @@ pub struct Cca {
 
 /// What a layer keeps of a sequence.
 pub struct LayerCache {
-    k: KvBuf,
-    v: KvBuf,
+    rows: Rows,
     /// The last two tokens' raw queries and keys, `[2][n_qk]`, oldest first.
     qk: Vec<f32>,
     /// The second half of the last token's raw value.
@@ -54,8 +53,7 @@ impl LayerCache {
     /// A fresh sequence's: no rows, and zeros before the first token.
     pub fn new(hp: &Zaya1Hparams, dtype: KvDtype) -> Self {
         Self {
-            k: KvBuf::new(dtype),
-            v: KvBuf::new(dtype),
+            rows: Rows::new(dtype),
             qk: vec![0.0; 2 * hp.n_qk()],
             v_before: vec![0.0; hp.head_dim],
         }
@@ -111,15 +109,20 @@ impl Cca {
             self.normalize(hp, qk, raw, start + i);
             let (q_row, k_row) = qk.split_at(nh * hd);
             q.extend_from_slice(q_row);
-            cache.k.extend_from_f32(k_row);
+            cache.rows.k.extend_from_f32(k_row);
         }
         for v in v_raw.chunks_exact(N_KV * hd) {
             let (own, next) = v.split_at(hd);
-            cache.v.extend_from_f32(own);
-            cache.v.extend_from_f32(&cache.v_before);
+            cache.rows.v.extend_from_f32(own);
+            cache.rows.v.extend_from_f32(&cache.v_before);
             cache.v_before.copy_from_slice(next);
         }
-        mul_mat(&self.wo, &attend(hp, cache, &q, start, graph), n)
+        let heads = Heads {
+            n_head: nh,
+            n_kv: N_KV,
+            head_dim: hd,
+        };
+        mul_mat(&self.wo, &attend(heads, &cache.rows, &q, start, graph), n)
     }
 
     /// Both convolutions over `raw`, two rows of history and then the
@@ -190,53 +193,4 @@ impl Cca {
             apply_rope(&mut head[..hp.n_rot], pos, hp.rope_theta);
         }
     }
-}
-
-/// `build_attn` over every row so far, `q` the batch's queries.
-fn attend(
-    hp: &Zaya1Hparams,
-    cache: &LayerCache,
-    q: &[f32],
-    start: usize,
-    graph: AttnGraph,
-) -> Vec<f32> {
-    let (nh, hd) = (hp.n_head, hp.head_dim);
-    let n = q.len() / (nh * hd);
-    let score = Score::per_head_width(None);
-    if graph == AttnGraph::Flash && takes_tiled(n, hd) {
-        return causal_gqa_attention_prefill_tiled(
-            q,
-            &cache.k.view().to_f32_cow_read_as(KvDtype::F16),
-            &cache.v.view().to_f32_cow_read_as(KvDtype::F16),
-            nh,
-            N_KV,
-            hd,
-            hd,
-            n,
-            start,
-            score,
-            None,
-            None,
-        );
-    }
-    let mut out = Vec::with_capacity(q.len());
-    for (i, q) in q.chunks_exact(nh * hd).enumerate() {
-        let seen = start + i + 1;
-        out.extend(causal_gqa_attention_row(
-            q,
-            cache.k.view().slice(0..seen * N_KV * hd),
-            cache.v.view().slice(0..seen * N_KV * hd),
-            nh,
-            N_KV,
-            hd,
-            hd,
-            seen,
-            None,
-            None,
-            score,
-            None,
-            graph,
-        ));
-    }
-    out
 }
