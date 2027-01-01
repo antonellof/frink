@@ -17,7 +17,8 @@ use frink_models::engine_factory::{
     select_engine_kind, SelectedEngineKind, ServedEngine,
 };
 use frink_models::tokenizer::{
-    GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer, SpecialTokens,
+    GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufRwkvTokenizer, GgufSpmTokenizer,
+    GgufUnigramTokenizer, SpecialTokens,
 };
 use frink_models::{StepFailed, GEMMA4_ARCHES};
 use std::path::Path;
@@ -27,6 +28,7 @@ enum Tok {
     Spm(GgufSpmTokenizer),
     Unigram(Box<GgufUnigramTokenizer>),
     Plamo2(Box<GgufPlamo2Tokenizer>),
+    Rwkv(Box<GgufRwkvTokenizer>),
 }
 
 impl Tok {
@@ -43,6 +45,11 @@ impl Tok {
                 .map(|i| i as usize)
                 .collect(),
             Tok::Unigram(t) => t
+                .encode(text, specials)
+                .into_iter()
+                .map(|i| i as usize)
+                .collect(),
+            Tok::Rwkv(t) => t
                 .encode(text, specials)
                 .into_iter()
                 .map(|i| i as usize)
@@ -329,6 +336,7 @@ fn forced_logits(
                 | SelectedEngineKind::Nemochonk
                 | SelectedEngineKind::Zaya1
                 | SelectedEngineKind::Metis16
+                | SelectedEngineKind::Rwkv
                 | SelectedEngineKind::Qwen4exp
                 | SelectedEngineKind::Glm5Next
                 | SelectedEngineKind::EncoderDecoder
@@ -421,6 +429,15 @@ fn forced_logits(
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
         return engine_rows(&engine, prompt, forced);
+    }
+    // And RWKV.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Rwkv)) {
+        let served =
+            frink_models::load_rwkv_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Rwkv(engine) = served else {
+            anyhow::bail!("expected RwkvEngine for an RWKV checkpoint");
+        };
+        return engine_rows(engine.as_ref(), prompt, forced);
     }
     // And Qwen4.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
@@ -547,6 +564,7 @@ fn tokenize_checkpoint(
         Some("llama") => Tok::Spm(GgufSpmTokenizer::from_gguf(&file)?),
         Some("t5") => Tok::Unigram(Box::new(GgufUnigramTokenizer::from_gguf(&file)?)),
         Some("plamo2") => Tok::Plamo2(Box::new(GgufPlamo2Tokenizer::from_gguf(&file)?)),
+        Some("rwkv") => Tok::Rwkv(Box::new(GgufRwkvTokenizer::from_gguf(&file)?)),
         other => anyhow::bail!("verify does not cover tokenizer {other:?}"),
     };
     let eos = file
@@ -663,7 +681,7 @@ mod tests {
 
     #[test]
     fn an_engine_without_a_device_path_ran_on_the_cpu() {
-        for arch in ["nemochonk", "metis16", "deepseek41"] {
+        for arch in ["nemochonk", "metis16", "deepseek41", "rwkv7", "arwkv7"] {
             assert_eq!(backend_for(arch, Backend::Metal), Backend::Cpu, "{arch}");
         }
         for arch in ["deepseek4", "zaya1"] {

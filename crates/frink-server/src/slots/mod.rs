@@ -764,14 +764,19 @@ mod tests {
         }
     }
 
-    /// ZAYA1 carries convolution rows beside its K and V and Metis 1.6 two states
-    /// for every Mamba-2 layer of every pass, which no slot file holds: nothing is written and nothing read back.
+    /// ZAYA1 carries convolution rows beside its K and V, Metis 1.6 two states
+    /// for every Mamba-2 layer of every pass and RWKV a matrix a head, which no
+    /// slot file holds: nothing is written and nothing read back.
     ///
     /// Sabotage: answer another reason in `serving_identity`; red.
     #[tokio::test]
     async fn an_engine_with_a_carried_state_has_no_slots_and_is_told_why() {
-        use crate::engine_serve_tests::{metis16, zaya1};
-        for (name, model) in [("zaya1", zaya1()), ("metis16", metis16())] {
+        use crate::engine_serve_tests::{metis16, rwkv7, zaya1};
+        for (name, model) in [
+            ("zaya1", zaya1()),
+            ("metis16", metis16()),
+            ("rwkv7", rwkv7()),
+        ] {
             let (_, _, dir) = served(name);
             let cache =
                 crate::response_cache::ResponseCache::new(4, std::time::Duration::from_secs(9));

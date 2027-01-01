@@ -27,8 +27,8 @@
 //! normalizer and its own Unicode tables (`unicode`, `unicode_data`)
 //! because WordPiece does not use the pre-tokenizer regexes at all,
 //! and `plamo2` by [`GgufPlamo2Tokenizer`] in `plamo2`, a suffix-table
-//! segmenter. Still missing: `rwkv`, which needs a trie tokenizer, and
-//! `none`.
+//! segmenter, and `rwkv` by [`GgufRwkvTokenizer`] in `rwkv`, the longest
+//! token of bytes. Still missing: `none`.
 
 mod detokenize;
 mod eog;
@@ -38,7 +38,8 @@ mod plamo2;
 mod pre_patterns;
 mod pretokenize;
 mod regex_split;
-mod scored_vocab;
+mod rwkv;
+pub(crate) mod scored_vocab;
 mod special;
 mod suppress;
 mod ugm_charsmap;
@@ -51,6 +52,7 @@ mod wordpiece;
 pub use eog::eog_token_ids;
 pub use fim::FimTokens;
 pub use plamo2::GgufPlamo2Tokenizer;
+pub use rwkv::GgufRwkvTokenizer;
 use scored_vocab::ScoredVocab;
 
 use crate::sampling::logit_bias_arg::BiasEntry;
@@ -388,6 +390,17 @@ pub enum TokenizerLoadError {
          the file for the same reason, because a character no piece covers is spelled in these"
     )]
     Plamo2ByteTokenMissing { byte: u8 },
+    #[error(
+        "RWKV vocabulary has tokens that start with byte 0x{byte:02x} and none that is this byte \
+         alone: llama.cpp goes round for ever on a text that starts one of them and ends none \
+         (llama-vocab.cpp:1760-1795)"
+    )]
+    RwkvByteOnlyStartsTokens { byte: u8 },
+    #[error(
+        "RWKV vocabulary has no token that starts with byte 0x{byte:02x} and no \
+         tokenizer.ggml.unknown_token_id to stand for it"
+    )]
+    RwkvNoUnknownToken { byte: u8 },
     #[error(
         "tokenizer.ggml.pre = {pre:?} selects a pre-tokenizer frink does not implement: \
          {reason}. Serving it with another arm's pattern would tokenize this vocabulary \

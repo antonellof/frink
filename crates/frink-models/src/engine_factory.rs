@@ -21,6 +21,7 @@ use crate::models::inkling2::Inkling2Engine;
 use crate::models::metis16::{Metis16Engine, METIS16_ARCH};
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
+use crate::models::rwkv::{RwkvEngine, RWKV_ARCHES};
 use crate::models::t5::{self, T5Engine};
 use crate::models::zaya1::{Zaya1Engine, ZAYA1_ARCH};
 use thiserror::Error;
@@ -47,8 +48,6 @@ pub enum SelectedEngineKind {
     Mla,
     /// Gemma-4 dedicated text engine (per-layer emb + shared KV + SWA split).
     Gemma4,
-    /// Recurrent / hybrid SSM families — fail-closed until wired.
-    RecurrentHybrid,
     /// T5 (`t5`): an encoder reads the prompt and a decoder answers
     /// ([`T5Engine`]).
     EncoderDecoder,
@@ -68,6 +67,9 @@ pub enum SelectedEngineKind {
     /// `metis16`: its layers run several passes, with a memory of the
     /// token's way through them; host only.
     Metis16,
+    /// RWKV (`rwkv7`, `arwkv7`): no attention, a matrix a head carried
+    /// from token to token; host only.
+    Rwkv,
     /// Qwen4 (`qwen4exp`): Qwen3.5's layers under gated residual
     /// streams, block-sparse attention and an n-gram table; host or Metal.
     Qwen4exp,
@@ -103,6 +105,9 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
         }
         ArchPath::DedicatedOnly { .. } if arch == ZAYA1_ARCH => Ok(SelectedEngineKind::Zaya1),
         ArchPath::DedicatedOnly { .. } if arch == METIS16_ARCH => Ok(SelectedEngineKind::Metis16),
+        ArchPath::DedicatedOnly { .. } if RWKV_ARCHES.contains(&arch) => {
+            Ok(SelectedEngineKind::Rwkv)
+        }
         ArchPath::DedicatedOnly { .. } if arch == QWEN4EXP_ARCH => Ok(SelectedEngineKind::Qwen4exp),
         ArchPath::DedicatedOnly { .. } if arch == GLM5_NEXT_ARCH => {
             Ok(SelectedEngineKind::Glm5Next)
@@ -112,9 +117,6 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
             DecoderFamily::Dedicated => Ok(SelectedEngineKind::DedicatedStack),
             DecoderFamily::Mla => Ok(SelectedEngineKind::Mla),
             DecoderFamily::GemmaFamily if is_gemma4_arch(arch) => Ok(SelectedEngineKind::Gemma4),
-            DecoderFamily::Hybrid | DecoderFamily::Recurrent => {
-                Ok(SelectedEngineKind::RecurrentHybrid)
-            }
             DecoderFamily::EncoderDecoder => Ok(SelectedEngineKind::EncoderDecoder),
             _ => Err(EngineSelectError::DedicatedUnavailable(
                 arch.to_string(),
@@ -161,6 +163,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_metis16_engine_from_path / ServedEngine::Metis16 — not generic Decoder",
         )),
+        SelectedEngineKind::Rwkv => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_rwkv_engine_from_path / ServedEngine::Rwkv — not generic Decoder",
+        )),
         SelectedEngineKind::Qwen4exp => Err(EngineSelectError::DedicatedUnavailable(
             arch.to_string(),
             "use load_qwen4exp_engine_from_path / ServedEngine::Qwen4exp — not generic Decoder",
@@ -173,14 +179,6 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_mla_dsa_engine_from_path / ServedEngine::MlaDsa — not generic Decoder",
         )),
-        SelectedEngineKind::RecurrentHybrid => {
-            let _ = crate::recurrent_engine::RecurrentEngine::reject(arch);
-            let _ = crate::hybrid_engine::HybridEngine::reject(arch);
-            Err(EngineSelectError::DedicatedUnavailable(
-                arch.to_string(),
-                "recurrent/hybrid SSM engine stub present — not yet on the serve path",
-            ))
-        }
         SelectedEngineKind::EncoderDecoder => Err(EngineSelectError::DedicatedUnavailable(
             arch.to_string(),
             "use load_t5_engine_from_path / ServedEngine::T5 — not generic Decoder",
@@ -202,6 +200,7 @@ pub enum ServedEngine {
     Nemochonk(Box<NemochonkEngine>),
     Zaya1(Box<Zaya1Engine>),
     Metis16(Box<Metis16Engine>),
+    Rwkv(Box<RwkvEngine>),
     T5(Box<T5Engine>),
     Qwen4exp(Box<Qwen4expEngine>),
     Glm5Next(Box<Glm5NextEngine>),
@@ -220,6 +219,7 @@ impl ServedEngine {
             Self::Nemochonk(e) => Engine::vocab_size(e.as_ref()),
             Self::Zaya1(e) => Engine::vocab_size(e.as_ref()),
             Self::Metis16(e) => Engine::vocab_size(e.as_ref()),
+            Self::Rwkv(e) => Engine::vocab_size(e.as_ref()),
             Self::T5(e) => Engine::vocab_size(e.as_ref()),
             Self::Qwen4exp(e) => Engine::vocab_size(e.as_ref()),
             Self::Glm5Next(e) => Engine::vocab_size(e.as_ref()),
@@ -242,7 +242,6 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                 match other {
                     SelectedEngineKind::GenericDecoder => "generic decoder arch, not MLA",
                     SelectedEngineKind::DedicatedStack => "dedicated non-MLA stack",
-                    SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not MLA",
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not MLA",
                     SelectedEngineKind::Gemma4 => "gemma4 dedicated, not MLA",
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not MLA",
@@ -250,6 +249,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not MLA",
                     SelectedEngineKind::Zaya1 => "zaya1 dedicated, not MLA",
                     SelectedEngineKind::Metis16 => "metis16 dedicated, not MLA",
+                    SelectedEngineKind::Rwkv => "RWKV dedicated, not MLA",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not MLA",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not MLA",
                     SelectedEngineKind::MlaDsa => "the latent attention engine, not plain MLA",
@@ -309,7 +309,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, METIS16_ARCH].contains(&arch)
+    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, METIS16_ARCH].contains(&arch) || RWKV_ARCHES.contains(&arch)
 }
 
 /// The issue of an architecture whose engine runs on the CPU and on Metal
@@ -370,13 +370,13 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::GenericDecoder => "generic decoder arch, not Gemma4",
                     SelectedEngineKind::Mla => "MLA arch, not Gemma4",
                     SelectedEngineKind::DedicatedStack => "dedicated non-Gemma4 stack",
-                    SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not Gemma4",
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not Gemma4",
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not Gemma4",
                     SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not Gemma4",
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not Gemma4",
                     SelectedEngineKind::Zaya1 => "zaya1 dedicated, not Gemma4",
                     SelectedEngineKind::Metis16 => "metis16 dedicated, not Gemma4",
+                    SelectedEngineKind::Rwkv => "RWKV dedicated, not Gemma4",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not Gemma4",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not Gemma4",
                     SelectedEngineKind::MlaDsa => "the latent attention engine, not Gemma4",
@@ -497,6 +497,18 @@ pub fn load_metis16_engine_from_path(
     Ok(ServedEngine::Metis16(Box::new(engine)))
 }
 
+/// Open an `rwkv7` or `arwkv7` GGUF and build [`ServedEngine::Rwkv`]. It has
+/// no K and V to keep at the cache types and no attention `-fa` chooses; the
+/// types are still held to what an engine takes.
+pub fn load_rwkv_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let engine = crate::models::rwkv::load_rwkv_engine(&file)?;
+    crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype("RWKV", types))
+        .map_err(|e| LoadError::UnsupportedFeature(engine.hp.arch.to_string(), e))?;
+    Ok(ServedEngine::Rwkv(Box::new(engine)))
+}
+
 /// Open a `t5` GGUF and build [`ServedEngine::T5`].
 pub fn load_t5_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
     let refused = |e| LoadError::UnsupportedFeature(t5::ARCH.to_string(), e);
@@ -589,20 +601,23 @@ mod tests {
     }
 
     /// `mamba2` reaches the generic decoder since 2026-09-14
-    /// (`layer_shapes::pure_recurrent_block`); RWKV is what the recurrent
-    /// stub still refuses.
+    /// (`layer_shapes::pure_recurrent_block`). RWKV-7 has an engine of its
+    /// own, and RWKV-6 is refused by what it lacks.
     #[test]
-    fn mamba_is_generic_and_rwkv_is_recurrent_fail_closed() {
+    fn mamba_is_generic_and_only_rwkv_7_has_an_engine() {
         assert!(matches!(
             select_engine_kind("mamba2").unwrap(),
             SelectedEngineKind::GenericDecoder
         ));
         assert!(ensure_generic_decoder("mamba2").is_ok());
-        assert!(matches!(
-            select_engine_kind("rwkv7").unwrap(),
-            SelectedEngineKind::RecurrentHybrid
-        ));
-        assert!(ensure_generic_decoder("rwkv7").is_err());
+        for arch in RWKV_ARCHES {
+            assert_eq!(select_engine_kind(arch).unwrap(), SelectedEngineKind::Rwkv);
+            assert!(ensure_generic_decoder(arch).is_err());
+        }
+        for arch in ["rwkv6", "rwkv6qwen2"] {
+            let why = select_engine_kind(arch).unwrap_err().to_string();
+            assert!(why.contains("RWKV-6") && why.contains("#1242"), "{why}");
+        }
     }
 
     #[test]

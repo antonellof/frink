@@ -17,6 +17,7 @@ fn architectures() -> Vec<String> {
         .chain(frink_models::INKLING2_ARCHES.iter().copied())
         .chain(frink_models::mla_dsa::SERVED.iter().map(|s| s.family.arch))
         .chain(frink_models::GEMMA4_ARCHES.iter().copied())
+        .chain(frink_models::RWKV_ARCHES)
         .chain([
             frink_models::DEEPSEEK4_ARCH,
             frink_models::DEEPSEEK41_ARCH,
@@ -99,12 +100,14 @@ mod tests {
             "nemochonk",
             "zaya1",
             "metis16",
+            "rwkv7",
+            "arwkv7",
             "qwen4exp",
             "glm5-next",
         ] {
             assert!(has(served), "{served}");
         }
-        for refused in ["mistral", "clip", "bert", "gemma4-assistant"] {
+        for refused in ["mistral", "clip", "bert", "gemma4-assistant", "rwkv6"] {
             assert!(!has(refused), "{refused}");
         }
     }

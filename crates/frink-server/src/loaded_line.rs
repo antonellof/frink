@@ -66,6 +66,11 @@ pub(crate) fn log(loaded: &model::LoadedModel) {
                 "resident"
             }
         ),
+        model::LoadedModel::Rwkv(m) => tracing::info!(
+            "loaded RWKV GGUF '{}' (tokenizer={})",
+            m.name,
+            m.tokenizer.kind()
+        ),
         model::LoadedModel::Nemochonk(m) => tracing::info!(
             "loaded NemoChonk GGUF '{}' (tokenizer={}, experts {})",
             m.name,

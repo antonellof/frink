@@ -14,6 +14,8 @@
 //! (`zaya1`, on the CPU or whole on Metal),
 //! [`frink_models::load_metis16_engine_from_path`] for Metis 1.6
 //! (`metis16`, on the CPU),
+//! [`frink_models::load_rwkv_engine_from_path`] for RWKV-7
+//! (`rwkv7`, `arwkv7`, on the CPU),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
 //! (`qwen4exp`, on the CPU or Metal),
 //! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
@@ -51,12 +53,17 @@ use frink_models::expert_fit::{expert_budget, Beside, Weights};
 use frink_models::tokenizer::{StopTokens, SuppressedTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
-    load_gemma4_engine_from_path, load_glm5_next_engine_from_path, load_inkling2_engine_from_path,
-    load_metis16_engine_from_path, load_mla_dsa_engine_from_path, load_mla_engine_from_path,
-    load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path, load_zaya1_engine_from_path,
-    select_engine_kind, Decoder, Deepseek4Engine, Gemma4Engine, Glm5NextEngine, Inkling2Engine,
-    KimiEngine, Metis16Engine, MlaDsaEngine, MlaEngine, ModelConfig, NemochonkEngine,
-    Qwen4expEngine, SelectedEngineKind, ServedEngine, Zaya1Engine,
+    load_gemma4_engine_from_path, load_inkling2_engine_from_path, load_mla_dsa_engine_from_path,
+    load_mla_engine_from_path, select_engine_kind, Decoder, Deepseek4Engine, Gemma4Engine,
+    Glm5NextEngine, Inkling2Engine, KimiEngine, Metis16Engine, MlaDsaEngine, MlaEngine,
+    ModelConfig, NemochonkEngine, Qwen4expEngine, RwkvEngine, SelectedEngineKind, ServedEngine,
+    Zaya1Engine,
+};
+
+mod engine_checkpoints;
+pub(crate) use engine_checkpoints::{
+    load_glm5_next_checkpoint, load_metis16_checkpoint, load_nemochonk_checkpoint,
+    load_qwen4exp_checkpoint, load_rwkv_checkpoint, load_zaya1_checkpoint,
 };
 
 /// The expert store's budget for a checkpoint of `weights`, `None` to
@@ -155,6 +162,8 @@ pub enum LoadedModel {
     Zaya1(EngineLoaded<Zaya1Engine>),
     /// Metis 1.6 (`metis16`), on the host.
     Metis16(EngineLoaded<Metis16Engine>),
+    /// RWKV-7 (`rwkv7`, `arwkv7`), on the host.
+    Rwkv(EngineLoaded<RwkvEngine>),
     /// Qwen4 (`qwen4exp`), on the host or on Metal.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),
     /// GLM-5.3-Flash (`glm5-next`), on the host or on Metal.
@@ -181,6 +190,7 @@ impl LoadedModel {
             Self::Nemochonk(m) => m.engine.apply_runtime_context(ctx),
             Self::Zaya1(m) => m.engine.apply_runtime_context(ctx),
             Self::Metis16(m) => m.engine.apply_runtime_context(ctx),
+            Self::Rwkv(m) => m.engine.apply_runtime_context(ctx),
             Self::Qwen4exp(m) => m.engine.apply_runtime_context(ctx),
             Self::Glm5Next(m) => m.engine.apply_runtime_context(ctx),
             Self::Encoder(_) => {}
@@ -348,6 +358,15 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
             let budget = expert_cache_bytes_for(Weights::of(&file), Beside::default())?;
             return load_metis16_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Metis16(m)));
+        }
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Rwkv)) {
+            crate::lora::refuse_env_for_engine("RWKV")?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
+            return load_rwkv_checkpoint(path, &file).map(|m| with(LoadedModel::Rwkv(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
             crate::lora::refuse_env_for_engine("Qwen4")?;
@@ -558,135 +577,6 @@ pub(crate) fn load_deepseek4_checkpoint(
     // V4.1's last layers run only the end of a batch, so `-b` is part of
     // the answer.
     loaded.engine.n_batch = n_batch;
-    Ok(loaded)
-}
-
-/// Mistral 5, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
-pub(crate) fn load_nemochonk_checkpoint(
-    path: &str,
-    file: &ShardedGguf,
-    budget: Option<u64>,
-) -> anyhow::Result<EngineLoaded<NemochonkEngine>> {
-    let mut loaded = load_engine_checkpoint(
-        path,
-        file,
-        "NemoChonk",
-        |p| load_nemochonk_engine_from_path(p, budget),
-        |s| match s {
-            ServedEngine::Nemochonk(e) => Some(*e),
-            _ => None,
-        },
-    )?;
-    loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("NemoChonk", crate::budget::server_host_kv_types()?)
-            .map_err(anyhow::Error::msg)?;
-    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
-    Ok(loaded)
-}
-
-/// ZAYA1, on the host or on Metal, its experts streamed through a store of
-/// `budget` bytes when given, which the host alone reads.
-pub(crate) fn load_zaya1_checkpoint(
-    path: &str,
-    file: &ShardedGguf,
-    budget: Option<u64>,
-) -> anyhow::Result<EngineLoaded<Zaya1Engine>> {
-    let mut loaded = load_engine_checkpoint(
-        path,
-        file,
-        "ZAYA1",
-        |p| load_zaya1_engine_from_path(p, budget),
-        |s| match s {
-            ServedEngine::Zaya1(e) => Some(*e),
-            _ => None,
-        },
-    )?;
-    loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("ZAYA1", crate::budget::server_host_kv_types()?)
-            .map_err(anyhow::Error::msg)?;
-    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
-    if crate::cli::offload_ask().is_explicit() {
-        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
-    }
-    Ok(loaded)
-}
-
-/// Metis 1.6, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
-pub(crate) fn load_metis16_checkpoint(
-    path: &str,
-    file: &ShardedGguf,
-    budget: Option<u64>,
-) -> anyhow::Result<EngineLoaded<Metis16Engine>> {
-    let mut loaded = load_engine_checkpoint(
-        path,
-        file,
-        "Metis 1.6",
-        |p| load_metis16_engine_from_path(p, budget),
-        |s| match s {
-            ServedEngine::Metis16(e) => Some(*e),
-            _ => None,
-        },
-    )?;
-    loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("Metis 1.6", crate::budget::server_host_kv_types()?)
-            .map_err(anyhow::Error::msg)?;
-    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
-    Ok(loaded)
-}
-
-/// Qwen4, on the host or on Metal, its experts streamed through a store
-/// of `budget` bytes when given, which the host alone reads.
-pub(crate) fn load_qwen4exp_checkpoint(
-    path: &str,
-    file: &ShardedGguf,
-    budget: Option<u64>,
-) -> anyhow::Result<EngineLoaded<Qwen4expEngine>> {
-    let mut loaded = load_engine_checkpoint(
-        path,
-        file,
-        "Qwen4",
-        |p| load_qwen4exp_engine_from_path(p, budget),
-        |s| match s {
-            ServedEngine::Qwen4exp(e) => Some(*e),
-            _ => None,
-        },
-    )?;
-    loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("Qwen4", crate::budget::server_host_kv_types()?)
-            .map_err(anyhow::Error::msg)?;
-    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
-    if crate::cli::offload_ask().is_explicit() {
-        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
-    }
-    Ok(loaded)
-}
-
-/// GLM-5.3-Flash, on the host or on Metal, its experts streamed through a
-/// store of `budget` bytes when given, which the host alone reads.
-pub(crate) fn load_glm5_next_checkpoint(
-    path: &str,
-    file: &ShardedGguf,
-    budget: Option<u64>,
-) -> anyhow::Result<EngineLoaded<Glm5NextEngine>> {
-    let mut loaded = load_engine_checkpoint(
-        path,
-        file,
-        "GLM-5.3-Flash",
-        |p| load_glm5_next_engine_from_path(p, budget),
-        |s| match s {
-            ServedEngine::Glm5Next(e) => Some(*e),
-            _ => None,
-        },
-    )?;
-    loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("GLM-5.3-Flash", crate::budget::server_host_kv_types()?)
-            .map_err(anyhow::Error::msg)?;
-    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
-    if crate::cli::offload_ask().is_explicit() {
-        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
-    }
     Ok(loaded)
 }
 
@@ -963,33 +853,4 @@ pub(crate) fn load_from_path(path: &str) -> anyhow::Result<Checkpoint> {
 }
 
 #[cfg(test)]
-mod directory_tests {
-    use super::*;
-
-    /// A directory goes where its `config.json` says, and one no loader
-    /// takes is refused by the architecture it names.
-    #[test]
-    fn a_directory_is_routed_by_the_architecture_it_names() {
-        let dir = std::env::temp_dir().join(format!("frink_routed_dir_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let load = |config: Option<&str>| {
-            let path = dir.join("config.json");
-            let _ = std::fs::remove_file(&path);
-            if let Some(arch) = config {
-                std::fs::write(&path, format!(r#"{{"architectures": ["{arch}"]}}"#)).unwrap();
-            }
-            match load_from_path(dir.to_str().unwrap()) {
-                Ok(_) => panic!("{config:?} loaded"),
-                Err(e) => format!("{e:#}"),
-            }
-        };
-        let other = load(Some("Gemma3ForCausalLM"));
-        assert!(other.contains("Gemma3ForCausalLM"), "{other}");
-        let none = load(None);
-        assert!(none.contains("config.json"), "{none}");
-        // Its own loader opens the index first, and there is none here.
-        let k3 = load(Some(KIMI_K3_HF));
-        assert!(!k3.contains(KIMI_K3_HF) && !k3.contains("convert"), "{k3}");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
+mod directory_tests;

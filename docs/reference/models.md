@@ -33,6 +33,7 @@ supported stops at load with the reason.
 | | GLM-5.3-Flash (CPU and Metal) | `glm5-next` |
 | Zyphra | ZAYA1 (CPU and Metal) | `zaya1` |
 | Lernex | Metis 1.6 (CPU only) | `metis16` |
+| RWKV | RWKV-7 (CPU only) | `rwkv7`, `arwkv7` |
 | IBM | Granite 3, 4.0 and 4.1, Granite Switch | `granite`, `granitemoe`, `granite-moe`, `granitehybrid`, `granite-hybrid`, `granite_swa`, `graniteswitch` |
 | NVIDIA | Nemotron 4, Nemotron-H, Nemotron 3 Nano | `nemotron`, `nemotron_h`, `nemotron_h_moe` |
 | Cohere | Command R, Command R7B, Command A, Aya 23, North Mini Code | `command-r`, `cohere2`, `cohere2moe` |
@@ -145,7 +146,7 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 | Models | Why |
 |---|---|
 | GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax M3 (text), Gemma 3n (text), DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
-| RWKV | Needs parts Frink does not have yet |
+| RWKV-6 | Needs parts Frink does not have yet |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |
 | Speech and audio models | Audio is not supported |
 
