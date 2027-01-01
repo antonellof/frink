@@ -66,11 +66,11 @@ down by the root of what their input grew by. The first is in F16, has the
 layers and the streams of the first file and runs them twice, with four experts
 of six, as ggml-metal has no batched product for three (`kernel_mul_mm_id_map0`);
 the second is in Q8_0, stores an attention and a Mamba-2 layer and runs them three
-times, over three streams, with two groups of B and C, two experts of five and
-a head of its own. What `--q8` has in F32 is F32 in both: the converter would
+times, over three streams, with two groups of B and C and two experts of five.
+Both have a head of their own. What `--q8` has in F32 is F32 in both: the converter would
 write `stream_embd` in F16, which ggml's CPU cannot add.
 
-libllama's Metal alone chooses their seeds, in the order 0x7800, 0x7801, ...
+libllama's Metal alone chooses their seeds, in the order 0x7900, 0x7901, ...
 for each file, and for each seed a prompt (`aperiodic_prompt`, seeds 1 to 4),
 before frink reads one: the first pair where
 
@@ -83,9 +83,11 @@ before frink reads one: the first pair where
     and with `--answers` for 600;
   * over the 40 tokens the limit of the continuation binds at least once and
     leaves at least one value, and over them and their steps the bias changes
-    which experts are chosen at least once and every expert runs.
+    which experts are chosen at least once, every expert runs, and the 32
+    tokens are at least 8 different ones.
 
-The cache is F16 and flash attention is on auto.
+From 0x7800 the F16 file had the embedding for its head and wrote one token
+over and over; frink had read none of its files. The cache is F16 and flash attention is on auto.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -104,8 +106,8 @@ SEED = {
     "": 0x742D,
     "--wide": 0x7522,
     "--q8": 0x770C,
-    "--gpu": 0x7800,
-    "--gpu-q8": 0x7800,
+    "--gpu": 0x7900,
+    "--gpu-q8": 0x7900,
 }
 
 N_VOCAB = 48
@@ -224,7 +226,7 @@ def main(out_path: str, flag: str) -> None:
 
     matrix("token_embd.weight", rnd(N_VOCAB, n_embd, scale=1.0))
     w.add_tensor("output_norm.weight", around(n_embd))
-    if flag == "--wide" or q8:
+    if flag == "--wide" or q8 or gpu:
         matrix("output.weight", mat(N_VOCAB, n_embd, width=32, scale=0.6))
     w.add_tensor("stream_embd.weight", rnd(n_embd, n_stream, scale=0.4))
 
