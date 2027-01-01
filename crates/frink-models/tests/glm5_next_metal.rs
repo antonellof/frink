@@ -20,17 +20,10 @@ use common::engine_golden::{
     aperiodic_prompt, assert_growing_keeps_the_rows, cut, forced, greedy_of, median_row,
     read_golden, worst_rows, STEPS,
 };
-use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
+use common::{alone, argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Engine, Glm5NextEngine};
-
-/// Held by every test: one counts the process's dispatches.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// The bounded decay with a shared indexer, dense layers and clamps; the
 /// free one without; no experts; and Q8_0.

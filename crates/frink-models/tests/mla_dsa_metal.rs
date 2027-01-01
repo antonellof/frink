@@ -21,18 +21,11 @@ mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::engine_golden::{cut, greedy, greedy_of, metal_limit, read_golden, worst_rows, STEPS};
-use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
+use common::{alone, argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::attention::FlashAttn;
 use frink_core::kv_store::KvDtype;
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::{Engine, MlaDsaEngine};
-
-/// Held by every test: one counts the process's dispatches.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn load(name: &str) -> MlaDsaEngine {
     pin_backend(Backend::Metal);

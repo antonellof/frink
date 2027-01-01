@@ -90,16 +90,10 @@ fn list(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// One test at a time, so that `new_profile` sees only its own.
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 /// Every state a profile can be in, at every budget, against the resident
 /// run: tokens always, logits within `tolerance` (`None`: not compared).
 fn assert_no_profile_changes_the_answer(tag: &str, tolerance: Option<f32>) {
-    let _alone = alone();
+    let _alone = common::alone();
     let dir = profiles();
     let path = write_fixture(tag, 256);
     let resident = Decoder::from_gguf(&path, config(&path)).expect("resident load");
@@ -185,7 +179,7 @@ fn no_profile_changes_the_answer_on_metal() {
 /// resident.
 #[test]
 fn a_restart_begins_with_the_experts_the_last_run_used_most() {
-    let _alone = alone();
+    let _alone = common::alone();
     let dir = profiles();
     let path = write_fixture("profile-restart", 256);
     let before = list(&dir);
@@ -227,7 +221,7 @@ fn a_restart_begins_with_the_experts_the_last_run_used_most() {
 /// half goes red.
 #[test]
 fn a_split_model_is_one_model_and_every_part_counts() {
-    let _alone = alone();
+    let _alone = common::alone();
     let dir = profiles();
     let parts = write_split_fixture("profile-split", 256);
     let before = list(&dir);
@@ -259,7 +253,7 @@ fn a_split_model_is_one_model_and_every_part_counts() {
 /// neither during the run nor at unload.
 #[test]
 fn a_profile_that_cannot_be_written_fails_nothing() {
-    let _alone = alone();
+    let _alone = common::alone();
     let dir = profiles();
     let path = write_fixture("profile-unwritable", 256);
     let before = list(&dir);
@@ -295,7 +289,7 @@ fn a_run_ended_by_a_signal_leaves_its_profile() {
     use std::process::{Command, Stdio};
 
     const CHILD: &str = "FRINK_TEST_PROFILE_CHILD";
-    let _alone = alone();
+    let _alone = common::alone();
     if let Some(path) = std::env::var_os(CHILD) {
         profiles();
         let d = load(&PathBuf::from(path), N / 2);

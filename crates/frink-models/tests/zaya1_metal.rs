@@ -18,20 +18,13 @@ mod common;
 
 use common::engine_golden::{aperiodic_prompt_of, metal_limit, worst_rows};
 use common::metal_cases::{hold_to_libllamas_metal, MetalCase};
-use common::{device_run, pin_backend, Backend};
+use common::{alone, device_run, pin_backend, Backend};
 use frink_core::kv_store::KvDtype;
 use frink_metal::metal_encode_stats;
 use frink_models::routing_watch::Watching;
 use frink_models::{Engine, Zaya1Engine};
 
 const FILES: [&str; 2] = ["zaya1_gpu", "zaya1_gpu_q8"];
-
-/// Held by every test: one counts the process's dispatches.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn load_with(name: &str, expert_cache_bytes: Option<u64>) -> Zaya1Engine {
     pin_backend(Backend::Metal);

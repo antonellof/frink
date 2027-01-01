@@ -50,7 +50,7 @@ fn tol(name: &str, rows: usize) -> f32 {
 /// rule. Both sides keep the same f16 KV, so what is left is the matmul. At
 /// 17 rows every matrix is in the GEMM, and the figure is only printed.
 pub fn run() {
-    let _alone = super::metal::alone();
+    let _alone = common::alone();
     if frink_metal::gpu::probe().is_none() {
         eprintln!("skip: no Metal GPU detected");
         return;

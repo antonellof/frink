@@ -16,20 +16,12 @@ mod draft_rounds;
 use std::sync::Arc;
 
 use common::qwen4exp::load_on_metal as load;
-use common::{graph_fixture_path, GRAPH_PROMPT};
+use common::{alone, graph_fixture_path, GRAPH_PROMPT};
 use draft_rounds::{assert_rounds_are_libllamas, plain_and_drafted, prompts, N_MAX};
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::speculative::target::VerifySequence;
 use frink_models::stream_head::StreamHead;
 use frink_models::{Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expSequence};
-
-/// Held by every test: one counts its thread's waits, and a worker that
-/// waits may take up another test's step.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 const LAYOUTS: [&str; 2] = ["qwen4exp_mtp", "qwen4exp_merged_mtp"];
 
