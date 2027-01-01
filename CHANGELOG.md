@@ -19,6 +19,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- On Metal, the prompt of a quantized model with biases in its gated FFN (`ffn_gate.bias`,
+  `ffn_up.bias`, `ffn_down.bias`) was computed without them: a wrong answer, and no message.
+  Those layers now run one at a time, with their biases. In every version since 0.22.0; the CPU
+  was right (#1257).
+
 ## [0.99.0] - 2027-01-01
 
 ### Added

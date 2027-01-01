@@ -12,7 +12,7 @@
 //! added to `AttnWeights` fails to compile here until it is named, and
 //! then it is named for both backends at once.
 
-use super::{AttnWeights, Decoder, LayerWeights};
+use super::{AttnWeights, Decoder, LayerWeights, MoeWeights};
 
 /// The optional per-layer attention ops every fused launch applies
 /// between the QKV projections and RoPE, backend-neutral. Metal wraps
@@ -392,7 +392,45 @@ impl Decoder {
     /// serves per-layer shapes): one expert and no shared experts,
     /// nothing added at any FFN site.
     pub(crate) fn dense_ffn_layer_ok(layer: &LayerWeights) -> bool {
-        Self::is_dense_layer(layer) && layer.moe.dense_bias.is_none()
+        Self::is_dense_layer(layer) && !Self::ffn_needs_host(&layer.moe)
+    }
+
+    /// Whether the FFN has a part that no fused prefill stack runs, dense or
+    /// routed: a stack that does not ask answers without it.
+    ///
+    /// No `..`, as in [`Self::attn_extras`]: a field added to
+    /// [`MoeWeights`] does not compile until it is answered for here.
+    pub(crate) fn ffn_needs_host(moe: &MoeWeights) -> bool {
+        let MoeWeights {
+            router: _,
+            experts: _,
+            // Each stack says whether it runs them, and the gate is theirs.
+            shared_experts: _,
+            shared_expert_gate: _,
+            // `NormOp::rms_weights` is how a stack takes it.
+            norm_weight: _,
+            // Who chooses the experts asks (`Self::weighs_by_plain_softmax`).
+            exp_probs_bias: _,
+            ffn_sub_norm,
+            dense_bias,
+            exps_norm,
+            latent,
+            expert_norms,
+            chunk,
+            parallel_sum_scale,
+            parallel,
+            activation_counts: _,
+            #[cfg(feature = "metal")]
+                packed_q4: _,
+        } = moe;
+        ffn_sub_norm.is_some()
+            || dense_bias.is_some()
+            || exps_norm.is_some()
+            || latent.is_some()
+            || expert_norms.is_some()
+            || chunk.is_some()
+            || parallel_sum_scale.is_some()
+            || parallel.is_some()
     }
 }
 
