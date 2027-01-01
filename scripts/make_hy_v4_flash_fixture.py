@@ -122,6 +122,7 @@ COMPRESSED_VOCAB = 40
 #   64 copies with every F32 weight moved by up to 8 last bits. No row of the list passes that. So
 #   by up to 4, and if no row passes that either, by up to 2.
 # Neither may part by a KL above 1e-5. CI's libllama on x86 has the last word.
+# What came of it: no row at 8 or at 4; at 2 the eighth, 5 5 11 28 25 40.
 ENGRAM_SEEDS = {"--engram": 0x5910, "--engram-q8": 0x5911}
 
 
