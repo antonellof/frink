@@ -588,10 +588,12 @@ fn scratch_lens(
         };
         rows(&[own::LOW], hd.max(a.q_a.rows));
         rows(&[own::QR], a.q_a.rows);
-        rows(&[own::Q, own::ATTENDED], heads * hd);
+        rows(&[own::Q], heads * hd);
         rows(&[own::KV], hd);
         rows(&[own::OUT_LOW], groups * a.o_a.rows);
         rows(&[own::GROUP_IDS, own::LISTS], groups);
+        let answer = crate::attn::answer_len(heads, hd, &[n]);
+        raise(&mut own, own::ATTENDED, answer);
         raise(&mut own, own::TILES, mm_id_tpe_words(n * groups, groups));
         let compressors = a
             .compressor

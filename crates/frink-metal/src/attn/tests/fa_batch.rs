@@ -2,7 +2,8 @@
 //! a GPU of the family that `tools/oracle/fa_vec_bits.sh` ran on, and in every
 //! order that the table can ask for near the host's answer on any.
 
-use super::super::fa_batch::{encode, gpu_family, Order};
+use super::super::fa_batch::{encode, gpu_family, Order, Queries};
+use super::super::lanes::{encode_gqa_prefill_with_kv, AttnLane};
 use super::*;
 use crate::kv_wire::MetalKvDtype;
 
@@ -88,7 +89,7 @@ impl Case {
         let q = upload_f32(device, &self.query()).unwrap();
         let sinks = upload_f32(device, &noise(HEADS, 11)).unwrap();
         let n = self.width * self.n_q * HEADS;
-        let out = alloc_f32_buffer(device, n).unwrap();
+        let out = alloc_f32_buffer(device, answer_len(HEADS, self.width, &[self.n_q])).unwrap();
         let mask = AttnMask {
             sinks: self.sinks.then_some(&*sinks),
             window: self.window as u32,
@@ -101,15 +102,18 @@ impl Case {
         let encoded = encode(
             &encoder,
             device,
-            (&q).into(),
-            &k,
-            &v,
-            (&out).into(),
+            &[Queries {
+                q: (&q).into(),
+                k: &k,
+                v: &v,
+                out: (&out).into(),
+                n_q: self.n_q as u32,
+                before: (self.used - self.n_q - self.first) as u32,
+            }],
+            RowsAt::after_f32(&out, n),
             HEADS as u32,
             KV_HEADS as u32,
             self.width as u32,
-            self.n_q as u32,
-            (self.used - self.n_q - self.first) as u32,
             Score::per_head_width(self.softcap).args(self.width as u32),
             mask,
             self.kv,
@@ -215,4 +219,130 @@ fn every_order_is_the_hosts_answer() {
             }
         }
     }
+}
+
+/// A lane's cache: `held` rows and then the `rows` of the batch.
+fn lane_cache(kv: MetalKvDtype, (held, rows): (usize, usize), seed: u32) -> MetalKvBuffers {
+    let all = held + rows;
+    let mut made = MetalKvBuffers::with_capacity_dtype(KV_HEADS, 64, all, kv).unwrap();
+    let of = |seed| cache(kv, 64, all, seed);
+    made.upload_from_host(&of(seed), &of(seed + 1), all)
+        .unwrap();
+    made.seq_len = held;
+    made
+}
+
+/// The answers of `layers` queries over `lanes`, one layer after the other
+/// into one buffer and in one concurrent command buffer, as a stack's are.
+fn lanes_run(layers: &[Vec<f32>], lanes: &[AttnLane<'_>]) -> Vec<Vec<f32>> {
+    let shared = shared_metal().unwrap();
+    let device = &shared.device;
+    let rows: Vec<usize> = lanes.iter().map(|l| l.rows).collect();
+    let out = alloc_f32_buffer(device, answer_len(HEADS, 64, &rows)).unwrap();
+    let launch = shared.queue.commandBuffer().unwrap();
+    let encoder = crate::gpu::compute_encoder_concurrent(&launch).unwrap();
+    let mut mrs = MemRanges::new();
+    let mut kept = Vec::new();
+    let mut failed = Ok(());
+    for queries in layers {
+        let q = upload_f32(device, queries).unwrap();
+        let keep = upload_f32(device, &vec![0.0; queries.len()]).unwrap();
+        failed = failed.and(encode_gqa_prefill_with_kv(
+            &encoder,
+            &mut mrs,
+            device,
+            &q,
+            lanes,
+            &out,
+            HEADS as u32,
+            KV_HEADS as u32,
+            64,
+            Score::per_head_width(None),
+            AttnMask::default(),
+        ));
+        mrs.begin_op(&encoder, &[&keep, &out], &[&keep]);
+        encode_vec_add(&encoder, device, &keep, &out, queries.len() as u32).unwrap();
+        mrs.end_op(&[&keep, &out], &[&keep]);
+        kept.push(keep);
+    }
+    encoder.endEncoding();
+    failed.unwrap();
+    launch.commit();
+    crate::dispatch::wait_counted(&launch);
+    let read = |(b, q): (_, &Vec<f32>)| crate::host_copy::read::<f32>(b, q.len());
+    kept.iter().map(|b| &**b).zip(layers).map(read).collect()
+}
+
+/// Sequences of one batch, more than have room beside each other and one of
+/// them large, over two layers: each has the bits that it has alone.
+#[test]
+#[ignore = "needs Metal"]
+fn lanes_beside_each_other_answer_as_alone() {
+    let shapes = [(40, 8), (0, 9), (300, 5), (10, 24), (1500, 1), (70, 2)];
+    for kv in [MetalKvDtype::F16, MetalKvDtype::Q8_0] {
+        let stores = (0..).step_by(2).zip(shapes);
+        let stores: Vec<_> = stores.map(|(i, s)| lane_cache(kv, s, 50 + i)).collect();
+        let mut first = 0;
+        let mut lanes = Vec::new();
+        for (kv, (_, rows)) in stores.iter().zip(shapes) {
+            lanes.push(AttnLane {
+                first,
+                ..AttnLane::whole(kv, rows)
+            });
+            first += rows;
+        }
+        let row = HEADS * 64;
+        let layers = [noise(first * row, 21), noise(first * row, 22)];
+        let together = lanes_run(&layers, &lanes);
+        for lane in &lanes {
+            let own = lane.first * row..(lane.first + lane.rows) * row;
+            let queries = layers.each_ref().map(|q| q[own.clone()].to_vec());
+            let alone = lanes_run(&queries, &[AttnLane { first: 0, ..*lane }]);
+            for (il, (all, one)) in together.iter().zip(&alone).enumerate() {
+                let (got, want) = (hash(&all[own.clone()]), hash(one));
+                assert_eq!(got, want, "{kv:?}, rows {own:?}, layer {il}");
+            }
+        }
+    }
+}
+
+/// What a command buffer holds does not grow with its layers: the room to add
+/// up in is the output's, which all of them share.
+#[test]
+#[ignore = "needs Metal"]
+fn a_batch_has_the_room_once() {
+    const WIDE: usize = 128;
+    let shared = shared_metal().unwrap();
+    let device = &shared.device;
+    let mut kv = MetalKvBuffers::with_capacity_dtype(2, WIDE, 19, MetalKvDtype::F16).unwrap();
+    kv.seq_len = 0;
+    let row = WIDE * WIDE;
+    let q = alloc_f32_buffer(device, 19 * row).unwrap();
+    let out = alloc_f32_buffer(device, answer_len(WIDE, WIDE, &[19])).unwrap();
+    let room = out.length() - 19 * row * 4;
+    assert!(room > 40_000_000);
+    let launch = shared.queue.commandBuffer().unwrap();
+    let encoder = crate::gpu::compute_encoder_concurrent(&launch).unwrap();
+    let mut mrs = MemRanges::new();
+    let before = device.currentAllocatedSize();
+    for _ in 0..16 {
+        encode_gqa_prefill_with_kv(
+            &encoder,
+            &mut mrs,
+            device,
+            &q,
+            &[AttnLane::whole(&kv, 19)],
+            &out,
+            WIDE as u32,
+            2,
+            WIDE as u32,
+            Score::per_head_width(None),
+            AttnMask::default(),
+        )
+        .unwrap();
+    }
+    let grown = device.currentAllocatedSize().saturating_sub(before);
+    encoder.endEncoding();
+    // Tests beside this one allocate too, but not this much.
+    assert!(grown < 4 * room, "{grown} bytes for 16 layers of {room}");
 }

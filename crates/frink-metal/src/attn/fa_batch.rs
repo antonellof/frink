@@ -20,8 +20,8 @@ use crate::kv_wire::MetalKvDtype;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLGPUFamily, MTLResourceOptions, MTLSize,
+    MTLBuffer, MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
+    MTLDevice, MTLGPUFamily, MTLSize,
 };
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -406,88 +406,132 @@ impl Order {
     }
 }
 
-/// `before` rows of the store come before the first query's. In `order`, or
-/// without one in upstream's.
+/// Floats that the threadgroups of `n_q` queries leave for the second kernel.
+fn parts_len(n_heads: usize, head_dim: usize, n_q: usize) -> usize {
+    n_heads * n_q * NWG * (head_dim + 2)
+}
+
+/// Floats of a buffer for the answers to `batches`, one of queries for each
+/// sequence: a row for every query, and after the last row the room in which
+/// [`encode`] adds up. As in ggml-metal it is the output's own, so a run that
+/// gives every layer the same output has the room once, and whoever orders the
+/// layers by their output has ordered this too.
+pub(crate) fn answer_len(n_heads: usize, head_dim: usize, batches: &[usize]) -> usize {
+    let rows = batches.iter().sum::<usize>() * n_heads * head_dim;
+    let small = batches
+        .iter()
+        .filter(|&&n| selected(head_dim as u32, n as u32));
+    rows + parts_len(n_heads, head_dim, small.sum::<usize>().min(AT_ONCE))
+}
+
+/// Queries of several sequences that have room beside each other: as many as
+/// one of them can bring.
+pub(super) const AT_ONCE: usize = TILED_FROM as usize - 1;
+
+/// One sequence's queries: `before` rows of its store come before the first
+/// one's.
+#[derive(Clone, Copy)]
+pub(super) struct Queries<'a> {
+    pub(super) q: RowsAt<'a>,
+    pub(super) k: &'a ProtocolObject<dyn MTLBuffer>,
+    pub(super) v: &'a ProtocolObject<dyn MTLBuffer>,
+    pub(super) out: RowsAt<'a>,
+    pub(super) n_q: u32,
+    pub(super) before: u32,
+}
+
+/// The sequences beside each other, no more than [`AT_ONCE`] queries in all,
+/// each with a part of its own of the room at `parts` ([`answer_len`]). In
+/// `order`, or without one in upstream's.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: RowsAt<'_>,
-    k: &ProtocolObject<dyn objc2_metal::MTLBuffer>,
-    v: &ProtocolObject<dyn objc2_metal::MTLBuffer>,
-    out: RowsAt<'_>,
+    lanes: &[Queries<'_>],
+    parts: RowsAt<'_>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
-    n_q: u32,
-    before: u32,
     score: ScoreArgs,
     mask: AttnMask<'_>,
     kv: MetalKvDtype,
     order: Option<Order>,
 ) -> Result<(), MetalError> {
-    let before = mask.first + before;
-    let upstreams = || Order::here(device, kv, head_dim, before + n_q, mask.window, n_q);
-    let Order { ne, nsg } = order.unwrap_or_else(upstreams);
-    let name = name(head_dim, ne).ok_or(MetalError::CommandFailed)?;
-    let (heads, width, queries) = (n_heads as usize, head_dim as usize, n_q as usize);
-    let rows = heads * queries;
-    // The encoder's command buffer keeps what is bound into it, so this lives
-    // until the launch has run.
-    let parts = device
-        .newBufferWithLength_options(
-            rows * NWG * (width + 2) * 4,
-            MTLResourceOptions::StorageModePrivate,
-        )
-        .ok_or(MetalError::CommandFailed)?;
-    let nsg = nsg as usize;
-    let pipe = ensure_pipeline(device, SRC, name)?;
-    encoder.setComputePipelineState(&pipe.0);
-    let mut args = Args {
-        n_heads,
-        n_kv_heads,
-        n_q,
-        before,
-        first: mask.first,
-        window: mask.window,
-        has_sinks: u32::from(mask.sinks.is_some()),
-    };
-    // SAFETY: arguments bound as `crate::host_copy` says; `gqa_batch_vec`
-    // takes `ScoreArgs` at 9.
-    unsafe {
-        encoder.setBuffer_offset_atIndex(Some(q.buf), q.bytes, 0);
-        encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
-        encoder.setBuffer_offset_atIndex(Some(v), 0, 2);
-        encoder.setBuffer_offset_atIndex(Some(&parts), 0, 3);
-        encoder.setBytes_length_atIndex(
-            NonNull::from(&mut args).cast(),
-            std::mem::size_of::<Args>(),
-            4,
-        );
-        super::encode::bind_score(encoder, &score);
-        encoder.setBuffer_offset_atIndex(Some(mask.sinks.unwrap_or(q.buf)), 0, 10);
-        encoder.setThreadgroupMemoryLength_atIndex((width + nsg * (32 + width)) * 4, 0);
+    let (heads, width) = (n_heads as usize, head_dim as usize);
+    let queries = lanes.iter().map(|l| l.n_q as usize).sum::<usize>();
+    let end = parts.bytes + parts_len(heads, width, queries) * 4;
+    // The kernels write there whatever its length is.
+    if end > parts.buf.length() {
+        return Err(MetalError::Unsupported(
+            "an attention answer without the room to add it up in",
+        ));
     }
     let size = |width, height, depth| MTLSize {
         width,
         height,
         depth,
     };
-    dispatch_counted(encoder, size(queries, heads, NWG), size(32 * nsg, 1, 1));
-    memory_barrier_resources(encoder, &[&parts]);
+    let mut at = parts.bytes;
+    let mut rooms = Vec::with_capacity(lanes.len());
+    for lane in lanes {
+        let (n_q, before) = (lane.n_q, mask.first + lane.before);
+        let upstreams = || Order::here(device, kv, head_dim, before + n_q, mask.window, n_q);
+        let Order { ne, nsg } = order.unwrap_or_else(upstreams);
+        let name = name(head_dim, ne).ok_or(MetalError::CommandFailed)?;
+        let nsg = nsg as usize;
+        let pipe = ensure_pipeline(device, SRC, name)?;
+        encoder.setComputePipelineState(&pipe.0);
+        let mut args = Args {
+            n_heads,
+            n_kv_heads,
+            n_q,
+            before,
+            first: mask.first,
+            window: mask.window,
+            has_sinks: u32::from(mask.sinks.is_some()),
+        };
+        // SAFETY: arguments bound as `crate::host_copy` says; `gqa_batch_vec`
+        // takes `ScoreArgs` at 9. The room ends inside its buffer, by the
+        // check above.
+        unsafe {
+            encoder.setBuffer_offset_atIndex(Some(lane.q.buf), lane.q.bytes, 0);
+            encoder.setBuffer_offset_atIndex(Some(lane.k), 0, 1);
+            encoder.setBuffer_offset_atIndex(Some(lane.v), 0, 2);
+            encoder.setBuffer_offset_atIndex(Some(parts.buf), at, 3);
+            encoder.setBytes_length_atIndex(
+                NonNull::from(&mut args).cast(),
+                std::mem::size_of::<Args>(),
+                4,
+            );
+            super::encode::bind_score(encoder, &score);
+            encoder.setBuffer_offset_atIndex(Some(mask.sinks.unwrap_or(lane.q.buf)), 0, 10);
+            encoder.setThreadgroupMemoryLength_atIndex((width + nsg * (32 + width)) * 4, 0);
+        }
+        dispatch_counted(
+            encoder,
+            size(n_q as usize, heads, NWG),
+            size(32 * nsg, 1, 1),
+        );
+        rooms.push(at);
+        at += parts_len(heads, width, n_q as usize) * 4;
+    }
+    memory_barrier_resources(encoder, &[parts.buf]);
 
     let pipe = ensure_pipeline(device, SRC, "gqa_batch_vec_reduce")?;
     encoder.setComputePipelineState(&pipe.0);
     let most = pipe.0.maxTotalThreadsPerThreadgroup() / 32;
-    let mut shape = [rows as u32, head_dim];
-    // SAFETY: arguments bound as `crate::host_copy` says.
-    unsafe {
-        encoder.setBuffer_offset_atIndex(Some(&parts), 0, 0);
-        encoder.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 1);
-        encoder.setBytes_length_atIndex(NonNull::from(&mut shape).cast(), 8, 2);
-    }
     let across = (width / 4).min(most).clamp(1, 32);
-    dispatch_counted(encoder, size(rows, 1, 1), size(32 * across, 1, 1));
+    for (lane, room) in lanes.iter().zip(rooms) {
+        let rows = heads * lane.n_q as usize;
+        let mut shape = [rows as u32, head_dim];
+        // SAFETY: arguments bound as `crate::host_copy` says.
+        unsafe {
+            encoder.setBuffer_offset_atIndex(Some(parts.buf), room, 0);
+            encoder.setBuffer_offset_atIndex(Some(lane.out.buf), lane.out.bytes, 1);
+            encoder.setBytes_length_atIndex(NonNull::from(&mut shape).cast(), 8, 2);
+        }
+        dispatch_counted(encoder, size(rows, 1, 1), size(32 * across, 1, 1));
+    }
     Ok(())
 }
 
@@ -559,5 +603,16 @@ mod tests {
     fn the_batches_and_widths_upstream_takes() {
         assert!(selected(64, 1) && selected(64, 19) && selected(32, 8));
         assert!(!selected(64, 20) && !selected(48, 8) && !selected(16, 8));
+    }
+
+    /// Only batches that come here need room, and no more than stand beside
+    /// each other.
+    #[test]
+    fn an_answer_has_room_for_what_runs_at_once() {
+        let room = |rows: &[usize]| answer_len(4, 64, rows) - rows.iter().sum::<usize>() * 256;
+        let one = 4 * 32 * 66;
+        assert_eq!([room(&[1]), room(&[19]), room(&[20])], [one, 19 * one, 0]);
+        assert_eq!([room(&[8, 24, 3]), room(&[1; 64])], [11 * one, 19 * one]);
+        assert_eq!(answer_len(4, 48, &[8]), 8 * 4 * 48);
     }
 }

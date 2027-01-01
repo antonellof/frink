@@ -61,6 +61,7 @@ pub(super) struct PrefillScratch {
     max_q_cap: usize,
     max_kv_cap: usize,
     max_gate_cap: usize,
+    attn_cap: usize,
 }
 
 // SAFETY: each is behind a mutex (PREFILL_SCRATCH, or the greedy step's own
@@ -286,6 +287,8 @@ pub(super) struct PrefillScratchCaps {
     pub(super) max_q: usize,
     pub(super) max_kv: usize,
     pub(super) max_gate: usize,
+    /// Floats of the attention's answer ([`answer_len`]).
+    pub(super) attn: usize,
     /// What the activation plane holds.
     pub(super) act: ActElem,
 }
@@ -380,6 +383,7 @@ impl PrefillScratch {
             && self.max_q_cap >= caps.max_q
             && self.max_kv_cap >= caps.max_kv
             && self.max_gate_cap >= caps.max_gate
+            && self.attn_cap >= caps.attn
             && self.act_bytes >= act_bytes(caps)
     }
 
@@ -395,7 +399,7 @@ impl PrefillScratch {
             q: alloc_f32_buffer(device, caps.batch * caps.max_q)?,
             k: alloc_f32_buffer(device, caps.batch * caps.max_kv)?,
             v: alloc_f32_buffer(device, caps.batch * caps.max_kv)?,
-            attn: alloc_f32_buffer(device, caps.batch * caps.max_q)?,
+            attn: alloc_f32_buffer(device, caps.attn)?,
             o: alloc_f32_buffer(device, bh)?,
             gate: alloc_f32_buffer(device, caps.batch * caps.max_gate)?,
             up: alloc_f32_buffer(device, caps.batch * caps.max_gate)?,
@@ -407,6 +411,7 @@ impl PrefillScratch {
                 .newBufferWithLength_options(act_bytes, MTLResourceOptions::StorageModeShared)
                 .ok_or(MetalError::BufferAllocFailed)?,
             act_bytes,
+            attn_cap: caps.attn,
             batch_cap: caps.batch,
             hidden_cap: caps.hidden,
             max_q_cap: caps.max_q,

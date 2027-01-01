@@ -91,6 +91,12 @@ pub(crate) struct KeptBlocks<'a> {
 }
 
 impl AttnMask<'_> {
+    /// Whether a query has keys of its own. Only `gqa_prefill` reads them:
+    /// any other kernel would attend causally and answer fluently wrong.
+    pub(super) fn per_query(&self) -> bool {
+        self.visible.is_some() || self.blocks.is_some() || self.more.is_some()
+    }
+
     /// Sinks at buffer 10, their flag at 11, the window at 12: the
     /// slots every prefill kernel declares. The visible ranges at 13 and
     /// their flag at 14, which only `gqa_prefill` declares (a slot a
@@ -139,7 +145,7 @@ impl AttnMask<'_> {
 }
 
 /// Decode GQA against the layer's KV cache, hazard-tracked through `mrs`.
-/// Same shared-f16-scratch caveat as [`encode_gqa_prefill_with_kv`].
+/// Same shared-f16-scratch caveat as [`super::encode_gqa_prefill_with_kv`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_gqa_with_kv(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -235,159 +241,6 @@ impl<'a> From<&'a Retained<ProtocolObject<dyn MTLBuffer>>> for RowsAt<'a> {
     fn from(buf: &'a Retained<ProtocolObject<dyn MTLBuffer>>) -> Self {
         Self::after_f32(buf, 0)
     }
-}
-
-/// One sequence's queries in an attention batch: `rows` of them from row
-/// `first`, over the `held` rows its own cache has before them and the
-/// `rows` appended to it.
-#[derive(Clone, Copy)]
-pub(crate) struct AttnLane<'a> {
-    pub(crate) kv: &'a MetalKvBuffers,
-    pub(crate) first: usize,
-    pub(crate) rows: usize,
-    pub(crate) held: usize,
-}
-
-impl<'a> AttnLane<'a> {
-    /// A batch that is all one sequence's.
-    pub(crate) fn whole(kv: &'a MetalKvBuffers, rows: usize) -> Self {
-        Self {
-            kv,
-            first: 0,
-            rows,
-            held: kv.seq_len,
-        }
-    }
-}
-
-/// Every lane's K and V buffers.
-fn caches_of<'a>(lanes: &[AttnLane<'a>]) -> Vec<&'a ProtocolObject<dyn MTLBuffer>> {
-    lanes.iter().flat_map(|l| [&*l.kv.k, &*l.kv.v]).collect()
-}
-
-/// Appends every lane's K and V rows to its own cache, as one concurrent
-/// set: they read disjoint rows and write different caches.
-pub(crate) fn encode_kv_append_lanes(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    mrs: &mut MemRanges,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    k: &ProtocolObject<dyn MTLBuffer>,
-    v: &ProtocolObject<dyn MTLBuffer>,
-    lanes: &[AttnLane<'_>],
-) -> Result<(), MetalError> {
-    let caches = caches_of(lanes);
-    mrs.begin_op(encoder, &[k, v], &caches);
-    for lane in lanes {
-        let width = lane.kv.elems_per_token();
-        encode_kv_store_append(
-            encoder,
-            device,
-            RowsAt::after_f32(k, lane.first * width),
-            RowsAt::after_f32(v, lane.first * width),
-            lane.kv,
-            (lane.held * width) as u32,
-            (lane.rows * width) as u32,
-        )?;
-    }
-    mrs.end_op(&[k, v], &caches);
-    Ok(())
-}
-
-/// Prefill GQA of every lane against its own KV cache, hazard-tracked
-/// through `mrs`.
-///
-/// The lanes write disjoint rows of `out` and run concurrently, unless
-/// the caches are quantized: those are dequantized into a *shared,
-/// process-wide* f16 scratch first, so one lane has to finish reading it
-/// before the next fills it. That scratch is the one buffer in the
-/// prefill layer that is not visible to the caller, so the tracking has
-/// to happen in here: the next layer's dequant writes it again (WAR
-/// against this layer's GQA read) and nothing outside would know to
-/// order those.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_gqa_prefill_with_kv(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    mrs: &mut MemRanges,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: &ProtocolObject<dyn MTLBuffer>,
-    lanes: &[AttnLane<'_>],
-    out: &ProtocolObject<dyn MTLBuffer>,
-    n_heads: u32,
-    n_kv_heads: u32,
-    head_dim: u32,
-    score: Score,
-    mask: AttnMask<'_>,
-) -> Result<(), MetalError> {
-    // Both hold an entry per query of the whole batch.
-    assert!(mask.visible.is_none() && mask.blocks.is_none() || lanes.len() == 1);
-    let q_width = (n_heads * head_dim) as usize;
-    let attend = |lane: &AttnLane<'_>, q: RowsAt<'_>, k: _, v: _| {
-        encode_gqa_prefill(
-            encoder,
-            device,
-            q,
-            k,
-            v,
-            RowsAt::after_f32(out, lane.first * q_width),
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            lane.rows as u32,
-            lane.held as u32,
-            score,
-            mask,
-            PrefillAttnKernel::Auto,
-            lane.kv.dtype,
-        )
-    };
-    let at = |lane: &AttnLane<'_>| RowsAt::after_f32(q, lane.first * q_width);
-    if !lanes.iter().any(|l| l.kv.dtype.needs_f16_scratch()) {
-        let mut srcs = vec![q];
-        srcs.extend(caches_of(lanes));
-        mrs.begin_op(encoder, &srcs, &[out]);
-        for lane in lanes {
-            attend(lane, at(lane), &lane.kv.k, &lane.kv.v)?;
-        }
-        mrs.end_op(&srcs, &[out]);
-        return Ok(());
-    }
-    // One borrow, at the longest lane's size: growing it between lanes
-    // would replace buffers the encoder already refers to.
-    let elems = |l: &AttnLane<'_>| (l.held + l.rows) * l.kv.elems_per_token();
-    let most = |f: &dyn Fn(&AttnLane<'_>) -> usize| lanes.iter().map(f).max().unwrap_or(0);
-    let mut guard = borrow_q8_attn_scratch(device, most(&elems), most(&|l| l.rows * q_width))?;
-    let scratch = guard.as_mut().unwrap();
-    let (sk, sv, sq) = (scratch.k.as_ref(), scratch.v.as_ref(), scratch.q.as_ref());
-    for lane in lanes {
-        let kv = lane.kv;
-        let (kk, vv, n) = (kv.k.as_ref(), kv.v.as_ref(), elems(lane) as u32);
-        mrs.begin_op(encoder, &[kk, vv], &[sk, sv]);
-        encode_kv_dequant_to_f16(encoder, device, kv.dtype, &kv.k, &scratch.k, n)?;
-        encode_kv_dequant_to_f16(encoder, device, kv.dtype, &kv.v, &scratch.v, n)?;
-        mrs.end_op(&[kk, vv], &[sk, sv]);
-        let lane_q = if kv.k_rotated {
-            mrs.begin_op(encoder, &[q], &[sq]);
-            crate::kv_wire::encode_rotate_q_q4(
-                encoder,
-                device,
-                at(lane),
-                &scratch.q,
-                lane.rows as u32,
-                n_heads,
-                n_kv_heads,
-                head_dim,
-            )?;
-            mrs.end_op(&[q], &[sq]);
-            RowsAt::from(sq)
-        } else {
-            at(lane)
-        };
-        // GQA must not race the dequant writes it just queued.
-        mrs.begin_op(encoder, &[lane_q.buf, sk, sv], &[out]);
-        attend(lane, lane_q, &scratch.k, &scratch.v)?;
-        mrs.end_op(&[lane_q.buf, sk, sv], &[out]);
-    }
-    Ok(())
 }
 
 /// TG size for decode GQA: multiple of 32 with **power-of-two** N_SG
@@ -831,6 +684,20 @@ pub(super) fn encode_gqa(
     Ok(())
 }
 
+/// Whether [`fa_batch`] serves `n_q` queries. Where [`encode_gqa_prefill`]
+/// does, `out` has room for it behind the rows ([`fa_batch::answer_len`]).
+pub(super) fn small_batch(
+    kernel: PrefillAttnKernel,
+    mask: &AttnMask<'_>,
+    head_dim: u32,
+    n_q: u32,
+) -> bool {
+    kernel == PrefillAttnKernel::Auto
+        && !mask.per_query()
+        && metal_fa_vec_enabled()
+        && fa_batch::selected(head_dim, n_q)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_gqa_prefill<'a>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -852,11 +719,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
     crate::dispatch::note_attention();
     let (q, out) = (q.into(), out.into());
     let score = score.args(head_dim);
-    // Only `gqa_prefill` reads per-query keys (`AttnMask::visible`,
-    // `AttnMask::blocks`, `AttnMask::more`): any other kernel would attend causally and
-    // answer fluently wrong.
-    let per_query = mask.visible.is_some() || mask.blocks.is_some() || mask.more.is_some();
-    let kernel = match (per_query, kernel) {
+    let kernel = match (mask.per_query(), kernel) {
         (true, PrefillAttnKernel::Auto | PrefillAttnKernel::Legacy) => PrefillAttnKernel::Legacy,
         (true, _) => {
             return Err(MetalError::Unsupported(
@@ -882,22 +745,28 @@ pub(crate) fn encode_gqa_prefill<'a>(
             mask,
         );
     }
-    if kernel == PrefillAttnKernel::Auto
-        && metal_fa_vec_enabled()
-        && fa_batch::selected(head_dim, n_q)
-    {
-        return fa_batch::encode(
-            encoder,
-            device,
+    if small_batch(kernel, &mask, head_dim, n_q) {
+        let lane = fa_batch::Queries {
             q,
             k,
             v,
             out,
+            n_q,
+            before: kv_prefix_len,
+        };
+        let rows = (n_q * n_heads * head_dim) as usize;
+        let parts = RowsAt {
+            buf: out.buf,
+            bytes: out.bytes + rows * 4,
+        };
+        return fa_batch::encode(
+            encoder,
+            device,
+            &[lane],
+            parts,
             n_heads,
             n_kv_heads,
             head_dim,
-            n_q,
-            kv_prefix_len,
             score,
             mask,
             kv_type,

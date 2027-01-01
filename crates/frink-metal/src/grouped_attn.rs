@@ -297,9 +297,11 @@ impl GroupedPass {
         use slot::{ATTENDED, CELLS, KEPT, KV, Q, QUERY, RAW, SCORES};
         let mut lens = [1; slot::COUNT];
         for a in layers {
-            for s in [RAW, Q, ATTENDED] {
+            for s in [RAW, Q] {
                 raise(&mut lens, s, n * a.q.rows);
             }
+            let answer = crate::attn::answer_len(a.n_head, a.head_dim, &[n]);
+            raise(&mut lens, ATTENDED, answer);
             raise(&mut lens, KV, n * a.k.rows);
             let Some(ix) = &a.indexer else {
                 continue;

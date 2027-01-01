@@ -255,7 +255,7 @@ pub fn launch_prefill_attn_block(
     let q_buf = upload_f32(device, q)?;
     let k_buf = upload_f32(device, k)?;
     let v_buf = upload_f32(device, v)?;
-    let attn_buf = alloc_f32_buffer(device, n_q * q_width)?;
+    let attn_buf = alloc_f32_buffer(device, answer_len(n_heads, head_dim, &[n_q]))?;
     let ff_buf = match freq_factors {
         Some(ff) => Some(upload_f32(device, ff)?),
         None => None,
@@ -467,7 +467,7 @@ pub fn launch_gqa_prefill_host_masked(
     let q_buf = upload_f32(device, q)?;
     let k_buf = upload_f16_from_f32(device, k_cache)?;
     let v_buf = upload_f16_from_f32(device, v_cache)?;
-    let out_buf = alloc_f32_buffer(device, n_q * n_heads * head_dim)?;
+    let out_buf = alloc_f32_buffer(device, answer_len(n_heads, head_dim, &[n_q]))?;
     let sinks_buf = sinks
         .map(|s| {
             assert_eq!(s.len(), n_heads);
