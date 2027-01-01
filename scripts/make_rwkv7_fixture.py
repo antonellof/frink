@@ -72,6 +72,8 @@ to 4), before frink reads one: the first pair where
      writes;
   2. the 32 tokens after the first 12 are at least 8 different ones.
 
+Those are the first seed of each, with prompt 1.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_rwkv7_fixture.py OUT.gguf \\
