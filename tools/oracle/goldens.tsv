@@ -93,6 +93,10 @@ fixtures/decode_steps/gemma3n.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/
 fixtures/decode_steps/gemma3n_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/gemma3n_tiny.gguf @APERIODIC
 fixtures/decode_steps/gemma3n_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/gemma3n_tiny.gguf @GRAPH
 fixtures/decode_steps/gemma3n_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/gemma3n_tiny.gguf @APERIODIC
+fixtures/decode_steps/gemma3n_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/gemma3n_q8_tiny.gguf 23 28 44 47 44 11
+fixtures/decode_steps/gemma3n_q8_b.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/gemma3n_q8_tiny.gguf 28 25 13 12 32 10
+fixtures/decode_steps/gemma3n_q8_c.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/gemma3n_q8_tiny.gguf 17 19 8 15 17 21
+fixtures/decode_steps/gemma3n_q8_d.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/gemma3n_q8_tiny.gguf 10 47 29 25 11 24
 fixtures/decode_steps/gemma4.txt decode REF_DECODE_STEPS=32 $F/gemma4_tiny.gguf @GRAPH
 fixtures/decode_steps/gemma4_kv_as_v.txt decode REF_DECODE_STEPS=32 $F/gemma4_kv_as_v_tiny.gguf @GRAPH
 fixtures/decode_steps/gemma4_kv_heads.txt decode REF_DECODE_STEPS=32 $F/gemma4_kv_heads_tiny.gguf @GRAPH
