@@ -19,6 +19,20 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- **On Macs with tensor units (M5) the logits of prompts of more than 16 tokens change on
+  Metal, and an answer's tokens may change with them** (#1199). Frink rounded the activations
+  between two products to half, where ggml-metal's tensor kernels cut them to 11 bits. The
+  vision tower rounded them too: with the fix 45 of 54 small test images are nearer
+  llama.cpp's Metal, 7 are farther (#1200) and 2, in BF16, are unchanged. On
+  Llama-3.2-1B-Instruct Q4_K_M the distance to llama.cpp's Metal gets smaller at some prompt
+  lengths and larger at others, so this is not what separates the two there. Other GPUs are
+  as they were. A step that halved the size of the activations is gone on an M5; what that
+  does to its speed has not been measured.
+
+## [0.97.0] - 2027-01-01
+
 ### Added
 
 - Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
@@ -35,15 +49,6 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
-- **On Macs with tensor units (M5) the logits of prompts of more than 16 tokens change on
-  Metal, and an answer's tokens may change with them** (#1199). Frink rounded the activations
-  between two products to half, where ggml-metal's tensor kernels cut them to 11 bits. The
-  vision tower rounded them too: with the fix 45 of 54 small test images are nearer
-  llama.cpp's Metal, 7 are farther (#1200) and 2, in BF16, are unchanged. On
-  Llama-3.2-1B-Instruct Q4_K_M the distance to llama.cpp's Metal gets smaller at some prompt
-  lengths and larger at others, so this is not what separates the two there. Other GPUs are
-  as they were. A step that halved the size of the activations is gone on an M5; what that
-  does to its speed has not been measured.
 - A model whose numbers leave their range (a NaN or +infinity among its scores, or none
   finite) ends the request with an error that names the position, the token and the backend
   (#1205). `frink run` printed text drawn from such scores and exited with 0, and the
