@@ -12,8 +12,9 @@ use frink_core::gdn::l2_normalize;
 use frink_core::ggml_f32::{vec_sum, wkv7, WkvRows};
 use frink_core::matmul::layer_norm;
 use frink_core::weight_matrix::WeightMatrix;
+use frink_gguf::TensorSource;
 
-use super::rwkv::RwkvHparams;
+use super::rwkv::{count, RwkvHparams};
 use crate::gdn::sigmoid;
 use crate::loader::required::refuse;
 use crate::loader::LoadError;
@@ -22,8 +23,31 @@ use crate::models::deepseek4::load::Reader;
 
 /// `ggml_l2_norm`'s epsilon (`:107`).
 const KEY_EPS: f32 = 1e-12;
-/// The group norm's (`:137`).
+/// The group norm's (`:137`, `rwkv6-base.cpp:165`).
 const GROUP_EPS: f32 = 64e-5;
+
+/// Ranks of the low-rank terms (`rwkv7.cpp:6-9`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ranks {
+    pub decay: usize,
+    pub iclr: usize,
+    pub value_mix: usize,
+    pub gate: usize,
+}
+
+impl Ranks {
+    pub(super) fn read(file: &impl TensorSource, arch: &str) -> Result<Self, LoadError> {
+        let rank = |name: &str| count(file, arch, &format!("attention.{name}"));
+        Ok(Self {
+            decay: rank("decay_lora_rank")?,
+            iclr: rank("iclr_lora_rank")?,
+            value_mix: rank("value_residual_mix_lora_rank")?,
+            gate: file
+                .metadata_u64(&format!("{arch}.attention.gate_lora_rank"))
+                .unwrap_or(0) as usize,
+        })
+    }
+}
 
 /// `up @ f(down @ x)`, and a bias where the graph adds one.
 pub struct LowRank {
@@ -33,16 +57,34 @@ pub struct LowRank {
 }
 
 impl LowRank {
-    fn apply(&self, x: &[f32], n: usize, f: impl Fn(f32) -> f32) -> Vec<f32> {
+    pub(super) fn apply(&self, x: &[f32], n: usize, f: impl Fn(f32) -> f32) -> Vec<f32> {
         let mut inner = mul_mat(&self.down, x, n);
         inner.iter_mut().for_each(|v| *v = f(*v));
         let mut out = mul_mat(&self.up, &inner, n);
         if let Some(bias) = &self.bias {
-            for row in out.chunks_exact_mut(bias.len()) {
-                row.iter_mut().zip(&**bias).for_each(|(v, b)| *v += b);
-            }
+            add_bias(&mut out, bias);
         }
         out
+    }
+}
+
+/// Adds `bias` to every row of `x`.
+pub(super) fn add_bias(x: &mut [f32], bias: &[f32]) {
+    for row in x.chunks_exact_mut(bias.len()) {
+        row.iter_mut().zip(bias).for_each(|(v, b)| *v += b);
+    }
+}
+
+/// `time_mix_ln`, the weight and the bias, over each head of every row of `x`.
+pub(super) fn norm_heads(x: &mut [f32], [weight, bias]: &[Arc<[f32]>; 2], head_size: usize) {
+    for row in x.chunks_exact_mut(weight.len()) {
+        let heads = row.chunks_exact_mut(head_size);
+        let params = weight
+            .chunks_exact(head_size)
+            .zip(bias.chunks_exact(head_size));
+        for (head, (w, b)) in heads.zip(params) {
+            head.copy_from_slice(&layer_norm(head, w, b, GROUP_EPS));
+        }
     }
 }
 
@@ -106,6 +148,7 @@ impl TimeMix {
         r: &Reader<'_>,
         il: usize,
         hp: &RwkvHparams,
+        ranks: &Ranks,
         every_part: bool,
     ) -> Result<Self, LoadError> {
         let d = hp.n_embd;
@@ -114,7 +157,7 @@ impl TimeMix {
         let first_value = low_rank(
             r,
             'v',
-            if il == 0 { hp.iclr } else { hp.value_mix },
+            if il == 0 { ranks.iclr } else { ranks.value_mix },
             true,
             d,
         )?;
@@ -150,11 +193,11 @@ impl TimeMix {
             receptance: square("time_mix_receptance")?,
             key: square("time_mix_key")?,
             value: square("time_mix_value")?,
-            decay: low_rank(r, 'w', hp.decay, true, d)?,
-            learning_rate: low_rank(r, 'a', hp.iclr, true, d)?,
+            decay: low_rank(r, 'w', ranks.decay, true, d)?,
+            learning_rate: low_rank(r, 'a', ranks.iclr, true, d)?,
             first_value: (il > 0).then_some(first_value),
             gate: match gated {
-                true => Some(low_rank(r, 'g', hp.gate, false, d)?),
+                true => Some(low_rank(r, 'g', ranks.gate, false, d)?),
                 false => None,
             },
             k_k: r.vec("time_mix_k_k", &[d])?.into(),
@@ -251,16 +294,8 @@ impl TimeMix {
             b: &times_a,
         };
         wkv7(head_size, rows, state, &mut out);
-        if let Some([weight, bias]) = &self.group_norm {
-            for row in out.chunks_exact_mut(d) {
-                let heads = row.chunks_exact_mut(head_size);
-                let params = weight
-                    .chunks_exact(head_size)
-                    .zip(bias.chunks_exact(head_size));
-                for (head, (w, b)) in heads.zip(params) {
-                    head.copy_from_slice(&layer_norm(head, w, b, GROUP_EPS));
-                }
-            }
+        if let Some(norm) = &self.group_norm {
+            norm_heads(&mut out, norm, head_size);
         }
         // What the token itself adds, beside the state.
         let kr: Vec<f32> = k.iter().zip(&r).map(|(k, r)| k * r).collect();

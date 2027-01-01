@@ -294,7 +294,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
         MemoryKind::Recurrent,
         Neox,
         ArchPath::DedicatedOnly {
-            reason: "RWKV-6 has another time mix than the RWKV-7 that is served (#1242)",
+            reason: "use load_rwkv_engine_from_path / ServedEngine::Rwkv (frink_models::models::rwkv)",
         },
         WholeVector,
     ),
@@ -305,7 +305,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
         MemoryKind::Recurrent,
         Neox,
         ArchPath::DedicatedOnly {
-            reason: "RWKV-6 has another time mix than the RWKV-7 that is served (#1242)",
+            reason: "use load_rwkv_engine_from_path / ServedEngine::Rwkv (frink_models::models::rwkv)",
         },
         WholeVector,
     ),

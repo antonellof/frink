@@ -781,9 +781,11 @@ pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<(&[f32], f32)>, sink
 mod columns;
 mod norm;
 mod wkv;
+mod wkv6;
 pub use columns::ColumnSums;
 pub use norm::norm;
 pub use wkv::{wkv7, WkvRows, WKV_STEP};
+pub use wkv6::{wkv6, Wkv6Rows};
 
 #[cfg(test)]
 mod libggml_tests;

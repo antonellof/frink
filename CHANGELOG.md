@@ -24,6 +24,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - RWKV-7 (`rwkv7`, `arwkv7`) runs whole on Metal, where the host waits once for a prompt batch or a
   token. Held to libllama's own Metal on synthetic files; no real checkpoint has been run. `-ngl`
   above 0 is refused for a head size other than 64, the one that ggml-metal has (#1242).
+- RWKV-6 (`rwkv6`, `rwkv6qwen2`) runs on the CPU, on RWKV-7's engine with the time mix of its own,
+  files from before the converter fused the mixes included. Held to libllama on synthetic files;
+  no real checkpoint has been run. `-ngl` above 0 is refused by name (#1242).
 
 ### Fixed
 

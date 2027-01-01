@@ -374,7 +374,11 @@ impl<'a> Reader<'a> {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        let name = format!("{}{name}.weight", self.prefix);
+        self.has_named(&format!("{name}.weight"))
+    }
+
+    pub fn has_named(&self, name: &str) -> bool {
+        let name = format!("{}{name}", self.prefix);
         self.file.find_tensor(&name).is_some()
     }
 

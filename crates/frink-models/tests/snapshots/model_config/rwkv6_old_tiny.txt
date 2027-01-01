@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/rwkv6_old_tiny.gguf
+config: REFUSED: architecture 'rwkv6' cannot use the generic Decoder: use load_rwkv_engine_from_path / ServedEngine::Rwkv (frink_models::models::rwkv)

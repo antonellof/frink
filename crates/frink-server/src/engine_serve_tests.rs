@@ -178,13 +178,13 @@ async fn a_metis16_gguf_is_served_with_the_engines_own_tokens() {
         .await;
 }
 
-/// An `rwkv7` and an `arwkv7` GGUF likewise.
+/// A GGUF of each RWKV architecture likewise.
 ///
 /// Sabotage: drop the `SelectedEngineKind::Rwkv` branch in
 /// `model::load_gguf_file`.
 #[tokio::test]
 async fn an_rwkv_gguf_is_served_with_the_engines_own_tokens() {
-    for name in ["rwkv7", "arwkv7"] {
+    for name in ["rwkv7", "arwkv7", "rwkv6", "rwkv6qwen2"] {
         let load = |path: &str, file: &_, _| model::load_rwkv_checkpoint(path, file);
         streams_and_serves_its_own_tokens(name, load, Model::Rwkv).await;
     }
