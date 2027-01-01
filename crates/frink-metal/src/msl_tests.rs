@@ -4,6 +4,7 @@
 
 use crate::bind::testing::{launch, noise};
 use crate::bind::{f, u};
+use crate::error_bound::{apply, close, mul, sum, v, V};
 
 const SRC: &str = concat!(
     "#include <metal_stdlib>\nusing namespace metal;\n",
@@ -69,6 +70,11 @@ fn a_product_and_a_sum_are_rounded_by_themselves() {
 /// (kernel_soft_max_short); from there by fours where it can be
 /// (kernel_soft_max_4, kernel_sum_rows_f32_f32_4). All but one four are nothing
 /// there, since the order in which a simdgroup adds its lanes is the device's.
+///
+/// What is wider than 8 upstream leaves to fast math, whose choice is the
+/// compiler's. To the bit it is known for the GPUs that ggml-metal multiplies
+/// on; on GitHub's virtual one a sum was the next float (#1247), so there it is
+/// within what any order and any contraction may give.
 #[test]
 #[ignore = "needs Metal"]
 fn a_row_is_summed_in_the_order_of_its_width() {
@@ -95,6 +101,17 @@ fn a_row_is_summed_in_the_order_of_its_width() {
             assert_eq!(got[..n], got[n..2 * n], "{n}: the terms");
         }
         let in_order = |v: &[f32]| v.iter().fold(0.0f32, |s, x| s + x);
+        if n > 8 && !crate::ggml_multiplies_here() {
+            let terms = x[..some].iter().map(|x| {
+                let exponent = sum(&[mul(v(*x), v(scale)), v(-most)]);
+                let slope = (exponent.0 + exponent.1).exp();
+                apply(exponent, f64::exp, slope, 4.0)
+            });
+            let shares = sum(&terms.collect::<Vec<V>>());
+            let all = sum(&row[..some].iter().copied().map(v).collect::<Vec<V>>());
+            close(&got[2 * n..], &[shares, all], &format!("{n}: the sums"));
+            continue;
+        }
         assert_eq!(got[2 * n], in_order(&got[..some]), "{n}: the shares");
         assert_eq!(got[2 * n + 1], in_order(&row[..some]), "{n}: the sum");
     }
