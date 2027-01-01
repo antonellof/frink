@@ -60,8 +60,9 @@ converter writes for a checkpoint with `num_global_key_value_heads`.
 `--wide` is 64 wide with heads of 64 and 32, a feed-forward of 128 and 32
 values a layer in the per-layer embedding (#1192). ggml-metal has flash
 attention for listed head sizes only, 32 the least, and multiplies a matrix
-under 32 columns a row at a time: libllama runs the attention of the other
-files on its CPU, and all of this one on Metal. `--q8` is that file with
+under 32 columns a row at a time. On the other files libllama turns flash
+attention off and multiplies the attention out, on the GPU; on this one it
+runs its flash kernel. `--q8` is that file with
 what a quantized release quantizes in Q8_0; the per-layer embedding's own
 matrices stay F32, as Gemma 4 E2B's are.
 
