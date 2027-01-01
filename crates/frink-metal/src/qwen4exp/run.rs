@@ -18,7 +18,7 @@ use super::{
 };
 use crate::attn::{AttnMask, KeptBlocks, MetalKvBuffers};
 use crate::bind::At;
-use crate::block_index::score_stride;
+use crate::block_index::{score_stride, Own};
 use crate::gdn_prefill::{
     cols_of, encode_ffn_block, encode_gdn_block, encode_gemm, raise, slot, stream_lens, Enc,
 };
@@ -482,7 +482,8 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                                 ids: run.own.buf(own::KEPT),
                                 kept: ix.kept as u32,
                                 block: ix.block as u32,
-                                own_read: false,
+                                own: Own::Scored,
+                                by_kv_head: false,
                             });
                         }
                     }

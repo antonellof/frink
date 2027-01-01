@@ -13,11 +13,13 @@
 
 use std::sync::Arc;
 
+use frink_core::attention::FlashAttn;
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{metal_dense_enabled, WeightMatrix};
 use frink_metal::engram::{EngramMetal, EngramRows, EngramSite};
 use frink_metal::gpu::MetalError;
+use frink_metal::grouped_attn::{BlockIndexerMetal, GroupedMetal};
 use frink_metal::latent_attn::{
     GainMetal, IndexerMetal, LatentMetal, MetalRopeLayout, MetalYarn, PoolMetal, ProjectedMetal,
     QueryLatentMetal, RowMakerMetal, TurnMetal,
@@ -30,8 +32,9 @@ use frink_metal::mla_dsa::{
 use frink_metal::routed_log::RoutedLog;
 
 use super::attn::LatentAttn;
-use super::engine::{MlaDsaEngine, MlaDsaWeights};
+use super::engine::{MlaDsaEngine, MlaDsaLayer, MlaDsaWeights};
 use super::gain::{log_position, HeadGain};
+use super::grouped::GroupedAttn;
 use super::index::Indexer;
 use super::looped::{Looped, Visit, GATE_EPS};
 use super::mixer::Mixer;
@@ -198,6 +201,40 @@ pub(crate) fn latent<'a>(
     })
 }
 
+fn grouped(a: &GroupedAttn) -> Result<GroupedMetal<'_>, Refused> {
+    let m = |m| {
+        launch(
+            m,
+            "the grouped-query attention's weights have no Metal kernel",
+        )
+    };
+    let indexer = a.indexer.as_ref().map(|ix| -> Result<_, Refused> {
+        Ok(BlockIndexerMetal {
+            block: ix.rule.block,
+            kept: ix.rule.kept,
+            local: ix.rule.local,
+            q: m(&ix.q)?,
+            k: m(&ix.k)?,
+            q_norm: &ix.q_norm,
+            k_norm: &ix.k_norm,
+        })
+    });
+    Ok(GroupedMetal {
+        n_head: a.shape.n_head,
+        n_head_kv: a.shape.n_head_kv,
+        head_dim: a.shape.head_dim,
+        rms_eps: a.shape.rms_eps,
+        turn: turn(&a.shape.rope, None),
+        q: m(&a.q)?,
+        k: m(&a.k)?,
+        v: m(&a.v)?,
+        wo: m(&a.wo)?,
+        q_norm: &a.q_norm,
+        k_norm: &a.k_norm,
+        indexer: indexer.transpose()?,
+    })
+}
+
 fn looped(l: &Looped) -> Result<LoopMetal<'_>, Refused> {
     let gate = |i: usize| {
         let g = &l.gates[i];
@@ -299,6 +336,8 @@ fn streams<'a>(s: &'a Streams, ones: &'a Arc<[f32]>) -> Result<StreamsMetal<'a>,
 enum MixerPlan {
     Latent(LatentPlan),
     Delta(KdaPlan),
+    /// Its tensors are all it takes.
+    Grouped,
 }
 
 /// What the run reads beside the engine's own tensors, a layer each: the
@@ -319,9 +358,7 @@ impl MlaDsaEngine {
                 let mixer = match &l.mixer {
                     Mixer::Latent(a) => MixerPlan::Latent(LatentPlan::new(a)?),
                     Mixer::Delta(k) => MixerPlan::Delta(KdaPlan::new(k)),
-                    Mixer::Grouped(_) => {
-                        return Err("its attention over chosen blocks is not in the device run")
-                    }
+                    Mixer::Grouped(_) => MixerPlan::Grouped,
                 };
                 Ok((mixer, routed))
             });
@@ -354,6 +391,9 @@ impl MlaDsaEngine {
                     }
                     (Mixer::Delta(k), MixerPlan::Delta(plan)) => {
                         MixerMetal::Delta(Box::new(k.on_metal(plan)?))
+                    }
+                    (Mixer::Grouped(a), MixerPlan::Grouped) => {
+                        MixerMetal::Grouped(Box::new(grouped(a)?))
                     }
                     _ => return Err("a layer with another kind's plan"),
                 },
@@ -391,10 +431,15 @@ impl MlaDsaEngine {
     }
 
     /// Why the device cannot run this engine whole as it is set up, or
-    /// `None` when it runs all of it. Ask after `kv_dtype` is set.
+    /// `None` when it runs all of it. Ask after `kv_dtype` and `flash_attn`
+    /// are set.
     pub fn device_refusal(&self) -> Option<Refused> {
         if self.kv_dtype != KvDtype::F16 {
             return Some("the K/V store is not f16, which the device's is (-ctk)");
+        }
+        let grouped = |l: &MlaDsaLayer| matches!(l.mixer, Mixer::Grouped(_));
+        if self.flash_attn == FlashAttn::Off && self.weights.layers.iter().any(grouped) {
+            return Some("the device run's attention is flash attention, which is off (-fa)");
         }
         self.plan().err()
     }

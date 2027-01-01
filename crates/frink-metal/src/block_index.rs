@@ -61,7 +61,7 @@ template [[host_name("block_score_f32")]] kernel void block_score<float>(
     constant uint&, constant uint&, constant uint&, constant uint&, constant uint&,
     constant float&, constant uint&, constant uint&, uint2);
 
-// One threadgroup a token: the `kept` best of the blocks it scores,
+// One threadgroup a token, or `lists` of them: the `kept` best of the blocks it scores,
 // ascending, a tie keeping the lower one. A token with no more than
 // `kept` reads every key (`AttnMask::blocks`) and writes nothing.
 //
@@ -81,6 +81,7 @@ kernel void block_top(
     constant uint& seen [[buffer(3)]],
     constant uint& block [[buffer(4)]],
     constant uint& kept [[buffer(5)]],
+    constant uint& lists [[buffer(6)]],
     uint t [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
@@ -89,7 +90,7 @@ kernel void block_top(
     threadgroup atomic_uint reached[32];
     threadgroup uint above[256];
     threadgroup uint equal[256];
-    const uint finished = (seen + t) / block;
+    const uint finished = (seen + t / lists) / block;
     if (finished <= kept) return;
     device const uint* s = scores + (size_t)t * stride;
     device uint* out = ids + (size_t)t * kept;
@@ -168,6 +169,35 @@ fn pipe(enc: &Enc, dev: &Dev, name: &'static str) -> Result<(), MetalError> {
     Ok(())
 }
 
+/// How the block that a token is in counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Own {
+    /// It is read while unfinished, and scored by the token that finishes it.
+    Scored,
+    /// It is read whatever it scores, and so not scored by that token either.
+    Read,
+    /// It is scored from its first position on, by those the token sees, and
+    /// read only if it is kept.
+    Begun,
+}
+
+impl Own {
+    /// What a token adds to the positions it sees, itself among them: the
+    /// blocks it scores are the whole ones of the sum.
+    pub(crate) fn beyond(self, block: usize) -> i32 {
+        match self {
+            Self::Scored => 0,
+            Self::Read => -1,
+            Self::Begun => block as i32 - 1,
+        }
+    }
+
+    /// [`Self::beyond`] added to `seen`.
+    fn of(self, seen: usize, block: usize) -> usize {
+        (seen as i64 + i64::from(self.beyond(block))) as usize
+    }
+}
+
 /// The blocks a layer's indexer cuts the sequence into.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Blocks {
@@ -177,17 +207,16 @@ pub(crate) struct Blocks {
     pub kept: usize,
     pub heads: usize,
     pub dim: usize,
-    /// Whether a token reads the block it finishes whatever it scores, and
-    /// so does not score it. The host twin is
+    /// The host twin of [`Own::Scored`] and [`Own::Read`] is
     /// `frink_models::pooled_index::Own`.
-    pub own_read: bool,
+    pub own: Own,
 }
 
 impl Blocks {
     /// The blocks scored by a token that sees `seen` positions, itself
     /// among them.
     pub(crate) fn scored(&self, seen: usize) -> usize {
-        (seen - usize::from(self.own_read)) / self.block
+        self.own.of(seen, self.block) / self.block
     }
 }
 
@@ -266,7 +295,7 @@ pub(crate) fn encode_select_weighted(
 ) -> Result<(), MetalError> {
     let scored = ix.scored(start + n);
     // What the first token sees of the positions whose blocks it scores.
-    let seen = start + 1 - usize::from(ix.own_read);
+    let seen = ix.own.of(start + 1, ix.block);
     let (kernel, keys) = match keys {
         BlockKeys::Half(keys) => ("block_score_half", keys),
         BlockKeys::F32(keys) => ("block_score_f32", keys),
@@ -292,13 +321,24 @@ pub(crate) fn encode_select_weighted(
         ],
     );
     dispatch_counted(enc, size(scored.div_ceil(64), n), size(64, 1));
+    encode_top(enc, dev, [scores, ids], stride, (n, start), (ix, 1))
+}
+
+/// `block_top` alone, over scores that are there: `ids` gets
+/// `[n][lists][kept]` of `scores`, `[n][lists][stride]`.
+pub(crate) fn encode_top(
+    enc: &Enc,
+    dev: &Dev,
+    bufs: [At<'_>; 2],
+    stride: usize,
+    (n, start): (usize, usize),
+    (ix, lists): (Blocks, usize),
+) -> Result<(), MetalError> {
+    let seen = ix.own.of(start + 1, ix.block);
     pipe(enc, dev, "block_top")?;
-    bind(
-        enc,
-        &[scores, ids],
-        &[u(stride), u(seen), u(ix.block), u(ix.kept)],
-    );
-    dispatch_counted(enc, size(n, 1), size(TOP_THREADS, 1));
+    let consts = [stride, seen, ix.block, ix.kept, lists].map(u);
+    bind(enc, &bufs, &consts);
+    dispatch_counted(enc, size(n * lists, 1), size(TOP_THREADS, 1));
     Ok(())
 }
 
@@ -340,7 +380,7 @@ mod tests {
                 kept: 1,
                 heads: 1,
                 dim,
-                own_read: false,
+                own: Own::Scored,
             };
             let mut got = Vec::new();
             run(|enc, dev| {

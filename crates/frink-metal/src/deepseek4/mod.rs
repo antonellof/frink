@@ -30,7 +30,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use crate::block_index::Blocks;
+use crate::block_index::{Blocks, Own};
 use crate::by_head::HeadsMetal;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, ExpertsAt, MetalError, MulMmSgLaunch};
@@ -122,7 +122,7 @@ impl IndexerMetal<'_> {
             kept: self.kept,
             heads: self.proj.rows,
             dim: self.keys.norm.len(),
-            own_read: false,
+            own: Own::Scored,
         }
     }
 

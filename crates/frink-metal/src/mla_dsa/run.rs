@@ -23,6 +23,7 @@ use crate::elem::{encode_softcap, encode_vec_add};
 use crate::engram::EngramRows;
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, routed, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
+use crate::grouped_attn::GroupedPass;
 use crate::latent_attn::{LatentPass, LayerRun, Twice};
 use crate::scratch_pool::Scratch;
 
@@ -64,6 +65,7 @@ pub struct MlaDsaRun<'d, 'a> {
     n: usize,
     latents: LatentPass,
     deltas: KdaPass,
+    groups: GroupedPass,
     want_logits: bool,
     err: Option<MetalError>,
 }
@@ -115,6 +117,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let layers = model.latent_layers();
         let latents = LatentPass::begin(&device, layers, batch, model.latent_eps, twice)?;
         let deltas = KdaPass::begin(&device, model.delta_layers(), n)?;
+        let groups = GroupedPass::begin(&device, model.grouped_layers(), batch)?;
         let cmd = shared
             .queue
             .commandBuffer()
@@ -144,6 +147,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             n,
             latents,
             deltas,
+            groups,
             want_logits,
             err: None,
         })
@@ -331,7 +335,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         });
     }
 
-    /// Layer `il`'s attention of either kind, `again` its place among the layers that run
+    /// Layer `il`'s attention of any kind, `again` its place among the layers that run
     /// twice when this is its second.
     pub fn mixer(&mut self, il: usize, again: Option<usize>) {
         let layer = &self.model.layers[il];
@@ -352,6 +356,10 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 (MixerMetal::Latent(a), _) => a,
                 (MixerMetal::Delta(k), LayerDevice::Delta(state)) => {
                     run.deltas.encode(enc, dev, k, state, x, out)?;
+                    return run.add(slot::OUT, post);
+                }
+                (MixerMetal::Grouped(a), LayerDevice::Grouped(state)) => {
+                    run.groups.encode(enc, dev, a, state, x, out)?;
                     return run.add(slot::OUT, post);
                 }
                 _ => return Err(OTHER),
