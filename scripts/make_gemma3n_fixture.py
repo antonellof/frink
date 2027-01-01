@@ -23,12 +23,14 @@ used), 5 shared layers (2), and an active stream of 1 (0).
 The widths of the per-layer embedding (256) and of the Laurel branch (64) are
 fixed in the graph too, which is most of the file. So the matrices are F16, as
 the converter writes them; the two coefficient matrices of a layer stay F32.
-`--q8` is what `llama-quantize` makes of that file for Q8_0: what has `altup`,
-`laurel` or `per_layer_model_proj` in its name keeps its type.
+`--q8` is a file of the first 4 layers, three sliding and one full, as
+`llama-quantize` writes it for Q8_0: what has `altup`, `laurel` or
+`per_layer_model_proj` in its name keeps its type. It holds the integer
+kernels; K/V sharing and where the sparse gate ends are the F16 file's.
 
 The weights are pseudo-random from a fixed seed, so the files are byte-stable.
-libllama alone chooses the seeds, in the order 0x3F00, 0x3F01, ... for each
-file, before frink reads one:
+libllama alone chooses the seeds, in the order 0x3F00, 0x3F01, ... for the F16
+file and 0x4000, 0x4001, ... for the Q8_0 file, before frink reads one:
 
   * the F16 file has the first seed from which 64 copies, every F32 tensor
     moved by one last bit, do not part (the same 32 tokens, KL at most 1e-5)
@@ -45,6 +47,11 @@ logits of each seed by 2e-2 or more. The weights were the cause. Mixes of
 a rounding over the 22 layers. They are 0.05 and 0.3 since, found on the seeds
 0x100 to 0x105, which are not candidates.
 
+A Q8_0 file of all 22 layers, 0x3F00 to 0x3F3F, had no seed with four such
+prompts. After 22 layers a rounding is large enough to move a Q8_0 activation
+by a step, and the prompts that passed still moved a logit by 3e-2 or more.
+With 4 layers, on 0x100 to 0x105, 42 of 48 prompts pass, at 2e-6.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_gemma3n_fixture.py OUT.gguf [--q8]
@@ -57,7 +64,7 @@ import numpy as np
 import gguf
 
 ARCH = "gemma3n"
-SEED = {"": 0x3F00, "--q8": 0x3F00}
+SEED = {"": 0x3F00, "--q8": 0x4000}
 
 N_EMBD = 32
 N_HEAD = 2
@@ -93,7 +100,8 @@ def prompts() -> list[list[int]]:
 
 def main(out_path: str, flag: str = "") -> None:
     q8 = flag == "--q8"
-    n_layer = len(IS_SWA)
+    is_swa = IS_SWA[:4] if q8 else IS_SWA
+    n_layer = len(is_swa)
     rng = np.random.default_rng(SEED[flag])
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
@@ -116,7 +124,7 @@ def main(out_path: str, flag: str = "") -> None:
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_freq_base_swa(ROPE_BASE_SWA)
     w.add_sliding_window(SWA_WINDOW)
-    w.add_sliding_window_pattern(IS_SWA)
+    w.add_sliding_window_pattern(is_swa)
     w.add_embedding_length_per_layer_input(N_EMBD_ALTUP)
     w.add_altup_num_inputs(N_ALTUP)
     w.add_altup_active_idx(1)
