@@ -353,7 +353,7 @@ bound as K and as V, the attention kernel answers in the row's whole width, and
 the rotated channels of the answer are dropped before `attn_v_b`. The choice is
 `block_index.rs`'s with blocks of one position.
 
-On the host: the tokens' embedding rows and sampling.
+On the host: the tokens' embedding rows, the hashes and table rows of Engram, and sampling.
 
 A model on `engine.rs` that cannot run whole runs on the host, and its products
 of quantized matrices go to the device; those of F32 and BF16 ones stay on the
