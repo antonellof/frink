@@ -7,15 +7,20 @@
 //!
 //! The file is chosen by libllama alone (`scripts/make_zaya1_fixture.py`).
 //! None of the 64 copies with every F32 tensor moved by one last bit moves a
-//! logit, so the limit, written down before the engine was, is the same
-//! answer to the bit.
+//! logit, so the limit written down before the engine was 0. That was one
+//! machine's: libllama's own answers on arm64 and on x86 are 2.0e-6 apart
+//! here, and CI's first run showed it. The limit is now what the oracle calls
+//! the same golden (`tools/oracle/goldens.py --tol`), on either.
 
 mod common;
 use common::engine_golden::{greedy_of, read_golden, STEPS};
 use common::{argmax, worst_vs};
 
+/// `goldens.py`'s default tolerance.
+const SAME_GOLDEN: f32 = 3e-6;
+
 #[test]
-fn a_quantized_decode_is_llama_cpps_to_the_bit() {
+fn a_quantized_decode_is_llama_cpps() {
     std::env::set_var("FRINK_CPU_INT_DOT", "1");
     common::backend();
     assert!(
@@ -33,7 +38,12 @@ fn a_quantized_decode_is_llama_cpps_to_the_bit() {
             .zip(&g.logits)
             .map(|(a, b)| worst_vs(a, b))
             .fold(0f32, common::nan_max);
-        assert_eq!(worst, 0.0, "in {} batches", batches.len());
+        eprintln!("zaya1_q8 in {}: worst {worst:e}", batches.len());
+        assert!(
+            worst <= SAME_GOLDEN,
+            "in {} batches: {worst:e}",
+            batches.len()
+        );
         let tokens: Vec<usize> = rows.iter().map(|r| argmax(r)).collect();
         assert_eq!(tokens, g.tokens, "greedy tokens");
     }
