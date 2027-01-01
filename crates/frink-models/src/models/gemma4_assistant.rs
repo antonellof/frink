@@ -199,6 +199,10 @@ impl Gemma4Assistant {
         };
         match (named, draft_path) {
             (None, _) => Ok(None),
+            (Some(_), _) if target.has_streams() => Err(format!(
+                "llama.cpp has no drafter for a {}; draft for it with the ngram types",
+                target.hp.family()
+            )),
             (Some(DraftModelType::Mtp), Some(path)) => Self::load(path, target)
                 .map(Some)
                 .map_err(|e| format!("{path}: {e}")),
@@ -218,6 +222,11 @@ impl Gemma4Assistant {
     /// Whether this file was made for `target`: its width and vocabulary,
     /// and two last layers whose K/V these layers can read.
     pub fn check_target(&self, target: &Gemma4Engine) -> Result<(), LoadError> {
+        if target.has_streams() {
+            return Err(refused(
+                "it drafts for a Gemma 4, and this target is a Gemma 3n",
+            ));
+        }
         let (own, of) = (&self.hp, &target.hp);
         let last_two =
             of.n_layer >= 2 && of.is_swa_layer(of.n_layer - 2) && !of.is_swa_layer(of.n_layer - 1);

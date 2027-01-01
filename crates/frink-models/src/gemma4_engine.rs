@@ -1,4 +1,6 @@
-//! Gemma-4 dedicated text engine (E2B / E4B-style GGUF).
+//! Gemma-4 dedicated text engine (E2B / E4B-style GGUF), which Gemma 3n
+//! runs on too: its residual streams and what else it has of its own are
+//! [`crate::models::gemma3n`].
 //!
 //! Distinct from generic Gemma-2/3 [`crate::decoder::Decoder`]:
 //! - per-layer token embeddings (`per_layer_token_embd` + proj)
@@ -19,11 +21,14 @@ use frink_core::matmul::{geglu, rms_norm, rms_norm_per_head, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::engine::Engine;
+use crate::models::gemma3n::{self, LayerStreams, Streams};
 
-/// Architectures served by this engine. `gemma4-assistant` has its layers
+/// Architectures served by this engine. `gemma3n` is Gemma 4's layers
+/// between four residual streams ([`crate::models::gemma3n`]).
+/// `gemma4-assistant` has its layers
 /// and no K/V of its own: it drafts for one of these
 /// ([`crate::models::gemma4_assistant`]).
-pub const GEMMA4_ARCHES: &[&str] = &["gemma4"];
+pub const GEMMA4_ARCHES: &[&str] = &["gemma4", crate::models::gemma3n::GEMMA3N_ARCH];
 
 /// Hyperparameters from `{arch}.*` GGUF metadata.
 #[derive(Debug, Clone)]
@@ -61,6 +66,14 @@ pub struct Gemma4Hparams {
 }
 
 impl Gemma4Hparams {
+    /// The family of the model, for what a user reads.
+    pub fn family(&self) -> &'static str {
+        match self.arch.as_str() {
+            gemma3n::GEMMA3N_ARCH => "Gemma 3n",
+            _ => "Gemma-4",
+        }
+    }
+
     pub fn is_swa_layer(&self, il: usize) -> bool {
         self.is_swa.get(il).copied().unwrap_or(false)
     }
@@ -200,6 +213,8 @@ pub struct Gemma4LayerWeights {
     pub per_layer_proj: Option<WeightMatrix>,
     pub per_layer_post_norm: Option<std::sync::Arc<[f32]>>,
     pub out_scale: Option<f32>,
+    /// What Gemma 3n's layers have beside these.
+    pub streams: Option<LayerStreams>,
 }
 
 /// Every `weight.len()` floats of `rows` through [`rms_norm`].
@@ -207,7 +222,7 @@ pub(crate) fn norm_rows(rows: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
     rms_norm_per_head(rows, weight, weight.len(), eps)
 }
 
-fn add_rows(to: &mut [f32], from: &[f32]) {
+pub(crate) fn add_rows(to: &mut [f32], from: &[f32]) {
     for (a, b) in to.iter_mut().zip(from) {
         *a += b;
     }
@@ -267,15 +282,37 @@ impl Gemma4LayerWeights {
         hidden: Vec<f32>,
         attn_out: &[f32],
     ) -> Vec<f32> {
+        let cur = self.add_attention(hp, hidden, attn_out);
+        self.add_feed_forward(hp, cur, |_| ())
+    }
+
+    /// The residual after the attention.
+    pub(crate) fn add_attention(
+        &self,
+        hp: &Gemma4Hparams,
+        hidden: Vec<f32>,
+        attn_out: &[f32],
+    ) -> Vec<f32> {
         let attn_proj = self.attn.o_proj.apply_rows(attn_out);
         let mut cur = hidden;
         add_rows(
             &mut cur,
             &norm_rows(&attn_proj, &self.attn.post_attn_norm, hp.rms_norm_eps),
         );
+        cur
+    }
 
+    /// The residual after the feed-forward, whose gate products pass
+    /// through `sparsify` ahead of their GELU.
+    pub(crate) fn add_feed_forward(
+        &self,
+        hp: &Gemma4Hparams,
+        mut cur: Vec<f32>,
+        sparsify: impl Fn(&mut [f32]),
+    ) -> Vec<f32> {
         let ffn_in = norm_rows(&cur, &self.ffn_norm, hp.rms_norm_eps);
-        let gate = self.ffn_gate.apply_rows(&ffn_in);
+        let mut gate = self.ffn_gate.apply_rows(&ffn_in);
+        sparsify(&mut gate);
         let up = self.ffn_up.apply_rows(&ffn_in);
         let ffn_out = self.ffn_down.apply_rows(&geglu(&gate, &up));
         add_rows(
@@ -288,14 +325,25 @@ impl Gemma4LayerWeights {
     /// The per-layer embedding's residual, `input` being this layer's
     /// share of it for each row, where the layer has the three tensors.
     pub(crate) fn add_per_layer(&self, hp: &Gemma4Hparams, cur: &mut [f32], input: &[f32]) {
-        if let (Some(gate), Some(proj), Some(norm)) = (
-            &self.per_layer_inp_gate,
-            &self.per_layer_proj,
-            &self.per_layer_post_norm,
-        ) {
-            let pe = proj.apply_rows(&per_layer_gate(gate.apply_rows(cur), input));
-            add_rows(cur, &norm_rows(&pe, norm, hp.rms_norm_eps));
+        if let Some(pe) = self.per_layer(hp, cur, input) {
+            add_rows(cur, &pe);
         }
+    }
+
+    /// What `cur` opens of `input`, projected and normed.
+    pub(crate) fn per_layer(
+        &self,
+        hp: &Gemma4Hparams,
+        cur: &[f32],
+        input: &[f32],
+    ) -> Option<Vec<f32>> {
+        let (gate, proj, norm) = (
+            self.per_layer_inp_gate.as_ref()?,
+            self.per_layer_proj.as_ref()?,
+            self.per_layer_post_norm.as_ref()?,
+        );
+        let pe = proj.apply_rows(&per_layer_gate(gate.apply_rows(cur), input));
+        Some(norm_rows(&pe, norm, hp.rms_norm_eps))
     }
 
     /// `layer_output_scale`, the last thing a layer does.
@@ -318,6 +366,8 @@ pub struct Gemma4Weights {
     pub output_head: WeightMatrix,
     /// Full-attn RoPE frequency factors (`rope_freqs.weight`), length `head_dim_full/2`.
     pub rope_freqs: Option<Vec<f32>>,
+    /// The way in and out of Gemma 3n's residual streams.
+    pub streams: Option<Streams>,
 }
 
 /// `gelu(inp_gate(x)) * per_layer_input` (`gemma4.cpp`, `ggml_gelu` then
@@ -404,6 +454,11 @@ impl Gemma4Engine {
         if let Some(m) = &w.per_layer_model_proj {
             m.probe_kernels("per_layer_model_proj");
         }
+        let streams = w.streams.iter().flat_map(Streams::matrices);
+        let of_layers = w.layers.iter().filter_map(|l| l.streams.as_ref());
+        for (m, role) in streams.chain(of_layers.flat_map(LayerStreams::matrices)) {
+            m.probe_kernels(role);
+        }
         for layer in &w.layers {
             layer.attn.q_proj.probe_kernels("attn_q");
             if let Some(m) = &layer.attn.k_proj {
@@ -444,9 +499,14 @@ impl Gemma4Engine {
         if frink_core::weight_matrix::active_backend()
             == frink_core::kernel_registry::Backend::Metal
         {
-            return self.metal_stacks_cover();
+            return !self.has_streams() && self.metal_stacks_cover();
         }
         false
+    }
+
+    /// Whether this is Gemma 3n, whose layers the Metal stacks have not.
+    pub(crate) fn has_streams(&self) -> bool {
+        self.weights.streams.is_some()
     }
 
     /// Where a request started now would run.
@@ -564,46 +624,68 @@ impl Gemma4Engine {
         state: &mut Gemma4DecodeState,
     ) -> Vec<f32> {
         let hp = &self.hp;
-        let rope_freqs = self.weights.rope_freqs.as_deref();
-        let graph = self.flash_attn.graph(false, self.kv_dtype.into(), 1);
         let mut hidden = self.embed_scaled(token_id);
-
         let per_layer_in = self.project_per_layer_inputs(token_id, &hidden);
+        let input = |il: usize| per_layer_in.as_ref().map(|each| each[il].as_slice());
 
-        for (il, layer) in self.weights.layers.iter().enumerate() {
-            let head_dim = hp.head_dim(il);
-            let (attn_in, q) = layer.queries(hp, rope_freqs, &hidden, il, pos);
-
-            if hp.has_kv(il) {
-                let (k, v) = layer.keys_values(hp, rope_freqs, &attn_in, il, pos);
-                let cache = state.kv[il].as_mut().expect("kv slot");
-                cache
-                    .push(&k, &v)
-                    .expect("unbounded KvCache growth is infallible");
+        if let Some(streams) = &self.weights.streams {
+            let mut rows = streams.open(&hidden);
+            for (il, layer) in self.weights.layers.iter().enumerate() {
+                let attend = |x: &[f32]| self.attend_host(il, x, pos, state);
+                gemma3n::layer_forward(hp, layer, &mut rows, input(il), attend);
             }
-            let slot = hp.kv_slot(il);
-            let cache = state.kv[slot]
-                .as_ref()
-                .expect("reuse kv layer missing cache");
-            // Shared-KV layers may have a different head_dim than the
-            // reused cache (SWA vs full). Attention only works when dims match.
-            assert_eq!(
-                cache.head_dim, head_dim,
-                "gemma4 shared-KV reuse head_dim mismatch layer {il} -> {slot}"
-            );
-            let window = hp.is_swa_layer(il).then_some(hp.sliding_window);
-            let rows = (cache.k_rows(), cache.v_rows());
-            let attn_out = hp.attend(il, &q, rows, window, graph);
-
-            let mut cur = layer.after_attention(hp, hidden, &attn_out);
-
-            if let Some(input) = &per_layer_in {
-                layer.add_per_layer(hp, &mut cur, &input[il]);
+            hidden = streams.close(&rows);
+        } else {
+            for (il, layer) in self.weights.layers.iter().enumerate() {
+                let (_, attn_out) = self.attend_host(il, &hidden, pos, state);
+                let mut cur = layer.after_attention(hp, hidden, &attn_out);
+                if let Some(input) = input(il) {
+                    layer.add_per_layer(hp, &mut cur, input);
+                }
+                layer.scale_output(&mut cur);
+                hidden = cur;
             }
-            layer.scale_output(&mut cur);
-            hidden = cur;
         }
         rms_norm(&hidden, &self.weights.output_norm, hp.rms_norm_eps)
+    }
+
+    /// Layer `il`'s attention of the row `hidden` at `pos`, after its keys
+    /// and values joined the cache of a layer that has its own: the normed
+    /// input, and the answer ahead of its output projection.
+    fn attend_host(
+        &self,
+        il: usize,
+        hidden: &[f32],
+        pos: usize,
+        state: &mut Gemma4DecodeState,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let (hp, layer) = (&self.hp, &self.weights.layers[il]);
+        let rope_freqs = self.weights.rope_freqs.as_deref();
+        let graph = self.flash_attn.graph(false, self.kv_dtype.into(), 1);
+        let head_dim = hp.head_dim(il);
+        let (attn_in, q) = layer.queries(hp, rope_freqs, hidden, il, pos);
+
+        if hp.has_kv(il) {
+            let (k, v) = layer.keys_values(hp, rope_freqs, &attn_in, il, pos);
+            let cache = state.kv[il].as_mut().expect("kv slot");
+            cache
+                .push(&k, &v)
+                .expect("unbounded KvCache growth is infallible");
+        }
+        let slot = hp.kv_slot(il);
+        let cache = state.kv[slot]
+            .as_ref()
+            .expect("reuse kv layer missing cache");
+        // Shared-KV layers may have a different head_dim than the
+        // reused cache (SWA vs full). Attention only works when dims match.
+        assert_eq!(
+            cache.head_dim, head_dim,
+            "gemma4 shared-KV reuse head_dim mismatch layer {il} -> {slot}"
+        );
+        let window = hp.is_swa_layer(il).then_some(hp.sliding_window);
+        let rows = (cache.k_rows(), cache.v_rows());
+        let attn_out = hp.attend(il, &q, rows, window, graph);
+        (attn_in, attn_out)
     }
 }
 
@@ -629,8 +711,10 @@ impl Engine for Gemma4Engine {
         state: &mut Self::State,
     ) -> Vec<f32> {
         #[cfg(feature = "metal")]
-        if let Some(logits) = self.forward_token_metal(token_id, pos, state) {
-            return logits;
+        if !self.has_streams() {
+            if let Some(logits) = self.forward_token_metal(token_id, pos, state) {
+                return logits;
+            }
         }
         self.forward_token_host(token_id, pos, state)
     }
@@ -639,7 +723,11 @@ impl Engine for Gemma4Engine {
     /// everywhere else.
     fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
         #[cfg(feature = "metal")]
-        let (done, mut last) = self.prefill_metal(tokens, start_pos, state);
+        let (done, mut last) = if self.has_streams() {
+            (0, Vec::new())
+        } else {
+            self.prefill_metal(tokens, start_pos, state)
+        };
         #[cfg(not(feature = "metal"))]
         let (done, mut last) = (0usize, Vec::new());
         for (i, &tok) in tokens.iter().enumerate().skip(done) {
