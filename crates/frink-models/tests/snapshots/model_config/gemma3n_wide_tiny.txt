@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/gemma3n_wide_tiny.gguf
+config: REFUSED: architecture 'gemma3n' cannot use the generic Decoder: runs on Gemma 4's engine (frink_models::models::gemma3n), not on the generic GQA Decoder
