@@ -116,10 +116,12 @@ COMPRESSED_VOCAB = 40
 # That prompt did not hold on x86. libllama's answer there is 6.6e-2 from the one on ARM at step
 # 27, the same tokens, where a value lies next to a rounding of Q8_0. The 64 copies had moved no
 # bit, a last bit of the weights being less than what another order of summation moves. Moved by up
-# to 8 last bits each, 3 of 64 copies show the step; by up to 4, none. So the search goes on with
-# the next row of the same list, which has to pass these too, over f32 on the CPU:
-#   64 copies with every F32 weight moved by up to 8 last bits; and libllama built with ggml's
-#   generic kernels, which sum in another order. Neither may part by a KL above 1e-5.
+# to 2, 4 and 8 last bits, 3, 21 and 38 of 64 copies part by a KL above 1e-5. So the search goes on
+# with the next row of the same list, which has to pass these first, over f32 on the CPU:
+#   libllama built with ggml's generic kernels, which sum in another order;
+#   64 copies with every F32 weight moved by up to 8 last bits. No row of the list passes that. So
+#   by up to 4, and if no row passes that either, by up to 2.
+# Neither may part by a KL above 1e-5. CI's libllama on x86 has the last word.
 ENGRAM_SEEDS = {"--engram": 0x5910, "--engram-q8": 0x5911}
 
 
