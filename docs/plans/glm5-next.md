@@ -43,7 +43,7 @@ The engine and both executors share one order of layers (`graph.rs`,
 | Delta rule | `gdn_seq_rows`, which now takes a decay a head or one a key channel; each of Q, K and V has a convolution dispatch of its own |
 | Latent attention (`frink_metal::latent_attn`, shared with GLM-5.2) | `gqa_prefill` with the latents bound as K and as V, over the kept blocks and the unfinished one (`AttnMask::blocks`). Q is scaled first, since the kernel divides by the root of the latent's width and the graph by that of `key_length_mla` |
 | `attn_k_b` and `attn_v_b`, a matrix a head | the routed experts' `mul_mv_id` and `mul_mm_id`, every head an expert that every token takes |
-| Block choice | `block_score` and `block_top` (`block_index.rs`), shared with Qwen4. A head's weight may be the token's own and negative, so a score has a sign |
+| Block choice | `block_score` and `block_top`, or `block_top_sorted` where ggml-metal sorts (up to 128 columns, #1220), in `block_index.rs`, shared with Qwen4. A head's weight may be the token's own and negative, so a score has a sign |
 | Routed experts | the prefill stack's block, with `moe_topk_sigmoid_batch` for the router and a clamped SwiGLU |
 | Only this graph's: the gates and the Sinkhorn mix, the reduction and the write, the log decay, `beta`, the k-pool | `g5n_gates`, `g5n_reduce`, `g5n_write`, `kda_decay`, `kda_sigmoid`, `g5n_pool` |
 

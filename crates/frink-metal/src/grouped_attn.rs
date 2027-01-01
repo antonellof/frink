@@ -36,6 +36,7 @@ use crate::latent_attn::{encode_turn, TurnMetal};
 use crate::rope_positions::EncodedPositions;
 use crate::row_store::{store_rows, RowStore};
 use crate::scratch_pool::Scratch;
+use frink_quant::tie_order::TieOrder;
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
 
@@ -386,7 +387,17 @@ impl GroupedPass {
         let (shape, rule) = ([cells, stride, start + 1, lists], (ix.block, ix.local));
         encode_best(encoder, dev, At::of(every), scores, shape, rule, n)?;
         let bufs = [scores, At::of(self.buf(slot::KEPT))];
-        encode_top(encoder, dev, bufs, stride, (n, start), (blocks, lists))?;
+        // Only the last blocks tie, at 1e30, and all of them are kept.
+        let ties = TieOrder::LowestIndex;
+        encode_top(
+            encoder,
+            dev,
+            bufs,
+            stride,
+            (n, start),
+            (blocks, lists),
+            ties,
+        )?;
         Ok(true)
     }
 
