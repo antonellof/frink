@@ -52,6 +52,15 @@ prompts. After 22 layers a rounding is large enough to move a Q8_0 activation
 by a step, and the prompts that passed still moved a logit by 3e-2 or more.
 With 4 layers, on 0x100 to 0x105, 42 of 48 prompts pass, at 2e-6.
 
+Both files also hold Metal (`crates/frink-models/tests/gemma3n_metal.rs`), and
+libllama's own Metal alone chooses their prompts. Written before it ran on any
+of them: for each file the prompts of `aperiodic_prompt` in
+`tools/oracle/goldens.py` from seeds 1, 2, ..., 230 tokens long. The first is
+taken on which 64 copies, every F32 tensor moved by one last bit, keep all 32
+tokens with KL at most 1e-4, on tensor units and without them, for its first
+12, 20 and 40 tokens, for the 40 in batches of 20 and for all 230. The limits
+are twice what those copies move, and are set before frink runs there.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_gemma3n_fixture.py OUT.gguf [--q8]
