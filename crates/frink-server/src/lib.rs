@@ -94,6 +94,7 @@ mod llama_renders;
 #[cfg(test)]
 mod llama_replies;
 mod loaded;
+mod loaded_line;
 mod logit_bias;
 mod logprobs;
 mod lora;
