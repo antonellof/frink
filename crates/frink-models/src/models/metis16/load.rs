@@ -2,6 +2,8 @@
 //! and the refusals: every throw of that file, and the forms this engine does
 //! not have, each by name.
 
+use std::sync::Arc;
+
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::HostScope;
 use frink_gguf::{ShardedGguf, TensorSource};
@@ -166,7 +168,7 @@ pub(super) fn read_hparams(file: &impl TensorSource) -> Result<Metis16Hparams, L
 /// converter and `llama-quantize` both keep the tables F32.
 fn load_sites(r: &Reader<'_>, hp: &Metis16Hparams, site: &str) -> Result<Vec<Site>, LoadError> {
     let (s, p) = (hp.n_stream, hp.n_pass);
-    let norm = r.f32s(&format!("{site}_norm"), &[hp.n_embd])?;
+    let norm: Arc<[f32]> = r.f32s(&format!("{site}_norm"), &[hp.n_embd])?.into();
     let read = r.f32s(&format!("hc_{site}_read"), &[s, p])?;
     let write = r.f32s(&format!("hc_{site}_write"), &[s, p])?;
     let mix = r.f32s(&format!("hc_{site}_mix"), &[s, s, p])?;
@@ -217,7 +219,7 @@ fn load_moe(
     check_shape(file, &gate_up, &[z, 2 * ff, ne])?;
     check_shape(file, &down, &[ff, z, ne])?;
     Ok(FeatureMoe {
-        router_b: r.named("ffn_gate_inp.bias", &[ne])?,
+        router_b: r.named("ffn_gate_inp.bias", &[ne])?.into(),
         used: hp.n_used,
         latent: Latent {
             down: r.mat("ffn_latent_down", &[d, z])?,
@@ -229,7 +231,7 @@ fn load_moe(
             r.mat("ffn_up_shexp", &[z, hp.n_ff_shexp])?,
             r.mat("ffn_down_shexp", &[hp.n_ff_shexp, z])?,
         ],
-        identity: r.vec("ffn_exp_embd", &[hp.n_route, ne])?,
+        identity: r.vec("ffn_exp_embd", &[hp.n_route, ne])?.into(),
         routed: MoeWeights {
             router: r.mat("ffn_gate_inp", &[z + hp.n_route, ne])?,
             experts: routed.load_fused_layer(file, il, [&gate_up, &down], ne)?,
@@ -257,7 +259,7 @@ fn load_moe(
 fn affine(top: &Reader<'_>, name: &str, cols: usize, rows: usize) -> Result<Affine, LoadError> {
     Ok(Affine {
         w: top.mat(name, &[cols, rows])?,
-        b: top.named(&format!("{name}.bias"), &[rows])?,
+        b: top.named(&format!("{name}.bias"), &[rows])?.into(),
     })
 }
 
@@ -276,7 +278,7 @@ fn joined(
             part("diff", hp.n_embd)?,
             part(last, hp.n_route)?,
         ],
-        b: top.named(&format!("{base}.bias"), &[hp.n_route])?,
+        b: top.named(&format!("{base}.bias"), &[hp.n_route])?.into(),
     })
 }
 
@@ -286,13 +288,15 @@ fn load_memory(top: &Reader<'_>, hp: &Metis16Hparams) -> Result<DepthMemory, Loa
     Ok(DepthMemory {
         state_write: top.mat("depth_mem_state_write", &[d, m])?,
         meta_write: top.mat("depth_mem_meta_write", &[hp.n_route + 3, m])?,
-        entry_bias: top.f32s("depth_mem_entry_bias", &[m, hp.n_pass * (n_attn + 1)])?,
+        entry_bias: top
+            .f32s("depth_mem_entry_bias", &[m, hp.n_pass * (n_attn + 1)])?
+            .into(),
         query: affine(top, "depth_mem_query", d, m)?,
         key: affine(top, "depth_mem_key", m, m)?,
         value: affine(top, "depth_mem_value", m, m)?,
         out: affine(top, "depth_mem_out", m, d)?,
-        gate: top.f32s("depth_mem_stream_gate", &[d, s])?,
-        gate_b: top.named("depth_mem_stream_gate.bias", &[s])?,
+        gate: top.f32s("depth_mem_stream_gate", &[d, s])?.into(),
+        gate_b: top.named("depth_mem_stream_gate.bias", &[s])?.into(),
         route: joined(top, "depth_mem_route", "hist", hp)?,
     })
 }
@@ -317,9 +321,9 @@ pub fn load_metis16_engine(
     if arch != METIS16_ARCH {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     }
-    // The engine runs on the host in every build; held here too, so that
-    // the expert store's slots are host memory.
-    let _host = HostScope::new();
+    // Held here too, so that the expert store's slots are host memory: a
+    // sequence on the device streams no expert.
+    let host = HostScope::new();
     let hp = read_hparams(file)?;
     let mut routed = RoutedExperts::new(expert_cache_bytes);
     let mut layers = Vec::with_capacity(hp.layers.len());
@@ -352,14 +356,14 @@ pub fn load_metis16_engine(
     };
     let weights = Metis16Weights {
         tok_embd: top.mat("token_embd", &[hp.n_embd, hp.n_vocab])?,
-        stream_embd: stream_rows(&top, &hp)?,
+        stream_embd: stream_rows(&top, &hp)?.into(),
         layers,
         memory: load_memory(&top, &hp)?,
         continuation: Continuation {
             hidden: joined(&top, "cont_hidden", "route", &hp)?,
             output: affine(&top, "cont_output", hp.n_route, 1)?,
         },
-        output_norm: top.vec("output_norm", &[hp.n_embd])?,
+        output_norm: top.vec("output_norm", &[hp.n_embd])?.into(),
         output,
     };
     crate::loader::assert_every_tensor_consumed(file)?;
@@ -368,8 +372,14 @@ pub fn load_metis16_engine(
         weights,
         kv_dtype: KvDtype::F16,
         flash_attn: Default::default(),
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: Default::default(),
     };
     engine.probe_kernels();
+    drop(host);
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
     frink_core::kernel_registry::seal_or_error()
         .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)

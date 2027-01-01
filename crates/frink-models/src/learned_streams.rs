@@ -21,6 +21,8 @@
 //! one row or three). NemoChonk's converter stores the mixes so, and a real
 //! file's streams are rounded on every write; `metis16`'s are always F32.
 
+use std::sync::Arc;
+
 use frink_core::ggml_bf16;
 use frink_core::ggml_f32::{mul_mat_dot, vec_mad, vec_sum};
 use frink_core::matmul::rms_norm;
@@ -44,7 +46,7 @@ pub struct Weights {
 /// A weighted sum of the streams and the RMS norm after it.
 pub struct Read {
     pub weights: Weights,
-    pub norm: Vec<f32>,
+    pub norm: Arc<[f32]>,
 }
 
 /// Where a sublayer sits in the streams: what it reads and how its
@@ -72,6 +74,12 @@ impl Weights {
             n_stream,
             stored,
         }
+    }
+
+    /// `[rows][n_stream]`.
+    #[cfg(feature = "metal")]
+    pub(crate) fn rows(&self) -> &[f32] {
+        &self.rows
     }
 
     /// `sum_s rows[row][s] * planes[s][at]`, as `ggml_mul_mat` gives it over
@@ -229,7 +237,7 @@ mod tests {
             };
             let read = Read {
                 weights: Weights::new(rows[1].to_vec(), 3, stored),
-                norm: vec![1.0; n],
+                norm: vec![1.0; n].into(),
             };
             let before = s.read(&read, 0, 1e-5);
             let site = Site {
@@ -267,7 +275,7 @@ mod tests {
         let mut s = Streams::new(vec![1.0, 2.0], 2, 3);
         let unit = |w: [f32; 3]| Read {
             weights: f32s([w]),
-            norm: vec![1.0; 2],
+            norm: vec![1.0; 2].into(),
         };
         let site = Site {
             read: unit([1.0, 0.0, 0.0]),

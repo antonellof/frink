@@ -1,10 +1,12 @@
 //! `graph::graph` (`metis16.cpp:261-403`): one body for a decode step (a batch
-//! of one) and a prompt's ubatch.
+//! of one) and a prompt's ubatch. On the device the walk is
+//! `frink_metal::metis16::run_batch`'s.
 
 use frink_core::matmul::rms_norm;
 
 use super::memory::Bank;
 use super::{Metis16Engine, Metis16State};
+use crate::decoder::StepFailed;
 use crate::learned_streams::Streams;
 use crate::models::deepseek4::graph::mul_mat;
 
@@ -21,7 +23,8 @@ fn remember(history: &mut Option<Vec<f32>>, summary: &[f32]) {
 }
 
 /// Runs `tokens` as one ubatch after what `state` holds, and returns the
-/// last one's logits when `want_logits`.
+/// last one's logits when `want_logits`. Nothing after a batch that the
+/// device failed ([`Metis16State::failed`]).
 pub(super) fn forward(
     engine: &Metis16Engine,
     tokens: &[usize],
@@ -29,6 +32,12 @@ pub(super) fn forward(
     state: &mut Metis16State,
     want_logits: bool,
 ) -> Vec<f32> {
+    if state.failed.is_none() && engine.batch_fails() {
+        state.failed = Some(StepFailed::Device("a test said so".to_string()));
+    }
+    if state.failed.is_some() {
+        return Vec::new();
+    }
     let (hp, w) = (&engine.hp, &engine.weights);
     assert_eq!(start_pos, state.n_past, "Mamba-2's layers are fed in order");
     let (n, d, eps) = (tokens.len(), hp.n_embd, hp.rms_eps);
@@ -40,6 +49,15 @@ pub(super) fn forward(
             hp.n_vocab
         );
         embedding.extend(w.tok_embd.dequant_row(t));
+    }
+    state.n_past += n;
+    #[cfg(feature = "metal")]
+    if let Some(device) = &mut state.device {
+        let logits = super::metal::forward(engine, device, &embedding, want_logits);
+        return logits.unwrap_or_else(|why| {
+            state.failed = Some(StepFailed::Device(why));
+            Vec::new()
+        });
     }
     let mut streams = Streams::apart(embedding, &w.stream_embd, d);
     let mut before_pass = streams.mean();
@@ -100,7 +118,6 @@ pub(super) fn forward(
         cont = Some(now);
         before_pass = mean;
     }
-    state.n_past += n;
     if !want_logits {
         return Vec::new();
     }

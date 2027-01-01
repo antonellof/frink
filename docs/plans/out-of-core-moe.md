@@ -347,7 +347,7 @@ layer, read once after the wait the stack already has. Streamed layers
 route on the host and count there.
 
 What the device routes a whole batch at a time (the prompt stacks, the batch
-lanes, the greedy steps, Qwen4, GLM-5.3-Flash, ZAYA1) does not feed these counts. It
+lanes, the greedy steps, Qwen4, GLM-5.3-Flash, ZAYA1, Metis 1.6) does not feed these counts. It
 reports its choices only to somebody who watches (`routing_watch.rs`,
 `GET /admin/experts`), into a tally of its own, so that watching a model
 moves neither an eviction nor a placement, nor the saved profile. Giving the

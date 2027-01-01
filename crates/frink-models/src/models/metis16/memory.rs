@@ -7,6 +7,8 @@
 //! there are, each stream with a query of its own, and adds what it gets
 //! through a gate.
 
+use std::sync::Arc;
+
 use frink_core::ggml_f32::{mul_mat_col, silu_row, soft_max, vec_sum};
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -17,7 +19,7 @@ use crate::models::deepseek4::graph::mul_mat;
 /// A matrix and the bias that follows it.
 pub struct Affine {
     pub w: WeightMatrix,
-    pub b: Vec<f32>,
+    pub b: Arc<[f32]>,
 }
 
 impl Affine {
@@ -49,7 +51,7 @@ pub struct Joined {
     /// By the stream mean, what was read, what the pass changed, and the
     /// last: the routing history, or the continuation's routing features.
     pub parts: [WeightMatrix; 4],
-    pub b: Vec<f32>,
+    pub b: Arc<[f32]>,
 }
 
 impl Joined {
@@ -72,14 +74,14 @@ pub struct DepthMemory {
     /// Over `[summary | entropy | confidence | continuation]`.
     pub meta_write: WeightMatrix,
     /// `[n_pass * (attention layers + 1)][n_mem]`, by running entry.
-    pub entry_bias: Vec<f32>,
+    pub entry_bias: Arc<[f32]>,
     pub query: Affine,
     pub key: Affine,
     pub value: Affine,
     pub out: Affine,
     /// `[n_stream][n_embd]`, and a bias a stream.
-    pub gate: Vec<f32>,
-    pub gate_b: Vec<f32>,
+    pub gate: Arc<[f32]>,
+    pub gate_b: Arc<[f32]>,
     pub route: Joined,
 }
 

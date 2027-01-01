@@ -108,7 +108,7 @@ without a rental.
    5 has run Nano on the CPU and still needs Flash and device kernels
    (#885, [`nemochonk.md`](nemochonk.md)); `qwen4exp`, on the CPU and
    Metal, has run none (#1086, [`qwen4exp.md`](qwen4exp.md)), nor has
-   `glm5-next` (#1100, [`glm5-next.md`](glm5-next.md)), `zaya1` (#1212), `metis16` (CPU only, #1212), `rwkv7` and `arwkv7` (#1242) or `glm-dsa`, `glm-loop`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`, `raon1`, `xing4_0`, `hy_v4`, `hy_v4_flash`, `minimax-m3`, `deepseek32`, `dots3note` and `mistral-large4` (#1152,
+   `glm5-next` (#1100, [`glm5-next.md`](glm5-next.md)), `zaya1` (#1212), `metis16` (#1212), `rwkv7` and `arwkv7` (#1242) or `glm-dsa`, `glm-loop`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`, `raon1`, `xing4_0`, `hy_v4`, `hy_v4_flash`, `minimax-m3`, `deepseek32`, `dots3note` and `mistral-large4` (#1152,
    [`mla-dsa.md`](mla-dsa.md)), on the same two; Inkling 2 has numeric and
    speed gaps on its reference checkpoint (#845).
 10. **Multimodal** (#407, [`multimodal.md`](multimodal.md)): the

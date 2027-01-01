@@ -278,6 +278,22 @@ frink uses.
   each, tensor units on and off) the distance from libllama's Metal is what it
   was, 3.6e-3 to 8.2e-3 a logit on average: what is left there has another
   cause, not looked for yet.
+- On Metal a product or a sum that is an operation of its own in ggml-metal is
+  rounded by itself, and what one of its kernels does in one expression stays
+  one (#1212). Fast math contracts `a * b + c` to one rounding and regroups
+  `a + (b + c)`; the GEMMs round their rows to half, which can make 2^-11 of
+  that last bit. `rounded` and `added` (`rounded_msl!`) keep the two apart, and
+  `row_order_msl!` has a softmax and a row's sum in the order of the kernel
+  ggml-metal takes for that width. Two models showed it. ZAYA1's whole
+  prompts of 40 and 600 tokens went from up to 2.7e-2 to 8e-6 or less from
+  libllama's Metal (one of 20 is still at 1.0e-2), and those of Metis 1.6 of
+  20 tokens and more, without tensor units, from up to 7.8e-3 to 1e-6 or
+  less. In Metis 1.6 the cause was mostly in kernels that other models share: a
+  matrix narrower than 32 was summed over the lanes of a simdgroup, and the
+  state-space scan fused the input's product where ggml-metal's compiled
+  kernel fuses the decay's. Left as they were (#1245): the kernels of the
+  residual streams there, attention with fewer than 20 queries, and the order
+  within a row of 32 or more in the f32 and f16 matvecs.
 - A GELU, plain or gated, is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
   the input rounded to f16 and looked up in a table of the tanh form, 0 at
   or below -10 and the input itself at or above 10. Every decoder with a

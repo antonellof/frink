@@ -416,6 +416,12 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
         _ => panic!("another engine"),
     })
     .await;
+    let load = model::load_metis16_checkpoint;
+    a_failed_batch_fails_its_request("metis16_q8", load, Model::Metis16, |m| match m {
+        Model::Metis16(m) => &m.engine.fail_batch,
+        _ => panic!("another engine"),
+    })
+    .await;
     let load = |path: &str, file: &_, _| model::load_rwkv_checkpoint(path, file);
     a_failed_batch_fails_its_request("rwkv7_q8", load, Model::Rwkv, |m| match m {
         Model::Rwkv(m) => &m.engine.fail_batch,

@@ -30,10 +30,13 @@ use objc2_metal::{
 use crate::gpu::{ensure_pipeline, MatvecLaunch, MetalError, MulMmSgLaunch};
 use crate::mem_ranges::MemRanges;
 
-pub const SSM_DECODE_KERNEL_SRC: &str = r#"
+pub const SSM_DECODE_KERNEL_SRC: &str = concat!(
+    r#"
 #include <metal_stdlib>
 using namespace metal;
-
+"#,
+    rounded_msl!(),
+    r#"
 // y = (y + x * D[c / head_dim]) * silu(z), one thread per element of
 // `rows` rows of `n` (`mamba-base.cpp:121-122,268-269`; Mamba-1's heads
 // are one channel wide). `y` is `[rows][n]`; row r's x and z are
@@ -56,7 +59,9 @@ kernel void ssm_skip_gate(
     const uint c = i - r * n;
     const float zi = z[(size_t)r * dims.w + c];
     const float xi = x[(size_t)r * dims.z + c];
-    y[i] = (y[i] + xi * d[c / dims.y]) * (zi / (1.0f + exp(-zi)));
+    // MUL, ADD and the swiglu.
+    const float all = added(y[i], rounded(xi, d[c / dims.y]));
+    y[i] = (zi / (1.0f + exp(-zi))) * all;
 }
 
 // An RMSNorm over each of `n_group` groups of `gw` floats in each of
@@ -64,7 +69,9 @@ kernel void ssm_skip_gate(
 // slice of `weight` (`[n_group][gw]`), or by nothing when `dims.w` is 0
 // (`build_norm(x, NULL, ..)`). One threadgroup per (row, group).
 // `mamba-base.cpp:271-274` on Mamba-2's `y`, and Mamba-1's dt / B / C
-// norms (`:84-88`, a "group" per vector, the weights concatenated).
+// norms (`:84-88`, a "group" per vector, the weights concatenated). The
+// squares are summed as kernel_rms_norm_f32_4 does, or by one where `gw` is no
+// multiple of four.
 kernel void ssm_group_rms_norm(
     device float* x [[buffer(0)]],
     device const float* weight [[buffer(1)]],
@@ -85,9 +92,11 @@ kernel void ssm_group_rms_norm(
     device float* row = x + (size_t)r * stride + (size_t)g * gw;
     device const float* w = weight + (size_t)g * gw;
     float partial = 0.0f;
-    for (uint i = tid; i < gw; i += n_threads) {
-        const float v = row[i];
-        partial += v * v;
+    const uint wide = gw % 4u == 0u ? 4u : 1u;
+    for (uint i = tid; i < gw / wide; i += n_threads) {
+        float4 v = 0.0f;
+        for (uint j = 0u; j < wide; ++j) v[j] = row[i * wide + j];
+        partial += wide == 4u ? dot(v, v) : v[0] * v[0];
     }
     partial = simd_sum(partial);
     if (lane == 0u) {
@@ -105,7 +114,8 @@ kernel void ssm_group_rms_norm(
         row[i] = dims.w != 0u ? row[i] * scale * w[i] : row[i] * scale;
     }
 }
-"#;
+"#
+);
 
 /// The conv, its bias and SiLU over `rows` tokens of `width` channels
 /// read `x_stride` apart from `x`: the gated delta-net's conv kernel
@@ -700,10 +710,50 @@ pub struct Mamba2Weights<'a, P = MatvecLaunch<'a>> {
     pub n_group: usize,
 }
 
-impl<P> Mamba2Weights<'_, P> {
+impl<P: SsmProj> Mamba2Weights<'_, P> {
     /// The conv's channels, `d_inner + 2 n_group d_state`.
     fn conv_width(&self) -> usize {
         self.d_inner + 2 * self.n_group * self.d_state
+    }
+
+    /// The floats a sequence holds: the conv's window and the scan's state.
+    pub(crate) fn state_floats(&self) -> [usize; 2] {
+        [
+            (self.d_conv - 1) * self.conv_width(),
+            self.d_inner * self.d_state,
+        ]
+    }
+
+    /// Whether every shape agrees with the others and with the kernels.
+    pub(crate) fn fits(&self) -> bool {
+        let width = self.conv_width();
+        self.d_conv >= 2
+            && self.d_conv <= 8
+            && self.n_head > 0
+            && self.d_inner.is_multiple_of(self.n_head)
+            && self.n_group > 0
+            && self.n_head.is_multiple_of(self.n_group)
+            && self.in_proj.out_rows() == self.d_inner + width + self.n_head
+            && self.conv1d.len() == self.d_conv * width
+            && self.conv_bias.len() == width
+            && self.dt_bias.len() == self.n_head
+            && self.a.len() == self.n_head
+            && self.d.len() == self.n_head
+            && self.d_inner.is_multiple_of(self.n_group)
+            && self.norm.is_none_or(|n| n.len() == self.d_inner)
+            && self.out_proj.in_cols() == self.d_inner
+            && (1..=1024).contains(&self.d_state)
+    }
+
+    /// The scratch PER ROW: `zxBCdt` in the Q buffer, `xBC` in the
+    /// attention buffer, `y` in the gate buffer.
+    pub(crate) fn widths(&self) -> ScratchNeed {
+        ScratchNeed {
+            q: self.in_proj.out_rows(),
+            kv: 0,
+            attn: self.conv_width(),
+            gate: self.d_inner,
+        }
     }
 }
 
@@ -719,25 +769,11 @@ impl<'a, P: SsmProj> Mamba2Mixer<'a, P> {
         conv_state: (*mut f32, usize),
         ssm_state: (*mut f32, usize),
     ) -> Option<Self> {
-        let width = w.conv_width();
-        let ok = w.d_conv >= 2
-            && w.d_conv <= 8
-            && w.n_head > 0
-            && w.d_inner.is_multiple_of(w.n_head)
-            && w.n_group > 0
-            && w.n_head.is_multiple_of(w.n_group)
-            && w.in_proj.out_rows() == w.d_inner + width + w.n_head
-            && w.conv1d.len() == w.d_conv * width
-            && w.conv_bias.len() == width
-            && w.dt_bias.len() == w.n_head
-            && w.a.len() == w.n_head
-            && w.d.len() == w.n_head
-            && w.d_inner.is_multiple_of(w.n_group)
-            && w.norm.is_none_or(|n| n.len() == w.d_inner)
-            && w.out_proj.in_cols() == w.d_inner
-            && (1..=1024).contains(&w.d_state)
-            && conv_state.1 >= (w.d_conv - 1) * width * 4
-            && ssm_state.1 >= w.d_inner * w.d_state * 4;
+        let holds = |state: (*mut f32, usize), floats: usize| state.1 >= floats * 4;
+        let ok = w.fits() && {
+            let [conv, ssm] = w.state_floats();
+            holds(conv_state, conv) && holds(ssm_state, ssm)
+        };
         ok.then_some(Self {
             w,
             conv_state,
@@ -753,15 +789,8 @@ impl<'a, P: SsmProj> Mamba2Mixer<'a, P> {
         self.w.in_proj.in_cols()
     }
 
-    /// The scratch PER ROW: `zxBCdt` in the Q buffer, `xBC` in the
-    /// attention buffer, `y` in the gate buffer.
     pub(crate) fn widths(&self) -> ScratchNeed {
-        ScratchNeed {
-            q: self.w.in_proj.out_rows(),
-            kv: 0,
-            attn: self.w.conv_width(),
-            gate: self.w.d_inner,
-        }
+        self.w.widths()
     }
 }
 
@@ -774,7 +803,8 @@ pub(crate) struct Mamba2Bufs<'b> {
     pub out: &'b ProtocolObject<dyn MTLBuffer>,
 }
 
-/// The Mamba-2 block over `rows` consecutive tokens, `out = mamba2(x)`.
+/// The Mamba-2 block over `rows` consecutive tokens, `out = mamba2(x)`, the
+/// host's states advanced in place.
 pub(crate) fn encode_mamba2<P: SsmProj>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     mrs: &mut MemRanges,
@@ -783,24 +813,45 @@ pub(crate) fn encode_mamba2<P: SsmProj>(
     b: &Mamba2Bufs<'_>,
     rows: usize,
 ) -> Result<(), MetalError> {
-    use crate::gpu::resident_f32_shared;
-    let w = &m.w;
-    let (n, width) = (w.d_inner, w.conv_width());
-    let stride = w.in_proj.out_rows();
-    let need = m.widths();
-    fits(b.zxbcdt, rows * need.q)?;
-    fits(b.xbc, rows * need.attn)?;
-    fits(b.y, rows * need.gate)?;
     // SAFETY: `Mamba2Mixer::new`'s contract.
     let conv_state = unsafe { crate::gdn::buffer_no_copy(device, m.conv_state.0, m.conv_state.1) }
         .ok_or(MetalError::BufferAllocFailed)?;
     // SAFETY: as above.
     let ssm_state = unsafe { crate::gdn::buffer_no_copy(device, m.ssm_state.0, m.ssm_state.1) }
         .ok_or(MetalError::BufferAllocFailed)?;
-    let (conv_state, ssm_state): (
-        &ProtocolObject<dyn MTLBuffer>,
-        &ProtocolObject<dyn MTLBuffer>,
-    ) = (&conv_state, &ssm_state);
+    encode_mamba2_on(
+        encoder,
+        mrs,
+        device,
+        &m.w,
+        [&conv_state, &ssm_state],
+        b,
+        rows,
+    )
+}
+
+/// The block with its two states in `[conv_state, ssm_state]`, which hold
+/// [`Mamba2Weights::state_floats`] and are advanced there. A run whose batch
+/// may fail hands it copies (`crate::metis16`).
+pub(crate) fn encode_mamba2_on<P: SsmProj>(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    mrs: &mut MemRanges,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    w: &Mamba2Weights<'_, P>,
+    [conv_state, ssm_state]: [&ProtocolObject<dyn MTLBuffer>; 2],
+    b: &Mamba2Bufs<'_>,
+    rows: usize,
+) -> Result<(), MetalError> {
+    use crate::gpu::resident_f32_shared;
+    let (n, width) = (w.d_inner, w.conv_width());
+    let stride = w.in_proj.out_rows();
+    let need = w.widths();
+    fits(b.zxbcdt, rows * need.q)?;
+    fits(b.xbc, rows * need.attn)?;
+    fits(b.y, rows * need.gate)?;
+    let [conv_len, ssm_len] = w.state_floats();
+    fits(conv_state, conv_len)?;
+    fits(ssm_state, ssm_len)?;
     let taps = resident_f32_shared(device, w.conv1d)?;
     let conv_b = resident_f32_shared(device, w.conv_bias)?;
     let dt_b = resident_f32_shared(device, w.dt_bias)?;
@@ -902,3 +953,6 @@ pub(crate) fn encode_mamba2<P: SsmProj>(
     // :278 out = out_proj(y).
     project(encoder, mrs, device, &w.out_proj, b.y, b.out, rows)
 }
+
+#[cfg(test)]
+mod tests;

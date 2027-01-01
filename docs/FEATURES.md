@@ -45,7 +45,7 @@ CPU is behind on prefill, and CUDA is behind on both.
 
 Mistral 5 Nano matches libllama on its real file with the default f16 cache
 ([`plans/nemochonk.md`](plans/nemochonk.md#on-the-real-nano-file)) and has no
-measured speed, so it is not in the table. GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3, Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax-M3, Qwen4, ZAYA1, dots3-note, Mistral Large 4, DeepSeek-V3.2 and V4.1
+measured speed, so it is not in the table. GLM-5.2, GLM-5.3-Flash, GLM-5.4, Kimi Linear, Kimi K3, Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax-M3, Qwen4, ZAYA1, Metis 1.6, dots3-note, Mistral Large 4, DeepSeek-V3.2 and V4.1
 have not run end to end on a real checkpoint, and DeepSeek-V4 has with no speed
 measured, so they are not either. All of them match libllama on synthetic files shaped
 like the converter's.

@@ -166,6 +166,17 @@ kernel void "#,
         rr[r] = min(r0 + r, rows - 1u);
     }
 
+    // kernel_mul_mv_*_short: one thread a row, in order.
+    if (cols < NW) {
+        if (tid >= NR0 || r0 + tid >= rows) return;
+        float sum = 0.0f;
+        for (uint i = 0u; i < cols; ++i) {
+            sum += float(weights[(size_t)(r0 + tid) * cols + i]) * x[i];
+        }
+        out[r0 + tid] = sum;
+        return;
+    }
+
     float sumf[NR0] = { 0.0f };
     for (uint i = tid; i < cols; i += nth) {
         const float xv = x[i];
