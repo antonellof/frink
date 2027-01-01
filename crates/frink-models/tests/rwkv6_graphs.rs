@@ -6,7 +6,8 @@ mod common;
 
 /// Sabotage: leave out the halving of the stream; mix by the separate weights
 /// in another order; repeat the heads of keys and values as `ABAB`; leave out
-/// the scale of the gated linear attention.
+/// the scale of the gated linear attention; load the last norm without its
+/// bias.
 #[test]
 fn every_cut_of_the_prompt_is_llama_cpps_answer() {
     common::rwkv7::every_cut_is_llama_cpps_answer(common::rwkv6::CASES);

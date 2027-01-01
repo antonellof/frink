@@ -258,7 +258,11 @@ pub fn load_rwkv_engine(file: &ShardedGguf) -> Result<RwkvEngine, LoadError> {
     let (d, top) = (hp.n_embd, Reader::top(file));
     type LoadNorm = fn(&Reader<'_>, &str, usize) -> Result<NormOp, LoadError>;
     let own = matches!(hp.arch, RWKV6_ARCH | RWKV7_ARCH);
-    let norm: LoadNorm = if own { rwkv7::norm } else { arwkv7::norm };
+    let norm: LoadNorm = match hp.arch {
+        RWKV6QWEN2_ARCH => rwkv6qwen2::output_norm,
+        ARWKV7_ARCH => arwkv7::norm,
+        _ => rwkv7::norm,
+    };
     let load_layer = |il: usize| {
         let r = Reader::block(file, il);
         match &hp.ranks {
