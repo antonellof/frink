@@ -43,7 +43,7 @@ activation, the answer then jumps at that token (KL 1e-5 to 1e-2) and is the
 same to the bit elsewhere, and 230 tokens have seven times the roundings.
 Those are 0x7100, 0x7200 and 0x7302, the first two at once.
 
-`--metal` and `--metal-q8` are for Metal: 3 layers at widths ggml-metal has its
+`--gpu` and `--gpu-q8` are for Metal: 3 layers at widths ggml-metal has its
 kernels for, a stream of 128 channels, 4 heads of 64 of which half rotates, 4
 experts of 128 and a router of 64, its weights halved so that its softmax stays
 soft. The matrices are F16 in the one and Q8_0 in
@@ -65,11 +65,12 @@ before frink reads one: the first pair where
     three experts run.
 
 The cache is F16 and flash attention is on auto.
+Those are 0x7502 and, for Q8_0, 0x7503, each with prompt 1.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_zaya1_fixture.py OUT.gguf \\
-        [--wide|--q8|--metal|--metal-q8|--three-taps|--two-experts]
+        [--wide|--q8|--gpu|--gpu-q8|--three-taps|--two-experts]
 """
 
 import sys
@@ -83,8 +84,8 @@ SEED = {
     "": 0x7100,
     "--wide": 0x7200,
     "--q8": 0x7302,
-    "--metal": 0x7500,
-    "--metal-q8": 0x7500,
+    "--gpu": 0x7502,
+    "--gpu-q8": 0x7503,
 }
 
 N_VOCAB = 48
@@ -101,7 +102,7 @@ def main(out_path: str, flag: str) -> None:
     elif flag == "--q8":
         n_layer, n_embd, n_ff, head_dim = 2, 64, 64, 16
         rope_dim = head_dim // 2
-    elif flag.startswith("--metal"):
+    elif flag.startswith("--gpu"):
         n_layer, n_embd, n_ff, head_dim, n_expert, n_router = 3, 128, 128, 64, 4, 64
         rope_dim = head_dim // 2
     n_qk = (n_head + N_KV) * head_dim
@@ -131,7 +132,7 @@ def main(out_path: str, flag: str) -> None:
     w.add_expert_feed_forward_length(n_ff)
     w.add_ssm_conv_kernel(3 if flag == "--three-taps" else 2)
     w.add_router_hidden_size(n_router)
-    q8, f16 = flag.endswith("q8"), flag == "--metal"
+    q8, f16 = flag.endswith("q8"), flag == "--gpu"
     kinds = gguf.LlamaFileType
     w.add_file_type(kinds.MOSTLY_Q8_0 if q8 else kinds.MOSTLY_F16 if f16 else kinds.ALL_F32)
     w.add_quantization_version(gguf.GGML_QUANT_VERSION)

@@ -237,6 +237,24 @@ fixtures/decode_steps/zaya1_wide_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 RE
 fixtures/decode_steps/zaya1_wide_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
 fixtures/decode_steps/zaya1_wide_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
 fixtures/decode_steps/zaya1_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_q8_tiny.gguf @GRAPH
+# ZAYA1's Metal files: `make_zaya1_fixture.py` says how libllama alone chose
+# seed and prompt.
+fixtures/decode_steps/zaya1_gpu_metal_12.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35
+fixtures/decode_steps/zaya1_gpu_metal_12_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35
+fixtures/decode_steps/zaya1_gpu_metal_20.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/zaya1_gpu_metal_20_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/zaya1_gpu_metal_40.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/zaya1_gpu_metal_40_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/zaya1_gpu_metal_600.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/zaya1_gpu_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/zaya1_gpu_metal_600_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/zaya1_gpu_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/zaya1_gpu_q8_metal_12.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35
+fixtures/decode_steps/zaya1_gpu_q8_metal_12_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35
+fixtures/decode_steps/zaya1_gpu_q8_metal_20.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/zaya1_gpu_q8_metal_20_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9
+fixtures/decode_steps/zaya1_gpu_q8_metal_40.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/zaya1_gpu_q8_metal_40_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
+fixtures/decode_steps/zaya1_gpu_q8_metal_600.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/zaya1_gpu_q8_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/zaya1_gpu_q8_metal_600_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/zaya1_gpu_q8_tiny.gguf @APERIODIC1_600
 # Quark's Metal files: `make_quark_fixture.py` says how libllama alone chose
 # seed and prompt.
 fixtures/decode_steps/quark_wide_metal_12.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/quark_wide_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35
