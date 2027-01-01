@@ -64,7 +64,8 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "bailingmoe3_open_tiny", "bailingmoe3_q8_tiny", "raon1_tiny",
         "raon1_open_tiny", "xing4_0_tiny", "xing4_0_tied_tiny",
         "hy_v4_tiny", "hy_v4_full_tiny",
-        "hy_v4_flash_tiny", "hy_v4_flash_plain_tiny", "hy_v4_flash_engram_tiny")
+        "hy_v4_flash_tiny", "hy_v4_flash_plain_tiny", "hy_v4_flash_engram_tiny",
+        "minimax_m3_tiny")
 # Not here: `kimi_k31_shared_tiny`. This prompt repeats itself after 45 tokens,
 # and which of two equal tokens a layer keeps moves with the last bits of the
 # weights in libllama itself: other answers for 3 of 12 such files over an f16
@@ -87,6 +88,8 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
 # 1e-3, 4 of them to other tokens. `hy_v4_flash_int_dot.rs` holds the file, and
 # `hy_v4_flash_engram_int_dot.rs` the Q8_0 one with Engram, whose seed was not
 # chosen on this prompt.
+# Nor `minimax_m3_q8_tiny`: such changes move this prompt's KL by up to 5e-5.
+# `minimax_m3_int_dot.rs` holds the file.
 #
 # If a row of `kimi_k3_mxfp4_tiny` turns red here, suspect the prompt first: the
 # same changes give libllama other answers to it for 9 of 12 files, over either

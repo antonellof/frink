@@ -1,13 +1,14 @@
 # Latent attention, with an indexer or without (`mla_dsa`)
 
 Tracked in [#1152](https://github.com/antonellof/frink/issues/1152) and, for Kimi's
-models, [#1159](https://github.com/antonellof/frink/issues/1159). Read
+models, [#1159](https://github.com/antonellof/frink/issues/1159), and for MiniMax-M3
+[#1212](https://github.com/antonellof/frink/issues/1212). Read
 against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
 `src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp`,
 `src/models/kimi-k31.cpp`, `src/models/bailingmoe3.cpp`,
 `src/models/raon1-mini.cpp`, `src/models/xing4-0.cpp`, `src/models/hy-v4.cpp`,
-`src/models/hy-v4-flash.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/hy-v4-flash.cpp`, `src/models/minimax-m3.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
@@ -29,6 +30,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | Xing 4.0 (`xing4_0`) | no indexer; a layout like DeepSeek-V3's, YaRN included, on DeepSeek-V4's four residual streams with the mix read the other way round; a softmax router when the file names none ([below](#xing-40); `streams.rs`, `models/xing4_0.rs`) | CPU and Metal |
 | Hy4 (`hy_v4`) | an indexer whose keys and queries rotate their last channels, by an epsilon of the model's; attention sinks; a sigmoid a channel on the answer; streams that never mix, summed at the end by learned weights; a limit on the routed experts' activation, layer by layer ([below](#hy4); `streams.rs`, `models/hy_v4.rs`) | CPU and Metal |
 | Hy4 Flash (`hy_v4_flash`) | Hy4 with layers that read a window, with heads and a rotation base of their own, beside layers whose indexer chooses blocks of positions; a norm after each attention and feed-forward; experts at a width of their own ([below](#hy4-flash); `index.rs`, `models/hy_v4_flash.rs`) | CPU and Metal |
+| MiniMax-M3 (`minimax-m3`, text) | grouped-query attention in place of the latent one, whose K/V heads each choose blocks; gpt-oss's activation in every feed-forward ([below](#minimax-m3); `grouped.rs`, `models/minimax_m3.rs`) | CPU |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -325,6 +327,47 @@ and reads the table's rows, and uploads them; the rest is in the batch's command
 
 The chat template is the file's own, as for Hy4.
 
+## MiniMax-M3
+
+Not latent attention but ordinary grouped-query attention, with a norm a head on Q and K and
+a rotation of the first channels, on this engine's blocks, experts and cache
+(`grouped.rs`). What is its own is which positions a token reads (MiniMax Sparse Attention):
+
+- Each position has one index key, and each K/V head a query, both normed and rotated as Q
+  and K are. The query heads of one K/V head share its choice, so there is an indexer head for
+  each K/V head, and a file with another number is refused, where llama.cpp asserts.
+- History is cut into blocks of `indexer.block_size` positions. A block scores the best product
+  of the query with a key of its positions that the token sees. A block is scored before it is
+  full.
+- A token reads the best `indexer.top_k` blocks. The last `indexer.local_blocks` are always
+  among them: 1e30 is added to their scores. With `top_k` below `local_blocks` the blocks that
+  tie would decide what is read, and the file is refused by name.
+- `indexer.types` says which layers choose. Without it they are the routed ones, and the dense
+  ones that have the tensors. The others read everything.
+
+**How a batch reads.** One token gathers the rows of its blocks side by side, in the order
+`ggml_top_k` gives them, and attends over those. Several tokens attend over the whole history
+under a mask a K/V head, by the tiled kernel from 64 tokens on. All three are held to libggml's
+bits on Apple silicon (`tools/ggml_msa_vectors.c`). These layers hand flash attention K and V
+as the cache holds them: an f32 cache is not cast to f16 there, as it is everywhere else
+(`AttnGraph::FlashAsStored`).
+
+**Without flash attention** (`--flash-attn off`) every layer reads the whole history, as in
+llama.cpp, which warns that the answers may be worse. `frink` and `frink-server` print the same.
+llama.cpp also falls back to that with several sequences in one unified cache. Frink keeps a
+cache a sequence and always chooses.
+
+**Near-ties.** Where the last block kept and the first left out score almost the same, a
+rounding chooses. Over the goldens' steps the smallest distance between the two is 1.2e-3 in the
+F32 file and 5.1e-3 in the Q8_0 one, measured in Frink on libllama's tokens, and libllama keeps
+its choices when the last bit of every weight moves.
+
+Refused by name: images, a draft model, heads or expert widths that differ between layers, and a
+rope scaling, which no converter writes. Metal does not run this attention yet: with `-ngl` the
+products of quantized matrices go there one by one ([#1212](https://github.com/antonellof/frink/issues/1212)).
+
+The chat template is found as in llama.cpp, whose parser for MiniMax-M3 the server has.
+
 ## Layers that run twice
 
 GLM-5.4 runs the layers from `loop.start` to `loop.end` twice in a row, with the same
@@ -531,6 +574,11 @@ resident, and a run with it set says so.
 | `hy_v4_flash_engram`, 20 tokens in one batch | f16, flash attention | | 8.1e-3 with tensor units, 4.5e-3 without |
 | `hy_v4_flash_engram`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.1e-3 |
 | `hy_v4_flash_engram_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.4e-3 |
+| `minimax_m3`, 6 and 230 tokens | f32, no flash attention | 5.5e-6, 5.7e-6 | |
+| `minimax_m3`, 6 and 230 tokens | f32, flash attention | 5.2e-6, 1.3e-5 | |
+| `minimax_m3`, 6 and 230 tokens | f16, flash attention | 6.3e-4, 2.7e-3 | |
+| `minimax_m3`, 230 tokens in batches of 100, 1, 40 and 89 | f32 and f16, flash attention | 1.4e-5, 2.7e-3 | |
+| `minimax_m3_q8`, 20 tokens | f16, flash attention | 0 | |
 
 **A matrix a head in a wide batch.** `attn_k_b` and `attn_v_b` go through the routed
 experts' Metal kernel here (`frink_metal::by_head`), and through the plain one in

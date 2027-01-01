@@ -87,6 +87,7 @@ mod tests {
             "xing4_0",
             "hy_v4",
             "hy_v4_flash",
+            "minimax-m3",
             "deepseek32",
             "dots3note",
             "mistral-large4",

@@ -102,6 +102,7 @@ pub mod minicpm3;
 pub mod minicpm5_moe;
 pub mod minimax_01;
 pub mod minimax_m2;
+pub mod minimax_m3;
 pub mod mistral3;
 pub mod mistral_large4;
 pub mod modern_bert;

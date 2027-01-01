@@ -85,14 +85,14 @@ comparison against real `libllama`, or a fixture. The list is derived
 from the `crate::models` definitions that state that evidence. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4, Gemma 3n,
-Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note, Mistral Large 4, the MLA rows and the encoders run on engines of their own and are
+Inkling 2, DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax-M3, DeepSeek-V3.2, dots3-note, Mistral Large 4, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
 
 | | |
 |---|---|
-| MiniMax-M3 | Needs MiniMax Sparse Attention |
+| MiniMax-M3 (`minimax-m3`), text only | Runs on the CPU; with `-ngl` the large products of quantized matrices go to Metal one by one. Nothing has run on a real checkpoint. Each K/V head of a layer chooses the blocks of the history it reads (MiniMax Sparse Attention), and every feed-forward has gpt-oss's activation. F32 files, and a Q8_0 one, match libllama on the first token and a 32-step greedy decode, with prompts far past the blocks it keeps. As in llama.cpp the choice needs flash attention: with `--flash-attn off` every layer reads the whole history, and a line says so. The experts stay memory-mapped, without the expert cache, as for the other models of this engine. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md#minimax-m3)). Refused by name: images (`minimax_m3`), a draft model, and a file whose `indexer.top_k` is below its `indexer.local_blocks` ([#1212](https://github.com/antonellof/frink/issues/1212)) |
 | Kimi K3 (`kimi-k3`) | A GGUF runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. It is Kimi Linear with attention over the residual, routed experts in a latent of their own and SiTU activations. F32 files, and one with the MXFP4 and BF16 the converter writes, match libllama on the first token and a 32-step greedy decode. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md#kimi-k3)). A Hugging Face directory goes another way: `frink run-kimi` and the server read it with an older loader that is not held to llama.cpp ([#1159](https://github.com/antonellof/frink/issues/1159)) |
 | Kimi K3.1 (`kimi-k31`) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. It is Kimi K3 with an indexer on the latent attention, so a token reads only the positions that score highest. F32 files, and one with the MXFP4 and BF16 the converter writes, match libllama on the first token and a 32-step greedy decode. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md#kimi-k31)). A Hugging Face directory is refused by name: convert it to a GGUF first |
 | Ling 3.0 (`bailingmoe3`, text) | Runs on the CPU and whole on Metal (`-ngl all`), but nothing has run on a real checkpoint. Most layers are Kimi's delta attention, the others latent attention with a rotation. F32 files, and a Q8_0 one, match libllama on the first token and a 32-step greedy decode. The cache is f16 or f32 ([`plans/mla-dsa.md`](plans/mla-dsa.md#ling-30)). Refused by name: the vision variant, and drafting with the file's MTP blocks |
@@ -428,7 +428,7 @@ row for row, and fails on a catalog name without a row.
 | `kimi-k3` | REQUIRED | `kimi-k3.cpp:61`, flag `0` | required by its own engine |
 | `kimi-linear` | REQUIRED | `kimi-linear.cpp:41`, flag `0` | required by its own engine |
 | `llada-moe` | REQUIRED | `llada-moe.cpp:23`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `minimax-m3` | REQUIRED | `minimax-m3.cpp:50`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `minimax-m3` | REQUIRED | `minimax-m3.cpp:50`, flag `0` | required by its own engine |
 | `rwkv6` | REQUIRED | `rwkv6.cpp:38`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `rwkv6qwen2` | REQUIRED | `rwkv6qwen2.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `rwkv7` | REQUIRED | `rwkv7.cpp:58`, flag `0` | refused for another reason; the row is stated for the day it runs |

@@ -319,6 +319,9 @@ impl MlaDsaEngine {
                 let mixer = match &l.mixer {
                     Mixer::Latent(a) => MixerPlan::Latent(LatentPlan::new(a)?),
                     Mixer::Delta(k) => MixerPlan::Delta(KdaPlan::new(k)),
+                    Mixer::Grouped(_) => {
+                        return Err("its attention over chosen blocks is not in the device run")
+                    }
                 };
                 Ok((mixer, routed))
             });

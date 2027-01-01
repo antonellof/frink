@@ -4,6 +4,7 @@
 //! | graph | K and V | kernels |
 //! |---|---|---|
 //! | [`AttnGraph::Flash`] | an f32 half is cast to f16 first ([`KvTypes::attention`]) | [`super::ggml_fa`] |
+//! | [`AttnGraph::FlashAsStored`] | as stored | [`super::ggml_fa`] |
 //! | [`AttnGraph::MulMat`] | f32, as stored | [`super::ggml_kq`] |
 
 use crate::kv_store::{KvDtype, KvTypes};
@@ -24,6 +25,10 @@ pub enum FlashAttn {
 pub enum AttnGraph {
     /// `ggml_flash_attn_ext`.
     Flash,
+    /// The same op built outside `build_attn_mha`, which is what casts an
+    /// f32 K or V: MiniMax-M3's sparse layers (`build_attn_msa_fa`,
+    /// `minimax-m3.cpp`).
+    FlashAsStored,
     /// `mul_mat(k, q)`, `soft_max_ext`, `mul_mat(v^T, kq)`, for a ubatch
     /// of `n_tokens` (1 for a decode step), which picks the kernel of
     /// the second product. `first_cell` is the llama.cpp cache cell of
@@ -45,7 +50,7 @@ impl AttnGraph {
     #[must_use]
     pub fn from_cell(self, cell: usize) -> Self {
         match self {
-            Self::Flash => Self::Flash,
+            Self::Flash | Self::FlashAsStored => self,
             Self::MulMat {
                 n_tokens, packed_q, ..
             } => Self::MulMat {
@@ -64,7 +69,7 @@ impl AttnGraph {
     #[must_use]
     pub fn with_packed_q(self) -> Self {
         match self {
-            Self::Flash => Self::Flash,
+            Self::Flash | Self::FlashAsStored => self,
             Self::MulMat {
                 n_tokens,
                 first_cell,

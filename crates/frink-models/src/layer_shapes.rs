@@ -1095,7 +1095,7 @@ impl ModelConfig {
                 AttnGraph::MulMat { .. } => {
                     eprintln!("frink: flash_attn is not compatible with Grok - forcing off")
                 }
-                AttnGraph::Flash => eprintln!(
+                AttnGraph::Flash | AttnGraph::FlashAsStored => eprintln!(
                     "frink: llama.cpp forces flash_attn off for Grok; frink can over an f32 \
                      cache only (-ctk f32 -ctv f32) and keeps it on"
                 ),

@@ -122,6 +122,39 @@ pub fn causal_gqa_attention_prefill_tiled_chosen(
     )
 }
 
+/// [`causal_gqa_attention_prefill_tiled_chosen`] where the query heads of
+/// each KV head keep rows of their own: query `b` keeps row `r` under KV
+/// head `g` when `held[(g * n_q + b) * (kv_prefix + n_q) + r]`.
+#[allow(clippy::too_many_arguments)]
+pub fn causal_gqa_attention_prefill_tiled_chosen_by_group(
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    n_q: usize,
+    kv_prefix: usize,
+    score: Score,
+    held: &[bool],
+) -> Vec<f32> {
+    assert_eq!(held.len(), n_kv_heads * n_q * (kv_prefix + n_q));
+    tiled(
+        q,
+        k_cache,
+        v_cache,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        (head_dim, head_dim),
+        n_q,
+        Visible::ChosenByGroup { kv_prefix, held },
+        score,
+        None,
+        None,
+    )
+}
+
 /// [`causal_gqa_attention_prefill_tiled`] for a batch whose every query
 /// sees all `n_kv` rows of the store: a non-causal text or image.
 #[allow(clippy::too_many_arguments)]
@@ -179,6 +212,8 @@ pub(crate) enum Visible<'a> {
     /// that `held[b * (kv_prefix + n_q) + row]` keeps: a causal mask with
     /// a top-k mask on it (`build_top_k_mask`).
     Chosen { kv_prefix: usize, held: &'a [bool] },
+    /// [`Self::Chosen`] with a mask row a query for each KV head in turn.
+    ChosenByGroup { kv_prefix: usize, held: &'a [bool] },
     /// Query `b` sees the rows that `held[b * n_kv + row]` keeps, wherever
     /// they are.
     Cells { n_kv: usize, held: &'a [bool] },
@@ -188,7 +223,9 @@ impl<'a> Visible<'a> {
     /// The rows the store must hold.
     fn kv_len(self, n_q: usize) -> usize {
         match self {
-            Self::Causal { kv_prefix, .. } => kv_prefix + n_q,
+            Self::Causal { kv_prefix, .. } | Self::ChosenByGroup { kv_prefix, .. } => {
+                kv_prefix + n_q
+            }
             Self::Chosen { kv_prefix, held } => {
                 assert_eq!(held.len(), n_q * (kv_prefix + n_q), "one mask row a query");
                 kv_prefix + n_q
@@ -209,7 +246,9 @@ impl<'a> Visible<'a> {
                 let hi = kv_prefix + b + 1;
                 (window.map_or(0, |w| hi.saturating_sub(w)), hi)
             }
-            Self::Chosen { kv_prefix, .. } => (0, kv_prefix + b + 1),
+            Self::Chosen { kv_prefix, .. } | Self::ChosenByGroup { kv_prefix, .. } => {
+                (0, kv_prefix + b + 1)
+            }
             Self::All { n_kv } | Self::Cells { n_kv, .. } => (0, n_kv),
             Self::Near { n_kv, half } => (b.saturating_sub(half), n_kv.min(b + half + 1)),
             Self::Blocks { ends } => {
@@ -224,17 +263,21 @@ impl<'a> Visible<'a> {
     /// (`llm_graph_input_attn_no_cache::set_input`).
     pub(crate) fn distance(self, b: usize, row: usize) -> f32 {
         match self {
-            Self::Causal { .. } | Self::Chosen { .. } => row as f32 - (self.range(b).1 - 1) as f32,
+            Self::Causal { .. } | Self::Chosen { .. } | Self::ChosenByGroup { .. } => {
+                row as f32 - (self.range(b).1 - 1) as f32
+            }
             Self::All { .. } | Self::Cells { .. } | Self::Blocks { .. } | Self::Near { .. } => {
                 -(row.abs_diff(b) as f32)
             }
         }
     }
 
-    /// The rows of [`Self::range`] that query `b` keeps, as a mask row
-    /// indexed by cache row; `None` when it keeps them all.
-    fn held(self, b: usize, kv_len: usize) -> Option<&'a [bool]> {
+    /// The rows of [`Self::range`] that query `b` of `n_q` keeps under KV
+    /// head `kv_h`, as a mask row indexed by cache row; `None` when it keeps
+    /// them all.
+    fn held(self, (b, n_q): (usize, usize), kv_h: usize, kv_len: usize) -> Option<&'a [bool]> {
         match self {
+            Self::ChosenByGroup { held, .. } => Some(&held[(kv_h * n_q + b) * kv_len..][..kv_len]),
             Self::Chosen { held, .. } | Self::Cells { held, .. } => {
                 Some(&held[b * kv_len..(b + 1) * kv_len])
             }
@@ -469,7 +512,7 @@ pub(crate) fn tiled(
                     let qr = &q[(b0 + r) * q_stride + h * hd..][..hd];
                     tile_scores(kq_r, qr, k_t, scale, softcap);
                     let (lo, hi) = visible(r);
-                    let held = visible_rows.held(b0 + r, kv_len);
+                    let held = visible_rows.held((b0 + r, n_q), kv_h, kv_len);
                     for (t, x) in kq_r.iter_mut().enumerate() {
                         let pos = ic + t;
                         let masked =

@@ -196,8 +196,8 @@ impl HeadTerms<'_> {
 /// Each head still sees the same rows, in the same order, so the result
 /// is bit-identical whatever `per_task` is (tests pin 1, 2 and 4).
 ///
-/// [`AttnGraph::Flash`] is ggml's one-chunk flash attention
-/// ([`attend_in_head_runs_one_chunk`]), [`AttnGraph::MulMat`] its graph
+/// [`AttnGraph::Flash`] and [`AttnGraph::FlashAsStored`] are ggml's
+/// one-chunk flash attention ([`attend_in_head_runs_one_chunk`]), [`AttnGraph::MulMat`] its graph
 /// without ([`ggml_kq`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn attend_in_head_runs(
@@ -241,7 +241,15 @@ pub(super) fn attend_in_head_runs(
         return;
     }
     attend_in_head_runs_one_chunk(
-        rows, head, out, group_size, v_head_dim, keys, per_task, spread,
+        rows,
+        head,
+        out,
+        group_size,
+        v_head_dim,
+        keys,
+        per_task,
+        spread,
+        graph == AttnGraph::FlashAsStored,
     );
 }
 
@@ -261,7 +269,8 @@ pub(super) fn attend_in_head_runs(
 ///   as `build_attn` does after the flash op (`crate::kv_q8`).
 /// - An f32 half: each row rounded to f16 as it is read, then read as an
 ///   f16 half, as llama.cpp casts an f32 K or V to f16 before flash
-///   attention (`kv_store::KvTypes::attention`).
+///   attention (`kv_store::KvTypes::attention`). With `as_stored` it is
+///   read as it is: `ggml_vec_dot_f32` and `ggml_vec_mad_f32`.
 ///
 /// llama.cpp's CPU runs this for an f16 store under
 /// [`ggml_fa::GGML_FA_TILE_Q`] query rows, and at EVERY width for a
@@ -278,6 +287,7 @@ pub(super) fn attend_in_head_runs_one_chunk(
     keys: std::ops::Range<usize>,
     per_task: usize,
     spread: Spread,
+    as_stored: bool,
 ) {
     use ggml_fa::{alibi_mask, dot_q8, kq_scale, q8_query, F16Head, F16Ops, VRow};
     let hd = head.head_dim;
@@ -312,14 +322,15 @@ pub(super) fn attend_in_head_runs_one_chunk(
             let (k_t, v_t) = rows.rows_raw(t, kv_h);
             match v_t {
                 KvRows::Q8_0(v) => v.dequantize_into(&mut v32),
-                KvRows::F32(v) => to_f16(v, &mut v16),
-                KvRows::F16(_) => {}
+                KvRows::F32(v) if !as_stored => to_f16(v, &mut v16),
+                KvRows::F32(_) | KvRows::F16(_) => {}
             }
-            if let KvRows::F32(k) = k_t {
+            if let (KvRows::F32(k), false) = (k_t, as_stored) {
                 to_f16(k, &mut k16);
             }
             let v_row = match v_t {
                 KvRows::F16(v) => VRow::F16(v),
+                KvRows::F32(v) if as_stored => VRow::F32(v),
                 KvRows::F32(_) => VRow::F16(&v16),
                 KvRows::Q8_0(_) => VRow::F32(&v32),
             };
@@ -331,6 +342,7 @@ pub(super) fn attend_in_head_runs_one_chunk(
                 let dot = match k_t {
                     KvRows::F16(k) => ops.dot(k, q_h(j)),
                     KvRows::Q8_0(k) => dot_q8(k, &queries[j]),
+                    KvRows::F32(k) if as_stored => crate::ggml_f32::vec_dot(k, q_h(j)),
                     KvRows::F32(_) => ops.dot(&k16, q_h(j)),
                 };
                 let mask = head

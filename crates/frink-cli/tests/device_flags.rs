@@ -165,6 +165,24 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
     }
 }
 
+/// MiniMax-M3 chooses what it reads only with flash attention, as in
+/// llama.cpp, which warns without it.
+///
+/// Sabotage: drop the notes from `run_mla_dsa_infer`.
+#[test]
+fn minimax_m3_without_flash_attention_says_so() {
+    let said = |flags: &[&str]| {
+        let out = decode("minimax_m3_tiny", flags);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        err.matches("flash attention is off").count()
+    };
+    let f32_cache = ["-ngl", "0", "-ctk", "f32", "-ctv", "f32"];
+    assert_eq!(said(&["-ngl", "0"]), 0);
+    assert_eq!(said(&f32_cache), 0);
+    assert_eq!(said(&[&f32_cache[..], &["-fa", "off"]].concat()), 1);
+}
+
 fn an_offload_is_done_or_explained(fixture: &str) {
     let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
     let host = answers(fixture, &["-ngl", "0"]);
