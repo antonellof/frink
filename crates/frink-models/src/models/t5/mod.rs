@@ -187,4 +187,8 @@ impl Engine for T5Engine {
     fn failure<'s>(&self, state: &'s T5State) -> Option<&'s StepFailed> {
         state.failed.as_ref()
     }
+
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
+        crate::engine::prefill_by_token(self, tokens, start_pos, state)
+    }
 }

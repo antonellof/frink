@@ -39,6 +39,7 @@ use frink_core::cache::KvCache;
 use frink_core::par;
 use frink_models::config::ModelConfig;
 use frink_models::decoder::Decoder;
+use frink_models::Engine;
 
 /// A committed 2-layer synthetic checkpoint. Any of them would do: the
 /// claim is about the number of pool entries, which does not depend on
@@ -308,4 +309,22 @@ fn one_encoder_pass_enters_the_pool_exactly_once() {
         entries, 1,
         "an encoder pass must enter the pool once, not once per matmul"
     );
+}
+
+/// The prompt of an engine that has a batch path is one batch, not one step
+/// a token: a golden of a batch says nothing otherwise (#1222).
+///
+/// Sabotage: `prefill_by_token` in `Decoder`'s `Engine::prefill`; red, 6.
+#[test]
+fn a_decoders_prompt_through_the_engine_trait_is_one_batch() {
+    if !the_promotion_applies_here() {
+        return;
+    }
+    let decoder = load();
+    let mut state = decoder.new_state();
+    decoder.prefill(&[1, 2, 3, 4, 5, 6], 0, &mut state);
+    let entries = cold_entries(|| {
+        decoder.prefill(&[1, 2, 3, 4, 5, 6], 6, &mut state);
+    });
+    assert_eq!(entries, 1);
 }
