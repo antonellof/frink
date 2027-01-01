@@ -324,7 +324,8 @@ pub(crate) async fn run(
             ),
             model::LoadedModel::Rwkv(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the RWKV engine, \
-                 which has no experts and runs on the host CPU only (#1242). Unset it."
+                 which has no experts and runs whole on Metal (-ngl all) or whole on the CPU \
+                 (-ngl 0, #1242). Unset it."
             ),
             model::LoadedModel::Nemochonk(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \

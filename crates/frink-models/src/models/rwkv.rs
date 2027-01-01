@@ -1,5 +1,6 @@
-//! RWKV's engine, on the host CPU or whole on Metal ([`metal`]): `rwkv7` ([`super::rwkv7`]) and `arwkv7`
-//! ([`super::arwkv7`]) over the time mix they share ([`super::rwkv7_base`]).
+//! RWKV's engine, on the host CPU or whole on Metal (`rwkv/metal.rs`): `rwkv7`
+//! ([`super::rwkv7`]) and `arwkv7` ([`super::arwkv7`]) over the time mix they
+//! share ([`super::rwkv7_base`]).
 //! `rwkv6` and `rwkv6qwen2` have another time mix and are refused (#1242).
 //!
 //! No attention and no K/V rows. What a sequence carries is, for every layer,

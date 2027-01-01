@@ -33,7 +33,7 @@ supported stops at load with the reason.
 | | GLM-5.3-Flash (CPU and Metal) | `glm5-next` |
 | Zyphra | ZAYA1 (CPU and Metal) | `zaya1` |
 | Lernex | Metis 1.6 (CPU only) | `metis16` |
-| RWKV | RWKV-7 (CPU only) | `rwkv7`, `arwkv7` |
+| RWKV | RWKV-7 (CPU and Metal) | `rwkv7`, `arwkv7` |
 | IBM | Granite 3, 4.0 and 4.1, Granite Switch | `granite`, `granitemoe`, `granite-moe`, `granitehybrid`, `granite-hybrid`, `granite_swa`, `graniteswitch` |
 | NVIDIA | Nemotron 4, Nemotron-H, Nemotron 3 Nano | `nemotron`, `nemotron_h`, `nemotron_h_moe` |
 | Cohere | Command R, Command R7B, Command A, Aya 23, North Mini Code | `command-r`, `cohere2`, `cohere2moe` |

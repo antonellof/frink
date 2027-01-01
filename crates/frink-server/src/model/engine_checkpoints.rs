@@ -86,8 +86,8 @@ pub(crate) fn load_metis16_checkpoint(
     Ok(loaded)
 }
 
-/// RWKV-7, on the host. It has no K and V; the cache types are held to what an
-/// engine takes.
+/// RWKV-7, on the host or whole on Metal. It has no K and V; the cache types are
+/// held to what an engine takes.
 pub(crate) fn load_rwkv_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -95,7 +95,7 @@ pub(crate) fn load_rwkv_checkpoint(
     frink_models::engine_kv_dtype("RWKV", crate::budget::server_host_kv_types()?)
         .map_err(anyhow::Error::msg)?;
     crate::budget::server_flash_attn()?;
-    load_engine_checkpoint(
+    let loaded = load_engine_checkpoint(
         path,
         file,
         "RWKV",
@@ -104,7 +104,11 @@ pub(crate) fn load_rwkv_checkpoint(
             ServedEngine::Rwkv(e) => Some(*e),
             _ => None,
         },
-    )
+    )?;
+    if crate::cli::offload_ask().is_explicit() {
+        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
+    }
+    Ok(loaded)
 }
 
 /// Qwen4, on the host or on Metal, its experts streamed through a store

@@ -62,13 +62,13 @@ pub enum SelectedEngineKind {
     /// products beside indexed attention, latent experts; host only.
     Nemochonk,
     /// ZAYA1 (`zaya1`): convolved queries and keys, a value from the token
-    /// before, a router that may skip its expert; host only.
+    /// before, a router that may skip its expert; host or Metal.
     Zaya1,
     /// `metis16`: its layers run several passes, with a memory of the
     /// token's way through them; host only.
     Metis16,
     /// RWKV (`rwkv7`, `arwkv7`): no attention, a matrix a head carried
-    /// from token to token; host only.
+    /// from token to token; host or Metal.
     Rwkv,
     /// Qwen4 (`qwen4exp`): Qwen3.5's layers under gated residual
     /// streams, block-sparse attention and an n-gram table; host or Metal.
@@ -309,7 +309,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, METIS16_ARCH].contains(&arch) || RWKV_ARCHES.contains(&arch)
+    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, METIS16_ARCH].contains(&arch)
 }
 
 /// The issue of an architecture whose engine runs on the CPU and on Metal
@@ -321,6 +321,7 @@ pub fn metal_only_engine_issue(arch: &str) -> Option<&'static str> {
         GLM5_NEXT_ARCH => Some("#1100"),
         ZAYA1_ARCH => Some("#1212"),
         DEEPSEEK4_ARCH => Some("#1110"),
+        _ if RWKV_ARCHES.contains(&arch) => Some("#1242"),
         _ => is_inkling2_arch(arch).then_some("#693"),
     }
 }

@@ -147,8 +147,8 @@ pub(super) fn run_metis16_infer(
     })
 }
 
-/// RWKV (`rwkv7`, `arwkv7`) via [`frink_models::RwkvEngine`], on the host.
-/// It has no K and V; the cache types are held to what an engine takes.
+/// RWKV (`rwkv7`, `arwkv7`) via [`frink_models::RwkvEngine`], on the host
+/// or whole on Metal. It has no K and V; the cache types are held to what an engine takes.
 pub(super) fn run_rwkv_infer(
     args: InferArgs,
     path: &Path,
@@ -163,6 +163,9 @@ pub(super) fn run_rwkv_infer(
         frink_models::engine_kv_dtype("RWKV", super::host_kv_types_for(args)?)
             .map_err(anyhow::Error::msg)?;
         super::flash_attn_for(args)?;
+        if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
+            engine.require_device().map_err(anyhow::Error::msg)?;
+        }
         Ok(*engine)
     })
 }

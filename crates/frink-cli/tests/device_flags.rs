@@ -63,12 +63,19 @@ fn quant_sensitivity_settles_on_the_host() {
     ]);
 }
 
+/// A file of the models' fixtures, or the one at an absolute `fixture`.
+fn path_of(fixture: &str) -> String {
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../frink-models/tests/fixtures"
+    );
+    let path = std::path::Path::new(fixtures).join(format!("{fixture}.gguf"));
+    path.to_str().expect("a UTF-8 path").to_string()
+}
+
 /// `frink run` on a dedicated engine's fixture, for twelve tokens.
 fn decode(fixture: &str, flags: &[&str]) -> Output {
-    let model = format!(
-        "{}/../frink-models/tests/fixtures/{fixture}.gguf",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let model = path_of(fixture);
     let mut args = vec!["-m", &model, "-p", "a", "-n", "12", "--temp", "0"];
     args.push("--no-cnv");
     args.extend(flags);
@@ -103,8 +110,6 @@ fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
         "deepseek41_mxfp4_tiny",
         "nemochonk_mxfp4_tiny",
         "metis16_q8_tiny",
-        "rwkv7_q8_tiny",
-        "arwkv7_q8_tiny",
     ] {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
             refuses(fixture, flags, "Pass -ngl 0");
@@ -139,6 +144,34 @@ fn an_offload_of_glm5_next_is_done_or_refused() {
 #[test]
 fn an_offload_of_zaya1_is_done_or_refused() {
     an_offload_is_done_or_refused("zaya1_tiny");
+}
+
+/// And RWKV-7 (#1242). Its heads are 64 wide on the device and nothing else:
+/// cut into others, the same weights run on the host and are refused there.
+///
+/// Sabotage: the same line of `run_rwkv_infer`.
+#[test]
+fn an_offload_of_rwkv7_is_done_or_refused() {
+    // Its state is single precision whatever the cache types say.
+    for fixture in ["rwkv7_tiny", "arwkv7_tiny"] {
+        for ask in an_offload_is_done(fixture).into_iter().flatten() {
+            assert_eq!(answers(fixture, &ask), answers(fixture, &["-ngl", "0"]));
+        }
+    }
+    let key = b"rwkv7.wkv.head_size\x04\0\0\0";
+    let mut file = std::fs::read(path_of("rwkv7_tiny")).expect("the fixture");
+    let at = file.windows(key.len()).position(|w| w == key);
+    let at = at.expect("its head size") + key.len();
+    assert_eq!(file[at..at + 4], 64u32.to_le_bytes());
+    file[at..at + 4].copy_from_slice(&128u32.to_le_bytes());
+    let wide = concat!(env!("CARGO_TARGET_TMPDIR"), "/rwkv7_wide_heads");
+    std::fs::write(path_of(wide), file).expect("writing it");
+    assert_eq!(answers(wide, &[]), answers(wide, &["-ngl", "0"]));
+    let why = match cfg!(feature = "metal") {
+        true => "is not 64",
+        false => "build with --features metal",
+    };
+    refuses(wide, &["-ngl", "all"], why);
 }
 
 /// And DeepSeek-V4 (#1110).
@@ -260,20 +293,33 @@ fn an_offload_is_done_or_explained(fixture: &str) {
     assert_eq!(err.matches(unread).count(), 1, "{err}");
 }
 
+/// Over a cache the device does not have, the offload is refused.
 fn an_offload_is_done_or_refused(fixture: &str) {
+    if let Some(f32_cache) = an_offload_is_done(fixture) {
+        for ask in f32_cache {
+            refuses(fixture, &ask, "not f16");
+        }
+    }
+}
+
+/// An offload in a build with Metal is whole and gives the host's answer, and is
+/// refused in one without. Returns the same offloads over an f32 cache, where
+/// there is a device.
+fn an_offload_is_done(fixture: &str) -> Option<[Vec<&'static str>; 3]> {
     let host = answers(fixture, &["-ngl", "0"]);
     assert_eq!(answers(fixture, &[]), host);
-    assert_eq!(answers(fixture, &["-ctk", "f32", "-ctv", "f32"]), host);
+    let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
+    assert_eq!(answers(fixture, &f32_cache), host);
     if !cfg!(feature = "metal") {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
             refuses(fixture, flags, "build with --features metal");
         }
-        return;
+        return None;
     }
     refuses(fixture, &["-ngl", "1"], "PARTIAL");
-    let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
-    for ask in [&["-ngl", "all"][..], &["-ngl", "99"], &["-dev", "metal"]] {
+    let asks = [&["-ngl", "all"][..], &["-ngl", "99"], &["-dev", "metal"]];
+    for ask in asks {
         assert_eq!(answers(fixture, ask), host, "{ask:?}");
-        refuses(fixture, &[ask, &f32_cache].concat(), "not f16");
     }
+    Some(asks.map(|ask| [ask, &f32_cache].concat()))
 }
