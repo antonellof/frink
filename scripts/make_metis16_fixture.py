@@ -25,7 +25,7 @@ visible, so a wrong form moves the logits:
 of the memory follow each other, and runs them twice. It has three streams,
 two groups of B and C, heads that are not `n_embd / n_head` wide, a head of
 its own and two experts of five. `--q8` is a file of an attention and a
-Mamba-2 layer, run twice, as `llama-quantize` writes it for Q8_0: the memory,
+Mamba-2 layer with a head of its own, run twice, as `llama-quantize` writes it for Q8_0: the memory,
 the router, the streams' tables, the low-rank term, the convolution and every
 vector stay F32.
 
@@ -35,7 +35,7 @@ libllama refuses all three, and so does frink.
 
 The weights are pseudo-random from a fixed seed, so the files are byte-stable.
 libllama alone chooses the seeds, in the order 0x7420, 0x7421, ... for the
-first file, from 0x7520 for `--wide` and 0x7620 for `--q8`, before frink reads
+first file, from 0x7520 for `--wide` and 0x7700 for `--q8`, before frink reads
 one. Each file has the first seed that passes all of:
 
   1. over GRAPH_PROMPT the limit of the continuation binds at least once and
@@ -48,9 +48,13 @@ one. Each file has the first seed that passes all of:
 Two earlier orders had other weights, and frink had read none of their files.
 From 0x7400 every continuation was at its limit, which hid the head that made
 it. From 0x7410 the layers that remember were so weak that the answers repeated
-one or two tokens. The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
-without flash attention and over an F16 cache with it, and @APERIODIC over the
-F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
+one or two tokens. For `--q8` none of 0x7620 to 0x765F passed: with the
+embedding for its head it repeated itself, or a last bit turned one rounding of
+a Q8_0 activation. It has a head of its own since.
+
+The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens)
+over an F32 cache without flash attention and over an F16 cache with it, and
+@APERIODIC over the F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
 over the F16 cache, which is what its golden records.
 
 Usage:
@@ -66,7 +70,7 @@ import numpy as np
 import gguf
 
 ARCH = "metis16"
-SEED = {"": 0x7420, "--wide": 0x7520, "--q8": 0x7620}
+SEED = {"": 0x742D, "--wide": 0x7522, "--q8": 0x7700}
 
 N_VOCAB = 48
 N_HEAD = 4
@@ -171,7 +175,7 @@ def main(out_path: str, flag: str) -> None:
 
     matrix("token_embd.weight", rnd(N_VOCAB, n_embd, scale=1.0))
     w.add_tensor("output_norm.weight", around(n_embd))
-    if flag == "--wide":
+    if flag in ("--wide", "--q8"):
         matrix("output.weight", rnd(N_VOCAB, n_embd, scale=0.6))
     w.add_tensor("stream_embd.weight", rnd(n_embd, n_stream, scale=0.4))
 
