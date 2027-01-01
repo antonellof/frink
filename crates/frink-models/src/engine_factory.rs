@@ -69,7 +69,7 @@ pub enum SelectedEngineKind {
     /// before, a router that may skip its expert; host or Metal.
     Zaya1,
     /// `metis16`: its layers run several passes, with a memory of the
-    /// token's way through them; host only.
+    /// token's way through them; host or Metal.
     Metis16,
     /// RWKV (`rwkv7`, `arwkv7`): no attention, a matrix a head carried
     /// from token to token; host or Metal.

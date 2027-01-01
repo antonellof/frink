@@ -21,6 +21,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
+- RWKV-7 (`rwkv7`, `arwkv7`) runs whole on Metal, where the host waits once for a prompt batch or a
+  token. Held to libllama's own Metal on synthetic files; no real checkpoint has been run. `-ngl`
+  above 0 is refused for a head size other than 64, the one that ggml-metal has (#1242).
+- RWKV-6 (`rwkv6`, `rwkv6qwen2`) runs on the CPU, on RWKV-7's engine with the time mix of its own,
+  files from before the converter fused the mixes included. Held to libllama on synthetic files;
+  no real checkpoint has been run. `-ngl` above 0 is refused by name (#1242).
+
+## [0.98.0] - 2027-01-01
+
+### Added
+
 - Gemma 3n (`gemma3n`) runs, text only, on the CPU and whole on Metal: Gemma 4's layers
   between four residual streams. Held to libllama on synthetic files; no real checkpoint has
   been run. Images and audio are refused by name, and so is a draft on Metal (#1212).
@@ -37,13 +48,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   streams, with a memory of the token's way through the layers that the router of the experts
   reads too. Held to libllama on synthetic files; no real checkpoint has been run. Its experts
   stream under `FRINK_EXPERT_CACHE_BYTES` on the CPU only (#1212).
-- RWKV-7 (`rwkv7`, `arwkv7`) runs on the CPU and whole on Metal, on an engine of its own, with
-  RWKV's tokenizer: no attention, and a state that does not grow with the history. Held to
-  libllama on synthetic files; no real checkpoint has been run. Nothing shares, saves or takes
-  back its state (#1242).
-- RWKV-6 (`rwkv6`, `rwkv6qwen2`) runs on the CPU, on the same engine with the time mix of its own,
-  files from before the converter fused the mixes included. Held to libllama on synthetic files;
-  no real checkpoint has been run. `-ngl` above 0 is refused by name (#1242).
+- RWKV-7 (`rwkv7`, `arwkv7`) runs on the CPU, on an engine of its own, with RWKV's tokenizer: no
+  attention, and a state that does not grow with the history. Held to libllama on synthetic files;
+  no real checkpoint has been run. Nothing shares, saves or takes back its state, and any `-ngl`
+  above 0 is refused. RWKV-6 is still refused by name (#1242).
 - Quark (`quark`) runs, text only, on the CPU and whole on Metal, where the host waits once for a
   prompt batch or a token; several sequences in one batch run on the host. Held to libllama on
   synthetic files; no real checkpoint has been run. It gets no prefix-cache reuse,
