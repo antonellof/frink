@@ -121,6 +121,31 @@ fn every_dedicated_engine_with_experts_reports_them() {
     reports("qwen4exp", &common::qwen4exp::load("qwen4exp", None));
 }
 
+/// A token ZAYA1's router sends past the experts counts none of them, and
+/// every other one.
+#[test]
+fn a_token_that_skips_its_expert_is_not_counted() {
+    pin_backend(Backend::Cpu);
+    let engine = common::zaya1::load("zaya1", true);
+    let map = engine.expert_map();
+    assert!(map.layers.iter().all(|l| l.used == 1));
+    let watching = Watching::start(map.layers.iter().map(|l| l.counts.clone()).collect());
+    let mut state = engine.new_state();
+    for (pos, &t) in GRAPH_PROMPT.iter().enumerate() {
+        engine.forward_token(t, pos, &mut state);
+    }
+    let mut known = Vec::new();
+    let sums = map.layers.iter().map(|l| {
+        l.counts.known_into(&mut known);
+        known.iter().sum::<u64>()
+    });
+    let sums: Vec<u64> = sums.collect();
+    let all = GRAPH_PROMPT.len() as u64;
+    assert!(sums.iter().all(|&n| n > 0 && n <= all), "{sums:?}");
+    assert!(sums.iter().any(|&n| n < all), "{sums:?}");
+    drop(watching);
+}
+
 /// Each engine that streams leads to its store by the same method.
 #[test]
 fn every_engine_that_streams_answers_for_its_store() {
@@ -146,5 +171,6 @@ fn every_engine_that_streams_answers_for_its_store() {
         "glm5_next",
         &common::glm5_next::load("glm5_next_q8", budget),
     );
+    held("zaya1", &common::zaya1::streamed("zaya1_q8", budget));
     held("qwen4exp", &common::qwen4exp::load("qwen4exp_q8", budget));
 }

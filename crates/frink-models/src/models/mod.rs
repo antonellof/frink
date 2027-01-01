@@ -158,6 +158,7 @@ pub mod t5encoder;
 pub mod talkie;
 pub mod xing4_0;
 pub mod xverse;
+pub mod zaya1;
 
 #[cfg(test)]
 mod tests;
