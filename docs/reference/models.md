@@ -37,7 +37,7 @@ supported stops at load with the reason.
 | Liquid | LFM2, LFM2.5, LFM3 | `lfm2`, `lfm2moe`, `lfm3` |
 | Ai2 | OLMo, OLMo 2, Olmo 3, OLMoE | `olmo`, `olmo2`, `olmoe` |
 | Hugging Face | SmolLM2, SmolLM3 | `llama`, `smollm3` |
-| MiniMax | Text-01, M1, M2 | `minimax-01`, `minimax-m2` |
+| MiniMax | Text-01, M1, M2, M3 | `minimax-01`, `minimax-m2`, `minimax-m3` |
 | OpenBMB | MiniCPM, MiniCPM3, MiniCPM5, MiniCPM5 MoE | `minicpm`, `minicpm3`, `llama`, `minicpm5_moe` |
 | LG | EXAONE 3, EXAONE 4, EXAONE-MoE | `exaone`, `exaone4`, `exaone-moe` |
 | Baidu | ERNIE 4.5 | `ernie4_5`, `ernie4_5-moe` |
@@ -141,9 +141,8 @@ The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
 | Models | Why |
 |---|---|
-| Gemma 3n (text), GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
-| MiniMax M3 | Need parts Frink does not have yet |
-| RWKV | The same |
+| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax M3 (text), Gemma 3n (text), DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
+| RWKV | Needs parts Frink does not have yet |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |
 | Speech and audio models | Audio is not supported |
 

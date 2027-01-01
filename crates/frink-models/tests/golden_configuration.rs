@@ -53,7 +53,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("metal_image_stack", "Metal"),
     ("metal_low_k_quant_decode", "Metal"),
     ("metal_moe_id_kinds", "Metal"),
-    ("minimax_refusal", "refusals"),
+    ("minimax_m2_file", "reads a header only"),
     ("model_config_snapshot", "the config itself"),
     ("model_swap_isolation", "a model against itself"),
     ("paged_metal_parity", "Metal"),

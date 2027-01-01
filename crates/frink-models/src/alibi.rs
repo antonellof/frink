@@ -25,7 +25,7 @@
 //! | `mpt` | `attention.max_alibi_bias`, optional, default 0 | `mpt.cpp:6` |
 //! | `jais` | `attention.max_alibi_bias`, optional, default 0 | `jais.cpp:5` |
 //! | `jina-bert-v2` | the literal | encoder engine |
-//! | `minimax-m3` | its own hparams | its own engine |
+//! | `minimax-m3` | none: it hands flash attention the 0 that no key changes | `minimax-m3.cpp` |
 //!
 //! So the table has three rules and five generic-path rows. An `mpt`
 //! or `jais` file whose key is absent or zero has NO position encoding

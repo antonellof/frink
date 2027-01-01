@@ -10,16 +10,19 @@
 //! there is none before it.
 //!
 //! [`attn`] is the attention, [`index`] the indexer and [`load`] their
-//! tensors; [`engine`] is the model that is this and, on the hybrids, delta
-//! attention ([`mixer`]), [`residual`] what a block reads of it in
-//! Kimi K3 and [`streams`] in Raon-1 mini and Xing 4.0, [`header`] its keys and [`SERVED`] the architectures on it. What differs is in
-//! their shapes: whether anything is rotated and how, whether a key stands
+//! tensors; [`engine`] is the model that is this, on the hybrids delta
+//! attention too, and in MiniMax-M3 grouped-query attention over chosen
+//! blocks in its place ([`mixer`], [`grouped`]), [`residual`] what a block
+//! reads of it in Kimi K3 and [`streams`] in Raon-1 mini and Xing 4.0,
+//! [`header`] its keys and [`SERVED`] the architectures on it. What differs
+//! is in their shapes: whether anything is rotated and how, whether a key stands
 //! for a position or for a pooled block, and whether the index keys are
 //! cached under a Hadamard rotation.
 
 pub mod attn;
 pub mod engine;
 pub mod gain;
+pub mod grouped;
 pub mod header;
 pub(crate) mod hybrid;
 pub mod index;
@@ -51,7 +54,7 @@ pub struct Served {
 
 /// Every architecture on [`engine`]. What selects one, names it and lists
 /// it reads this.
-pub const SERVED: [Served; 13] = [
+pub const SERVED: [Served; 14] = [
     Served {
         family: &crate::models::glm_dsa::GLM_DSA,
         load: crate::models::glm_dsa::load_glm_dsa_engine,
@@ -103,6 +106,10 @@ pub const SERVED: [Served; 13] = [
     Served {
         family: &crate::models::hy_v4_flash::HY_V4_FLASH,
         load: crate::models::hy_v4_flash::load_hy_v4_flash_engine,
+    },
+    Served {
+        family: &crate::models::minimax_m3::MINIMAX_M3,
+        load: crate::models::minimax_m3::load_minimax_m3_engine,
     },
 ];
 

@@ -1,11 +1,13 @@
 //! The tensors of one layer's attention and indexer: the same names and
-//! shapes in every graph that has them.
+//! shapes in every graph that has them. [`load_grouped`] is the grouped-query
+//! attention's.
 
 use frink_core::kv_q8::rotation_block;
 use frink_gguf::ShardedGguf;
 
 use super::attn::{LatentAttn, LatentShape, QueryLatent, RowMaker};
 use super::gain::HeadGain;
+use super::grouped::{BlockIndexer, BlockRule, GroupedAttn, GroupedShape};
 use super::index::{hadamard, BlockPool, Indexer, Projected};
 use super::HeadRope;
 use crate::loader::required::check_shape;
@@ -102,6 +104,50 @@ impl IndexDims {
             )
         })
     }
+}
+
+/// What a header says of a model whose layers are [`GroupedAttn`].
+#[derive(Debug, Clone)]
+pub struct GroupedDims {
+    pub shape: GroupedShape,
+    pub rule: BlockRule,
+    /// `attention.indexer.key_length`.
+    pub index_dim: usize,
+}
+
+/// A layer of grouped-query attention, with an indexer where `indexed` says.
+pub(super) fn load_grouped(
+    r: &Reader<'_>,
+    n_embd: usize,
+    of: &GroupedDims,
+    indexed: bool,
+) -> Result<GroupedAttn, LoadError> {
+    let GroupedShape {
+        n_head,
+        n_head_kv,
+        head_dim,
+        ..
+    } = of.shape;
+    let (heads, kv, dim) = (n_head * head_dim, n_head_kv * head_dim, of.index_dim);
+    let indexer = || -> Result<_, LoadError> {
+        Ok(BlockIndexer {
+            rule: of.rule,
+            q: r.mat("indexer.q_proj", &[n_embd, n_head_kv * dim])?,
+            k: r.mat("indexer.k_proj", &[n_embd, dim])?,
+            q_norm: r.vec("indexer.q_norm", &[dim])?.into(),
+            k_norm: r.vec("indexer.k_norm", &[dim])?.into(),
+        })
+    };
+    Ok(GroupedAttn {
+        shape: of.shape.clone(),
+        q: r.mat("attn_q", &[n_embd, heads])?,
+        k: r.mat("attn_k", &[n_embd, kv])?,
+        v: r.mat("attn_v", &[n_embd, kv])?,
+        wo: r.mat("attn_output", &[heads, n_embd])?,
+        q_norm: r.vec("attn_q_norm", &[head_dim])?.into(),
+        k_norm: r.vec("attn_k_norm", &[head_dim])?.into(),
+        indexer: indexed.then(indexer).transpose()?,
+    })
 }
 
 /// Block `il`'s attention, with an indexer of its own as `index` says.
