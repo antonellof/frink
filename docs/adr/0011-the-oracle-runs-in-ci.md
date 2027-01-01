@@ -41,6 +41,10 @@ changed under us.
   last-bit changes of the f32 weights and, for an f32 file, on its CPU.
   Otherwise the golden is one of two right answers and the next GPU gives
   the other. The prompt is never chosen by where frink passes.
+  One exception: where the CPU differs only by its order of exactly equal
+  scores, which ADR 0009 documents, and Metal's own answer holds over the
+  batch sizes and the 64 copies, the golden stands, with the count of ties in
+  the test (`glm_dsa_tiny` in `mla_dsa_metal.rs`).
 - A Metal golden's limit comes from how far the last bits of the weights move
   libllama: twice that, or that spread itself through `metal_limit`
   (`tests/common/engine_golden.rs`), which doubles it on a GPU where

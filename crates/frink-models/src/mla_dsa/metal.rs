@@ -121,6 +121,7 @@ fn indexer<'a>(
         None => None,
         Some(p) => Some(PoolMetal {
             block: p.block,
+            columns: p.columns(),
             gate: m(&p.gate)?,
             ape: &p.ape,
             projected: match &p.projected {

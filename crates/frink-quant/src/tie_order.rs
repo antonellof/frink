@@ -13,6 +13,10 @@
 //!   does not fuse, is a bitonic sort, and that leaves equal scores in an
 //!   order of its own: [`TieOrder::MetalSort`].
 //!
+//! `ggml_top_k`, which chooses the blocks or positions an indexer reads, has
+//! two kernels there, by how many [`Columns`] it ranks: that argsort up to
+//! 128, the lowest index above (#1220).
+//!
 //! This is the one place that says what each of them is. The host ranks
 //! with [`TieOrder::top_k`], and `frink_metal`'s routers take the same
 //! value and are tested against it.
@@ -59,6 +63,53 @@ impl TieOrder {
             Self::MetalSort { threads } => {
                 metal_top_k(scores, k, sort_block(scores.len(), threads))
             }
+        }
+    }
+}
+
+/// What `ggml_top_k` ranks for an indexer. Its columns are not the scores a
+/// token has: those of blocks it does not see are masked, and count for
+/// which kernel runs. In the sort they move nothing, since they come last
+/// and a stage that finds the others in order swaps none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Columns {
+    /// A key a cell of a cache, or a compressed row: the cells in use,
+    /// padded to 256 (`get_n_kv`, and `plan.n_kv` of `llama-kv-cache-dsv4`).
+    Cells,
+    /// The finished blocks of the sequence, one more, padded to 64
+    /// (`kpool_pad`, `llama-memory-hybrid-idx.cpp`).
+    Pools,
+    /// A block for every one that [`Self::Cells`] has room for, and one for
+    /// each sequence of the context (`hy-v4-flash.cpp`'s `n_pool`), which
+    /// is one here. More of them matter only where they take the count
+    /// past 128.
+    CellPools,
+    /// Runs of [`Self::Cells`], the last one cut short (`n_blk`,
+    /// `deepseek41.cpp`).
+    Runs,
+}
+
+impl Columns {
+    /// How many there are once a batch has brought the cache to `held`
+    /// cells, `block` of them a block.
+    pub fn count(self, held: usize, block: usize) -> usize {
+        let cells = held.max(1).next_multiple_of(256);
+        match self {
+            Self::Cells => cells,
+            Self::Pools => (held / block + 1).next_multiple_of(64),
+            Self::CellPools => cells / block + 1,
+            Self::Runs => cells.div_ceil(block),
+        }
+    }
+}
+
+impl TieOrder {
+    /// `ggml_top_k`'s over `columns` scores on a GPU whose threadgroups
+    /// have up to `threads` (`ggml_metal_op_top_k_use_radix`).
+    pub fn of_metal_top_k(columns: usize, threads: usize) -> Self {
+        match columns {
+            0..=128 => Self::MetalSort { threads },
+            _ => Self::LowestIndex,
         }
     }
 }

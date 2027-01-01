@@ -6,6 +6,8 @@ use frink_core::weight_matrix::WeightMatrix;
 
 use super::compress::Geometry;
 use crate::sparse_index::top;
+use frink_moe::RankedOn;
+use frink_quant::tie_order::Columns;
 
 /// The compressed history one layer reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +34,9 @@ pub struct Candidates {
 impl Candidates {
     /// The runs a token keeps, from its scores over the visible rows. The
     /// run holding the newest row is always kept (`cand_pin`, 1e30 on
-    /// top of its score), however few of its rows there are yet.
-    fn runs(&self, scores: &[f32]) -> Vec<usize> {
+    /// top of its score), however few of its rows there are yet. `held` are
+    /// the rows the ubatch's last token sees.
+    fn runs(&self, scores: &[f32], held: usize, on: RankedOn) -> Vec<usize> {
         let mut best: Vec<f32> = scores
             .chunks(self.block)
             .map(|run| run.iter().copied().fold(f32::NEG_INFINITY, f32::max))
@@ -41,7 +44,8 @@ impl Candidates {
         if let Some(newest) = best.last_mut() {
             *newest += 1e30;
         }
-        top(&best, self.top_blocks)
+        let columns = Columns::Runs.count(held, self.block);
+        top(&best, self.top_blocks, columns, on)
     }
 
     /// The rows of `runs` among the `visible` ones, ascending.
@@ -87,21 +91,27 @@ impl Selections {
         top_k: usize,
         candidates: Option<&Candidates>,
     ) {
+        let on = RankedOn::this_run();
+        let held = scores.iter().map(Vec::len).max().unwrap_or(0);
+        let rows_ranked = Columns::Cells.count(held, 1);
         let inside = candidates.filter(|c| c.source < il).zip(self.runs.as_ref());
         self.chosen[il] = scores
             .iter()
             .enumerate()
             .map(|(i, s)| match inside {
-                None => top(s, top_k),
+                None => top(s, top_k, rows_ranked, on),
                 Some((c, runs)) => {
                     let rows = c.rows(&runs[i], s.len());
                     let within: Vec<f32> = rows.iter().map(|&r| s[r]).collect();
-                    top(&within, top_k).into_iter().map(|at| rows[at]).collect()
+                    top(&within, top_k, rows_ranked, on)
+                        .into_iter()
+                        .map(|at| rows[at])
+                        .collect()
                 }
             })
             .collect();
         if let Some(c) = candidates.filter(|c| c.source == il) {
-            self.runs = Some(scores.iter().map(|s| c.runs(s)).collect());
+            self.runs = Some(scores.iter().map(|s| c.runs(s, held, on)).collect());
         }
     }
 

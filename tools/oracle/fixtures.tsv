@@ -163,6 +163,7 @@ gemma4_partial_rope_tiny                match                        make_gemma4
 gemma4_q8_tiny                           match                        make_gemma4_fixture.py OUT --q8
 gemma4_tiny                              match                        make_gemma4_fixture.py OUT
 gemma4_wide_tiny                         match                        make_gemma4_fixture.py OUT --wide
+gemma4_wide_kv_as_v_tiny                 match                        make_gemma4_fixture.py OUT --wide --no-full-attn-v
 gemma_embedding2_cls_tiny                refused                      make_gemma_embedding2_fixture.py OUT --cls
 gemma_embedding2_last_tiny               refused                      make_gemma_embedding2_fixture.py OUT --last
 gemma_embedding2_mean_tiny               refused                      make_gemma_embedding2_fixture.py OUT

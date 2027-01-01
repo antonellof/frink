@@ -76,6 +76,15 @@ impl RankedOn {
         self.ties(rule.ranked(gating, biased), n_expert)
     }
 
+    /// The order of `ggml_top_k` over `columns` scores, which chooses what
+    /// an indexer reads.
+    pub fn top_k(self, columns: usize) -> TieOrder {
+        match self {
+            Self::Host => TieOrder::LowestIndex,
+            Self::Metal { threads } => TieOrder::of_metal_top_k(columns, threads),
+        }
+    }
+
     /// The order of `n_expert` of them. ggml-metal fuses a router where
     /// `ggml_metal_fusion_check_topk_moe` matches it, and ranks any other
     /// with its argsort (#1193).
