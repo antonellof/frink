@@ -49,7 +49,8 @@ test, but every continuation in them was at its limit and hid the head that
 made it; frink had read none of them. The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
 without flash attention and over an F16 cache with it, and @APERIODIC over the
 F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
-over the F16 cache, which is what its golden records.
+over the F16 cache, which is what its golden records. The seeds are 0x7411, 0x7510
+and 0x7612.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -64,7 +65,7 @@ import numpy as np
 import gguf
 
 ARCH = "metis16"
-SEED = {"": 0x7410, "--wide": 0x7510, "--q8": 0x7610}
+SEED = {"": 0x7411, "--wide": 0x7510, "--q8": 0x7612}
 
 N_VOCAB = 48
 N_HEAD = 4

@@ -237,6 +237,17 @@ fixtures/decode_steps/zaya1_wide_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 RE
 fixtures/decode_steps/zaya1_wide_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
 fixtures/decode_steps/zaya1_wide_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
 fixtures/decode_steps/zaya1_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/metis16.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/metis16_tiny.gguf @GRAPH
+fixtures/decode_steps/metis16_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/metis16_tiny.gguf @APERIODIC
+fixtures/decode_steps/metis16_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/metis16_tiny.gguf @GRAPH
+fixtures/decode_steps/metis16_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/metis16_tiny.gguf @APERIODIC
+fixtures/decode_steps/metis16_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/metis16_tiny.gguf @APERIODIC
+fixtures/decode_steps/metis16_wide.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/metis16_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/metis16_wide_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/metis16_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/metis16_wide_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/metis16_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/metis16_wide_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/metis16_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/metis16_wide_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/metis16_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/metis16_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/metis16_q8_tiny.gguf @GRAPH
 fixtures/decode_steps/minimax_m3.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_tiny.gguf @GRAPH
 fixtures/decode_steps/minimax_m3_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/minimax_m3_tiny.gguf @APERIODIC
 fixtures/decode_steps/minimax_m3_flash.txt decode REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/minimax_m3_tiny.gguf @GRAPH
