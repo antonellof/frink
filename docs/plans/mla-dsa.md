@@ -622,6 +622,21 @@ half. With Engram the worst of 64 copies is at 3.8e-2 with tensor units and 3.5e
 median copy at 2.5e-2 and 2.0e-2, and no copy changes a token. That test's limit, 7.0e-2, is
 twice the 3.5e-2.
 
+**On the host with its products on Metal** (`--ctk f32 --ctv f32`, and whatever else keeps a
+model off the device run), a Q8_0 file is further from libllama's Metal than twice libllama's
+own spread: 1.2e-2 at the worst step of `hy_v4_flash_q8`, and 2.7e-2 with Engram on another
+prompt. The cause is where the attention runs, not Frink (#1201). libllama's Metal with flash
+attention alone left to its CPU (`tools/oracle/host_ops.patch`) is as far from itself, at the
+prompt's row, the median, the second worst and the worst step:
+
+| file | Frink | libllama, attention on its CPU | and all but products and cache | the same, attention on the GPU |
+|---|---|---|---|---|
+| `hy_v4_flash_q8` | 4.0e-3, 5.6e-3, 1.1e-2, 1.2e-2 | 4.0e-3, 5.4e-3, 1.1e-2, 1.2e-2 | 4.0e-3, 5.5e-3, 1.1e-2, 1.2e-2 | 3.8e-6, 8.3e-4, 5.2e-3, 5.3e-3 |
+| `hy_v4_flash_engram_q8` | 3.0e-3, 5.9e-3, 1.3e-2, 2.7e-2 | 3.0e-3, 5.8e-3, 1.3e-2, 2.7e-2 | 3.0e-3, 5.8e-3, 1.3e-2, 2.7e-2 | 6.5e-4, 5.5e-5, 4.2e-3, 5.1e-3 |
+
+The tokens are the same throughout. The cache's type is not it: on both files libllama whole on
+Metal gives the same bits over f32 rows as over f16 ones.
+
 **Prompts for these files' Metal goldens** are chosen by libllama alone
 (`tools/oracle/prompt_margin.py`): one is taken when batches of 1 to 8, the GPU's tensor
 units, the last bit of every weight and, for an F32 file, libllama's CPU all leave its
