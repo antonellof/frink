@@ -12,7 +12,7 @@ use crate::mamba2::Mamba2;
 use crate::models::deepseek4::graph::mul_mat;
 
 pub enum Mixer {
-    Attention(Attention),
+    Attention(Box<Attention>),
     /// With the epsilon of its group norm.
     Mamba2(Box<Mamba2>, f32),
 }

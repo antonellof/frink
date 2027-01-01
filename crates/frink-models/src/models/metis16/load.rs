@@ -190,7 +190,7 @@ fn load_sites(r: &Reader<'_>, hp: &Metis16Hparams, site: &str) -> Result<Vec<Sit
 fn load_attention(r: &Reader<'_>, hp: &Metis16Hparams, n_kv: usize) -> Result<Mixer, LoadError> {
     let (d, hd) = (hp.n_embd, hp.head_dim);
     let n_qkv = hd * (hp.n_head + 2 * n_kv);
-    Ok(Mixer::Attention(Attention {
+    Ok(Mixer::Attention(Box::new(Attention {
         heads: Heads {
             n_head: hp.n_head,
             n_kv,
@@ -201,7 +201,7 @@ fn load_attention(r: &Reader<'_>, hp: &Metis16Hparams, n_kv: usize) -> Result<Mi
         lora_up: r.mat("attn_pass_lora_up", &[hp.lora_rank, n_qkv])?,
         gates: r.f32s("attn_pass_gate", &[hp.n_pass])?,
         out: r.mat("attn_output", &[hd * hp.n_head, d])?,
-    }))
+    })))
 }
 
 fn load_moe(

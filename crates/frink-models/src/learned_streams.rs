@@ -297,7 +297,7 @@ mod tests {
         for dst in 0..4 {
             let mut got = vec![0f32; n];
             w.sum(dst, &planes, 0..n, &mut got);
-            for (i, x) in columns.chunks_exact(4).enumerate() {
+            for (i, x) in columns.as_chunks::<4>().0.iter().enumerate() {
                 let want = frink_core::ggml_f32::mul_mat_col(&rows, 4, x, n)[dst];
                 assert_eq!(got[i], want, "row {dst}, channel {i}");
                 let w = &rows[dst * 4..];
