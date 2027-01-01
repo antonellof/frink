@@ -16,6 +16,17 @@ mod common;
 use common::engine_golden::metal_limit;
 use common::metal_cases::{hold_to_libllamas_metal, MetalCase};
 use common::{load_graph_fixture, pin_backend, Backend};
+use frink_core::kv_store::{KvDtype, KvTypes};
+use frink_models::Decoder;
+
+/// The file with the f16 cache libllama's answers were taken with, and
+/// without which the prefill run leaves a prompt to the host.
+fn load(name: &str) -> Decoder {
+    pin_backend(Backend::Metal);
+    let mut d = load_graph_fixture(name);
+    d.config.kv_types = KvTypes::same(KvDtype::F16);
+    d
+}
 
 /// How far libllama's 64 copies with the last bit of every F32 weight moved
 /// are from its answer, with tensor units and without: the prompt's row, the
@@ -99,6 +110,5 @@ fn batches(case: &MetalCase) -> Vec<usize> {
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    pin_backend(Backend::Metal);
-    hold_to_libllamas_metal(&CASES, load_graph_fixture, metal_limit, batches);
+    hold_to_libllamas_metal(&CASES, load, metal_limit, batches);
 }

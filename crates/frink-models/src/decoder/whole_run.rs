@@ -14,7 +14,9 @@
 //! activation other than SwiGLU. Its kernels would serve any other model's,
 //! but none of those has an answer of libllama's Metal to hold it to.
 
+use frink_core::WeightMatrix;
 use frink_metal::glu::GluMetal;
+use frink_metal::gpu::MulMmSgLaunch;
 use frink_metal::residual::{AddScales, ResidualScales};
 use frink_moe::GluAct;
 
@@ -28,6 +30,16 @@ pub(super) fn run_act(act: GluAct) -> Option<GluMetal> {
     match act {
         GluAct::RegluSqr => Some(GluMetal::RegluSqr),
         other => other.fused_kernel_gelu_flag().map(GluMetal::gelu_or_silu),
+    }
+}
+
+/// How a prefill run makes its GEMMs: of any matrix for a model that runs
+/// whole, whose f32 and f16 files were checked. The others' attention and FFN
+/// take the quantized ones, and leave a layer with f32 rows to the host.
+pub(crate) fn run_gemm(whole: bool) -> fn(&WeightMatrix) -> Option<MulMmSgLaunch<'_>> {
+    match whole {
+        true => crate::metal_launch::gemm,
+        false => WeightMatrix::mul_mm_sg_launch,
     }
 }
 

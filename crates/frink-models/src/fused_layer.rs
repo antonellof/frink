@@ -515,7 +515,7 @@ impl<'a> LayerFfnParts<'a> {
     #[cfg(feature = "metal")]
     pub fn prefill_launches(&self) -> Option<frink_metal::gdn_prefill::PrefillFfn<'a>> {
         let (gate, up, down, fold_x, fold_act) =
-            self.launches_with(WeightMatrix::mul_mm_sg_launch, |l| l.rows)?;
+            self.launches_with(crate::decoder::run_gemm(self.whole.is_some()), |l| l.rows)?;
         let routed = match &self.routed {
             None => None,
             Some(r) => {

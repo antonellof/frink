@@ -54,9 +54,12 @@ fn gemm(m: &WeightMatrix) -> Option<MulMmSgLaunch<'_>> {
     base.mul_mm_sg_launch()
 }
 
-/// The short convolution with GEMMs, in an attention layer's place or
-/// beside one.
-pub(super) fn prefill_conv_block(c: &ShortConv) -> Option<PrefillConvBlock<'_>> {
+/// The short convolution with the GEMMs `gemm` makes, in an attention
+/// layer's place or beside one.
+pub(super) fn prefill_conv_block(
+    c: &ShortConv,
+    gemm: fn(&WeightMatrix) -> Option<MulMmSgLaunch<'_>>,
+) -> Option<PrefillConvBlock<'_>> {
     Some(PrefillConvBlock {
         in_proj: gemm(&c.in_proj)?,
         taps: &c.conv,
@@ -154,7 +157,7 @@ impl Decoder {
                     Some(window)
                 }
                 // The state beside an attention layer's rows is the window.
-                Planned::Parallel(_, ParallelBlock::ShortConv(c, _)) => {
+                Planned::Parallel(_, ParallelBlock::ShortConv { conv: c, .. }) => {
                     let state = cache.recurrent.as_ref();
                     Some(state.map_or_else(|| c.zero_state().conv.to_vec(), |s| s.conv.to_vec()))
                 }
@@ -197,7 +200,7 @@ impl Decoder {
                     PrefillConvLayer {
                         attn_norm: s.attn_norm,
                         eps,
-                        block: prefill_conv_block(c)?,
+                        block: prefill_conv_block(c, gemm)?,
                         ffn,
                     },
                     PrefillConvState { window, bx_out },

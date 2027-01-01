@@ -132,7 +132,7 @@ fn a_conv_layer_in_the_run_matches_the_host_body() {
     let layer = PrefillConvLayer {
         attn_norm: &attn_norm,
         eps: EPS,
-        block: super::prefill_conv_block(&conv).unwrap(),
+        block: super::prefill_conv_block(&conv, super::gemm).unwrap(),
         ffn: Some(ffn.prefill_launches().unwrap()),
     };
     // SAFETY: no recurrent state is handed over.

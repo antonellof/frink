@@ -75,8 +75,14 @@ pub(super) enum Planned<'a> {
 /// What runs beside a planned attention layer.
 pub(super) enum ParallelBlock<'a> {
     Mamba2(&'a crate::mamba2::Mamba2),
-    /// With its weights in the join (`crate::beside_attention`).
-    ShortConv(&'a crate::shortconv::ShortConv, &'a std::sync::Arc<[f32]>),
+    /// With its launches, made here so that none can be missing once the
+    /// run is planned, and its weights in the join
+    /// (`crate::beside_attention`).
+    ShortConv {
+        conv: &'a ShortConv,
+        block: frink_metal::ssm_prefill::PrefillConvBlock<'a>,
+        mix: &'a std::sync::Arc<[f32]>,
+    },
 }
 
 impl Decoder {
@@ -206,24 +212,25 @@ impl Decoder {
         cache: &KvCache,
     ) -> Option<(PrefillAttnLayer<'_>, usize)> {
         let p = self.resident_attn_parts(l, start_pos, cache, RunKind::Prefill)?;
+        let gemm = super::run_gemm(self.runs_whole());
         let attn = PrefillAttnLayer {
             attn_norm: p.attn_norm,
             block: PrefillAttnBlock {
                 eps: p.eps,
                 fold_x: p.fold_x,
-                q: p.q.mul_mm_sg_launch()?,
-                k: p.k.mul_mm_sg_launch()?,
-                v: p.v.mul_mm_sg_launch()?,
+                q: gemm(p.q)?,
+                k: gemm(p.k)?,
+                v: gemm(p.v)?,
                 n_heads: p.n_heads,
                 q_gate: p.q_gate,
                 extras: p.extras,
                 rope: p.rope,
                 layer_rope: p.layer_rope,
-                o_proj: p.o.mul_mm_sg_launch()?,
+                o_proj: gemm(p.o)?,
                 fold_branch: p.fold_branch,
                 value_anchor: match &self.layer_for(l).attn.value_anchor {
                     None => None,
-                    Some(a) => Some(a.metal(crate::metal_launch::gemm)?),
+                    Some(a) => Some(a.metal(gemm)?),
                 },
                 window: p.window,
             },
@@ -409,7 +416,15 @@ impl Decoder {
                     (None, _) => None,
                     (Some(SsmBlock::Mamba2(m)), None) => Some(ParallelBlock::Mamba2(m)),
                     (Some(SsmBlock::ShortConv(c)), Some(mix)) => {
-                        Some(ParallelBlock::ShortConv(c, mix))
+                        let gemm = super::run_gemm(whole);
+                        let Some(block) = super::ssm_prefill::prefill_conv_block(c, gemm) else {
+                            break;
+                        };
+                        Some(ParallelBlock::ShortConv {
+                            conv: c,
+                            block,
+                            mix,
+                        })
                     }
                     (Some(_), _) => break,
                 };
@@ -459,15 +474,12 @@ impl Decoder {
                     )
                 }
                 Planned::Attn(a) => PrefillRunLayer::Attn(*a, cache.metal_attn.as_mut()?),
-                Planned::Parallel(a, ParallelBlock::ShortConv(c, mix)) => {
+                Planned::Parallel(a, ParallelBlock::ShortConv { conv, block, mix }) => {
                     let window = io.next()?;
-                    let state = cache.recurrent.get_or_insert_with(|| c.zero_state());
+                    let state = cache.recurrent.get_or_insert_with(|| conv.zero_state());
                     let bx_out = Box::new(|bx: &[f32]| ShortConv::take_rows(state, bx));
-                    let beside = PrefillBeside::ShortConv(
-                        super::ssm_prefill::prefill_conv_block(c)?,
-                        mix,
-                        PrefillConvState { window, bx_out },
-                    );
+                    let beside =
+                        PrefillBeside::ShortConv(block, mix, PrefillConvState { window, bx_out });
                     PrefillRunLayer::Parallel(*a, beside, cache.metal_attn.as_mut()?)
                 }
                 Planned::Parallel(a, ParallelBlock::Mamba2(m)) => {
