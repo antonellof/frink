@@ -52,6 +52,7 @@ mod dump;
 mod failure;
 mod layers;
 mod metrics;
+mod nan;
 mod quant;
 mod reference;
 mod report;
@@ -199,7 +200,7 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
         crate::verify_engine::attention_line(Path::new(&path))?
     );
     attended::print("the prompt");
-    let backend = frink_core::weight_matrix::active_backend();
+    let backend = crate::verify_engine::backend_of(Path::new(&path))?;
     let ref_ngl = reference_ngl(std::env::var("LLAMA_LOGITS_NGL").ok().as_deref());
     let ref_side = ref_ngl.map_or_else(|| "cpu".to_string(), |n| format!("ngl {n}"));
     if let Some(n) = ref_ngl {
@@ -230,6 +231,16 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
             println!("wrote {}", p.display());
         }
         println!();
+    }
+
+    let last = format!(
+        "position {}, the last of the prompt",
+        tokens.len().saturating_sub(1)
+    );
+    nan::refuse("frink", &frink_logits, &last)?;
+    for (i, r) in references.iter().enumerate() {
+        let lib = r.libllama.as_deref().unwrap_or("its path not reported");
+        nan::refuse(&format!("llama.cpp [{i}] ({lib})"), &r.logits, &last)?;
     }
 
     // ONE value, read by the DRIFT message and by the uncalibrated

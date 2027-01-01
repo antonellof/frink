@@ -37,11 +37,16 @@
 //!                = KV e^{-2cs} + e^{-cs} k_0^T v_0 + k_1^T v_1
 //! ```
 //!
-//! -- term for term. So frink keeps ONE body, [`lightning_step`], and
-//! a prefill is that body in a loop. The cost is fp: llama.cpp's chunk
-//! sums the intra-chunk term as a matmul while this accumulates it
-//! through the state, so the two agree to reduction order and not to
-//! the bit.
+//! -- term for term. So where every product is f32, [`lightning_step`]
+//! is the one body, and a prefill is that body in a loop. The two then
+//! agree to reduction order and not to the bit.
+//!
+//! ggml-metal's GEMM rounds both operands to half, and there the two forms
+//! are not the same function: the loop has none of the products that are
+//! rounded. [`chunk`] is the graph's own form, for a batch in which at
+//! least one of them takes the GEMM.
+
+pub mod chunk;
 
 /// MiniMax-01's per-head decay slopes (`minimax-01.cpp:93-103`).
 ///

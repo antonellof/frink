@@ -43,15 +43,19 @@
 //! rows, which for a one-head fixture is the identity -- so the
 //! fixture has two.
 //!
-//! # Per token, not per chunk
+//! # A batch, and a loop where the loop is the same
 //!
-//! `:315-388` computes a whole ubatch at once with three decay inputs
-//! the host fills. `frink_core::lightning` proves that form equal to
-//! the per-token recurrence for the case that matters here, and the
-//! recurrence is what lets a decode step and a prefill row share one
-//! body -- the same reason every other recurrent block in this repo is
-//! written that way.
+//! `attn_qkv`, `attn_gate` and `attn_output` multiply the whole batch at
+//! once, as the graph does: ggml-metal rounds a batch of more than 8 rows
+//! and not a single one, so a row at a time gave other tokens (#1184).
+//!
+//! Between them `:315-388` computes a whole ubatch in four products.
+//! Where all four are f32, `frink_core::lightning` proves the per-token
+//! recurrence equal to it, and the recurrence is what runs. Where one of
+//! them takes ggml-metal's GEMM (heads from 32 wide, or 32 tokens) the
+//! graph's own form runs, `frink_core::lightning::chunk`.
 
+use frink_core::lightning::chunk::{rounds, Chunk, N_UBATCH};
 use frink_core::lightning::{lightning_step, slope_scale, slopes};
 use frink_core::matmul::rms_norm;
 use frink_core::recurrent_state::RecurrentState;
@@ -207,65 +211,74 @@ impl Lightning {
             Self::state_len(self.n_head, self.head_dim),
             "lightning state sized by these weights"
         );
-        let mut out = Vec::with_capacity(rows * hidden);
-        for row in normed.chunks(hidden) {
-            out.extend(self.forward_row(row, &mut state.ssm, rms_eps));
-        }
-        out
-    }
-
-    /// One token through the block, advancing `state` in place.
-    ///
-    /// NOT called `forward_token`: that name is reserved for the
-    /// entry point that enters the CPU worker pool, and
-    /// `engine::entry` fails the build for any other declaration of
-    /// it. `forward_row` is what the other recurrent blocks call the
-    /// same thing.
-    ///
-    /// `x` is the layer input AFTER `attn_norm`, as the graph has it
-    /// (`:308`), and the return is what joins the residual -- `wo`
-    /// applied, the gate and the norm already inside.
-    pub fn forward_row(&self, x: &[f32], state: &mut [f32], eps: f32) -> Vec<f32> {
-        let (n_head, head_dim) = (self.n_head, self.head_dim);
-        let width = n_head * head_dim;
-        debug_assert_eq!(state.len(), Self::state_len(n_head, head_dim));
-
         // `:303`: the WHOLE projection through SiLU, before the split.
-        let mut qkv = self.qkv.apply(x);
-        debug_assert_eq!(qkv.len(), 3 * width);
+        let mut qkv = self.qkv.apply_rows(normed);
         for v in &mut qkv {
             *v = *v / (1.0 + (-*v).exp());
         }
-
-        // Per head, and the heads do not talk to each other: the state
-        // is `head_dim x head_dim` per head and the recurrence is the
-        // one `frink_core::lightning` pins against the chunked form.
-        // Head `h` owns `[q | k | v]` at `h * 3 * head_dim` (`:305-309`).
-        let mut inner = vec![0.0f32; width];
-        for h in 0..n_head {
-            let base = h * 3 * head_dim;
-            let (q, k, v) = (
-                &qkv[base..base + head_dim],
-                &qkv[base + head_dim..base + 2 * head_dim],
-                &qkv[base + 2 * head_dim..base + 3 * head_dim],
-            );
-            let s_lo = h * head_dim * head_dim;
-            let s_hi = s_lo + head_dim * head_dim;
-            let out = lightning_step(q, k, v, &mut state[s_lo..s_hi], self.decay.per_step(h));
-            inner[h * head_dim..(h + 1) * head_dim].copy_from_slice(&out);
-        }
+        let row = 3 * self.n_head * self.head_dim;
+        let inner: Vec<f32> = qkv
+            .chunks(N_UBATCH * row)
+            .flat_map(|qkv| self.attend(qkv, qkv.len() / row, &mut state.ssm))
+            .collect();
 
         // The tail: norm, then the sigmoid gate, then `wo`. The gate
         // reads the LAYER INPUT, not the block output (`:406`), which
         // is the one thing a reader is likely to get backwards.
-        let normed = rms_norm(&inner, &self.norm, eps);
-        let gate = self.gate.apply(x);
-        let gated: Vec<f32> = normed
-            .iter()
-            .zip(&gate)
-            .map(|(n, g)| n * (1.0 / (1.0 + (-g).exp())))
+        let mut gated: Vec<f32> = inner
+            .chunks(self.norm.len())
+            .flat_map(|row| rms_norm(row, &self.norm, rms_eps))
             .collect();
-        self.out_proj.apply(&gated)
+        for (n, g) in gated.iter_mut().zip(self.gate.apply_rows(normed)) {
+            *n *= 1.0 / (1.0 + (-g).exp());
+        }
+        self.out_proj.apply_rows(&gated)
+    }
+
+    /// The attention over the `n` rows of one ubatch, `[n][width]`,
+    /// advancing `state`. The heads do not talk to each other, and head
+    /// `h` owns `[q | k | v]` at `h * 3 * head_dim` of a row (`:305-309`).
+    fn attend(&self, qkv: &[f32], n: usize, state: &mut [f32]) -> Vec<f32> {
+        let (heads, d) = (self.n_head, self.head_dim);
+        // Part `p` of head `h` of row `t`.
+        let part = |p: usize, h: usize, t: usize| {
+            let at = (t * heads + h) * 3 * d + p * d;
+            &qkv[at..at + d]
+        };
+        // Head by head, so each head's rows are to be put back in order.
+        let by_head: Vec<f32> = if rounds(d, n) {
+            let [q, k, v] = [0, 1, 2].map(|p| {
+                let rows = (0..heads).flat_map(|h| (0..n).map(move |t| (h, t)));
+                rows.flat_map(|(h, t)| part(p, h, t))
+                    .copied()
+                    .collect::<Vec<f32>>()
+            });
+            Chunk {
+                q: &q,
+                k: &k,
+                v: &v,
+                n,
+                head_dim: d,
+                slopes: &self.decay.slopes,
+                scale: self.decay.scale,
+            }
+            .run(state, |p| p.run())
+        } else {
+            let mut out = Vec::with_capacity(heads * n * d);
+            for (h, state) in state.chunks_mut(d * d).enumerate() {
+                let decay = self.decay.per_step(h);
+                for t in 0..n {
+                    let [q, k, v] = [0, 1, 2].map(|p| part(p, h, t));
+                    out.extend(lightning_step(q, k, v, state, decay));
+                }
+            }
+            out
+        };
+        (0..n)
+            .flat_map(|t| (0..heads).map(move |h| (h * n + t) * d))
+            .flat_map(|at| &by_head[at..at + d])
+            .copied()
+            .collect()
     }
 }
 
@@ -362,10 +375,10 @@ mod tests {
             .collect();
 
         // What the block produces, token by token.
-        let mut state = vec![0.0f32; Lightning::state_len(n_head, head_dim)];
+        let mut state = layer.zero_state();
         let got: Vec<Vec<f32>> = xs
             .iter()
-            .map(|x| layer.forward_row(x, &mut state, 1e-5))
+            .map(|x| layer.forward_rows(x, 1, &mut state, 1e-5))
             .collect();
 
         // What the graph's chunked form produces, per head, from the
@@ -419,10 +432,8 @@ mod tests {
         }
     }
 
-    /// `forward_rows` over a whole prompt is `forward_row` in a loop:
-    /// the batched host body and the decode step share ONE recurrence,
-    /// so a prefill and the decode that follows it cannot disagree
-    /// about the state.
+    /// A whole prompt on the host is its rows one at a time: the same
+    /// answer and the same state for the decode that follows.
     #[test]
     fn many_rows_are_the_same_as_one_row_at_a_time() {
         let (n_head, head_dim, n_embd, n_tokens) = (2usize, 3usize, 5usize, 4usize);
@@ -437,7 +448,7 @@ mod tests {
         let mut one = layer.zero_state();
         let mut want = Vec::new();
         for row in xs.chunks(n_embd) {
-            want.extend(layer.forward_row(row, &mut one.ssm, 1e-5));
+            want.extend(layer.forward_rows(row, 1, &mut one, 1e-5));
         }
         assert_eq!(got.len(), want.len());
         for (i, (a, b)) in got.iter().zip(&want).enumerate() {
@@ -461,8 +472,7 @@ mod tests {
         zero_gate.norm = vec![1.0; width];
         let x: Vec<f32> = (0..n_embd).map(|i| (i as f32 * 0.2).sin()).collect();
 
-        let mut state = vec![0.0f32; Lightning::state_len(n_head, head_dim)];
-        let half = zero_gate.forward_row(&x, &mut state, 1e-5);
+        let half = zero_gate.forward_rows(&x, 1, &mut zero_gate.zero_state(), 1e-5);
 
         // The same block with the gate multiplied in by hand at 1.0.
         let mut s2 = vec![0.0f32; Lightning::state_len(n_head, head_dim)];
@@ -489,6 +499,31 @@ mod tests {
                 (h - u * 0.5).abs() < 1e-5,
                 "element {i}: gated {h} is not half of ungated {u}"
             );
+        }
+    }
+
+    #[cfg(feature = "metal")]
+    mod on_metal {
+        use super::*;
+
+        /// A batch past llama.cpp's ubatch attends in chunks of one, as it
+        /// does there: the same bits as the two batches, and the chunks
+        /// carry the state.
+        #[test]
+        #[ignore = "needs Metal"]
+        fn a_batch_past_a_ubatch_is_two() {
+            assert!(frink_core::weight_matrix::metal_dense_enabled());
+            let (n_embd, n, first) = (6, N_UBATCH + 40, N_UBATCH);
+            let layer = block(2, 4, n_embd, 1, 4);
+            assert!(rounds(4, n - first), "the last chunk rounds too");
+            let x: Vec<f32> = (0..n * n_embd).map(|i| (i as f32 * 0.11).sin()).collect();
+            let (mut whole, mut two) = (layer.zero_state(), layer.zero_state());
+            let got = layer.forward_rows(&x, n, &mut whole, 1e-5);
+            let (a, b) = x.split_at(first * n_embd);
+            let mut want = layer.forward_rows(a, first, &mut two, 1e-5);
+            want.extend(layer.forward_rows(b, n - first, &mut two, 1e-5));
+            assert_eq!(got, want);
+            assert_eq!(whole.ssm.as_ref(), two.ssm.as_ref());
         }
     }
 }
