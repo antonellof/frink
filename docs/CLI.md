@@ -186,7 +186,7 @@ run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU
 GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
 GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax-M3, DeepSeek-V3.2, dots3-note and Mistral Large 4 run whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with the
 products of quantized matrices on the device, and say so. With
-`--flash-attn off` MiniMax-M3 runs the second way too; it then reads the whole history in place of the blocks it
+`--flash-attn off`, which runs on the CPU only, MiniMax-M3 reads the whole history in place of the blocks it
 chooses, as llama.cpp does, and says so.
 
 A `CONTROL` or `UNKNOWN` token is not printed, as in llama-completion.

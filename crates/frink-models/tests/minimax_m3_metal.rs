@@ -17,6 +17,8 @@ mod common;
 
 use common::engine_golden::{cut, greedy_of, median_row, read_golden, worst_rows, STEPS};
 use common::{argmax, pin_backend, worst_vs, Backend};
+use frink_core::attention::FlashAttn;
+use frink_core::kv_store::KvDtype;
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::{Engine, MlaDsaEngine};
 
@@ -157,6 +159,27 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An engine set up otherwise than the device runs it is the host's, by name:
+/// without flash attention every layer reads the whole history, and an f32
+/// cache has other bits than the device's.
+#[test]
+#[ignore = "needs Metal"]
+fn what_the_device_does_not_run_is_the_hosts_by_name() {
+    let mut engine = load("minimax_m3");
+    let refused = |engine: &MlaDsaEngine, why: &str| {
+        let said = engine.device_refusal().expect("a refusal");
+        assert!(said.contains(why), "{said}");
+        assert!(!engine.new_state().on_device(), "{why}");
+        let noted = engine.notes().iter().filter(|n| n.contains(why)).count();
+        assert_eq!(noted, 1, "{why}");
+    };
+    engine.flash_attn = FlashAttn::Off;
+    refused(&engine, "flash attention, which is off (-fa)");
+    engine.flash_attn = FlashAttn::Auto;
+    engine.kv_dtype = KvDtype::F32;
+    refused(&engine, "the K/V store is not f16");
 }
 
 /// One command buffer and one wait a batch and a decode step, the choice of

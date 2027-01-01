@@ -50,7 +50,7 @@ another token or by a KL above 1e-4, with tensor units and without, for the
 first 12, 20, 40 (also in two batches of 20), 230 and 600 tokens. The cache is
 F16 and flash attention is on auto.
 Those are 0x5308 with prompt 4, the 36th pair, and 0x5306 with prompt 1, the
-25th: a copy moved a block choice on every pair before them.
+25th: on every pair before them a copy moved the answer further.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
