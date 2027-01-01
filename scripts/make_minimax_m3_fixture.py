@@ -47,7 +47,7 @@ import numpy as np
 import gguf
 
 ARCH = "minimax-m3"
-SEED = {"": 0x4100, "--q8": 0x4200}
+SEED = {"": 0x4101, "--q8": 0x4200}
 
 N_EMBD = 64
 N_HEAD = 4

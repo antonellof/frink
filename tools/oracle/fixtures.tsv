@@ -429,6 +429,8 @@ minimax_01_tiny                          match                        make_minim
 minimax_01_unit_scale_tiny               match                        make_minimax_01_fixture.py OUT --unit-scale
 minimax_01_wide_tiny                     match                        make_minimax_01_fixture.py OUT --wide
 minimax_m2_tiny                          match                        make_minimax_fixture.py OUT
+minimax_m3_q8_tiny                       match                        make_minimax_m3_fixture.py OUT --q8
+minimax_m3_tiny                          match                        make_minimax_m3_fixture.py OUT
 mistral3_longrope_freqs_tiny             both-fail                    make_mistral3_fixture.py OUT --longrope-freqs  # refusal evidence: mistral3.cpp:65-67 create only the LongRoPE pair under rope.scaling.type longrope; libllama fails its tensor count, frink rotated by rope_freqs (#669)
 mistral3_longrope_pair_tiny              both-fail                    make_mistral3_fixture.py OUT --longrope-pair  # refusal evidence: mistral3.cpp:69-71 create only rope_freqs without rope.scaling.type longrope; libllama fails its tensor count, frink loaded the file (#669)
 mistral3_temp_ctx_tiny                   match                        make_mistral3_fixture.py OUT --temp-ctx
