@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the tiny synthetic ZAYA1 GGUFs used by frink's `zaya1` coverage
-(`crates/frink-models/tests/zaya1_graphs.rs`, `zaya1_int_dot.rs`).
+(`crates/frink-models/tests/zaya1_graphs.rs`, `zaya1_int_dot.rs`,
+`zaya1_metal.rs`).
 
 The keys and the tensors are those `conversion/zaya1.py` writes at the pin,
 read back by `src/models/zaya1.cpp`. Each form the graph can take is made
@@ -42,10 +43,32 @@ activation, the answer then jumps at that token (KL 1e-5 to 1e-2) and is the
 same to the bit elsewhere, and 230 tokens have seven times the roundings.
 Those are 0x7100, 0x7200 and 0x7302, the first two at once.
 
+`--metal` and `--metal-q8` are for Metal: 3 layers at widths ggml-metal has its
+kernels for, a stream of 128 channels, 4 heads of 64 of which half rotates, 4
+experts of 128 and a router of 64. The matrices are F16 in the one and Q8_0 in
+the other; what the converter and `llama-quantize` leave in F32 (both
+convolutions, the router, every vector) is F32 in both.
+
+libllama's Metal alone chooses their seeds, in the order 0x7400, 0x7401, ...
+for each file, and for each seed a prompt (`aperiodic_prompt`, seeds 1 to 4),
+before frink reads one: the first pair where
+
+  * no 64 copies, every F32 tensor moved by one last bit, move it to another
+    token or by a KL above 1e-4, with tensor units and without, for the first
+    12 (also in batches of 5), 20, 40 (also in two batches of 20) and 600
+    tokens, 32 greedy steps each, and the batches write the tokens that one
+    writes;
+  * `choice_margin.py` passes its choices, of an expert and of whether to skip
+    it, for 12, 20 and 40 tokens, and with `--answers` for 600;
+  * over the 40 tokens and their steps a token skips its expert, and at least
+    three experts run.
+
+The cache is F16 and flash attention is on auto.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_zaya1_fixture.py OUT.gguf \\
-        [--wide|--q8|--three-taps|--two-experts]
+        [--wide|--q8|--metal|--metal-q8|--three-taps|--two-experts]
 """
 
 import sys
@@ -55,7 +78,13 @@ import numpy as np
 import gguf
 
 ARCH = "zaya1"
-SEED = {"": 0x7100, "--wide": 0x7200, "--q8": 0x7302}
+SEED = {
+    "": 0x7100,
+    "--wide": 0x7200,
+    "--q8": 0x7302,
+    "--metal": 0x7400,
+    "--metal-q8": 0x7400,
+}
 
 N_VOCAB = 48
 N_KV = 2
@@ -70,6 +99,9 @@ def main(out_path: str, flag: str) -> None:
         n_layer, n_head, rope_dim, n_expert = 3, 6, head_dim, 4
     elif flag == "--q8":
         n_layer, n_embd, n_ff, head_dim = 2, 64, 64, 16
+        rope_dim = head_dim // 2
+    elif flag.startswith("--metal"):
+        n_layer, n_embd, n_ff, head_dim, n_expert, n_router = 3, 128, 128, 64, 4, 64
         rope_dim = head_dim // 2
     n_qk = (n_head + N_KV) * head_dim
 
@@ -97,8 +129,9 @@ def main(out_path: str, flag: str) -> None:
     w.add_expert_feed_forward_length(n_ff)
     w.add_ssm_conv_kernel(3 if flag == "--three-taps" else 2)
     w.add_router_hidden_size(n_router)
-    q8 = flag == "--q8"
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    q8, f16 = flag.endswith("q8"), flag == "--metal"
+    kinds = gguf.LlamaFileType
+    w.add_file_type(kinds.MOSTLY_Q8_0 if q8 else kinds.MOSTLY_F16 if f16 else kinds.ALL_F32)
     w.add_quantization_version(gguf.GGML_QUANT_VERSION)
 
     w.add_tokenizer_model("llama")
@@ -116,6 +149,8 @@ def main(out_path: str, flag: str) -> None:
         if q8:
             kind = gguf.GGMLQuantizationType.Q8_0
             w.add_tensor(name, gguf.quants.quantize(data, kind), raw_dtype=kind)
+        elif f16:
+            w.add_tensor(name, data.astype(np.float16))
         else:
             w.add_tensor(name, data)
 
