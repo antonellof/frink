@@ -41,7 +41,7 @@ macro_rules! rounded_msl {
     () => {
         r#"
 static inline float rounded(float a, float b) {
-    #pragma METAL fp contract(off)
+    #pragma clang fp reassociate(off) contract(off)
     return a * b;
 }
 
@@ -368,6 +368,8 @@ pub mod delta_attn;
 #[cfg(feature = "metal")]
 pub mod glm5_next;
 
+#[cfg(all(test, feature = "metal"))]
+mod error_bound;
 /// Latent attention with a lightning indexer, one layer of a batch at a
 /// time: GLM-5.3-Flash's and GLM-5.2's.
 #[cfg(feature = "metal")]
