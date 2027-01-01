@@ -9,6 +9,7 @@
 //! ~3x what llama.cpp's `flash_attn_ext_vec` does at the same shape.
 
 use crate::attn::score::{score_msl, ScoreArgs};
+use crate::attn::RowsAt;
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
 use objc2::rc::Retained;
@@ -584,18 +585,18 @@ pub(crate) fn gqa_fa_vec_supported(head_dim: u32) -> bool {
 /// (Inkling 2). The table, not `n_heads * seq_len` values a token.
 #[derive(Clone, Copy)]
 pub(crate) struct FaRelBias<'a> {
-    pub(crate) table: &'a ProtocolObject<dyn MTLBuffer>,
+    pub(crate) table: RowsAt<'a>,
     pub(crate) extent: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_gqa_fa_vec(
+pub(crate) fn encode_gqa_fa_vec<'a>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    q: &ProtocolObject<dyn MTLBuffer>,
+    q: impl Into<RowsAt<'a>>,
     k: &ProtocolObject<dyn MTLBuffer>,
     v: &ProtocolObject<dyn MTLBuffer>,
-    out: &ProtocolObject<dyn MTLBuffer>,
+    out: impl Into<RowsAt<'a>>,
     n_heads: u32,
     n_kv_heads: u32,
     head_dim: u32,
@@ -606,6 +607,7 @@ pub(crate) fn encode_gqa_fa_vec(
     bias: Option<FaRelBias<'_>>,
 ) -> Result<(), MetalError> {
     crate::dispatch::note_attention();
+    let (q, out) = (q.into(), out.into());
     // Only the wide kernel (head widths 128, 256, 512) reads a bias.
     if bias.is_some() && !matches!(head_dim, 128 | 256 | 512) {
         return Err(MetalError::CommandFailed);
@@ -653,10 +655,10 @@ pub(crate) fn encode_gqa_fa_vec(
     let tg_mem = ((head_dim + nsg * (32 + head_dim)) * 4) as usize;
     // SAFETY: arguments bound as `crate::host_copy` says.
     unsafe {
-        encoder.setBuffer_offset_atIndex(Some(q), 0, 0);
+        encoder.setBuffer_offset_atIndex(Some(q.buf), q.bytes, 0);
         encoder.setBuffer_offset_atIndex(Some(k), 0, 1);
         encoder.setBuffer_offset_atIndex(Some(v), 0, 2);
-        encoder.setBuffer_offset_atIndex(Some(out), 0, 3);
+        encoder.setBuffer_offset_atIndex(Some(out.buf), out.bytes, 3);
         let mut nh = n_heads;
         encoder.setBytes_length_atIndex(NonNull::new(&mut nh as *mut u32 as *mut _).unwrap(), 4, 4);
         let mut nkv = n_kv_heads;
@@ -672,8 +674,11 @@ pub(crate) fn encode_gqa_fa_vec(
         let mut ks = kv_start;
         encoder.setBytes_length_atIndex(NonNull::new(&mut ks as *mut u32 as *mut _).unwrap(), 4, 8);
         crate::attn::bind_score(encoder, &score);
-        crate::attn::bind_sinks(encoder, sinks, q, 10, 11);
-        crate::attn::bind_sinks(encoder, bias_buf, q, 12, 13);
+        crate::attn::bind_sinks(encoder, sinks, q.buf, 10, 11);
+        crate::attn::bind_sinks(encoder, bias_buf.map(|b| b.buf), q.buf, 12, 13);
+        if let Some(table) = bias_buf {
+            encoder.setBuffer_offset_atIndex(Some(table.buf), table.bytes, 12);
+        }
         let mut be = bias_extent;
         encoder.setBytes_length_atIndex(
             NonNull::new(&mut be as *mut u32 as *mut _).unwrap(),

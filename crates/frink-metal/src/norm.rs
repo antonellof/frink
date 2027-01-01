@@ -170,6 +170,23 @@ pub(crate) fn encode_rms_norm_at(
     n: u32,
     eps: f32,
 ) -> Result<(), MetalError> {
+    let (x, out) = ((x, x_off_bytes), (out, out_off_bytes));
+    encode_rms_norm_rows_at(encoder, device, x, weight, out, n, 1, eps)
+}
+
+/// [`encode_rms_norm_batch`] over rows that start at a byte offset of
+/// their buffers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_rms_norm_rows_at(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    (x, x_off_bytes): (&ProtocolObject<dyn MTLBuffer>, usize),
+    weight: &ProtocolObject<dyn MTLBuffer>,
+    (out, out_off_bytes): (&ProtocolObject<dyn MTLBuffer>, usize),
+    n: u32,
+    rows: u32,
+    eps: f32,
+) -> Result<(), MetalError> {
     encode_norm_rows(
         encoder,
         device,
@@ -183,7 +200,7 @@ pub(crate) fn encode_rms_norm_at(
             out_off_bytes,
             out_half: false,
             n,
-            rows: 1,
+            rows,
             eps,
         },
     )
@@ -469,21 +486,8 @@ fn encode_norm_rows(
     Ok(())
 }
 
-/// In-place per-head RMSNorm×γ over `n_heads * head_dim` values in `x`
-/// (`batch == 1`), for Inkling's decode; prefill uses
-/// [`encode_rms_norm_per_head_batch`].
-pub(crate) fn encode_rms_norm_per_head(
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    x: &ProtocolObject<dyn MTLBuffer>,
-    weight: &ProtocolObject<dyn MTLBuffer>,
-    n_heads: u32,
-    head_dim: u32,
-    eps: f32,
-) -> Result<(), MetalError> {
-    encode_rms_norm_per_head_batch(encoder, device, x, weight, n_heads, head_dim, 1, eps)
-}
-
+/// In-place per-head RMSNorm×γ over `batch` rows of `n_heads * head_dim`
+/// values in `x`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_rms_norm_per_head_batch(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -702,13 +706,14 @@ mod tests {
         let w_buf = upload(device, &w).unwrap();
         let cmd = shared.queue.commandBuffer().unwrap();
         let enc = cmd.computeCommandEncoder().unwrap();
-        encode_rms_norm_per_head(
+        encode_rms_norm_per_head_batch(
             &enc,
             device,
             &x_buf,
             &w_buf,
             n_heads as u32,
             head_dim as u32,
+            1,
             eps,
         )
         .unwrap();

@@ -45,6 +45,7 @@ use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::inkling2_loop::LoopCore;
+use crate::decoder::StepFailed;
 use crate::engine::{Engine, ExpertMap, Placement, RoutedLayer};
 
 pub use load::load_inkling2_engine;
@@ -236,13 +237,30 @@ pub struct Inkling2State {
     /// if a token cannot be encoded there.
     pub slots: Vec<SlotState>,
     pub n_past: usize,
+    /// Set by the batch the device did not finish. No token runs after it,
+    /// here or on the host.
+    failed: Option<StepFailed>,
     /// The request on the device (#746): every slot's K/V and conv
-    /// state, the token run in one command buffer.
+    /// state, a batch run in one command buffer.
     #[cfg(feature = "metal")]
     pub(crate) device: Option<frink_metal::inkling::InklingDevice>,
 }
 
 impl Inkling2State {
+    /// The bytes the request holds on the device: its caches and conv
+    /// histories, and the scratch of its last batch.
+    #[cfg(feature = "metal")]
+    pub fn device_bytes(&self) -> Option<usize> {
+        self.device.as_ref().map(|d| d.bytes())
+    }
+
+    /// The part of [`Self::device_bytes`] that is a prompt's scores and
+    /// transposed values ([`frink_metal::inkling::InklingDevice::attention_bytes`]).
+    #[cfg(feature = "metal")]
+    pub fn device_attention_bytes(&self) -> Option<usize> {
+        self.device.as_ref().map(|d| d.attention_bytes())
+    }
+
     /// Whether this request's tokens run on the device.
     pub fn on_device(&self) -> bool {
         #[cfg(feature = "metal")]
@@ -319,25 +337,21 @@ impl Engine for Inkling2Engine {
         pos: usize,
         state: &mut Inkling2State,
     ) -> Vec<f32> {
-        graph::forward_token(self, token_id, pos, 1, state)
+        graph::forward_ubatch(self, &[token_id], pos, state)
     }
 
-    /// The prompt token by token, each computed as a member of its
-    /// ubatch (`graph::N_UBATCH` tokens, as llama.cpp splits a prompt),
-    /// which is what a batched prompt changes in ggml's arithmetic here:
-    /// the kernel its small F32 products take. Everything else in a
-    /// token's computation is the same in a batch as alone.
+    /// The prompt a ubatch at a time (`graph::N_UBATCH` tokens, as
+    /// llama.cpp splits it).
     fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Inkling2State) -> Vec<f32> {
         let mut last = Vec::new();
         for (c, chunk) in tokens.chunks(graph::N_UBATCH).enumerate() {
-            for (i, &tok) in chunk.iter().enumerate() {
-                let pos = start_pos + c * graph::N_UBATCH + i;
-                last = frink_core::par::decode_step(self.widest_layer_macs(), || {
-                    graph::forward_token(self, tok, pos, chunk.len(), state)
-                });
-            }
+            last = graph::forward_ubatch(self, chunk, start_pos + c * graph::N_UBATCH, state);
         }
         last
+    }
+
+    fn failure<'s>(&self, state: &'s Inkling2State) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 }
 
@@ -364,6 +378,7 @@ impl Inkling2Engine {
         Inkling2State {
             slots,
             n_past: 0,
+            failed: None,
             #[cfg(feature = "metal")]
             device: None,
         }

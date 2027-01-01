@@ -2,11 +2,11 @@
 //! registry is told about every op of the engine.
 //!
 //! On Metal (`-ngl all`) a request runs whole on the device
-//! (`super::metal`, `frink_metal::inkling`, #746): the attention is the
-//! FA-vec decode kernel over the slot's resident f16 K/V with the
-//! relative-bias table, and the convolutions, depth mix, F32 products,
-//! routing, experts and loop controllers are device kernels too, one
-//! command buffer a token. [`attend`] here is the host body's kernel,
+//! (`super::metal`, `frink_metal::inkling`, #746), one command buffer a
+//! batch: the attention reads the slot's resident f16 K/V, in the FA-vec
+//! decode kernel or, where ggml-metal multiplies the batch in its GEMM,
+//! there (`frink_metal`'s `inkling::attend`), and the rest are device
+//! kernels too. [`attend`] here is the host body's kernel,
 //! the one the CPU parity evidence is for; a request takes it whole when
 //! the device run cannot serve the file (see [`probe_kernels`]).
 

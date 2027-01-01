@@ -34,6 +34,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
         "inkling2_f16_exact",
         "libllama at its default configuration",
     ),
+    ("inkling2_metal", "libllama's own Metal over an f16 cache"),
     ("kv_window_real_checkpoint", "eviction against no eviction"),
     ("lora_real_checkpoint", "a real checkpoint, measured"),
     ("metal_embd_gather", "Metal"),
