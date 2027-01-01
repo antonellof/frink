@@ -8,6 +8,11 @@
 //! | `hc_reduce` | `ggml_dsv4_hc_pre`, and `build_hc_mean` with four quarters |
 //! | `hc_write`  | `ggml_dsv4_hc_post`                                        |
 //!
+//! Upstream has some of this in one kernel, which contracts a product with the
+//! sum it goes into, and some in a `MUL` and an `ADD`, which round twice: the
+//! gates are of the second kind but for the mix, and [`Steps`] tells which a
+//! reduction or a write is.
+//!
 //! The host twin is `frink_models::models::deepseek4::hc`, restated in
 //! `crate::glm5_next::tests`.
 
@@ -16,7 +21,8 @@ use std::sync::Arc;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder};
 
-use crate::bind::{bind, elementwise, f, u, At, Dev, Enc};
+use crate::bind::{bind, elementwise, f, size, u, At, Dev, Enc};
+use crate::dispatch::dispatch_counted;
 use crate::gdn_prefill::{cols_of, encode_gemm};
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
 
@@ -25,10 +31,20 @@ use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch
 pub(crate) const STREAMS: usize = 4;
 pub(crate) const MIX: usize = (2 + STREAMS) * STREAMS;
 
-const STREAMS_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
+/// How upstream takes the products of a reduction or a write and their sum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Steps {
+    /// In one kernel: `ggml_dsv4_hc_pre`, `ggml_dsv4_hc_post`.
+    Fused,
+    /// A `MUL` and an `ADD` each, as `build_hc_head` has them with its layer
+    /// of -1, and `hy-v4.cpp` throughout.
+    Apart,
+}
 
+const STREAMS_SRC: &str = concat!(
+    "#include <metal_stdlib>\nusing namespace metal;\n",
+    rounded_msl!(),
+    r#"
 constant uint HC = 4u;
 // `HcForm`.
 constant uint XING = 1u;
@@ -38,7 +54,7 @@ static inline float hc_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
-// `out[t]` is `[pre | post | comb]`, `comb` at `dst + HC * src`: a softmax
+// A simdgroup a token. `out[t]` is `[pre | post | comb]`, `comb` at `dst + HC * src`: a softmax
 // over the destinations of each source, then Sinkhorn, one column
 // normalisation (over the sources of a destination) and `iters - 1` times
 // rows and columns again. A `stride` of `hc` is a site with pre gates alone.
@@ -60,47 +76,47 @@ kernel void hc_gates(
     constant uint& form [[buffer(10)]],
     constant uint& hc [[buffer(11)]],
     constant float& magnitude [[buffer(12)]],
-    uint t [[thread_position_in_grid]]
+    uint t [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]]
 ) {
     if (t >= n) return;
     device const float* m = mixes + (size_t)t * stride;
     device float* o = out + (size_t)t * stride;
-    for (uint i = 0u; i < hc; ++i) {
-        o[i] = hc_sigmoid(m[i] * pre_scale + base[i]) + (form == XING ? 0.0f : eps);
+    const uint i = lane;
+    if (i < hc) {
+        const float open = hc_sigmoid(added(rounded(m[i], pre_scale), base[i]));
+        o[i] = form == XING ? open : added(open, eps);
     }
     if (stride == hc) return;
-    for (uint i = 0u; i < hc; ++i) {
-        const float open = hc_sigmoid(m[hc + i] * post_scale + base[hc + i]);
-        o[hc + i] = open * magnitude + (form == APART ? eps : 0.0f);
+    if (i < hc) {
+        const float open = hc_sigmoid(added(rounded(m[hc + i], post_scale), base[hc + i]));
+        const float post = rounded(open, magnitude);
+        o[hc + i] = form == APART ? added(post, eps) : post;
     }
     if (form == APART) return;
-    // A source's row, its destinations in the vector.
-    float4 comb[4];
-    for (uint src = 0u; src < HC; ++src) {
-        const uint at = (2u + src) * HC;
-        const float4 mix = float4(m[at], m[at + 1u], m[at + 2u], m[at + 3u]);
-        const float4 add = float4(base[at], base[at + 1u], base[at + 2u], base[at + 3u]);
-        float4 c = mix * comb_scale + add;
-        c = exp(c - max(max(c.x, c.y), max(c.z, c.w)));
-        comb[src] = c * (1.0f / (c.x + c.y + c.z + c.w)) + eps;
-    }
+    // `kernel_dsv4_hc_comb_f32`, one kernel upstream too and taken over as it
+    // is: a lane has one weight, `dst + HC * src`, and the sums are by pairs.
+    float v = 0.0f;
+    if (lane < HC * HC) v = m[2u * HC + lane] * comb_scale + base[2u * HC + lane];
+    float most = max(v, simd_shuffle_xor(v, 1));
+    most = max(most, simd_shuffle_xor(most, 2));
+    v = exp(v - most);
+    float sum = v + simd_shuffle_xor(v, 1);
+    sum += simd_shuffle_xor(sum, 2);
+    v = v / sum + eps;
     for (uint it = 0u; it < iters; ++it) {
         if (it > 0u) {
-            for (uint src = 0u; src < HC; ++src) {
-                const float4 c = comb[src];
-                comb[src] = c * (1.0f / (eps + c.x + c.y + c.z + c.w));
-            }
+            sum = v + simd_shuffle_xor(v, 1);
+            sum += simd_shuffle_xor(sum, 2);
+            v /= sum + eps;
         }
-        const float4 inv = 1.0f / (eps + comb[0] + comb[1] + comb[2] + comb[3]);
-        for (uint src = 0u; src < HC; ++src) {
-            comb[src] *= inv;
-        }
+        sum = v + simd_shuffle_xor(v, 4);
+        sum += simd_shuffle_xor(sum, 8);
+        v /= sum + eps;
     }
-    for (uint src = 0u; src < HC; ++src) {
-        for (uint dst = 0u; dst < HC; ++dst) {
-            o[(2u + src) * HC + dst] = form == XING ? comb[dst][src] : comb[src][dst];
-        }
-    }
+    if (lane >= HC * HC) return;
+    const uint first = lane / HC, second = lane % HC;
+    o[2u * HC + (form == XING ? second * HC + first : lane)] = v;
 }
 
 // `x` is `[n][hc][d]`, `out` `[n][d]`: the streams weighed by the first
@@ -113,6 +129,7 @@ kernel void hc_reduce(
     constant uint& d [[buffer(4)]],
     constant uint& stride [[buffer(5)]],
     constant uint& hc [[buffer(6)]],
+    constant uint& apart [[buffer(7)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= n * d) return;
@@ -121,7 +138,7 @@ kernel void hc_reduce(
     device const float* s = x + (size_t)t * hc * d + i % d;
     float sum = 0.0f;
     for (uint k = 0u; k < hc; ++k) {
-        sum += s[k * d] * g[k];
+        sum = apart != 0u ? added(sum, rounded(s[k * d], g[k])) : fma(s[k * d], g[k], sum);
     }
     out[i] = sum;
 }
@@ -137,6 +154,7 @@ kernel void hc_write(
     constant uint& d [[buffer(4)]],
     constant uint& hc [[buffer(5)]],
     constant uint& stride [[buffer(6)]],
+    constant uint& apart [[buffer(7)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= n * d) return;
@@ -144,7 +162,10 @@ kernel void hc_write(
     device const float* g = gates + (size_t)t * stride;
     device float* s = x + (size_t)t * hc * d + i % d;
     if (stride == 2u * hc) {
-        for (uint k = 0u; k < hc; ++k) s[k * d] += out[i] * g[hc + k];
+        for (uint k = 0u; k < hc; ++k) {
+            const float x = s[k * d];
+            s[k * d] = apart != 0u ? added(x, rounded(out[i], g[hc + k])) : fma(out[i], g[hc + k], x);
+        }
         return;
     }
     float was[8];
@@ -154,12 +175,13 @@ kernel void hc_write(
     for (uint dst = 0u; dst < hc; ++dst) {
         float sum = out[i] * g[hc + dst];
         for (uint src = 0u; src < hc; ++src) {
-            sum += was[src] * g[(2u + src) * hc + dst];
+            sum = fma(was[src], g[(2u + src) * hc + dst], sum);
         }
         s[dst * d] = sum;
     }
 }
-"#;
+"#
+);
 
 fn pipe(enc: &Enc, dev: &Dev, name: &'static str) -> Result<(), MetalError> {
     let p = ensure_pipeline(dev, STREAMS_SRC, name)?;
@@ -287,7 +309,18 @@ pub(crate) fn encode_site_reduce(
         params,
     )?;
     let (from, to) = (At::of(b.streams), At::of(b.reduced));
-    encode_reduce(encoder, dev, from, gates, to, n, (count, d), selectors)
+    let steps = p.form.reduces();
+    encode_reduce(
+        encoder,
+        dev,
+        from,
+        gates,
+        to,
+        n,
+        (count, d),
+        selectors,
+        steps,
+    )
 }
 
 /// `build_hc_head`: token `row`'s streams reduced to `b.reduced` by
@@ -326,7 +359,18 @@ pub(crate) fn encode_head_reduce(
     let (base, gates) = (At::of(&base.buffer), At::of(b.gates));
     encode_gates(encoder, dev, At::of(b.mixes), base, gates, 1, count, params)?;
     let to = At::of(b.reduced);
-    encode_reduce(encoder, dev, streams, gates, to, 1, (count, d), count)
+    let shape = (count, d);
+    encode_reduce(
+        encoder,
+        dev,
+        streams,
+        gates,
+        to,
+        1,
+        shape,
+        count,
+        Steps::Apart,
+    )
 }
 
 /// The sublayer's answer in `out` given to the streams.
@@ -349,6 +393,7 @@ pub(crate) fn encode_site_write(
         n,
         (STREAMS, n_embd),
         MIX,
+        Steps::Fused,
     )
 }
 
@@ -359,7 +404,12 @@ pub(crate) fn encode_site_write(
 pub(crate) enum HcForm {
     DeepSeek,
     Xing,
-    Apart { count: usize, magnitude: f32 },
+    Apart {
+        count: usize,
+        magnitude: f32,
+        /// Whether the graph takes the fused operations where there are any.
+        fused: bool,
+    },
 }
 
 impl HcForm {
@@ -375,6 +425,23 @@ impl HcForm {
         match self {
             Self::DeepSeek | Self::Xing => MIX,
             Self::Apart { count, .. } => 2 * count,
+        }
+    }
+
+    /// A site's reduction.
+    fn reduces(self) -> Steps {
+        match self {
+            Self::Apart { fused: false, .. } => Steps::Apart,
+            Self::DeepSeek | Self::Xing | Self::Apart { .. } => Steps::Fused,
+        }
+    }
+
+    /// A site's write. ggml-metal has the fused one for four streams alone
+    /// (`GGML_OP_DSV4_HC_POST` in `ggml-metal-device.m`).
+    pub(crate) fn writes(self) -> Steps {
+        match self.count() {
+            STREAMS => self.reduces(),
+            _ => Steps::Apart,
         }
     }
 
@@ -428,7 +495,7 @@ pub(crate) fn encode_gates(
     let consts = [pre, post, comb, u(stride), form, hc, magnitude];
     let consts = [&shape[..], &consts[..]].concat();
     bind(enc, &[mixes, base, out], &consts);
-    elementwise(enc, n);
+    dispatch_counted(enc, size(n, 1), size(32, 1));
     Ok(())
 }
 
@@ -444,9 +511,12 @@ pub(crate) fn encode_reduce(
     n: usize,
     (count, d): (usize, usize),
     stride: usize,
+    steps: Steps,
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "hc_reduce")?;
-    bind(enc, &[x, gates, out], &[u(n), u(d), u(stride), u(count)]);
+    let apart = u(usize::from(steps == Steps::Apart));
+    let consts = [u(n), u(d), u(stride), u(count), apart];
+    bind(enc, &[x, gates, out], &consts);
     elementwise(enc, n * d);
     Ok(())
 }
@@ -466,12 +536,18 @@ pub(crate) fn encode_write(
     n: usize,
     (count, d): (usize, usize),
     stride: usize,
+    steps: Steps,
 ) -> Result<(), MetalError> {
     if count > MOST_STREAMS {
         return Err(MetalError::Unsupported("more than 8 residual streams"));
     }
     pipe(enc, dev, "hc_write")?;
-    bind(enc, &[x, out, gates], &[u(n), u(d), u(count), u(stride)]);
+    let apart = u(usize::from(steps == Steps::Apart));
+    let consts = [u(n), u(d), u(count), u(stride), apart];
+    bind(enc, &[x, out, gates], &consts);
     elementwise(enc, n * d);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

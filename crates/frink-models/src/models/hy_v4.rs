@@ -82,13 +82,18 @@ fn layers(file: &impl TensorSource, trunk: &Trunk) -> Result<Layers, LoadError> 
     Ok(layers)
 }
 
-/// `hyper_connection.*`, all three required.
-pub(super) fn streams(f: Family, file: &impl TensorSource) -> Result<StreamDims, LoadError> {
-    Ok(StreamDims::Apart(GateDims {
+/// `hyper_connection.*`, all three required. `fused`: [`StreamDims::Apart`].
+pub(super) fn streams(
+    f: Family,
+    file: &impl TensorSource,
+    fused: bool,
+) -> Result<StreamDims, LoadError> {
+    let gates = GateDims {
         count: f.count(file, "hyper_connection.count")?,
         eps: req_f32(file, &f.key("hyper_connection.epsilon"))?,
         magnitude: req_f32(file, &f.key("hyper_connection.magnitude"))?,
-    }))
+    };
+    Ok(StreamDims::Apart { gates, fused })
 }
 
 /// The routed experts' clamp, where `swiglu_clamp_exp` has one.
@@ -111,7 +116,7 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
     let mut header = f.read(file, |trunk| layers(file, trunk))?;
     f.one_expert_width(&header)?;
     clamp_experts(f, file, &mut header)?;
-    header.streams = Some(streams(f, file)?);
+    header.streams = Some(streams(f, file, false)?);
     Ok(header)
 }
 
@@ -143,7 +148,8 @@ mod tests {
             eps: 0.05,
             magnitude: 1.7,
         };
-        assert_eq!(h.streams, Some(StreamDims::Apart(streams)));
+        let (gates, fused) = (streams, false);
+        assert_eq!(h.streams, Some(StreamDims::Apart { gates, fused }));
         assert_eq!(h.own_indexer, [true, false, true, false, false]);
         let index = h.index.expect("an indexer");
         let rope = index.rope.expect("rotated");

@@ -27,6 +27,7 @@ use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::rope::EncodedPositions;
 use crate::rope_positions::{ResidentPositions, RopePositions};
 use crate::scratch_pool::Scratch;
+use crate::streams::Steps;
 
 /// The run's own scratch, beside the blocks' (`gdn_prefill::slot`).
 mod own {
@@ -296,7 +297,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
 
     /// `build_hc_mix` into `slot::XN`: `rest` rows of the down projection
     /// past the low rank go to `INJECT`.
-    fn reduce(&mut self, r: &ReduceMetal<'_>, rest: usize) -> Result<(), MetalError> {
+    fn reduce(&mut self, r: &ReduceMetal<'_>, rest: usize, steps: Steps) -> Result<(), MetalError> {
         let s = self.shape();
         self.norm_streams(own::STREAMS, r.norm, own::NORMED)?;
         let rank = cols_of(&r.up);
@@ -336,6 +337,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
             at(own::GATE),
             At::of(self.sc.buf(slot::XN)),
             s,
+            steps,
         )
     }
 
@@ -343,9 +345,9 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
         self.guarded(|run| {
             let s = run.shape();
             let Some(inject) = &site.inject else {
-                return run.reduce(&site.reduce, s.streams);
+                return run.reduce(&site.reduce, s.streams, Steps::Fused);
             };
-            run.reduce(&site.reduce, 0)?;
+            run.reduce(&site.reduce, 0, Steps::Fused)?;
             let encoder = run.enc.span("q4x_hc_inject")?;
             let out = run.own.buf(own::INJECT);
             encode_gemm(
@@ -566,7 +568,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                 if run.rows != want.logit_rows {
                     return Err(MetalError::Unsupported("other rows than those asked for"));
                 }
-                run.reduce(&model.head, 0)?;
+                run.reduce(&model.head, 0, Steps::Apart)?;
                 let encoder = run.enc.span("q4x_output")?;
                 encode_gemm(
                     encoder,

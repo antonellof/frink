@@ -17,7 +17,9 @@ mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::deepseek4::{greedy, metal_tol, read_golden, worst_rows, STEPS};
-use common::engine_golden::{aperiodic_prompt, aperiodic_prompt_of, cut, greedy_of};
+use common::engine_golden::{
+    aperiodic_prompt, aperiodic_prompt_of, assert_growing_keeps_the_rows, cut, greedy_of,
+};
 use common::{alone, argmax, pin_backend, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
@@ -161,8 +163,6 @@ fn sequences_do_not_meet() {
     check(&engine, "deepseek4", &[6], 3e-2);
 }
 
-/// A sequence decodes across every growth of its stores: 600 tokens, whose
-/// rows a narrower cut gives too.
 /// What a run is planned with is what the sequence's buffers come to once
 /// it has had a full ubatch and grown, and never less before.
 ///
@@ -189,17 +189,28 @@ fn a_sequence_holds_what_was_planned_for_it() {
     }
 }
 
+/// Across every growth of its stores, to the bit.
+///
+/// Two cuts of one prompt are not held to each other. Over 24 prompts of 600
+/// tokens, overlapping windows of one stream, libllama's own Metal at the pin
+/// moves a logit by up to 0.2 between batches of 8 and of 5, and Frink by up to
+/// 1.3. Between 8 and 40 both move one by up to 3.3, as long as the two runs have
+/// chosen the same tokens. The indexer's choice of blocks parts: where
+/// Frink's 1.3 begins, libllama's two scores are 8.7e-5 apart. With every f32
+/// element moved one last bit, that distance is from -7.3e-4 to 8.5e-4 over 64
+/// copies, and libllama's logits move by up to 1.3.
+///
+/// Sabotage: keep a row less in `RowStore::reserve_from`.
 #[test]
 #[ignore = "needs Metal"]
 fn a_growing_store_keeps_its_rows() {
     let _alone = alone();
     let engine = load("deepseek4");
-    let prompt: Vec<usize> = aperiodic_prompt().into_iter().cycle().take(600).collect();
-    let end = |batches: &[usize]| greedy(&engine, &prompt, batches, 4);
-    let (eights, fives) = (end(&cut(&prompt, 8)), end(&cut(&prompt, 5)));
-    let worst = worst_rows(&eights, &fives);
-    eprintln!("600 tokens by 8 and by 5: {worst:e}");
-    assert!(worst < 3e-2, "{worst:e}");
+    assert_growing_keeps_the_rows(&engine, |tokens| {
+        let mut state = engine.new_state();
+        state.reserve_on_device(tokens);
+        state
+    });
 }
 
 /// A batch the device did not finish ends its own sequence, by name, and

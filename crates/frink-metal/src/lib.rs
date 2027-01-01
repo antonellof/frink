@@ -51,6 +51,16 @@ static inline float added(float a, float b) {
     #pragma clang fp reassociate(off) contract(off)
     return a + b;
 }
+
+static inline float4 rounded(float4 a, float4 b) {
+    #pragma clang fp reassociate(off) contract(off)
+    return a * b;
+}
+
+static inline float4 added(float4 a, float4 b) {
+    #pragma clang fp reassociate(off) contract(off)
+    return a + b;
+}
 "#
     };
 }
@@ -107,6 +117,32 @@ static inline float row_sum(Row row, uint n, uint lane) {
     }
     for (uint i = lane; i < n; i += 32u) all += row[i];
     return simd_sum(all);
+}
+"#
+    };
+}
+
+/// The end of `kernel_sum_rows_impl` (reduce.metal) for a row over several
+/// simdgroups, which [`crate::bind::each_summed_row`] gives the threads: the sum of
+/// every thread's own.
+#[cfg(feature = "metal")]
+macro_rules! sum_across_msl {
+    () => {
+        r#"
+static float sum_across(
+    float4 own,
+    threadgroup float4* shared,
+    ushort sgitg,
+    ushort tiisg
+) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgitg == 0) shared[tiisg] = 0.0f;
+    own = simd_sum(own);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tiisg == 0) shared[sgitg] = own;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    own = simd_sum(shared[tiisg]);
+    return own.x + own.y + own.z + own.w;
 }
 "#
     };
