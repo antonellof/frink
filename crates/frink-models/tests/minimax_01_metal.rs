@@ -9,6 +9,15 @@
 //! wide heads of the real model, where the products inside the attention
 //! are rounded too.
 //!
+//! Flash attention is forced in these goldens. For the heads of `minimax_01`
+//! and `minimax_01_fused_qkv` ggml-metal has no flash kernel, so libllama ran
+//! that attention on its CPU, and its default run computes plain products and a
+//! softmax on the GPU. They stay on the forced form, which is the one Frink
+//! runs (ADR 0009): against the default run Frink's median row is up to 2.1e-2
+//! away, as far as a row at a time was before #1184, so the goldens would
+//! no longer catch that. `minimax_01_wide` holds the default run, which keeps
+//! flash attention on for its heads (#1217).
+//!
 //! libllama alone chose the prompts and the wide file: the first of a list
 //! written before, `aperiodic_prompt` from seeds 1 to 8 over four fixture
 //! seeds, on which 64 copies with the last bit of every F32 weight moved
