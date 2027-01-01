@@ -36,9 +36,23 @@ file and 0x4200, 0x4201, ... for the Q8_0 file, before frink reads one:
     oracle answered the first four, in order, and the golden is the first on
     which x86 and arm64 agree to 1e-5: the first of all.
 
+`--wide` and `--wide-q8` are for Metal (`minimax_m3_metal.rs`): the first
+three layers of the first file, at widths ggml-metal has its kernels for: heads of 64 and
+index keys of 128 channels, experts 64 wide. The matrices are F16 in the one
+and Q8_0 in the other, the norms, the router and the indexer's matrices F32 in
+both. 600 tokens are 192 blocks with the padding, which ggml-metal ranks with
+its radix select, and every shorter prompt 128 or fewer, which it sorts.
+
+libllama's Metal alone chooses the seeds, from 0x5300 on for each file, and a
+prompt for it (`aperiodic_prompt`, seeds 1 to 4), before frink reads one: the
+first pair that no 64 copies, every F32 tensor moved by one last bit, move to
+another token or by a KL above 1e-4, with tensor units and without, for the
+first 12, 20, 40 (also in two batches of 20), 230 and 600 tokens. The cache is
+F16 and flash attention is on auto.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_minimax_m3_fixture.py OUT.gguf [--q8]
+        python3 scripts/make_minimax_m3_fixture.py OUT.gguf [--q8|--wide|--wide-q8]
 """
 
 import sys
@@ -48,25 +62,17 @@ import numpy as np
 import gguf
 
 ARCH = "minimax-m3"
-SEED = {"": 0x4101, "--q8": 0x4200}
+SEED = {"": 0x4101, "--q8": 0x4200, "--wide": 0x5300, "--wide-q8": 0x5300}
 
-N_EMBD = 64
 N_HEAD = 4
 N_HEAD_KV = 2
-# The least ggml-metal has flash attention for.
-HEAD_DIM = 32
-N_ROT = 16
-INDEX_KEY = 64
 BLOCK = 4
 TOP_K = 3
 LOCAL = 2
-N_FF = 96
-N_FF_EXP = 32
 N_EXPERT = 6
 N_EXPERT_USED = 2
 N_SHARED = 2
 N_VOCAB = 48
-CTX = 512
 
 
 def prompts() -> list[list[int]]:
@@ -76,9 +82,14 @@ def prompts() -> list[list[int]]:
 
 
 def main(out_path: str, flag: str = "") -> None:
-    q8 = flag == "--q8"
-    indexed = [True, True] if q8 else [False, True, True, True]
-    n_dense = 1 if q8 else 2
+    wide, q8 = flag.startswith("--wide"), flag.endswith("q8")
+    two_layers = flag == "--q8"
+    indexed = [False, True, True] if wide else [False, True, True, True]
+    indexed = [True, True] if two_layers else indexed
+    n_dense = 1 if two_layers else 2
+    # 32 is the narrowest head that ggml-metal has flash attention for.
+    N_EMBD, HEAD_DIM, N_ROT, INDEX_KEY = (128, 64, 32, 128) if wide else (64, 32, 16, 64)
+    N_FF, N_FF_EXP, CTX = (192, 64, 1024) if wide else (96, 32, 512)
     n_layer = len(indexed)
     rng = np.random.default_rng(SEED[flag])
 
@@ -115,7 +126,8 @@ def main(out_path: str, flag: str = "") -> None:
     w.add_indexer_block_size(BLOCK)
     w.add_indexer_local_blocks(LOCAL)
     w.add_indexer_types(indexed)
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    kinds = gguf.LlamaFileType
+    w.add_file_type(kinds.MOSTLY_Q8_0 if q8 else kinds.MOSTLY_F16 if wide else kinds.ALL_F32)
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
     w.add_tokenizer_model("llama")
@@ -134,7 +146,7 @@ def main(out_path: str, flag: str = "") -> None:
             kind = gguf.GGMLQuantizationType.Q8_0
             w.add_tensor(name, gguf.quants.quantize(arr, kind), raw_dtype=kind)
         else:
-            w.add_tensor(name, arr)
+            w.add_tensor(name, arr.astype(np.float16) if wide else arr)
 
     # numpy shapes are ggml's `ne` reversed.
     matrix("token_embd.weight", rnd(N_VOCAB, N_EMBD, scale=1.0))
