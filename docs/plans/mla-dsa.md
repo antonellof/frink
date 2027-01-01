@@ -422,29 +422,29 @@ resident, and a run with it set says so.
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 6.3e-6 | |
 | 230 tokens, 32 steps | f32, no flash attention | 6.2e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 5.2e-6 | 7.4e-6 |
-| 230 tokens, 32 steps | f16, flash attention | 1.2e-4 | 1.2e-4 |
+| 6 tokens, 32 steps | f16, flash attention | 5.2e-6 | 5.8e-6 |
+| 230 tokens, 32 steps | f16, flash attention | 1.2e-4 | 1.5e-4 |
 
 | Golden (`deepseek32`) | Cache | CPU | Metal |
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 5.8e-6 | |
 | 230 tokens, 32 steps | f32, no flash attention | 6.3e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 6.3e-6 | 4.1e-6 |
-| 230 tokens, 32 steps | f16, flash attention | 5.7e-5 | 3.4e-5 |
+| 6 tokens, 32 steps | f16, flash attention | 6.3e-6 | 4.0e-6 |
+| 230 tokens, 32 steps | f16, flash attention | 5.7e-5 | 4.4e-5 |
 
 | Golden (`dots3note`) | Cache | CPU | Metal |
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 2.1e-6 | |
 | 230 tokens, 32 steps | f32, no flash attention | 4.9e-6 | |
-| 6 tokens, 32 steps | f16, flash attention | 1.6e-5 | 1.3e-5 |
-| 230 tokens, 32 steps | f16, flash attention | 5.1e-5 | 2.7e-5 |
+| 6 tokens, 32 steps | f16, flash attention | 1.6e-5 | 1.2e-5 |
+| 230 tokens, 32 steps | f16, flash attention | 5.1e-5 | 2.0e-5 |
 
 | Golden (`mistral_large4`) | Cache | CPU | Metal |
 |---|---|---|---|
 | 6 tokens, 32 steps | f32, no flash attention | 1.2e-5 | |
 | 230 tokens, 32 steps | f32, no flash attention | 1.2e-5 | |
-| 6 tokens, 32 steps | f16, flash attention | 8.2e-6 | 9.7e-5 |
-| 230 tokens, 32 steps | f16, flash attention | 1.0e-4 | 2.8e-4 |
+| 6 tokens, 32 steps | f16, flash attention | 8.2e-6 | 8.9e-5 |
+| 230 tokens, 32 steps | f16, flash attention | 1.0e-4 | 3.1e-4 |
 
 | Golden (`mistral_large4_wide`) | Cache | CPU | Metal |
 |---|---|---|---|
@@ -559,24 +559,21 @@ answer alone. On others two experts or positions are so close that another GPU m
 the other one. The first two checks alone passed prompts that the last one failed.
 
 The Metal column is against libllama's Metal build, the CPU column against its CPU.
-**In that Metal build the attention and the indexer of these files ran on the CPU**,
-all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
+**In that Metal build the indexer of these files ran on the CPU, and their attention on the
+GPU as plain products and a softmax** (flash attention on auto turns itself off there, #1217),
+in all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
 (`GGML_SCHED_DEBUG=2` shows it): ggml-metal has flash attention for rows of 32, 40,
 48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
 narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
-GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's.
-The goldens ask for flash attention (`REF_FLASH_ATTN=1`; #1217 records them on auto, see
-"Limits on auto" below). A default run of libllama does
-something else: it turns flash attention off for such rows and computes the attention on
-the GPU, as plain products and a softmax; the indexer stays on the CPU. In
-`glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
+GPU indexer to ggml's CPU one, and its flash form to ggml-metal's plain products.
+In `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
 
 **Limits on auto** (#1217), fixed by libllama alone before Frink was compared with these
-answers. Fifteen goldens, of the five files above and of MiniMax-01 (two files) and GroveMoE, move from forced
-flash attention to auto with the prompts they have. 64 copies of each file, the last bit of
+answers. Fifteen goldens, of the five files above and of MiniMax-01 (two files) and GroveMoE, were recorded with
+flash attention forced, and were measured on auto with the prompts they have. 64 copies of each file, the last bit of
 every F32 weight moved, keep every token on auto. How far they are from the answer:
 
 | golden | prompt's row | median row | any row | limit |
@@ -601,6 +598,21 @@ Each test keeps the form its limit had. MiniMax-01's are the spread itself, on t
 row and on the median row. The others' are 1e-3 on any row, or twice the spread where that
 is more. GroveMoE's Q8_0 matrices were not moved, only its F32 ones.
 
+Then Frink was compared, on an M5 Max:
+
+- **The eleven** are on auto, and all of them on 1e-3: Frink is at most 3.1e-4 away. For
+  `grovemoe_q8_metal`, `deepseek32_metal` and `mistral_large4_metal_long` the limit
+  in the table is wider and not needed. If another GPU goes over 1e-3, that one is
+  taken, not a new one.
+- **MiniMax-01's four stay on forced flash attention**, the form Frink runs (ADR 0009, the
+  row on head widths). On auto two of them are over the limit: 2.1e-2 against 1.4e-2 on
+  the median row of `minimax_01_metal`, and 9.3e-3 against 7.6e-3 on
+  `minimax_01_fused_qkv_metal_simd`; the tokens are libllama's in all four. That is a
+  known difference, most likely the form of the attention, which was not isolated. A row
+  at a time, the fault of #1184, is 2.1e-2 or more on that row, so on auto
+  these goldens would not catch it. `minimax_01_wide`, with heads of 128, holds the
+  default run.
+
 **dots3-note at other lengths**: before Metal's RoPE took ggml-metal's order (#1157), over
 prompts of 30, 60, 120, 230 and 460 tokens, the worst step was 6.7e-5, 1.1e-3, 1.7e-5,
 3.6e-4 and 2.9e-4 off. The 230 token prompt is 2.7e-5 off since; the others were not
@@ -612,10 +624,11 @@ and f16 rows, rounding alone changes the choice on most seeds: libllama then
 parts from itself by up to 4e-2 when only the prompt's cut changes. On the seed
 taken, its cuts and its Metal build stay within 1.2e-4 of each other.
 
-**Where Mistral Large 4's 2.8e-4 comes from**: rounding. It was 5.2e-4 before Metal's
-RoPE kernel took ggml-metal's order, `pos * pow(base, -i / n)` (#1157). The rest appears
-in layer 0's attention, which is the GPU's here and the CPU's in libllama, whose golden
-asks for flash attention; it was not traced to one operation.
+**Where Mistral Large 4's 3.1e-4 comes from**: rounding. Against the golden with flash
+attention forced it was 5.2e-4 before Metal's RoPE kernel took ggml-metal's order,
+`pos * pow(base, -i / n)` (#1157), and 2.8e-4 since. There the rest appeared in layer 0's
+attention, the GPU's here and the CPU's in libllama; it was not traced to one operation.
+The golden on auto (#1217) was not traced.
 
 **At the widths real files have** (#1164) `mistral_large4_wide_tiny` holds Metal: rows of
 96 with values of 64, index keys of 128, 20 index heads, 4 positions kept, with attention
