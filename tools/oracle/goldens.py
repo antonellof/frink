@@ -13,6 +13,9 @@ so `git diff` afterwards is the list of goldens that are not libllama's
 current answer. Exit status is 1 only when a dumper could not answer
 at all; a rewrite is left for the caller's diff to report.
 
+A `tokenize` golden is libllama's ids of each text of a JSON list, one line a
+text: without the special tokens' names read as such, a bar, and with.
+
 A `metal` golden is a `decode` or an `--embed` one answered by the same
 dumper over a libllama at the pin built with Metal. No CI host has that build, so the
 row records the invocation and is skipped here.
@@ -28,11 +31,14 @@ passes a looser `--tol` and never commits its own rewrite.
 """
 
 import argparse
+import json
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TESTS = os.path.join(ROOT, "crates/frink-models/tests")
@@ -147,6 +153,33 @@ def run(work, words):
     return out.stdout, None
 
 
+def tokenize(work, model, cases):
+    """`llama_logits --tokenize` over its FXTK files (tools/llama_logits.c)."""
+    with open(cases, encoding="utf-8") as f:
+        texts = [t.encode() for t in json.load(f)]
+    with tempfile.TemporaryDirectory() as tmp:
+        asked, told = os.path.join(tmp, "cases"), os.path.join(tmp, "ids")
+        with open(asked, "wb") as f:
+            f.write(b"FXTK" + struct.pack("<I", len(texts)))
+            for t in texts:
+                f.write(struct.pack("<I", len(t)) + t)
+        cmd = [os.path.join(work, "llama_logits"), "--tokenize", model, asked, told]
+        out = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if out.returncode != 0:
+            return None, out.stderr.strip().splitlines()[-1:] or [f"exit {out.returncode}"]
+        with open(told, "rb") as f:
+            raw = f.read()
+    words, at, lines = struct.unpack(f"<{len(raw) // 4 - 1}i", raw[4:]), 4, []
+    assert raw[:4] == b"FXTK" and words[0] == 2 and words[3] == len(texts)
+    for _ in texts:
+        runs = []
+        for _ in range(2):
+            runs.append(" ".join(map(str, words[at + 1 : at + 1 + words[at]])))
+            at += 1 + words[at]
+        lines.append(" | ".join(runs).strip() + "\n")
+    return "".join(lines), None
+
+
 def f32_literal(v):
     import numpy as np
 
@@ -224,7 +257,10 @@ def check(work, words, tol):
         return target, "SKIP", None, " ".join(words[2:])
     if kind == "metal":
         return target, "SKIP", None, "libllama's Metal build answers it, which CI does not have"
-    out, err = run(work, words[1:])
+    if kind == "tokenize":
+        out, err = tokenize(work, *(w.replace("$F", FIXTURES) for w in words[2:]))
+    else:
+        out, err = run(work, words[1:])
     if out is None:
         return target, "FAIL", None, "dumper: " + " ".join(err)
     if kind == "rgb":
@@ -235,6 +271,14 @@ def check(work, words, tol):
             with open(path, "wb") as f:
                 f.write(out)
             return target, "REWRITTEN", None, "decoded bytes differ"
+        return target, "SAME", 0.0, ""
+    if kind == "tokenize":
+        path = os.path.join(TESTS, target)
+        old = open(path).read() if os.path.exists(path) else ""
+        if old != out:
+            with open(path, "w") as f:
+                f.write(out)
+            return target, "REWRITTEN", None, "ids differ"
         return target, "SAME", 0.0, ""
     if kind in ("dflash", "eagle3", "mtp"):
         path = os.path.join(TESTS, target)

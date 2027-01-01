@@ -361,6 +361,7 @@ pub(crate) fn run_generation_emit(
         Model::Nemochonk(m) => on_engine!(m, m.bos_id),
         Model::Zaya1(m) => on_engine!(m, m.bos_id),
         Model::Metis16(m) => on_engine!(m, m.bos_id),
+        Model::Rwkv(m) => on_engine!(m, m.bos_id),
         Model::Qwen4exp(Qwen4expModel {
             loaded: m, draft, ..
         }) => {

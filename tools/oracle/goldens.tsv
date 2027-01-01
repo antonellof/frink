@@ -1029,3 +1029,23 @@ fixtures/decode_steps/hy_v4_flash_engram_metal_wide.txt metal REF_NGL=99 REF_KV_
 fixtures/decode_steps/hy_v4_flash_engram_metal_wide_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_tiny.gguf 6 34 15 29 11 32 41 8 38 16 41 27 28 39 14 23 9 14 25 37
 fixtures/decode_steps/hy_v4_flash_engram_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_q8_tiny.gguf 5 5 11 28 25 40
 fixtures/decode_steps/hy_v4_flash_engram_q8_metal.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/hy_v4_flash_engram_q8_tiny.gguf 5 5 11 28 25 40
+# RWKV-7. Its state is F32 whatever the cache type, so no row names one.
+fixtures/decode_steps/rwkv7.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv7_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv7_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv7_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv7_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv7_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv7_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv7_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/rwkv7_wide.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv7_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv7_wide_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv7_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv7_wide_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv7_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv7_wide_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv7_wide_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/arwkv7.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/arwkv7_tiny.gguf @GRAPH
+fixtures/decode_steps/arwkv7_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_tiny.gguf @APERIODIC
+fixtures/decode_steps/arwkv7_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_tiny.gguf @APERIODIC
+fixtures/decode_steps/arwkv7_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/arwkv7_wide.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/arwkv7_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/arwkv7_wide_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/arwkv7_wide_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/arwkv7_wide_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_wide_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/rwkv7_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv7_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/arwkv7_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/arwkv7_q8_tiny.gguf @GRAPH
+fixtures/tokenizer/rwkv.txt tokenize $F/rwkv7_tiny.gguf $F/rwkv_cases.json

@@ -25,6 +25,9 @@ arcee_gated_tiny                         both-fail                    make_arcee
 arcee_tiny                               match                        make_arcee_fixture.py OUT
 arctic_tiny                              match                        make_arctic_fixture.py OUT
 arctic_wscale_tiny                       match                        make_arctic_fixture.py OUT --weights-scale 2.5
+arwkv7_q8_tiny                           match                        make_rwkv7_fixture.py OUT --arwkv7-q8
+arwkv7_tiny                              match                        make_rwkv7_fixture.py OUT --arwkv7
+arwkv7_wide_tiny                         match                        make_rwkv7_fixture.py OUT --arwkv7-wide
 baichuan13b_tiny                         match                        make_alibi_fixture.py OUT --arch baichuan
 baichuan_tiny                            match                        make_baichuan_fixture.py OUT
 bailingmoe2_nogating_tiny                both-fail                    make_bailingmoe2_fixture.py OUT --no-gating-func  # refusal evidence: bailingmoe2.cpp:11 reads expert_gating_func REQUIRED (#650)
@@ -573,6 +576,9 @@ ricursive_mixedvres_tiny                 both-fail                    make_ricur
 ricursive_plain_tiny                     match                        make_ricursive_fixture.py OUT --plain
 ricursive_ropemismatch_tiny              both-fail                    make_ricursive_fixture.py OUT --rope-mismatch  # refusal evidence: ricursive.cpp:42-47 throws unless rope_pattern rotates exactly the sliding layers
 ricursive_tiny                           match                        make_ricursive_fixture.py OUT
+rwkv7_q8_tiny                            match                        make_rwkv7_fixture.py OUT --q8
+rwkv7_tiny                               match                        make_rwkv7_fixture.py OUT
+rwkv7_wide_tiny                          match                        make_rwkv7_fixture.py OUT --wide
 seed_oss_tiny                            match                        make_seed_oss_fixture.py OUT
 smallthinker_nowindow_tiny               match                        make_smallthinker_fixture.py OUT --no-window
 smallthinker_swa2_tiny                   match                        make_smallthinker_fixture.py OUT --swa-period 2

@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn an_engine_of_its_own_is_not_told_as_a_loader_to_call() {
-        for name in ["deepseek4", "glm5_next", "qwen4exp", "metis16"] {
+        for name in ["deepseek4", "glm5_next", "qwen4exp", "metis16", "rwkv7"] {
             let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
             let path = format!("{dir}/{name}_tiny.gguf");
             let report = ResidencyReport::from_gguf(path, Default::default(), 1 << 30);
