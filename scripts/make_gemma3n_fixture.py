@@ -65,7 +65,9 @@ which 64 copies, every F32 tensor moved by one last bit, keep all 32 tokens
 with KL at most 1e-4, on tensor units and without them, for the prompt's first
 12, 20 and 40 tokens, for the 40 in batches of 20 and for all 230. The 230 in
 sevens, whose products round nothing to half, were measured the same way
-afterwards, on the pair taken. The limits are twice what those copies move, and are set before frink runs there.
+afterwards, on the pair taken. So is a prompt longer than one batch of 512: 600
+tokens of `aperiodic_prompt` from the first of seeds 1 to 4 that passes the same
+test in both modes. The limits are twice what those copies move, and are set before frink runs there.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
