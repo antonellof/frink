@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.98.0] - 2027-01-01
+
 ### Added
 
 - Gemma 3n (`gemma3n`) runs, text only, on the CPU and whole on Metal: Gemma 4's layers
