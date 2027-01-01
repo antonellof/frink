@@ -34,23 +34,24 @@ with the layers in another order and `--no-attention` no attention at all;
 libllama refuses all three, and so does frink.
 
 The weights are pseudo-random from a fixed seed, so the files are byte-stable.
-libllama alone chooses the seeds, in the order 0x7410, 0x7411, ... for the
-first file, from 0x7510 for `--wide` and 0x7610 for `--q8`, before frink reads
-one. Each file has the first seed that passes both of:
+libllama alone chooses the seeds, in the order 0x7420, 0x7421, ... for the
+first file, from 0x7520 for `--wide` and 0x7620 for `--q8`, before frink reads
+one. Each file has the first seed that passes all of:
 
   1. over GRAPH_PROMPT the limit of the continuation binds at least once and
      leaves at least one value, and the bias changes which experts are chosen
      at least once, both read from libllama's own nodes;
   2. 64 copies, every F32 tensor moved by one last bit, do not part: the same
-     32 tokens, KL at most 1e-5.
+     32 tokens, KL at most 1e-5;
+  3. the 32 tokens after GRAPH_PROMPT are at least 8 different ones.
 
-An earlier order, from 0x7400, had larger weights. Its files passed the second
-test, but every continuation in them was at its limit and hid the head that
-made it; frink had read none of them. The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
+Two earlier orders had other weights, and frink had read none of their files.
+From 0x7400 every continuation was at its limit, which hid the head that made
+it. From 0x7410 the layers that remember were so weak that the answers repeated
+one or two tokens. The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
 without flash attention and over an F16 cache with it, and @APERIODIC over the
 F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
-over the F16 cache, which is what its golden records. The seeds are 0x7411, 0x7510
-and 0x7612.
+over the F16 cache, which is what its golden records.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -65,7 +66,7 @@ import numpy as np
 import gguf
 
 ARCH = "metis16"
-SEED = {"": 0x7411, "--wide": 0x7510, "--q8": 0x7612}
+SEED = {"": 0x7420, "--wide": 0x7520, "--q8": 0x7620}
 
 N_VOCAB = 48
 N_HEAD = 4
@@ -216,7 +217,7 @@ def main(out_path: str, flag: str) -> None:
         if attn:
             n_qkv = head_dim * (N_HEAD + 2 * N_KV)
             matrix(p + "attn_qkv.weight", rnd(n_qkv, d))
-            matrix(p + "attn_output.weight", rnd(d, N_HEAD * head_dim, scale=0.08))
+            matrix(p + "attn_output.weight", rnd(d, N_HEAD * head_dim, scale=0.2))
             w.add_tensor(p + "attn_pass_lora_down.weight", rnd(LORA_RANK, d))
             w.add_tensor(p + "attn_pass_lora_up.weight", rnd(n_qkv, LORA_RANK, scale=0.5))
             gates = np.array([0.7, -0.5, 0.3], dtype=np.float32)[:n_pass]
@@ -230,7 +231,7 @@ def main(out_path: str, flag: str) -> None:
             w.add_tensor(p + "ssm_a", a.astype(np.float32))
             w.add_tensor(p + "ssm_d", around(N_SSM_HEAD).reshape(N_SSM_HEAD, 1))
             w.add_tensor(p + "ssm_norm.weight", around(d_inner).reshape(n_group, d_inner // n_group))
-            matrix(p + "ssm_out.weight", rnd(d, d_inner, scale=0.06))
+            matrix(p + "ssm_out.weight", rnd(d, d_inner, scale=0.15))
 
         matrix(p + "ffn_latent_down.weight", rnd(n_latent, d, scale=0.18))
         matrix(p + "ffn_latent_up.weight", rnd(d, n_latent, scale=0.12))
