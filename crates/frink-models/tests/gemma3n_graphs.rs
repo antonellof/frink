@@ -36,7 +36,7 @@ fn load(kv: KvDtype) -> Gemma4Engine {
     let mut engine = load_gemma4_engine(&file).expect("fixture loads");
     engine.kv_dtype = kv;
     engine.flash_attn = match kv {
-        KvDtype::F32 => FlashAttn::Off,
+        KvDtype::F32 => common::golden_flash_attn(),
         _ => FlashAttn::Auto,
     };
     engine

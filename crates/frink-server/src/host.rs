@@ -16,8 +16,8 @@ fn architectures() -> Vec<String> {
         .chain(mla)
         .chain(frink_models::INKLING2_ARCHES.iter().copied())
         .chain(frink_models::mla_dsa::SERVED.iter().map(|s| s.family.arch))
+        .chain(frink_models::GEMMA4_ARCHES.iter().copied())
         .chain([
-            "gemma4",
             frink_models::DEEPSEEK4_ARCH,
             frink_models::DEEPSEEK41_ARCH,
             frink_models::NEMOCHONK_ARCH,

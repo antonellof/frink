@@ -115,6 +115,7 @@ fn fixture() -> Gemma4Engine {
                 per_layer_proj: Some(r.f32m(HIDDEN, hp.embd_per_layer)),
                 per_layer_post_norm: Some(r.norm(HIDDEN)),
                 out_scale: Some(0.6 + 0.05 * il as f32),
+                streams: None,
             }
         })
         .collect();
@@ -135,6 +136,7 @@ fn fixture() -> Gemma4Engine {
                 .map(|i| if i % 2 == 0 { 1.0 } else { 3.0 })
                 .collect(),
         ),
+        streams: None,
     };
     Gemma4Engine {
         weights,
