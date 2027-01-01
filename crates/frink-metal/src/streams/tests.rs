@@ -186,7 +186,7 @@ fn a_mix_is_the_fused_kernels() {
     let (mixes, whole) = (noise(n * MIX, 3, 4.0), noise(MIX, 4, 2.0));
     let (scale, eps) = ([0.5, 1.5, 1.9], 1e-3);
     let comb = |v: &[f32]| -> Vec<f32> {
-        let tokens = v.chunks_exact(MIX);
+        let tokens = v.as_chunks::<MIX>().0.iter();
         tokens.flat_map(|t| t[2 * STREAMS..].to_vec()).collect()
     };
     for iters in [1, 2, 4] {
@@ -198,7 +198,7 @@ fn a_mix_is_the_fused_kernels() {
             &[f(scale[2]), f(eps), u(iters)],
         );
         let (given, base) = (comb(&mixes), comb(&whole));
-        let bound = given.chunks_exact(16).flat_map(|t| {
+        let bound = given.as_chunks::<16>().0.iter().flat_map(|t| {
             let x = (0..16).map(|i| sum(&[mul(v(t[i]), v(scale[2])), v(base[i])]));
             mixed(&x.collect::<Vec<V>>(), iters, eps)
         });
@@ -260,7 +260,7 @@ fn streams_are_reduced_and_written_in_upstreams_steps() {
         };
         let mixed: Vec<f32> = (0..x.len()).map(mix).collect();
         // Without a mix a token has the first two gates of each stream.
-        let bare: Vec<f32> = (g.chunks_exact(MIX))
+        let bare: Vec<f32> = (g.as_chunks::<MIX>().0.iter())
             .flat_map(|t| t[..2 * hc].to_vec())
             .collect();
         let mut got = Vec::new();

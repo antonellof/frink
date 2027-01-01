@@ -172,7 +172,7 @@ pub fn bits_from<E: Engine>(
 pub fn assert_growing_keeps_the_rows<E: Engine>(engine: &E, roomy: impl Fn(usize) -> E::State) {
     const TOKENS: usize = 600;
     let stream = aperiodic_prompt_of(4 * TOKENS);
-    for (p, prompt) in stream.chunks_exact(TOKENS).enumerate() {
+    for (p, prompt) in stream.as_chunks::<TOKENS>().0.iter().enumerate() {
         for rows in [5, 8, 40] {
             let of = |state| bits_from(engine, state, prompt, &cut(prompt, rows), 4);
             let (grown, whole) = (of(engine.new_state()), of(roomy(TOKENS + 4)));
