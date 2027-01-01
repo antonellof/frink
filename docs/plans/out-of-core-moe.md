@@ -450,8 +450,8 @@ each row a token names is one positional read by the store's own reader.
 experts through this store too, and `qwen4exp`
 ([`qwen4exp.md`](qwen4exp.md)) on a third, its n-gram table read as
 `deepseek41`'s is, and `glm5-next` ([`glm5-next.md`](glm5-next.md)) on a
-fourth, and `zaya1`, whose gate and up are one tensor read as two halves, on
-a fifth. Mistral 5 Nano and DeepSeek-V4-Flash have streamed from their real
+fourth, and `zaya1` and `metis16`, whose gate and up are one tensor read as
+two halves, on a fifth and a sixth. Mistral 5 Nano and DeepSeek-V4-Flash have streamed from their real
 files; no real checkpoint of the others has been run, and `FRINK_EXPERT_GATE_AHEAD=1` is
 refused on all of them. Build and verify
 everything on MoEs that load from real files (OLMoE Q4_0, Qwen1.5-MoE)

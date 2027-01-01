@@ -241,93 +241,7 @@ pub(crate) async fn run(
         model: mut loaded,
         sampling,
     } = model::load()?;
-    match &loaded {
-        model::LoadedModel::Gguf(g) => tracing::info!(
-            "loaded GGUF model '{}' (synthetic={}, tokenizer={})",
-            g.decoder.config.name,
-            g.is_synthetic,
-            g.tokenizer.kind()
-        ),
-        model::LoadedModel::Kimi(k) => tracing::info!(
-            "loaded Kimi K3 checkpoint (tokenizer={} base tokens)",
-            k.tokenizer.vocab_size()
-        ),
-        model::LoadedModel::Mla(m) => tracing::info!(
-            "loaded MLA GGUF '{}' (tokenizer={})",
-            m.name,
-            m.tokenizer.kind()
-        ),
-        model::LoadedModel::Gemma4(m) => tracing::info!(
-            "loaded {} GGUF '{}' (tokenizer={})",
-            m.engine.hp.family(),
-            m.name,
-            m.tokenizer.kind()
-        ),
-        model::LoadedModel::MlaDsa(g) => tracing::info!(
-            "loaded {} GGUF '{}' (tokenizer={})",
-            g.engine.hp.name,
-            g.name,
-            g.tokenizer.kind()
-        ),
-        model::LoadedModel::Inkling2(m) => tracing::info!(
-            "loaded Inkling 2 GGUF '{}' (tokenizer={})",
-            m.name,
-            m.tokenizer.kind()
-        ),
-        model::LoadedModel::Deepseek4(m) => tracing::info!(
-            "loaded DeepSeek-V4 GGUF '{}' (tokenizer={}, experts {})",
-            m.name,
-            m.tokenizer.kind(),
-            if m.engine.expert_store().is_some() {
-                "streamed"
-            } else {
-                "resident"
-            }
-        ),
-        model::LoadedModel::Zaya1(m) => tracing::info!(
-            "loaded ZAYA1 GGUF '{}' (tokenizer={}, experts {})",
-            m.name,
-            m.tokenizer.kind(),
-            if m.engine.expert_store().is_some() {
-                "streamed"
-            } else {
-                "resident"
-            }
-        ),
-        model::LoadedModel::Nemochonk(m) => tracing::info!(
-            "loaded NemoChonk GGUF '{}' (tokenizer={}, experts {})",
-            m.name,
-            m.tokenizer.kind(),
-            if m.engine.expert_store().is_some() {
-                "streamed"
-            } else {
-                "resident"
-            }
-        ),
-        model::LoadedModel::Qwen4exp(m) => tracing::info!(
-            "loaded Qwen4 GGUF '{}' (tokenizer={}, experts {})",
-            m.name,
-            m.tokenizer.kind(),
-            if m.engine.expert_store().is_some() {
-                "streamed"
-            } else {
-                "resident"
-            }
-        ),
-        model::LoadedModel::Glm5Next(m) => tracing::info!(
-            "loaded GLM-5.3-Flash GGUF '{}' (tokenizer={}, experts {})",
-            m.name,
-            m.tokenizer.kind(),
-            if m.engine.expert_store().is_some() {
-                "streamed"
-            } else {
-                "resident"
-            }
-        ),
-        // `model::load_encoder_checkpoint` has already logged the
-        // dimensions, the pooling rule and which endpoint serves it.
-        model::LoadedModel::Encoder(_) => {}
-    }
+    loaded_line::log(&loaded);
     // Opt-in VRAM budget for GPU-resident MoE experts. When unset but
     // Metal is active, default to a large budget so routed experts that
     // have Metal-capable quants run via `run_expert_placed` (Metal
@@ -402,6 +316,11 @@ pub(crate) async fn run(
                  engine, which runs whole on Metal (-ngl all) or whole on the CPU (-ngl 0, #1212) \
                  and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
                  experts' host memory on the CPU."
+            ),
+            model::LoadedModel::Metis16(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the Metis 1.6 \
+                 engine, which runs on the host CPU only (#1212). Unset it; \
+                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
             ),
             model::LoadedModel::Nemochonk(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \
@@ -540,6 +459,7 @@ pub(crate) async fn run(
                 | model::LoadedModel::Deepseek4(_)
                 | model::LoadedModel::Nemochonk(_)
                 | model::LoadedModel::Zaya1(_)
+                | model::LoadedModel::Metis16(_)
                 | model::LoadedModel::Qwen4exp(_)
                 | model::LoadedModel::Glm5Next(_)
                 | model::LoadedModel::Encoder(_) => {

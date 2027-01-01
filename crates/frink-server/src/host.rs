@@ -22,6 +22,7 @@ fn architectures() -> Vec<String> {
             frink_models::DEEPSEEK41_ARCH,
             frink_models::NEMOCHONK_ARCH,
             frink_models::ZAYA1_ARCH,
+            frink_models::METIS16_ARCH,
             frink_models::QWEN4EXP_ARCH,
             frink_models::GLM5_NEXT_ARCH,
         ])
@@ -97,6 +98,7 @@ mod tests {
             "deepseek41",
             "nemochonk",
             "zaya1",
+            "metis16",
             "qwen4exp",
             "glm5-next",
         ] {

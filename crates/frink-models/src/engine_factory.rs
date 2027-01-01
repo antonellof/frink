@@ -18,6 +18,7 @@ use crate::models::deepseek4::{
 };
 use crate::models::glm5_next::{Glm5NextEngine, GLM5_NEXT_ARCH};
 use crate::models::inkling2::Inkling2Engine;
+use crate::models::metis16::{Metis16Engine, METIS16_ARCH};
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
 use crate::models::t5::{self, T5Engine};
@@ -64,6 +65,9 @@ pub enum SelectedEngineKind {
     /// ZAYA1 (`zaya1`): convolved queries and keys, a value from the token
     /// before, a router that may skip its expert; host only.
     Zaya1,
+    /// `metis16`: its layers run several passes, with a memory of the
+    /// token's way through them; host only.
+    Metis16,
     /// Qwen4 (`qwen4exp`): Qwen3.5's layers under gated residual
     /// streams, block-sparse attention and an n-gram table; host or Metal.
     Qwen4exp,
@@ -98,6 +102,7 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
             Ok(SelectedEngineKind::Nemochonk)
         }
         ArchPath::DedicatedOnly { .. } if arch == ZAYA1_ARCH => Ok(SelectedEngineKind::Zaya1),
+        ArchPath::DedicatedOnly { .. } if arch == METIS16_ARCH => Ok(SelectedEngineKind::Metis16),
         ArchPath::DedicatedOnly { .. } if arch == QWEN4EXP_ARCH => Ok(SelectedEngineKind::Qwen4exp),
         ArchPath::DedicatedOnly { .. } if arch == GLM5_NEXT_ARCH => {
             Ok(SelectedEngineKind::Glm5Next)
@@ -152,6 +157,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_zaya1_engine_from_path / ServedEngine::Zaya1 — not generic Decoder",
         )),
+        SelectedEngineKind::Metis16 => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_metis16_engine_from_path / ServedEngine::Metis16 — not generic Decoder",
+        )),
         SelectedEngineKind::Qwen4exp => Err(EngineSelectError::DedicatedUnavailable(
             arch.to_string(),
             "use load_qwen4exp_engine_from_path / ServedEngine::Qwen4exp — not generic Decoder",
@@ -192,6 +201,7 @@ pub enum ServedEngine {
     Deepseek4(Box<Deepseek4Engine>),
     Nemochonk(Box<NemochonkEngine>),
     Zaya1(Box<Zaya1Engine>),
+    Metis16(Box<Metis16Engine>),
     T5(Box<T5Engine>),
     Qwen4exp(Box<Qwen4expEngine>),
     Glm5Next(Box<Glm5NextEngine>),
@@ -209,6 +219,7 @@ impl ServedEngine {
             Self::Deepseek4(e) => Engine::vocab_size(e.as_ref()),
             Self::Nemochonk(e) => Engine::vocab_size(e.as_ref()),
             Self::Zaya1(e) => Engine::vocab_size(e.as_ref()),
+            Self::Metis16(e) => Engine::vocab_size(e.as_ref()),
             Self::T5(e) => Engine::vocab_size(e.as_ref()),
             Self::Qwen4exp(e) => Engine::vocab_size(e.as_ref()),
             Self::Glm5Next(e) => Engine::vocab_size(e.as_ref()),
@@ -238,6 +249,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not MLA",
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not MLA",
                     SelectedEngineKind::Zaya1 => "zaya1 dedicated, not MLA",
+                    SelectedEngineKind::Metis16 => "metis16 dedicated, not MLA",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not MLA",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not MLA",
                     SelectedEngineKind::MlaDsa => "the latent attention engine, not plain MLA",
@@ -297,7 +309,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH].contains(&arch)
+    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, METIS16_ARCH].contains(&arch)
 }
 
 /// The issue of an architecture whose engine runs on the CPU and on Metal
@@ -364,6 +376,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not Gemma4",
                     SelectedEngineKind::Nemochonk => "nemochonk dedicated, not Gemma4",
                     SelectedEngineKind::Zaya1 => "zaya1 dedicated, not Gemma4",
+                    SelectedEngineKind::Metis16 => "metis16 dedicated, not Gemma4",
                     SelectedEngineKind::Qwen4exp => "qwen4exp dedicated, not Gemma4",
                     SelectedEngineKind::Glm5Next => "glm5-next dedicated, not Gemma4",
                     SelectedEngineKind::MlaDsa => "the latent attention engine, not Gemma4",
@@ -466,6 +479,22 @@ pub fn load_zaya1_engine_from_path(
     engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
         .map_err(|e| LoadError::UnsupportedFeature(ZAYA1_ARCH.to_string(), e))?;
     Ok(ServedEngine::Zaya1(Box::new(engine)))
+}
+
+/// Open a `metis16` GGUF and build [`ServedEngine::Metis16`], its routed
+/// experts streamed through a store of `expert_cache_bytes` when given.
+pub fn load_metis16_engine_from_path(
+    path: &std::path::Path,
+    expert_cache_bytes: Option<u64>,
+) -> Result<ServedEngine, LoadError> {
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let mut engine = crate::models::metis16::load_metis16_engine(&file, expert_cache_bytes)?;
+    engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype("metis16", types))
+        .map_err(|e| LoadError::UnsupportedFeature(METIS16_ARCH.to_string(), e))?;
+    engine.flash_attn = crate::host_flash_attn_from_env(crate::BudgetBackend::Cpu)
+        .map_err(|e| LoadError::UnsupportedFeature(METIS16_ARCH.to_string(), e))?;
+    Ok(ServedEngine::Metis16(Box::new(engine)))
 }
 
 /// Open a `t5` GGUF and build [`ServedEngine::T5`].
