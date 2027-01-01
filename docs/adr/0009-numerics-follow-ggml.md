@@ -300,22 +300,26 @@ frink uses.
   of 32 or more in the f32 and f16 matvecs, and the lookup of Hy4 Flash and
   DeepSeek-V4.1, one kernel for several of ggml's (#1245).
 - On Metal a batch of fewer than 20 queries attends as ggml-metal's vector
-  kernel does (`crates/frink-metal/src/attn/fa_batch.rs`, #1239), for heads 32,
-  64, 96, 128, 256 or 512 wide: 32 threadgroups share out a query's keys, and a
-  second kernel adds up what they have. The order of the sums goes by how many
-  keys a simdgroup scores at once, which from 1024 cells on is ggml-metal's
-  table of measurements for the GPU family, the cache's type, the head's width
-  and the batch (`tools/oracle/fa_vec_table.py` copies it from the pin). The
-  cells are the positions in use in steps of 256, as libllama's view of its
-  cache has them, so the table counts from position 769; they are numbered by
-  position, so that a store which dropped its oldest rows adds up in the same
-  order. 406 attentions over every width, both sides of every step of the table,
-  three cache types, a softcap, sinks and a window have ggml-metal's bits on the
-  GPU family they were recorded on (`tools/oracle/fa_vec_bits.sh`); on any other
-  the test holds every order to the host's answer within a bound. Two
-  differences stay: a token by itself, and a batch in which each query has keys
-  of its own, which ggml-metal takes through the same kernel and Frink through
-  its older ones.
+  kernel does (`crates/frink-metal/src/attn/fa_batch.rs`, #1239), for heads
+  32, 64, 96, 128, 256 or 512 wide: 32 threadgroups share out a query's keys,
+  and a second kernel adds up what they have. The order of the sums goes by
+  how many keys a simdgroup scores at once, which from 1024 cells on is
+  ggml-metal's table of measurements for the GPU family, the cache's type, the
+  head's width and the batch (`tools/oracle/fa_vec_table.py` copies it from
+  the pin). The cells are the positions in use in steps of 256, as libllama's
+  view of its cache has them, so the table counts from position 769; they are
+  numbered by position, so that a store which dropped its oldest rows adds up
+  in the same order. In libllama the cell of a single sequence is its position
+  too, also for a key that has left the window, until a windowed cache is
+  full: it has the window and `n_ubatch` cells, in steps of 256, and uses them
+  again in a ring from there on, which Frink does not follow. 406 attentions
+  over every width, both sides of every step of the table, three cache types,
+  a softcap, sinks and a window have ggml-metal's bits on the GPU family they
+  were recorded on (`tools/oracle/fa_vec_bits.sh`); on every GPU another test
+  holds each order to the host's answer within a bound. Two more differences
+  stay: a token by itself, and a batch in which each query has keys of its
+  own, which ggml-metal takes through the same kernel and Frink through its
+  older ones.
 - A test holds such a kernel to the bit on every GPU only where all of its
   steps go through `rounded` and `added`. What upstream leaves to fast math is
   held within a bound everywhere, and to the bit where ggml-metal multiplies
