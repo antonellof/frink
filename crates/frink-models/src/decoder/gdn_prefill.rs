@@ -17,10 +17,15 @@ use super::fused_view::FusedAttnCaps;
 use super::{Decoder, LayerWeights};
 use crate::fused_layer::LayerFfnParts;
 use crate::layer_shapes::AttnShape;
+use crate::shortconv::ShortConv;
+use crate::ssm_block::SsmBlock;
 use frink_core::KvCache;
+use frink_metal::gdn_prefill::{RunOptions, RunResidual};
 use frink_metal::gdn_prefill_attn::{PrefillAttnBlock, PrefillAttnLayer};
 use frink_metal::prefill_run::PrefillRunLayer;
+use frink_metal::residual::ResidualScales;
 use frink_metal::routed_log::RoutedLog;
+use frink_metal::ssm_prefill::{PrefillBeside, PrefillConvState};
 
 /// An attention layer a device run serves whole, before its kernels
 /// are chosen ([`Decoder::resident_attn_parts`]).
@@ -39,6 +44,8 @@ pub(super) struct ResidentAttnParts<'a> {
     pub(super) layer_rope: Option<frink_metal::attn::LayerRope<'a>>,
     pub(super) o: &'a frink_core::WeightMatrix,
     pub(super) fold_branch: Option<frink_metal::hadamard::FoldPlan<'a>>,
+    /// Only for a run that takes the model whole, as the sinks.
+    pub(super) window: Option<usize>,
     pub(super) ffn: LayerFfnParts<'a>,
 }
 
@@ -59,10 +66,17 @@ pub(super) enum Planned<'a> {
         Box<LayerFfnParts<'a>>,
     ),
     Attn(Box<PrefillAttnLayer<'a>>),
-    /// An attention layer and its parallel Mamba-2 block.
-    Parallel(Box<PrefillAttnLayer<'a>>, &'a crate::mamba2::Mamba2),
+    /// An attention layer and the block beside it.
+    Parallel(Box<PrefillAttnLayer<'a>>, ParallelBlock<'a>),
     /// A Mamba or short-conv layer (`decoder::ssm_prefill`).
     Ssm(Box<super::ssm_prefill::SsmPlan<'a>>),
+}
+
+/// What runs beside a planned attention layer.
+pub(super) enum ParallelBlock<'a> {
+    Mamba2(&'a crate::mamba2::Mamba2),
+    /// With its weights in the join (`crate::beside_attention`).
+    ShortConv(&'a crate::shortconv::ShortConv, &'a std::sync::Arc<[f32]>),
 }
 
 impl Decoder {
@@ -181,20 +195,6 @@ impl Decoder {
         Some(end)
     }
 
-    /// Below its device crossover the host body is the faster one: the
-    /// chunked recurrence's for a gated delta-net model (the floor
-    /// `delta_chunk_rows` sends rows to the device at, below which the
-    /// host steps them one at a time), and the device scan's for the
-    /// Mamba and conv models.
-    fn prefill_rows_take_device(&self, rows: usize) -> bool {
-        let min = if self.has_gdn_layers() {
-            frink_core::gdn_chunk::DEVICE_ROWS
-        } else {
-            frink_core::mamba2::DEVICE_SCAN_MIN_ROWS
-        };
-        rows >= min && frink_core::weight_matrix::metal_dense_enabled()
-    }
-
     /// Attention layer `l` whole on the device, with its KV head count,
     /// or `None` and it is the host body's. Asked BEFORE any cache is
     /// touched; the mirror's own fit is
@@ -221,6 +221,11 @@ impl Decoder {
                 layer_rope: p.layer_rope,
                 o_proj: p.o.mul_mm_sg_launch()?,
                 fold_branch: p.fold_branch,
+                value_anchor: match &self.layer_for(l).attn.value_anchor {
+                    None => None,
+                    Some(a) => Some(a.metal(crate::metal_launch::gemm)?),
+                },
+                window: p.window,
             },
             ffn: p.ffn.prefill_launches()?,
         };
@@ -262,6 +267,8 @@ impl Decoder {
         let prefill = kind == RunKind::Prefill;
         let caps = FusedAttnCaps {
             attention_scale: prefill,
+            value_anchor: prefill,
+            sinks: prefill,
             ..FusedAttnCaps::METAL_PREFILL_RUN
         };
         let beside = layer.attn.ssm.is_some();
@@ -282,10 +289,15 @@ impl Decoder {
         } else {
             self.fused_attn_layer_ok(layer, caps)
         };
+        let whole = prefill && self.runs_whole();
+        let shape_ok = match whole {
+            true => self.attention_widths_ok(layer),
+            false => self.device_attention_shape_ok(l, layer),
+        };
         if !model_ok
             || !layer_ok
             || !tail_ok
-            || !self.device_attention_shape_ok(l, layer)
+            || !shape_ok
             || cache.types() != frink_core::kv_store::KvDtype::F16.into()
             || cache.rows() != start_pos
             || cache.positions() != start_pos
@@ -336,6 +348,7 @@ impl Decoder {
             layer_rope: self.metal_layer_rope(l),
             o,
             fold_branch,
+            window: self.config.layer_spec(l).sliding_window,
             ffn: self.run_ffn_parts(l, layer)?,
         })
     }
@@ -356,6 +369,10 @@ impl Decoder {
         last_logits: Option<&mut Option<Vec<f32>>>,
     ) -> Option<usize> {
         if !self.prefill_rows_take_device(rows) || !self.has_run_layers() {
+            return None;
+        }
+        let whole = self.runs_whole();
+        if whole && (start != 0 || head.is_some()) {
             return None;
         }
         let eps = self.config.rms_norm_eps;
@@ -388,12 +405,18 @@ impl Decoder {
                     break;
                 }
                 let layer = self.layer_for(end);
-                plan.push(match layer.attn.ssm.as_ref() {
-                    None => Planned::Attn(Box::new(a)),
-                    Some(crate::ssm_block::SsmBlock::Mamba2(m)) => {
-                        Planned::Parallel(Box::new(a), m)
+                let beside = match (layer.attn.ssm.as_ref(), &layer.attn.local_mix) {
+                    (None, _) => None,
+                    (Some(SsmBlock::Mamba2(m)), None) => Some(ParallelBlock::Mamba2(m)),
+                    (Some(SsmBlock::ShortConv(c)), Some(mix)) => {
+                        Some(ParallelBlock::ShortConv(c, mix))
                     }
-                    Some(_) => break,
+                    (Some(_), _) => break,
+                };
+                let a = Box::new(a);
+                plan.push(match beside {
+                    None => Planned::Attn(a),
+                    Some(block) => Planned::Parallel(a, block),
                 });
             } else {
                 break;
@@ -401,6 +424,17 @@ impl Decoder {
             end += 1;
         }
         if plan.is_empty() && head.is_none() {
+            return None;
+        }
+        // The output head rides in the run only when the run ends the
+        // stack: anything after it would change the last row.
+        let ends = end == self.config.n_layers;
+        let output = match &last_logits {
+            Some(_) if ends => self.metal_prefill_output_head(),
+            _ => None,
+        };
+        // Whole means to the logits, if the caller wants them.
+        if whole && !(ends && output.is_some() == last_logits.is_some()) {
             return None;
         }
         // Each conv layer's window in, and its new rows out, owned here
@@ -425,12 +459,24 @@ impl Decoder {
                     )
                 }
                 Planned::Attn(a) => PrefillRunLayer::Attn(*a, cache.metal_attn.as_mut()?),
-                Planned::Parallel(a, m) => {
+                Planned::Parallel(a, ParallelBlock::ShortConv(c, mix)) => {
+                    let window = io.next()?;
+                    let state = cache.recurrent.get_or_insert_with(|| c.zero_state());
+                    let bx_out = Box::new(|bx: &[f32]| ShortConv::take_rows(state, bx));
+                    let beside = PrefillBeside::ShortConv(
+                        super::ssm_prefill::prefill_conv_block(c)?,
+                        mix,
+                        PrefillConvState { window, bx_out },
+                    );
+                    PrefillRunLayer::Parallel(*a, beside, cache.metal_attn.as_mut()?)
+                }
+                Planned::Parallel(a, ParallelBlock::Mamba2(m)) => {
                     let state = cache.recurrent.get_or_insert_with(|| m.zero_state());
                     // SAFETY: as `ssm_prefill_layer`'s: this cache's own
                     // page-aligned state, borrowed `&mut` for the call.
                     let block = unsafe { self.prefill_mamba2_block(m, state) }?;
-                    PrefillRunLayer::Parallel(*a, Box::new(block), cache.metal_attn.as_mut()?)
+                    let beside = PrefillBeside::Mamba2(Box::new(block));
+                    PrefillRunLayer::Parallel(*a, beside, cache.metal_attn.as_mut()?)
                 }
                 Planned::Ssm(s) => self.ssm_prefill_layer(*s, cache, &mut io)?,
             });
@@ -441,11 +487,11 @@ impl Decoder {
                 entry.report(slot);
             }
         }
-        // The output head rides in the run only when the run ends the
-        // stack: anything after it would change the last row.
-        let output = match &last_logits {
-            Some(_) if end == self.config.n_layers => self.metal_prefill_output_head(),
-            _ => None,
+        let scales: Vec<_> = (start..end).map(|l| self.metal_residual(l)).collect();
+        // The tail in front of the layers has only what every layer has.
+        let residual = match head {
+            Some(_) => RunResidual::Every(ResidualScales::branches(self.config.residual_scale)),
+            None => RunResidual::Each(&scales),
         };
         // SAFETY: each state is page-aligned (`AlignedF32`) and lives in
         // its own cache element, borrowed mutably through `kv_caches`
@@ -458,9 +504,7 @@ impl Decoder {
                 start_pos,
                 head,
                 &mut entries,
-                frink_metal::gdn_prefill::RunOptions {
-                    residual_scale: self.config.residual_scale,
-                },
+                RunOptions { residual },
                 output.as_ref().map(|(o, _)| o),
             )
         }
@@ -510,7 +554,7 @@ impl Decoder {
     }
 
     /// Whether any layer is a gated delta-net.
-    fn has_gdn_layers(&self) -> bool {
+    pub(super) fn has_gdn_layers(&self) -> bool {
         (0..self.config.n_layers)
             .any(|l| matches!(self.config.layer_shape(l).attention, AttnShape::Gdn))
     }
@@ -825,9 +869,12 @@ mod tests {
                 layer_rope: Some(LayerRope {
                     theta,
                     freq_factors: None,
+                    attn_factor: None,
                 }),
                 o_proj: launch(&wo),
                 fold_branch: fold_o.metal_plan(q_width),
+                value_anchor: None,
+                window: None,
             },
             ffn: ffn.prefill_launches().expect("Q8_0 has a GEMM"),
         };
@@ -941,6 +988,7 @@ mod tests {
             layer_rope: Some(LayerRope {
                 theta,
                 freq_factors: None,
+                attn_factor: None,
             }),
             o_proj: &o,
             fold_branch: Some(&fo),

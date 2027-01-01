@@ -15,12 +15,15 @@ use frink_core::WeightMatrix;
 use frink_metal::gpu::MulMmSgLaunch;
 use frink_metal::prefill_run::PrefillRunLayer;
 use frink_metal::ssm_decode::{Mamba1Mixer, Mamba1Weights, Mamba2Mixer, Mamba2Weights};
-use frink_metal::ssm_prefill::{PrefillConvLayer, PrefillConvState, PrefillMambaLayer};
+use frink_metal::ssm_prefill::{
+    PrefillConvBlock, PrefillConvLayer, PrefillConvState, PrefillMambaLayer,
+};
 
-use super::gdn_prefill::Planned;
+use super::gdn_prefill::{ParallelBlock, Planned};
 use super::Decoder;
 use crate::fused_layer::LayerFfnParts;
 use crate::layer_shapes::AttnShape;
+use crate::shortconv::ShortConv;
 use crate::ssm_block::SsmBlock;
 
 /// One Mamba or conv layer as planned.
@@ -32,7 +35,7 @@ pub(super) struct SsmPlan<'a> {
 
 #[derive(Clone, Copy)]
 enum SsmPlanBlock<'a> {
-    Conv(&'a crate::shortconv::ShortConv),
+    Conv(&'a ShortConv),
     Mamba1(&'a crate::mamba1::Mamba1),
     Mamba2(&'a crate::mamba2::Mamba2),
 }
@@ -49,6 +52,17 @@ fn gemm(m: &WeightMatrix) -> Option<MulMmSgLaunch<'_>> {
         return None;
     }
     base.mul_mm_sg_launch()
+}
+
+/// The short convolution with GEMMs, in an attention layer's place or
+/// beside one.
+pub(super) fn prefill_conv_block(c: &ShortConv) -> Option<PrefillConvBlock<'_>> {
+    Some(PrefillConvBlock {
+        in_proj: gemm(&c.in_proj)?,
+        taps: &c.conv,
+        l_cache: c.l_cache,
+        out_proj: gemm(&c.out_proj)?,
+    })
 }
 
 impl Decoder {
@@ -139,6 +153,11 @@ impl Decoder {
                         });
                     Some(window)
                 }
+                // The state beside an attention layer's rows is the window.
+                Planned::Parallel(_, ParallelBlock::ShortConv(c, _)) => {
+                    let state = cache.recurrent.as_ref();
+                    Some(state.map_or_else(|| c.zero_state().conv.to_vec(), |s| s.conv.to_vec()))
+                }
                 _ => None,
             })
             .collect()
@@ -178,10 +197,7 @@ impl Decoder {
                     PrefillConvLayer {
                         attn_norm: s.attn_norm,
                         eps,
-                        in_proj: gemm(&c.in_proj)?,
-                        taps: &c.conv,
-                        l_cache: c.l_cache,
-                        out_proj: gemm(&c.out_proj)?,
+                        block: prefill_conv_block(c)?,
                         ffn,
                     },
                     PrefillConvState { window, bx_out },

@@ -1,5 +1,6 @@
 //! A recurrent model's decode token as ONE Metal submission: LFM2's
-//! short-convolution hybrids and the pure Mamba-1 models.
+//! short-convolution hybrids, the Mamba models, and those with a block
+//! beside attention (Falcon-H1, Quark).
 //!
 //! LFM2 alternates conv layers and GQA layers around one residual
 //! topology (`crate::shortconv`, `lfm2.cpp:192-208`); Mamba and
@@ -19,7 +20,10 @@
 //! last `l_cache - 1` rows are copied into the device windows before the
 //! launch and the row the stack appends is pushed back after it. A
 //! Mamba layer's `RecurrentState` is page-aligned host memory the
-//! kernels advance in place (`frink_metal::ssm_decode`). The attention
+//! kernels advance in place (`frink_metal::ssm_decode`). A convolution
+//! beside attention keeps its history in a `RecurrentState` too, and that
+//! goes through a device window as a conv layer's does: a token that fails
+//! leaves it, and the rows, as they were. The attention
 //! layers' K/V rows are downloaded after the launch
 //! (`catch_up_host_kv_from_metal`), so the device KV is a mirror the next
 //! token can trust when its length agrees with the host's and rebuilds
@@ -29,13 +33,15 @@
 
 use frink_core::cache::KvCache;
 use frink_metal::attn::{
-    AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers, ShortConvMixer, TokenMixer,
+    AttnMixer, Beside, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers, ShortConvMixer,
+    TokenMixer,
 };
+use frink_metal::glu::GluMetal;
 use frink_metal::shortconv::ConvWindows;
 use frink_metal::ssm_decode::{Mamba1Mixer, Mamba1Weights, Mamba2Mixer, Mamba2Weights};
-use frink_moe::GluAct;
 
 use super::lm_head::FoldedLmHead;
+use super::whole_run::run_act;
 use super::{Decoder, ExpertBacking, LayerWeights};
 use crate::layer_shapes::AttnShape;
 use crate::mamba1::DtBcNorm;
@@ -62,16 +68,19 @@ enum LayerKind {
     Mamba1,
     /// A Mamba-2 block where attention would be.
     Mamba2,
-    /// GQA with this KV slot AND a Mamba-2 block beside it
-    /// (`crate::mamba2::parallel_with_attention`).
+    /// GQA with this KV slot and a Mamba-2 block beside it
+    /// (`crate::beside_attention`).
     Parallel(usize),
+    /// GQA with this KV slot and a short convolution with this window
+    /// beside it.
+    ParallelConv(usize, usize),
 }
 
 impl LayerKind {
     /// The KV slot, on a layer that attends.
     fn slot(self) -> Option<usize> {
         match self {
-            LayerKind::Attn(s) | LayerKind::Parallel(s) => Some(s),
+            LayerKind::Attn(s) | LayerKind::Parallel(s) | LayerKind::ParallelConv(s, _) => Some(s),
             _ => None,
         }
     }
@@ -89,11 +98,26 @@ impl LayerKind {
 /// Which layer is which, for a model the stack serves whole.
 struct HybridPlan {
     kinds: Vec<LayerKind>,
-    n_attn: usize,
+    /// Each KV slot's head count.
+    n_kv_heads: Vec<usize>,
     n_conv: usize,
-    n_kv_heads: usize,
     l_cache: usize,
-    gelu: bool,
+    act: GluMetal,
+}
+
+/// A short convolution as the stack takes it, on window `i`.
+fn conv_mixer<'a>(
+    c: &'a crate::shortconv::ShortConv,
+    windows: &'a ConvWindows,
+    i: usize,
+) -> Option<ShortConvMixer<'a>> {
+    Some(ShortConvMixer {
+        in_proj: Decoder::metal_matvec_launch(&c.in_proj)?,
+        taps: &c.conv,
+        out_proj: Decoder::metal_matvec_launch(&c.out_proj)?,
+        windows,
+        window: i,
+    })
 }
 
 /// What the stack handed back.
@@ -147,7 +171,7 @@ impl Decoder {
         if self.config.layer_shape(l).ffn_dim == 0 {
             return Some(None);
         }
-        if !Self::layer_supports_metal_dense_ffn(layer) || layer.attn.post_ffn_norm.is_some() {
+        if !Self::layer_supports_metal_dense_ffn(layer) {
             return None;
         }
         let ExpertBacking::Resident(experts) = &layer.moe.experts else {
@@ -233,34 +257,32 @@ impl Decoder {
     /// [`Self::metal_hybrid_plan`] without the process's Metal switch:
     /// what the model itself decides.
     fn metal_hybrid_plan_when_on(&self) -> Option<HybridPlan> {
-        // Granite's residual multiplier is the stack's own uniform
-        // (`DenseLayerMetal::residual_scale`).
+        // The factors of the residual adds are the stack's own operands
+        // (`DenseLayerMetal::residual`).
         if !Self::metal_can_serve_scaled_layers(&self.config, self.lora_attached())
             || self.gpt_oss.is_some()
         {
             return None;
         }
-        let gelu = self
-            .config
-            .model_ffn_act()
-            .and_then(GluAct::fused_kernel_gelu_flag)?;
+        let act = self.config.model_ffn_act().and_then(run_act)?;
         let mut kinds = Vec::with_capacity(self.layers.len());
-        let (mut n_conv, mut n_attn) = (0usize, 0usize);
-        let mut n_kv_heads = None;
+        let mut n_conv = 0usize;
+        let mut n_kv_heads = Vec::new();
         let mut l_cache = None;
+        // One width for every window of the launch.
+        let mut conv_ok = |conv: &crate::shortconv::ShortConv| {
+            (*l_cache.get_or_insert(conv.l_cache) == conv.l_cache
+                && Self::metal_matvec_launch(&conv.in_proj).is_some()
+                && Self::metal_matvec_launch(&conv.out_proj).is_some())
+            .then_some(())
+        };
         for (l, layer) in self.layers.iter().enumerate() {
             self.hybrid_ffn(l, layer)?;
             layer.attn.norm_weight.rms_weights()?;
             let shape = self.config.layer_shape(l);
             match shape.attention {
                 AttnShape::ShortConv => {
-                    let conv = layer.attn.shortconv.as_ref()?;
-                    if *l_cache.get_or_insert(conv.l_cache) != conv.l_cache
-                        || Self::metal_matvec_launch(&conv.in_proj).is_none()
-                        || Self::metal_matvec_launch(&conv.out_proj).is_none()
-                    {
-                        return None;
-                    }
+                    conv_ok(layer.attn.shortconv.as_ref()?)?;
                     kinds.push(LayerKind::Conv(n_conv));
                     n_conv += 1;
                 }
@@ -285,10 +307,9 @@ impl Decoder {
                     n_heads,
                     n_kv_heads: kv_heads,
                 } => {
-                    // Every attention layer the stack sees has ONE head
-                    // geometry: `n_heads` is a launch argument.
-                    if *n_kv_heads.get_or_insert(kv_heads) != kv_heads
-                        || n_heads != self.config.n_heads
+                    // `n_heads` is a launch argument; the K/V heads are
+                    // the slot's.
+                    if n_heads != self.config.n_heads
                         || !self.fused_attn_layer_ok_beside_ssm(
                             layer,
                             super::fused_view::FusedAttnCaps::METAL_HYBRID_STACK,
@@ -300,15 +321,24 @@ impl Decoder {
                     {
                         return None;
                     }
-                    // `falcon-h1.cpp:156-160`: the block beside attention.
-                    kinds.push(match layer.attn.ssm {
-                        None => LayerKind::Attn(n_attn),
-                        Some(_) => {
-                            self.hybrid_mamba2_ok(layer)?;
-                            LayerKind::Parallel(n_attn)
+                    if let Some(anchor) = &layer.attn.value_anchor {
+                        anchor.metal(Self::metal_matvec_launch)?;
+                    }
+                    let slot = n_kv_heads.len();
+                    kinds.push(match (&layer.attn.ssm, &layer.attn.local_mix) {
+                        (None, _) => LayerKind::Attn(slot),
+                        (Some(SsmBlock::ShortConv(c)), Some(_)) => {
+                            conv_ok(c)?;
+                            n_conv += 1;
+                            LayerKind::ParallelConv(slot, n_conv - 1)
                         }
+                        (Some(_), None) => {
+                            self.hybrid_mamba2_ok(layer)?;
+                            LayerKind::Parallel(slot)
+                        }
+                        _ => return None,
                     });
-                    n_attn += 1;
+                    n_kv_heads.push(kv_heads);
                 }
                 _ => return None,
             }
@@ -319,11 +349,10 @@ impl Decoder {
         }
         Some(HybridPlan {
             kinds,
-            n_attn,
+            n_kv_heads,
             n_conv,
-            n_kv_heads: n_kv_heads.unwrap_or(0),
             l_cache: l_cache.unwrap_or(0),
-            gelu,
+            act,
         })
     }
 
@@ -353,7 +382,7 @@ impl Decoder {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let fits = guard.as_ref().is_some_and(|s| {
-            s.kvs.len() == plan.n_attn
+            s.kvs.len() == plan.n_kv_heads.len()
                 && s.kvs.iter().all(|m| m.capacity() > pos)
                 && match &s.windows {
                     None => plan.n_conv == 0,
@@ -362,9 +391,9 @@ impl Decoder {
         });
         if !fits {
             let cap = (pos + 1).saturating_add(256).max(512);
-            let mut kvs = Vec::with_capacity(plan.n_attn);
-            for _ in 0..plan.n_attn {
-                kvs.push(MetalKvBuffers::with_capacity(plan.n_kv_heads, head_dim, cap).ok()?);
+            let mut kvs = Vec::with_capacity(plan.n_kv_heads.len());
+            for &n_kv in &plan.n_kv_heads {
+                kvs.push(MetalKvBuffers::with_capacity(n_kv, head_dim, cap).ok()?);
             }
             let windows = match plan.n_conv {
                 0 => None,
@@ -416,6 +445,13 @@ impl Decoder {
                 let windows = state.windows.as_mut().expect("a conv layer has windows");
                 windows.history_mut(i).copy_from_slice(&window);
             }
+            if let LayerKind::ParallelConv(_, i) = *kind {
+                let windows = state.windows.as_mut().expect("a conv block has windows");
+                match &cache.recurrent {
+                    Some(rs) => windows.history_mut(i).copy_from_slice(&rs.conv),
+                    None => windows.history_mut(i).fill(0.0),
+                }
+            }
         }
 
         let mut layers = Vec::with_capacity(self.layers.len());
@@ -439,19 +475,27 @@ impl Decoder {
                     )?),
                     rope: self.metal_layer_rope(l),
                     window: self.config.layer_spec(l).sliding_window,
+                    value_anchor: match &layer.attn.value_anchor {
+                        None => None,
+                        Some(a) => Some(a.metal(Self::metal_matvec_launch)?),
+                    },
                 })
             };
+            let windows = state.windows.as_ref();
             let mixer = match *kind {
                 LayerKind::Attn(s) => TokenMixer::Attention(attn(s)?),
                 LayerKind::Conv(i) => {
-                    let conv = layer.attn.shortconv.as_ref()?;
-                    TokenMixer::ShortConv(ShortConvMixer {
-                        in_proj: Self::metal_matvec_launch(&conv.in_proj)?,
-                        taps: &conv.conv,
-                        out_proj: Self::metal_matvec_launch(&conv.out_proj)?,
-                        windows: state.windows.as_ref().expect("a conv layer has windows"),
-                        window: i,
-                    })
+                    TokenMixer::ShortConv(conv_mixer(layer.attn.shortconv.as_ref()?, windows?, i)?)
+                }
+                LayerKind::ParallelConv(s, i) => {
+                    let Some(SsmBlock::ShortConv(c)) = layer.attn.ssm.as_ref() else {
+                        return None;
+                    };
+                    let mix = layer.attn.local_mix.as_ref()?;
+                    TokenMixer::Parallel(
+                        attn(s)?,
+                        Beside::ShortConv(conv_mixer(c, windows?, i)?, mix),
+                    )
                 }
                 LayerKind::Mamba1 => {
                     let Some(SsmBlock::Mamba1(m)) = layer.attn.ssm.as_ref() else {
@@ -506,7 +550,9 @@ impl Decoder {
                     // SAFETY: as the Mamba-1 arm's (`Mamba2::zero_state`).
                     let block = unsafe { Mamba2Mixer::new(w, conv_state, ssm_state) }?;
                     match *kind {
-                        LayerKind::Parallel(s) => TokenMixer::Parallel(attn(s)?, block),
+                        LayerKind::Parallel(s) => {
+                            TokenMixer::Parallel(attn(s)?, Beside::Mamba2(block))
+                        }
                         _ => TokenMixer::Mamba2(block),
                     }
                 }
@@ -518,11 +564,11 @@ impl Decoder {
                 // `lfm3.cpp:178-181` norms the branch on BOTH kinds of
                 // layer; `lfm2.cpp` creates no such tensor.
                 post_attn_norm: layer.attn.post_attn_norm.as_ref(),
-                post_ffn_norm: None,
+                post_ffn_norm: layer.attn.post_ffn_norm.as_ref(),
                 per_layer: None,
                 out_scale: None,
                 streams: None,
-                residual_scale: self.config.residual_scale,
+                residual: self.metal_residual(l),
             });
         }
 
@@ -553,7 +599,7 @@ impl Decoder {
             folded.as_ref().map(FoldedLmHead::launch),
             folded.as_ref().is_some_and(FoldedLmHead::argmax_only),
             None,
-            plan.gelu,
+            plan.act,
             None,
             None,
         );
@@ -572,6 +618,16 @@ impl Decoder {
             match *kind {
                 LayerKind::Attn(s) | LayerKind::Parallel(s) => {
                     Self::catch_up_host_kv_from_metal(&mut state.kvs[s], &mut kv_caches[l])
+                }
+                LayerKind::ParallelConv(s, i) => {
+                    Self::catch_up_host_kv_from_metal(&mut state.kvs[s], &mut kv_caches[l]);
+                    let Some(SsmBlock::ShortConv(c)) = self.layers[l].attn.ssm.as_ref() else {
+                        unreachable!("the plan's kind is the layer's");
+                    };
+                    let windows = state.windows.as_ref().expect("a conv block has windows");
+                    let rs = &mut kv_caches[l].recurrent;
+                    let rs = rs.get_or_insert_with(|| c.zero_state());
+                    crate::shortconv::ShortConv::take_rows(rs, windows.newest(i));
                 }
                 LayerKind::Conv(i) => {
                     let windows = state.windows.as_ref().expect("a conv layer has windows");

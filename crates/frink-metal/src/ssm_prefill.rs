@@ -54,13 +54,38 @@ pub type PrefillMamba2<'a> = Mamba2Mixer<'a, MulMmSgLaunch<'a>>;
 pub struct PrefillConvLayer<'a> {
     pub attn_norm: &'a Arc<[f32]>,
     pub eps: f32,
+    pub block: PrefillConvBlock<'a>,
+    pub ffn: Option<PrefillFfn<'a>>,
+}
+
+/// The convolution alone, from the normed rows: a conv layer's whole branch,
+/// or what Quark has beside its attention.
+pub struct PrefillConvBlock<'a> {
     /// `[3 n_embd, n_embd]`, `[b | c | x]`.
     pub in_proj: MulMmSgLaunch<'a>,
     /// `[n_embd][l_cache]`, tap `l_cache - 1` on the newest input.
     pub taps: &'a Arc<[f32]>,
     pub l_cache: usize,
     pub out_proj: MulMmSgLaunch<'a>,
-    pub ffn: Option<PrefillFfn<'a>>,
+}
+
+/// What a run has beside an attention layer's attention, over the same normed
+/// rows, and how the two join before the residual
+/// (`crate::decode_dense::Beside` for a token).
+pub enum PrefillBeside<'a, 'k> {
+    /// Summed (`falcon-h1.cpp:137-161`).
+    Mamba2(Box<PrefillMamba2<'a>>),
+    /// One weight a channel (`quark.cpp:196-213`).
+    ShortConv(PrefillConvBlock<'a>, &'a Arc<[f32]>, PrefillConvState<'k>),
+}
+
+impl PrefillBeside<'_, '_> {
+    pub(crate) fn is_supported(&self, n: usize) -> bool {
+        match self {
+            Self::Mamba2(m) => m.in_cols() == n && m.out_rows() == n,
+            Self::ShortConv(c, mix, state) => mix.len() == n && c.is_supported(n, state),
+        }
+    }
 }
 
 /// Where a conv layer's new history rows go: `[rows][n_embd]`, borrowed
@@ -80,6 +105,12 @@ pub struct PrefillConvState<'k> {
 impl PrefillConvLayer<'_> {
     pub(crate) fn is_supported(&self, state: &PrefillConvState<'_>) -> bool {
         let n = self.attn_norm.len();
+        self.block.is_supported(n, state) && self.ffn.as_ref().is_none_or(|f| f.fits(n))
+    }
+}
+
+impl PrefillConvBlock<'_> {
+    fn is_supported(&self, n: usize, state: &PrefillConvState<'_>) -> bool {
         n > 0
             && (2..=crate::shortconv::MAX_L_CACHE).contains(&self.l_cache)
             && self.in_proj.rows == 3 * n
@@ -88,12 +119,11 @@ impl PrefillConvLayer<'_> {
             && cols_of(&self.out_proj) == n
             && self.taps.len() == n * self.l_cache
             && state.window.len() == (self.l_cache - 1) * n
-            && self.ffn.as_ref().is_none_or(|f| f.fits(n))
     }
 
     /// Floats of the run's history slot this layer takes.
     pub(crate) fn hist_len(&self, rows: usize) -> usize {
-        (self.l_cache - 1 + rows) * self.attn_norm.len()
+        (self.l_cache - 1 + rows) * self.out_proj.rows
     }
 }
 
@@ -157,9 +187,9 @@ impl SsmNeed {
         }
     }
 
-    pub(crate) fn of_conv(c: &PrefillConvLayer<'_>) -> Self {
+    pub(crate) fn of_conv(c: &PrefillConvBlock<'_>) -> Self {
         Self {
-            conv: c.attn_norm.len(),
+            conv: c.out_proj.rows,
             ..Self::default()
         }
     }
@@ -211,10 +241,25 @@ pub(crate) fn encode_conv_layer(
     sc: &crate::scratch_pool::Scratch,
     rows: usize,
 ) -> Result<(), MetalError> {
-    let b = |i: usize| sc.buf(i);
-    let n = w.attn_norm.len();
-    let taps = resident_f32_shared(device, w.taps)?;
     attn_norm(enc, device, w.attn_norm, w.eps, sc, rows)?;
+    encode_conv_block(enc, device, &w.block, hist_at, sc, slot::OUT, rows)?;
+    let n = w.attn_norm.len();
+    crate::gdn_prefill::encode_tail(enc, device, w.ffn.as_ref(), w.eps, sc, rows, n)
+}
+
+/// The convolution over `rows` rows of `slot::XN`, into the slot `out`.
+pub(crate) fn encode_conv_block(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    w: &PrefillConvBlock<'_>,
+    hist_at: usize,
+    sc: &crate::scratch_pool::Scratch,
+    out: usize,
+    rows: usize,
+) -> Result<(), MetalError> {
+    let b = |i: usize| sc.buf(i);
+    let n = w.out_proj.rows;
+    let taps = resident_f32_shared(device, w.taps)?;
     let encoder = enc.span("pf_conv_in_proj")?;
     encode_gemm(
         encoder,
@@ -241,15 +286,7 @@ pub(crate) fn encode_conv_layer(
         },
     )?;
     let encoder = enc.span("pf_conv_out_proj")?;
-    encode_gemm(
-        encoder,
-        device,
-        &w.out_proj,
-        b(slot::SSM_Y),
-        b(slot::OUT),
-        rows,
-    )?;
-    crate::gdn_prefill::encode_tail(enc, device, w.ffn.as_ref(), w.eps, sc, rows, n)
+    encode_gemm(encoder, device, &w.out_proj, b(slot::SSM_Y), b(out), rows)
 }
 
 /// A Mamba-1 layer into the run.

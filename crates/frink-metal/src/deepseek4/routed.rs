@@ -63,7 +63,7 @@ pub(super) fn open(device: &Dev, layers: usize) -> Result<Enc, MetalError> {
             .ok_or(MetalError::CommandFailed)?,
         spans: SpanClock::begin(device, 48 * (layers + 1)),
         cmd,
-        residual_scale: None,
+        residual: Default::default(),
     })
 }
 

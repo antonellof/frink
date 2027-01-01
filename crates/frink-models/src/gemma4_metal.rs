@@ -142,6 +142,7 @@ impl Gemma4Engine {
         LayerRope {
             theta: self.hp.rope_theta_for(il),
             freq_factors: self.device_aux().rope_ff[il].as_ref(),
+            attn_factor: None,
         }
     }
 
@@ -193,6 +194,7 @@ impl Gemma4Engine {
                     extras: self.layer_extras(il)?,
                     rope: Some(self.layer_rope(il)),
                     window: self.hp.is_swa_layer(il).then_some(self.hp.sliding_window),
+                    value_anchor: None,
                 }),
                 ffn: Some(DenseFfnMetal {
                     norm_w: &l.ffn_norm,
@@ -220,7 +222,7 @@ impl Gemma4Engine {
                     Some(s) => Some(s.on_metal(self.hp.ffn_dim(il), mv)?),
                     None => None,
                 },
-                residual_scale: None,
+                residual: Default::default(),
             });
         }
         Some(out)
@@ -489,7 +491,7 @@ impl Gemma4Engine {
             Some(&output),
             argmax_only,
             None,
-            true,
+            frink_metal::glu::GluMetal::Geglu,
             ple.as_ref(),
             streams.as_ref(),
         );

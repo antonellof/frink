@@ -102,6 +102,15 @@ impl MetalRope {
         }
     }
 
+    /// This rotation on one layer: with the layer's own magnitude, if it
+    /// has one.
+    pub(crate) fn on(self, layer: &LayerRope<'_>) -> Self {
+        Self {
+            attn_factor: layer.attn_factor.unwrap_or(self.attn_factor),
+            ..self
+        }
+    }
+
     /// `n_dims` as the kernels want it: `0` means "whole head".
     fn rot_dim_uniform(&self) -> u32 {
         self.rot_dim.unwrap_or(0) as u32
@@ -110,7 +119,7 @@ impl MetalRope {
 
 /// The half of a RoPE call that varies from LAYER to layer: the
 /// frequency base and the per-band divisors. [`MetalRope`] carries the
-/// half that does not (pairing, rotary width, magnitude scale), so a
+/// half that does not (pairing, rotary width), so a
 /// fused stack takes one `MetalRope` and one of these per layer.
 ///
 /// Both halves live in one struct because they vary TOGETHER and
@@ -139,16 +148,22 @@ pub struct LayerRope<'a> {
     /// any linear `freq_scale`), `n_rot/2` long. `None` = divide by
     /// nothing.
     pub freq_factors: Option<&'a Arc<[f32]>>,
+    /// This layer's [`MetalRope::attn_factor`], where it is not the
+    /// launch's: Quark's layers that rest have YaRN's magnitude and those
+    /// that slide have none.
+    pub attn_factor: Option<f32>,
 }
 
 /// [`LayerRope`] as the private encoders take it, once the divisors are
-/// already a resident device buffer: the frequency base and that buffer,
-/// or `None` for a layer that does not rotate.
+/// already a resident device buffer: the rotation on this layer
+/// ([`MetalRope::on`]), the frequency base and that buffer, or `None` for a
+/// layer that does not rotate.
 ///
 /// One `Option` around the pair rather than an `Option<f32>` beside an
 /// `Option<&Buffer>`, because "no base" and "no divisors" are different
 /// questions and only the outer one decides whether a dispatch happens.
-pub(crate) type EncodedRope<'a> = Option<(f32, Option<&'a ProtocolObject<dyn MTLBuffer>>)>;
+pub(crate) type EncodedRope<'a> =
+    Option<(MetalRope, f32, Option<&'a ProtocolObject<dyn MTLBuffer>>)>;
 
 // Norm (interleaved) and NeoX (split-half) pairing are one templated
 // kernel, instantiated twice, so `encode_rope` only swaps the entry

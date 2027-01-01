@@ -71,10 +71,10 @@
 //!
 //! Every fused device launch (the Metal, CUDA and Vulkan stacks) adds
 //! the branch to the stream inside its kernel with no uniform for a
-//! stream scale, so `Decoder::metal_can_serve_scaled_layers` keeps a
-//! model whose form is not [`ResidualForm::Sum`] on the host bodies,
-//! the one fence every stack asks, and
-//! [`ResidualForm::device_refusal`] names why.
+//! stream scale, but Metal's two for the recurrent models
+//! (`frink_metal::residual`), which serve Quark's.
+//! [`ResidualForm::device_refusal`] is the one answer every stack's fence
+//! asks, and names why the others stay on the host.
 
 /// Which residual arithmetic the graph uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -316,10 +316,13 @@ impl ResidualForm {
     }
 
     /// Why no fused device stack serves this form, or `None` for the
-    /// plain sum every stack folds into its kernels.
-    pub fn device_refusal(self) -> Option<&'static str> {
+    /// plain sum every stack folds into its kernels. `scaled` is for the
+    /// stacks that take a factor for each side of an add: Metal's for the
+    /// recurrent models, held to libllama with Quark's steps alone.
+    pub fn device_refusal(self, scaled: bool) -> Option<&'static str> {
         match self {
             ResidualForm::Sum => None,
+            ResidualForm::DepthScaled(ScaleSteps::Single) if scaled => None,
             ResidualForm::DepthScaled(_) => Some(
                 "the depth-scaled residual (beam.cpp:109-113, quark.cpp:223,239) scales the stream as well as \
                  the branch, and every fused device launch adds the branch to an unscaled \
@@ -421,17 +424,22 @@ mod tests {
         assert_eq!(h, vec![6.0, 12.0]);
     }
 
+    /// The plain sum everywhere, and Quark's steps on the stacks that take a
+    /// factor for each side.
     #[test]
-    fn only_the_sum_is_served_on_a_device() {
-        assert_eq!(ResidualForm::Sum.device_refusal(), None);
+    fn a_device_serves_the_sum_and_quarks_steps_where_both_sides_have_a_factor() {
+        let quark = ResidualForm::DepthScaled(ScaleSteps::Single);
+        assert!(quark.device_refusal(false).is_some());
+        assert_eq!(quark.device_refusal(true), None);
+        assert_eq!(ResidualForm::Sum.device_refusal(false), None);
         assert!(ResidualForm::DepthScaled(ScaleSteps::Double)
-            .device_refusal()
+            .device_refusal(true)
             .is_some_and(|r| r.contains("beam.cpp:109-113")));
         assert!(ResidualForm::PerChannel
-            .device_refusal()
+            .device_refusal(true)
             .is_some_and(|r| r.contains("muse-spark.cpp")));
         assert!(ResidualForm::StreamScaled(ScaleWidth::Channel)
-            .device_refusal()
+            .device_refusal(true)
             .is_some_and(|r| r.contains("ergo.cpp")));
     }
 

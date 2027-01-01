@@ -21,7 +21,7 @@
 //! One graph of the pin's creates the two tensors, stated by
 //! `crate::models::quark` (`TensorFacts::value_anchor`).
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use frink_core::ggml_f32::mul_mat_dot;
 use frink_core::weight_matrix::WeightMatrix;
@@ -44,7 +44,7 @@ pub struct AnchorMix {
     /// the gate's logits, then the mix's, K/V head by K/V head.
     pub z: WeightMatrix,
     /// `blk.N.attn_value_res_lambda.weight`, `{n_kv_0, n_kv}`.
-    pub lambda: Vec<f32>,
+    pub lambda: Arc<[f32]>,
     /// Layer 0's K/V head count.
     pub n_kv_0: usize,
 }
@@ -89,6 +89,7 @@ impl ValueAnchor {
                 format!("{} entries; {lines} size it {n_kv}x{n_kv_0}", lambda.len()),
             ));
         }
+        let lambda = lambda.into();
         Ok(Some(ValueAnchor::Mix(AnchorMix { z, lambda, n_kv_0 })))
     }
 
@@ -110,6 +111,26 @@ impl ValueAnchor {
                 m.apply(x, v, rows, v0);
             }
         }
+    }
+}
+
+#[cfg(feature = "metal")]
+impl ValueAnchor {
+    /// The layer's part as a device launch takes it, its one product by
+    /// `launch`.
+    pub(crate) fn metal<'a, P>(
+        &'a self,
+        launch: impl FnOnce(&'a WeightMatrix) -> Option<P>,
+    ) -> Option<frink_metal::value_anchor::ValueAnchorMetal<'a, P>> {
+        use frink_metal::value_anchor::{AnchorMixMetal, ValueAnchorMetal};
+        Some(match self {
+            ValueAnchor::Source => ValueAnchorMetal::Source,
+            ValueAnchor::Mix(m) => ValueAnchorMetal::Mix(AnchorMixMetal {
+                z: launch(&m.z)?,
+                lambda: &m.lambda,
+                n_kv_0: m.n_kv_0,
+            }),
+        })
     }
 }
 
@@ -181,7 +202,7 @@ mod tests {
         let lambda: Vec<f32> = (0..n_kv * n_kv_0).map(|i| i as f32 * 0.3 - 0.7).collect();
         let m = ValueAnchor::Mix(AnchorMix {
             z: WeightMatrix::F32(Tensor::new(z, vec![outputs, n_embd])),
-            lambda: lambda.clone(),
+            lambda: lambda.clone().into(),
             n_kv_0,
         });
         let x: Vec<f32> = (0..2 * n_embd).map(|i| (i as f32 * 1.3).cos()).collect();

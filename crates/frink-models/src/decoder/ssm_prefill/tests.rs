@@ -10,8 +10,9 @@ use frink_core::matmul::rms_norm;
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::{QuantKind, WeightBytes};
 use frink_core::WeightMatrix;
-use frink_metal::gdn_prefill::RunOptions;
+use frink_metal::gdn_prefill::{RunOptions, RunResidual};
 use frink_metal::prefill_run::{launch_prefill_run, PrefillRunLayer};
+use frink_metal::residual::ResidualScales;
 use frink_metal::ssm_decode::{
     DtBcNormMetal, Mamba1Mixer, Mamba1Weights, Mamba2Mixer, Mamba2Weights,
 };
@@ -131,10 +132,7 @@ fn a_conv_layer_in_the_run_matches_the_host_body() {
     let layer = PrefillConvLayer {
         attn_norm: &attn_norm,
         eps: EPS,
-        in_proj: gemm(&conv.in_proj).unwrap(),
-        taps: &conv.conv,
-        l_cache: l,
-        out_proj: gemm(&conv.out_proj).unwrap(),
+        block: super::prefill_conv_block(&conv).unwrap(),
         ffn: Some(ffn.prefill_launches().unwrap()),
     };
     // SAFETY: no recurrent state is handed over.
@@ -152,7 +150,7 @@ fn a_conv_layer_in_the_run_matches_the_host_body() {
                 },
             )],
             RunOptions {
-                residual_scale: scale,
+                residual: RunResidual::Every(ResidualScales::branches(scale)),
             },
         )
     }
@@ -380,7 +378,7 @@ fn a_mamba2_layer_in_the_run_matches_the_host_body() {
                 ffn: Some(ffn.prefill_launches().unwrap()),
             })],
             RunOptions {
-                residual_scale: scale,
+                residual: RunResidual::Every(ResidualScales::branches(scale)),
             },
         )
     }

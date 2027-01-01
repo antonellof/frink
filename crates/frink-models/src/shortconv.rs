@@ -304,6 +304,16 @@ impl ShortConv {
             window
         })
     }
+
+    /// Advances `state` past the inputs of `bx`, `[rows][n_embd]`, which a
+    /// device launch convolved.
+    #[cfg(feature = "metal")]
+    pub(crate) fn take_rows(state: &mut RecurrentState, bx: &[f32]) {
+        let all = state.conv.len();
+        let new = bx.len().min(all);
+        state.conv.copy_within(new.., 0);
+        state.conv[all - new..].copy_from_slice(&bx[bx.len() - new..]);
+    }
 }
 
 /// The conv's window from a history of `bx` rows: the last `l_cache`

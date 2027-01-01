@@ -60,6 +60,10 @@ pub(crate) struct FusedAttnCaps {
     /// the launches that run Granite-4.0-H, the hybrid decode stack and
     /// the Metal prefill run, are handed it.
     pub attention_scale: bool,
+    /// Values mixed from layer 0's (`crate::value_anchor`): the same two
+    /// launches, which carry layer 0's from layer to layer. Whoever is
+    /// handed the extras under this cap hands the launch the layer's part.
+    pub value_anchor: bool,
 }
 
 impl FusedAttnCaps {
@@ -71,6 +75,7 @@ impl FusedAttnCaps {
         o_bias: false,
         q_gate: false,
         attention_scale: false,
+        value_anchor: false,
     };
     /// Metal's fused stacks.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
@@ -79,6 +84,7 @@ impl FusedAttnCaps {
         o_bias: true,
         q_gate: false,
         attention_scale: false,
+        value_anchor: false,
     };
     #[cfg_attr(not(any(feature = "cuda", feature = "rocm")), allow(dead_code))]
     pub(crate) const CUDA: Self = Self {
@@ -86,22 +92,25 @@ impl FusedAttnCaps {
         o_bias: true,
         q_gate: false,
         attention_scale: false,
+        value_anchor: false,
     };
     /// The Metal prefill run's attention layers
-    /// (`frink_metal::gdn_prefill_attn`): the interleaved Q gate, and
-    /// neither the sinks nor `wo`'s bias.
+    /// (`frink_metal::gdn_prefill_attn`): the interleaved Q gate and the
+    /// sinks, not `wo`'s bias.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     pub(crate) const METAL_PREFILL_RUN: Self = Self {
-        sinks: false,
+        sinks: true,
         o_bias: false,
         q_gate: true,
         attention_scale: true,
+        value_anchor: true,
     };
     /// The recurrent decode stack (`decoder::metal_hybrid`): the fused
     /// stacks' caps and the attention scale.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     pub(crate) const METAL_HYBRID_STACK: Self = Self {
         attention_scale: true,
+        value_anchor: true,
         ..Self::METAL_STACK
     };
     /// The Vulkan decode stack (`vulkan_stack`): the interleaved Q gate
@@ -112,6 +121,7 @@ impl FusedAttnCaps {
         o_bias: true,
         q_gate: true,
         attention_scale: false,
+        value_anchor: false,
     };
 }
 
@@ -142,7 +152,7 @@ impl Decoder {
     }
 
     /// [`Self::fused_attn_extras`] for a launch that runs the layer's
-    /// parallel Mamba-2 block itself (`decoder::metal_hybrid`), so the
+    /// parallel block itself (`decoder::metal_hybrid`), so the
     /// block is not a reason to refuse the attention beside it.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     pub(crate) fn fused_attn_extras_beside_ssm<'a>(
@@ -198,7 +208,7 @@ impl Decoder {
             // V reads the embedding rows too (`crate::value_residual`).
             || value_residual.is_some()
             // V reads layer 0's (`crate::value_anchor`).
-            || value_anchor.is_some()
+            || (value_anchor.is_some() && !caps.value_anchor)
             // V adds a gated row of the value embedding, the output loses
             // its projection on its own V, and the input is mixed from
             // earlier layers' (`crate::value_embd`, `crate::xsa`,

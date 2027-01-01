@@ -446,6 +446,7 @@ impl Decoder {
                                         // Refused upstream of here
                                         // (`fused_attn_layer_ok`).
                                         window: self.config.layer_spec(li).sliding_window,
+                                        value_anchor: None,
                                     },
                                 ),
                                 ffn: Some(frink_metal::attn::DenseFfnMetal {
@@ -460,7 +461,7 @@ impl Decoder {
                                 out_scale: None,
                                 streams: None,
                                 // Fenced by `metal_can_serve_model`.
-                                residual_scale: None,
+                                residual: Default::default(),
                             });
                         }
                         if ok {
@@ -527,7 +528,9 @@ impl Decoder {
                                 folded.as_ref().map(FoldedLmHead::launch),
                                 folded.as_ref().is_some_and(FoldedLmHead::argmax_only),
                                 embd_gather.as_ref(),
-                                stack_gelu.expect("`ok` is false without it"),
+                                frink_metal::glu::GluMetal::gelu_or_silu(
+                                    stack_gelu.expect("`ok` is false without it"),
+                                ),
                                 None,
                                 None,
                             ) {

@@ -404,6 +404,11 @@ impl Decoder {
         layer: &'a LayerWeights,
     ) -> Option<LayerFfnParts<'a>> {
         let eps = self.config.rms_norm_eps;
+        if self.runs_whole() {
+            let act = self.config.model_ffn_act();
+            let act = act.and_then(super::whole_run::run_act)?;
+            return LayerFfnParts::for_whole_run(layer, eps, act);
+        }
         if let Some(dense) = LayerFfnParts::for_layer(layer, eps, true) {
             return Some(dense);
         }

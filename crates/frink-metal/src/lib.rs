@@ -191,6 +191,18 @@ pub mod vision;
 #[cfg(feature = "metal")]
 pub mod shortconv;
 
+/// Joining a block beside attention to it, one weight a channel.
+#[cfg(feature = "metal")]
+mod beside_attention;
+
+/// The factors of a layer's residual adds.
+#[cfg(feature = "metal")]
+pub mod residual;
+
+/// Quark's value residual, which carries layer 0's values through a launch.
+#[cfg(feature = "metal")]
+pub mod value_anchor;
+
 /// The Mamba selective scan over a prompt's rows, both generations.
 #[cfg(feature = "metal")]
 pub mod ssm_scan;

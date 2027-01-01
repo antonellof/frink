@@ -52,6 +52,8 @@ mod metal_hybrid;
 #[cfg(feature = "metal")]
 mod ssm_prefill;
 #[cfg(feature = "metal")]
+mod whole_run;
+#[cfg(feature = "metal")]
 pub(crate) use metal_eligibility::metal_attn_switched_on;
 mod metal_kv;
 #[cfg(feature = "metal")]
