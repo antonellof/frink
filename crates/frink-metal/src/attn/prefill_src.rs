@@ -224,7 +224,7 @@ kernel void gqa_prefill(
     device const uint2* visible [[buffer(13)]],
     constant uint& has_visible [[buffer(14)]],
     device const uint* kept [[buffer(15)]],
-    constant uint2& blocks [[buffer(16)]],
+    constant uint3& blocks [[buffer(16)]],
     device const half* more_rows [[buffer(17)]],
     constant uint3& more [[buffer(18)]],
     uint2 tgpig [[threadgroup_position_in_grid]],
@@ -249,9 +249,10 @@ kernel void gqa_prefill(
         kv_lo = visible[qi].x;
         causal_len = visible[qi].y;
     }
-    // The kept blocks' keys and then the unfinished block's, in place of
-    // all of them (`AttnMask::blocks`).
-    const uint finished = blocks.x > 0u ? causal_len / blocks.y : 0u;
+    // The kept blocks' keys and then those of the blocks after the scored
+    // ones, in place of all of them (`AttnMask::blocks`). `z` is 1 where
+    // the block a query finishes is not scored.
+    const uint finished = blocks.x > 0u ? (causal_len - blocks.z) / blocks.y : 0u;
     const bool choose = blocks.x > 0u && finished > blocks.x;
     const uint picked = blocks.x * blocks.y;
     const uint tail = finished * blocks.y;

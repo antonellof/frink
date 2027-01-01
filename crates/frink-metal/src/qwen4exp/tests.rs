@@ -259,6 +259,7 @@ fn the_best_blocks_are_kept_in_order_and_a_tie_keeps_the_lower() {
         heads: 2,
         // A weight of 1/4, which rounds nothing.
         dim: 16,
+        own_read: false,
     };
     for (start, n) in [(29usize, 9usize), (1500, 40)] {
         let total = (start + n) / ix.block;
@@ -306,6 +307,7 @@ fn a_blocks_raw_keys_are_averaged() {
         kept: 1,
         heads: 1,
         dim: 10,
+        own_read: false,
     };
     let raw: Vec<half::f16> = noise(5 * 4 * 10, 17, 2.0)
         .into_iter()
@@ -335,6 +337,13 @@ fn a_blocks_raw_keys_are_averaged() {
 #[test]
 #[ignore = "needs Metal"]
 fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
+    for own_read in [false, true] {
+        attention_reads(own_read);
+    }
+}
+
+/// With `own_read` the block a token finishes is unfinished to it.
+fn attention_reads(own_read: bool) {
     let (n_heads, n_kv, hd) = (4usize, 2usize, 32usize);
     let (block, kept, prior, n) = (4usize, 2usize, 7usize, 8usize);
     let rows = prior + n;
@@ -349,14 +358,14 @@ fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
     // Token `t` keeps blocks it has finished, never the first two.
     let ids: Vec<u32> = (0..n)
         .flat_map(|t| {
-            let last = ((prior + t + 1) / block) as u32;
+            let last = ((prior + t + usize::from(!own_read)) / block) as u32;
             [last.saturating_sub(3), last.saturating_sub(1)]
         })
         .collect();
     let mut want = Vec::new();
     for (t, q) in q.chunks_exact(n_heads * hd).enumerate() {
         let seen = prior + t + 1;
-        let finished = seen / block;
+        let finished = (seen - usize::from(own_read)) / block;
         let reads: Vec<usize> = if finished <= kept {
             (0..seen).collect()
         } else {
@@ -411,6 +420,7 @@ fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
                 ids: &idb,
                 kept: kept as u32,
                 block: block as u32,
+                own_read,
             }),
             ..Default::default()
         };

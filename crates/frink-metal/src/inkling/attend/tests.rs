@@ -269,13 +269,13 @@ fn cases() -> Vec<Case> {
 
 /// The queries and the probabilities rounded to half, everything else
 /// exact. With half tiles a cell may be off by what the kernel's own f32
-/// operations can add up to, 2.5e-6 at the most, and by a probability that they can
-/// carry over a tie between two halves, which GPUs do differently: in the
-/// last case query 14 of head 1 gives key 68 a probability of 3.44696e-2, half
-/// an ulp from one, and the side it falls on moves a cell by 3.0e-5 (an
-/// Apple7 takes the other than an M5). A tensor unit reads both as f32 and
-/// rounds inside, in a precision Metal does not state: 7.3e-4 from either
-/// function, half a step of its half output.
+/// operations can add up to, 2.5e-6 at the most, and by a probability that
+/// they can carry over a tie between two halves, which GPUs do differently:
+/// in the last case query 14 of head 1 gives key 68 a probability of
+/// 3.44696e-2, half an ulp from one, and the side it falls on moves a cell
+/// by 3.0e-5 (an Apple7 takes the other than an M5). A tensor unit reads
+/// both as f32 and rounds inside, in a precision Metal does not state:
+/// 7.3e-4 from either function, half a step of its half output.
 ///
 /// Sabotages, each red in all three modes: the bias one key late; `lo` left
 /// out of `ink_values`; the window ignored in `ink_probs`.

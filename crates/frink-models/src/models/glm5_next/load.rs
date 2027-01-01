@@ -19,7 +19,7 @@ use crate::loader::required::{opt_integers, refuse, req_f32, req_u64};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::LoadError;
 use crate::mla_dsa::attn::{LatentAttn, LatentShape};
-use crate::mla_dsa::load::{load_attn, AttnDims, IndexDims};
+use crate::mla_dsa::load::{load_attn, AttnDims, IndexDims, PoolDims};
 use crate::models::deepseek4::hc::{HcForm, HcParams, HC_MULT};
 use crate::models::deepseek4::load::{load_dense, load_moe, MoeShape, Reader};
 use crate::models::deepseek4::moe::{Ffn, Routing, Selection};
@@ -353,7 +353,11 @@ fn load_latent(
         rope: None,
         rope_from: 0,
         rotated: false,
-        block: Some(hp.index.block),
+        k_norm_bias: true,
+        pool: Some(PoolDims {
+            block: hp.index.block,
+            projected: false,
+        }),
     };
     load_attn(file, il, &dims, indexer.then_some(&index))
 }

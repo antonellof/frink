@@ -40,6 +40,10 @@ impl RowStore {
         })
     }
 
+    pub(crate) fn is_half(&self) -> bool {
+        self.halves == 1
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         self.rows * self.row_bytes()
     }

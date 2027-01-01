@@ -85,6 +85,7 @@ mod tests {
             "raon1",
             "xing4_0",
             "hy_v4",
+            "hy_v4_flash",
             "deepseek32",
             "dots3note",
             "mistral-large4",
