@@ -18,6 +18,7 @@ use frink_core::attention::FlashAttn;
 use frink_core::cache::PagedKvCache;
 use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_models::config::FfnActivation;
+use frink_models::residual_form::{ResidualForm, ScaleSteps};
 use frink_models::ssm_block::SsmBlock;
 use frink_models::value_anchor::ValueAnchor;
 use frink_models::Decoder;
@@ -235,6 +236,12 @@ fn each_kind_of_layer_has_its_own_parts() {
     let d = load_graph_fixture("quark");
     assert_eq!(d.config.ffn_activation, FfnActivation::RegluSqr);
     assert!(d.config.has_recurrent_layers());
+    // No logit of a small file shows the last bit these differ by from
+    // Beam's (`residual_form`'s tests hold the scales themselves).
+    assert_eq!(
+        d.config.residual_form,
+        ResidualForm::DepthScaled(ScaleSteps::Single)
+    );
     let mut kv = d.config.new_kv_caches();
     d.forward_token(3, 0, &mut kv);
     for (il, layer) in d.layers.iter().enumerate() {
