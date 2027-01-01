@@ -1,10 +1,13 @@
 //! The RWKV-7 goldens and how far from them an answer may be.
 //!
 //! `scripts/make_rwkv7_fixture.py` says what each file shows and how libllama
-//! alone chose its seed. A limit is twice the most that 64 copies of the file,
-//! every F32 tensor moved by one last bit, move any of libllama's own logits
-//! by, at the prompt's last token and the 32 steps. They were written down
-//! before the engine was.
+//! alone chose its seed. The spread of a golden is the most that 64 copies of
+//! the file, every F32 tensor moved by one last bit, move any of libllama's own
+//! logits by, at the prompt's last token and the 32 steps. A limit is twice the
+//! spread. Where libllama's own arm64 answer is further than that from the
+//! golden, which is its x86 one, the limit is that gap plus the spread. Nothing
+//! else widens it. The rule was written down before the x86 goldens were seen,
+//! and the limits before frink read a file.
 
 /// A golden, its file, the batches libllama took its prompt in when it was
 /// not whole, and the limit.
