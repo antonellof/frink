@@ -350,6 +350,28 @@ impl StreamingPlan {
 mod tests {
     use super::*;
 
+    /// A gate and up in one tensor are weighed as what the store takes, so
+    /// that a model too large for the machine streams.
+    #[test]
+    fn fused_experts_are_weighed_as_the_engine_streams_them() {
+        let open = |name: &str| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+            ShardedGguf::open(format!("{dir}/{name}_q8_tiny.gguf")).unwrap()
+        };
+        let (zaya1, metis16) = (open("zaya1"), open("metis16"));
+        let routed = [
+            crate::models::zaya1::load_zaya1_engine(&zaya1, None)
+                .unwrap()
+                .routed_expert_bytes(),
+            crate::models::metis16::load_metis16_engine(&metis16, None)
+                .unwrap()
+                .routed_expert_bytes(),
+        ];
+        for (file, routed) in [&zaya1, &metis16].into_iter().zip(routed) {
+            assert_eq!(Weights::of(file).experts, routed as u64);
+        }
+    }
+
     fn plan(slots: usize) -> StreamingPlan {
         StreamingPlan {
             weights: moe(40 * GB, 30 * GB),
