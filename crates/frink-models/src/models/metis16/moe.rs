@@ -11,6 +11,8 @@
 //! entropy, confidence: of softmax(logits), over every expert
 //! ```
 
+use std::sync::Arc;
+
 use frink_core::ggml_f32::{mul_mat_dot, soft_max, vec_sum};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::selection::{Ranked, RankedOn, TieOrder};
@@ -25,13 +27,13 @@ pub struct FeatureMoe {
     /// The experts, with `ffn_gate_inp` for their router and `exp_probs_b`.
     pub routed: MoeWeights,
     /// `ffn_gate_inp.bias`.
-    pub router_b: Vec<f32>,
+    pub router_b: Arc<[f32]>,
     pub used: usize,
     pub latent: Latent,
     /// `ffn_{gate,up,down}_shexp`.
     pub shared: [WeightMatrix; 3],
     /// `ffn_exp_embd`, `[n_expert][n_route]`.
-    pub identity: Vec<f32>,
+    pub identity: Arc<[f32]>,
 }
 
 /// What the experts leave for the router's history and the memory, a row a
@@ -101,7 +103,7 @@ impl FeatureMoe {
         for logits in mul_mat(&self.routed.router, &seen, n).chunks_exact_mut(bias.len()) {
             logits
                 .iter_mut()
-                .zip(&self.router_b)
+                .zip(self.router_b.iter())
                 .for_each(|(l, b)| *l += b);
             let route = pick(logits, bias, self.used, ties);
             self.summarize(&route, n_route, &mut left.summary);

@@ -124,8 +124,8 @@ pub(super) fn run_zaya1_infer(
     })
 }
 
-/// Metis 1.6 (`metis16`) via [`frink_models::Metis16Engine`], on the
-/// host, its experts streamed when the budget says so.
+/// Metis 1.6 (`metis16`) via [`frink_models::Metis16Engine`], as
+/// [`run_zaya1_infer`].
 pub(super) fn run_metis16_infer(
     args: InferArgs,
     path: &Path,
@@ -143,6 +143,9 @@ pub(super) fn run_metis16_infer(
             frink_models::engine_kv_dtype("Metis 1.6", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
         engine.flash_attn = super::flash_attn_for(args)?;
+        if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
+            engine.require_device().map_err(anyhow::Error::msg)?;
+        }
         Ok(engine)
     })
 }

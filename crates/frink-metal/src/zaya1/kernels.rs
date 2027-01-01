@@ -31,6 +31,7 @@ const ZAYA1_KERNEL_SRC: &str = concat!(
     score_key_msl!(),
     gelu_erf_msl!(),
     rounded_msl!(),
+    row_order_msl!(),
     r#"
 // Channel `c` of row `r` of the raw queries and keys: two rows of history,
 // then the batch's own.
@@ -216,23 +217,7 @@ kernel void zaya1_pick(
     float top = -INFINITY;
     for (uint i = lane; i < classes; i += 32u) top = max(top, row[i]);
     const float most = simd_max(top);
-    // In the order of kernel_soft_max_short, of kernel_soft_max_4, or of
-    // kernel_soft_max, as the classes are 8 at most, a multiple of four, or
-    // neither.
-    float all = 0.0f;
-    if (classes <= 8u) {
-        for (uint i = 0u; i < classes; ++i) all += exp(row[i] - most);
-    } else if (classes % 4u == 0u) {
-        float4 by4 = 0.0f;
-        for (uint i = lane; i < classes / 4u; i += 32u) {
-            by4 += exp(float4(row[4u * i], row[4u * i + 1u], row[4u * i + 2u], row[4u * i + 3u]) - most);
-        }
-        all = simd_sum(by4[0] + by4[1] + by4[2] + by4[3]);
-    } else {
-        for (uint i = lane; i < classes; i += 32u) all += exp(row[i] - most);
-        all = simd_sum(all);
-    }
-    const float part = 1.0f / all;
+    const float part = 1.0f / softmax_sum(row, classes, 1.0f, most, lane);
     for (uint i = lane; i < classes; i += 32u) {
         scores[i] = added(rounded(exp(row[i] - most), part), bias[i]);
     }

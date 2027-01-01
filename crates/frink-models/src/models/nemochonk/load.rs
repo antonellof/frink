@@ -300,7 +300,7 @@ impl Reader<'_> {
     fn read(&self, weights: &str, norm: &str, n_embd: usize) -> Result<Read, LoadError> {
         Ok(Read {
             weights: self.over_streams(weights, &[N_STREAM])?,
-            norm: self.vec(&format!("{norm}.weight"), &[n_embd])?,
+            norm: self.vec(&format!("{norm}.weight"), &[n_embd])?.into(),
         })
     }
 

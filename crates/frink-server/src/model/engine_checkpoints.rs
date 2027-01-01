@@ -62,8 +62,8 @@ pub(crate) fn load_zaya1_checkpoint(
     Ok(loaded)
 }
 
-/// Metis 1.6, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
+/// Metis 1.6, on the host or on Metal, its experts streamed through a store
+/// of `budget` bytes when given, which the host alone reads.
 pub(crate) fn load_metis16_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -83,6 +83,9 @@ pub(crate) fn load_metis16_checkpoint(
         frink_models::engine_kv_dtype("Metis 1.6", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    if crate::cli::offload_ask().is_explicit() {
+        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
+    }
     Ok(loaded)
 }
 

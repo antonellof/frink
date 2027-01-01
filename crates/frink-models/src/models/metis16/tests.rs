@@ -196,6 +196,7 @@ fn an_empty_memory_answers_nothing_and_a_read_is_gated_after_its_mean() {
 #[test]
 fn a_pass_has_its_own_caches_and_no_experts_of_its_own() {
     use crate::engine::Engine;
+    let _host = frink_core::weight_matrix::HostScope::new();
     let engine = load_metis16_engine(&open("metis16_tiny"), None).unwrap();
     assert_eq!(engine.new_state().layers.len(), 9);
     let map = engine.expert_map();

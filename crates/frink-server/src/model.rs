@@ -13,7 +13,7 @@
 //! [`frink_models::load_zaya1_engine_from_path`] for ZAYA1
 //! (`zaya1`, on the CPU or whole on Metal),
 //! [`frink_models::load_metis16_engine_from_path`] for Metis 1.6
-//! (`metis16`, on the CPU),
+//! (`metis16`, on the CPU or whole on Metal),
 //! [`frink_models::load_rwkv_engine_from_path`] for RWKV-7
 //! (`rwkv7`, `arwkv7`, on the CPU),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
@@ -160,7 +160,7 @@ pub enum LoadedModel {
     Nemochonk(EngineLoaded<NemochonkEngine>),
     /// ZAYA1 (`zaya1`), on the host or whole on Metal.
     Zaya1(EngineLoaded<Zaya1Engine>),
-    /// Metis 1.6 (`metis16`), on the host.
+    /// Metis 1.6 (`metis16`), on the host or whole on Metal.
     Metis16(EngineLoaded<Metis16Engine>),
     /// RWKV-7 (`rwkv7`, `arwkv7`), on the host.
     Rwkv(EngineLoaded<RwkvEngine>),

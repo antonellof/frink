@@ -32,11 +32,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and keys through two causal convolutions, a value head that reads the token before, and a router
   that may skip the experts. Held to libllama on synthetic files; no real checkpoint has been run.
   Its experts stream under `FRINK_EXPERT_CACHE_BYTES` on the CPU only (#1212).
-- Metis 1.6 (`metis16`) runs, text only, on the CPU, on an engine of its own: Mamba-2 and
+- Metis 1.6 (`metis16`) runs, text only, on the CPU and whole on Metal, on an engine of its own: Mamba-2 and
   attention layers that run for several passes over the same weights, between several residual
   streams, with a memory of the token's way through the layers that the router of the experts
   reads too. Held to libllama on synthetic files; no real checkpoint has been run. Its experts
-  stream under `FRINK_EXPERT_CACHE_BYTES`, and any `-ngl` above 0 is refused (#1212).
+  stream under `FRINK_EXPERT_CACHE_BYTES` on the CPU only (#1212).
 - RWKV-7 (`rwkv7`, `arwkv7`) runs on the CPU, on an engine of its own, with RWKV's tokenizer: no
   attention, and a state that does not grow with the history. Held to libllama on synthetic files;
   no real checkpoint has been run. Nothing shares, saves or takes back its state, and any `-ngl`
@@ -52,6 +52,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- On Metal the state-space scan, a Mamba block's convolution, skip and group norm, and a product
+  with an f32 or f16 matrix narrower than 32 round and sum as ggml-metal's kernels do. Metis 1.6
+  answers closer to llama.cpp for it; small files of Mamba, Falcon-H1 and Granite 4 hybrid are
+  as close as they were (#1212).
 - `frink parity --tokens` with an id outside the model's vocabulary names the id and the
   vocabulary's size, as `frink` does. It panicked (#1231).
 - **With `FRINK_PAGED_KV_BLOCKS`, a second request that shared a prefix with an earlier one took

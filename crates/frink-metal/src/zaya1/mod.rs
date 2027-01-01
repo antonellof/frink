@@ -113,7 +113,7 @@ impl JoinMetal<'_> {
 }
 
 impl AffineMetal<'_> {
-    fn fits(&self, from: usize, to: usize) -> bool {
+    pub(crate) fn fits(&self, from: usize, to: usize) -> bool {
         cols_of(&self.w) == from && self.w.rows == to && self.b.len() == to
     }
 }
