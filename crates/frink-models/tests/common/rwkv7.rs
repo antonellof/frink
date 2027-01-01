@@ -9,7 +9,7 @@
 //! else widens it. The rule was written down before the x86 goldens were seen,
 //! and the limits before frink read a file.
 
-use super::engine_golden::{greedy_of, read_golden, Golden, STEPS};
+use super::engine_golden::{cut, greedy_of, read_golden, Golden, STEPS};
 use super::{argmax, worst_vs};
 use frink_models::{load_rwkv_engine_from_path, RwkvEngine, ServedEngine};
 
@@ -62,10 +62,29 @@ pub fn hold(name: &str, golden: &Golden, rows: &[Vec<f32>], limit: f32, route: &
     assert_eq!(tokens, golden.tokens, "{name} {route}");
 }
 
-/// The Q8_0 file `name`, its matrices on the integer kernels `frink` ships,
-/// whole and token by token. For a binary of its own with one test:
-/// `FRINK_CPU_INT_DOT` is read once per process.
-pub fn a_quantized_decode_is_llama_cpps(name: &str) {
+/// Every case's prompt as libllama had it, then cut so that no batch is as long
+/// as the next, then token by token: the rows and the matrices a layer keeps
+/// cross every cut. The prompts of 600 tokens cross an `n_ubatch` too.
+pub fn every_cut_is_llama_cpps_answer(cases: &[Case]) {
+    for &(name, file, batches, limit) in cases {
+        let (engine, g) = (load(file), read_golden(name));
+        let n = g.prompt.len();
+        for (route, batches) in [
+            ("as libllama", batches.map_or(vec![n], <[usize]>::to_vec)),
+            ("cut", vec![1, 3, n - 4]),
+            ("sevens", cut(&g.prompt, 7)),
+            ("single tokens", vec![1; n]),
+        ] {
+            let rows = greedy_of(name, &engine, &g.prompt, &batches, STEPS);
+            hold(name, &g, &rows, limit, route);
+        }
+    }
+}
+
+/// Gives `check` the answers of the Q8_0 file `name`, its matrices on the
+/// integer kernels `frink` ships, whole and token by token. For a binary of its
+/// own with one test: `FRINK_CPU_INT_DOT` is read once per process.
+pub fn quantized(name: &str, check: impl Fn(&Golden, &[Vec<f32>], &str)) {
     std::env::set_var("FRINK_CPU_INT_DOT", "1");
     super::backend();
     assert!(
@@ -75,7 +94,11 @@ pub fn a_quantized_decode_is_llama_cpps(name: &str) {
     let (engine, g) = (load(name), read_golden(name));
     for batches in [vec![g.prompt.len()], vec![1; g.prompt.len()]] {
         let rows = greedy_of(name, &engine, &g.prompt, &batches, STEPS);
-        let route = format!("in {}", batches.len());
-        hold(name, &g, &rows, Q8_LIMIT, &route);
+        check(&g, &rows, &format!("in {}", batches.len()));
     }
+}
+
+/// The Q8_0 file `name` within [`Q8_LIMIT`].
+pub fn a_quantized_decode_is_llama_cpps(name: &str) {
+    quantized(name, |g, rows, route| hold(name, g, rows, Q8_LIMIT, route));
 }

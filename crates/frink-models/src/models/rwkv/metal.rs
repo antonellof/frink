@@ -22,7 +22,7 @@ use frink_metal::rwkv7::{
 };
 
 use super::super::rwkv7_base::{LowRank, TimeMix};
-use super::{Ffn, RwkvEngine};
+use super::{Ffn, RwkvEngine, Time};
 use crate::device_plan::{launch, unsupported, Refused};
 use crate::norm::NormOp;
 
@@ -75,7 +75,13 @@ fn low_rank(l: &LowRank) -> Result<LowRankMetal<'_>, Refused> {
     })
 }
 
-fn time_mix(t: &TimeMix) -> Result<TimeMixMetal<'_>, Refused> {
+const NO_RWKV6: Refused = "RWKV-6's time mix has no Metal kernel (#1242)";
+
+fn time_mix(t: &Time) -> Result<TimeMixMetal<'_>, Refused> {
+    let t: &TimeMix = match t {
+        Time::Rwkv7(t) => t,
+        Time::Rwkv6(_) => return Err(NO_RWKV6),
+    };
     Ok(TimeMixMetal {
         lerp: &t.lerp,
         receptance: matrix(&t.receptance)?,
@@ -95,7 +101,16 @@ fn time_mix(t: &TimeMix) -> Result<TimeMixMetal<'_>, Refused> {
 
 fn feed_forward(ffn: &Ffn) -> Result<FfnMetal<'_>, Refused> {
     Ok(match ffn {
-        Ffn::ChannelMix { lerp, key, value } => FfnMetal::ChannelMix {
+        Ffn::ChannelMix {
+            receptance: Some(_),
+            ..
+        } => return Err(NO_RWKV6),
+        Ffn::ChannelMix {
+            lerp,
+            key,
+            value,
+            receptance: None,
+        } => FfnMetal::ChannelMix {
             lerp,
             key: matrix(key)?,
             value: matrix(value)?,
@@ -217,6 +232,12 @@ mod tests {
         fn last(e: &mut RwkvEngine) -> &mut super::super::Layer {
             e.layers.last_mut().expect("a layer")
         }
+        fn time(e: &mut RwkvEngine) -> &mut TimeMix {
+            match &mut last(e).time {
+                Time::Rwkv7(time) => time,
+                Time::Rwkv6(_) => panic!("an RWKV-7 file"),
+            }
+        }
         let edits: [(&str, Edit); 6] = [
             ("", |_| ()),
             ("is not 64", |e| e.hp.head_size = 128),
@@ -224,10 +245,8 @@ mod tests {
                 last(e).ffn_norm = NormOp::Rms(vec![1.0; 3].into())
             }),
             ("another kind", |e| last(e).time_norm = NormOp::None),
-            ("time mix's shape", |e| {
-                last(e).time.r_k = vec![1.0; 3].into()
-            }),
-            ("wrong layer", |e| last(e).time.first_value = None),
+            ("time mix's shape", |e| time(e).r_k = vec![1.0; 3].into()),
+            ("wrong layer", |e| time(e).first_value = None),
         ];
         for file in [
             "rwkv7_gpu_tiny",
@@ -247,5 +266,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Sabotage: describe a channel mix without its receptance.
+    #[test]
+    fn rwkv_6_is_refused_by_name() {
+        for file in ["rwkv6_tiny", "rwkv6qwen2_tiny"] {
+            assert_eq!(load(file).device_refusal(), Some(NO_RWKV6), "{file}");
+        }
+        let mix = &load("rwkv6_tiny").layers[0].ffn;
+        assert_eq!(feed_forward(mix).err(), Some(NO_RWKV6));
     }
 }

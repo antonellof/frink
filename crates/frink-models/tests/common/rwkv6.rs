@@ -4,7 +4,8 @@
 //! alone chose its seed. A limit is twice the spread, by the rule of
 //! [`super::rwkv7`], and was written down before frink read a file.
 
-use super::rwkv7::Case;
+use super::rwkv7::{hold, quantized, Case};
+use super::worst_vs;
 
 const BATCHES: Option<&[usize]> = Some(&[100, 1, 40, 89]);
 
@@ -62,3 +63,21 @@ pub const Q8_CASES: [Q8Case; 2] = [
         worst_row: 3e-6,
     },
 ];
+
+/// The Q8_0 file `name` within its three limits.
+pub fn a_quantized_decode_is_llama_cpps(name: &str) {
+    let case = Q8_CASES.iter().find(|c| c.name == name).expect("a case");
+    quantized(name, |g, rows, route| {
+        let each = rows.iter().zip(&g.logits);
+        let mut each: Vec<f32> = each.map(|(a, b)| worst_vs(a, b)).collect();
+        let prompt = each[0];
+        each.sort_by(f32::total_cmp);
+        // The upper of the two in the middle; a NaN sorts last, and `hold`
+        // refuses it.
+        let median = each[each.len() / 2];
+        eprintln!("{name} {route}: prompt {prompt:e}, median {median:e}");
+        assert!(prompt <= case.prompt_row, "{name} {route}: {prompt:e}");
+        assert!(median <= case.median_row, "{name} {route}: {median:e}");
+        hold(name, g, rows, case.worst_row, route);
+    });
+}

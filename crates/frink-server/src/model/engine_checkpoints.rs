@@ -89,7 +89,7 @@ pub(crate) fn load_metis16_checkpoint(
     Ok(loaded)
 }
 
-/// RWKV-7, on the host or whole on Metal. It has no K and V; the cache types are
+/// RWKV, on the host or, RWKV-7, whole on Metal. It has no K and V; the cache types are
 /// held to what an engine takes.
 pub(crate) fn load_rwkv_checkpoint(
     path: &str,

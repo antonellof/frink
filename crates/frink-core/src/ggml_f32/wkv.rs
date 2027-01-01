@@ -36,23 +36,46 @@ pub fn wkv7(head_size: usize, rows: WkvRows<'_>, state: &mut [f32], out: &mut [f
         head_size > 0 && head_size.is_multiple_of(WKV_STEP),
         "a head of {head_size}"
     );
-    let width = state.len() / head_size;
-    assert_eq!(state.len(), width * head_size);
-    assert!(width > 0 && width.is_multiple_of(head_size));
     let WkvRows { r, w, k, v, a, b } = rows;
     for x in [r, w, k, v, a, b] {
         assert_eq!(x.len(), out.len(), "one row a token each");
-    }
-    assert!(out.len().is_multiple_of(width));
-    let n = out.len() / width;
-    if n == 0 {
-        return;
     }
     let host = F32Body::host();
     let dot = match host {
         F32Body::Scalar => scalar_loop_dot,
         _ => vec_dot,
     };
+    by_heads(head_size, state, out, |at, _, s, out| {
+        let head = at..at + head_size;
+        let (r, w, k) = (&r[head.clone()], &w[head.clone()], &k[head.clone()]);
+        let (v, a, b) = (&v[head.clone()], &a[head.clone()], &b[head]);
+        for ((s, v), out) in s.chunks_exact_mut(head_size).zip(v).zip(out) {
+            let sa = dot(a, s);
+            step_row(s, *v, k, w, sa, b);
+            *out = dot(s, r);
+        }
+    });
+}
+
+/// Runs `body` for every head over the tokens of `out` in order, heads in
+/// parallel: `(at, channel, matrix, out)`, the head's first value in the
+/// tokens' rows and in one row, its matrix, and its zeroed part of the token's
+/// output.
+pub(super) fn by_heads(
+    head_size: usize,
+    state: &mut [f32],
+    out: &mut [f32],
+    body: impl Fn(usize, usize, &mut [f32], &mut [f32]) + Sync,
+) {
+    assert!(head_size > 0);
+    let width = state.len() / head_size;
+    assert_eq!(state.len(), width * head_size);
+    assert!(width > 0 && width.is_multiple_of(head_size));
+    assert!(out.len().is_multiple_of(width));
+    let n = out.len() / width;
+    if n == 0 {
+        return;
+    }
     // Each head's outputs as `[n_head][n][head_size]`, so that a task owns
     // one run of them.
     let mut by_head = vec![0f32; out.len()];
@@ -63,16 +86,9 @@ pub fn wkv7(head_size: usize, rows: WkvRows<'_>, state: &mut [f32], out: &mut [f
         n * head_size,
         1,
         |h, s, out| {
+            let channel = h * head_size;
             for (t, out) in out.chunks_exact_mut(head_size).enumerate() {
-                let at = t * width + h * head_size;
-                let head = at..at + head_size;
-                let (r, w, k) = (&r[head.clone()], &w[head.clone()], &k[head.clone()]);
-                let (v, a, b) = (&v[head.clone()], &a[head.clone()], &b[head]);
-                for ((s, v), out) in s.chunks_exact_mut(head_size).zip(v).zip(out) {
-                    let sa = dot(a, s);
-                    step_row(s, *v, k, w, sa, b);
-                    *out = dot(s, r);
-                }
+                body(t * width + channel, channel, s, out);
             }
         },
     );
