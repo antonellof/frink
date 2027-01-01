@@ -124,7 +124,7 @@ pub(crate) mod testing {
             enc.setComputePipelineState(&pipeline.0);
             let at: Vec<At<'_>> = bufs.iter().map(|b| At::of(b)).collect();
             bind(enc, &at, consts);
-            enc.dispatchThreadgroups_threadsPerThreadgroup(size(groups, 1), size(32, 1));
+            dispatch_counted(enc, size(groups, 1), size(32, 1));
             got = bufs.pop();
         });
         read(&got.expect("ran"), out)
