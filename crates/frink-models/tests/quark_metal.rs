@@ -23,6 +23,14 @@ use frink_metal::metal_waits_on_this_thread;
 use frink_models::ssm_block::SsmBlock;
 use frink_models::Decoder;
 
+/// Held by every test: one counts the waits of its own thread, and a worker
+/// that waits in rayon may run a step of another test meanwhile.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The file with the f16 cache libllama's answers were taken with, and
 /// without which the prefill run leaves a prompt to the host.
 fn load(name: &str) -> Decoder {
@@ -114,6 +122,7 @@ fn batches(case: &MetalCase) -> Vec<usize> {
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
+    let _alone = alone();
     hold_to_libllamas_metal(&CASES, load, metal_limit, batches);
 }
 
@@ -135,6 +144,7 @@ where
 #[test]
 #[ignore = "needs Metal"]
 fn a_batch_is_one_submission() {
+    let _alone = alone();
     for file in ["quark_wide", "quark_wide_q8"] {
         let d = load(file);
         let prompt = common::engine_golden::aperiodic_prompt_of(513);
@@ -168,6 +178,7 @@ fn no_launch(m: &mut WeightMatrix) {
 #[test]
 #[ignore = "needs Metal"]
 fn a_declined_last_layer_or_head_leaves_the_batch_to_the_host() {
+    let _alone = alone();
     type Part = fn(&mut Decoder) -> &mut WeightMatrix;
     let first: Part = |d| &mut d.layers[0].attn.o_proj;
     let parts: [(&str, Part); 3] = [
@@ -227,6 +238,7 @@ fn a_declined_last_layer_or_head_leaves_the_batch_to_the_host() {
 #[test]
 #[ignore = "needs Metal"]
 fn sequences_that_leave_the_device_take_their_state_along() {
+    let _alone = alone();
     let limit = CASES.iter().flat_map(|c| c.worst_row).fold(0.0, f32::max);
     for file in ["quark_wide", "quark_wide_q8"] {
         let d = load(file);
