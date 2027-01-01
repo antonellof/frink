@@ -458,6 +458,7 @@ impl Decoder {
                                 post_ffn_norm: layer.attn.post_ffn_norm.as_ref(),
                                 per_layer: None,
                                 out_scale: None,
+                                streams: None,
                                 // Fenced by `metal_can_serve_model`.
                                 residual_scale: None,
                             });
@@ -527,6 +528,7 @@ impl Decoder {
                                 folded.as_ref().is_some_and(FoldedLmHead::argmax_only),
                                 embd_gather.as_ref(),
                                 stack_gelu.expect("`ok` is false without it"),
+                                None,
                                 None,
                             ) {
                                 Ok(out) => {

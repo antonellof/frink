@@ -158,3 +158,15 @@ fn a_gemma4_on_metal_is_not_drafted_for() {
     let (text, stderr) = run_on(&metal, "gemma4", &[], "hi");
     assert!(text.is_ok(), "{stderr}");
 }
+
+/// Nor is a Gemma 3n, whose layers run on the same stacks.
+#[cfg(feature = "metal")]
+#[test]
+#[ignore = "needs Metal"]
+fn a_gemma3n_on_metal_is_not_drafted_for() {
+    let (text, stderr) = run_on(&["-ngl", "99"], "gemma3n", &NGRAM, "hi");
+    let why = "a Gemma 3n on Metal is not drafted for yet";
+    assert!(text.is_err() && stderr.contains(why), "{stderr}");
+    let (text, stderr) = run_on(&["-ngl", "99"], "gemma3n", &[], "hi");
+    assert!(text.is_ok(), "{stderr}");
+}

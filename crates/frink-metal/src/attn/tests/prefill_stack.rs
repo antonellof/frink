@@ -94,6 +94,7 @@ fn prefill_layer_metal<'a>(
         window: None,
         per_layer: None,
         out_scale: None,
+        streams: None,
     }
 }
 
@@ -155,6 +156,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         false,
         None::<f32>.into(),
         None,
+        None,
         OutputRows::All,
     )
     .expect("prefill stack");
@@ -200,6 +202,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         eps,
         false,
         None::<f32>.into(),
+        None,
         None,
         OutputRows::All,
     )
@@ -282,6 +285,7 @@ fn a_prefill_stack_leaves_a_layer_with_no_rope_unrotated() {
             eps,
             false,
             None::<f32>.into(),
+            None,
             None,
             OutputRows::All,
         )
@@ -420,6 +424,7 @@ fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
                 1e-5,
                 false,
                 None::<f32>.into(),
+                None,
                 None,
                 outputs,
             )

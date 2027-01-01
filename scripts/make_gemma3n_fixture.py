@@ -52,9 +52,26 @@ prompts. After 22 layers a rounding is large enough to move a Q8_0 activation
 by a step, and the prompts that passed still moved a logit by 3e-2 or more.
 With 4 layers, on 0x100 to 0x105, 42 of 48 prompts pass, at 2e-6.
 
+Two more files hold Metal (`crates/frink-models/tests/gemma3n_metal.rs`).
+ggml-metal has its kernels for a few rows of f16 or f32 from 64 columns on, and
+frink its flash attention from heads of 64, which the files above are too
+narrow for. So these have streams and heads 64 wide and a feed-forward of 128.
+`--wide-q8` is all 22 layers as a Q8_0 release stores them, and `--wide` the
+first 4 layers in F16. libllama's own Metal alone chooses their weights and
+prompts. Written before it ran on any of them: file seeds 0x5000, 0x5001, ...
+and for each the prompts of `aperiodic_prompt` in `tools/oracle/goldens.py`
+from seeds 1 to 4, 230 tokens long. For each file the first pair is taken on
+which 64 copies, every F32 tensor moved by one last bit, keep all 32 tokens
+with KL at most 1e-4, on tensor units and without them, for the prompt's first
+12, 20 and 40 tokens, for the 40 in batches of 20 and for all 230. The 230 in
+sevens, whose products round nothing to half, were measured the same way
+afterwards, on the pair taken. So is a prompt longer than one batch of 512: 600
+tokens of `aperiodic_prompt` from the first of seeds 1 to 4 that passes the same
+test in both modes. The limits are twice what those copies move, and are set before frink runs there.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_gemma3n_fixture.py OUT.gguf [--q8]
+        python3 scripts/make_gemma3n_fixture.py OUT.gguf [--q8 | --wide | --wide-q8]
 """
 
 import sys
@@ -64,14 +81,14 @@ import numpy as np
 import gguf
 
 ARCH = "gemma3n"
-SEED = {"": 0x3F00, "--q8": 0x4000}
+SEED = {"": 0x3F00, "--q8": 0x4000, "--wide": 0x5000, "--wide-q8": 0x5000}
 
-N_EMBD = 32
+WIDTH = 32
 N_HEAD = 2
 N_HEAD_KV = 1
 # The least ggml-metal has flash attention for.
-HEAD_DIM = 32
-N_FF = 64
+HEAD_WIDTH = 32
+FF_WIDTH = 64
 N_VOCAB = 48
 CTX = 64
 SWA_WINDOW = 4
@@ -99,8 +116,10 @@ def prompts() -> list[list[int]]:
 
 
 def main(out_path: str, flag: str = "") -> None:
-    q8 = flag == "--q8"
-    is_swa = IS_SWA[:4] if q8 else IS_SWA
+    q8 = flag.endswith("q8")
+    is_swa = IS_SWA[:4] if flag in ("--q8", "--wide") else IS_SWA
+    by = 2 if flag.startswith("--wide") else 1
+    N_EMBD, HEAD_DIM, N_FF = (n * by for n in (WIDTH, HEAD_WIDTH, FF_WIDTH))
     n_layer = len(is_swa)
     rng = np.random.default_rng(SEED[flag])
 

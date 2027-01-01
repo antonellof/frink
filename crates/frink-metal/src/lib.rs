@@ -213,6 +213,10 @@ pub mod ssm_prefill;
 #[cfg(feature = "metal")]
 pub mod ple;
 
+/// Gemma 3n's residual streams, encoded into the dense stacks.
+#[cfg(feature = "metal")]
+pub mod altup;
+
 #[cfg(feature = "metal")]
 pub mod resident_act;
 #[cfg(feature = "metal")]

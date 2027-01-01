@@ -7,6 +7,7 @@
 //! and changed in full. Per-token GPU/host accounting is in
 //! `crate::timing::gpu_timing_note` and `crate::mem_ranges`.
 
+use crate::altup::{AltupGuard, AltupMetal, Free, LayerAltupMetal, Step};
 use crate::argmax::encode_argmax;
 use crate::attn::{
     assert_freq_factors_len, borrow_decode_scratch, copy_f32_into, encode_attn_extras,
@@ -207,6 +208,9 @@ pub struct DenseLayerMetal<'a> {
     /// Gemma-4's `layer_output_scale`: the whole residual stream is
     /// multiplied by it at the end of the layer.
     pub out_scale: Option<f32>,
+    /// What the layer does with Gemma 3n's four streams; on every layer of a
+    /// stack that has its `streams`, and on none of another.
+    pub streams: Option<LayerAltupMetal<'a, MatvecLaunch<'a>>>,
     /// Granite's `residual_scale`: both branch outputs (the mixer's and
     /// the FFN's) are multiplied by it before their residual add
     /// (`granite-hybrid.cpp:236-238`, and again after the FFN).
@@ -294,6 +298,7 @@ impl DenseLayerMetal<'_> {
             || self.post_ffn_norm.is_some()
             || self.per_layer.is_some()
             || self.out_scale.is_some()
+            || self.streams.is_some()
             // No FFN: the block's output is added straight to `h`, and
             // there is no `down` for the next norm to fold in.
             || self.ffn.is_none()
@@ -336,6 +341,7 @@ pub fn launch_decode_dense_stack(
     embd: Option<&EmbdGatherMetal<'_>>,
     gelu_ffn: bool,
     ple: Option<&PleInputMetal<'_, MatvecLaunch<'_>>>,
+    streams: Option<&AltupMetal<MatvecLaunch<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
     assert!(!layers.is_empty());
     let hidden_dim = match embd {
@@ -395,10 +401,18 @@ pub fn launch_decode_dense_stack(
             assert!(
                 layer.post_ffn_norm.is_none()
                     && layer.per_layer.is_none()
-                    && layer.out_scale.is_none(),
+                    && layer.out_scale.is_none()
+                    && layer.streams.is_none(),
                 "an FFN-free layer with an FFN epilogue"
             );
         }
+        assert_eq!(layer.streams.is_some(), streams.is_some());
+        if let Some(l) = &layer.streams {
+            crate::altup::check_layer(l, hidden_dim, layer.ffn.as_ref().map_or(0, |f| f.gate.rows));
+        }
+    }
+    if let Some(ends) = streams {
+        crate::altup::check_ends(ends, hidden_dim);
     }
     if let Some(p) = ple {
         p.check(1, p.model_proj.rows);
@@ -447,6 +461,7 @@ pub fn launch_decode_dense_stack(
                 .as_ref()
                 .map_or(0, |f| f.gate.rows)
                 .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows))
+                .max(l.streams.as_ref().map_or(0, crate::altup::wide))
         })
         .max()
         .unwrap()
@@ -527,6 +542,16 @@ pub fn launch_decode_dense_stack(
     if let (Some(p), Some(sc)) = (ple, ple_scratch) {
         p.upload_tok(sc);
     }
+    let streams_guard = match streams {
+        Some(_) => Some(AltupGuard::borrow(device, hidden_dim, 1)?),
+        None => None,
+    };
+    let planes = streams_guard.as_ref().map(|g| g.planes(hidden_dim, 1));
+    // The steps of the streams run where the layer holds nothing in these.
+    let free = Free {
+        hidden: [x2_buf, o_buf],
+        wide: [gate_buf, up_buf],
+    };
 
     let clock = SubmitClock::start();
     let mut cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
@@ -554,8 +579,8 @@ pub fn launch_decode_dense_stack(
     let (mut encoder, mut mrs) = (compute_encoder_concurrent(&cmd_buf)?, MemRanges::new());
     // `FRINK_METAL_KERNEL_TIMING=1`: one sampled encoder per op group,
     // so the report says which KIND of dispatch the GPU time went to.
-    // A no-op otherwise. 21 groups per layer is the ceiling below.
-    let mut spans = SpanClock::begin(device, 21 * layers.len() + 8);
+    // A no-op otherwise. 25 groups per layer is the ceiling below.
+    let mut spans = SpanClock::begin(device, 25 * layers.len() + 10);
     // Calibration: an encoder with nothing in it measures the boundary
     // cost the instrument adds to every span below.
     spans.span(&cmd_buf, &mut encoder, "(empty encoder)")?;
@@ -585,6 +610,21 @@ pub fn launch_decode_dense_stack(
         spans.span(&cmd_buf, &mut encoder, "ple_inputs")?;
         p.encode_decode(&encoder, &mut mrs, device, sc, h_buf, rms_eps)?;
     }
+    // What a step of the streams encodes with, wherever the encoder is now.
+    macro_rules! step {
+        () => {
+            &mut Step {
+                enc: &encoder,
+                mrs: &mut mrs,
+                device,
+                eps: rms_eps,
+            }
+        };
+    }
+    if let (Some(p), Some(ends)) = (planes, streams) {
+        spans.span(&cmd_buf, &mut encoder, "streams_open")?;
+        p.open(step!(), ends, h_buf, free)?;
+    }
 
     // Gemma sandwich (post_attn / post_ffn) must apply residuals eagerly —
     // same shape as the working prefill stack / CPU path. Deferred
@@ -611,6 +651,11 @@ pub fn launch_decode_dense_stack(
             assert_eq!(f.gate.rows, f.up.rows);
         }
         let attn_nw = resident_f32_shared(device, layer.attn_norm_w)?;
+        let streams = planes.zip(layer.streams.as_ref());
+        if let Some((p, l)) = streams {
+            spans.span(&cmd_buf, &mut encoder, "altup_predict")?;
+            p.predict(step!(), l, h_buf, free)?;
+        }
 
         // Pre-LN: layer 0 norms raw hidden; later layers either fuse the
         // previous FFN residual into attn_norm (non-sandwich) or just
@@ -937,25 +982,46 @@ pub fn launch_decode_dense_stack(
         let gate_w = resident_weight_buffer(device, ffn.gate.weights)?;
         let up_w = resident_weight_buffer(device, ffn.up.weights)?;
         let down_w = resident_weight_buffer(device, ffn.down.weights)?;
-        spans.span(&cmd_buf, &mut encoder, "add_ffn_norm")?;
-        mrs.begin_op(&encoder, &[h_buf, o_buf], &[h_buf, x2_buf]);
-        encode_add_rms_norm(
-            &encoder,
-            device,
-            h_buf,
-            o_buf,
-            &ffn_nw.buffer,
-            x2_buf,
-            hidden_dim as u32,
-            rms_eps,
-        )?;
-        mrs.end_op(&[h_buf, o_buf], &[h_buf, x2_buf]);
+        if let Some((p, l)) = streams {
+            spans.span(&cmd_buf, &mut encoder, "streams_laurel")?;
+            p.laurel(step!(), l, x_buf, gate_buf, down_buf)?;
+            p.join(step!(), h_buf, o_buf, down_buf)?;
+            mrs.begin_op(&encoder, &[h_buf], &[x2_buf]);
+            encode_rms_norm(
+                &encoder,
+                device,
+                h_buf,
+                &ffn_nw.buffer,
+                x2_buf,
+                hidden_dim as u32,
+                rms_eps,
+            )?;
+            mrs.end_op(&[h_buf], &[x2_buf]);
+        } else {
+            spans.span(&cmd_buf, &mut encoder, "add_ffn_norm")?;
+            mrs.begin_op(&encoder, &[h_buf, o_buf], &[h_buf, x2_buf]);
+            encode_add_rms_norm(
+                &encoder,
+                device,
+                h_buf,
+                o_buf,
+                &ffn_nw.buffer,
+                x2_buf,
+                hidden_dim as u32,
+                rms_eps,
+            )?;
+            mrs.end_op(&[h_buf, o_buf], &[h_buf, x2_buf]);
+        }
         // gate ∥ up (llama concurrent)
         spans.span(&cmd_buf, &mut encoder, "gate_up")?;
         mrs.begin_op(&encoder, &[x2_buf], &[gate_buf, up_buf]);
         encode_matvec(&encoder, device, &ffn.gate, &gate_w, x2_buf, gate_buf)?;
         encode_matvec(&encoder, device, &ffn.up, &up_w, x2_buf, up_buf)?;
         mrs.end_op(&[x2_buf], &[gate_buf, up_buf]);
+        if let Some((p, by)) = streams.and_then(|(p, l)| Some((p, l.sparse?))) {
+            spans.span(&cmd_buf, &mut encoder, "altup_sparsify")?;
+            p.sparsify(step!(), by, gate_buf, ffn.gate.rows)?;
+        }
 
         spans.span(&cmd_buf, &mut encoder, "glu")?;
         mrs.begin_op(&encoder, &[gate_buf, up_buf], &[act_buf]);
@@ -1014,6 +1080,10 @@ pub fn launch_decode_dense_stack(
             encode_vec_add(&encoder, device, h_buf, down_buf, hidden_dim as u32)?;
             mrs.end_op(&[h_buf, down_buf], &[h_buf]);
         }
+        if let Some((p, l)) = streams {
+            spans.span(&cmd_buf, &mut encoder, "altup_correct")?;
+            p.correct(step!(), l, h_buf, free)?;
+        }
         if let Some(gate) = layer.per_layer.as_ref() {
             let (p, sc) = (ple.expect("checked above"), ple_scratch.expect("with ple"));
             spans.span(&cmd_buf, &mut encoder, "per_layer_gate")?;
@@ -1029,6 +1099,7 @@ pub fn launch_decode_dense_stack(
                     act: act_buf,
                     out: down_buf,
                     half: None,
+                    streams: planes,
                 },
                 hidden_dim,
                 rms_eps,
@@ -1042,6 +1113,11 @@ pub fn launch_decode_dense_stack(
         // (or final_norm) so it fuses with that RMSNorm. `down_buf` stays in
         // the tracker's dst set, so the next layer's fused norm barriers
         // against it exactly once. Last layer handled below.
+    }
+
+    if let (Some(p), Some(ends)) = (planes, streams) {
+        spans.span(&cmd_buf, &mut encoder, "streams_close")?;
+        p.close(step!(), ends, h_buf, free)?;
     }
 
     // Final norm / lm_head. Sandwich already applied every FFN residual;
@@ -1121,7 +1197,7 @@ pub fn launch_decode_dense_stack(
     for kv in kvs.iter_mut() {
         kv.seq_len = row + 1;
     }
-    drop(ple_guard);
+    drop((ple_guard, streams_guard));
 
     let norm_resident = download == Download::NormedHidden;
     let src: &ProtocolObject<dyn MTLBuffer> = match download {
