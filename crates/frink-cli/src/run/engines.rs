@@ -151,7 +151,7 @@ pub(super) fn run_metis16_infer(
 }
 
 /// RWKV ([`frink_models::RWKV_ARCHES`]) via [`frink_models::RwkvEngine`], on the
-/// host or, RWKV-7, whole on Metal. It has no K and V; the cache types are held to what an engine takes.
+/// host or whole on Metal. It has no K and V; the cache types are held to what an engine takes.
 pub(super) fn run_rwkv_infer(
     args: InferArgs,
     path: &Path,

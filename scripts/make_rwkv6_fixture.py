@@ -51,10 +51,30 @@ Those are the first seed of three files, 0x8430, 0x8601 and 0x8708. Of the 56
 Q8_0 files before the two, seven repeated themselves and in 49 a last bit turned
 a rounding of an activation; one file of the wide ones repeated itself.
 
+`--gpu`, `--gpu-q8`, `--qwen2-gpu` and `--qwen2-gpu-q8` are for Metal
+(`rwkv6_metal.rs`): 3 layers, with the converter's own ranks, 32 for the mixes
+and 64 for the decay. Types are those of a converted file: in `--gpu` the
+matrices are F16 and the low-rank terms F32, which both the converter and
+`llama-quantize` leave them in; the `-q8` ones have Q8_0 matrices. `--gpu` and
+`--gpu-q8` have three heads and halve the stream after the second layer.
+`--qwen2-gpu` has four heads for two of keys and values, every bias, and one on
+`output_norm`; `--qwen2-gpu-q8` has three heads for one and no bias.
+
+ggml-metal has no kernel for the gated linear attention, so for the last two
+libllama's `-ngl 99` computes that one step on its CPU and the rest on the GPU.
+Their goldens are that mixed run.
+
+libllama's Metal build alone chooses their seeds, in the order 0x8900, 0x8901,
+... for the first, from 0x8A00 for `--gpu-q8`, 0x8B00 for `--qwen2-gpu` and
+0x8C00 for `--qwen2-gpu-q8`, and for each seed a prompt (`aperiodic_prompt`,
+seeds 1 to 4), before frink reads one, by the two rules that
+`make_rwkv7_fixture.py` states for its own Metal files.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_rwkv6_fixture.py OUT.gguf \\
-        [--old|--q8|--qwen2|--qwen2-wide|--qwen2-q8|--qwen2-norm-bias]
+        [--old|--q8|--qwen2|--qwen2-wide|--qwen2-q8|--qwen2-norm-bias|
+         --gpu|--gpu-q8|--qwen2-gpu|--qwen2-gpu-q8]
 """
 
 import sys
@@ -72,21 +92,36 @@ SEED = {
     "--qwen2-wide": 0x8601,
     "--qwen2-q8": 0x8708,
     "--qwen2-norm-bias": 0x8800,
+    "--gpu": 0x8900,
+    "--gpu-q8": 0x8A00,
+    "--qwen2-gpu": 0x8B00,
+    "--qwen2-gpu-q8": 0x8C00,
 }
 MIXES = "wkvrg"
+# Heads, and heads of keys and values, where they are not two of each.
+HEADS = {
+    "--old": (3, 3),
+    "--qwen2": (4, 2),
+    "--qwen2-norm-bias": (4, 2),
+    "--qwen2-q8": (2, 1),
+    "--gpu": (3, 3),
+    "--gpu-q8": (3, 3),
+    "--qwen2-gpu": (4, 2),
+    "--qwen2-gpu-q8": (3, 1),
+}
 
 
 def main(out_path: str, flag: str) -> None:
     rng = np.random.default_rng(SEED[flag])
     hybrid = flag.startswith("--qwen2")
     old, wide, q8 = flag == "--old", flag.endswith("wide"), flag.endswith("q8")
-    n_layer = 2 if q8 or wide else 3
+    gpu = "gpu" in flag
+    n_layer = 2 if wide or (q8 and not gpu) else 3
     head_size = 128 if wide else 64
-    n_head = 3 if old else 4 if flag in ("--qwen2", "--qwen2-norm-bias") else 2
-    n_head_kv = {"--qwen2": 2, "--qwen2-norm-bias": 2, "--qwen2-wide": 2, "--qwen2-q8": 1}.get(flag, n_head)
+    n_head, n_head_kv = HEADS.get(flag, (2, 2))
     n_embd, n_kv = n_head * head_size, n_head_kv * head_size
     n_ff = 96 if hybrid else 160
-    mix, decay = (8, 20) if old or wide else (6, 12)
+    mix, decay = (32, 64) if gpu else (8, 20) if old or wide else (6, 12)
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
         return rng.standard_normal(shape) * scale
@@ -115,7 +150,8 @@ def main(out_path: str, flag: str) -> None:
     w.add_time_decay_extra_dim(decay)
     w.add_feed_forward_length(n_ff)
     w.add_head_count(0)
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    kind = gguf.LlamaFileType
+    w.add_file_type(kind.MOSTLY_Q8_0 if q8 else kind.MOSTLY_F16 if gpu else kind.ALL_F32)
     w.add_quantization_version(gguf.GGML_QUANT_VERSION)
     n_vocab = spm_vocab(w)
 
@@ -126,6 +162,8 @@ def main(out_path: str, flag: str) -> None:
         if q8:
             kind = gguf.GGMLQuantizationType.Q8_0
             w.add_tensor(name, gguf.quants.quantize(data.astype(np.float32), kind), raw_dtype=kind)
+        elif gpu:
+            w.add_tensor(name, data.astype(np.float32).astype(np.float16))
         else:
             f32(name, data)
 
@@ -138,7 +176,7 @@ def main(out_path: str, flag: str) -> None:
     if not hybrid:
         norm("token_embd_norm")
     norm("output_norm")
-    if flag == "--qwen2-norm-bias":
+    if flag in ("--qwen2-norm-bias", "--qwen2-gpu"):
         f32("output_norm.bias", rnd(n_embd, scale=0.5))
     matrix("output.weight", dense(n_vocab, n_embd, 3.0))
 
@@ -164,7 +202,7 @@ def main(out_path: str, flag: str) -> None:
         matrix(p + "time_mix_gate.weight", dense(n_embd, n_embd, 1.0))
         matrix(p + "time_mix_output.weight", dense(n_embd, n_embd, 0.8))
         if hybrid:
-            if not wide:
+            if not wide and flag != "--qwen2-gpu-q8":
                 f32(p + "time_mix_key.bias", rnd(n_kv, scale=0.3))
                 f32(p + "time_mix_value.bias", rnd(n_kv, scale=0.3))
                 f32(p + "time_mix_receptance.bias", rnd(n_embd, scale=0.3))
